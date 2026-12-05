@@ -546,67 +546,6 @@ async fn a_name_change_an_attach_answers_over_is_read_again_and_wins_over_an_old
 }
 
 #[tokio::test]
-async fn a_status_removal_an_attach_answers_over_is_read_again_and_not_undone() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let (sent, mut ready) = tokio::sync::mpsc::unbounded_channel();
-    let server = tokio::spawn(async move {
-        let mut ws = accept(&listener, "rex.control.v1").await;
-        welcome(&mut ws, 13).await;
-        let request = recv(&mut ws).await;
-        reply(&mut ws, &request, 1, boot_with(&[OTHER])).await;
-        let request = prefetched(&mut ws, OTHER).await;
-        reply(&mut ws, &request, 2, terminal_view(OTHER, &["b"])).await;
-        // The pass's status read stays out; the names answer.
-        let old = status(&mut ws, OTHER, "b").await;
-        metadata(&mut ws, "b").await;
-        sent.send(()).unwrap();
-        // The program clears its record while the attach is out, and the attach answers
-        // after that event, so the client's sequence cutoff drops it.
-        let request = next(&mut ws).await;
-        assert_eq!(request["method"], "session.attach");
-        for frame in [
-            block_event(3, OTHER, "b", "program_status_removed", json!({"ids":[""]})),
-            json!({"type":"response","id":request["id"],"seq":4,
-                "payload":{"client_id":"client:test","view":terminal_view(OTHER, &["b"])}}),
-        ] {
-            ws.feed(Message::Text(frame.to_string().into()))
-                .await
-                .unwrap();
-        }
-        ws.flush().await.unwrap();
-        let request = status(&mut ws, OTHER, "b").await;
-        reply(&mut ws, &request, 5, json!({"records":[]})).await;
-        // The older read answers last, with the record from before.
-        reply(
-            &mut ws,
-            &old,
-            2,
-            json!({"records":[{"id":"","state":"blocked"}]}),
-        )
-        .await;
-        sent.send(()).unwrap();
-        assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
-    });
-    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
-    ready.recv().await.unwrap();
-    until(&host, |m| m.programs.contains_key("b")).await;
-    host.commands
-        .send(HostCommand::Select(OTHER.into()))
-        .unwrap();
-    ready.recv().await.unwrap();
-    until(&host, |m| !m.activity_reading).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    {
-        let m = host.model.lock().unwrap();
-        assert!(!m.activity.contains_key("b"), "{:?}", m.activity.get("b"));
-        assert!(!m.activity_incomplete);
-    }
-    drop(host);
-    server.await.unwrap();
-}
-
-#[tokio::test]
 async fn a_layout_the_sidebar_retries_goes_before_the_names() {
     const PANES: usize = 30;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
