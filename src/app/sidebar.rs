@@ -539,11 +539,18 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     if overflow {
         area = area.child(fx.thumb_el());
     }
+    // In the list by state the field finds terminals; the session switcher keeps its
+    // shortcut, which the toolbar's session button names.
+    let (find_key, find_words) = if by_state {
+        ("terminal-search", "Find a terminal")
+    } else {
+        ("session-search", "Find a session")
+    };
     let find = chip(
         row()
-            .key("session-search")
+            .key(find_key)
             .role("button")
-            .label("Find a session")
+            .label(find_words)
             .h(32.)
             .mx(8.)
             .px(10.)
@@ -552,8 +559,12 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .hover(tint(0.08))
             .cursor(Cursor::Pointer)
             .preserve_focus_on_press(true)
-            .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
-                s.picker(true);
+            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                if by_state {
+                    s.find_terminals();
+                } else {
+                    s.picker(true);
+                }
                 tx.blur();
             })
             // In the list by state the field's words start on the terminals' title edge.
@@ -565,7 +576,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 glyph(&SEARCH, 14., rgb(muted()))
             })
             .child(
-                text("Find a session")
+                text(find_words)
                     .font(ui(12.5))
                     .color(rgb(muted()))
                     .truncate()
@@ -573,13 +584,13 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .shrink(),
             )
             // The switcher's shortcut as it is bound now; nothing when it is unbound.
-            .child(
+            .children((!by_state).then(|| {
                 keycaps(
                     &s.shortcut_chords("session.switch", &serde_json::Value::Null),
                     false,
                 )
-                .key("session-search-keys"),
-            ),
+                .key("session-search-keys")
+            })),
     );
     let p = palette();
     let classic_rail = p.sidebar == p.ground;

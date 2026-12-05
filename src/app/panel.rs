@@ -425,6 +425,8 @@ pub enum PanelKind {
     /// `true`: the session switcher; `false`: Commands.
     Picker(bool),
     Activity,
+    /// The list by state's find field: its terminals, filtered by the search field.
+    Terminals,
     Ports(super::ports::Target),
     ProgramResume(super::program_resume::Target),
     Hosts(String),
@@ -570,6 +572,7 @@ impl Panel {
                 | PanelKind::MovePane
                 | PanelKind::Picker(_)
                 | PanelKind::Activity
+                | PanelKind::Terminals
                 | PanelKind::Ports(_)
                 | PanelKind::ProgramResume(_)
                 | PanelKind::Hosts(_)
@@ -939,6 +942,9 @@ impl Workspace {
         }
         if matches!(panel.kind, PanelKind::Activity) {
             return self.activity_entries(&lower);
+        }
+        if matches!(panel.kind, PanelKind::Terminals) {
+            return self.terminal_entries(&query);
         }
         if matches!(panel.kind, PanelKind::SwitchHost) {
             let rows = (0..self.hosts.len())

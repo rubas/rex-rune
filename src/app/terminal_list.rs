@@ -1,21 +1,23 @@
 //! The sidebar's list by state (By state tab position): every terminal of every connected
 //! host in sections, Needs you, Idle, Running, Paused and Done, each newest change first and
 //! two lines a terminal, then the machines with a count and a plus each. The list orders
-//! itself, so its rows are not drag handles.
+//! itself, so its rows are not drag handles. Its find field finds terminals.
 use super::{
     activity::tab_programs,
-    activity_list::{elapsed, short_elapsed},
-    panel::Intent,
+    activity_list::{Presentation, elapsed, short_elapsed},
+    matching,
+    notify::NoteTarget,
+    panel::{Entry, Intent, PanelKind},
     tab_icons,
     tabs::{TabAction, muted_mark, target_ring},
-    terminals::{Listed, Section, fold_done},
+    terminals::{Listed, Section, Terminal, fold_done},
     theme::*,
     widgets::glyph,
     workspace::Workspace,
 };
 use rex_rune::connection::{HostCommand, activity::TerminalProgress};
 use rune::{Cursor, El, PointerButton, Tx, col, el, row, text};
-use std::time::Instant;
+use std::{borrow::Cow, time::Instant};
 
 /// Rows in points: a terminal's two lines sit 17 pt apart, baseline to baseline, and 27.5 pt
 /// run from its last baseline to the next title's capitals.
@@ -171,14 +173,7 @@ fn terminal_row(s: &Workspace, listed: &Listed, section: Section, now: Instant) 
             .grow(1.)
             .min_w(0.),
     );
-    // Under Paused, the word keeps only how far along it got.
-    let word = match (section, t.progress) {
-        (Section::Paused, Some(TerminalProgress::Paused(n))) => {
-            n.map(|n| (format!("{n}%").into(), warning()))
-        }
-        _ => t.word.clone(),
-    };
-    if let Some((word, tone)) = &word {
+    if let Some((word, tone)) = &word_under(section, t) {
         first = first.child(
             text(word.to_string())
                 .key(format!("terminal-word:{id}"))
@@ -190,11 +185,7 @@ fn terminal_row(s: &Workspace, listed: &Listed, section: Section, now: Instant) 
         first = first.child(muted_mark(&t.window));
     }
     let machine = &s.settings.hosts[host].label;
-    // A program's message can run to several lines; the first says what it is about.
-    let said = match t.message.as_deref().and_then(|m| m.lines().next()) {
-        Some(message) => format!("{machine} · {message}"),
-        None => machine.clone(),
-    };
+    let said = said(machine, t);
     let mut second = row()
         .h(13.)
         .pl(icons.len() as f32 * (SLOT + SLOT_GAP))
@@ -413,5 +404,82 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
                     tx.blur();
                 }),
         )
+    }
+}
+
+/// A terminal's second line: its machine, then the first line of its program's message, which
+/// can run to several lines and whose first says what it is about.
+fn said(machine: &str, t: &Terminal) -> String {
+    match t.message.as_deref().and_then(|m| m.lines().next()) {
+        Some(message) => format!("{machine} · {message}"),
+        None => machine.to_owned(),
+    }
+}
+
+/// The word a terminal shows under its section: under Paused, only how far along it got.
+fn word_under(section: Section, t: &Terminal) -> Option<(Cow<'static, str>, u32)> {
+    match (section, t.progress) {
+        (Section::Paused, Some(TerminalProgress::Paused(n))) => {
+            n.map(|n| (format!("{n}%").into(), warning()))
+        }
+        _ => t.word.clone(),
+    }
+}
+
+impl Workspace {
+    /// The list's find field: every terminal it lists, Done's folded ones too, under the same
+    /// sections and in the same order, opening on the terminal on screen.
+    pub fn find_terminals(&mut self) {
+        self.open_panel(
+            PanelKind::Terminals,
+            "Find a terminal",
+            &[("", "Filter terminals…", "")],
+        );
+        let on_screen = self.entries().iter().position(|e| match &e.action {
+            Intent::ActivityTab(t) => self.host_index(t.host).is_some_and(|host| {
+                t.window
+                    .as_deref()
+                    .is_some_and(|window| self.tab_in_front(host, &t.session, window))
+            }),
+            _ => false,
+        });
+        self.select_row(on_screen.unwrap_or(0));
+        self.panel.as_mut().unwrap().reveal = true;
+    }
+
+    /// The find field's rows, drawn as Activity rows: a terminal matches by its title, its
+    /// machine or its program's message.
+    pub fn terminal_entries(&self, query: &str) -> Vec<Entry> {
+        let now = Instant::now();
+        let rows = self
+            .terminals_by_state(now)
+            .into_iter()
+            .flat_map(|(section, rows)| rows.into_iter().map(move |listed| (section, listed)))
+            .filter_map(|(section, Listed { host, terminal: t })| {
+                let place = said(&self.settings.hosts[host].label, &t);
+                let (word, tone) = word_under(section, &t).unzip();
+                let id = self.hosts[host].id;
+                let mut entry = Entry::new(
+                    t.name.clone(),
+                    word.unwrap_or_default(),
+                    section.label(),
+                    Intent::ActivityTab(NoteTarget {
+                        host: id,
+                        session: t.session.clone(),
+                        window: Some(t.window.clone()),
+                    }),
+                );
+                entry.id = Some(format!("terminal:{}:{}", id.0, t.window).into());
+                entry.activity = Some(Presentation {
+                    icon: t.program.icon(),
+                    place: place.clone(),
+                    tone: tone.unwrap_or_else(muted),
+                    elapsed: t.age.map(|age| elapsed(age, t.state.timed(), now)),
+                });
+                let key = matching::label_or_fields(query, &mut entry, &place)?;
+                Some((entry, key))
+            })
+            .collect();
+        matching::rank_in_groups(rows)
     }
 }

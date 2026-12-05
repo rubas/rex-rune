@@ -1,6 +1,7 @@
 //! Every terminal of every session, opened or not, with its name, folder, program, state and
 //! how long it has been in that state.
 use super::*;
+use crate::app::panel::Entry;
 use crate::app::terminals::{DONE_SHOWN, RUNNING_HOLD, Section, State, Terminal, fold_done};
 use rex_rune::connection::activity::{
     self, BlockEvent, BlockedKind, ProgramState, StatusRecord, TerminalProgress, time::Age,
@@ -724,6 +725,70 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
 }
 
 #[test]
+fn the_find_field_of_the_list_by_state_finds_terminals() {
+    let (ws, rx, _base) = by_state();
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    assert!(!has(&rt, "session-search") && !has(&rt, "session-search-keys"));
+    assert_eq!(element_text(&rt, "terminal-search"), ["Find a terminal"]);
+    click(&mut rt, "terminal-search");
+    settle(&mut rt);
+    let panel = rt.state.panel.as_ref().unwrap();
+    assert!(matches!(panel.kind, PanelKind::Terminals));
+    // Every terminal the list has, Done's folded ones too, under its sections and in its
+    // order, opening on the one on screen.
+    let entries = rt.state.entries();
+    assert_eq!(entries.len(), 12);
+    let mut groups: Vec<&str> = entries.iter().map(|e| e.group.as_str()).collect();
+    groups.dedup();
+    assert_eq!(groups, ["Needs you", "Idle", "Running", "Paused", "Done"]);
+    let paused = entries.iter().find(|e| e.group == "Paused").unwrap();
+    assert_eq!(paused.detail, "40%", "as the list says it");
+    assert!(matches!(&entries[panel.selected].action,
+        Intent::ActivityTab(t) if t.window == Some(window_id("s", 0))));
+    // By title, by machine, by message.
+    let found = |rt: &mut Runtime<Workspace>, query: &str| {
+        rt.state.panel.as_mut().unwrap().inputs[0].text = query.into();
+        rt.state.query_changed();
+        settle(rt);
+        rt.state.entries()
+    };
+    let title = find(&rt.state.terminals(1, Instant::now()), "third", 1)
+        .name
+        .clone();
+    assert!(found(&mut rt, &title).iter().any(|e| e.label == title));
+    let host1 = rt.state.hosts[1].id;
+    let on_host1 = |entries: &[Entry]| {
+        entries
+            .iter()
+            .filter(|e| matches!(&e.action, Intent::ActivityTab(t) if t.host == host1))
+            .count()
+    };
+    let machine = found(&mut rt, "test-1");
+    assert_eq!((on_host1(&machine), machine.len()), (6, 6));
+    let message = found(&mut rt, "migration");
+    assert_eq!(message.len(), 1);
+    assert_eq!(message[0].group, "Needs you");
+    assert!(found(&mut rt, "nothing like this").is_empty());
+    // A row opens its terminal on its own host, typed and clicked as a person would.
+    found(&mut rt, "");
+    rt.ime(rune::Ime::Commit("migration".into()));
+    settle(&mut rt);
+    rx[0].try_iter().count();
+    click(&mut rt, "entry:0");
+    assert!(rx[0].try_iter().any(|c| {
+        matches!(c, HostCommand::Navigate { session, window, .. }
+            if session == "third" && window == Some(window_id("third", 0)))
+    }));
+    // Sidebar keeps the session switcher and its shortcut.
+    rt.update(|s, _| s.set_tab_position(TabPosition::Sidebar));
+    settle(&mut rt);
+    assert_eq!(element_text(&rt, "session-search")[0], "Find a session");
+    assert!(has(&rt, "session-search-keys") && !has(&rt, "terminal-search"));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
 fn the_list_by_state_reads_the_sessions_of_collapsed_hosts_too() {
     let (mut ws, _rx) = fixture();
     ws.settings.hosts[1].collapsed = true;
@@ -825,6 +890,14 @@ fn terminal_list_draw() {
     );
     settle(&mut rt);
     camera.snap(&mut rt, "terminal-list");
+    // Its find field, with every terminal under the same sections.
+    click(&mut rt, "terminal-search");
+    settle(&mut rt);
+    camera.snap(&mut rt, "terminal-finder");
+    rt.ime(rune::Ime::Commit("logs".into()));
+    settle(&mut rt);
+    camera.snap(&mut rt, "terminal-finder-logs");
+    rt.update(|s, tx| s.close_panel(tx));
     // The same terminals under their sessions, as the Sidebar position lists them.
     rt.update(|s, _| s.set_tab_position(TabPosition::Sidebar));
     settle(&mut rt);
