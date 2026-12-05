@@ -43,7 +43,9 @@ The find field says Find a terminal. It opens a list of every terminal the sideb
 Done's folded ones too, under the same sections and in the same order, and starts on the
 terminal on screen. Its rows are Activity rows: glyph, name and the machine with the message
 under it, the word and the age on the right. Typing filters by the name, the machine or the
-message, and choosing a row opens that terminal on its own host, as an Activity row does.
+message as the row shows it, and choosing a row opens that terminal on its own host, as an
+Activity row does. With nothing to list it says "No terminals on connected machines.", since
+an offline host's terminals are left out.
 
 ## Decisions
 

@@ -789,6 +789,34 @@ fn the_find_field_of_the_list_by_state_finds_terminals() {
 }
 
 #[test]
+fn the_find_field_keeps_the_keyboards_terminal_when_a_hold_ends() {
+    let (mut ws, _rx, _base) = by_state();
+    ws.find_terminals();
+    // The keyboard picks the paused terminal, under the running one.
+    let paused = ws
+        .entries()
+        .iter()
+        .position(|e| e.group == "Paused")
+        .unwrap();
+    ws.select_row(paused);
+    let picked = ws.entries()[paused].id.clone();
+    // The run above it stopped 2 s ago, so it leaves Running with no host event to say so.
+    let stop = Instant::now() - RUNNING_HOLD;
+    ws.hosts[0].model.apply_block_event(
+        "third",
+        "third-1-0".into(),
+        status(ProgramState::Done, None),
+    );
+    ws.track_activity_times_at(0, stop);
+    ws.poll_terminal_list(stop);
+    assert_ne!(ws.entries()[paused].id, picked, "the rows moved up");
+    // The wake at the hold's end follows the keyboard's row, so Enter opens what is lit.
+    assert!(ws.poll_terminal_list(Instant::now()).0);
+    let selected = ws.panel.as_ref().unwrap().selected;
+    assert_eq!(ws.entries()[selected].id, picked);
+}
+
+#[test]
 fn the_list_by_state_reads_the_sessions_of_collapsed_hosts_too() {
     let (mut ws, _rx) = fixture();
     ws.settings.hosts[1].collapsed = true;

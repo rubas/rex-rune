@@ -460,23 +460,23 @@ impl Workspace {
                 let (word, tone) = word_under(section, &t).unzip();
                 let id = self.hosts[host].id;
                 let mut entry = Entry::new(
-                    t.name.clone(),
+                    t.name,
                     word.unwrap_or_default(),
                     section.label(),
                     Intent::ActivityTab(NoteTarget {
                         host: id,
-                        session: t.session.clone(),
+                        session: t.session,
                         window: Some(t.window.clone()),
                     }),
                 );
+                let key = matching::label_or_fields(query, &mut entry, &place)?;
                 entry.id = Some(format!("terminal:{}:{}", id.0, t.window).into());
                 entry.activity = Some(Presentation {
                     icon: t.program.icon(),
-                    place: place.clone(),
+                    place,
                     tone: tone.unwrap_or_else(muted),
                     elapsed: t.age.map(|age| elapsed(age, t.state.timed(), now)),
                 });
-                let key = matching::label_or_fields(query, &mut entry, &place)?;
                 Some((entry, key))
             })
             .collect();

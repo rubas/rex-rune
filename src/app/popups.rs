@@ -626,7 +626,9 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         let empty = match panel.kind {
             PanelKind::Activity if s.query().is_empty() => "Nothing needs you.".into(),
             PanelKind::Activity => "No matching activity.".into(),
-            PanelKind::Terminals if s.query().is_empty() => "No terminals open.".into(),
+            PanelKind::Terminals if s.query().is_empty() => {
+                "No terminals on connected machines.".into()
+            }
             PanelKind::Terminals => "No matching terminals.".into(),
             PanelKind::Ports(_) => ports.as_ref().unwrap().empty.into(),
             PanelKind::ProgramResume(_) => resume.as_ref().unwrap().empty.clone(),

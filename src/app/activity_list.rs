@@ -230,6 +230,11 @@ impl Workspace {
             return (false, None);
         }
         let held = self.running_hold_ends.is_some_and(|end| end <= now);
+        if held {
+            // A terminal left Running with no host event to say so: an open find field keeps
+            // the keyboard's row, as it does when a host wakes.
+            self.restore_row_selection();
+        }
         self.running_hold_ends = self
             .activity_times
             .values()
