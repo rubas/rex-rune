@@ -60,7 +60,8 @@ collapsed or not, since it has no host groups to collapse.
   Activity list keep their narrower Needs you, so the chip can say "1 needs you" over a
   section of two.
 - **The 2 s hold** is `TabTime::stopped`: `track_activity_times_at` records when a tab's
-  programs stop running and clears it when they run again. `Section::of` checks trouble and
+  programs stop running and clears it when they run again, pause, ask or fail, which show at
+  once. `Section::of` checks trouble and
   questions before the hold, so a run that stops to ask moves to Needs you at once.
   `poll_terminal_list` wakes the app when a hold ends and once a minute for the ages, and only
   while the list shows.

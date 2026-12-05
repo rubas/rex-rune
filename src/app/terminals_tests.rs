@@ -615,6 +615,25 @@ fn a_terminal_that_stops_running_stays_in_running_for_two_seconds() {
         status(ProgramState::Blocked, Some(BlockedKind::Question)),
     );
     assert_eq!(section(&ws, Instant::now()), Section::NeedsYou);
+    // A run that pauses shows Paused at once, and clearing its bar brings back no hold.
+    report(&mut ws, 0, "other-1-0", status(ProgramState::Idle, None));
+    let progress = |ws: &mut Workspace, bar: Option<TerminalProgress>| {
+        match bar {
+            Some(bar) => ws.hosts[0].model.progress.insert("other-1-0".into(), bar),
+            None => ws.hosts[0].model.progress.remove("other-1-0"),
+        };
+        ws.track_activity(0);
+        section(ws, Instant::now())
+    };
+    assert_eq!(
+        progress(&mut ws, Some(TerminalProgress::Set(Some(10)))),
+        Section::Running
+    );
+    assert_eq!(
+        progress(&mut ws, Some(TerminalProgress::Paused(Some(10)))),
+        Section::Paused
+    );
+    assert_ne!(progress(&mut ws, None), Section::Running);
     // Only the list by state wakes for it.
     ws.set_tab_position(TabPosition::Sidebar);
     report(&mut ws, 0, "other-1-0", status(ProgramState::Working, None));

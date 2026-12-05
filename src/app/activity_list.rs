@@ -10,7 +10,7 @@ use super::{
 };
 use rex_rune::connection::{
     HostModel,
-    activity::{ProgramState, time::Age},
+    activity::{ProgramState, TerminalProgress, time::Age},
 };
 use rex_rune::settings::ActivityView;
 use rune::Tx;
@@ -161,8 +161,15 @@ impl Workspace {
                         Some(_) => candidate.map(|a| if a.reported { a } else { Age::live(now) }),
                         None => candidate,
                     };
+                    // The hold covers only the moment right after running: a pause, a question
+                    // or trouble shows at once, and ends it.
+                    let elsewhere = matches!(state, ProgramState::Blocked | ProgramState::Error)
+                        || matches!(
+                            activity.progress,
+                            Some(TerminalProgress::Paused(_) | TerminalProgress::Error(_))
+                        );
                     let stopped = match previous {
-                        _ if running => None,
+                        _ if running || elsewhere => None,
                         Some(p) if p.running => Some(now),
                         Some(p) => p.stopped,
                         None => None,
