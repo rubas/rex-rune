@@ -1044,16 +1044,18 @@ impl ControlState {
     }
 
     /// The sequence cutoff dropped `change` because a layout read or attach answered after
-    /// it was sent. Layouts carry no titles or processes, so read the pane's again.
-    fn reread(&mut self, block: &str, change: &activity::BlockEvent) {
+    /// it was sent. Layouts carry no titles or processes, so read the pane's again; true
+    /// when `change` was one of those.
+    fn reread(&mut self, block: &str, change: &activity::BlockEvent) -> bool {
         let kind = match change {
             activity::BlockEvent::Title { .. } => status_sweep::Kind::Title,
             activity::BlockEvent::Process { .. } => status_sweep::Kind::Process,
-            _ => return,
+            _ => return false,
         };
         if let Some(kinds) = self.asked.get_mut(block) {
             kinds.remove(&kind);
         }
+        true
     }
 
     fn forget_block(&mut self, block: &str) {
@@ -2100,10 +2102,10 @@ async fn handle_event(
     if !state.includes(&event) {
         if event.name == "block_event"
             && let Some((block, change)) = activity::parse_block_event(&event.payload)
+            && state.reread(&block, &change)
         {
-            // A read still out for it may be older than this change.
+            // A read of it still out may be older than this change.
             sweep.live(&block, &change);
-            state.reread(&block, &change);
         }
         return Ok(());
     }
