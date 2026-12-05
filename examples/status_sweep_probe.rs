@@ -1,7 +1,19 @@
 //! Read-only production-worker measurement. Use only with scripts/status-sweep-private.py.
-use rex_rune::connection::{HostCommand, HostConnection};
+use rex_rune::connection::{HostCommand, HostConnection, HostModel, activity::TERMINAL};
 use serde_json::json;
 use std::time::{Duration, Instant};
+
+/// Every terminal pane has a foreground process: the pass's names are in.
+fn named(m: &HostModel) -> bool {
+    m.views
+        .values()
+        .flat_map(|v| &v.windows)
+        .flat_map(|w| &w.layers)
+        .flat_map(|l| &l.blocks)
+        .filter(|b| b.creator_name.as_deref() == Some(TERMINAL))
+        .filter_map(|b| b.block_id.as_ref())
+        .all(|b| m.foreground.contains_key(b))
+}
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -33,6 +45,7 @@ fn main() -> anyhow::Result<()> {
     let start = Instant::now();
     let mut connected = None;
     let mut finished = None;
+    let mut names = None;
     let mut last = Instant::now();
     loop {
         anyhow::ensure!(start.elapsed() < Duration::from_secs(280), "sweep timeout");
@@ -42,16 +55,24 @@ fn main() -> anyhow::Result<()> {
                 connected.get_or_insert_with(Instant::now);
                 if !m.activity_reading && finished.is_none() {
                     anyhow::ensure!(!m.activity_incomplete, "incomplete sweep");
-                    finished = Some(Instant::now());
+                    finished = Some(connected.unwrap().elapsed());
+                }
+                // Names follow the statuses: the pass ends when every pane has them.
+                if let Some(done) = finished
+                    && names.is_none()
+                    && named(&m)
+                {
+                    names = Some(Instant::now());
                     println!(
                         "{}",
-                        json!({"connected_to_finished_ms":connected.unwrap().elapsed().as_secs_f64()*1000.,
+                        json!({"connected_to_finished_ms":done.as_secs_f64()*1000.,
+                        "connected_to_named_ms":connected.unwrap().elapsed().as_secs_f64()*1000.,
                         "sessions":m.sessions.len(), "views":m.views.len()})
                     );
                 }
             }
         }
-        if finished.is_some_and(|at| at.elapsed() >= Duration::from_secs(5)) {
+        if names.is_some_and(|at| at.elapsed() >= Duration::from_secs(5)) {
             break;
         }
         if connected.is_some() && last.elapsed() >= period {
