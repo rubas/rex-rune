@@ -233,7 +233,13 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_size: Option<[f32; 2]>,
     pub interface: interface::InterfaceConfig,
+    /// Tabs leave the toolbar for the sidebar while it is open (Sidebar or By state).
     pub vertical_tabs: bool,
+    /// With `vertical_tabs`, the sidebar lists every terminal by state across hosts instead
+    /// of under its session (By state). Kept apart from `vertical_tabs` so a client that
+    /// predates it still finds its tabs in the sidebar. Read through [`Settings::tab_position`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tabs_by_state: bool,
     pub pane_density: PaneDensity,
     pub pane_header: PaneHeader,
     pub pane_padding: f32,
@@ -317,6 +323,7 @@ impl Default for Settings {
             window_size: None,
             interface: interface::InterfaceConfig::default(),
             vertical_tabs: false,
+            tabs_by_state: false,
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),
             pane_padding: 8.,
@@ -350,7 +357,31 @@ impl Default for Settings {
         }
     }
 }
+/// Where a window's tabs are listed: Settings → Interface → Tab position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabPosition {
+    /// In the toolbar.
+    Top,
+    /// In the sidebar under their sessions, while it is open.
+    Sidebar,
+    /// In the sidebar by state across every host, while it is open.
+    ByState,
+}
+
 impl Settings {
+    pub fn tab_position(&self) -> TabPosition {
+        match (self.vertical_tabs, self.tabs_by_state) {
+            (false, _) => TabPosition::Top,
+            (true, false) => TabPosition::Sidebar,
+            (true, true) => TabPosition::ByState,
+        }
+    }
+
+    pub fn set_tab_position(&mut self, position: TabPosition) {
+        self.vertical_tabs = position != TabPosition::Top;
+        self.tabs_by_state = position == TabPosition::ByState;
+    }
+
     pub fn client_label(&self) -> String {
         self.client_label
             .as_deref()
@@ -1029,6 +1060,7 @@ mod tests {
         assert!(!old.generated_titles);
         assert_eq!(old.font_size, 17.);
         assert!(old.vertical_tabs);
+        assert_eq!(old.tab_position(), TabPosition::Sidebar);
         for generated_titles in [true, false] {
             let settings = Settings {
                 generated_titles,
@@ -1039,6 +1071,31 @@ mod tests {
             let back: Settings = serde_json::from_value(saved).unwrap();
             assert_eq!(back.generated_titles, generated_titles);
         }
+    }
+
+    #[test]
+    fn by_state_keeps_the_tabs_in_the_sidebar_for_clients_that_predate_it() {
+        for (position, vertical, by_state) in [
+            (TabPosition::Top, false, None),
+            (TabPosition::Sidebar, true, None),
+            (TabPosition::ByState, true, Some(true)),
+        ] {
+            let mut settings = Settings::default();
+            settings.set_tab_position(TabPosition::ByState);
+            settings.set_tab_position(position);
+            let saved = serde_json::to_value(&settings).unwrap();
+            assert_eq!(saved["vertical_tabs"], vertical);
+            assert_eq!(
+                saved.get("tabs_by_state").and_then(Value::as_bool),
+                by_state
+            );
+            let back: Settings = serde_json::from_value(saved).unwrap();
+            assert_eq!(back.tab_position(), position);
+        }
+        // By state means nothing once the tabs are back in the toolbar.
+        let top: Settings =
+            serde_json::from_str(r#"{"vertical_tabs":false,"tabs_by_state":true}"#).unwrap();
+        assert_eq!(top.tab_position(), TabPosition::Top);
     }
 
     #[test]

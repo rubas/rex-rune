@@ -56,7 +56,30 @@ pub fn append(
     mode: TabIconColor,
     fade: f32,
 ) -> El {
-    each(parent, key, icons, active, mode, fade, false)
+    let tones = Tones {
+        mode,
+        active,
+        inactive: muted(),
+    };
+    each(parent, key, icons, tones, fade, false)
+}
+
+/// As [`append`], with `inactive` for the colour a glyph off screen takes when the setting
+/// doesn't colour it.
+pub fn append_toned(
+    parent: El,
+    key: &str,
+    icons: &[TabIcon],
+    active: bool,
+    mode: TabIconColor,
+    inactive: u32,
+) -> El {
+    let tones = Tones {
+        mode,
+        active,
+        inactive,
+    };
+    each(parent, key, icons, tones, 1., false)
 }
 
 /// As [`append`], and each glyph returns to its own resting colour while a hover group around
@@ -69,25 +92,38 @@ pub fn append_restoring(
     mode: TabIconColor,
     fade: f32,
 ) -> El {
-    each(parent, key, icons, active, mode, fade, true)
+    let tones = Tones {
+        mode,
+        active,
+        inactive: muted(),
+    };
+    each(parent, key, icons, tones, fade, true)
+}
+
+/// A glyph's resting colour: its own where Use colour for tab icons asks for it, else `INK`
+/// on screen and `inactive` elsewhere.
+#[derive(Clone, Copy)]
+struct Tones {
+    mode: TabIconColor,
+    active: bool,
+    inactive: u32,
 }
 
 fn each(
     mut parent: El,
     key: &str,
     icons: &[TabIcon],
-    active: bool,
-    mode: TabIconColor,
+    tones: Tones,
     fade: f32,
     restore: bool,
 ) -> El {
     for (index, icon) in icons.iter().enumerate() {
-        let rest = if in_color(mode, active, index == 0) {
+        let rest = if in_color(tones.mode, tones.active, index == 0) {
             glyph_tint(icon.icon.tint, palette().dark)
-        } else if active {
+        } else if tones.active {
             ink()
         } else {
-            muted()
+            tones.inactive
         };
         let mut cell = el()
             .key(if index == 0 {

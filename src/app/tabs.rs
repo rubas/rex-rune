@@ -328,7 +328,7 @@ impl Workspace {
             .tab_order(target)
             .map_or((0, 0), |(place, order)| (place, order.len()));
         // The menu is the tab's own, so its rows needn't say "tab" to fit their shortcuts.
-        let (left, right) = if self.sidebar_tabs() {
+        let (left, right) = if self.tabs_in_order_down_the_sidebar() {
             ("Move up", "Move down")
         } else {
             ("Move left", "Move right")
@@ -397,6 +397,10 @@ impl Workspace {
         )
     }
 
+    fn tabs_in_order_down_the_sidebar(&self) -> bool {
+        self.sidebar_tabs() && !self.terminal_list()
+    }
+
     fn mute_label(&self, target: &TabTarget) -> &'static str {
         if self.tab_muted(target.host, &target.window) {
             "Unmute tab"
@@ -406,9 +410,10 @@ impl Workspace {
     }
 
     /// Commands' names for the moves: tabs run left to right in the toolbar and top to
-    /// bottom in the sidebar.
+    /// bottom in the sidebar. A list by state keeps its own order, so there a move is the
+    /// toolbar's.
     fn move_labels(&self) -> (&'static str, &'static str) {
-        if self.sidebar_tabs() {
+        if self.tabs_in_order_down_the_sidebar() {
             ("Move tab up", "Move tab down")
         } else {
             ("Move tab left", "Move tab right")

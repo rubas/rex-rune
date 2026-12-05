@@ -1,12 +1,13 @@
 //! Every terminal of every session, opened or not, with its name, folder, program, state and
 //! how long it has been in that state.
 use super::*;
-use crate::app::terminals::{State, Terminal};
+use crate::app::terminals::{DONE_SHOWN, RUNNING_HOLD, Section, State, Terminal, fold_done};
 use rex_rune::connection::activity::{
-    self, BlockEvent, BlockedKind, ProgramState, StatusRecord, time::Age,
+    self, BlockEvent, BlockedKind, ProgramState, StatusRecord, TerminalProgress, time::Age,
 };
+use rex_rune::settings::TabPosition;
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const SESSIONS: [&str; 3] = ["s", "other", "third"];
 
@@ -263,9 +264,9 @@ fn script(rng: &mut Rng, session: &str, i: usize) -> Vec<(String, BlockEvent)> {
 }
 
 /// What the terminals show, with whether each knows its age and how, but not the clock
-/// readings, which are taken at different times.
+/// readings, which are taken at different times; read once every moment in Running is over.
 fn shown(ws: &Workspace, h: usize) -> Vec<(Terminal, Option<bool>)> {
-    ws.terminals(h, Instant::now())
+    ws.terminals(h, Instant::now() + RUNNING_HOLD)
         .into_iter()
         .map(|mut t| {
             let reported = t.age.take().map(|a| a.reported);
@@ -317,11 +318,34 @@ fn reports_from_several_sessions_and_hosts_in_any_order_end_the_same() {
 }
 
 /// What holds at any moment: one terminal per tab in server order; each named, placed and
-/// stated after what its panes reported last; never an unseen Done in front.
+/// stated after what its panes reported last; never an unseen Done in front; each in the
+/// section its state calls for, and the list by state holding every one of them once.
 fn check(ws: &Workspace, run: usize) {
+    let now = Instant::now();
+    let listed = ws.terminals_by_state(now);
+    let order: Vec<Section> = listed.iter().map(|(s, _)| *s).collect();
+    let mut expected = Section::ALL.to_vec();
+    expected.retain(|s| order.contains(s));
+    assert_eq!(order, expected, "run {run}: sections in order, none empty");
+    assert_eq!(
+        listed.iter().map(|(_, rows)| rows.len()).sum::<usize>(),
+        2 * SESSIONS.len() * 2,
+        "run {run}"
+    );
+    for (section, rows) in &listed {
+        assert!(
+            rows.iter().all(|l| l.terminal.section == *section),
+            "run {run}"
+        );
+        let ages: Vec<Duration> = rows
+            .iter()
+            .map(|l| l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)))
+            .collect();
+        assert!(ages.is_sorted(), "run {run}: newest first in {section:?}");
+    }
     for h in 0..2 {
         let model = &ws.hosts[h].model;
-        let terminals = ws.terminals(h, Instant::now());
+        let terminals = ws.terminals(h, now);
         assert_eq!(terminals.len(), SESSIONS.len() * 2, "run {run}");
         for (n, t) in terminals.iter().enumerate() {
             let (session, i) = (SESSIONS[n / 2], n % 2);
@@ -358,6 +382,392 @@ fn check(ws: &Workspace, run: usize) {
                 State::Idle => fold == ProgramState::Idle,
             };
             assert!(fine, "run {run}: {t:?} over {fold:?}");
+            let held = ws.running_held(h, &t.window, now);
+            let placed = match t.section {
+                Section::NeedsYou => matches!(t.state, State::NeedsYou(_) | State::Error) || t.bell,
+                Section::Running => {
+                    !matches!(t.state, State::NeedsYou(_) | State::Error)
+                        && (t.state == State::Working || t.running || held)
+                }
+                Section::Paused => false,
+                Section::Done => matches!(t.state, State::Done { .. }) && !held,
+                Section::Idle => t.state == State::Idle && !held,
+            };
+            assert!(placed, "run {run}: {t:?} held {held}");
         }
     }
+}
+
+/// A record of `state` on `block` of host `h`, `ago` seconds old at `base`, saying `message`.
+fn record(
+    ws: &mut Workspace,
+    h: usize,
+    block: &str,
+    (state, message): (ProgramState, &str),
+    base: Instant,
+    ago: u64,
+) {
+    let record = StatusRecord {
+        state,
+        msg: (!message.is_empty()).then(|| message.into()),
+        age: Some(Age {
+            observed: base,
+            initial: Duration::from_secs(ago),
+            reported: false,
+        }),
+        ..Default::default()
+    };
+    ws.hosts[h]
+        .model
+        .activity
+        .insert(block.into(), [(String::new(), record)].into());
+}
+
+/// Both hosts listed by state. Host 0, the one on screen, has a question, an error, a run and
+/// three plain shells; host 1 has five finished terminals and a paused one.
+fn by_state() -> (Workspace, Vec<flume::Receiver<HostCommand>>, Instant) {
+    let (mut ws, rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    let base = Instant::now();
+    record(
+        &mut ws,
+        0,
+        "third-0-0",
+        (ProgramState::Blocked, "Run the migration?"),
+        base,
+        300,
+    );
+    record(
+        &mut ws,
+        0,
+        "other-0-1",
+        (ProgramState::Error, "Tests failed"),
+        base,
+        60,
+    );
+    record(
+        &mut ws,
+        0,
+        "third-1-0",
+        (ProgramState::Working, "Compiling"),
+        base,
+        600,
+    );
+    for (block, ago) in [
+        ("s-0-0", 7200),
+        ("s-1-0", 1800),
+        ("other-0-1", 86400),
+        ("other-1-0", 300),
+        ("third-0-0", 3000),
+    ] {
+        record(&mut ws, 1, block, (ProgramState::Done, ""), base, ago);
+    }
+    ws.hosts[1]
+        .model
+        .progress
+        .insert("third-1-0".into(), TerminalProgress::Paused(Some(40)));
+    ws.track_activity(0);
+    ws.track_activity(1);
+    (ws, rx, base)
+}
+
+#[test]
+fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change() {
+    let (mut ws, _rx, base) = by_state();
+    let listed = ws.terminals_by_state(base);
+    let shape: Vec<(Section, Vec<(usize, String)>)> = listed
+        .iter()
+        .map(|(section, rows)| {
+            let rows = rows.iter().map(|l| (l.host, l.terminal.window.clone()));
+            (*section, rows.collect())
+        })
+        .collect();
+    let w = |h: usize, s: &str, i: usize| (h, window_id(s, i));
+    assert_eq!(
+        shape,
+        [
+            (Section::NeedsYou, vec![w(0, "other", 0), w(0, "third", 0)]),
+            // Plain shells have no age, so they keep the server's order.
+            (
+                Section::Idle,
+                vec![w(0, "s", 0), w(0, "s", 1), w(0, "other", 1)]
+            ),
+            (Section::Running, vec![w(0, "third", 1)]),
+            (Section::Paused, vec![w(1, "third", 1)]),
+            (
+                Section::Done,
+                vec![
+                    w(1, "other", 1),
+                    w(1, "s", 1),
+                    w(1, "third", 0),
+                    w(1, "s", 0),
+                    w(1, "other", 0)
+                ]
+            ),
+        ]
+    );
+    assert_eq!(
+        listed[0].1[0].terminal.message.as_deref(),
+        Some("Tests failed")
+    );
+    assert_eq!(
+        Section::ALL.map(Section::bright),
+        [true, true, false, true, false],
+        "what waits for the person is bright, Running and Done are quiet"
+    );
+    // Done shows its newest three and folds the rest, but never the terminal on screen.
+    let done = &listed[4].1;
+    let (shown, folded) = fold_done(done, |_| false);
+    assert_eq!((shown.len(), folded), (DONE_SHOWN, 2));
+    let (shown, folded) = fold_done(done, |l| l.terminal.window == window_id("other", 0));
+    assert_eq!((shown.len(), folded), (DONE_SHOWN + 1, 1));
+    assert_eq!(shown[DONE_SHOWN].terminal.window, window_id("other", 0));
+    // A terminal that shows no activity, muted or with activity in tabs off, waits in Idle.
+    ws.settings.notifications.show_in_tabs = false;
+    let quiet = ws.terminals_by_state(base);
+    assert_eq!(quiet.len(), 1);
+    assert_eq!((quiet[0].0, quiet[0].1.len()), (Section::Idle, 12));
+    // What an offline host said before it dropped is not news.
+    ws.settings.notifications.show_in_tabs = true;
+    ws.hosts[1].model.connected = false;
+    let online = ws.terminals_by_state(base);
+    assert!(
+        online
+            .iter()
+            .all(|(_, rows)| rows.iter().all(|l| l.host == 0))
+    );
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+#[test]
+fn a_terminal_that_stops_running_stays_in_running_for_two_seconds() {
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    let section = |ws: &Workspace, now| find(&ws.terminals(0, now), "other", 1).section;
+    report(&mut ws, 0, "other-1-0", status(ProgramState::Working, None));
+    assert_eq!(section(&ws, Instant::now()), Section::Running);
+    // The run ends out of sight.
+    let stop = Instant::now();
+    ws.hosts[0].model.apply_block_event(
+        "other",
+        "other-1-0".into(),
+        status(ProgramState::Done, None),
+    );
+    ws.track_activity_times_at(0, stop);
+    ws.track_activity(0);
+    assert_eq!(
+        find(&ws.terminals(0, stop), "other", 1).state,
+        State::Done { unseen: true }
+    );
+    assert_eq!(section(&ws, stop + RUNNING_HOLD / 2), Section::Running);
+    assert_eq!(ws.poll_terminal_list(stop), (false, Some(RUNNING_HOLD)));
+    assert_eq!(section(&ws, stop + RUNNING_HOLD), Section::Done);
+    let minute = Duration::from_secs(60);
+    assert_eq!(
+        ws.poll_terminal_list(stop + RUNNING_HOLD),
+        (true, Some(minute - RUNNING_HOLD)),
+        "a redraw when the moment ends, and the next for the ages"
+    );
+    assert_eq!(ws.poll_terminal_list(stop + minute), (true, Some(minute)));
+    // A run that starts again never left Running; one that stops to ask leaves it at once.
+    report(&mut ws, 0, "other-1-0", status(ProgramState::Working, None));
+    report(
+        &mut ws,
+        0,
+        "other-1-0",
+        status(ProgramState::Blocked, Some(BlockedKind::Question)),
+    );
+    assert_eq!(section(&ws, Instant::now()), Section::NeedsYou);
+    // Only the list by state wakes for it.
+    ws.set_tab_position(TabPosition::Sidebar);
+    report(&mut ws, 0, "other-1-0", status(ProgramState::Working, None));
+    report(&mut ws, 0, "other-1-0", status(ProgramState::Idle, None));
+    assert_eq!(ws.poll_terminal_list(Instant::now()).1, None);
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+fn settle(rt: &mut Runtime<Workspace>) {
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+}
+
+/// The keys drawn that start with `prefix`.
+fn keys(rt: &Runtime<Workspace>, prefix: &str) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key.filter(|k| k.starts_with(prefix)))
+        .collect()
+}
+
+#[test]
+fn the_sidebar_lists_terminals_by_state_above_the_machines() {
+    let (ws, rx, _base) = by_state();
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    assert!(!has(&rt, "tab-track"), "the tabs left the toolbar");
+    assert!(keys(&rt, "sidebar-tab:").is_empty(), "no session tree");
+    let top = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key)[1];
+    let heads: Vec<f32> = ["needs-you", "idle", "running", "paused", "done"]
+        .iter()
+        .map(|k| top(&rt, &format!("terminal-section-header:{k}")))
+        .chain([top(&rt, "machines-header")])
+        .collect();
+    assert!(
+        heads.is_sorted(),
+        "Needs you, Idle, Running, Paused, Done, then machines: {heads:?}"
+    );
+    assert_eq!(
+        element_text(&rt, "terminal-section-header:done"),
+        ["Done", "5"]
+    );
+    // Line 2 opens with the machine; Paused keeps only how far along.
+    let paused = format!("1:{}", window_id("third", 1));
+    assert_eq!(
+        element_text(&rt, &format!("terminal-word:{paused}")),
+        ["40%"]
+    );
+    let error = format!("0:{}", window_id("other", 0));
+    assert_eq!(
+        element_text(&rt, &format!("terminal-line2:{error}")),
+        ["test-0 · Tests failed"]
+    );
+    assert_eq!(element_text(&rt, &format!("terminal-age:{error}")), ["1m"]);
+    // Done folds behind Show more.
+    assert_eq!(keys(&rt, "terminal:").len(), 10);
+    click(&mut rt, "terminals-show-more");
+    settle(&mut rt);
+    assert_eq!(keys(&rt, "terminal:").len(), 12);
+    assert_eq!(element_text(&rt, "terminals-show-more"), ["Show less"]);
+    // The machines, with their counts.
+    assert_eq!(element_text(&rt, "machine-count:0"), ["6"]);
+    assert_eq!(element_text(&rt, "machine-count:1"), ["6"]);
+    // A row opens its terminal, on its own host.
+    rx[1].try_iter().count();
+    click(
+        &mut rt,
+        &format!("terminal:1:third:{}", window_id("third", 0)),
+    );
+    let navigated = rx[1].try_iter().any(|c| {
+        matches!(c, HostCommand::Navigate { session, window, .. }
+            if session == "third" && window == Some(window_id("third", 0)))
+    });
+    assert!(navigated, "the row opens its terminal");
+    // A machine's plus starts a session there.
+    click(&mut rt, "machine-new-session:1");
+    assert_eq!(creates(&rx[1]).len(), 1);
+    assert_eq!(rt.state.active, 1);
+    // An offline machine keeps its row, with Retry, and lists no terminals.
+    rt.update(|s, _| s.hosts[0].model.connected = false);
+    settle(&mut rt);
+    assert!(keys(&rt, "terminal:0:").is_empty());
+    assert!(has(&rt, "retry-host:0") && !has(&rt, "machine-new-session:0"));
+    assert!(!has(&rt, "machine-count:0"));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn the_list_by_state_reads_the_sessions_of_collapsed_hosts_too() {
+    let (mut ws, _rx) = fixture();
+    ws.settings.hosts[1].collapsed = true;
+    ws.set_tab_position(TabPosition::Sidebar);
+    ws.sync_prefetch();
+    assert!(ws.hosts[1].prefetch.is_empty(), "a folded host in the tree");
+    ws.set_tab_position(TabPosition::ByState);
+    ws.sync_prefetch();
+    assert_eq!(ws.hosts[1].prefetch.len(), SESSIONS.len());
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+/// The list by state with made-up terminals, at 1024x1180 and twice the scale.
+/// Run individually with REX_TEST_SNAP_DIR; real fonts must not leak into parallel tests.
+#[test]
+fn terminal_list_draw() {
+    let Some(mut camera) = super::pane_verb_tests::Camera::new() else {
+        return;
+    };
+    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let (mut ws, _rx, _base) = by_state();
+    ws.settings.hosts[0].label = "laptop".into();
+    ws.settings.hosts[1].label = "build-server".into();
+    // Every tab keeps the server's name, so its program's title shows.
+    for h in 0..2 {
+        for view in ws.hosts[h].model.views.values_mut() {
+            view.windows[1].label = Some("Window 0000abc1".into());
+        }
+    }
+    for (h, block, name, program, cwd) in [
+        (0, "s-0-0", "Shell", "zsh", "/home/me/src/app"),
+        (0, "s-1-0", "Notes", "nvim", "/home/me/notes"),
+        (
+            0,
+            "other-0-1",
+            "Run the test suite",
+            "cargo",
+            "/home/me/src/app",
+        ),
+        (0, "other-1-0", "Logs", "zsh", "/var/log"),
+        (
+            0,
+            "third-0-0",
+            "Plan the schema change",
+            "claude",
+            "/home/me/src/api",
+        ),
+        (
+            0,
+            "third-1-0",
+            "Fix the parser",
+            "claude",
+            "/home/me/src/parser",
+        ),
+        (1, "s-0-0", "Nightly backup", "zsh", "/srv/backup"),
+        (
+            1,
+            "s-1-0",
+            "Review the release notes",
+            "claude",
+            "/srv/site",
+        ),
+        (1, "other-0-1", "Rotate the logs", "zsh", "/var/log"),
+        (
+            1,
+            "other-1-0",
+            "Rebuild the search index",
+            "claude",
+            "/srv/search",
+        ),
+        (1, "third-0-0", "Resize the images", "zsh", "/srv/media"),
+        (
+            1,
+            "third-1-0",
+            "Upload the archive",
+            "rsync",
+            "/srv/archive",
+        ),
+    ] {
+        report(&mut ws, h, block, process(program, cwd));
+        report(&mut ws, h, block, title(name));
+    }
+    // A new program clears the old one's bar.
+    ws.hosts[1]
+        .model
+        .progress
+        .insert("third-1-0".into(), TerminalProgress::Paused(Some(40)));
+    ws.unseen_done
+        .insert((ws.hosts[1].id, window_id("other", 1)));
+    let size = (1024., 1180.);
+    ws.viewport = [size.0, size.1];
+    let mut rt = Runtime::with_text(
+        ws,
+        crate::app::view,
+        size,
+        Env::new(true, 2.),
+        rune::text::TextSystem::new(fonts.files, fonts.families),
+    );
+    settle(&mut rt);
+    camera.snap(&mut rt, "terminal-list");
+    std::fs::remove_file(&rt.state.settings_path).ok();
 }

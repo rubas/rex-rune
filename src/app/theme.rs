@@ -69,6 +69,14 @@ pub struct Palette {
     /// tint, as the selected row's label is.
     pub match_danger: u32,
     pub match_danger_selected: u32,
+    /// `MUTED` for a sidebar row's second line: a hair brighter where it misses 4.5:1 on the
+    /// sidebar, on a hovered row or on the selected row's fill.
+    pub muted_on_rail: u32,
+    /// A quiet sidebar row's text and icons: [`Self::muted_on_rail`] a step toward the sidebar,
+    /// as far as 4.5:1 (icons 3:1) on the sidebar and on a hovered row allow. Quiet rows are
+    /// never the selected one.
+    pub quiet: u32,
+    pub quiet_icon: u32,
 }
 impl std::ops::Deref for Palette {
     type Target = PaletteSpec;
@@ -100,15 +108,33 @@ pub fn resolved_palette(id: &ChromeTheme, theme: &ResolvedTheme) -> Arc<Palette>
 
 impl Palette {
     fn new(spec: PaletteSpec) -> Self {
-        use rex_rune::color::{over, readable};
+        use rex_rune::color::{over, readable, soften};
         let selection_strength = selection_strength(&spec);
         let selected = over(
             spec.accent,
             spec.popover,
             SELECTION_FILL * selection_strength,
         );
+        // The sidebar's own fill, or a classic palette's faint tint over the ground, and the
+        // same under a hovered row's 5% tint.
+        let rail = if spec.sidebar == spec.ground {
+            over(rail_tint(&spec), spec.ground, 0.025)
+        } else {
+            spec.sidebar
+        };
+        let surfaces = [rail, over(rail_tint(&spec), rail, 0.05)];
+        // The selected row's fill is the weakest ground in light and dark palettes alike.
+        let muted_on_rail = readable(
+            spec.muted,
+            over(rail_tint(&spec), rail, 0.11),
+            spec.ink,
+            4.5,
+        );
         Self {
             selection_strength,
+            muted_on_rail,
+            quiet: soften(muted_on_rail, &surfaces, 0.1, 4.5),
+            quiet_icon: soften(muted_on_rail, &surfaces, 0.34, 3.),
             match_ink: readable(spec.accent, spec.popover, spec.ink, 4.55),
             match_ink_selected: readable(spec.accent, selected, spec.ink, 4.55),
             match_danger: readable(spec.danger, spec.popover, spec.ink, 4.55),
@@ -156,6 +182,15 @@ pub fn ink() -> u32 {
 }
 pub fn muted() -> u32 {
     palette().muted
+}
+pub fn muted_on_rail() -> u32 {
+    palette().muted_on_rail
+}
+pub fn quiet() -> u32 {
+    palette().quiet
+}
+pub fn quiet_icon() -> u32 {
+    palette().quiet_icon
 }
 pub fn accent() -> u32 {
     palette().accent
@@ -264,6 +299,11 @@ pub fn no_presence() -> Transition {
 /// A popover's entrance from its anchor: a little scale and a fade on a gentle spring.
 pub fn pop_in() -> Transition {
     Transition::scale(0.96).springs(SpringPair::new(POP, SNAPPY))
+}
+
+/// The colour `tint` lays over a surface: white on dark chrome, `INK` on light.
+fn rail_tint(spec: &PaletteSpec) -> u32 {
+    if spec.dark { 0xffffff } else { spec.ink }
 }
 
 impl Palette {
@@ -558,12 +598,20 @@ icon!(
     r#"rect x="3.5" y="4.5" width="13" height="11" rx="1.5""#,
     r#"path d="M10 4.5v11""#
 );
-// Tab position: a strip along the top (the sidebar position uses `SIDEBAR`).
+// Tab position: a strip along the top (the sidebar position uses `SIDEBAR`), and a list
+// that sorts itself, most pressing first.
 icon!(
     TABS_TOP,
     "rex-tabs-top",
     r#"rect x="3" y="4" width="14" height="12" rx="3""#,
     r#"path d="M3 8h14""#
+);
+icon!(
+    BY_STATE,
+    "rex-by-state",
+    r#"path d="M4 5.5h12""#,
+    r#"path d="M4 10h8""#,
+    r#"path d="M4 14.5h4""#
 );
 // A muted tab: a bell with a stroke through it.
 icon!(
@@ -653,6 +701,23 @@ mod tests {
             } else {
                 p.sidebar
             };
+            // The list by state's quiet rows still read on the rail and under the pointer.
+            let (hover, selected) = (over(overlay, rail, 0.05), over(overlay, rail, 0.11));
+            for under in [rail, hover, selected] {
+                assert!(contrast(p.muted_on_rail, under) >= 4.5, "{name}: line 2");
+            }
+            assert!(
+                contrast(p.muted, selected) < 4.5 || p.muted_on_rail == p.muted,
+                "{name}: MUTED itself where it reads"
+            );
+            for under in [rail, hover] {
+                assert!(contrast(p.quiet, under) >= 4.5, "{name}: quiet text");
+                assert!(contrast(p.quiet_icon, under) >= 3., "{name}: quiet glyphs");
+                assert!(
+                    contrast(p.quiet, under) <= contrast(p.muted_on_rail, under),
+                    "{name}: quiet is no louder than a bright row's line 2"
+                );
+            }
             let field = p
                 .surface_raised
                 .unwrap_or_else(|| over(overlay, rail, 0.055));

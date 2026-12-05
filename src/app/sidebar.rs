@@ -426,7 +426,9 @@ fn new_session(s: &Workspace, index: usize) -> El {
         )
 }
 
-pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
+/// Hosts and their sessions, with their tabs under them in the Sidebar tab position; and the
+/// list's height for the overflow cues.
+fn sessions(s: &Workspace) -> (El, f32) {
     let mut list = col().key("sidebar-content").px(8.);
     let mut height = 0.;
     for (index, host) in s.hosts.iter().enumerate() {
@@ -495,6 +497,16 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         list = list.child(group.pb(GROUP_GAP));
         height += GROUP_GAP;
     }
+    (list, height)
+}
+
+pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
+    let by_state = s.terminal_list();
+    let (list, height) = if by_state {
+        super::terminal_list::list(s, std::time::Instant::now())
+    } else {
+        sessions(s)
+    };
     let viewport = cx.layout_size("sidebar-list").map_or(0., |[_, h]| h);
     let overflow = viewport > 0. && height > viewport + 1.;
     let width = s.sidebar.width();
@@ -512,13 +524,15 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .rearrange
         .measure_rail(scroller, super::drag::Rail::Sidebar);
     if overflow {
-        scroller = scroller.on_scroll_offset(fx.watch(width, viewport, |offset, max| {
-            if offset < max - 1. {
-                "More sessions and hosts below".into()
-            } else {
-                "Earlier sessions and hosts above".into()
-            }
-        }));
+        scroller =
+            scroller.on_scroll_offset(fx.watch(width, viewport, move |offset, max| {
+                match (offset < max - 1., by_state) {
+                    (true, true) => "More terminals and machines below".into(),
+                    (false, true) => "Earlier terminals above".into(),
+                    (true, false) => "More sessions and hosts below".into(),
+                    (false, false) => "Earlier sessions and hosts above".into(),
+                }
+            }));
     }
     let total: usize = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
     let mut area = col().grow(1.).min_h(0.).child(scroller);
@@ -542,7 +556,14 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 s.picker(true);
                 tx.blur();
             })
-            .child(glyph(&SEARCH, 14., rgb(muted())))
+            // In the list by state the field's words start on the terminals' title edge.
+            .child(if by_state {
+                el().size(15., 15.)
+                    .center()
+                    .child(glyph(&SEARCH, 14., rgb(muted())))
+            } else {
+                glyph(&SEARCH, 14., rgb(muted()))
+            })
             .child(
                 text("Find a session")
                     .font(ui(12.5))
@@ -579,11 +600,12 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .child(
             row()
                 .h(30.)
-                .pl(14.)
-                .pr(6.)
+                // The list by state's title sits on its rows' icon edge, its + over theirs.
+                .pl(if by_state { 18. } else { 14. })
+                .pr(if by_state { 8. } else { 6. })
                 .center_y()
                 .child(
-                    text("Sessions")
+                    text(if by_state { "Terminals" } else { "Sessions" })
                         .font(strong(13.))
                         .color(rgb(ink()))
                         .grow(1.),
@@ -624,13 +646,13 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .child(glyph(&PLUS, 14., rgb(muted())))
                     .child(text("Add host").font(ui(12.)).color(rgb(muted()))),
             )
-            .child(
+            .children((!by_state).then(|| {
                 text(session_count(total))
                     .key("sidebar-session-count")
                     .font(ui(11.))
                     .color(rgb(muted()))
-                    .pr(6.),
-            ),
+                    .pr(6.)
+            })),
     );
     col()
         .key("sidebar")
