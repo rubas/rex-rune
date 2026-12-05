@@ -96,6 +96,8 @@ fn header(key: String, label: &str, count: Option<usize>) -> El {
     let mut header = row()
         .key(key)
         .h(HEADER_ROW)
+        // Capitals sit high in a box that keeps room for descenders: this centres them.
+        .pt(1.)
         .px(10.)
         .gap(SLOT_GAP)
         .center_y()
@@ -337,11 +339,13 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
                     13.,
                     rgb(icon_tone),
                 )))
+                // The name's capitals centre on its icon, as a terminal's title does.
                 .child(
                     text(config.label.clone())
                         .font(ui(12.5))
                         .color(rgb(tone))
                         .truncate()
+                        .pt(2.)
                         .grow(1.)
                         .shrink(),
                 ),
@@ -355,7 +359,9 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
                     if count == 1 { "" } else { "s" }
                 ))
                 .font(medium(10.5))
-                .color(rgb(quiet())),
+                .color(rgb(quiet()))
+                // On the name's baseline.
+                .pt(1.),
         );
     }
     if connected {

@@ -191,10 +191,13 @@ pub fn setting(label: &str, detail: &str, control: El) -> El {
 /// itself is the caller's to narrow ([`segmented_fixed`]).
 pub fn setting_wide(label: &str, detail: &str, control: El) -> El {
     let words = words(label, detail).w(160.);
-    let frame = row_frame(!detail.is_empty()).flex_wrap().gaps(8., 16.);
+    // Under its words, the control keeps as much room above the divider as a last line of
+    // words does: 3.5 pt more below it, and the same above it, which the row gap gives back.
+    // Beside its words the two cancel out.
+    let frame = row_frame(!detail.is_empty()).flex_wrap().gaps(4.5, 16.);
     super::settings_nav::row(label, detail, frame)
         .child(words)
-        .child(row().grow(1.).justify_end().child(control))
+        .child(row().grow(1.).justify_end().py(3.5).child(control))
 }
 
 /// A read-only value in a row's trailing slot.
