@@ -45,7 +45,7 @@ fn blocks(window: &session::Window) -> impl Iterator<Item = &str> + Clone {
         .filter_map(|b| b.block_id.as_deref())
 }
 
-fn focused_block(window: &session::Window) -> Option<&str> {
+pub(super) fn focused_block(window: &session::Window) -> Option<&str> {
     window
         .focused_block_id
         .as_deref()
