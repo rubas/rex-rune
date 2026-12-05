@@ -806,5 +806,9 @@ fn terminal_list_draw() {
     );
     settle(&mut rt);
     camera.snap(&mut rt, "terminal-list");
+    // The same terminals under their sessions, as the Sidebar position lists them.
+    rt.update(|s, _| s.set_tab_position(TabPosition::Sidebar));
+    settle(&mut rt);
+    camera.snap(&mut rt, "terminal-list-sidebar");
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
