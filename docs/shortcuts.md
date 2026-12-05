@@ -125,7 +125,7 @@ Command in Control's place, except these:
 | Ctrl Tab / Ctrl Shift Tab | the same | Next / previous tab across sessions |
 | Shift PageUp / PageDown | the same | Scroll local history |
 
-So ⌘K switches sessions (or finds a terminal in By state), ⇧⌘P opens Commands, ⌘, opens Settings and ⌘= / ⌘− / ⌘0
+So ⌘K switches sessions (or finds a terminal while the sidebar lists them by state), ⇧⌘P opens Commands, ⌘, opens Settings and ⌘= / ⌘− / ⌘0
 zoom.
 
 - **Unbound Command keys** go to the program as Super, for the few programs that
