@@ -110,6 +110,14 @@ status record's id and state.
   sessions with titles, folders, a program and a Needs you report, before and after a
   live change in a session it never opened.
 
+## Left as it was
+
+Status events that the sequence cutoff drops keep master's handling. A status change or
+removal that arrives while a layout read or an attach for its session is out is lost until
+the next report, and a status read still out can bring a removed record back. Reading the
+status again fixes one of these cases and opens others, because `status_sweep::merge` keeps
+live records, so it is left to the status pass's own rules.
+
 ## What the Rex API does not offer
 
 - No batched read. Each terminal costs three requests; one read of a session's panes'
