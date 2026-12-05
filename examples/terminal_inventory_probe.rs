@@ -93,7 +93,7 @@ fn main() -> anyhow::Result<()> {
         loop {
             let m = host.model.lock().expect("host model");
             let named = |b: &str| m.foreground.contains_key(b) || m.programs.contains_key(b);
-            if m.connected && !m.activity_reading && panes(&m).all(named) {
+            if m.connected && !m.activity_reading && !m.names_reading && panes(&m).all(named) {
                 break;
             }
             if Instant::now() >= deadline {

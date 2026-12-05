@@ -456,6 +456,8 @@ pub struct HostModel {
     /// Initial activity coverage on this connection, not a read receipt.
     pub activity_reading: bool,
     pub activity_incomplete: bool,
+    /// The background pass still has terminal titles or processes to read, or reads out.
+    pub names_reading: bool,
     /// The server refused `set_theme` on this connection.
     pub themes_unsupported: bool,
     /// A theme was declared to this server, by `set_theme` or in a new block's layout.
@@ -1039,6 +1041,19 @@ impl ControlState {
     /// Mark a read as asked; false when it already was.
     fn ask(&mut self, kind: status_sweep::Kind, block: &str) -> bool {
         self.asked.entry(block.into()).or_default().insert(kind)
+    }
+
+    /// The sequence cutoff dropped `change` because a layout read or attach answered after
+    /// it was sent. Layouts carry no titles or processes, so read the pane's again.
+    fn reread(&mut self, block: &str, change: &activity::BlockEvent) {
+        let kind = match change {
+            activity::BlockEvent::Title { .. } => status_sweep::Kind::Title,
+            activity::BlockEvent::Process { .. } => status_sweep::Kind::Process,
+            _ => return,
+        };
+        if let Some(kinds) = self.asked.get_mut(block) {
+            kinds.remove(&kind);
+        }
     }
 
     fn forget_block(&mut self, block: &str) {
@@ -2083,6 +2098,11 @@ async fn handle_event(
         }
     }
     if !state.includes(&event) {
+        if event.name == "block_event"
+            && let Some((block, change)) = activity::parse_block_event(&event.payload)
+        {
+            state.reread(&block, &change);
+        }
         return Ok(());
     }
     match event.name.as_str() {
@@ -2664,13 +2684,23 @@ async fn run_host(
                 if !exclusive && state.resume_reads.can_pump() {
                     state.resume_reads.pump(&mut control, shared).await?;
                 }
-                let next = (!exclusive).then(|| status_sweep::next(shared, &state)).flatten();
+                let mut next = (!exclusive).then(|| status_sweep::next(shared, &state)).flatten();
                 let out = sweep.in_flight() + usize::from(prefetch.in_flight());
                 if !exclusive {
                     let reading = next.as_ref().is_some_and(status_sweep::reads_activity)
                         || sweep.statuses_in_flight()
                         || prefetch.in_flight();
-                    status_sweep::coverage(shared, &state, reading);
+                    let naming = next.as_ref().is_some_and(|work| !status_sweep::reads_activity(work))
+                        || sweep.names_in_flight();
+                    status_sweep::coverage(shared, &state, reading, naming);
+                }
+                // A layout the sidebar is waiting for goes before the names.
+                if next.as_ref().is_some_and(|work| !status_sweep::reads_activity(work))
+                    && prefetch
+                        .due(&shared.model.lock().expect("host model"), Instant::now())
+                        .is_some_and(|at| at <= Instant::now())
+                {
+                    next = None;
                 }
                 // A few reads at once, at most one of them a layout; starts stay paced.
                 let room = !exclusive && out < status_sweep::IN_FLIGHT;

@@ -6,6 +6,7 @@
 //! its pace and never runs both slots at once.
 use super::{Client, ControlState, Shared, activity, view_blocks};
 use activity::BlockEvent;
+use rexrs::api::{BlockMethod, terminal};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
@@ -28,13 +29,12 @@ pub(super) enum Kind {
 impl Kind {
     pub(super) const ALL: [Self; 3] = [Self::Status, Self::Title, Self::Process];
 
-    pub(super) fn method(self) -> String {
-        let name = match self {
-            Self::Status => "program_status",
-            Self::Title => "title",
-            Self::Process => "process",
-        };
-        format!("{}.{name}", activity::TERMINAL)
+    pub(super) fn method(self) -> &'static str {
+        match self {
+            Self::Status => terminal::ProgramStatus::NAME,
+            Self::Title => terminal::Title::NAME,
+            Self::Process => terminal::Process::NAME,
+        }
     }
 }
 
@@ -80,7 +80,7 @@ pub(super) fn reads_activity(work: &Work) -> bool {
     matches!(work, Work::View(_) | Work::Read(_, _, Kind::Status))
 }
 
-pub(super) fn coverage(shared: &Shared, state: &ControlState, reading: bool) {
+pub(super) fn coverage(shared: &Shared, state: &ControlState, reading: bool, naming: bool) {
     let incomplete = {
         let m = shared.model.lock().expect("host model");
         m.sessions.iter().any(|s| match m.views.get(&s.session_id) {
@@ -90,12 +90,15 @@ pub(super) fn coverage(shared: &Shared, state: &ControlState, reading: bool) {
     };
     let changed = {
         let m = shared.model.lock().expect("host model");
-        m.activity_reading != reading || m.activity_incomplete != incomplete
+        m.activity_reading != reading
+            || m.activity_incomplete != incomplete
+            || m.names_reading != naming
     };
     if changed {
         shared.update(|m| {
             m.activity_reading = reading;
             m.activity_incomplete = incomplete;
+            m.names_reading = naming;
         });
     }
 }
@@ -231,6 +234,11 @@ impl Reader {
         self.reads.iter().any(|read| read.kind == Kind::Status)
     }
 
+    /// Title or process reads out.
+    pub fn names_in_flight(&self) -> bool {
+        self.reads.iter().any(|read| read.kind != Kind::Status)
+    }
+
     pub(super) fn cancel_block(&mut self, block: &str) {
         self.reads.retain(|read| read.block != block);
     }
@@ -265,7 +273,7 @@ impl Reader {
         let reply = control
             .transport()
             .detach(
-                &kind.method(),
+                kind.method(),
                 json!({"session_id":session,"block_id":block,"args":{}}),
             )
             .await?;

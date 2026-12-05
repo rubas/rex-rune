@@ -86,16 +86,19 @@ impl Workspace {
                 let Some(id) = window.window_id.as_deref() else {
                     continue;
                 };
-                let focused = focused_block(window);
-                let state = State::of(&tab_activity(model, window), self.unseen_on(index, id));
+                let activity = tab_activity(model, window);
+                let state = State::of(&activity, self.unseen_on(index, id));
                 terminals.push(Terminal {
                     session: session.session_id.clone(),
                     window: id.to_owned(),
                     name: tab_name(model, window, generated),
-                    folder: focused.and_then(|b| model.directory_of(b)),
-                    program: focused
-                        .map(|b| PaneProgram::of(model, b))
-                        .unwrap_or_default(),
+                    folder: focused_block(window).and_then(|b| model.directory_of(b)),
+                    // The focused pane's, as the tab's activity has it.
+                    program: PaneProgram {
+                        name: activity.program,
+                        executable: activity.executable,
+                        script: activity.script,
+                    },
                     state,
                     age: self.tab_clock(index, &session.session_id, id, state.timed(), now),
                 });

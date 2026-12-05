@@ -3,16 +3,17 @@ use rex_rune::connection::{HostCommand, HostConnection, HostModel, activity::TER
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-/// Every terminal pane has a foreground process: the pass's names are in.
+/// Every terminal pane has a foreground process and no name read is left: the pass is through.
 fn named(m: &HostModel) -> bool {
-    m.views
-        .values()
-        .flat_map(|v| &v.windows)
-        .flat_map(|w| &w.layers)
-        .flat_map(|l| &l.blocks)
-        .filter(|b| b.creator_name.as_deref() == Some(TERMINAL))
-        .filter_map(|b| b.block_id.as_ref())
-        .all(|b| m.foreground.contains_key(b))
+    !m.names_reading
+        && m.views
+            .values()
+            .flat_map(|v| &v.windows)
+            .flat_map(|w| &w.layers)
+            .flat_map(|l| &l.blocks)
+            .filter(|b| b.creator_name.as_deref() == Some(TERMINAL))
+            .filter_map(|b| b.block_id.as_ref())
+            .all(|b| m.foreground.contains_key(b))
 }
 
 fn main() -> anyhow::Result<()> {

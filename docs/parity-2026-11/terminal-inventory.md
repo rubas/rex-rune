@@ -18,13 +18,20 @@ sidebar that lists each terminal by name. That sidebar is not drawn here.
   name reads are quiet and never count as missing coverage.
 - Same slot, pacing and deadline as the statuses: up to `status_sweep::IN_FLIGHT` (3) reads
   out with the sidebar prefetch, starts 25 ms apart, eight seconds per read. A session a live
-  report arrives for is still read next. The methods stay read-only: `session.view` and the
-  three terminal reads. No attach, data ticket, resize, ownership, theme or input.
+  report arrives for is still read next, and a layout the sidebar retries after a failure
+  goes before the names. The methods stay read-only: `session.view` and the three terminal
+  reads. No attach, data ticket, resize, ownership, theme or input.
+  `HostModel::names_reading` is true while names are left to read or out; the probes wait
+  for it.
 - `ControlState::asked` holds, per pane, which of the three reads this connection has
   asked for, failures included, whether the selected session's reads or the pass asked.
   So no read goes out twice: selecting a session whose panes the pass has read sends only
   `session.attach`, and the pass skips panes the selected session has read.
-  `event_dropped` for a pane clears all three, as it did for the status.
+  `event_dropped` for a pane clears all three, as it did for the status. A title or process
+  event that the sequence cutoff drops, because a layout read or an attach answered after it
+  was sent, makes the pane's read of that kind go out again (`ControlState::reread`).
+  Layouts carry neither, so without this a rename while a session is being opened stayed
+  hidden until the next one.
 - **A read never replaces a newer live title or process.** A reply is handed over while the
   socket is read, so an event right behind it on the wire can be handled first. A live
   title or process event for a pane while its read of that kind is out marks the read
@@ -89,8 +96,9 @@ status record's id and state.
   300 runs, ignoring removals while a read is out in 8, and letting a read replace a live
   record in 39.
 - `status_sweep_tests.rs` and `connection/tests.rs`: the wire order, names after statuses,
-  one read of each kind per pane, and selection sending nothing again. The unit tests pin
-  `next` and which read a live event overtakes.
+  one read of each kind per pane, selection sending nothing again, a rename the attach
+  answers over read again, and a sidebar layout retry going before the names. The unit
+  tests pin `next` and which read a live event overtakes.
 - `terminals_tests.rs`: two hosts and three sessions, with names, folders and programs in
   server order, an unseen Done that clears when its tab is in front, and
   `reports_from_several_sessions_and_hosts_in_any_order_end_the_same` (200 runs).

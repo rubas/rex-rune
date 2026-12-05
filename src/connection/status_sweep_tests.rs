@@ -92,7 +92,7 @@ async fn sweep_selected_first_server_order_once_then_names_and_selection_reads_n
     prefetch(&host, &[OTHER, THIRD]);
     ready.recv().await.unwrap();
     until(&host, |m| {
-        !m.activity_reading && m.activity.len() == 4 && m.programs.len() == 4
+        !m.activity_reading && !m.names_reading && m.activity.len() == 4 && m.programs.len() == 4
     })
     .await;
     {
@@ -476,4 +476,102 @@ async fn three_reads_are_out_at_once_never_four_and_a_removal_goes_to_its_own_pa
     }
     drop(host);
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_name_change_an_attach_answers_over_is_read_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, mut ready) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 13).await;
+        let request = recv(&mut ws).await;
+        reply(&mut ws, &request, 1, boot_with(&[OTHER])).await;
+        let request = prefetched(&mut ws, OTHER).await;
+        reply(&mut ws, &request, 2, terminal_view(OTHER, &["b"])).await;
+        old_status(&mut ws, OTHER, "b").await;
+        metadata(&mut ws, "b").await;
+        sent.send(()).unwrap();
+        // The pane is renamed while the attach is out. The attach answers after the event,
+        // so the client's sequence cutoff drops the event, and its layout has no titles.
+        let request = next(&mut ws).await;
+        assert_eq!(request["method"], "session.attach");
+        for frame in [
+            block_event(3, OTHER, "b", "title_changed", json!({"title":"renamed"})),
+            json!({"type":"response","id":request["id"],"seq":4,
+                "payload":{"client_id":"client:test","view":terminal_view(OTHER, &["b"])}}),
+        ] {
+            ws.feed(Message::Text(frame.to_string().into()))
+                .await
+                .unwrap();
+        }
+        ws.flush().await.unwrap();
+        // So the client asks for that title once more, and for nothing else.
+        let request = next(&mut ws).await;
+        assert_eq!(request["method"], format!("{}.title", activity::TERMINAL));
+        assert_eq!(request["payload"]["block_id"], "b");
+        reply(&mut ws, &request, 5, json!({"title":"renamed"})).await;
+        assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
+    });
+    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+    ready.recv().await.unwrap();
+    until(&host, |m| {
+        m.title("b") == Some("b title") && !m.names_reading
+    })
+    .await;
+    host.commands
+        .send(HostCommand::Select(OTHER.into()))
+        .unwrap();
+    until(&host, |m| m.title("b") == Some("renamed")).await;
+    drop(host);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_layout_the_sidebar_retries_goes_before_the_names() {
+    const PANES: usize = 30;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 13).await;
+        let request = recv(&mut ws).await;
+        reply(&mut ws, &request, 1, boot_with(&[OTHER, THIRD])).await;
+        // The first layout fails, so the sidebar tries it again a second later.
+        let request = prefetched(&mut ws, OTHER).await;
+        send(
+            &mut ws,
+            json!({"type":"response","id":request["id"],
+                "error":{"code":"internal","message":"busy","status":500}}),
+        )
+        .await;
+        let blocks: Vec<String> = (0..PANES).map(|n| format!("p{n}")).collect();
+        let blocks: Vec<&str> = blocks.iter().map(String::as_str).collect();
+        let request = prefetched(&mut ws, THIRD).await;
+        reply(&mut ws, &request, 2, terminal_view(THIRD, &blocks)).await;
+        for block in &blocks {
+            old_status(&mut ws, THIRD, block).await;
+        }
+        // At 25 ms a read, the names take longer than that second: the retry comes first.
+        let mut names = 0;
+        loop {
+            let request = next(&mut ws).await;
+            if request["method"] == "session.view" {
+                assert_eq!(request["payload"]["session_id"], OTHER);
+                break;
+            }
+            assert_eq!(request["payload"]["session_id"], THIRD);
+            reply(&mut ws, &request, 2, json!({})).await;
+            names += 1;
+        }
+        assert!(
+            names < 2 * PANES,
+            "the retry waited for all {names} name reads"
+        );
+    });
+    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+    prefetch(&host, &[OTHER, THIRD]);
+    server.await.unwrap();
+    drop(host);
 }

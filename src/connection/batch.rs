@@ -126,7 +126,7 @@ pub(super) async fn query_activity(
                     input::TIMEOUT
                 };
                 pending.push(
-                    Pending::send(control, (block, kind), &kind.method(), &target, budget).await?,
+                    Pending::send(control, (block, kind), kind.method(), &target, budget).await?,
                 );
             }
         }
