@@ -27,12 +27,12 @@ sidebar that lists each terminal by name. That sidebar is not drawn here.
   asked for, failures included, whether the selected session's reads or the pass asked.
   So no read goes out twice: selecting a session whose panes the pass has read sends only
   `session.attach`, and the pass skips panes the selected session has read.
-  `event_dropped` for a pane clears all three, as it did for the status. A title or process
-  event that the sequence cutoff drops, because a layout read or an attach answered after it
-  was sent, makes the pane's read of that kind go out again (`ControlState::reread`), and a
-  read of that kind still out for the pane is dropped like an overtaken one.
-  Layouts carry neither, so without this a rename while a session is being opened stayed
-  hidden until the next one.
+  `event_dropped` for a pane clears all three, as it did for the status. A status, title or
+  process event that the sequence cutoff drops, because a layout read or an attach answered
+  after it was sent, makes the pane's read of that kind go out again
+  (`ControlState::reread`), and a read of it still out is treated as if the event had
+  arrived live. Layouts carry none of the three, so before this a rename or a cleared
+  Needs you while a session was being opened stayed hidden until the next change.
 - **A read never replaces a newer live title or process.** A reply is handed over while the
   socket is read, so an event right behind it on the wire can be handled first. A live
   title or process event for a pane while its read of that kind is out marks the read
@@ -97,9 +97,9 @@ status record's id and state.
   300 runs, ignoring removals while a read is out in 8, and letting a read replace a live
   record in 39.
 - `status_sweep_tests.rs` and `connection/tests.rs`: the wire order, names after statuses,
-  one read of each kind per pane, selection sending nothing again, a rename the attach
-  answers over read again and kept over an older read that answers later, and a sidebar
-  layout retry going before the names. The unit
+  one read of each kind per pane, selection sending nothing again, a rename and a status
+  removal the attach answers over read again and kept over an older read that answers
+  later, and a sidebar layout retry going before the names. The unit
   tests pin `next` and which read a live event overtakes.
 - `terminals_tests.rs`: two hosts and three sessions, with names, folders and programs in
   server order, an unseen Done that clears when its tab is in front, and
