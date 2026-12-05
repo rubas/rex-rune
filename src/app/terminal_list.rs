@@ -427,6 +427,25 @@ fn word_under(section: Section, t: &Terminal) -> Option<(Cow<'static, str>, u32)
 }
 
 impl Workspace {
+    /// `session.switch` (Ctrl K): where the sidebar lists terminals by state it finds a
+    /// terminal, as the list's find field does; elsewhere it switches session.
+    pub fn switch_or_find(&mut self) {
+        if self.terminal_list() {
+            self.find_terminals();
+        } else {
+            self.picker(true);
+        }
+    }
+
+    /// The session button's help: its key only while that key switches session.
+    pub fn switch_session_help(&self) -> String {
+        if self.terminal_list() {
+            "Switch session".into()
+        } else {
+            self.shortcut_help("Switch session", "session.switch")
+        }
+    }
+
     /// The list's find field: every terminal it lists, Done's folded ones too, under the same
     /// sections and in the same order, opening on the terminal on screen.
     pub fn find_terminals(&mut self) {

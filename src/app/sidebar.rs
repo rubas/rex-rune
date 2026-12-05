@@ -539,8 +539,8 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     if overflow {
         area = area.child(fx.thumb_el());
     }
-    // In the list by state the field finds terminals; the session switcher keeps its
-    // shortcut, which the toolbar's session button names.
+    // In the list by state the field finds terminals, and so does the switcher's key
+    // (`switch_or_find`).
     let (find_key, find_words) = if by_state {
         ("terminal-search", "Find a terminal")
     } else {
@@ -584,13 +584,13 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .shrink(),
             )
             // The switcher's shortcut as it is bound now; nothing when it is unbound.
-            .children((!by_state).then(|| {
+            .child(
                 keycaps(
                     &s.shortcut_chords("session.switch", &serde_json::Value::Null),
                     false,
                 )
-                .key("session-search-keys")
-            })),
+                .key(format!("{find_key}-keys")),
+            ),
     );
     let p = palette();
     let classic_rail = p.sidebar == p.ground;

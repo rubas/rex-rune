@@ -806,7 +806,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::ZoomIn => s.change_ui_scale(1, tx),
         Handler::ZoomOut => s.change_ui_scale(-1, tx),
         Handler::ZoomReset => s.change_ui_scale(0, tx),
-        Handler::SwitchSession => s.picker(true),
+        Handler::SwitchSession => s.switch_or_find(),
         Handler::Activity => {
             if let Some(view) = args["view"].as_str() {
                 s.set_activity_view(if view == "session" {

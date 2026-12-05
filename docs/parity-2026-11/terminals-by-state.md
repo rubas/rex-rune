@@ -39,7 +39,7 @@ starts a session there, and Retry while it is offline. An offline host's termina
 out, because what it said before it dropped is old news. The list reads every host's layouts,
 collapsed or not, since it has no host groups to collapse.
 
-The find field says Find a terminal. It opens a list of every terminal the sidebar lists,
+The find field says Find a terminal, with the keys of Ctrl K, which opens it too. It opens a list of every terminal the sidebar lists,
 Done's folded ones too, under the same sections and in the same order, and starts on the
 terminal on screen. Its rows are Activity rows: glyph, name and the machine with the message
 under it, the word and the age on the right. Typing filters by the name, the machine or the
@@ -82,9 +82,12 @@ an offline host's terminals are left out.
   windows save, so one window's Sidebar never keeps another's By state.
 - **The rows are not drag handles,** because the list orders itself. The tab menu's move rows
   say Move left and Move right, the order the toolbar shows when the sidebar closes.
-- **Find a terminal keeps Ctrl K for Switch session.** The field shows no keys, because no
-  key opens it, and the session switcher stays one key away. Search lights only a match in
-  the name; a match in the machine or the message finds the row without lighting it, as in
+- **Ctrl K finds a terminal in By state.** `session.switch` opens what the find field
+  opens while the list shows (`switch_or_find`), so the field shows its keys, Commands calls
+  the row Find a terminal… and the empty workspace asks for a terminal. The session switcher
+  stays on the toolbar's session button, whose tooltip drops the key. Settings → Shortcuts
+  still names the action Switch session, its name everywhere else. Search lights only a match
+  in the name; a match in the machine or the message finds the row without lighting it, as in
   Switch session.
 - **Settings.** Three 120 pt segments as DESIGN.md asks. The row (`setting_wide`) moves the
   control under its words when they would get less than 160 pt, and in a 640 pt window the
@@ -113,7 +116,9 @@ Quiet is a visible step below line 2 in all 50 palettes.
   machine counts, a row opening its terminal on its own host, the + creating a session, Retry
   for an offline host), collapsed hosts still read, and the find field (every terminal under
   the list's sections, starting on the one on screen, found by name, machine and message, a
-  typed search and a click opening the terminal, Sidebar keeping Find a session and its keys). The event-order property test now also
+  typed search and a click opening the terminal, Ctrl K and the Commands row, Sidebar keeping
+  Find a session, its keys and the switcher on Ctrl K), and the finder keeping the keyboard's
+  row when a hold ends. The event-order property test now also
   checks every terminal's section and the list's order after any interleaving of reports.
 - `settings_tests.rs`: the By state segment picks the position and opens the sidebar;
   `tab_position_settings_draw` checks the labels are whole and the control ends on Pane

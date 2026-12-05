@@ -154,10 +154,7 @@ fn session_button(s: &Workspace) -> El {
             .continuous_corners()
             .hover(tint(0.08))
             .press(tint(0.12))
-            .help(format!(
-                "{session} · {host} · {}",
-                s.shortcut_help("Switch session", "session.switch")
-            ))
+            .help(format!("{session} · {host} · {}", s.switch_session_help()))
             .on_layout(|s: &mut Workspace, r| s.title_session = r)
             .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
                 s.picker(true);

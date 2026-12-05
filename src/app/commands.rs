@@ -522,8 +522,18 @@ impl Workspace {
         let host = &self.settings.hosts[self.active].label;
         let elsewhere = self.session_stop_count() > 1;
         vec![
-            Command::new("session.switch", G, "Switch session…", Intent::Switcher)
-                .keywords("change find go to"),
+            // Its key finds a terminal where the sidebar lists them by state.
+            Command::new(
+                "session.switch",
+                G,
+                if self.terminal_list() {
+                    "Find a terminal…"
+                } else {
+                    "Switch session…"
+                },
+                Intent::Switcher,
+            )
+            .keywords("change find go to"),
             Command::action(
                 super::activity_list::ACTION,
                 G,

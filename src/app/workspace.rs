@@ -1795,7 +1795,7 @@ impl Workspace {
             Intent::ClientAction(name, args) => {
                 super::actions::run(self, name, &args, tx);
             }
-            Intent::Switcher => self.picker(true),
+            Intent::Switcher => self.switch_or_find(),
             Intent::InsertPath(index) => self.insert_path(index, tx),
             Intent::NewSession => self.create_session(self.active, None, tx),
             Intent::CreateOn(host, name) => self.create_session(host, name, tx),

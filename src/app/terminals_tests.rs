@@ -729,8 +729,8 @@ fn the_find_field_of_the_list_by_state_finds_terminals() {
     let (ws, rx, _base) = by_state();
     let mut rt = runtime_at(ws, (1024., 1200.));
     settle(&mut rt);
-    assert!(!has(&rt, "session-search") && !has(&rt, "session-search-keys"));
-    assert_eq!(element_text(&rt, "terminal-search"), ["Find a terminal"]);
+    assert!(!has(&rt, "session-search") && has(&rt, "terminal-search-keys"));
+    assert_eq!(element_text(&rt, "terminal-search")[0], "Find a terminal");
     click(&mut rt, "terminal-search");
     settle(&mut rt);
     let panel = rt.state.panel.as_ref().unwrap();
@@ -780,11 +780,43 @@ fn the_find_field_of_the_list_by_state_finds_terminals() {
         matches!(c, HostCommand::Navigate { session, window, .. }
             if session == "third" && window == Some(window_id("third", 0)))
     }));
+    // Its key, the switcher's, opens it too, and Commands names it so.
+    let ctrl_k = KeyEvent {
+        key: Key::Command('k'),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    };
+    let switch_row = |ws: &Workspace| {
+        let commands = ws.commands();
+        let row = commands.iter().find(|c| c.id == "session.switch").unwrap();
+        row.entry.label.clone()
+    };
+    assert!(rt.state.panel.is_none());
+    rt.key(ctrl_k.clone());
+    settle(&mut rt);
+    let open = |rt: &Runtime<Workspace>, terminals: bool| {
+        rt.state.panel.as_ref().is_some_and(|p| match p.kind {
+            PanelKind::Terminals => terminals,
+            PanelKind::Picker(true) => !terminals,
+            _ => false,
+        })
+    };
+    assert!(open(&rt, true));
+    assert_eq!(switch_row(&rt.state), "Find a terminal…");
+    assert_eq!(rt.state.switch_session_help(), "Switch session");
+    rt.update(|s, tx| s.close_panel(tx));
     // Sidebar keeps the session switcher and its shortcut.
     rt.update(|s, _| s.set_tab_position(TabPosition::Sidebar));
     settle(&mut rt);
     assert_eq!(element_text(&rt, "session-search")[0], "Find a session");
     assert!(has(&rt, "session-search-keys") && !has(&rt, "terminal-search"));
+    rt.key(ctrl_k);
+    settle(&mut rt);
+    assert!(open(&rt, false));
+    assert_eq!(switch_row(&rt.state), "Switch session…");
+    assert_eq!(rt.state.switch_session_help(), "Switch session · Ctrl K");
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
