@@ -15,15 +15,17 @@ Needs you and Idle come first because those terminals wait for the person.
 | Section | A terminal goes here when |
 | --- | --- |
 | Needs you | a program waits for input or reports an error, its progress report failed, or its bell rang out of sight |
+| Paused | its progress report is paused, also while its program reports Working, as the pill then says Paused |
 | Running | a program reports Working or a running progress bar, or stopped doing so less than 2 s ago |
-| Paused | its progress report is paused |
-| Done | a program finished, whether or not it was seen |
+| Done | a program reports Done, or finished out of sight and the terminal hasn't been in front since |
 | Idle | anything else, and every muted terminal, and every terminal while Activity in tabs is off |
 
 Each section starts with its newest change, by the age the Activity list shows (`tab_clock`).
 Terminals without an age, such as plain shells, follow in Rex's order. Done shows its newest
-three, plus the terminal on screen wherever it is, and folds the rest behind Show more. The
-fold is per window and not saved.
+three, every unseen one and the terminal on screen wherever they are, and folds the rest
+behind Show more. The fold is per window and not saved. A program that clears its record when
+it finishes leaves an unseen Done without an age, which sorts last; once seen, it has nothing
+to report and is Idle, as its pill is.
 
 A row has two lines: the program's glyph, the terminal's name and the word its pill would
 show; then the machine, the program's message and the age. Under Paused the word is only the
@@ -46,6 +48,17 @@ collapsed or not, since it has no host groups to collapse.
 - **The word stays on line 1, at the right.** The first mock had it on line 2; the brief
   moved it next to the name, where the pill puts it.
 - **Paused is bright.** A paused transfer usually waits for the person.
+- **Muted terminals say nothing.** A muted terminal, or any while Activity in tabs is off,
+  shows no word, message or age, so nothing it does moves it within Idle.
+- **Ages read back on connecting** are the last report's (`Age::reported`). The row keeps
+  the short form and its tooltip has the Activity list's words, "state may have begun
+  earlier"; "reported 4m" on every row after each reconnect would crowd out the message.
+- **Ctrl Tab keeps the host and session order** in By state, as the list reorders itself
+  while you step. It does step into the tabs of collapsed hosts, which this list shows.
+- **Needs you holds errors too.** The five sections have no Error of their own, so failed
+  runs and failed progress reports wait with the questions. The toolbar chip and the
+  Activity list keep their narrower Needs you, so the chip can say "1 needs you" over a
+  section of two.
 - **The 2 s hold** is `TabTime::stopped`: `track_activity_times_at` records when a tab's
   programs stop running and clears it when they run again. `Section::of` checks trouble and
   questions before the hold, so a run that stops to ask moves to Needs you at once.
@@ -56,6 +69,8 @@ collapsed or not, since it has no host groups to collapse.
   toward the sidebar, and `quiet_icon` up to 34%, while text keeps 4.5:1 and glyphs 3:1 on the
   sidebar and on a hovered row. Quiet rows are never the selected one, since the row on screen
   is always bright.
+- **Two windows, one position.** `tabs_by_state` and `vertical_tabs` merge as one value when
+  windows save, so one window's Sidebar never keeps another's By state.
 - **The rows are not drag handles,** because the list orders itself. The tab menu's move rows
   say Move left and Move right, the order the toolbar shows when the sidebar closes.
 - **Settings.** Three 120 pt segments as DESIGN.md asks. The row (`setting_wide`) moves the
@@ -80,8 +95,8 @@ Quiet is a visible step below line 2 in all 50 palettes.
 ## Checks
 
 - `terminals_tests.rs`: the section order and newest-first order across two hosts, the Done
-  fold with the terminal on screen, muted and Activity off going to Idle, offline hosts left
-  out, the 2 s hold and its wakes, the view (headers in order, the words, line 2, Show more,
+  fold with the terminal on screen and an unseen one, a paused bar over Working, muted and
+  Activity off going to Idle with nothing to say and in Rex's order, offline hosts left out, the 2 s hold and its wakes, the view (headers in order, the words, line 2, Show more,
   machine counts, a row opening its terminal on its own host, the + creating a session, Retry
   for an offline host), and collapsed hosts still read. The event-order property test now also
   checks every terminal's section and the list's order after any interleaving of reports.
@@ -89,6 +104,10 @@ Quiet is a visible step below line 2 in all 50 palettes.
   `tab_position_settings_draw` checks the labels are whole and the control ends on Pane
   density's edge at 1024x700 and 640x480.
 - `command_tests.rs`: List tabs by state and List tabs by session name the change they make.
+- `settings.rs`: `a_window_saving_its_tab_position_writes_all_of_it`, two windows that pick
+  By state and then Sidebar.
+- `navigation_tests.rs`: Ctrl Tab steps into a background session's tabs on a collapsed host
+  in By state, and still not in Sidebar.
 - Captures `terminal_list_draw` and `tab_position_settings_draw`, run individually with
   `REX_TEST_SNAP_DIR`.
 - An aarch64 release build against four real hosts, read-only: the app attached only to a

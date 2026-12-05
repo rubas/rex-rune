@@ -522,11 +522,48 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
     let (shown, folded) = fold_done(done, |l| l.terminal.window == window_id("other", 0));
     assert_eq!((shown.len(), folded), (DONE_SHOWN + 1, 1));
     assert_eq!(shown[DONE_SHOWN].terminal.window, window_id("other", 0));
+    // Nor one whose finish is unseen: its word is news.
+    let mut unseen = done.clone();
+    unseen[3].terminal.state = State::Done { unseen: true };
+    let (shown, folded) = fold_done(&unseen, |_| false);
+    assert_eq!((shown.len(), folded), (DONE_SHOWN + 1, 1));
+    assert_eq!(shown[DONE_SHOWN].terminal.window, window_id("s", 0));
+    // A paused bar says Paused, also while its program reports Working, and doesn't run.
+    ws.hosts[0]
+        .model
+        .progress
+        .insert("third-1-0".into(), TerminalProgress::Paused(Some(70)));
+    ws.track_activity(0);
+    let paused = find(&ws.terminals(0, base), "third", 1).clone();
+    assert_eq!(paused.state, State::Working);
+    assert_eq!((paused.section, paused.running), (Section::Paused, false));
+    ws.hosts[0].model.progress.remove("third-1-0");
+    ws.track_activity(0);
     // A terminal that shows no activity, muted or with activity in tabs off, waits in Idle.
     ws.settings.notifications.show_in_tabs = false;
     let quiet = ws.terminals_by_state(base);
     assert_eq!(quiet.len(), 1);
     assert_eq!((quiet[0].0, quiet[0].1.len()), (Section::Idle, 12));
+    // They say nothing, so nothing they did orders them either.
+    assert!(quiet[0].1.iter().all(|l| {
+        let t = &l.terminal;
+        (t.word.is_none(), t.message.is_none(), t.age.is_none()) == (true, true, true)
+    }));
+    let server: Vec<_> = (0..2)
+        .flat_map(|h| {
+            ws.terminals(h, base)
+                .into_iter()
+                .map(move |t| (h, t.window))
+        })
+        .collect();
+    assert_eq!(
+        quiet[0]
+            .1
+            .iter()
+            .map(|l| (l.host, l.terminal.window.clone()))
+            .collect::<Vec<_>>(),
+        server
+    );
     // What an offline host said before it dropped is not news.
     ws.settings.notifications.show_in_tabs = true;
     ws.hosts[1].model.connected = false;

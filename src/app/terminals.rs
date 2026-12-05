@@ -53,7 +53,7 @@ impl State {
     }
 
     /// The state the tab's clock times ([`Workspace::tab_clock`]).
-    fn timed(self) -> ProgramState {
+    pub(super) fn timed(self) -> ProgramState {
         match self {
             Self::NeedsYou(_) => ProgramState::Blocked,
             Self::Error => ProgramState::Error,
@@ -64,14 +64,15 @@ impl State {
     }
 }
 
-/// Whether a tab's programs run: one reports Working, or a progress bar that isn't paused
-/// or failed.
+/// Whether a tab's programs run: a progress bar that isn't paused or failed, or without
+/// one, a program that reports Working. A paused bar wins over Working, as the tab's word
+/// says Paused then.
 pub fn running(activity: &TabActivity) -> bool {
-    activity.state == ProgramState::Working
-        || matches!(
-            activity.progress,
-            Some(TerminalProgress::Set(_) | TerminalProgress::Indeterminate)
-        )
+    match activity.progress {
+        Some(TerminalProgress::Set(_) | TerminalProgress::Indeterminate) => true,
+        Some(TerminalProgress::Paused(_) | TerminalProgress::Error(_)) => false,
+        None => activity.state == ProgramState::Working,
+    }
 }
 
 /// The list's sections, in the order it shows them: what waits for the person first.
@@ -121,9 +122,9 @@ impl Section {
         match terminal.state {
             State::NeedsYou(_) | State::Error => Self::NeedsYou,
             _ if terminal.bell || matches!(terminal.progress, Some(Error(_))) => Self::NeedsYou,
+            _ if matches!(terminal.progress, Some(Paused(_))) => Self::Paused,
             State::Working => Self::Running,
             _ if terminal.running || held => Self::Running,
-            _ if matches!(terminal.progress, Some(Paused(_))) => Self::Paused,
             State::Done { .. } => Self::Done,
             State::Idle => Self::Idle,
         }
@@ -170,29 +171,34 @@ pub struct Listed {
 /// The list's sections in order, without empty ones: in each, the newest change first by the
 /// age Rex Rune shows; a terminal without one (a plain shell) goes last, in Rex's own order.
 pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
-    Section::ALL
+    let mut sections = Section::ALL.map(|section| (section, Vec::new()));
+    for listed in terminals {
+        // ALL is in declaration order.
+        sections[listed.terminal.section as usize].1.push(listed);
+    }
+    sections
         .into_iter()
-        .filter_map(|section| {
-            let mut rows: Vec<Listed> = terminals
-                .iter()
-                .filter(|l| l.terminal.section == section)
-                .cloned()
-                .collect();
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(section, mut rows)| {
             // Stable, so equal ages and unknown ones keep the server's order.
             rows.sort_by_key(|l| l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)));
-            (!rows.is_empty()).then_some((section, rows))
+            (section, rows)
         })
         .collect()
 }
 
-/// The Done terminals a folded list shows: the newest [`DONE_SHOWN`], and the one on screen
-/// wherever it is, so the list never loses the terminal in front. Returns them with how many
-/// stay behind Show more.
+/// The Done terminals a folded list shows: the newest [`DONE_SHOWN`], the one on screen
+/// wherever it is, so the list never loses the terminal in front, and every unseen one, whose
+/// word is news. Returns them with how many stay behind Show more.
 pub fn fold_done(rows: &[Listed], on_screen: impl Fn(&Listed) -> bool) -> (Vec<&Listed>, usize) {
     let shown: Vec<&Listed> = rows
         .iter()
         .enumerate()
-        .filter(|(i, l)| *i < DONE_SHOWN || on_screen(l))
+        .filter(|(i, l)| {
+            *i < DONE_SHOWN
+                || on_screen(l)
+                || matches!(l.terminal.state, State::Done { unseen: true })
+        })
         .map(|(_, l)| l)
         .collect();
     let folded = rows.len() - shown.len();
@@ -232,9 +238,13 @@ impl Workspace {
                         script: activity.script.clone(),
                     },
                     state,
-                    age: self.tab_clock(index, &session.session_id, id, state.timed(), now),
+                    // A muted terminal, or any while Activity in tabs is off, says nothing: no
+                    // message and no age, which would also order it among the others.
+                    age: shown
+                        .then(|| self.tab_clock(index, &session.session_id, id, state.timed(), now))
+                        .flatten(),
                     running: running(&activity),
-                    message: activity.msg,
+                    message: activity.msg.filter(|_| shown),
                     progress: activity.progress,
                     bell,
                     shown,

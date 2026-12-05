@@ -4,7 +4,7 @@
 //! itself, so its rows are not drag handles.
 use super::{
     activity::tab_programs,
-    activity_list::short_elapsed,
+    activity_list::{elapsed, short_elapsed},
     panel::Intent,
     tab_icons,
     tabs::{TabAction, muted_mark, target_ring},
@@ -59,19 +59,25 @@ pub fn list(s: &Workspace, now: Instant) -> (El, f32) {
                 Some(rows.len()),
             ));
         height += HEADER_ROW;
-        let (newest, folded) = fold_done(&rows, |l| {
-            s.tab_in_front(l.host, &l.terminal.session, &l.terminal.window)
-        });
-        let rows: Vec<&Listed> = if section != Section::Done || s.done_unfolded {
-            rows.iter().collect()
-        } else {
-            newest
+        let (shown, more) = match section {
+            Section::Done => {
+                let (newest, folded) = fold_done(&rows, |l| {
+                    s.tab_in_front(l.host, &l.terminal.session, &l.terminal.window)
+                });
+                let shown = if s.done_unfolded {
+                    rows.iter().collect()
+                } else {
+                    newest
+                };
+                (shown, folded > 0)
+            }
+            _ => (rows.iter().collect::<Vec<_>>(), false),
         };
-        for listed in rows {
+        for listed in shown {
             group = group.child(terminal_row(s, listed, section, now));
             height += TERMINAL_GAP + TERMINAL_ROW;
         }
-        if section == Section::Done && folded > 0 {
+        if more {
             group = group.child(show_more(s.done_unfolded));
             height += TERMINAL_GAP + HEADER_ROW;
         }
@@ -205,9 +211,12 @@ fn terminal_row(s: &Workspace, listed: &Listed, section: Section, now: Instant) 
                 .min_w(0.),
         );
     if let Some(age) = t.age {
+        // Short, as the corner of an Activity row; its tooltip says, as that row does, when
+        // the age is only the last report's and the state may have begun earlier.
         second = second.child(
             text(short_elapsed(age, now))
                 .key(format!("terminal-age:{id}"))
+                .help(elapsed(age, t.state.timed(), now).label)
                 .font(ui(11.))
                 .color(rgb(line)),
         );

@@ -566,6 +566,20 @@ fn merge_settings(
         }
     }
     merge_object(disk, &base, &next);
+    // The tab position is one choice in two keys: a window that changed it writes both, or
+    // another window's By state would outlive this window's Sidebar.
+    const TAB_POSITION: [&str; 2] = ["vertical_tabs", "tabs_by_state"];
+    if TAB_POSITION
+        .iter()
+        .any(|key| base.get(*key) != next.get(*key))
+    {
+        for key in TAB_POSITION {
+            match next.get(key) {
+                Some(value) => disk.insert(key.to_owned(), value.clone()),
+                None => disk.remove(key),
+            };
+        }
+    }
     // History off anywhere means none on disk, whoever turned it off and whatever a stale
     // window still holds.
     if disk
@@ -1627,6 +1641,33 @@ mod tests {
             endpoints,
             [E2],
             "the removed host with its old consent stays gone"
+        );
+    }
+
+    #[test]
+    fn a_window_saving_its_tab_position_writes_all_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        Settings::default().save(&path).unwrap();
+        let mut by_state = Settings::load(&path).unwrap();
+        let mut sidebar = Settings::load(&path).unwrap();
+        by_state.set_tab_position(TabPosition::ByState);
+        by_state.save_merged(&path).unwrap();
+        sidebar.set_tab_position(TabPosition::Sidebar);
+        sidebar.save_merged(&path).unwrap();
+        assert_eq!(
+            Settings::load(&path).unwrap().tab_position(),
+            TabPosition::Sidebar,
+            "the last window's choice, not a mix of both"
+        );
+        // A window that left the position alone keeps the other's.
+        let mut other = Settings::load(&path).unwrap();
+        by_state.save_merged(&path).unwrap();
+        other.font_size = 19.;
+        other.save_merged(&path).unwrap();
+        assert_eq!(
+            Settings::load(&path).unwrap().tab_position(),
+            TabPosition::Sidebar
         );
     }
 

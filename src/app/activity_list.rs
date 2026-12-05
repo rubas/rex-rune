@@ -236,7 +236,9 @@ impl Workspace {
         if aged {
             *minute = now + Duration::from_secs(60);
         }
-        let next = self.running_hold_ends.map_or(*minute, |end| end.min(*minute));
+        let next = self
+            .running_hold_ends
+            .map_or(*minute, |end| end.min(*minute));
         (held || aged, Some(next.saturating_duration_since(now)))
     }
 

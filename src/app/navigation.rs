@@ -425,7 +425,8 @@ impl Workspace {
             // A layout read in the background for activity is not a session the person
             // opened: it stays one stop unless its tabs are listed in the sidebar, so
             // stepping never changes the active tab of a session they have not been in.
-            let listed = listing && !self.settings.hosts[index].collapsed;
+            // The list by state shows collapsed hosts' tabs too.
+            let listed = listing && (self.terminal_list() || !self.settings.hosts[index].collapsed);
             for session in &host.model.sessions {
                 let stepped = listed || !host.model.background_views.contains(&session.session_id);
                 if let Some(view) = host
