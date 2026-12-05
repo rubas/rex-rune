@@ -479,7 +479,7 @@ async fn three_reads_are_out_at_once_never_four_and_a_removal_goes_to_its_own_pa
 }
 
 #[tokio::test]
-async fn a_name_change_an_attach_answers_over_is_read_again() {
+async fn a_name_change_an_attach_answers_over_is_read_again_and_wins_over_an_older_read() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sent, mut ready) = tokio::sync::mpsc::unbounded_channel();
@@ -491,7 +491,18 @@ async fn a_name_change_an_attach_answers_over_is_read_again() {
         let request = prefetched(&mut ws, OTHER).await;
         reply(&mut ws, &request, 2, terminal_view(OTHER, &["b"])).await;
         old_status(&mut ws, OTHER, "b").await;
-        metadata(&mut ws, "b").await;
+        // The pass's title read stays out; its process read answers.
+        let old = next(&mut ws).await;
+        assert_eq!(old["method"], format!("{}.title", activity::TERMINAL));
+        let request = next(&mut ws).await;
+        assert_eq!(request["method"], format!("{}.process", activity::TERMINAL));
+        reply(
+            &mut ws,
+            &request,
+            2,
+            json!({"foreground":{"pid":7,"name":"cargo"}}),
+        )
+        .await;
         sent.send(()).unwrap();
         // The pane is renamed while the attach is out. The attach answers after the event,
         // so the client's sequence cutoff drops the event, and its layout has no titles.
@@ -512,18 +523,24 @@ async fn a_name_change_an_attach_answers_over_is_read_again() {
         assert_eq!(request["method"], format!("{}.title", activity::TERMINAL));
         assert_eq!(request["payload"]["block_id"], "b");
         reply(&mut ws, &request, 5, json!({"title":"renamed"})).await;
+        // The older read answers last, with the name from before.
+        reply(&mut ws, &old, 2, json!({"title":"before"})).await;
+        sent.send(()).unwrap();
         assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
     });
     let host = HostConnection::spawn(endpoint, None, None, None, false, None);
     ready.recv().await.unwrap();
-    until(&host, |m| {
-        m.title("b") == Some("b title") && !m.names_reading
-    })
-    .await;
+    until(&host, |m| m.programs.contains_key("b")).await;
     host.commands
         .send(HostCommand::Select(OTHER.into()))
         .unwrap();
-    until(&host, |m| m.title("b") == Some("renamed")).await;
+    ready.recv().await.unwrap();
+    until(&host, |m| {
+        m.title("b") == Some("renamed") && !m.names_reading
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(host.model.lock().unwrap().title("b"), Some("renamed"));
     drop(host);
     server.await.unwrap();
 }

@@ -2101,6 +2101,8 @@ async fn handle_event(
         if event.name == "block_event"
             && let Some((block, change)) = activity::parse_block_event(&event.payload)
         {
+            // A read still out for it may be older than this change.
+            sweep.live(&block, &change);
             state.reread(&block, &change);
         }
         return Ok(());

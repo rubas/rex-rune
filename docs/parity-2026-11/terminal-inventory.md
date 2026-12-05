@@ -29,7 +29,8 @@ sidebar that lists each terminal by name. That sidebar is not drawn here.
   `session.attach`, and the pass skips panes the selected session has read.
   `event_dropped` for a pane clears all three, as it did for the status. A title or process
   event that the sequence cutoff drops, because a layout read or an attach answered after it
-  was sent, makes the pane's read of that kind go out again (`ControlState::reread`).
+  was sent, makes the pane's read of that kind go out again (`ControlState::reread`), and a
+  read of that kind still out for the pane is dropped like an overtaken one.
   Layouts carry neither, so without this a rename while a session is being opened stayed
   hidden until the next one.
 - **A read never replaces a newer live title or process.** A reply is handed over while the
@@ -97,7 +98,8 @@ status record's id and state.
   record in 39.
 - `status_sweep_tests.rs` and `connection/tests.rs`: the wire order, names after statuses,
   one read of each kind per pane, selection sending nothing again, a rename the attach
-  answers over read again, and a sidebar layout retry going before the names. The unit
+  answers over read again and kept over an older read that answers later, and a sidebar
+  layout retry going before the names. The unit
   tests pin `next` and which read a live event overtakes.
 - `terminals_tests.rs`: two hosts and three sessions, with names, folders and programs in
   server order, an unseen Done that clears when its tab is in front, and
