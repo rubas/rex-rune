@@ -1,5 +1,6 @@
 //! Selected-session reads and theme declarations, at most eight blocks per round.
 use super::*;
+use status_sweep::Kind;
 use std::{future::Future, pin::Pin, task::Poll};
 use tokio::{sync::oneshot, time::Sleep};
 
@@ -106,31 +107,31 @@ pub(super) async fn query_activity(
         (
             session,
             view_blocks(view)
-                .filter(|b| !state.queried.contains(b))
+                .filter(|b| Kind::ALL.into_iter().any(|kind| !state.asked(kind, b)))
                 .collect::<Vec<_>>(),
         )
     };
     for chunk in blocks.chunks(BLOCKS) {
         let mut pending = Vec::new();
         for block in chunk {
-            state.queried.insert(block.clone());
             let target = json!({"session_id":session,"block_id":block,"args":{}});
-            for name in ["program_status", "title", "process"] {
-                if name == "program_status" && !state.status_queried.insert(block.clone()) {
+            for kind in Kind::ALL {
+                // The background pass may have asked already; its reply comes there.
+                if !state.ask(kind, block) {
                     continue;
                 }
-                let method = format!("{}.{name}", activity::TERMINAL);
-                let budget = if name == "process" {
+                let budget = if kind == Kind::Process {
                     Duration::from_secs(1)
                 } else {
                     input::TIMEOUT
                 };
-                pending
-                    .push(Pending::send(control, (block, name), &method, &target, budget).await?);
+                pending.push(
+                    Pending::send(control, (block, kind), &kind.method(), &target, budget).await?,
+                );
             }
         }
         while !pending.is_empty() {
-            let ((block, name), text) = next(&mut pending, control, shared, state, events).await?;
+            let ((block, kind), text) = next(&mut pending, control, shared, state, events).await?;
             let reply = match text
                 .as_deref()
                 .map(transport::detached_result::<Value>)
@@ -142,14 +143,19 @@ pub(super) async fn query_activity(
             if invalidated(state, events, &session, block) {
                 continue;
             }
-            match (name, reply) {
-                ("program_status", reply) => {
-                    status_sweep::record(shared, state, &session, block, reply, &HashSet::new())
-                }
-                ("title", Some(v)) => {
+            match (kind, reply) {
+                (Kind::Status, reply) => status_sweep::record_status(
+                    shared,
+                    state,
+                    &session,
+                    block,
+                    reply,
+                    &HashSet::new(),
+                ),
+                (Kind::Title, Some(v)) => {
                     shared.block_event(&session, block.clone(), activity::parse_title(&v))
                 }
-                ("process", Some(v)) => shared.update(|m| {
+                (Kind::Process, Some(v)) => shared.update(|m| {
                     m.apply_block_event(&session, block.clone(), activity::parse_process(&v))
                 }),
                 _ => {}

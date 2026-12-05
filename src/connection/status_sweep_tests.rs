@@ -28,6 +28,8 @@ async fn old_status(ws: &mut WebSocketStream<TcpStream>, session: &str, block: &
     )
     .await;
 }
+/// A pane's title and process reads, answered with its own title, and `cargo` running in a
+/// folder named after it.
 async fn metadata(ws: &mut WebSocketStream<TcpStream>, block: &str) {
     for method in ["title", "process"] {
         let request = next(ws).await;
@@ -36,12 +38,18 @@ async fn metadata(ws: &mut WebSocketStream<TcpStream>, block: &str) {
             format!("{}.{method}", activity::TERMINAL)
         );
         assert_eq!(request["payload"]["block_id"], block);
-        reply(ws, &request, 2, json!({})).await;
+        let answer = if method == "title" {
+            json!({"title":format!("{block} title"),"owner":{"pid":7}})
+        } else {
+            json!({"foreground":{"pid":7,"name":"cargo","cwd":format!("/work/{block}")},
+                "child":{"pid":1,"name":"zsh"}})
+        };
+        reply(ws, &request, 2, answer).await;
     }
 }
 
 #[tokio::test]
-async fn sweep_selected_first_server_order_once_and_selection_only_adds_metadata() {
+async fn sweep_selected_first_server_order_once_then_names_and_selection_reads_nothing_again() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sent, mut ready) = tokio::sync::mpsc::unbounded_channel();
@@ -62,8 +70,12 @@ async fn sweep_selected_first_server_order_once_and_selection_only_adds_metadata
                 old_status(&mut ws, session, block).await;
             }
         }
+        // Then every pane's names, in the same order, still without attaching.
+        for block in ["b", "c", "d"] {
+            metadata(&mut ws, block).await;
+        }
         sent.send(()).unwrap();
-        // Selection still attaches, but must not query status twice.
+        // Selection still attaches, but reads nothing the pass already asked for.
         let request = next(&mut ws).await;
         assert_eq!(request["method"], "session.attach");
         reply(
@@ -73,18 +85,25 @@ async fn sweep_selected_first_server_order_once_and_selection_only_adds_metadata
             json!({"client_id":"client:test", "view":terminal_view(OTHER, &["b", "c"])}),
         )
         .await;
-        metadata(&mut ws, "b").await;
-        metadata(&mut ws, "c").await;
         sent.send(()).unwrap();
         assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
     });
     let host = HostConnection::spawn(endpoint, None, None, None, false, None);
     prefetch(&host, &[OTHER, THIRD]);
     ready.recv().await.unwrap();
-    until(&host, |m| !m.activity_reading && m.activity.len() == 4).await;
+    until(&host, |m| {
+        !m.activity_reading && m.activity.len() == 4 && m.programs.len() == 4
+    })
+    .await;
     {
         let m = host.model.lock().unwrap();
         assert!(!m.activity_incomplete);
+        // Sessions this client never opened are named like the one it did.
+        for block in ["front", "b", "c", "d"] {
+            assert_eq!(m.title(block), Some(format!("{block} title").as_str()));
+            assert_eq!(m.programs[block], "cargo");
+            assert_eq!(m.directory_of(block), Some(format!("/work/{block}")));
+        }
         assert_eq!(m.selected.as_deref(), Some(SESSION));
         assert!(
             m.activity
@@ -161,8 +180,20 @@ async fn sweep_refusals_are_not_retried_and_slow_status_does_not_block_commands(
             }
         }
         reply(&mut ws, &slow, 4, json!({"records":[]})).await;
+        let refuse = |request: &Value| json!({"type":"response","id":request["id"],"error":{"code":"not_supported","message":"no","status":400}});
         for request in [refused.unwrap(), third.unwrap()] {
-            send(&mut ws, json!({"type":"response","id":request["id"],"error":{"code":"not_supported","message":"no","status":400}})).await;
+            send(&mut ws, refuse(&request)).await;
+        }
+        // Names follow, once each, and a refused one is not retried either.
+        metadata(&mut ws, "slow").await;
+        for method in ["title", "process"] {
+            let request = next(&mut ws).await;
+            assert_eq!(
+                request["method"],
+                format!("{}.{method}", activity::TERMINAL)
+            );
+            assert_eq!(request["payload"]["block_id"], "refused");
+            send(&mut ws, refuse(&request)).await;
         }
         sent.send(()).unwrap();
         // A later ordinary command does not restart either failed sweep read.
@@ -203,6 +234,7 @@ async fn sweep_new_panes_and_sessions_join_once_and_reconnect_restarts_one_pass(
             let request = prefetched(&mut ws, OTHER).await;
             reply(&mut ws, &request, 2, terminal_view(OTHER, &["b"])).await;
             old_status(&mut ws, OTHER, "b").await;
+            metadata(&mut ws, "b").await;
             if connection == 0 {
                 send(&mut ws, json!({"type":"event","seq":5,"payload":{"type":"session_event","payload":{
                     "session_id":OTHER,"event":{"type":"session_view_changed","payload":{"revision":2}}}}})).await;
@@ -212,6 +244,7 @@ async fn sweep_new_panes_and_sessions_join_once_and_reconnect_restarts_one_pass(
                 view["revision"] = json!(2);
                 reply(&mut ws, &request, 6, view).await;
                 old_status(&mut ws, OTHER, "new-pane").await;
+                metadata(&mut ws, "new-pane").await;
                 send(&mut ws, json!({"type":"event","seq":7,"payload":{"type":"session_created","payload":{"session_id":NEW}}})).await;
                 let request = next(&mut ws).await;
                 assert_eq!(request["method"], "session.attach_all");
@@ -225,6 +258,7 @@ async fn sweep_new_panes_and_sessions_join_once_and_reconnect_restarts_one_pass(
                 let request = prefetched(&mut ws, NEW).await;
                 reply(&mut ws, &request, 9, terminal_view(NEW, &["new-session"])).await;
                 old_status(&mut ws, NEW, "new-session").await;
+                metadata(&mut ws, "new-session").await;
                 assert!(!matches!(ws.next().await, Some(Ok(Message::Text(_)))));
             } else {
                 assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
@@ -233,17 +267,18 @@ async fn sweep_new_panes_and_sessions_join_once_and_reconnect_restarts_one_pass(
     });
     let host = HostConnection::spawn(endpoint, None, None, None, false, None);
     until(&host, |m| {
-        !m.activity_reading && m.activity.contains_key("new-session")
+        !m.activity_reading && m.programs.contains_key("new-session")
     })
     .await;
     host.commands.send(HostCommand::Reconnect).unwrap();
     until(&host, |m| !m.connected).await;
     host.commands.send(HostCommand::Reconnect).unwrap();
     until(&host, |m| {
-        m.connection_epoch == 2 && !m.activity_reading && m.activity.contains_key("b")
+        m.connection_epoch == 2 && !m.activity_reading && m.programs.contains_key("b")
     })
     .await;
     assert_eq!(host.model.lock().unwrap().activity.len(), 1);
+    assert_eq!(host.model.lock().unwrap().programs.len(), 1);
     // What was read belongs to its connection: only this connection's one read remains.
     assert_eq!(
         host.model.lock().unwrap().status_read,
@@ -284,11 +319,12 @@ async fn a_record_removed_while_its_read_was_out_is_not_brought_back() {
                 .unwrap();
         }
         ws.flush().await.unwrap();
+        metadata(&mut ws, "b").await;
         assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
     });
     let host = HostConnection::spawn(endpoint, None, None, None, false, None);
     until(&host, |m| {
-        m.views.contains_key(OTHER) && !m.activity_reading
+        m.views.contains_key(OTHER) && !m.activity_reading && m.programs.contains_key("b")
     })
     .await;
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -344,11 +380,13 @@ async fn a_live_report_for_an_unreached_session_reads_its_layout_next_and_stays_
             json!({"records":[{"id":"","state":"working"}]}),
         )
         .await;
+        metadata(&mut ws, "b").await;
+        metadata(&mut ws, "z").await;
         assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
     });
     let host = HostConnection::spawn(endpoint, None, None, None, false, None);
     until(&host, |m| {
-        m.views.contains_key(OTHER) && m.views.contains_key(THIRD) && !m.activity_reading
+        m.views.contains_key(THIRD) && !m.activity_reading && m.programs.len() == 2
     })
     .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -408,11 +446,15 @@ async fn three_reads_are_out_at_once_never_four_and_a_removal_goes_to_its_own_pa
         let d = status(&mut ws, OTHER, "d").await;
         reply(&mut ws, &d, 6, json!({"records":[]})).await;
         reply(&mut ws, &a, 7, blocked).await;
+        // Names wait for every status, and for room like any read.
+        for block in ["a", "b", "c", "d"] {
+            metadata(&mut ws, block).await;
+        }
         assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
     });
     let host = HostConnection::spawn(endpoint, None, None, None, false, None);
     until(&host, |m| {
-        m.views.contains_key(OTHER) && !m.activity_reading
+        m.views.contains_key(OTHER) && !m.activity_reading && m.programs.len() == 4
     })
     .await;
     tokio::time::sleep(Duration::from_millis(100)).await;

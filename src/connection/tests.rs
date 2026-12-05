@@ -38,6 +38,8 @@ mod session_close_tests;
 #[cfg(unix)]
 #[path = "ssh_agent_tests.rs"]
 mod ssh_agent_tests;
+#[path = "status_sweep_order_tests.rs"]
+mod status_sweep_order_tests;
 #[path = "status_sweep_tests.rs"]
 mod status_sweep_tests;
 #[path = "title_wake_tests.rs"]
@@ -3323,8 +3325,8 @@ async fn client_prompt_requested_refuses_immediately_and_prompt_ended_is_quiet()
 }
 
 /// Receive the next control request, transparently answering any interleaved background
-/// `status_sweep` reads (`session.view` or `com.superlogical.terminal.program_status`) that
-/// `handle_bg` recognizes so mock tests never race with paced sweep traffic.
+/// `status_sweep` reads (`session.view` or a terminal's `program_status`, `title` or
+/// `process`) that `handle_bg` recognizes so mock tests never race with paced sweep traffic.
 async fn recv_answering_sweep(
     ws: &mut WebSocketStream<TcpStream>,
     handle_bg: &mut impl FnMut(&Value) -> Option<(u64, Value)>,
@@ -3341,6 +3343,15 @@ async fn recv_answering_sweep(
 
 /// Drain frames until the client closes the WebSocket, answering any trailing background
 /// sweep requests that were already queued when the test dropped the host.
+/// Answers the background pass's title and process reads as nothing set: it reads every
+/// pane's names after the statuses, at its own pace.
+fn answer_names(req: &Value) -> Option<(u64, Value)> {
+    let method = req["method"].as_str()?;
+    let name = method.strip_prefix(activity::TERMINAL)?;
+    (req["id"].as_str()?.starts_with("detached:") && matches!(name, ".title" | ".process"))
+        .then(|| (2, json!({})))
+}
+
 async fn expect_close_answering_sweep(
     ws: &mut WebSocketStream<TcpStream>,
     handle_bg: &mut impl FnMut(&Value) -> Option<(u64, Value)>,
@@ -4235,12 +4246,12 @@ async fn event_dropped_cancels_superseded_in_flight_status_sweep_read() {
         )
         .await;
 
-        let view_req2 = recv(&mut ws).await;
+        let view_req2 = recv_answering_sweep(&mut ws, &mut answer_names).await;
         assert_eq!(view_req2["method"], "session.view");
         assert_eq!(view_req2["payload"]["session_id"], OTHER);
         reply(&mut ws, &view_req2, 15, other_view(2)).await;
 
-        let req2 = recv(&mut ws).await;
+        let req2 = recv_answering_sweep(&mut ws, &mut answer_names).await;
         assert_eq!(req2["method"], "com.superlogical.terminal.program_status");
         assert_eq!(req2["payload"]["session_id"], OTHER);
         assert_eq!(req2["payload"]["block_id"], "b2");
@@ -4286,7 +4297,7 @@ async fn event_dropped_cancels_superseded_in_flight_status_sweep_read() {
         .await;
 
         done_tx.send(()).unwrap();
-        expect_close_answering_sweep(&mut ws, &mut |_| None).await;
+        expect_close_answering_sweep(&mut ws, &mut answer_names).await;
     });
 
     let host = HostConnection::spawn(endpoint, None, None, None, false, None);

@@ -938,14 +938,10 @@ struct ControlState {
     view_seq: HashMap<String, u64>,
     /// Sessions attached on this control connection (via `session.bootstrap` or `session.attach`).
     attached: HashSet<String>,
-    /// Blocks whose title and initial process metadata were asked for.
-    queried: HashSet<String>,
-    status_queried: HashSet<String>,
+    /// Each pane's reads asked for on this connection, by the selected session's reads or
+    /// the background pass, failures included: none is asked twice.
+    asked: HashMap<String, HashSet<status_sweep::Kind>>,
     status_failed: HashSet<String>,
-    /// The blocks whose background status reads are out, each with the record ids removed
-    /// live meanwhile: a detached reply is handled after events that arrived behind it,
-    /// so the read must not bring those records back.
-    status_reading: HashMap<String, HashSet<String>>,
     /// Sessions whose initial background session.view was attempted (including failures).
     viewed: HashSet<String>,
     /// Unplaced sessions a live report arrived for: their layout is read next, ahead of
@@ -1034,11 +1030,20 @@ impl ControlState {
         });
     }
 
+    fn asked(&self, kind: status_sweep::Kind, block: &str) -> bool {
+        self.asked
+            .get(block)
+            .is_some_and(|kinds| kinds.contains(&kind))
+    }
+
+    /// Mark a read as asked; false when it already was.
+    fn ask(&mut self, kind: status_sweep::Kind, block: &str) -> bool {
+        self.asked.entry(block.into()).or_default().insert(kind)
+    }
+
     fn forget_block(&mut self, block: &str) {
-        self.queried.remove(block);
-        self.status_queried.remove(block);
+        self.asked.remove(block);
         self.status_failed.remove(block);
-        self.status_reading.remove(block);
         self.themed.remove(block);
         self.tickets.retain(|(_, b), _| b != block);
         self.ports_seq.remove(block);
@@ -2197,10 +2202,8 @@ async fn handle_event(
                         }
                     });
                     for block in &forget {
-                        state.queried.remove(block);
-                        state.status_queried.remove(block);
+                        state.asked.remove(block);
                         state.status_failed.remove(block);
-                        state.status_reading.remove(block);
                         sweep.cancel_block(block);
                     }
                 }
@@ -2351,11 +2354,7 @@ async fn handle_event(
             ) else {
                 return Ok(());
             };
-            if let BlockEvent::StatusRemoved { ids } = &change
-                && let Some(removed) = state.status_reading.get_mut(&block)
-            {
-                removed.extend(ids.iter().cloned());
-            }
+            sweep.live(&block, &change);
             let unplaced = {
                 let m = shared.model.lock().expect("host model");
                 !m.views.contains_key(id) && m.sessions.iter().any(|s| s.session_id == id)
@@ -2668,12 +2667,15 @@ async fn run_host(
                 let next = (!exclusive).then(|| status_sweep::next(shared, &state)).flatten();
                 let out = sweep.in_flight() + usize::from(prefetch.in_flight());
                 if !exclusive {
-                    status_sweep::coverage(shared, &state, next.is_some() || out > 0);
+                    let reading = next.as_ref().is_some_and(status_sweep::reads_activity)
+                        || sweep.statuses_in_flight()
+                        || prefetch.in_flight();
+                    status_sweep::coverage(shared, &state, reading);
                 }
                 // A few reads at once, at most one of them a layout; starts stay paced.
                 let room = !exclusive && out < status_sweep::IN_FLIGHT;
                 let due = match &next {
-                    Some(status_sweep::Work::Status(..)) => room.then(Instant::now),
+                    Some(status_sweep::Work::Read(..)) => room.then(Instant::now),
                     Some(status_sweep::Work::View(_)) => {
                         (room && !prefetch.in_flight()).then(Instant::now)
                     }
@@ -2711,10 +2713,9 @@ async fn run_host(
                     _ = prefetch::wait(&mut pace, due.unwrap_or_else(Instant::now)), if due.is_some() => {
                         busy_since = Some(Instant::now());
                         match next {
-                            Some(status_sweep::Work::Status(session, block)) => {
-                                state.status_queried.insert(block.clone());
-                                state.status_reading.insert(block.clone(), HashSet::new());
-                                sweep.start(&mut control, session, block).await?;
+                            Some(status_sweep::Work::Read(session, block, kind)) => {
+                                state.ask(kind, &block);
+                                sweep.start(&mut control, session, block, kind).await?;
                             }
                             work => {
                                 let id = match work {
@@ -2755,9 +2756,8 @@ async fn run_host(
                             }
                         }
                     }
-                    (session, block, reply) = sweep.finished(), if !exclusive && sweep.in_flight() > 0 => {
-                        let removed = state.status_reading.remove(&block).unwrap_or_default();
-                        status_sweep::record(shared, &mut state, &session, &block, reply, &removed);
+                    answer = sweep.finished(), if !exclusive && sweep.in_flight() > 0 => {
+                        status_sweep::record(shared, &mut state, answer);
                     }
                     finished = state.ports_reads.finished(), if !exclusive && state.ports_reads.in_flight() > 0 => {
                         ports::record_reply(shared, &mut state, finished);

@@ -1,13 +1,41 @@
-//! One pass of old program status, after selected-session restoration. Layout reads use
-//! Prefetch's detached slot; the host loop shares its pace and never runs both slots at once.
+//! One pass, after selected-session restoration, over what a new connection has not been
+//! told about each terminal: its program status for every session first, since that is what
+//! can need the person, then its title and foreground process, which name it and say what
+//! runs in which folder. Afterwards live `block_event`s keep all of it current for every
+//! session, attached or not. Layout reads use Prefetch's detached slot; the host loop shares
+//! its pace and never runs both slots at once.
 use super::{Client, ControlState, Shared, activity, view_blocks};
+use activity::BlockEvent;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 pub(super) enum Work {
     View(String),
-    Status(String, String),
+    Read(String, String, Kind),
+}
+
+/// A read of one terminal. The selected session's reads ask for the same three, and a
+/// connection asks each of a pane's reads once, whichever of the two asks first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Kind {
+    Status,
+    Title,
+    Process,
+}
+
+impl Kind {
+    pub(super) const ALL: [Self; 3] = [Self::Status, Self::Title, Self::Process];
+
+    pub(super) fn method(self) -> String {
+        let name = match self {
+            Self::Status => "program_status",
+            Self::Title => "title",
+            Self::Process => "process",
+        };
+        format!("{}.{name}", activity::TERMINAL)
+    }
 }
 
 /// Scan the current inventory, not a frozen startup queue: new sessions and panes join in
@@ -22,17 +50,34 @@ pub(super) fn next(shared: &Shared, state: &ControlState) -> Option<Work> {
     }) {
         return Some(Work::View(id.clone()));
     }
+    // Names wait until every session's status has been asked for.
+    let mut name = None;
     for session in &model.sessions {
         let id = &session.session_id;
         if let Some(view) = model.views.get(id) {
-            if let Some(block) = view_blocks(view).find(|b| !state.status_queried.contains(b)) {
-                return Some(Work::Status(id.clone(), block));
+            for block in view_blocks(view) {
+                if !state.asked(Kind::Status, &block) {
+                    return Some(Work::Read(id.clone(), block, Kind::Status));
+                }
+                if name.is_none()
+                    && let Some(kind) = [Kind::Title, Kind::Process]
+                        .into_iter()
+                        .find(|kind| !state.asked(*kind, &block))
+                {
+                    name = Some(Work::Read(id.clone(), block, kind));
+                }
             }
         } else if !state.viewed.contains(id) {
             return Some(Work::View(id.clone()));
         }
     }
-    None
+    name
+}
+
+/// Whether `work` reads activity, which the Activity list says it is doing until every
+/// layout and status is in. Names are not activity.
+pub(super) fn reads_activity(work: &Work) -> bool {
+    matches!(work, Work::View(_) | Work::Read(_, _, Kind::Status))
 }
 
 pub(super) fn coverage(shared: &Shared, state: &ControlState, reading: bool) {
@@ -55,13 +100,37 @@ pub(super) fn coverage(shared: &Shared, state: &ControlState, reading: bool) {
     }
 }
 
-pub(super) fn record(
+/// Apply a background read's answer. A failed title or process read leaves the pane as live
+/// reports describe it: a name is not worth a warning or a retry.
+pub(super) fn record(shared: &Shared, state: &mut ControlState, answer: Answer) {
+    let Answer {
+        session,
+        block,
+        kind,
+        reply,
+        removed,
+        overtaken,
+    } = answer;
+    let parse = match kind {
+        Kind::Status => {
+            return record_status(shared, state, &session, &block, reply, &removed);
+        }
+        Kind::Title => activity::parse_title,
+        Kind::Process => activity::parse_process,
+    };
+    if let Some(reply) = reply.filter(|_| !overtaken) {
+        shared.block_event(&session, block, parse(&reply));
+    }
+}
+
+/// Apply a status read's reply, or its failure (`None`), except the records in `removed`.
+pub(super) fn record_status(
     shared: &Shared,
     state: &mut ControlState,
     session: &str,
     block: &str,
     reply: Option<Value>,
-    removed: &std::collections::HashSet<String>,
+    removed: &HashSet<String>,
 ) {
     let Some(reply) = reply else {
         state.status_failed.insert(block.into());
@@ -106,10 +175,10 @@ pub(super) fn record(
 /// apart, so without this a report made just after connecting could be overwritten as
 /// old before the app had seen it, and its notification lost.
 fn merge(
-    known: Option<std::collections::BTreeMap<String, activity::StatusRecord>>,
+    known: Option<BTreeMap<String, activity::StatusRecord>>,
     read: Vec<(String, activity::StatusRecord)>,
-) -> std::collections::BTreeMap<String, activity::StatusRecord> {
-    let mut records: std::collections::BTreeMap<_, _> = read.into_iter().collect();
+) -> BTreeMap<String, activity::StatusRecord> {
+    let mut records: BTreeMap<_, _> = read.into_iter().collect();
     records.extend(
         known
             .into_iter()
@@ -124,6 +193,20 @@ fn merge(
 /// starts stay paced, and the host loop's other work still comes first.
 pub(super) const IN_FLIGHT: usize = 3;
 
+/// What a read brought back, and what arrived live for its pane while it was out.
+#[derive(Debug, PartialEq)]
+pub(super) struct Answer {
+    pub session: String,
+    pub block: String,
+    pub kind: Kind,
+    /// The reply's payload; none for an error, a timeout or a lost connection.
+    pub reply: Option<Value>,
+    /// Status records removed live meanwhile: the reply is older than their removal.
+    removed: HashSet<String>,
+    /// A report of the same kind arrived live meanwhile, and it is at least as new.
+    overtaken: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Reader {
     reads: Vec<Read>,
@@ -132,12 +215,20 @@ pub(super) struct Reader {
 struct Read {
     session: String,
     block: String,
+    kind: Kind,
+    removed: HashSet<String>,
+    overtaken: bool,
     reply: oneshot::Receiver<String>,
     deadline: std::pin::Pin<Box<tokio::time::Sleep>>,
 }
 impl Reader {
     pub fn in_flight(&self) -> usize {
         self.reads.len()
+    }
+
+    /// Status reads out: activity is still being read while any is.
+    pub fn statuses_in_flight(&self) -> bool {
+        self.reads.iter().any(|read| read.kind == Kind::Status)
     }
 
     pub(super) fn cancel_block(&mut self, block: &str) {
@@ -148,34 +239,65 @@ impl Reader {
         self.reads.retain(|read| read.session != session);
     }
 
+    /// A live report for `block`, handled before any reply still out for it. A detached
+    /// reply is handed over while the socket is read, so an event that arrived right behind
+    /// it can be handled first: the reply must not undo that event.
+    pub(super) fn live(&mut self, block: &str, event: &BlockEvent) {
+        for read in self.reads.iter_mut().filter(|read| read.block == block) {
+            match (read.kind, event) {
+                (Kind::Status, BlockEvent::StatusRemoved { ids }) => {
+                    read.removed.extend(ids.iter().cloned());
+                }
+                (Kind::Title, BlockEvent::Title { .. })
+                | (Kind::Process, BlockEvent::Process { .. }) => read.overtaken = true,
+                _ => {}
+            }
+        }
+    }
+
     pub async fn start(
         &mut self,
         control: &mut Client,
         session: String,
         block: String,
+        kind: Kind,
     ) -> rexrs::Result<()> {
         let reply = control
             .transport()
             .detach(
-                &format!("{}.program_status", activity::TERMINAL),
+                &kind.method(),
                 json!({"session_id":session,"block_id":block,"args":{}}),
             )
             .await?;
+        self.track(session, block, kind, reply);
+        Ok(())
+    }
+
+    /// Follow a read that was sent, until it answers or runs out of time.
+    pub(super) fn track(
+        &mut self,
+        session: String,
+        block: String,
+        kind: Kind,
+        reply: oneshot::Receiver<String>,
+    ) {
         self.reads.push(Read {
             session,
             block,
+            kind,
+            removed: HashSet::new(),
+            overtaken: false,
             reply,
             deadline: Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(
                 Instant::now() + Duration::from_secs(8),
             ))),
         });
-        Ok(())
     }
 
     /// The first read to answer or to run out of time. Cancel-safe: a read is taken out
     /// only in the poll that returns it. The control socket keeps receiving in the host
     /// loop meanwhile.
-    pub async fn finished(&mut self) -> (String, String, Option<Value>) {
+    pub async fn finished(&mut self) -> Answer {
         use std::{future::Future, pin::Pin, task::Poll};
         if self.reads.is_empty() {
             return std::future::pending().await;
@@ -194,11 +316,18 @@ impl Reader {
         })
         .await;
         let read = self.reads.remove(index);
-        let payload = text
+        let reply = text
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .filter(|v| v["error"].is_null() && v["payload"].is_object())
             .map(|mut v| v["payload"].take());
-        (read.session, read.block, payload)
+        Answer {
+            session: read.session,
+            block: read.block,
+            kind: read.kind,
+            reply,
+            removed: read.removed,
+            overtaken: read.overtaken,
+        }
     }
 }
 
@@ -213,6 +342,33 @@ mod tests {
             live,
             ..Default::default()
         }
+    }
+
+    fn far() -> std::pin::Pin<Box<tokio::time::Sleep>> {
+        Box::pin(tokio::time::sleep_until(
+            tokio::time::Instant::now() + Duration::from_secs(60),
+        ))
+    }
+
+    fn read(session: &str, block: &str, kind: Kind, reply: oneshot::Receiver<String>) -> Read {
+        Read {
+            session: session.into(),
+            block: block.into(),
+            kind,
+            removed: HashSet::new(),
+            overtaken: false,
+            reply,
+            deadline: far(),
+        }
+    }
+
+    fn of(answer: &Answer) -> (&str, &str, Kind, bool) {
+        (
+            answer.session.as_str(),
+            answer.block.as_str(),
+            answer.kind,
+            answer.reply.is_some(),
+        )
     }
 
     #[test]
@@ -259,35 +415,27 @@ mod tests {
         let (sender, reply) = oneshot::channel();
         let mut reader = Reader {
             reads: vec![Read {
-                session: "s".into(),
-                block: "b".into(),
-                reply,
                 deadline: Box::pin(tokio::time::sleep_until(tokio::time::Instant::now())),
+                ..read("s", "b", Kind::Title, reply)
             }],
         };
-        assert_eq!(reader.finished().await, ("s".into(), "b".into(), None));
+        assert_eq!(of(&reader.finished().await), ("s", "b", Kind::Title, false));
         assert_eq!(reader.in_flight(), 0);
         assert!(sender.send("late".into()).is_err());
     }
 
     #[tokio::test]
     async fn reads_finish_in_the_order_they_answer_and_each_once() {
-        let far = || {
-            Box::pin(tokio::time::sleep_until(
-                tokio::time::Instant::now() + Duration::from_secs(60),
-            ))
-        };
         let mut senders = Vec::new();
         let mut reader = Reader::default();
-        for block in ["a", "b", "c"] {
+        for (block, kind) in [
+            ("a", Kind::Status),
+            ("b", Kind::Title),
+            ("c", Kind::Process),
+        ] {
             let (sender, reply) = oneshot::channel();
             senders.push(sender);
-            reader.reads.push(Read {
-                session: "s".into(),
-                block: block.into(),
-                reply,
-                deadline: far(),
-            });
+            reader.reads.push(read("s", block, kind, reply));
         }
         // Nothing answered: waiting is cancel-safe and takes nothing out.
         assert!(
@@ -303,48 +451,29 @@ mod tests {
         // The last one sent answers first, then the first; the middle one never does.
         let c = senders.pop().unwrap();
         c.send(answer("c")).unwrap();
-        let (_, block, reply) = reader.finished().await;
-        assert_eq!(block, "c");
-        assert_eq!(reply.unwrap()["records"][0]["id"], "c");
+        let done = reader.finished().await;
+        assert_eq!(of(&done), ("s", "c", Kind::Process, true));
+        assert_eq!(done.reply.unwrap()["records"][0]["id"], "c");
         senders.remove(0).send(answer("a")).unwrap();
-        assert_eq!(reader.finished().await.1, "a");
+        assert_eq!(reader.finished().await.block, "a");
         assert_eq!(reader.in_flight(), 1);
+        assert!(!reader.statuses_in_flight());
         drop(senders);
         // Its sender gone (the connection's transport dropped it): a failed read.
-        assert_eq!(reader.finished().await, ("s".into(), "b".into(), None));
+        assert_eq!(of(&reader.finished().await), ("s", "b", Kind::Title, false));
         assert_eq!(reader.in_flight(), 0);
     }
 
     #[tokio::test]
     async fn cancel_block_and_session_drop_receivers_and_free_slots() {
-        let far = || {
-            Box::pin(tokio::time::sleep_until(
-                tokio::time::Instant::now() + Duration::from_secs(60),
-            ))
-        };
         let (tx_a, rx_a) = oneshot::channel();
         let (tx_b, rx_b) = oneshot::channel();
         let (tx_c, rx_c) = oneshot::channel();
         let mut reader = Reader {
             reads: vec![
-                Read {
-                    session: "s1".into(),
-                    block: "b1".into(),
-                    reply: rx_a,
-                    deadline: far(),
-                },
-                Read {
-                    session: "s1".into(),
-                    block: "b2".into(),
-                    reply: rx_b,
-                    deadline: far(),
-                },
-                Read {
-                    session: "s2".into(),
-                    block: "b3".into(),
-                    reply: rx_c,
-                    deadline: far(),
-                },
+                read("s1", "b1", Kind::Status, rx_a),
+                read("s1", "b2", Kind::Title, rx_b),
+                read("s2", "b3", Kind::Status, rx_c),
             ],
         };
         assert_eq!(reader.in_flight(), 3);
@@ -361,9 +490,62 @@ mod tests {
                 .to_string(),
         )
         .unwrap();
-        let (session, block, reply) = reader.finished().await;
-        assert_eq!((session.as_str(), block.as_str()), ("s2", "b3"));
-        assert_eq!(reply.unwrap()["records"][0]["id"], "ok");
+        let done = reader.finished().await;
+        assert_eq!(of(&done), ("s2", "b3", Kind::Status, true));
+        assert_eq!(done.reply.unwrap()["records"][0]["id"], "ok");
         assert_eq!(reader.in_flight(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_live_report_overtakes_only_its_own_panes_read_of_its_kind() {
+        let mut senders = Vec::new();
+        let mut reader = Reader::default();
+        for (block, kind) in [
+            ("a", Kind::Title),
+            ("a", Kind::Process),
+            ("a", Kind::Status),
+            ("b", Kind::Title),
+        ] {
+            let (sender, reply) = oneshot::channel();
+            senders.push(sender);
+            reader.reads.push(read("s", block, kind, reply));
+        }
+        let title = BlockEvent::Title {
+            text: "new".into(),
+            owner: None,
+        };
+        reader.live("a", &title);
+        reader.live("a", &BlockEvent::Bell);
+        reader.live(
+            "a",
+            &BlockEvent::StatusRemoved {
+                ids: vec!["x".into()],
+            },
+        );
+        for sender in senders {
+            sender
+                .send(json!({"type":"response","id":"x","payload":{}}).to_string())
+                .unwrap();
+        }
+        let mut answers = Vec::new();
+        for _ in 0..4 {
+            let answer = reader.finished().await;
+            answers.push((
+                answer.block.clone(),
+                answer.kind,
+                answer.overtaken,
+                answer.removed.into_iter().collect::<Vec<_>>(),
+            ));
+        }
+        answers.sort_by_key(|(block, kind, ..)| (block.clone(), format!("{kind:?}")));
+        assert_eq!(
+            answers,
+            [
+                ("a".into(), Kind::Process, false, vec![]),
+                ("a".into(), Kind::Status, false, vec!["x".to_owned()]),
+                ("a".into(), Kind::Title, true, vec![]),
+                ("b".into(), Kind::Title, false, vec![]),
+            ]
+        );
     }
 }
