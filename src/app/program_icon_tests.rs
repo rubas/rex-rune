@@ -194,7 +194,7 @@ fn sessions_show_their_programs_tile_in_the_sidebar_and_switcher() {
             && e.rect[3] == SESSION_TILE
     });
     assert!(tile.is_some(), "a tile before the session's name");
-    rt.update(|s, tx| s.perform(Intent::Switcher, tx));
+    rt.update(|s, _| s.picker(true));
     settle(&mut rt);
     let entry = rt
         .state

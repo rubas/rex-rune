@@ -559,12 +559,8 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .hover(tint(0.08))
             .cursor(Cursor::Pointer)
             .preserve_focus_on_press(true)
-            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
-                if by_state {
-                    s.find_terminals();
-                } else {
-                    s.picker(true);
-                }
+            .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
+                s.switch_or_find();
                 tx.blur();
             })
             // In the list by state the field's words start on the terminals' title edge.

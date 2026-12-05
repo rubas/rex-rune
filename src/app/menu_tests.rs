@@ -412,6 +412,18 @@ fn the_empty_workspace_names_the_switchers_key_only_while_it_has_one() {
         &rt,
         "Select a session in the sidebar or press Ctrl K."
     ));
+    // The list by state lists terminals, and the same key finds one there.
+    let position = |rt: &mut Runtime<Workspace>, position| {
+        rt.update(|s, _| s.set_tab_position(position));
+        rt.frame(1. / 60.);
+    };
+    position(&mut rt, rex_rune::settings::TabPosition::ByState);
+    assert!(shown(&rt, "Choose a terminal"));
+    assert!(shown(
+        &rt,
+        "Select a terminal in the sidebar or press Ctrl K."
+    ));
+    position(&mut rt, rex_rune::settings::TabPosition::Top);
     rebind(&mut rt, json!([{"keys":"ctrl+k","action":null}]));
     assert!(shown(&rt, "Select a session in the sidebar."));
     std::fs::remove_file(&rt.state.settings_path).ok();

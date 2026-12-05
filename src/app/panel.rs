@@ -21,7 +21,6 @@ pub enum Intent {
     Port(super::ports::PortKey),
     /// A named client action shared with the shortcut dispatcher.
     ClientAction(&'static str, Value),
-    Switcher,
     /// Create a session on a host at once, named when a switcher query gave a name.
     CreateOn(usize, Option<String>),
     ChooseHost(String),
@@ -108,7 +107,6 @@ impl Intent {
         use serde_json::json;
         Some(match self {
             Self::ClientAction(name, args) => (*name, args.clone()),
-            Self::Switcher => ("session.switch", Value::Null),
             Self::AddHost => ("client.host.add", Value::Null),
             Self::RemoveHost(_) => ("client.host.remove", Value::Null),
             Self::NewSession => ("session.new", Value::Null),
@@ -157,7 +155,6 @@ impl Intent {
         matches!(
             self,
             Intent::InsertPath(_)
-                | Intent::Switcher
                 | Intent::ClientAction(
                     "client.settings" | "session.switch" | super::activity_list::ACTION | super::ports::ACTION | super::program_resume::ACTION | super::about::ABOUT | super::recorder::EDIT,
                     _

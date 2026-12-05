@@ -835,19 +835,17 @@ fn empty(s: &Workspace) -> El {
             Intent::NewSession,
         )
     } else {
+        // The list by state lists terminals, and the key finds one there.
+        let (title, what) = if s.terminal_list() {
+            ("Choose a terminal", "a terminal")
+        } else {
+            ("Choose a session", "a session")
+        };
         (
-            "Choose a session",
-            {
-                // The list by state lists terminals, and the key finds one there.
-                let what = if s.terminal_list() {
-                    "a terminal"
-                } else {
-                    "a session"
-                };
-                match s.shortcut_detail("session.switch", &serde_json::Value::Null) {
-                    keys if keys.is_empty() => format!("Select {what} in the sidebar."),
-                    keys => format!("Select {what} in the sidebar or press {keys}."),
-                }
+            title,
+            match s.shortcut_detail("session.switch", &serde_json::Value::Null) {
+                keys if keys.is_empty() => format!("Select {what} in the sidebar."),
+                keys => format!("Select {what} in the sidebar or press {keys}."),
             },
             "New session",
             Intent::NewSession,

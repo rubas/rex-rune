@@ -126,6 +126,7 @@ Quiet is a visible step below line 2 in all 50 palettes.
 - `command_tests.rs`: List tabs by state and List tabs by session name the change they make.
 - `settings.rs`: `a_window_saving_its_tab_position_writes_all_of_it`, two windows that pick
   By state and then Sidebar.
+- `menu_tests.rs`: the empty workspace asks to choose a terminal in By state, with the key.
 - `navigation_tests.rs`: Ctrl Tab steps into a background session's tabs on a collapsed host
   in By state, and still not in Sidebar.
 - Captures `terminal_list_draw` (the list, the find field open and filtered, and the
