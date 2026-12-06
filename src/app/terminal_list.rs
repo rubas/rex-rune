@@ -1,18 +1,17 @@
 //! The sidebar's list by state (By state tab position): every terminal of every connected
-//! host in sections, Needs you, Idle, Running, Paused, Done and Background, each newest change
-//! first and two lines a terminal, then the machines with a count and a plus each. Background
-//! holds the terminals of the hosts' background sessions and is folded until the person opens
-//! it; one of them that needs the person sits in Needs you, tagged Background. The list orders
-//! itself, so its rows are not drag handles. Its find field finds terminals.
+//! host in sections, Needs you, Done, Idle, Paused, Running and Background, each newest change
+//! first and two lines a terminal. Running and Background fold to the terminal on screen.
+//! Background holds the terminals of the hosts' background sessions; one of them that needs the
+//! person sits in Needs you, tagged Background. Under the list, pinned, the machines with a
+//! count and a plus each. The list orders itself, so its rows are not drag handles. Its find
+//! field finds terminals.
 use super::{
-    activity::tab_programs,
-    activity_list::{Presentation, elapsed, short_elapsed},
+    activity_list::{Presentation, elapsed},
     matching,
     notify::NoteTarget,
     panel::{Entry, Intent, PanelKind},
-    tab_icons,
     tabs::{TabAction, muted_mark, target_ring},
-    terminals::{Listed, Section, Terminal, fold_done},
+    terminals::{Listed, Section, Terminal},
     theme::*,
     widgets::glyph,
     workspace::Workspace,
@@ -31,7 +30,7 @@ const MACHINE_GAP: f32 = 2.;
 const GROUP_GAP: f32 = 12.;
 /// Line 1's box, a point taller than its text so both baselines land 17 pt apart.
 const LINE_1: f32 = 16.;
-/// A program glyph's slot and its gap: line 2 starts on the title's edge.
+/// A machine's glyph slot, and the gap after it and between a row's parts.
 const SLOT: f32 = 15.;
 const SLOT_GAP: f32 = 8.;
 
@@ -46,8 +45,9 @@ fn key(section: Section) -> &'static str {
     }
 }
 
-/// The list, and its height for the sidebar's overflow cues.
-pub fn list(s: &Workspace, now: Instant) -> (El, f32) {
+/// The terminals in their sections, with their height for the sidebar's overflow cues; and the
+/// machines, which the sidebar pins under them.
+pub fn list(s: &Workspace, now: Instant) -> (El, f32, El) {
     let mut list = col().key("sidebar-content").px(8.);
     let mut height = 0.;
     let mut counts = vec![0; s.hosts.len()];
@@ -59,70 +59,58 @@ pub fn list(s: &Workspace, now: Instant) -> (El, f32) {
         let mut group = col()
             .key(format!("terminal-section:{}", key(section)))
             .gap(TERMINAL_GAP)
-            .child(if section == Section::Background {
-                background_header(header_key, rows.len(), s.background_unfolded)
-            } else {
-                header(header_key, section.label(), Some(rows.len()))
+            .child(match unfolded(s, section) {
+                Some(open) => fold_header(header_key, section, open),
+                None => header(header_key, section.label()),
             });
         height += HEADER_ROW;
-        let on_screen =
-            |l: &Listed| s.tab_in_front(l.host, &l.terminal.session, &l.terminal.window);
-        let (shown, more) = match section {
-            Section::Done => {
-                let (newest, folded) = fold_done(&rows, on_screen);
-                let shown = if s.done_unfolded {
-                    rows.iter().collect()
-                } else {
-                    newest
-                };
-                (shown, folded > 0)
-            }
-            // Folded, it keeps only the terminal on screen, so the list never loses it.
-            Section::Background if !s.background_unfolded => {
-                (rows.iter().filter(|l| on_screen(l)).collect(), false)
-            }
-            _ => (rows.iter().collect::<Vec<_>>(), false),
-        };
-        for listed in shown {
-            group = group.child(terminal_row(s, listed, section, now));
+        // Folded, a section keeps the terminal on screen, so the list never loses it.
+        let folded = unfolded(s, section) == Some(false);
+        for listed in rows
+            .iter()
+            .filter(|l| !folded || s.tab_in_front(l.host, &l.terminal.session, &l.terminal.window))
+        {
+            group = group.child(terminal_row(s, listed, section));
             height += TERMINAL_GAP + TERMINAL_ROW;
-        }
-        if more {
-            group = group.child(show_more(s.done_unfolded));
-            height += TERMINAL_GAP + HEADER_ROW;
         }
         list = list.child(group.pb(GROUP_GAP));
         height += GROUP_GAP;
     }
-    let mut machines = col().key("machines").gap(MACHINE_GAP).child(header(
-        "machines-header".into(),
-        "Machines",
-        None,
-    ));
-    height += HEADER_ROW;
+    let mut machines = col()
+        .key("machines")
+        .px(8.)
+        // The last machine sits as far from the panel's foot as Add host does elsewhere.
+        .pb(6.)
+        .gap(MACHINE_GAP)
+        .child(header("machines-header".into(), "Machines"));
     for (index, count) in counts.into_iter().enumerate() {
         machines = machines.child(machine_row(s, index, count));
-        height += MACHINE_GAP + MACHINE_ROW;
     }
-    (list.child(machines.pb(GROUP_GAP)), height + GROUP_GAP)
+    (list, height, machines)
 }
 
-/// A section's name in the sidebar's group label style, and how many it holds.
-fn header(key: String, label: &str, count: Option<usize>) -> El {
-    let header = header_row(key).child(group_label(label).grow(1.).shrink());
-    match count {
-        Some(count) => header.child(group_count(count)),
-        None => header,
+/// A section's name in the sidebar's group label style.
+fn header(key: String, label: &str) -> El {
+    header_row(key).child(group_label(label).grow(1.).shrink())
+}
+
+/// Whether a section that folds, Running or Background, is open; `None` for the others.
+fn unfolded(s: &Workspace, section: Section) -> Option<bool> {
+    match section {
+        Section::Running => Some(s.settings.running_unfolded),
+        Section::Background => Some(s.settings.background_unfolded),
+        _ => None,
     }
 }
 
-/// Background's header, a button that folds and unfolds the section: its name with a chevron
-/// that says which, and how many terminals it holds.
-fn background_header(key: String, count: usize, unfolded: bool) -> El {
+/// The header of a section that folds: a button with a chevron after its name that says
+/// which. The choice is saved with the window's settings.
+fn fold_header(key: String, section: Section, unfolded: bool) -> El {
+    let name = section.label().to_lowercase();
     let action = if unfolded {
-        "Hide background terminals"
+        format!("Hide {name} terminals")
     } else {
-        "Show background terminals"
+        format!("Show {name} terminals")
     };
     header_row(key)
         .role("button")
@@ -130,10 +118,19 @@ fn background_header(key: String, count: usize, unfolded: bool) -> El {
         .radius(8.)
         .continuous_corners()
         .hover(tint(0.05))
+        // Under the pointer the name and chevron take the ink, which reads on the hovered fill
+        // in every palette.
+        .hover_group()
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
-        .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
-            s.background_unfolded = !s.background_unfolded;
+        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+            let open = if section == Section::Background {
+                &mut s.settings.background_unfolded
+            } else {
+                &mut s.settings.running_unfolded
+            };
+            *open = !*open;
+            s.save();
             tx.blur();
         })
         .child(
@@ -143,14 +140,16 @@ fn background_header(key: String, count: usize, unfolded: bool) -> El {
                 .min_w(0.)
                 .center_y()
                 // No gap: the glyph's own side bearing sets it 6 pt from the capitals.
-                .child(group_label(Section::Background.label()).shrink())
-                .child(glyph(
-                    if unfolded { &CHEVRON } else { &RIGHT },
-                    13.,
-                    rgb(muted()),
-                )),
+                .child(
+                    group_label(section.label())
+                        .shrink()
+                        .group_color(rgb(ink())),
+                )
+                .child(
+                    glyph(if unfolded { &CHEVRON } else { &RIGHT }, 13., rgb(muted()))
+                        .group_color(rgb(ink())),
+                ),
         )
-        .child(group_count(count))
 }
 
 fn header_row(key: String) -> El {
@@ -172,20 +171,14 @@ fn group_label(label: &str) -> El {
         .truncate()
 }
 
-fn group_count(count: usize) -> El {
-    text(count.to_string())
-        .font(medium(10.5))
-        .color(rgb(quiet()))
-}
-
-/// A terminal in two lines: its program and name, with the word its tab shows on the right;
-/// then its machine and what its program says, with the age on the right. Rows of the
-/// sections that wait for the person are bright, the others quiet; the terminal on screen
-/// is bright on the selected tab's fill.
-fn terminal_row(s: &Workspace, listed: &Listed, section: Section, now: Instant) -> El {
+/// A terminal in two lines: its name, with the word its tab shows on the right; then its
+/// machine and what its program says. No glyph and no age: the section, the word and the tone
+/// say the state, and the section orders by the age. Needs you, Done and Idle rows are
+/// bright; the others are quiet, their word too; the terminal on screen is bright on the
+/// selected tab's fill.
+fn terminal_row(s: &Workspace, listed: &Listed, section: Section) -> El {
     let Listed { host, terminal: t } = listed;
     let host = *host;
-    let model = &s.hosts[host].model;
     let active = s.tab_in_front(host, &t.session, &t.window);
     let lit = active || section.bright();
     let (title, line) = if lit {
@@ -193,27 +186,8 @@ fn terminal_row(s: &Workspace, listed: &Listed, section: Section, now: Instant) 
     } else {
         (quiet(), quiet())
     };
-    let programs = model
-        .views
-        .get(&t.session)
-        .and_then(|v| {
-            v.windows
-                .iter()
-                .find(|w| w.window_id.as_deref() == Some(t.window.as_str()))
-        })
-        .map(|w| tab_programs(model, w))
-        .unwrap_or_default();
-    let icons = tab_icons::icons_of(&programs, s.settings.interface.tab_icon_count);
     let id = format!("{host}:{}", t.window);
-    let mut first = tab_icons::append_toned(
-        row().h(LINE_1).gap(SLOT_GAP).center_y(),
-        &format!("terminal-icon:{id}"),
-        &icons,
-        active,
-        s.settings.interface.tab_icon_color,
-        if lit { ink() } else { quiet_icon() },
-    )
-    .child(
+    let mut first = row().h(LINE_1).gap(SLOT_GAP).center_y().child(
         text(t.name.clone())
             .key(format!("terminal-name:{id}"))
             .font(if active { medium(12.5) } else { ui(12.5) })
@@ -228,7 +202,7 @@ fn terminal_row(s: &Workspace, listed: &Listed, section: Section, now: Instant) 
             text(word.to_string())
                 .key(format!("terminal-word:{id}"))
                 .font(medium(10.5))
-                .color(rgb(*tone)),
+                .color(rgb(if lit { *tone } else { quiet() })),
         );
     }
     if t.muted {
@@ -236,39 +210,23 @@ fn terminal_row(s: &Workspace, listed: &Listed, section: Section, now: Instant) 
     }
     let machine = &s.settings.hosts[host].label;
     let (said, tag) = said(machine, t, section);
-    let mut second = row()
-        .h(13.)
-        .pl(icons.len() as f32 * (SLOT + SLOT_GAP))
-        .gap(SLOT_GAP)
-        .center_y()
-        .child(
-            text(said.clone())
-                .key(format!("terminal-line2:{id}"))
-                .font(ui(11.))
-                .color(rgb(line))
-                // Quiet only off the row on screen, whose fill quiet text misses 4.5:1 on.
-                .spans(
-                    tag.filter(|_| !active)
-                        .map(|r| Span::new(r.start, r.end).color(rgb(quiet())))
-                        .into_iter()
-                        .collect::<Vec<_>>(),
-                )
-                .truncate()
-                .help_when_truncated(said)
-                .grow(1.)
-                .min_w(0.),
-        );
-    if let Some(age) = t.age {
-        // Short, as the corner of an Activity row; its tooltip says, as that row does, when
-        // the age is only the last report's and the state may have begun earlier.
-        second = second.child(
-            text(short_elapsed(age, now))
-                .key(format!("terminal-age:{id}"))
-                .help(elapsed(age, t.state.timed(), now).label)
-                .font(ui(11.))
-                .color(rgb(line)),
-        );
-    }
+    let second = row().h(13.).center_y().child(
+        text(said.clone())
+            .key(format!("terminal-line2:{id}"))
+            .font(ui(11.))
+            .color(rgb(line))
+            // Quiet only off the row on screen, whose fill quiet text misses 4.5:1 on.
+            .spans(
+                tag.filter(|_| !active)
+                    .map(|r| Span::new(r.start, r.end).color(rgb(quiet())))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            )
+            .truncate()
+            .help_when_truncated(said)
+            .grow(1.)
+            .min_w(0.),
+    );
     let label = [
         Some(t.name.as_str()),
         Some(machine.as_str()),
@@ -330,29 +288,6 @@ fn terminal_row(s: &Workspace, listed: &Listed, section: Section, now: Instant) 
         row = row.child(target_ring(&t.window, 8.));
     }
     row
-}
-
-/// Done's fold: the rest of its terminals, and back to the newest few.
-fn show_more(unfolded: bool) -> El {
-    let label = if unfolded { "Show less" } else { "Show more" };
-    row()
-        .key("terminals-show-more")
-        .role("button")
-        .label(label)
-        .h(HEADER_ROW)
-        .pl(10. + SLOT + SLOT_GAP)
-        .pr(10.)
-        .center_y()
-        .radius(8.)
-        .continuous_corners()
-        .hover(tint(0.05))
-        .cursor(Cursor::Pointer)
-        .preserve_focus_on_press(true)
-        .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
-            s.done_unfolded = !s.done_unfolded;
-            tx.blur();
-        })
-        .child(text(label).font(ui(12.)).color(rgb(muted())))
 }
 
 /// A machine: its kind and name, how many terminals it has, and a plus for a new session
@@ -514,8 +449,8 @@ impl Workspace {
         }
     }
 
-    /// The list's find field: every terminal it lists, Done's folded ones too, under the same
-    /// sections and in the same order, opening on the terminal on screen.
+    /// The list's find field: every terminal it lists, Running's folded ones too, under the
+    /// same sections and in the same order, opening on the terminal on screen.
     pub fn find_terminals(&mut self) {
         self.open_panel(
             PanelKind::Terminals,

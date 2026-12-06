@@ -499,10 +499,12 @@ fn sessions(s: &Workspace) -> (El, f32) {
 
 pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let by_state = s.terminal_list();
-    let (list, height) = if by_state {
-        super::terminal_list::list(s, std::time::Instant::now())
+    let (list, height, machines) = if by_state {
+        let (list, height, machines) = super::terminal_list::list(s, std::time::Instant::now());
+        (list, height, Some(machines))
     } else {
-        sessions(s)
+        let (list, height) = sessions(s);
+        (list, height, None)
     };
     let viewport = cx.layout_size("sidebar-list").map_or(0., |[_, h]| h);
     let overflow = viewport > 0. && height > viewport + 1.;
@@ -524,7 +526,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         scroller =
             scroller.on_scroll_offset(fx.watch(width, viewport, move |offset, max| {
                 match (offset < max - 1., by_state) {
-                    (true, true) => "More terminals and machines below".into(),
+                    (true, true) => "More terminals below".into(),
                     (false, true) => "Earlier terminals above".into(),
                     (true, false) => "More sessions and hosts below".into(),
                     (false, false) => "Earlier sessions and hosts above".into(),
@@ -560,14 +562,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 s.switch_or_find();
                 tx.blur();
             })
-            // In the list by state the field's words start on the terminals' title edge.
-            .child(if by_state {
-                el().size(15., 15.)
-                    .center()
-                    .child(glyph(&SEARCH, 14., rgb(muted())))
-            } else {
-                glyph(&SEARCH, 14., rgb(muted()))
-            })
+            .child(glyph(&SEARCH, 14., rgb(muted())))
             .child(
                 text(find_words)
                     .font(ui(12.5))
@@ -604,7 +599,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .child(
             row()
                 .h(30.)
-                // The list by state's title sits on its rows' icon edge, its + over theirs.
+                // The list by state's title sits on its rows' edge, its + over the machines'.
                 .pl(if by_state { 18. } else { 14. })
                 .pr(if by_state { 8. } else { 6. })
                 .center_y()
@@ -625,10 +620,14 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .child(find)
         .child(area);
     if overflow {
-        panel = panel.child(fx.hint_el());
+        let hint = fx.hint_el();
+        // The list by state keeps its cue on its rows' edge.
+        panel = panel.child(if by_state { hint.pl(18.) } else { hint });
     }
-    panel = panel.child(
-        row()
+    // In the list by state the machines stay in sight under it; Add host lives in Settings.
+    panel = panel.child(match machines {
+        Some(machines) => machines,
+        None => row()
             .h(40.)
             .px(8.)
             .center_y()
@@ -650,14 +649,14 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .child(glyph(&PLUS, 14., rgb(muted())))
                     .child(text("Add host").font(ui(12.)).color(rgb(muted()))),
             )
-            .children((!by_state).then(|| {
+            .child(
                 text(session_count(total))
                     .key("sidebar-session-count")
                     .font(ui(11.))
                     .color(rgb(muted()))
-                    .pr(6.)
-            })),
-    );
+                    .pr(6.),
+            ),
+    });
     col()
         .key("sidebar")
         .fill(rgb(p.sidebar))

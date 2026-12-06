@@ -25,9 +25,6 @@ use std::{
 /// moments before it starts the next, and the row shouldn't jump away and back.
 pub const RUNNING_HOLD: Duration = Duration::from_secs(2);
 
-/// How many Done terminals the list shows before Show more.
-pub const DONE_SHOWN: usize = 3;
-
 /// The label of the session that holds a host's background work, such as agents a job starts
 /// and long-running watchers. Move to Background sends a tab to the first such session, and
 /// creates it when the host has none.
@@ -93,15 +90,15 @@ pub fn running(activity: &TabActivity) -> bool {
     }
 }
 
-/// The list's sections, in the order it shows them: what waits for the person first, and the
-/// background work last.
+/// The list's sections, in the order it shows them: what waits for the person first, then
+/// what finished and what sits idle, then what runs on its own, and the background work last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     NeedsYou,
-    Idle,
-    Running,
-    Paused,
     Done,
+    Idle,
+    Paused,
+    Running,
     /// Every terminal of a session labelled [`BACKGROUND`] that doesn't need the person.
     Background,
 }
@@ -109,10 +106,10 @@ pub enum Section {
 impl Section {
     pub const ALL: [Self; 6] = [
         Self::NeedsYou,
-        Self::Idle,
-        Self::Running,
-        Self::Paused,
         Self::Done,
+        Self::Idle,
+        Self::Paused,
+        Self::Running,
         Self::Background,
     ];
 
@@ -127,10 +124,10 @@ impl Section {
         }
     }
 
-    /// The sections whose terminals wait for the person are drawn bright; Running, Done and
-    /// Background are quiet.
+    /// Needs you, Done and Idle are drawn bright; Paused, Running and Background, which go on
+    /// without the person, are quiet.
     pub fn bright(self) -> bool {
-        !matches!(self, Self::Running | Self::Done | Self::Background)
+        !matches!(self, Self::Paused | Self::Running | Self::Background)
     }
 
     /// Where a terminal goes: a background terminal sits in Background unless it needs the
@@ -203,8 +200,9 @@ pub struct Listed {
     pub terminal: Terminal,
 }
 
-/// The list's sections in order, without empty ones: in each, the newest change first by the
-/// age Rex Rune shows; a terminal without one (a plain shell) goes last, in Rex's own order.
+/// The list's sections in order, without empty ones: in each, the newest change first by its
+/// last update, the age the find field and the Activity list show; a terminal without one (a
+/// plain shell) goes last, in Rex's own order.
 pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
     let mut sections = Section::ALL.map(|section| (section, Vec::new()));
     for listed in terminals {
@@ -220,24 +218,6 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
             (section, rows)
         })
         .collect()
-}
-
-/// The Done terminals a folded list shows: the newest [`DONE_SHOWN`], the one on screen
-/// wherever it is, so the list never loses the terminal in front, and every unseen one, whose
-/// word is news. Returns them with how many stay behind Show more.
-pub fn fold_done(rows: &[Listed], on_screen: impl Fn(&Listed) -> bool) -> (Vec<&Listed>, usize) {
-    let shown: Vec<&Listed> = rows
-        .iter()
-        .enumerate()
-        .filter(|(i, l)| {
-            *i < DONE_SHOWN
-                || on_screen(l)
-                || matches!(l.terminal.state, State::Done { unseen: true })
-        })
-        .map(|(_, l)| l)
-        .collect();
-    let folded = rows.len() - shown.len();
-    (shown, folded)
 }
 
 impl Workspace {

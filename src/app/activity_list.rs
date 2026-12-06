@@ -221,12 +221,12 @@ impl Workspace {
             .is_some_and(|stopped| now < stopped + RUNNING_HOLD)
     }
 
-    /// While the list by state shows: a redraw when a terminal's moment in Running ends, and
-    /// once a minute for its ages, as the Activity list has. Returns a redraw and the delay to
-    /// the next one.
+    /// While the list by state shows: a redraw when a terminal's moment in Running ends. Its
+    /// rows show no ages; the find field's do, and redraw with the Activity list's. Returns a
+    /// redraw and the delay to the next one.
     pub(super) fn poll_terminal_list(&mut self, now: Instant) -> (bool, Option<Duration>) {
         if !self.terminal_list() {
-            (self.running_hold_ends, self.terminal_list_refresh) = (None, None);
+            self.running_hold_ends = None;
             return (false, None);
         }
         let held = self.running_hold_ends.is_some_and(|end| end <= now);
@@ -241,26 +241,18 @@ impl Workspace {
             .filter_map(|t| Some(t.stopped? + RUNNING_HOLD))
             .filter(|end| *end > now)
             .min();
-        let minute = self
-            .terminal_list_refresh
-            .get_or_insert(now + Duration::from_secs(60));
-        let aged = now >= *minute;
-        if aged {
-            *minute = now + Duration::from_secs(60);
-        }
-        let next = self
-            .running_hold_ends
-            .map_or(*minute, |end| end.min(*minute));
-        (held || aged, Some(next.saturating_duration_since(now)))
+        let next = self.running_hold_ends.map(|end| end - now);
+        (held, next)
     }
 
-    /// Returns a redraw and its next wake delay. No activity tracking, selection reveal,
-    /// host command or scroll command belongs on this path.
+    /// The minute redraw of the ages in the Activity list and in the list of terminals the
+    /// find field opens. Returns a redraw and its next wake delay. No activity tracking,
+    /// selection reveal, host command or scroll command belongs on this path.
     pub(super) fn refresh_activity_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
         let Some(panel) = self
             .panel
             .as_mut()
-            .filter(|p| matches!(p.kind, PanelKind::Activity))
+            .filter(|p| matches!(p.kind, PanelKind::Activity | PanelKind::Terminals))
         else {
             return (false, None);
         };

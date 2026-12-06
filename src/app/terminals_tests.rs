@@ -3,9 +3,7 @@
 use super::*;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
-use crate::app::terminals::{
-    BACKGROUND, DONE_SHOWN, RUNNING_HOLD, Section, State, Terminal, fold_done,
-};
+use crate::app::terminals::{BACKGROUND, RUNNING_HOLD, Section, State, Terminal};
 use rex_rune::connection::activity::{
     self, BlockEvent, BlockedKind, ProgramState, StatusRecord, TerminalProgress, time::Age,
 };
@@ -498,13 +496,6 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
         shape,
         [
             (Section::NeedsYou, vec![w(0, "other", 0), w(0, "third", 0)]),
-            // Plain shells have no age, so they keep the server's order.
-            (
-                Section::Idle,
-                vec![w(0, "s", 0), w(0, "s", 1), w(0, "other", 1)]
-            ),
-            (Section::Running, vec![w(0, "third", 1)]),
-            (Section::Paused, vec![w(1, "third", 1)]),
             (
                 Section::Done,
                 vec![
@@ -515,6 +506,13 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
                     w(1, "other", 0)
                 ]
             ),
+            // Plain shells have no age, so they keep the server's order.
+            (
+                Section::Idle,
+                vec![w(0, "s", 0), w(0, "s", 1), w(0, "other", 1)]
+            ),
+            (Section::Paused, vec![w(1, "third", 1)]),
+            (Section::Running, vec![w(0, "third", 1)]),
         ]
     );
     assert_eq!(
@@ -523,22 +521,9 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
     );
     assert_eq!(
         Section::ALL.map(Section::bright),
-        [true, true, false, true, false, false],
-        "what waits for the person is bright, Running, Done and Background are quiet"
+        [true, true, true, false, false, false],
+        "Needs you, Done and Idle are bright, Paused, Running and Background quiet"
     );
-    // Done shows its newest three and folds the rest, but never the terminal on screen.
-    let done = &listed[4].1;
-    let (shown, folded) = fold_done(done, |_| false);
-    assert_eq!((shown.len(), folded), (DONE_SHOWN, 2));
-    let (shown, folded) = fold_done(done, |l| l.terminal.window == window_id("other", 0));
-    assert_eq!((shown.len(), folded), (DONE_SHOWN + 1, 1));
-    assert_eq!(shown[DONE_SHOWN].terminal.window, window_id("other", 0));
-    // Nor one whose finish is unseen: its word is news.
-    let mut unseen = done.clone();
-    unseen[3].terminal.state = State::Done { unseen: true };
-    let (shown, folded) = fold_done(&unseen, |_| false);
-    assert_eq!((shown.len(), folded), (DONE_SHOWN + 1, 1));
-    assert_eq!(shown[DONE_SHOWN].terminal.window, window_id("s", 0));
     // A paused bar says Paused, also while its program reports Working, and doesn't run.
     ws.hosts[0]
         .model
@@ -610,13 +595,11 @@ fn a_terminal_that_stops_running_stays_in_running_for_two_seconds() {
     assert_eq!(section(&ws, stop + RUNNING_HOLD / 2), Section::Running);
     assert_eq!(ws.poll_terminal_list(stop), (false, Some(RUNNING_HOLD)));
     assert_eq!(section(&ws, stop + RUNNING_HOLD), Section::Done);
-    let minute = Duration::from_secs(60);
     assert_eq!(
         ws.poll_terminal_list(stop + RUNNING_HOLD),
-        (true, Some(minute - RUNNING_HOLD)),
-        "a redraw when the moment ends, and the next for the ages"
+        (true, None),
+        "a redraw when the moment ends, and no other wake: the rows show no ages"
     );
-    assert_eq!(ws.poll_terminal_list(stop + minute), (true, Some(minute)));
     // A run that starts again never left Running; one that stops to ask leaves it at once.
     report(&mut ws, 0, "other-1-0", status(ProgramState::Working, None));
     report(
@@ -676,19 +659,22 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
     assert!(!has(&rt, "tab-track"), "the tabs left the toolbar");
     assert!(keys(&rt, "sidebar-tab:").is_empty(), "no session tree");
     let top = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key)[1];
-    let heads: Vec<f32> = ["needs-you", "idle", "running", "paused", "done"]
+    let heads: Vec<f32> = ["needs-you", "done", "idle", "paused", "running"]
         .iter()
         .map(|k| top(&rt, &format!("terminal-section-header:{k}")))
         .chain([top(&rt, "machines-header")])
         .collect();
     assert!(
         heads.is_sorted(),
-        "Needs you, Idle, Running, Paused, Done, then machines: {heads:?}"
+        "Needs you, Done, Idle, Paused, Running, then machines: {heads:?}"
     );
-    assert_eq!(
-        element_text(&rt, "terminal-section-header:done"),
-        ["Done", "5"]
-    );
+    // A header is only its name.
+    assert_eq!(element_text(&rt, "terminal-section-header:done"), ["Done"]);
+    // The machines stay pinned under the list, which scrolls above them, and Add host
+    // stays in Settings.
+    let list = super::pane_verb_tests::rect(&rt, "sidebar-list");
+    assert!(top(&rt, "machines-header") >= list[1] + list[3]);
+    assert!(!has(&rt, "add-host"));
     // Line 2 opens with the machine; Paused keeps only how far along.
     let paused = format!("1:{}", window_id("third", 1));
     assert_eq!(
@@ -700,13 +686,33 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
         element_text(&rt, &format!("terminal-line2:{error}")),
         ["test-0 · Tests failed"]
     );
-    assert_eq!(element_text(&rt, &format!("terminal-age:{error}")), ["1m"]);
-    // Done folds behind Show more.
-    assert_eq!(keys(&rt, "terminal:").len(), 10);
-    click(&mut rt, "terminals-show-more");
+    // No glyph and no age: the section, the word and the tone say the state.
+    assert!(keys(&rt, "terminal-icon:").is_empty());
+    assert!(keys(&rt, "terminal-age:").is_empty());
+    // Every Done terminal shows. Running folds until its header opens it, and the choice is
+    // saved.
+    let run = format!("terminal:0:third:{}", window_id("third", 1));
+    assert_eq!(keys(&rt, "terminal:").len(), 11);
+    assert!(!has(&rt, &run));
+    click(&mut rt, "terminal-section-header:running");
     settle(&mut rt);
-    assert_eq!(keys(&rt, "terminal:").len(), 12);
-    assert_eq!(element_text(&rt, "terminals-show-more"), ["Show less"]);
+    assert!(has(&rt, &run));
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(&rt.state.settings_path).unwrap()).unwrap();
+    assert_eq!(saved["running_unfolded"], true);
+    click(&mut rt, "terminal-section-header:running");
+    settle(&mut rt);
+    assert!(!has(&rt, &run));
+    // Folded, it keeps the terminal on screen.
+    rt.update(|s, _| {
+        let m = &mut s.hosts[0].model;
+        m.selected = Some("third".into());
+        m.local_tabs.clear();
+        m.views.get_mut("third").unwrap().active_window_id = Some(window_id("third", 1));
+    });
+    settle(&mut rt);
+    assert!(rt.state.tab_in_front(0, "third", &window_id("third", 1)));
+    assert!(has(&rt, &run));
     // The machines, with their counts.
     assert_eq!(element_text(&rt, "machine-count:0"), ["6"]);
     assert_eq!(element_text(&rt, "machine-count:1"), ["6"]);
@@ -735,6 +741,63 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
 }
 
 #[test]
+fn done_lists_every_terminal_newest_first_by_its_last_update() {
+    let (mut ws, _rx, base) = by_state();
+    let done = |ws: &Workspace| -> Vec<String> {
+        let listed = ws.terminals_by_state(base);
+        let (_, rows) = listed.iter().find(|(s, _)| *s == Section::Done).unwrap();
+        let ages: Vec<Duration> = rows
+            .iter()
+            .map(|l| l.terminal.age.unwrap().elapsed(base))
+            .collect();
+        assert!(ages.is_sorted(), "the order is the age's: {ages:?}");
+        rows.iter()
+            .map(|l| {
+                format!(
+                    "terminal:{}:{}:{}",
+                    l.host, l.terminal.session, l.terminal.window
+                )
+            })
+            .collect()
+    };
+    let key = |s: &str, i: usize| format!("terminal:1:{s}:{}", window_id(s, i));
+    // An unseen finish keeps its place by age.
+    ws.unseen_done.insert((ws.hosts[1].id, window_id("s", 0)));
+    ws.track_activity(1);
+    assert_eq!(
+        done(&ws),
+        [
+            key("other", 1),
+            key("s", 1),
+            key("third", 0),
+            key("s", 0),
+            key("other", 0)
+        ]
+    );
+    // A newer report moves its terminal to the top.
+    record(
+        &mut ws,
+        1,
+        "other-0-1",
+        (ProgramState::Done, "Index rebuilt"),
+        base,
+        10,
+    );
+    ws.track_activity(1);
+    let order = done(&ws);
+    assert_eq!(order[0], key("other", 0));
+    // The list draws every one of them, in that order.
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    let tops: Vec<f32> = order
+        .iter()
+        .map(|k| super::pane_verb_tests::rect(&rt, k)[1])
+        .collect();
+    assert!(tops.is_sorted(), "{tops:?}");
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
 fn the_find_field_of_the_list_by_state_finds_terminals() {
     let (ws, rx, _base) = by_state();
     let mut rt = runtime_at(ws, (1024., 1200.));
@@ -743,15 +806,20 @@ fn the_find_field_of_the_list_by_state_finds_terminals() {
     assert_eq!(element_text(&rt, "terminal-search")[0], "Find a terminal");
     click(&mut rt, "terminal-search");
     settle(&mut rt);
+    // Its rows show ages, which redraw once a minute as the Activity list's do.
+    rt.update(|s, tx| {
+        crate::app::poll(s, 0., tx);
+    });
     let panel = rt.state.panel.as_ref().unwrap();
     assert!(matches!(panel.kind, PanelKind::Terminals));
-    // Every terminal the list has, Done's folded ones too, under its sections and in its
+    assert!(panel.activity_refresh.is_some());
+    // Every terminal the list has, Running's folded ones too, under its sections and in its
     // order, opening on the one on screen.
     let entries = rt.state.entries();
     assert_eq!(entries.len(), 12);
     let mut groups: Vec<&str> = entries.iter().map(|e| e.group.as_str()).collect();
     groups.dedup();
-    assert_eq!(groups, ["Needs you", "Idle", "Running", "Paused", "Done"]);
+    assert_eq!(groups, ["Needs you", "Done", "Idle", "Paused", "Running"]);
     let paused = entries.iter().find(|e| e.group == "Paused").unwrap();
     assert_eq!(paused.detail, "40%", "as the list says it");
     assert!(matches!(&entries[panel.selected].action,
@@ -872,7 +940,7 @@ fn the_list_by_state_reads_the_sessions_of_collapsed_hosts_too() {
 }
 
 /// Host 0's third session is its background one: its question stays in Needs you, tagged
-/// Background, and its run leaves Running for Background, last before the machines and folded.
+/// Background, and its run leaves Running for Background, the list's last section, folded.
 fn with_background() -> (Workspace, Vec<flume::Receiver<HostCommand>>, Instant) {
     let (mut ws, rx, base) = by_state();
     ws.hosts[0].model.sessions[2].label = BACKGROUND.into();
@@ -914,11 +982,11 @@ fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
     assert!(
         top(&rt, "terminal-section-header:done") < top(&rt, "terminal-section-header:background")
             && top(&rt, "terminal-section-header:background") < top(&rt, "machines-header"),
-        "Background comes after Done and before the machines"
+        "Background comes last in the list, above the pinned machines"
     );
     assert_eq!(
         element_text(&rt, "terminal-section-header:background"),
-        ["Background", "3"]
+        ["Background"]
     );
     // Folded: its header alone.
     let run = format!("terminal:0:third:{}", window_id("third", 1));
@@ -929,10 +997,11 @@ fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
         element_text(&rt, &format!("terminal-line2:{question}")),
         ["test-0 · Background · Run the migration?"]
     );
-    // Its header unfolds it, with each row's two lines and word, and folds it again.
+    // Its header unfolds it, with each row's two lines and word, saves that, and folds it again.
     click(&mut rt, "terminal-section-header:background");
     settle(&mut rt);
     assert!(has(&rt, &run));
+    assert!(rt.state.settings.background_unfolded);
     let id = format!("0:{}", window_id("third", 1));
     assert_eq!(
         element_text(&rt, &format!("terminal-line2:{id}")),

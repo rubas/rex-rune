@@ -9,9 +9,9 @@ for them. Top and Sidebar don't change, and nobody gets the new list unless they
 
 ## What it shows
 
-Sections in this order, each left out when empty: Needs you, Idle, Running, Paused, Done,
+Sections in this order, each left out when empty: Needs you, Done, Idle, Paused, Running,
 then [Background](#background).
-Needs you and Idle come first because those terminals wait for the person.
+What waits for the person comes first, then what finished; what runs on its own comes last.
 
 | Section | A terminal goes here when |
 | --- | --- |
@@ -21,29 +21,34 @@ Needs you and Idle come first because those terminals wait for the person.
 | Done | a program reports Done, or finished out of sight and the terminal hasn't been in front since |
 | Idle | anything else, and every muted terminal, and every terminal while Activity in tabs is off |
 
-Each section starts with its newest change, by the age the Activity list shows (`tab_clock`).
-Terminals without an age, such as plain shells, follow in Rex's order. Done shows its newest
-three, every unseen one and the terminal on screen wherever they are, and folds the rest
-behind Show more. The fold is per window and not saved. A program that clears its record when
+Each section starts with its newest change, by its last update, the age the Activity list
+shows (`tab_clock`); the row doesn't print it. Terminals without an age, such as plain
+shells, follow in Rex's order. Done lists every terminal. Running is folded until its header
+opens it, and folded it still shows the terminal on screen; the choice is saved as
+`running_unfolded` beside the tab position. A program that clears its record when
 it finishes leaves an unseen Done without an age, which sorts last; once seen, it has nothing
 to report and is Idle, as its pill is.
 
-A row has two lines: the program's glyph, the terminal's name and the word its pill would
-show; then the machine, the program's message and the age. Under Paused the word is only the
+A row has two lines, both on the row's left edge: the terminal's name and the word its pill
+would show; then the machine and the program's message. It has no glyph and no age: the
+section, the word and the tone say the state. Under Paused the word is only the
 percentage, because the header already says Paused. The message is the deciding status
 record's `msg`, else its `title`. The deciding record among equals is now the one that
 began last (`Age::since`), not the one whose id sorts last, which also changes the pills'
 tooltips and notification text when two reports share a state.
 
-Under the terminals, Machines lists every host with how many terminals it lists, a + that
-starts a session there, and Retry while it is offline. An offline host's terminals are left
-out, because what it said before it dropped is old news. The list reads every host's layouts,
-collapsed or not, since it has no host groups to collapse.
+Under the terminals, pinned to the sidebar's foot while the list scrolls above it, Machines
+lists every host with how many terminals it lists, a + that starts a session there, and
+Retry while it is offline. Add host leaves the foot, as hosts are added in Settings. An
+offline host's terminals are left out, because what it said before it dropped is old news.
+The list reads every host's layouts, collapsed or not, since it has no host groups to
+collapse.
 
-The find field says Find a terminal, with the keys of Ctrl K, which opens it too. It opens a list of every terminal the sidebar lists,
-Done's folded ones too, under the same sections and in the same order, and starts on the
-terminal on screen. Its rows are Activity rows: glyph, name and the machine with the message
-under it, the word and the age on the right. Typing filters by the name, the machine or the
+The find field says Find a terminal, with the keys of Ctrl K, which opens it too. It opens a
+list of every terminal the sidebar lists, Running's and Background's folded ones too, under
+the same sections and in the same order, and starts on the terminal on screen. Its rows are
+Activity rows: glyph, name and the machine with the message under it, the word and the age
+on the right. Typing filters by the name, the machine or the
 message as the row shows it, and choosing a row opens that terminal on its own host, as an
 Activity row does. With nothing to list it says "No terminals on connected machines.", since
 an offline host's terminals are left out.
@@ -56,12 +61,16 @@ an offline host's terminals are left out.
   `Settings::tab_position` reads the pair as one `TabPosition`.
 - **The word stays on line 1, at the right.** The first mock had it on line 2; the brief
   moved it next to the name, where the pill puts it.
-- **Paused is bright.** A paused transfer usually waits for the person.
+- **Done is bright, Paused and Running quiet.** What finished is news until the person looks
+  at it; a paused or running terminal goes on without them.
+- **No glyph, no age, no counts.** Each took room the names need, and the section, the word
+  and the tone already say the state; the age still orders each section. Machines keeps its
+  counts.
 - **Muted terminals say nothing.** A muted terminal, or any while Activity in tabs is off,
   shows no word, message or age, so nothing it does moves it within Idle.
-- **Ages read back on connecting** are the last report's (`Age::reported`). The row keeps
-  the short form and its tooltip has the Activity list's words, "state may have begun
-  earlier"; "reported 4m" on every row after each reconnect would crowd out the message.
+- **Ages read back on connecting** are the last report's (`Age::reported`). They order the
+  section as they are; the find field's rows show them with the Activity list's words, "state
+  may have begun earlier".
 - **Ctrl Tab keeps the host and session order** in By state, as the list reorders itself
   while you step. It does step into the tabs of collapsed hosts, which this list shows.
 - **Needs you holds errors too.** The five sections have no Error of their own, so failed
@@ -72,8 +81,8 @@ an offline host's terminals are left out.
   programs stop running and clears it when they run again, pause, ask or fail, which show at
   once. `Section::of` checks trouble and
   questions before the hold, so a run that stops to ask moves to Needs you at once.
-  `poll_terminal_list` wakes the app when a hold ends and once a minute for the ages, and only
-  while the list shows.
+  `poll_terminal_list` wakes the app when a hold ends, and only while the list shows; the
+  find field's ages redraw once a minute with the Activity list's.
 - **Quiet greys per palette.** `Palette::muted_on_rail` is `MUTED`, brightened toward `INK`
   only as far as 4.5:1 on the selected row's fill needs. `Palette::quiet` moves it up to 10%
   toward the sidebar, and `quiet_icon` up to 34%, while text keeps 4.5:1 and glyphs 3:1 on the
@@ -98,12 +107,12 @@ an offline host's terminals are left out.
 
 A host's background work runs in its session labelled `background`: agents that a scheduled
 job starts, and watchers a person sends there. Its terminals leave the sections above for
-Background, the last section, above Machines.
+Background, the last section.
 
-- Background is folded until its header is clicked. The header shows a chevron after its name
-  and, on the right, how many terminals it holds. Unfolded, its rows are the list's two-line
-  rows with their words, quiet like Running and Done, newest change first. Folded, it still
-  shows the terminal on screen, as Done does. The fold is per window and not saved.
+- Background folds as Running does: its header is a button with a chevron after its name,
+  folded it still shows the terminal on screen, and the choice is saved as
+  `background_unfolded`. Unfolded, its rows are the list's two-line rows with their words,
+  quiet like Paused and Running, newest change first.
 - A background terminal that needs the person (a question, an approval, a sign-in, input, an
   error, a failed progress report or an unseen bell) stays in Needs you, with "· Background"
   after its machine on line 2 in the quiet grey, so nothing that waits on the person hides. On the
@@ -148,11 +157,14 @@ Quiet is a visible step below line 2 in all 50 palettes.
 
 ## Checks
 
-- `terminals_tests.rs`: the section order and newest-first order across two hosts, the Done
-  fold with the terminal on screen and an unseen one, a paused bar over Working, muted and
-  Activity off going to Idle with nothing to say and in Rex's order, offline hosts left out, the 2 s hold and its wakes, the view (headers in order, the words, line 2, Show more,
-  machine counts, a row opening its terminal on its own host, the + creating a session, Retry
-  for an offline host), collapsed hosts still read, and the find field (every terminal under
+- `terminals_tests.rs`: the section order and newest-first order across two hosts, Done
+  listing every terminal newest first by its last update, unseen or not, a paused bar over
+  Working, muted and Activity off going to Idle with nothing to say and in Rex's order,
+  offline hosts left out, the 2 s hold and its wakes, the view (headers in order and without
+  counts, the words, line 2 without a glyph or an age, Running folded to the terminal on
+  screen and its saved choice, the machines pinned under the list without Add host, machine
+  counts, a row opening its terminal on its own host, the + creating a session, Retry for an
+  offline host), collapsed hosts still read, and the find field (every terminal under
   the list's sections, starting on the one on screen, found by name, machine and message, a
   typed search and a click opening the terminal, Ctrl K and the Commands row, Sidebar keeping
   Find a session, its keys and the switcher on Ctrl K), and the finder keeping the keyboard's
@@ -174,8 +186,8 @@ Quiet is a visible step below line 2 in all 50 palettes.
   only its label for two queued moves, then both transfers, only on the captured epoch and
   API 22. The event-order property test runs with a background session on one host.
 - Captures `terminal_list_draw` (the list, Background unfolded, a tab's menu, the find field
-  open and filtered, and the Sidebar position) and `tab_position_settings_draw`, run individually with
-  `REX_TEST_SNAP_DIR`.
+  open and filtered, and the Sidebar position) and `tab_position_settings_draw`, run
+  individually with `REX_TEST_SNAP_DIR`.
 - An aarch64 release build against four real hosts, read-only: the app attached only to a
   scratch server, and the real hosts were listed with remote control and prompts off, so
   the client only read their layouts, statuses, titles and processes. Measured from the
@@ -190,3 +202,5 @@ Quiet is a visible step below line 2 in all 50 palettes.
 - A move, like a drop, forgets on this client what it knew only for the tab's old place: its
   mute (`sync_tabs` reads the tab gone from its session as closed) and its panes' progress
   bars, which only a new report brings back.
+- Machines doesn't scroll on its own: a dozen hosts in a window near its 480 pt minimum leave
+  the list little room above them. The find field still reaches every terminal.
