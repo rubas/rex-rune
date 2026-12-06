@@ -157,6 +157,51 @@ async fn title_process_and_status_reports_queued_before_a_view_reply_are_kept() 
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn a_report_from_a_pane_closed_before_a_view_reply_does_not_bring_it_back() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 13).await;
+        let request = recv(&mut ws).await;
+        let mut boot = boot_with(&[]);
+        boot["selected_session"]["view"] = terminal_view(SESSION, &["front", "gone"]);
+        reply(&mut ws, &request, 1, boot).await;
+        for _ in 0..6 {
+            let request = next(&mut ws).await;
+            reply(&mut ws, &request, 1, json!({})).await;
+        }
+        let changed = json!({"type":"event","seq":2,"payload":{"type":"session_event","payload":{
+            "session_id":SESSION,"event":{"type":"session_view_changed","payload":{"revision":2}}}}});
+        send(&mut ws, changed).await;
+        let request = next(&mut ws).await;
+        assert_eq!(request["method"], "session.view");
+        // A pane reports, then closes, just before the server starts the read: the view
+        // no longer has it, and its report comes in behind the reply's seq.
+        let working = json!({"id":"","record":{"state":"working"}});
+        send(
+            &mut ws,
+            block_event(3, SESSION, "gone", "program_status_changed", working),
+        )
+        .await;
+        let closed = json!({"type":"event","seq":4,"payload":{"type":"session_event","payload":{
+            "session_id":SESSION,"event":{"type":"block_closed","payload":{"block_id":"gone"}}}}});
+        send(&mut ws, closed).await;
+        let mut view = terminal_view(SESSION, &["front"]);
+        view["revision"] = json!(2);
+        reply(&mut ws, &request, 4, view).await;
+        send(&mut ws, progress_marker(5, SESSION, "front")).await;
+        assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
+    });
+    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+    until(&host, |m| m.progress.contains_key("front")).await;
+    let closed = host.model.lock().unwrap().activity.get("gone").cloned();
+    assert_eq!(closed, None, "a closed pane's report came back");
+    drop(host);
+    server.await.unwrap();
+}
+
 // The model: a server whose values carry versions sends live reports with seqs and answers
 // status, title, process and layout reads; a reply's seq is fixed when the server starts the
 // read, what it holds when it answers. The host takes frames, reports and replies in any
@@ -457,9 +502,6 @@ impl Host {
         if self.mode != Mode::Free || !self.state.status_queried.insert(block.clone()) {
             return;
         }
-        self.state
-            .status_reading
-            .insert(block.clone(), HashSet::new());
         self.ask(server, block, Ask::Status, false);
     }
 
@@ -577,40 +619,20 @@ impl Host {
         if ready.is_empty() {
             return None;
         }
-        let (id, seq, payload, told) = self.arrived.remove(ready[rng.below(ready.len())]);
+        let (id, seq, value, told) = self.arrived.remove(ready[rng.below(ready.len())]);
         let (block, ask, _) = self.out.remove(&id).unwrap();
         let session = session_of(&block).to_owned();
-        match ask {
-            Ask::Status if !batch => {
-                let removed = self.state.status_reading.remove(&block).unwrap_or_default();
-                let reply = Some(payload);
-                status_sweep::record(
-                    &self.shared,
-                    &mut self.state,
-                    &session,
-                    &block,
-                    reply,
-                    &removed,
-                );
-            }
-            Ask::Status => {
-                let reply = Some(payload);
-                status_sweep::record(
-                    &self.shared,
-                    &mut self.state,
-                    &session,
-                    &block,
-                    reply,
-                    &HashSet::new(),
-                );
-            }
-            Ask::Title => self
-                .shared
-                .block_event(&session, block, activity::parse_title(&payload)),
-            Ask::Process => self.shared.update(|m| {
-                m.apply_block_event(&session, block, activity::parse_process(&payload))
-            }),
+        let reply = Some(rexrs::Reply { seq, value });
+        let name = match ask {
+            Ask::Status => "program_status",
+            Ask::Title => "title",
+            Ask::Process => "process",
             Ask::View => unreachable!("the loop waits for a view"),
+        };
+        if batch {
+            batch::record(&self.shared, &mut self.state, &session, &block, name, reply);
+        } else {
+            status_sweep::record(&self.shared, &mut self.state, &session, &block, reply);
         }
         self.tell(told);
         if batch && !self.out.values().any(|(_, _, batch)| *batch) {

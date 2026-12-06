@@ -31,6 +31,7 @@ mod input;
 pub mod ports;
 mod prefetch;
 mod program_resume;
+mod report_seq;
 pub mod server_info;
 pub mod session_close;
 mod status_sweep;
@@ -944,10 +945,8 @@ struct ControlState {
     queried: HashSet<String>,
     status_queried: HashSet<String>,
     status_failed: HashSet<String>,
-    /// The blocks whose background status reads are out, each with the record ids removed
-    /// live meanwhile: a detached reply is handled after events that arrived behind it,
-    /// so the read must not bring those records back.
-    status_reading: HashMap<String, HashSet<String>>,
+    /// The order of what each block reports besides its layout, by block.
+    report_seqs: HashMap<String, report_seq::ReportSeqs>,
     /// Sessions whose initial background session.view was attempted (including failures).
     viewed: HashSet<String>,
     /// Unplaced sessions a live report arrived for: their layout is read next, ahead of
@@ -1040,7 +1039,7 @@ impl ControlState {
         self.queried.remove(block);
         self.status_queried.remove(block);
         self.status_failed.remove(block);
-        self.status_reading.remove(block);
+        self.report_seqs.remove(block);
         self.themed.remove(block);
         self.tickets.retain(|(_, b), _| b != block);
         self.ports_seq.remove(block);
@@ -1080,23 +1079,20 @@ impl ControlState {
         if list_event || event_type == "session_label_changed" {
             floor = floor.max(self.list_seq);
         }
-        // Views contain layout, not clipboard, listening ports, Program Resume, or session lists.
         let session = event.session_id.as_deref().or_else(|| {
             (event.name == "event_dropped")
                 .then(|| event.payload["session_id"].as_str())
                 .flatten()
         });
-        let is_copy = event.name == "block_event" && clipboard::is_copy(&event.payload);
-        let is_ports = event.name == "block_event" && ports::is_ports_changed(&event.payload);
-        let is_resume =
-            event.name == "block_event" && program_resume::is_resume_changed(&event.payload);
-        // `session.view` carries layout, not program status, title, or process metadata, so
-        // only `session_view_changed` drops are superseded by a newer `view_seq`.
-        let view_covered = event.name != "event_dropped" || event_type == "session_view_changed";
+        // A view carries layout, not anything a block reports: program status, title,
+        // process, progress, ports, Program Resume or a copy. Those keep their own order, so
+        // a newer `view_seq` supersedes only layout events and `session_view_changed` drops.
+        let view_covered = if event.name == "event_dropped" {
+            event_type == "session_view_changed"
+        } else {
+            event.name != "block_event"
+        };
         if !list_event
-            && !is_copy
-            && !is_ports
-            && !is_resume
             && view_covered
             && let Some(id) = session
         {
@@ -2194,20 +2190,12 @@ async fn handle_event(
                     shared.update(|m| {
                         for block in &forget {
                             m.status_read.remove(block);
-                            // Downgrade live records so a dropped StatusRemoved is not kept
-                            // stuck by status_sweep::merge's live-record preservation rule.
-                            if let Some(records) = m.activity.get_mut(block) {
-                                for record in records.values_mut() {
-                                    record.live = false;
-                                }
-                            }
                         }
                     });
                     for block in &forget {
                         state.queried.remove(block);
                         state.status_queried.remove(block);
                         state.status_failed.remove(block);
-                        state.status_reading.remove(block);
                         sweep.cancel_block(block);
                     }
                 }
@@ -2352,22 +2340,30 @@ async fn handle_event(
                 }
                 return Ok(());
             }
-            let (Some(id), Some((block, change))) = (
+            let (Some(id), Some((block, mut change))) = (
                 event.session_id.as_deref(),
                 activity::parse_block_event(&event.payload),
             ) else {
                 return Ok(());
             };
-            if let BlockEvent::StatusRemoved { ids } = &change
-                && let Some(removed) = state.status_reading.get_mut(&block)
-            {
-                removed.extend(ids.iter().cloned());
-            }
-            let unplaced = {
+            let (unplaced, closed) = {
                 let m = shared.model.lock().expect("host model");
-                !m.views.contains_key(id) && m.sessions.iter().any(|s| s.session_id == id)
+                let view = m.views.get(id);
+                // A view that started after this report no longer has its pane: it closed.
+                let closed = view.is_some_and(|v| !view_blocks(v).any(|b| b == block))
+                    && event.seq <= state.view_seq.get(id).copied().unwrap_or(0);
+                let unplaced = view.is_none() && m.sessions.iter().any(|s| s.session_id == id);
+                (unplaced, closed)
             };
-            shared.block_event(id, block, change);
+            if closed {
+                return Ok(());
+            }
+            let seqs = state.report_seqs.entry(block.clone()).or_default();
+            if seqs.report(&mut change, event.seq) {
+                shared.block_event(id, block, change);
+            } else if matches!(change, BlockEvent::StatusChanged { .. }) {
+                shared.update(|m| report_seq::confirm(m.activity.get_mut(&block), &change));
+            }
             // Read-only, and allowed for any session once attach_all is active. The layout
             // read is left to the paced background reader, so it never holds this event up,
             // but it goes to the front: a live report should not wait for the whole pass.
@@ -2743,7 +2739,6 @@ async fn run_host(
                         match next {
                             Some(status_sweep::Work::Status(session, block)) => {
                                 state.status_queried.insert(block.clone());
-                                state.status_reading.insert(block.clone(), HashSet::new());
                                 sweep.start(&mut control, session, block).await?;
                             }
                             work => {
@@ -2786,8 +2781,7 @@ async fn run_host(
                         }
                     }
                     (session, block, reply) = sweep.finished(), if !exclusive && sweep.in_flight() > 0 => {
-                        let removed = state.status_reading.remove(&block).unwrap_or_default();
-                        status_sweep::record(shared, &mut state, &session, &block, reply, &removed);
+                        status_sweep::record(shared, &mut state, &session, &block, reply);
                     }
                     finished = state.ports_reads.finished(), if !exclusive && state.ports_reads.in_flight() > 0 => {
                         ports::record_reply(shared, &mut state, finished);
