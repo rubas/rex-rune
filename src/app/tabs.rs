@@ -6,7 +6,7 @@
 use super::{
     activity::{default_title, tab_name},
     panel::{Entry, Form, Intent, PanelKind},
-    terminals::{BACKGROUND, background_session, in_background},
+    terminals::{BACKGROUND, in_background},
     theme::*,
     widgets::glyph,
     workspace::Workspace,
@@ -519,9 +519,9 @@ impl Workspace {
         }
     }
 
-    /// Where Move back takes a tab of the background session: the session last in front on its
+    /// Where Move back takes a tab of the background session: the session last selected on its
     /// host, else its first session that isn't a background one.
-    pub fn return_session(&self, host: usize) -> Option<String> {
+    pub fn return_session(&self, host: usize) -> Option<&str> {
         let model = &self.hosts[host].model;
         let usable = |id: &str| {
             model
@@ -531,42 +531,40 @@ impl Workspace {
         };
         self.last_sessions
             .get(&self.settings.hosts[host].endpoint)
+            .map(String::as_str)
             .filter(|id| usable(id))
-            .cloned()
             .or_else(|| {
                 model
                     .sessions
                     .iter()
                     .find(|s| s.label != BACKGROUND)
-                    .map(|s| s.session_id.clone())
+                    .map(|s| s.session_id.as_str())
             })
     }
 
-    /// Move to Background and Move back send the transfer a drop onto another session sends;
-    /// a host without a background session gets one, made for the tab.
+    /// Move to Background and Move back send the transfer a drop onto another session sends.
+    /// The host's worker picks the background session, or makes one for the tab.
     fn transfer_tab(&mut self, target: &TabTarget, action: TabAction) {
-        let model = &self.hosts[target.host].model;
-        let epoch = model.connection_epoch;
-        let to = match action {
-            TabAction::MoveBack => self.return_session(target.host),
-            _ => background_session(model).map(str::to_owned),
-        };
-        let command = match to {
-            Some(to) => HostCommand::LayoutDrop {
+        let epoch = self.hosts[target.host].model.connection_epoch;
+        let command = if action == TabAction::MoveBack {
+            let Some(to) = self.return_session(target.host) else {
+                return;
+            };
+            HostCommand::LayoutDrop {
                 epoch,
                 operation: LayoutDrop::TransferWindow(session::TransferWindow::new(
                     &target.session,
                     &target.window,
                     to,
                 )),
-            },
-            None if action == TabAction::ToBackground => HostCommand::TransferToNewSession {
+            }
+        } else {
+            HostCommand::TransferToLabelledSession {
                 epoch,
                 session: target.session.clone(),
                 window: target.window.clone(),
                 label: BACKGROUND.into(),
-            },
-            None => return,
+            }
         };
         self.send(target.host, command);
     }

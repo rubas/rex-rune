@@ -141,8 +141,8 @@ fn background_header(key: String, count: usize, unfolded: bool) -> El {
                 .grow(1.)
                 .shrink()
                 .min_w(0.)
-                .gap(4.)
                 .center_y()
+                // No gap: the glyph's own side bearing sets it 6 pt from the capitals.
                 .child(group_label(Section::Background.label()).shrink())
                 .child(glyph(
                     if unfolded { &CHEVRON } else { &RIGHT },
@@ -471,10 +471,11 @@ fn said(machine: &str, t: &Terminal, section: Section) -> (String, Option<Range<
     let mut line = machine.to_owned();
     let mut tag = None;
     if t.background && section != Section::Background {
+        // One quiet unit with the dot before it, so it reads as part of the place.
+        let start = line.len();
         line.push_str(" · ");
-        let label = Section::Background.label();
-        tag = Some(line.len()..line.len() + label.len());
-        line.push_str(label);
+        line.push_str(Section::Background.label());
+        tag = Some(start..line.len());
     }
     if let Some(message) = t.message.as_deref().and_then(|m| m.lines().next()) {
         line.push_str(" · ");

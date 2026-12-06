@@ -105,18 +105,19 @@ Background, the last section, above Machines.
   rows with their words, quiet like Running and Done, newest change first. Folded, it still
   shows the terminal on screen, as Done does. The fold is per window and not saved.
 - A background terminal that needs the person (a question, an approval, a sign-in, input, an
-  error, a failed progress report or an unseen bell) stays in Needs you, with Background after
-  its machine on line 2 in the quiet grey, so nothing that waits on the person hides. On the
+  error, a failed progress report or an unseen bell) stays in Needs you, with "· Background"
+  after its machine on line 2 in the quiet grey, so nothing that waits on the person hides. On the
   row on screen the tag takes the line's own tone, since quiet text misses 4.5:1 on that fill.
   Running, Paused, Idle and Done background terminals stay in Background.
 - A tab's menu has Move to Background, after the moves within its session. It sends
-  `session.transfer_window` to the host's first session labelled `background`, the transfer
-  a drop onto a session row sends. A host without one gets it from `session.create` with
-  only the label, and the tab moves into it (`HostCommand::TransferToNewSession`). In
-  Background the row says Move back instead, which moves the tab to the session last in front
-  on its host (`Workspace::last_sessions`, kept per window), else to the host's first other
-  session. Both need API 22, as the drop does. Only By state offers them; Top and Sidebar keep
-  their menus.
+  `session.transfer_window`, the transfer a drop onto a session row sends, to the host's first
+  session labelled `background`. The host's worker picks that session when the move's turn
+  comes (`HostCommand::TransferToLabelledSession`), and when there is none it makes one with
+  `session.create` and only the label, so two moves queued before the first one's session is
+  listed share it. In Background the row says Move back instead, which moves the tab to the
+  session last selected on its host (`Workspace::last_sessions`, kept per window), else to the
+  host's first other session. Both need API 22, as the drop does. Only By state offers them;
+  Top and Sidebar keep their menus.
 
 ### Decisions
 
@@ -126,9 +127,9 @@ Background, the last section, above Machines.
   sign-in, input or an error; a paused progress report is none of these.
 - **The tag is a word on line 2.** It reads as a place, after the machine, and keeps line 1
   for the name and the state word.
-- **Move back remembers per window.** The window records the last session it showed on each
-  host other than a background one; a window that never showed one picks the host's first
-  other session, and with none, Move back is off.
+- **Move back remembers per window.** The window records the last session selected on each
+  host other than a background one, starting with the one it reopens there; without one it
+  picks the host's first other session, and with none, Move back is off.
 
 ## Contrast in the 50 built-in palettes
 
@@ -168,10 +169,10 @@ Quiet is a visible step below line 2 in all 50 palettes.
   in By state, and still not in Sidebar.
 - `terminals_tests.rs` for Background: its terminals folded at the bottom unless they need
   the person, the tag, the header that folds, the terminal on screen kept, both moves from the
-  menu with a host that has a background session and one that hasn't, Move back's choice, the
-  API 22 gate, and Top and Sidebar without the rows; `layout_drop_tests.rs`: the session
-  created with only its label, then the transfer, once and only on the captured epoch and API
-  22. The event-order property test runs with a background session on one host.
+  menu on hosts with and without a background session, Move back's choice, the API 22 gate,
+  and Top and Sidebar without the rows; `layout_drop_tests.rs`: the session made once with
+  only its label for two queued moves, then both transfers, only on the captured epoch and
+  API 22. The event-order property test runs with a background session on one host.
 - Captures `terminal_list_draw` (the list, Background unfolded, a tab's menu, the find field
   open and filtered, and the Sidebar position) and `tab_position_settings_draw`, run individually with
   `REX_TEST_SNAP_DIR`.
@@ -186,3 +187,6 @@ Quiet is a visible step below line 2 in all 50 palettes.
 ## Gaps
 
 - A machine's + creates a session, since Rex has no terminal outside a session.
+- A move, like a drop, forgets on this client what it knew only for the tab's old place: its
+  mute (`sync_tabs` reads the tab gone from its session as closed) and its panes' progress
+  bars, which only a new report brings back.

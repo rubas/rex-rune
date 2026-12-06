@@ -128,7 +128,7 @@ async fn drops_are_sent_once_on_the_captured_epoch_and_transfer_requires_api_22(
 }
 
 #[tokio::test]
-async fn move_to_background_creates_its_session_then_transfers_the_tab_there() {
+async fn move_to_background_makes_its_session_once_and_transfers_the_tabs_there() {
     for revision in [21, 22] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -178,15 +178,16 @@ async fn move_to_background_creates_its_session_then_transfers_the_tab_there() {
         let host = HostConnection::spawn(endpoint, None, None, None, false, None);
         connected(&host).await;
         let epoch = host.model.lock().unwrap().connection_epoch;
-        let to_background = |epoch| HostCommand::TransferToNewSession {
+        let to_background = |epoch, window: &str| HostCommand::TransferToLabelledSession {
             epoch,
             session: SESSION.into(),
-            window: "w".into(),
+            window: window.into(),
             label: "background".into(),
         };
-        // A move from before a reconnect is dropped; the current one goes out.
-        for epoch in [epoch + 1, epoch] {
-            host.commands.send(to_background(epoch)).unwrap();
+        // A move from before a reconnect is dropped. Two moves sent before the first one's
+        // session is listed share it: the second finds it.
+        for (epoch, window) in [(epoch + 1, "w"), (epoch, "w"), (epoch, "w2")] {
+            host.commands.send(to_background(epoch, window)).unwrap();
         }
         host.commands
             .send(HostCommand::Request {
@@ -204,6 +205,10 @@ async fn move_to_background_creates_its_session_then_transfers_the_tab_there() {
                 (
                     "session.transfer_window".to_owned(),
                     json!({"session_id":SESSION,"window_id":"w","to_session_id":THIRD}),
+                ),
+                (
+                    "session.transfer_window".to_owned(),
+                    json!({"session_id":SESSION,"window_id":"w2","to_session_id":THIRD}),
                 ),
             ]
         } else {

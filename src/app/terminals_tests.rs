@@ -972,7 +972,7 @@ fn transfers(rx: &flume::Receiver<HostCommand>) -> Vec<HostCommand> {
         .filter(|c| {
             matches!(
                 c,
-                HostCommand::LayoutDrop { .. } | HostCommand::TransferToNewSession { .. }
+                HostCommand::LayoutDrop { .. } | HostCommand::TransferToLabelledSession { .. }
             )
         })
         .collect()
@@ -991,45 +991,28 @@ fn a_tab_moves_to_background_and_back_by_its_menu() {
     let place = labels.iter().position(|(l, _)| l == "Move to Background");
     assert_eq!(place, Some(4), "{labels:?}");
     assert!(labels[4].1);
-    // To the host's background session, as a drop onto it sends the tab.
-    let target = ws.tab_target(0, "s", &window_id("s", 1)).unwrap();
-    ws.tab_action(target, TabAction::ToBackground, &mut tx);
-    let sent = transfers(&rx[0]);
-    let [
-        HostCommand::LayoutDrop {
-            epoch: 7,
-            operation,
-        },
-    ] = &sent[..]
-    else {
-        panic!("{} commands", sent.len());
-    };
-    assert_eq!(
-        operation.wire(),
-        (
-            "session.transfer_window",
-            json!({"session_id":"s","window_id":window_id("s", 1),"to_session_id":"third"})
-        )
-    );
-    // A host without one gets one, made for the tab.
-    let target = ws.tab_target(1, "s", &window_id("s", 1)).unwrap();
-    ws.tab_action(target, TabAction::ToBackground, &mut tx);
-    let sent = transfers(&rx[1]);
-    let [
-        HostCommand::TransferToNewSession {
-            epoch: 7,
-            session,
-            window,
-            label,
-        },
-    ] = &sent[..]
-    else {
-        panic!("{} commands", sent.len());
-    };
-    assert_eq!(
-        (session.as_str(), window.as_str(), label.as_str()),
-        ("s", window_id("s", 1).as_str(), BACKGROUND)
-    );
+    // From a host with a background session and from one without: its worker finds the
+    // session, or makes one (`layout_drop_tests.rs`).
+    for (h, rx) in rx.iter().enumerate() {
+        let target = ws.tab_target(h, "s", &window_id("s", 1)).unwrap();
+        ws.tab_action(target, TabAction::ToBackground, &mut tx);
+        let sent = transfers(rx);
+        let [
+            HostCommand::TransferToLabelledSession {
+                epoch: 7,
+                session,
+                window,
+                label,
+            },
+        ] = &sent[..]
+        else {
+            panic!("host {h}: {} commands", sent.len());
+        };
+        assert_eq!(
+            (session.as_str(), window.as_str(), label.as_str()),
+            ("s", window_id("s", 1).as_str(), BACKGROUND)
+        );
+    }
     // In Background, Move back takes it to the session last in front on its host, else to
     // the host's first other session.
     let labels = entry_labels(&ws, 0, "third", &window_id("third", 1));
@@ -1100,7 +1083,7 @@ fn move_back_remembers_the_last_session_in_front_that_isnt_background() {
         Some("other"),
         "the background session is never where a tab goes back to"
     );
-    assert_eq!(ws.return_session(0).as_deref(), Some("other"));
+    assert_eq!(ws.return_session(0), Some("other"));
     std::fs::remove_file(&ws.settings_path).ok();
 }
 

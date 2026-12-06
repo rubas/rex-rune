@@ -29,7 +29,8 @@ pub const RUNNING_HOLD: Duration = Duration::from_secs(2);
 pub const DONE_SHOWN: usize = 3;
 
 /// The label of the session that holds a host's background work, such as agents a job starts
-/// and long-running watchers. Move to Background creates it when the host has none.
+/// and long-running watchers. Move to Background sends a tab to the first such session, and
+/// creates it when the host has none.
 pub const BACKGROUND: &str = "background";
 
 /// Whether `session` on this host is labelled [`BACKGROUND`].
@@ -38,15 +39,6 @@ pub fn in_background(model: &HostModel, session: &str) -> bool {
         .sessions
         .iter()
         .any(|s| s.session_id == session && s.label == BACKGROUND)
-}
-
-/// The host's first session labelled [`BACKGROUND`], where Move to Background sends a tab.
-pub fn background_session(model: &HostModel) -> Option<&str> {
-    model
-        .sessions
-        .iter()
-        .find(|s| s.label == BACKGROUND)
-        .map(|s| s.session_id.as_str())
 }
 
 /// What a terminal's programs say, folded over its panes.

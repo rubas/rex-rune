@@ -865,10 +865,10 @@ pub enum HostCommand {
         epoch: u64,
         operation: LayoutDrop,
     },
-    /// Transfer a tab to a session made for it, empty, with this label: Move to Background on a
-    /// host without a background session. Like a drop, never replayed on another connection,
+    /// Transfer a tab to the host's first session with this label, made for it, empty, when
+    /// there is none: Move to Background. Like a drop, never replayed on another connection,
     /// and not sent below the transfer's API revision.
-    TransferToNewSession {
+    TransferToLabelledSession {
         epoch: u64,
         session: String,
         window: String,
@@ -4011,21 +4011,40 @@ async fn handle_command(
             }
             layout_drop(control, shared, workers, state, sweep, operation).await?;
         }
-        HostCommand::TransferToNewSession {
+        HostCommand::TransferToLabelledSession {
             epoch,
             session: from,
             window,
             label,
         } => {
-            if epoch != shared.model.lock().expect("host model").connection_epoch
-                || control.welcome().api_revision < TRANSFER_WINDOW_MIN_API_REVISION
-            {
-                return Ok(CommandEffect::None);
-            }
-            let created = request(control, "session.create", json!({"label": label})).await?;
-            let to = created["session_id"].as_str().context("new session ID")?;
+            let found = {
+                let m = shared.model.lock().expect("host model");
+                if epoch != m.connection_epoch
+                    || control.welcome().api_revision < TRANSFER_WINDOW_MIN_API_REVISION
+                {
+                    return Ok(CommandEffect::None);
+                }
+                // Read here, not when the person chose the move: a move queued behind the one
+                // that made the session finds it listed.
+                m.sessions
+                    .iter()
+                    .find(|s| s.label == label)
+                    .map(|s| s.session_id.clone())
+            };
+            let to = match found {
+                Some(to) => to,
+                None => {
+                    let created =
+                        request(control, "session.create", json!({"label": label})).await?;
+                    let to = created["session_id"]
+                        .as_str()
+                        .context("new session ID")?
+                        .to_owned();
+                    list(control, shared, state, sweep).await?;
+                    to
+                }
+            };
             let transfer = session::TransferWindow::new(from, window, to);
-            list(control, shared, state, sweep).await?;
             layout_drop(
                 control,
                 shared,
