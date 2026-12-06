@@ -122,14 +122,28 @@ pub(super) fn record(
         return;
     };
     let seqs = state.report_seqs.entry(block.into()).or_default();
-    let newest = if kind == Kind::Title {
-        seqs.title(reply.seq)
-    } else {
-        seqs.process(reply.seq)
-    };
-    if newest {
-        shared.block_event(session, block.into(), parse(&reply.value));
+    if kind == Kind::Title {
+        if seqs.title(reply.seq) {
+            shared.block_event(session, block.into(), parse(&reply.value));
+        }
+        return;
     }
+    if !seqs.process(reply.seq) {
+        return;
+    }
+    shared.update(|m| {
+        // A first read of the pane's process learns what was already running: a program
+        // there keeps the progress it reported, and the shell there means it ended.
+        let kept = (!m.foreground.contains_key(block)
+            && !m.programs.contains_key(block)
+            && !activity::shell_in_foreground(&reply.value))
+        .then(|| m.progress.get(block).copied())
+        .flatten();
+        m.apply_block_event(session, block.into(), parse(&reply.value));
+        if let Some(progress) = kept {
+            m.progress.insert(block.into(), progress);
+        }
+    });
 }
 
 /// Take a status read, or its failure (`None`).

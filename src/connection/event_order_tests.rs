@@ -1,5 +1,5 @@
 //! Live reports and the reads that cross them on the wire, in the orders they can arrive in.
-use super::status_sweep_tests::{block_event, metadata, status, terminal_view};
+use super::status_sweep_tests::{block_event, status, terminal_view};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -50,11 +50,21 @@ async fn a_status_report_queued_before_an_attach_reply_is_kept() {
         let working = json!({"records":[{"id":"","state":"working"}]});
         reply(&mut ws, &request, 2, working).await;
         sent.send(()).unwrap();
+        // The pane's title and process are read once, by the pass or by the selection,
+        // whichever asks first.
+        let mut names = 0;
         // The person opens that session. Just before the server starts the attach, the
         // program asks a question: the report is queued ahead of the reply, and the reply's
         // seq covers it, but a view carries no program status.
-        let request = next(&mut ws).await;
-        assert_eq!(request["method"], "session.attach");
+        let request = loop {
+            let request = next(&mut ws).await;
+            if request["method"] == "session.attach" {
+                break request;
+            }
+            assert_eq!(request["payload"]["block_id"], "b");
+            reply(&mut ws, &request, 2, json!({})).await;
+            names += 1;
+        };
         let question = json!({"id":"","record":{"state":"blocked","kind":"question"}});
         send(
             &mut ws,
@@ -63,7 +73,11 @@ async fn a_status_report_queued_before_an_attach_reply_is_kept() {
         .await;
         let attached = json!({"client_id":"client:test","view":terminal_view(OTHER, &["b"])});
         reply(&mut ws, &request, 3, attached).await;
-        metadata(&mut ws, "b").await;
+        for _ in names..2 {
+            let request = next(&mut ws).await;
+            assert_eq!(request["payload"]["block_id"], "b");
+            reply(&mut ws, &request, 3, json!({})).await;
+        }
         send(&mut ws, progress_marker(4, OTHER, "b")).await;
         assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
     });

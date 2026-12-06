@@ -83,14 +83,13 @@ status record's id and state.
 
 ## Tests
 
-- `status_sweep_order_tests.rs`: `background_reads_and_live_reports_in_any_order_never_go_back_and_end_equal`
-  drives the real `handle_event` and reader with a loopback client and a model server
-  whose panes change title, process and status records, and whose replies carry the seq
-  of the last event it sent. Over 300 runs of 160 random steps (changes, reads, replies and
-  events delivered in any order) no pane ever shows an older value than one it has already
-  shown, and once everything is delivered each pane equals the server.
-  `event_order_tests.rs` adds layout reads and the selected session's reads to those
-  orders, with the background pass reading all three.
+- `event_order_tests.rs`: `reports_reads_and_layout_replies_in_any_order_never_go_back_and_end_as_the_server_is`
+  drives the real `handle_event`, `status_sweep::record` and `replace_view` with a
+  loopback client and a model server whose panes change title, process and status
+  records. The background pass reads all three, and the selected session's reads and
+  layout reads come in between. Over 1000 runs of 200 random steps, in every order the
+  host loop can take frames, reports and replies, no pane ever shows an older value than
+  one it was told, and once everything is delivered each pane equals the server.
 - `status_sweep_tests.rs` and `connection/tests.rs`: the wire order, names after statuses,
   one read of each kind per pane, selection sending nothing again, a rename the attach
   answers over kept over an older read that answers later, and a sidebar layout retry going
