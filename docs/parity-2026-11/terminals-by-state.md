@@ -188,13 +188,14 @@ Quiet is a visible step below line 2 in all 50 palettes.
 - Captures `terminal_list_draw` (the list, Background unfolded, a tab's menu, the find field
   open and filtered, and the Sidebar position) and `tab_position_settings_draw`, run
   individually with `REX_TEST_SNAP_DIR`.
-- An aarch64 release build against four real hosts, read-only: the app attached only to a
-  scratch server, and the real hosts were listed with remote control and prompts off, so
-  the client only read their layouts, statuses, titles and processes. Measured from the
-  pixels of the 2x capture: glyph centres at 35.5 pt, names, line 2 and the find field's
-  words at 51.5 to 52, ages and counts ending at 237 to 238, cap top 11.5, baselines 21 and
-  38 from the row's top, the same as the mock it follows. The machine + centres at 234, as
-  does the panel header's.
+- An aarch64 release build against scratch Rex servers with made-up work, measured from the
+  pixels of its 2x captures: the title, the section labels, line 2, the Machines header and
+  the overflow cue start at 28.5 pt, the names at 28 to 29 by letter shape; the state words,
+  the find field's keys and the longest line 2 end at 237.5 to 238; the machine + and the
+  panel's + centre at 234. Rows are 54 pt apart with baselines 17 pt apart, and Running's
+  chevron sits 6 pt after its name, its centre within a pixel of the capitals'. The first
+  version also ran against four real hosts, read-only: the app attached only to a scratch
+  server, and the real hosts were listed with remote control and prompts off.
 
 ## Gaps
 
