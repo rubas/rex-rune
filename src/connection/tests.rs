@@ -1067,6 +1067,47 @@ fn progress_goes_with_the_process_not_just_its_name() {
 }
 
 #[test]
+fn a_first_process_read_keeps_the_progress_its_program_reported() {
+    use activity::TerminalProgress::Set;
+    use status_sweep::Kind::Process;
+    let shared = Shared {
+        wake: title_wake::HostWake::new(flume::unbounded().0),
+        model: Default::default(),
+    };
+    let mut state = ControlState::default();
+    let report = activity::BlockEvent::Progress(Some(Set(Some(42))));
+    shared.update(|m| m.apply_block_event("s", "b".into(), report));
+    let foreground = |seq, pid, name| {
+        let value = json!({"foreground":{"pid":pid,"name":name},"child":{"pid":1,"name":"zsh"}});
+        Some(rexrs::Reply { seq, value })
+    };
+    // The client learns which program runs only after it reported progress.
+    status_sweep::record(
+        &shared,
+        &mut state,
+        "s",
+        "b",
+        Process,
+        foreground(2, 7, "cargo"),
+    );
+    assert_eq!(
+        shared.model.lock().unwrap().progress.get("b").copied(),
+        Some(Set(Some(42))),
+        "the program that reported still runs"
+    );
+    // Known from then on: another program in its place takes the report with it.
+    status_sweep::record(
+        &shared,
+        &mut state,
+        "s",
+        "b",
+        Process,
+        foreground(3, 8, "vim"),
+    );
+    assert!(shared.model.lock().unwrap().progress.is_empty());
+}
+
+#[test]
 fn program_names_prefer_the_script_and_drop_login_dashes() {
     let name = |v: Value| activity::program_name(&v);
     assert_eq!(
