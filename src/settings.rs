@@ -240,6 +240,9 @@ pub struct Settings {
     /// predates it still finds its tabs in the sidebar. Read through [`Settings::tab_position`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tabs_by_state: bool,
+    /// The list by state shows every Running terminal, not only the one on screen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub running_unfolded: bool,
     pub pane_density: PaneDensity,
     pub pane_header: PaneHeader,
     pub pane_padding: f32,
@@ -324,6 +327,7 @@ impl Default for Settings {
             interface: interface::InterfaceConfig::default(),
             vertical_tabs: false,
             tabs_by_state: false,
+            running_unfolded: false,
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),
             pane_padding: 8.,

@@ -204,12 +204,8 @@ pub struct Workspace {
     pub unseen_done: HashSet<(HostId, String)>,
     /// Tabs whose programs rang the bell while the user wasn't looking; they show "Bell".
     pub unseen_bells: HashSet<(HostId, String)>,
-    /// The list by state shows every Done terminal, not only the newest few.
-    pub done_unfolded: bool,
     /// When the next terminal that stopped running leaves the list's Running section.
     pub running_hold_ends: Option<std::time::Instant>,
-    /// When the list by state next redraws for its ages.
-    pub terminal_list_refresh: Option<std::time::Instant>,
     pub activity_epochs: HashMap<HostId, u64>,
     pub notifier: Option<Notifier>,
     pub sounds: super::sounds::Sounds,
@@ -447,9 +443,7 @@ impl Workspace {
             activity_times: HashMap::new(),
             unseen_done: HashSet::new(),
             unseen_bells: HashSet::new(),
-            done_unfolded: false,
             running_hold_ends: None,
-            terminal_list_refresh: None,
             activity_epochs: HashMap::new(),
             notifier: None,
             sounds: Default::default(),
