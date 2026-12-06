@@ -727,21 +727,19 @@ impl Host {
     }
 }
 
-/// Let everything arrive, in any order the host loop could take it; with `read`, after the
-/// client has made every read it makes by itself. With `check`, nothing may go back on
-/// the way either.
+/// Let everything arrive, in any order the host loop could take it, checking on the way
+/// that nothing goes back; with `read`, after the client has made every read it makes by
+/// itself.
 async fn settle(
     host: &mut Host,
     server: &mut Server,
     control: &mut Client,
     rng: &mut Rng,
     read: bool,
-    check: Option<(u64, usize)>,
+    (run, step): (u64, usize),
 ) {
     for _ in 0..10_000 {
-        if let Some((run, step)) = check {
-            host.check_never_older(server, run, step);
-        }
+        host.check_never_older(server, run, step);
         if read && host.mode == Mode::Free {
             let panes: Vec<_> = server.panes.keys().cloned().collect();
             for block in panes {
@@ -784,10 +782,8 @@ struct Orders {
     settled: usize,
 }
 
-/// Random runs of the model. With `every_step`, nothing the client holds may go back and
-/// its news must stay right after any step, settling included; else only the end state is
-/// checked, once everything has arrived.
-async fn drive(every_step: bool) {
+#[tokio::test]
+async fn reports_reads_and_layout_replies_in_any_order_never_go_back_and_end_as_the_server_is() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (client, _socket) = tokio::join!(transport::control(&endpoint, None), async {
@@ -839,18 +835,30 @@ async fn drive(every_step: bool) {
                 15 => host.select(&mut server, session),
                 _ => host.batch(&mut server),
             }
-            let check = every_step.then_some((run, step));
-            if check.is_some() {
-                host.check_never_older(&server, run, step);
-            }
+            host.check_never_older(&server, run, step);
             if rng.below(25) == 0 {
-                settle(&mut host, &mut server, &mut control, &mut rng, false, check).await;
+                settle(
+                    &mut host,
+                    &mut server,
+                    &mut control,
+                    &mut rng,
+                    false,
+                    (run, step),
+                )
+                .await;
                 host.check_same(&server, run, step);
                 orders.settled += 1;
             }
         }
-        let check = every_step.then_some((run, STEPS));
-        settle(&mut host, &mut server, &mut control, &mut rng, true, check).await;
+        settle(
+            &mut host,
+            &mut server,
+            &mut control,
+            &mut rng,
+            true,
+            (run, STEPS),
+        )
+        .await;
         host.check_same(&server, run, STEPS);
     }
     let runs = RUNS as usize;
@@ -861,14 +869,4 @@ async fn drive(every_step: bool) {
             && orders.settled > runs,
         "{orders:?}"
     );
-}
-
-#[tokio::test]
-async fn reports_reads_and_layout_replies_in_any_order_end_as_the_server_is() {
-    drive(false).await;
-}
-
-#[tokio::test]
-async fn reports_reads_and_layout_replies_in_any_order_never_go_back_or_lose_news() {
-    drive(true).await;
 }
