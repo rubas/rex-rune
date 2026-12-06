@@ -5,12 +5,17 @@
 //! only from what the connection and this window already know; it asks the server for
 //! nothing and marks nothing seen.
 //!
-//! The sidebar's list by state (By state tab position) sorts them into [`Section`]s.
+//! The sidebar's list by state (By state tab position) sorts them into [`Section`]s. A host's
+//! background work runs in its session labelled [`BACKGROUND`]: its terminals sit in their own
+//! section at the bottom, unless they need the person.
 use super::{
     activity::{PaneProgram, TabActivity, focused_block, tab_activity, tab_name, tab_word},
     workspace::Workspace,
 };
-use rex_rune::connection::activity::{BlockedKind, ProgramState, TerminalProgress, time::Age};
+use rex_rune::connection::{
+    HostModel,
+    activity::{BlockedKind, ProgramState, TerminalProgress, time::Age},
+};
 use std::{
     borrow::Cow,
     time::{Duration, Instant},
@@ -22,6 +27,27 @@ pub const RUNNING_HOLD: Duration = Duration::from_secs(2);
 
 /// How many Done terminals the list shows before Show more.
 pub const DONE_SHOWN: usize = 3;
+
+/// The label of the session that holds a host's background work, such as agents a job starts
+/// and long-running watchers. Move to Background creates it when the host has none.
+pub const BACKGROUND: &str = "background";
+
+/// Whether `session` on this host is labelled [`BACKGROUND`].
+pub fn in_background(model: &HostModel, session: &str) -> bool {
+    model
+        .sessions
+        .iter()
+        .any(|s| s.session_id == session && s.label == BACKGROUND)
+}
+
+/// The host's first session labelled [`BACKGROUND`], where Move to Background sends a tab.
+pub fn background_session(model: &HostModel) -> Option<&str> {
+    model
+        .sessions
+        .iter()
+        .find(|s| s.label == BACKGROUND)
+        .map(|s| s.session_id.as_str())
+}
 
 /// What a terminal's programs say, folded over its panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +101,8 @@ pub fn running(activity: &TabActivity) -> bool {
     }
 }
 
-/// The list's sections, in the order it shows them: what waits for the person first.
+/// The list's sections, in the order it shows them: what waits for the person first, and the
+/// background work last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     NeedsYou,
@@ -83,15 +110,18 @@ pub enum Section {
     Running,
     Paused,
     Done,
+    /// Every terminal of a session labelled [`BACKGROUND`] that doesn't need the person.
+    Background,
 }
 
 impl Section {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::NeedsYou,
         Self::Idle,
         Self::Running,
         Self::Paused,
         Self::Done,
+        Self::Background,
     ];
 
     pub fn label(self) -> &'static str {
@@ -101,20 +131,31 @@ impl Section {
             Self::Running => "Running",
             Self::Paused => "Paused",
             Self::Done => "Done",
+            Self::Background => "Background",
         }
     }
 
-    /// The sections whose terminals wait for the person are drawn bright; Running and Done
-    /// are quiet.
+    /// The sections whose terminals wait for the person are drawn bright; Running, Done and
+    /// Background are quiet.
     pub fn bright(self) -> bool {
-        !matches!(self, Self::Running | Self::Done)
+        !matches!(self, Self::Running | Self::Done | Self::Background)
     }
 
-    /// Where a terminal goes: trouble, a question or an unseen bell needs the person, a
-    /// paused or failed progress bar says so, and one that stopped running less than
-    /// [`RUNNING_HOLD`] ago (`held`) stays in Running. A terminal whose activity isn't shown
-    /// (muted, or Activity in tabs off) is Idle, whatever its programs do.
+    /// Where a terminal goes: a background terminal sits in Background unless it needs the
+    /// person, so nothing that waits on them hides there; any other goes by its activity.
     pub fn of(terminal: &Terminal, held: bool) -> Self {
+        match Self::by_activity(terminal, held) {
+            Self::NeedsYou => Self::NeedsYou,
+            _ if terminal.background => Self::Background,
+            section => section,
+        }
+    }
+
+    /// Trouble, a question or an unseen bell needs the person, a paused or failed progress bar
+    /// says so, and one that stopped running less than [`RUNNING_HOLD`] ago (`held`) stays
+    /// in Running. A terminal whose activity isn't shown (muted, or Activity in tabs off) is
+    /// Idle, whatever its programs do.
+    fn by_activity(terminal: &Terminal, held: bool) -> Self {
         use TerminalProgress::{Error, Paused};
         if !terminal.shown {
             return Self::Idle;
@@ -155,6 +196,8 @@ pub struct Terminal {
     /// It shows its activity: Activity in tabs is on and it isn't muted.
     pub shown: bool,
     pub muted: bool,
+    /// Its session is labelled [`BACKGROUND`].
+    pub background: bool,
     /// The word its tab shows after its name, and its colour ([`tab_word`]).
     pub word: Option<(Cow<'static, str>, u32)>,
     /// Where the list by state puts it now.
@@ -249,6 +292,7 @@ impl Workspace {
                     bell,
                     shown,
                     muted: self.tab_muted(index, id),
+                    background: session.label == BACKGROUND,
                     section: Section::Idle,
                 };
                 terminal.section = Section::of(&terminal, self.running_held(index, id, now));

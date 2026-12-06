@@ -865,6 +865,15 @@ pub enum HostCommand {
         epoch: u64,
         operation: LayoutDrop,
     },
+    /// Transfer a tab to a session made for it, empty, with this label: Move to Background on a
+    /// host without a background session. Like a drop, never replayed on another connection,
+    /// and not sent below the transfer's API revision.
+    TransferToNewSession {
+        epoch: u64,
+        session: String,
+        window: String,
+        label: String,
+    },
     /// Move or resize a floating layer on this connection epoch only (API revision 13).
     /// Checked against the live epoch and negotiated API revision right before sending; never
     /// replayed across disconnect/reconnect.
@@ -4000,43 +4009,32 @@ async fn handle_command(
             {
                 return Ok(CommandEffect::None);
             }
-            let (method, payload) = operation.wire();
-            let session = payload["session_id"].as_str().map(str::to_owned);
-            let before = session
-                .as_deref()
-                .filter(|_| MAY_MOVE_ACTIVE_TAB.contains(&method))
-                .map(|session| server_tab(shared, session));
-            request(control, method, payload).await?;
-            if matches!(operation, LayoutDrop::MoveSession(_)) {
-                shared.update(|m| m.notice = None);
-                list(control, shared, state, sweep).await?;
-            } else {
-                after_request(control, shared, workers, state, sweep, session.as_deref()).await?;
-                if let (Some(session), Some(before)) = (&session, &before) {
-                    adopt_server_tab(shared, session, before.as_deref(), None);
-                }
-                // The destination need not be attached. Refresh it if this client lists
-                // its tabs already; otherwise normal view loading will see the transfer.
-                if let LayoutDrop::TransferWindow(p) = &operation {
-                    let cached = shared
-                        .model
-                        .lock()
-                        .expect("host model")
-                        .views
-                        .contains_key(&p.to_session_id);
-                    if cached {
-                        after_request(
-                            control,
-                            shared,
-                            workers,
-                            state,
-                            sweep,
-                            Some(&p.to_session_id),
-                        )
-                        .await?;
-                    }
-                }
+            layout_drop(control, shared, workers, state, sweep, operation).await?;
+        }
+        HostCommand::TransferToNewSession {
+            epoch,
+            session: from,
+            window,
+            label,
+        } => {
+            if epoch != shared.model.lock().expect("host model").connection_epoch
+                || control.welcome().api_revision < TRANSFER_WINDOW_MIN_API_REVISION
+            {
+                return Ok(CommandEffect::None);
             }
+            let created = request(control, "session.create", json!({"label": label})).await?;
+            let to = created["session_id"].as_str().context("new session ID")?;
+            let transfer = session::TransferWindow::new(from, window, to);
+            list(control, shared, state, sweep).await?;
+            layout_drop(
+                control,
+                shared,
+                workers,
+                state,
+                sweep,
+                LayoutDrop::TransferWindow(transfer),
+            )
+            .await?;
         }
         HostCommand::Close { .. } | HostCommand::Request { .. } => {
             let (method, mut payload) = match command {
@@ -4307,6 +4305,55 @@ async fn handle_command(
         }
     }
     Ok(CommandEffect::Full)
+}
+
+/// A layout drop that passed the worker's checks: its one request, then the views it changed
+/// read again.
+async fn layout_drop(
+    control: &mut Client,
+    shared: &Shared,
+    workers: &mut HashMap<String, PaneWorker>,
+    state: &mut ControlState,
+    sweep: &mut status_sweep::Reader,
+    operation: LayoutDrop,
+) -> Result<()> {
+    let (method, payload) = operation.wire();
+    let session = payload["session_id"].as_str().map(str::to_owned);
+    let before = session
+        .as_deref()
+        .filter(|_| MAY_MOVE_ACTIVE_TAB.contains(&method))
+        .map(|session| server_tab(shared, session));
+    request(control, method, payload).await?;
+    if matches!(operation, LayoutDrop::MoveSession(_)) {
+        shared.update(|m| m.notice = None);
+        return list(control, shared, state, sweep).await;
+    }
+    after_request(control, shared, workers, state, sweep, session.as_deref()).await?;
+    if let (Some(session), Some(before)) = (&session, &before) {
+        adopt_server_tab(shared, session, before.as_deref(), None);
+    }
+    // The destination need not be attached. Refresh it if this client lists its tabs already;
+    // otherwise normal view loading will see the transfer.
+    if let LayoutDrop::TransferWindow(p) = &operation {
+        let cached = shared
+            .model
+            .lock()
+            .expect("host model")
+            .views
+            .contains_key(&p.to_session_id);
+        if cached {
+            after_request(
+                control,
+                shared,
+                workers,
+                state,
+                sweep,
+                Some(&p.to_session_id),
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 /// The theme a block this client creates starts with, unless the server refused themes.

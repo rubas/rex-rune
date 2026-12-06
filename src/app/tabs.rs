@@ -1,16 +1,20 @@
 //! Tab management: a tab's menu on its toolbar pill or its sidebar row, its place in its
 //! session's order, muting it on this client, closing the others, and its default title.
 //! Order and labels are the server's (`session.move_window`, `session.set_window_label`);
-//! mute is this client's alone.
+//! mute is this client's alone. Where the sidebar lists terminals by state, a tab also moves to
+//! its host's background session and back (`session.transfer_window`, as a drop sends it).
 use super::{
     activity::{default_title, tab_name},
     panel::{Entry, Form, Intent, PanelKind},
+    terminals::{BACKGROUND, background_session, in_background},
     theme::*,
     widgets::glyph,
     workspace::Workspace,
 };
 use rex_rune::{
-    connection::{DEFAULT_TAB_LABEL, HostCommand, HumanClose},
+    connection::{
+        DEFAULT_TAB_LABEL, HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION,
+    },
     settings::MutedTab,
 };
 use rexrs::api::session;
@@ -43,6 +47,10 @@ pub enum TabAction {
     MoveRight,
     /// A new tab in the target's session.
     New,
+    /// To its host's background session, which this creates when the host has none.
+    ToBackground,
+    /// Out of the background session, to the one last in front on its host.
+    MoveBack,
     CloseOthers,
     Close,
 }
@@ -368,8 +376,9 @@ impl Workspace {
     }
 
     /// A tab's menu: Rename and Mute; Move left and right within its session, disabled at the
-    /// ends; New tab; then Close other tabs and Close, last. Mute is local, so it stays
-    /// available on an offline host.
+    /// ends, and where the sidebar lists terminals by state, Move to Background or Move back;
+    /// New tab; then Close other tabs and Close, last. Mute is local, so it stays available on
+    /// an offline host.
     pub fn tab_entries(&self, target: &TabTarget) -> Vec<Entry> {
         let connected = self.hosts[target.host].model.connected;
         let (place, count) = self
@@ -383,7 +392,7 @@ impl Workspace {
         };
         let mut entries = Vec::new();
         // Groups, safest first: the tab itself, its place, a new one, then what ends tabs.
-        for (label, action, enabled, section) in [
+        let mut rows = vec![
             ("Rename tab…", TabAction::Rename, connected, 0),
             (self.mute_label(target), TabAction::Mute, count > 0, 0),
             (left, TabAction::MoveLeft, connected && place > 0, 1),
@@ -401,7 +410,23 @@ impl Workspace {
                 3,
             ),
             ("Close tab…", TabAction::Close, connected, 3),
-        ] {
+        ];
+        if self.terminal_list() {
+            let model = &self.hosts[target.host].model;
+            let transfer = connected
+                && model
+                    .protocol
+                    .api_revision_at_least(TRANSFER_WINDOW_MIN_API_REVISION);
+            let row = if in_background(model, &target.session) {
+                let back = self.return_session(target.host).is_some();
+                ("Move back", TabAction::MoveBack, transfer && back, 1)
+            } else {
+                ("Move to Background", TabAction::ToBackground, transfer, 1)
+            };
+            // After the moves within its session.
+            rows.insert(4, row);
+        }
+        for (label, action, enabled, section) in rows {
             // On screen, New tab is the toolbar's: it starts in the focused pane's directory.
             let intent = if action == TabAction::New && self.tab_on_screen(target) {
                 Intent::NewWindow
@@ -494,6 +519,58 @@ impl Workspace {
         }
     }
 
+    /// Where Move back takes a tab of the background session: the session last in front on its
+    /// host, else its first session that isn't a background one.
+    pub fn return_session(&self, host: usize) -> Option<String> {
+        let model = &self.hosts[host].model;
+        let usable = |id: &str| {
+            model
+                .sessions
+                .iter()
+                .any(|s| s.session_id == id && s.label != BACKGROUND)
+        };
+        self.last_sessions
+            .get(&self.settings.hosts[host].endpoint)
+            .filter(|id| usable(id))
+            .cloned()
+            .or_else(|| {
+                model
+                    .sessions
+                    .iter()
+                    .find(|s| s.label != BACKGROUND)
+                    .map(|s| s.session_id.clone())
+            })
+    }
+
+    /// Move to Background and Move back send the transfer a drop onto another session sends;
+    /// a host without a background session gets one, made for the tab.
+    fn transfer_tab(&mut self, target: &TabTarget, action: TabAction) {
+        let model = &self.hosts[target.host].model;
+        let epoch = model.connection_epoch;
+        let to = match action {
+            TabAction::MoveBack => self.return_session(target.host),
+            _ => background_session(model).map(str::to_owned),
+        };
+        let command = match to {
+            Some(to) => HostCommand::LayoutDrop {
+                epoch,
+                operation: LayoutDrop::TransferWindow(session::TransferWindow::new(
+                    &target.session,
+                    &target.window,
+                    to,
+                )),
+            },
+            None if action == TabAction::ToBackground => HostCommand::TransferToNewSession {
+                epoch,
+                session: target.session.clone(),
+                window: target.window.clone(),
+                label: BACKGROUND.into(),
+            },
+            None => return,
+        };
+        self.send(target.host, command);
+    }
+
     /// Every tab request names its own host and session, never the ones on screen.
     fn tab_request(&mut self, target: &TabTarget, method: &str, mut payload: Value) {
         payload["session_id"] = json!(target.session);
@@ -572,6 +649,7 @@ impl Workspace {
                 }
                 self.tab_request(&target, "session.move_window", payload);
             }
+            TabAction::ToBackground | TabAction::MoveBack => self.transfer_tab(&target, action),
             TabAction::New => {
                 let from = self
                     .tab_window(&target)

@@ -1,6 +1,8 @@
 //! The sidebar's list by state (By state tab position): every terminal of every connected
-//! host in sections, Needs you, Idle, Running, Paused and Done, each newest change first and
-//! two lines a terminal, then the machines with a count and a plus each. The list orders
+//! host in sections, Needs you, Idle, Running, Paused, Done and Background, each newest change
+//! first and two lines a terminal, then the machines with a count and a plus each. Background
+//! holds the terminals of the hosts' background sessions and is folded until the person opens
+//! it; one of them that needs the person sits in Needs you, tagged Background. The list orders
 //! itself, so its rows are not drag handles. Its find field finds terminals.
 use super::{
     activity::tab_programs,
@@ -16,8 +18,8 @@ use super::{
     workspace::Workspace,
 };
 use rex_rune::connection::{HostCommand, activity::TerminalProgress};
-use rune::{Cursor, El, PointerButton, Tx, col, el, row, text};
-use std::{borrow::Cow, time::Instant};
+use rune::{Cursor, El, PointerButton, Span, Tx, col, el, row, text};
+use std::{borrow::Cow, ops::Range, time::Instant};
 
 /// Rows in points: a terminal's two lines sit 17 pt apart, baseline to baseline, and 27.5 pt
 /// run from its last baseline to the next title's capitals.
@@ -40,6 +42,7 @@ fn key(section: Section) -> &'static str {
         Section::Running => "running",
         Section::Paused => "paused",
         Section::Done => "done",
+        Section::Background => "background",
     }
 }
 
@@ -52,26 +55,31 @@ pub fn list(s: &Workspace, now: Instant) -> (El, f32) {
         for listed in &rows {
             counts[listed.host] += 1;
         }
+        let header_key = format!("terminal-section-header:{}", key(section));
         let mut group = col()
             .key(format!("terminal-section:{}", key(section)))
             .gap(TERMINAL_GAP)
-            .child(header(
-                format!("terminal-section-header:{}", key(section)),
-                section.label(),
-                Some(rows.len()),
-            ));
+            .child(if section == Section::Background {
+                background_header(header_key, rows.len(), s.background_unfolded)
+            } else {
+                header(header_key, section.label(), Some(rows.len()))
+            });
         height += HEADER_ROW;
+        let on_screen =
+            |l: &Listed| s.tab_in_front(l.host, &l.terminal.session, &l.terminal.window);
         let (shown, more) = match section {
             Section::Done => {
-                let (newest, folded) = fold_done(&rows, |l| {
-                    s.tab_in_front(l.host, &l.terminal.session, &l.terminal.window)
-                });
+                let (newest, folded) = fold_done(&rows, on_screen);
                 let shown = if s.done_unfolded {
                     rows.iter().collect()
                 } else {
                     newest
                 };
                 (shown, folded > 0)
+            }
+            // Folded, it keeps only the terminal on screen, so the list never loses it.
+            Section::Background if !s.background_unfolded => {
+                (rows.iter().filter(|l| on_screen(l)).collect(), false)
             }
             _ => (rows.iter().collect::<Vec<_>>(), false),
         };
@@ -101,7 +109,52 @@ pub fn list(s: &Workspace, now: Instant) -> (El, f32) {
 
 /// A section's name in the sidebar's group label style, and how many it holds.
 fn header(key: String, label: &str, count: Option<usize>) -> El {
-    let mut header = row()
+    let header = header_row(key).child(group_label(label).grow(1.).shrink());
+    match count {
+        Some(count) => header.child(group_count(count)),
+        None => header,
+    }
+}
+
+/// Background's header, a button that folds and unfolds the section: its name with a chevron
+/// that says which, and how many terminals it holds.
+fn background_header(key: String, count: usize, unfolded: bool) -> El {
+    let action = if unfolded {
+        "Hide background terminals"
+    } else {
+        "Show background terminals"
+    };
+    header_row(key)
+        .role("button")
+        .label(action)
+        .radius(8.)
+        .continuous_corners()
+        .hover(tint(0.05))
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
+            s.background_unfolded = !s.background_unfolded;
+            tx.blur();
+        })
+        .child(
+            row()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .gap(4.)
+                .center_y()
+                .child(group_label(Section::Background.label()).shrink())
+                .child(glyph(
+                    if unfolded { &CHEVRON } else { &RIGHT },
+                    13.,
+                    rgb(muted()),
+                )),
+        )
+        .child(group_count(count))
+}
+
+fn header_row(key: String) -> El {
+    row()
         .key(key)
         .h(HEADER_ROW)
         // Capitals sit high in a box that keeps room for descenders: this centres them.
@@ -109,23 +162,20 @@ fn header(key: String, label: &str, count: Option<usize>) -> El {
         .px(10.)
         .gap(SLOT_GAP)
         .center_y()
-        .child(
-            text(label.to_owned())
-                .font(label_caps())
-                .text_case(rune::TextCase::Uppercase)
-                .color(rgb(muted()))
-                .truncate()
-                .grow(1.)
-                .shrink(),
-        );
-    if let Some(count) = count {
-        header = header.child(
-            text(count.to_string())
-                .font(medium(10.5))
-                .color(rgb(quiet())),
-        );
-    }
-    header
+}
+
+fn group_label(label: &str) -> El {
+    text(label.to_owned())
+        .font(label_caps())
+        .text_case(rune::TextCase::Uppercase)
+        .color(rgb(muted()))
+        .truncate()
+}
+
+fn group_count(count: usize) -> El {
+    text(count.to_string())
+        .font(medium(10.5))
+        .color(rgb(quiet()))
 }
 
 /// A terminal in two lines: its program and name, with the word its tab shows on the right;
@@ -185,7 +235,7 @@ fn terminal_row(s: &Workspace, listed: &Listed, section: Section, now: Instant) 
         first = first.child(muted_mark(&t.window));
     }
     let machine = &s.settings.hosts[host].label;
-    let said = said(machine, t);
+    let (said, tag) = said(machine, t, section);
     let mut second = row()
         .h(13.)
         .pl(icons.len() as f32 * (SLOT + SLOT_GAP))
@@ -196,6 +246,13 @@ fn terminal_row(s: &Workspace, listed: &Listed, section: Section, now: Instant) 
                 .key(format!("terminal-line2:{id}"))
                 .font(ui(11.))
                 .color(rgb(line))
+                // Quiet only off the row on screen, whose fill quiet text misses 4.5:1 on.
+                .spans(
+                    tag.filter(|_| !active)
+                        .map(|r| Span::new(r.start, r.end).color(rgb(quiet())))
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                )
                 .truncate()
                 .help_when_truncated(said)
                 .grow(1.)
@@ -407,13 +464,23 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
     }
 }
 
-/// A terminal's second line: its machine, then the first line of its program's message, which
-/// can run to several lines and whose first says what it is about.
-fn said(machine: &str, t: &Terminal) -> String {
-    match t.message.as_deref().and_then(|m| m.lines().next()) {
-        Some(message) => format!("{machine} · {message}"),
-        None => machine.to_owned(),
+/// A terminal's second line: its machine; Background, quiet, for a background terminal that
+/// sits in another section; then the first line of its program's message, which can run to
+/// several lines and whose first says what it is about. Returns the line and its tag's bytes.
+fn said(machine: &str, t: &Terminal, section: Section) -> (String, Option<Range<usize>>) {
+    let mut line = machine.to_owned();
+    let mut tag = None;
+    if t.background && section != Section::Background {
+        line.push_str(" · ");
+        let label = Section::Background.label();
+        tag = Some(line.len()..line.len() + label.len());
+        line.push_str(label);
     }
+    if let Some(message) = t.message.as_deref().and_then(|m| m.lines().next()) {
+        line.push_str(" · ");
+        line.push_str(message);
+    }
+    (line, tag)
 }
 
 /// The word a terminal shows under its section: under Paused, only how far along it got.
@@ -475,7 +542,7 @@ impl Workspace {
             .into_iter()
             .flat_map(|(section, rows)| rows.into_iter().map(move |listed| (section, listed)))
             .filter_map(|(section, Listed { host, terminal: t })| {
-                let place = said(&self.settings.hosts[host].label, &t);
+                let (place, _) = said(&self.settings.hosts[host].label, &t, section);
                 let (word, tone) = word_under(section, &t).unzip();
                 let id = self.hosts[host].id;
                 let mut entry = Entry::new(
