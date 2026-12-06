@@ -206,6 +206,8 @@ pub struct Workspace {
     pub unseen_bells: HashSet<(HostId, String)>,
     /// When the next terminal that stopped running leaves the list's Running section.
     pub running_hold_ends: Option<std::time::Instant>,
+    /// The person's terminal while the sidebar lists terminals by state.
+    pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
     pub activity_epochs: HashMap<HostId, u64>,
     pub notifier: Option<Notifier>,
     pub sounds: super::sounds::Sounds,
@@ -444,6 +446,7 @@ impl Workspace {
             unseen_done: HashSet::new(),
             unseen_bells: HashSet::new(),
             running_hold_ends: None,
+            screen_terminal: None,
             activity_epochs: HashMap::new(),
             notifier: None,
             sounds: Default::default(),
@@ -982,6 +985,7 @@ impl Workspace {
         if changed_session && self.hosts[index].model.selected.is_some() {
             self.save();
         }
+        self.follow_screen(tx);
         self.claim_visible();
         let cell = self.metrics().cell;
         for ((host, _), term) in self.terminals.iter_mut() {
@@ -1666,6 +1670,7 @@ impl Workspace {
         self.layer_drag = None;
         self.update_visibility();
         self.observe_navigation();
+        self.aim_screen(self.row_on_screen());
         self.save();
         self.update_title(tx);
     }
@@ -2114,6 +2119,7 @@ impl Workspace {
         self.drag = None;
         self.layer_drag = None;
         self.update_visibility();
+        self.aim_screen(self.row_on_screen());
         self.save();
         self.update_title(tx);
         let shell = self.settings.hosts[host].shell.clone();

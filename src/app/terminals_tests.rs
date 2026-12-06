@@ -2,6 +2,8 @@
 //! how long it has been in that state.
 use super::*;
 use crate::app::panel::Entry;
+use crate::app::tabs::TabAction;
+use crate::app::terminal_list::Row;
 use crate::app::terminals::{RUNNING_HOLD, Section, State, Terminal};
 use rex_rune::connection::activity::{
     self, BlockEvent, BlockedKind, ProgramState, StatusRecord, TerminalProgress, time::Age,
@@ -1033,4 +1035,413 @@ fn terminal_list_draw() {
     settle(&mut rt);
     camera.snap(&mut rt, "terminal-list-sidebar");
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+/// What a host's connection delivers, in its order: a tab gone from its session (closed by
+/// another client, or by this one), a pane whose program exited, and the end of a navigation.
+#[derive(Clone, Debug)]
+enum Delivery {
+    Closed {
+        session: String,
+        window: String,
+        asked: bool,
+    },
+    Exited {
+        block: String,
+    },
+    Arrived {
+        id: u64,
+        session: String,
+        window: String,
+    },
+}
+
+/// Take `window` out of `session`, as Rex does: the session stays, empty or not, and its
+/// active tab moves on to the next.
+fn close_window(m: &mut rex_rune::connection::HostModel, session: &str, window: &str) {
+    let Some(view) = m.views.get_mut(session) else {
+        return;
+    };
+    let Some(at) = view
+        .windows
+        .iter()
+        .position(|w| w.window_id.as_deref() == Some(window))
+    else {
+        return;
+    };
+    view.windows.remove(at);
+    if view.active_window_id.as_deref() == Some(window) {
+        view.active_window_id = view
+            .windows
+            .get(at)
+            .or(view.windows.last())
+            .and_then(|w| w.window_id.clone());
+    }
+}
+
+/// Host `h`'s worker applies `delivery` to its model, and the client wakes for it. A
+/// navigation the server `refused`, because its tab closed there, fails even while the
+/// client's layout still lists the tab.
+fn deliver(ws: &mut Workspace, h: usize, delivery: Delivery, refused: bool, tx: &mut rune::Tx) {
+    let shared = ws.hosts[h].connection.model.clone();
+    {
+        let mut m = shared.lock().unwrap();
+        match delivery {
+            Delivery::Closed {
+                session, window, ..
+            } => close_window(&mut m, &session, &window),
+            Delivery::Exited { block } => {
+                let session = session_of(&block).to_owned();
+                let tab = m.views.get_mut(&session).and_then(|v| {
+                    v.windows.iter_mut().find(|w| {
+                        w.layers
+                            .iter()
+                            .flat_map(|l| &l.blocks)
+                            .any(|b| b.block_id.as_deref() == Some(block.as_str()))
+                    })
+                });
+                if let Some(tab) = tab {
+                    for layer in &mut tab.layers {
+                        layer
+                            .blocks
+                            .retain(|b| b.block_id.as_deref() != Some(block.as_str()));
+                    }
+                    // A tab closes with its last pane.
+                    if tab.layers.iter().all(|l| l.blocks.is_empty()) {
+                        let window = tab.window_id.clone().unwrap();
+                        close_window(&mut m, &session, &window);
+                    }
+                }
+            }
+            Delivery::Arrived {
+                id,
+                session,
+                window,
+            } => {
+                let at = m.views.get(&session).filter(|_| !refused).and_then(|v| {
+                    v.windows
+                        .iter()
+                        .position(|w| w.window_id.as_deref() == Some(window.as_str()))
+                });
+                if let Some(index) = at {
+                    m.selected = Some(session.clone());
+                    m.local_tabs.insert(
+                        session,
+                        rex_rune::connection::LocalTab {
+                            window_id: window,
+                            index,
+                        },
+                    );
+                }
+                m.navigation_result = Some((id, at.is_some()));
+            }
+        }
+        m.settle_tabs();
+    }
+    ws.sync(h, tx);
+}
+
+/// What the client asked its hosts for since the last look: the server's side of each close
+/// and navigation joins its host's queue. It never closes a session.
+fn take_requests(
+    rx: &[flume::Receiver<HostCommand>],
+    queues: &mut [std::collections::VecDeque<Delivery>],
+) -> Vec<(usize, Delivery)> {
+    let mut navigations = Vec::new();
+    for (h, rx) in rx.iter().enumerate() {
+        for command in rx.try_iter() {
+            match command {
+                HostCommand::Close { kind, payload, .. } => {
+                    assert_eq!(
+                        kind,
+                        rex_rune::connection::HumanClose::Tab,
+                        "only the tab the person closed"
+                    );
+                    queues[h].push_back(Delivery::Closed {
+                        session: payload["session_id"].as_str().unwrap().into(),
+                        window: payload["window_id"].as_str().unwrap().into(),
+                        asked: true,
+                    });
+                }
+                HostCommand::Navigate {
+                    id,
+                    session,
+                    window: Some(window),
+                    ..
+                } => {
+                    let arrived = Delivery::Arrived {
+                        id,
+                        session,
+                        window,
+                    };
+                    navigations.push((h, arrived.clone()));
+                    queues[h].push_back(arrived);
+                }
+                _ => {}
+            }
+        }
+    }
+    navigations
+}
+
+/// The person's terminal: where a navigation takes the screen, else what it shows.
+fn aimed_terminal(ws: &Workspace) -> Option<Row> {
+    match &ws.navigation.pending {
+        Some(p) => Row::aimed(&p.visit),
+        None => ws.row_on_screen(),
+    }
+}
+
+fn same(a: &Row, b: &Row) -> bool {
+    a.host == b.host && a.window == b.window
+}
+
+/// The row below `mine` in the list as it last stood around it, else the row above, of those
+/// still listed; else the first listed.
+fn row_after(mine: &Row, around: &[Row], rows: &[Row]) -> Option<Row> {
+    let alive = |old: &Row| rows.iter().find(|r| same(r, old)).cloned();
+    let at = around.iter().position(|r| same(r, mine));
+    at.and_then(|i| {
+        around[i + 1..]
+            .iter()
+            .find_map(alive)
+            .or_else(|| around[..i].iter().rev().find_map(alive))
+    })
+    .or_else(|| rows.first().cloned())
+}
+
+#[test]
+fn the_screen_follows_the_list_when_its_terminal_closes_in_any_order() {
+    use rex_rune::settings::interface::CloseConfirm;
+    let mut rng = Rng(0x0c10_5ed7_ab5e_9e11);
+    // How often each case came up, so the property can't pass by never meeting one: the
+    // person's terminal closed by them, by another client, by its program, and while a
+    // navigation to it was under way; a move up the list, a move to the other host, runs that
+    // closed every terminal, and a close the person's machine pick kept from moving the screen.
+    let mut seen = [0usize; 8];
+    for run in 0..150 {
+        let (mut ws, rx, _base) = by_state();
+        ws.settings.interface.close_confirm = CloseConfirm::Never;
+        ws.settings.running_unfolded = rng.below(2) == 0;
+        let mut tx = rune::Tx::default();
+        let mut queues: Vec<std::collections::VecDeque<Delivery>> = vec![Default::default(); 2];
+        for h in 0..2 {
+            *ws.hosts[h].connection.model.lock().unwrap() = ws.hosts[h].model.clone();
+            ws.sync(h, &mut tx);
+        }
+        take_requests(&rx, &mut queues);
+        // The person's terminal, and the list as it last stood around it; none once they
+        // picked a machine with nothing on screen.
+        let mut mine = Some(aimed_terminal(&ws).expect("a terminal on screen"));
+        let mut around = ws.shown_rows(Instant::now());
+        // Tabs the servers closed whose layouts haven't reached the client yet.
+        let mut closed_there: Vec<std::collections::HashSet<String>> = vec![Default::default(); 2];
+        let mut steps = 0;
+        let budget = 10 + rng.below(70);
+        loop {
+            steps += 1;
+            let waiting: Vec<usize> = (0..2).filter(|h| !queues[*h].is_empty()).collect();
+            let acting = steps <= budget;
+            if !acting && waiting.is_empty() {
+                break;
+            }
+            let pick = if acting { rng.below(9) } else { 8 };
+            match pick {
+                // Another client closes a tab, or a pane's program exits.
+                0 | 1 => {
+                    let h = rng.below(2);
+                    let mut blocks: Vec<String> = ws.hosts[h]
+                        .connection
+                        .model
+                        .lock()
+                        .unwrap()
+                        .views
+                        .values()
+                        .flat_map(|v| &v.windows)
+                        .flat_map(|w| w.layers.iter().flat_map(|l| &l.blocks))
+                        .filter_map(|b| b.block_id.clone())
+                        .collect();
+                    if blocks.is_empty() {
+                        continue;
+                    }
+                    blocks.sort();
+                    let block = blocks[rng.below(blocks.len())].clone();
+                    queues[h].push_back(if pick == 0 {
+                        let session = session_of(&block).to_owned();
+                        let i: usize = block.split('-').nth(1).unwrap().parse().unwrap();
+                        Delivery::Closed {
+                            window: window_id(&session, i),
+                            session,
+                            asked: false,
+                        }
+                    } else {
+                        Delivery::Exited { block }
+                    });
+                }
+                // The person closes the tab on screen.
+                2 => {
+                    if let Some(on) = ws.row_on_screen()
+                        && let Some(target) = ws.tab_target(ws.active, &on.session, &on.window)
+                    {
+                        ws.perform(Intent::Window(target, TabAction::Close), &mut tx);
+                    }
+                }
+                // The person picks a row.
+                3 => {
+                    let rows = ws.shown_rows(Instant::now());
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let row = rows[rng.below(rows.len())].clone();
+                    let index = ws.host_index(row.host).unwrap();
+                    ws.select_window(index, row.session, row.window, &mut tx);
+                }
+                // The person picks a machine, which shows what it last showed, or nothing.
+                4 => {
+                    ws.activate_host(rng.below(2), &mut tx);
+                    if aimed_terminal(&ws).is_none() {
+                        mine = None;
+                    }
+                }
+                // A host's next delivery, and the wake it brings.
+                _ => {
+                    if waiting.is_empty() {
+                        continue;
+                    }
+                    let h = waiting[rng.below(waiting.len())];
+                    let delivery = queues[h].pop_front().unwrap();
+                    // The layout a close changed is read after the close, so a reply the
+                    // server sent later, such as a refused navigation, can come first.
+                    if let Delivery::Closed { window, .. } = &delivery
+                        && !closed_there[h].contains(window)
+                        && rng.below(3) == 0
+                    {
+                        closed_there[h].insert(window.clone());
+                        queues[h].push_back(delivery);
+                        continue;
+                    }
+                    let refused = matches!(&delivery, Delivery::Arrived { window, .. }
+                        if closed_there[h].contains(window));
+                    let kind = match &delivery {
+                        Delivery::Closed { asked: true, .. } => 0,
+                        Delivery::Closed { .. } => 1,
+                        Delivery::Exited { .. } => 2,
+                        Delivery::Arrived { .. } => 3,
+                    };
+                    let shown = ws.row_on_screen();
+                    deliver(&mut ws, h, delivery, refused, &mut tx);
+                    let rows = ws.shown_rows(Instant::now());
+                    let jumps = take_requests(&rx, &mut queues);
+                    let settled = ws.navigation.pending.is_none() || !jumps.is_empty();
+                    let gone = |r: &Row| {
+                        !rows.iter().any(|l| same(l, r))
+                            && ws.hosts.iter().filter(|h| h.id == r.host).all(|h| {
+                                !h.model
+                                    .views
+                                    .values()
+                                    .flat_map(|v| &v.windows)
+                                    .any(|w| w.window_id.as_deref() == Some(r.window.as_str()))
+                            })
+                    };
+                    match &mine {
+                        Some(mine) if gone(mine) && settled => {
+                            seen[kind] += 1;
+                            let expected = row_after(mine, &around, &rows);
+                            match jumps.as_slice() {
+                                [] => assert!(
+                                    expected.is_none()
+                                        || ws
+                                            .row_on_screen()
+                                            .zip(expected.as_ref())
+                                            .is_some_and(|(on, e)| same(&on, e)),
+                                    "run {run} step {steps}: {mine:?} closed, so the screen \
+                                     goes to {expected:?}, not {:?}",
+                                    ws.row_on_screen()
+                                ),
+                                [
+                                    (
+                                        h,
+                                        Delivery::Arrived {
+                                            session, window, ..
+                                        },
+                                    ),
+                                ] => {
+                                    let e = expected.as_ref().expect("a row to go to");
+                                    let at = |r: &Row| around.iter().position(|a| same(a, r));
+                                    seen[4] += usize::from(at(e) < at(mine));
+                                    seen[5] += usize::from(e.host != mine.host);
+                                    assert_eq!(
+                                        (ws.hosts[*h].id, session, window),
+                                        (e.host, &e.session, &e.window),
+                                        "run {run} step {steps}: the row after {mine:?}"
+                                    );
+                                }
+                                more => panic!("run {run} step {steps}: one move, not {more:?}"),
+                            }
+                        }
+                        _ => {
+                            // What the screen showed before the person's pick closed, and
+                            // stayed where they put it.
+                            seen[7] += usize::from(
+                                shown
+                                    .as_ref()
+                                    .is_some_and(|s| gone(s) && Some(s) != mine.as_ref()),
+                            );
+                            assert!(
+                                jumps.is_empty(),
+                                "run {run} step {steps}: nothing of theirs closed, yet {jumps:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            take_requests(&rx, &mut queues);
+            if let Some(now) = aimed_terminal(&ws) {
+                let rows = ws.shown_rows(Instant::now());
+                if rows.iter().any(|r| same(r, &now)) {
+                    (mine, around) = (Some(now), rows);
+                }
+            }
+        }
+        // Once every host has answered, the person is in a terminal whenever one is left,
+        // unless they picked a machine with nothing on screen.
+        assert!(ws.navigation.pending.is_none(), "run {run}");
+        let rows = ws.shown_rows(Instant::now());
+        match ws.row_on_screen() {
+            Some(on) => assert!(rows.iter().any(|r| same(r, &on)), "run {run}"),
+            None => assert!(
+                rows.is_empty() || mine.is_none(),
+                "run {run}: {rows:?} left, yet nothing on screen"
+            ),
+        }
+        seen[6] += usize::from(rows.is_empty());
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// Top and Sidebar keep the empty session a close leaves, with New tab and Close session, and
+/// never move the screen for it.
+#[test]
+fn top_and_sidebar_stay_on_the_session_its_last_tab_left() {
+    for position in [TabPosition::Top, TabPosition::Sidebar] {
+        let (mut ws, rx) = fixture();
+        ws.set_tab_position(position);
+        let mut tx = rune::Tx::default();
+        let mut queues: Vec<std::collections::VecDeque<Delivery>> = vec![Default::default(); 2];
+        for h in 0..2 {
+            *ws.hosts[h].connection.model.lock().unwrap() = ws.hosts[h].model.clone();
+            ws.sync(h, &mut tx);
+        }
+        for i in 0..2 {
+            let closed = Delivery::Closed {
+                session: "s".into(),
+                window: window_id("s", i),
+                asked: false,
+            };
+            deliver(&mut ws, 0, closed, false, &mut tx);
+        }
+        assert!(take_requests(&rx, &mut queues).is_empty(), "{position:?}");
+        assert_eq!(ws.hosts[0].model.selected.as_deref(), Some("s"));
+        assert!(ws.model().window().is_none(), "{position:?}");
+    }
 }

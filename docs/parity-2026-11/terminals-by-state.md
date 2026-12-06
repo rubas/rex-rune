@@ -51,6 +51,12 @@ message as the row shows it, and choosing a row opens that terminal on its own h
 Activity row does. With nothing to list it says "No terminals on connected machines.", since
 an offline host's terminals are left out.
 
+When the terminal on screen closes, by the person, another client or its program, the screen
+moves to the row below it, else the row above, as a browser does when a tab closes, wherever
+that row runs. Rows are as the list last showed them, so folded Running's hidden rows are
+skipped. The main view never shows an empty session here: with no terminal on any connected
+machine it says No terminals open, with one action, New terminal, on the machine on screen.
+
 ## Decisions
 
 - **Stored beside `vertical_tabs`.** `tabs_by_state` only means something with
@@ -97,6 +103,18 @@ an offline host's terminals are left out.
   still names the action Switch session, its name everywhere else. Search lights only a match
   in the name; a match in the machine or the message finds the row without lighting it, as in
   Switch session.
+- **A close moves the screen; it closes nothing.** Each host update checks whether the
+  person's terminal (`ScreenTerminal`) left the screen and is gone from every session of its
+  host, and if so navigates to the next row (`Workspace::follow_screen`). Sessions are left
+  alone, empty or not, since jobs open tabs in sessions of their own, and Top and Sidebar keep
+  the empty session's New tab and Close session; they only keep track of the terminal, so
+  switching to By state starts from it. A terminal that moved to another session is still
+  there and is not followed. What the person picks becomes their terminal at once: a
+  navigation's target as it starts, the terminal a machine shows when they pick it or start
+  a session there, or nothing for a session chosen in the switcher. So a pick made while the
+  old terminal closes wins. While nothing is on screen, the terminal stays theirs until its
+  host says it closed and the list has a row to go to: a refused navigation can arrive before
+  the layout that shows the close, and at launch the other layouts are still being read.
 - **Settings.** Three 120 pt segments as DESIGN.md asks. The row (`setting_wide`) moves the
   control under its words when they would get less than 160 pt, and in a 640 pt window the
   control narrows to the row (347 pt), where 120 pt segments can't fit.
@@ -137,7 +155,20 @@ Quiet is a visible step below line 2 in all 50 palettes.
 - `command_tests.rs`: List tabs by state and List tabs by session name the change they make.
 - `settings.rs`: `a_window_saving_its_tab_position_writes_all_of_it`, two windows that pick
   By state and then Sidebar.
-- `menu_tests.rs`: the empty workspace asks to choose a terminal in By state, with the key.
+- `menu_tests.rs`: the empty workspace in By state says No terminals open with New terminal
+  alone, and with a terminal listed asks to choose one, with the key.
+- `terminals_tests.rs`, `the_screen_follows_the_list_when_its_terminal_closes_in_any_order`:
+  150 seeded runs over two hosts, in which another client closes tabs, programs exit, the
+  person closes the tab on screen, picks rows and picks machines, and each host's replies
+  arrive in any order between them; a close's layout can arrive after a later reply, so a
+  navigation the server refused can come first. After every reply the screen is on the row below the closed terminal, else
+  above, or a navigation goes there; nothing moves when their terminal didn't close; only tabs
+  ever close, never a session; and once every host has answered, the screen shows a listed
+  terminal whenever one is left, unless the person picked a machine with nothing on screen.
+  The test counts each kind of close and fails if a run never met one. Removing the follow,
+  the below-first order, the wait while nothing is on screen or the machine pick's aim each
+  fails it. `top_and_sidebar_stay_on_the_session_its_last_tab_left`: in Top and Sidebar the
+  screen stays on the empty session and nothing navigates.
 - `navigation_tests.rs`: Ctrl Tab steps into a background session's tabs on a collapsed host
   in By state, and still not in Sidebar.
 - Captures `terminal_list_draw` (the list, the find field open and filtered, and the
