@@ -288,25 +288,36 @@ pub fn parse_status(reply: &Value) -> Vec<(String, StatusRecord)> {
         .collect()
 }
 
-/// The shell's directory from a server `process` reply, even without OSC 7. Prefer the
-/// terminal's child, not an editor's foreground directory. macOS wraps the shell in login;
-/// use the process just below it only when the ancestry is available.
+/// The shell's directory from a server `process` reply, even without OSC 7, not an
+/// editor's foreground directory.
 pub fn shell_dir(process: &Value) -> Option<String> {
-    let mut shell = &process["child"];
-    if shell["name"] == "login" {
-        shell = match process["ancestors"].as_array().map(Vec::as_slice) {
-            Some([.., below, _login]) => below,
-            Some([_login]) => &process["foreground"],
-            _ => return None,
-        };
-        if shell["name"] == "login" {
-            return None;
-        }
-    }
-    shell["cwd"]
+    shell(process)?["cwd"]
         .as_str()
         .filter(|dir| dir.starts_with('/'))
         .map(str::to_owned)
+}
+
+/// Whether a server `process` reply has the shell itself in the foreground, running no
+/// program.
+pub fn shell_in_foreground(process: &Value) -> bool {
+    let pid = |p: &Value| p["pid"].as_u64();
+    shell(process)
+        .is_some_and(|shell| pid(shell).is_some() && pid(shell) == pid(&process["foreground"]))
+}
+
+/// The terminal's shell in a server `process` reply: its child. macOS wraps the shell in
+/// login; use the process just below it only when the ancestry is available.
+fn shell(process: &Value) -> Option<&Value> {
+    let child = &process["child"];
+    if child["name"] != "login" {
+        return Some(child);
+    }
+    let shell = match process["ancestors"].as_array().map(Vec::as_slice) {
+        Some([.., below, _login]) => below,
+        Some([_login]) => &process["foreground"],
+        _ => return None,
+    };
+    (shell["name"] != "login").then_some(shell)
 }
 
 /// An OSC 9 or OSC 777 notification a program sent, with where it came from.

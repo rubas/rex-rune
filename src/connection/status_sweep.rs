@@ -132,11 +132,13 @@ pub(super) fn record(
         return;
     }
     shared.update(|m| {
-        // A first read of the pane's process learns what was already running, so the
-        // progress that program reported stays: no program left the foreground.
-        let kept = (!m.foreground.contains_key(block) && !m.programs.contains_key(block))
-            .then(|| m.progress.get(block).copied())
-            .flatten();
+        // A first read of the pane's process learns what was already running: a program
+        // there keeps the progress it reported, and the shell there means it ended.
+        let kept = (!m.foreground.contains_key(block)
+            && !m.programs.contains_key(block)
+            && !activity::shell_in_foreground(&reply.value))
+        .then(|| m.progress.get(block).copied())
+        .flatten();
         m.apply_block_event(session, block.into(), parse(&reply.value));
         if let Some(progress) = kept {
             m.progress.insert(block.into(), progress);

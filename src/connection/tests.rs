@@ -1065,44 +1065,64 @@ fn progress_goes_with_the_process_not_just_its_name() {
 }
 
 #[test]
-fn a_first_process_read_keeps_the_progress_its_program_reported() {
+fn a_first_process_read_keeps_the_progress_of_a_program_still_running() {
     use activity::TerminalProgress::Set;
-    use status_sweep::Kind::Process;
     let shared = Shared {
         wake: title_wake::HostWake::new(flume::unbounded().0),
         model: Default::default(),
     };
     let mut state = ControlState::default();
-    let report = activity::BlockEvent::Progress(Some(Set(Some(42))));
-    shared.update(|m| m.apply_block_event("s", "b".into(), report));
-    let foreground = |seq, pid, name| {
+    let mut read = |block: &str, seq, pid, name: &str| {
         let value = json!({"foreground":{"pid":pid,"name":name},"child":{"pid":1,"name":"zsh"}});
-        Some(rexrs::Reply { seq, value })
+        let reply = Some(rexrs::Reply { seq, value });
+        status_sweep::record(
+            &shared,
+            &mut state,
+            "s",
+            block,
+            status_sweep::Kind::Process,
+            reply,
+        );
+    };
+    let progress = |block: &str| shared.model.lock().unwrap().progress.get(block).copied();
+    let report = |block: &str| {
+        let report = activity::BlockEvent::Progress(Some(Set(Some(42))));
+        shared.update(|m| m.apply_block_event("s", block.into(), report));
     };
     // The client learns which program runs only after it reported progress.
-    status_sweep::record(
-        &shared,
-        &mut state,
-        "s",
-        "b",
-        Process,
-        foreground(2, 7, "cargo"),
-    );
-    assert_eq!(
-        shared.model.lock().unwrap().progress.get("b").copied(),
-        Some(Set(Some(42))),
-        "the program that reported still runs"
-    );
+    report("b");
+    read("b", 2, 7, "cargo");
+    assert_eq!(progress("b"), Some(Set(Some(42))), "the program still runs");
     // Known from then on: another program in its place takes the report with it.
-    status_sweep::record(
-        &shared,
-        &mut state,
-        "s",
-        "b",
-        Process,
-        foreground(3, 8, "vim"),
-    );
-    assert!(shared.model.lock().unwrap().progress.is_empty());
+    read("b", 3, 8, "vim");
+    assert_eq!(progress("b"), None, "another program took its place");
+    // The shell back in the foreground: the program that reported ended.
+    report("c");
+    read("c", 4, 1, "zsh");
+    assert_eq!(progress("c"), None, "the program ended");
+}
+
+#[test]
+fn the_shell_in_the_foreground_is_the_terminals_child_or_below_login() {
+    use activity::shell_in_foreground as shell;
+    let zsh = json!({"pid":3,"name":"zsh"});
+    let vim = json!({"pid":7,"name":"vim"});
+    assert!(shell(&json!({"child":zsh,"foreground":zsh})));
+    assert!(!shell(
+        &json!({"child":zsh,"foreground":vim,"ancestors":[zsh]})
+    ));
+    assert!(!shell(&json!({"child":zsh})));
+    assert!(!shell(
+        &json!({"child":{"name":"zsh"},"foreground":{"name":"zsh"}})
+    ));
+    // macOS: login wraps the shell.
+    let login = json!({"pid":2,"name":"login"});
+    assert!(shell(
+        &json!({"child":login,"foreground":zsh,"ancestors":[login]})
+    ));
+    assert!(!shell(
+        &json!({"child":login,"foreground":vim,"ancestors":[zsh,login]})
+    ));
 }
 
 #[test]
