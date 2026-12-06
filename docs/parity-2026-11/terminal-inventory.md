@@ -27,18 +27,13 @@ sidebar that lists each terminal by name. That sidebar is not drawn here.
   asked for, failures included, whether the selected session's reads or the pass asked.
   So no read goes out twice: selecting a session whose panes the pass has read sends only
   `session.attach`, and the pass skips panes the selected session has read.
-  `event_dropped` for a pane clears all three, as it did for the status. A title or process
-  event that the sequence cutoff drops, because a layout read or an attach answered after it
-  was sent, makes the pane's read of that kind go out again (`ControlState::reread`), and a
-  read of that kind still out for the pane is dropped like an overtaken one.
-  Layouts carry neither, so without this a rename while a session is being opened stayed
-  hidden until the next one.
-- **A read never replaces a newer live title or process.** A reply is handed over while the
-  socket is read, so an event right behind it on the wire can be handled first. A live
-  title or process event for a pane while its read of that kind is out marks the read
-  overtaken (`status_sweep::Reader::live`), and its reply is dropped. Statuses keep the
-  rule they had: a live record wins, and a record removed while the read was out stays
-  removed.
+  `event_dropped` for a pane clears all three, as it did for the status.
+- **A read never replaces a newer live report.** A reply is handed over while the socket is
+  read, so an event right behind it on the wire can be handled first. Title, process and
+  status follow Rex's combining rule per pane (`connection/report_seq.rs`): a live report
+  applies when its seq is above the newest one applied, a read when its reply's seq is at
+  least that, so the order the client takes them in does not matter, and a layout read or
+  an attach hides none of them.
 - Live events keep the names current afterwards. On a private server, a tab of a session
   the client never opened moved to another folder, took another title and started a
   program that reported work; the next print showed all four. A plain `cd` arrives as a
@@ -90,17 +85,16 @@ status record's id and state.
 
 - `status_sweep_order_tests.rs`: `background_reads_and_live_reports_in_any_order_never_go_back_and_end_equal`
   drives the real `handle_event` and reader with a loopback client and a model server
-  whose panes change title, process and status records. Over 300 runs of 160 random steps
-  (changes, reads, replies and events delivered in any order) no pane ever shows an older
-  value than one it has already shown, and once everything is delivered each pane equals
-  the server. Breaking each guard on purpose fails it: dropping the overtaken check in 22 of
-  300 runs, ignoring removals while a read is out in 8, and letting a read replace a live
-  record in 39.
+  whose panes change title, process and status records, and whose replies carry the seq
+  of the last event it sent. Over 300 runs of 160 random steps (changes, reads, replies and
+  events delivered in any order) no pane ever shows an older value than one it has already
+  shown, and once everything is delivered each pane equals the server.
+  `event_order_tests.rs` adds layout reads and the selected session's reads to those
+  orders, with the background pass reading all three.
 - `status_sweep_tests.rs` and `connection/tests.rs`: the wire order, names after statuses,
   one read of each kind per pane, selection sending nothing again, a rename the attach
-  answers over read again and kept over an older read that answers later, and a sidebar
-  layout retry going before the names. The unit
-  tests pin `next` and which read a live event overtakes.
+  answers over kept over an older read that answers later, and a sidebar layout retry going
+  before the names. The unit tests pin `next`.
 - `terminals_tests.rs`: two hosts and three sessions, with names, folders and programs in
   server order, an unseen Done that clears when its tab is in front, and
   `reports_from_several_sessions_and_hosts_in_any_order_end_the_same` (200 runs).
@@ -110,20 +104,10 @@ status record's id and state.
   sessions with titles, folders, a program and a Needs you report, before and after a
   live change in a session it never opened.
 
-## Left as it was
-
-Status events that the sequence cutoff drops keep master's handling. A status change or
-removal that arrives while a layout read or an attach for its session is out is lost until
-the next report, and a status read still out can bring a removed record back. Reading the
-status again fixes one of these cases and opens others, because `status_sweep::merge` keeps
-live records, so it is left to the status pass's own rules.
-
 ## What the Rex API does not offer
 
 - No batched read. Each terminal costs three requests; one read of a session's panes'
   status, title and process would cost one per session.
-- No sequence on `title` and `process` replies, so the client orders a reply against live
-  events only by what it saw while the read was out.
 - No time a state began. `updated_at` moves on every report
   ([elapsed time](M3.2-elapsed-time.md)), and a plain shell has no record, so its tab has
   no age.

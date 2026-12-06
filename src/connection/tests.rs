@@ -7,6 +7,8 @@ mod directory_tests;
 #[cfg(unix)]
 #[path = "download_tests.rs"]
 mod download_tests;
+#[path = "event_order_tests.rs"]
+mod event_order_tests;
 #[path = "fetch_view_tests.rs"]
 mod fetch_view_tests;
 #[path = "focus_history_tests.rs"]

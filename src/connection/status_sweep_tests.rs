@@ -1,12 +1,16 @@
 use super::*;
 
-fn terminal_view(session: &str, blocks: &[&str]) -> Value {
+pub(super) fn terminal_view(session: &str, blocks: &[&str]) -> Value {
     json!({"session_id":session,"revision":1,"windows":[{"window_id":format!("{session}/tab"),
         "layers":[{"kind":"tiled","blocks":blocks.iter().map(|b| json!({
             "block_id":b,"creator_name":activity::TERMINAL
         })).collect::<Vec<_>>()}]}]})
 }
-async fn status(ws: &mut WebSocketStream<TcpStream>, session: &str, block: &str) -> Value {
+pub(super) async fn status(
+    ws: &mut WebSocketStream<TcpStream>,
+    session: &str,
+    block: &str,
+) -> Value {
     let request = next(ws).await;
     assert_eq!(
         request["method"],
@@ -30,7 +34,7 @@ async fn old_status(ws: &mut WebSocketStream<TcpStream>, session: &str, block: &
 }
 /// A pane's title and process reads, answered with its own title, and `cargo` running in a
 /// folder named after it.
-async fn metadata(ws: &mut WebSocketStream<TcpStream>, block: &str) {
+pub(super) async fn metadata(ws: &mut WebSocketStream<TcpStream>, block: &str) {
     for method in ["title", "process"] {
         let request = next(ws).await;
         assert_eq!(
@@ -288,7 +292,13 @@ async fn sweep_new_panes_and_sessions_join_once_and_reconnect_restarts_one_pass(
     server.await.unwrap();
 }
 
-fn block_event(seq: u64, session: &str, block: &str, name: &str, payload: Value) -> Value {
+pub(super) fn block_event(
+    seq: u64,
+    session: &str,
+    block: &str,
+    name: &str,
+    payload: Value,
+) -> Value {
     json!({"type":"event","seq":seq,"payload":{"type":"session_event","payload":{
         "session_id":session,"event":{"type":"block_event","payload":{"block_id":block,
             "creator_name":activity::TERMINAL,"name":name,"payload":payload}}}}})
@@ -371,13 +381,13 @@ async fn a_live_report_for_an_unreached_session_reads_its_layout_next_and_stays_
         reply(&mut ws, &urgent, 4, terminal_view(THIRD, &["z"])).await;
         let request = status(&mut ws, OTHER, "b").await;
         reply(&mut ws, &request, 5, json!({"records":[]})).await;
-        // The read of the reporting pane answers with something older than the report.
+        // The read of the reporting pane started after the report, so it holds it.
         let request = status(&mut ws, THIRD, "z").await;
         reply(
             &mut ws,
             &request,
             6,
-            json!({"records":[{"id":"","state":"working"}]}),
+            json!({"records":[{"id":"","state":"blocked"}]}),
         )
         .await;
         metadata(&mut ws, "b").await;
@@ -431,7 +441,8 @@ async fn three_reads_are_out_at_once_never_four_and_a_removal_goes_to_its_own_pa
             "a fourth read went out with three unanswered"
         );
         // One pane's record is removed while all three reads are out. The answers then
-        // come back out of order, after the removal.
+        // come back out of order, after the removal; each holds what the server had when
+        // it started that read, before the removal.
         send(
             &mut ws,
             block_event(3, OTHER, "b", "program_status_removed", json!({"ids":[""]})),
@@ -439,13 +450,13 @@ async fn three_reads_are_out_at_once_never_four_and_a_removal_goes_to_its_own_pa
         .await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         let blocked = json!({"records":[{"id":"","state":"blocked"}]});
-        for (request, seq) in [(&c, 4), (&b, 5)] {
-            reply(&mut ws, request, seq, blocked.clone()).await;
+        for request in [&c, &b] {
+            reply(&mut ws, request, 2, blocked.clone()).await;
         }
         // Room again: the fourth pane is read while the first is still out.
         let d = status(&mut ws, OTHER, "d").await;
-        reply(&mut ws, &d, 6, json!({"records":[]})).await;
-        reply(&mut ws, &a, 7, blocked).await;
+        reply(&mut ws, &d, 3, json!({"records":[]})).await;
+        reply(&mut ws, &a, 2, blocked).await;
         // Names wait for every status, and for room like any read.
         for block in ["a", "b", "c", "d"] {
             metadata(&mut ws, block).await;
@@ -479,7 +490,7 @@ async fn three_reads_are_out_at_once_never_four_and_a_removal_goes_to_its_own_pa
 }
 
 #[tokio::test]
-async fn a_name_change_an_attach_answers_over_is_read_again_and_wins_over_an_older_read() {
+async fn a_name_change_an_attach_answers_over_is_kept_over_an_older_read() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sent, mut ready) = tokio::sync::mpsc::unbounded_channel();
@@ -504,8 +515,8 @@ async fn a_name_change_an_attach_answers_over_is_read_again_and_wins_over_an_old
         )
         .await;
         sent.send(()).unwrap();
-        // The pane is renamed while the attach is out. The attach answers after the event,
-        // so the client's sequence cutoff drops the event, and its layout has no titles.
+        // The pane is renamed while the attach is out, and the attach answers after the
+        // event: its layout has no titles, so the client keeps the event.
         let request = next(&mut ws).await;
         assert_eq!(request["method"], "session.attach");
         for frame in [
@@ -518,12 +529,7 @@ async fn a_name_change_an_attach_answers_over_is_read_again_and_wins_over_an_old
                 .unwrap();
         }
         ws.flush().await.unwrap();
-        // So the client asks for that title once more, and for nothing else.
-        let request = next(&mut ws).await;
-        assert_eq!(request["method"], format!("{}.title", activity::TERMINAL));
-        assert_eq!(request["payload"]["block_id"], "b");
-        reply(&mut ws, &request, 5, json!({"title":"renamed"})).await;
-        // The older read answers last, with the name from before.
+        // The older read answers last, with the name from before, and nothing else is read.
         reply(&mut ws, &old, 2, json!({"title":"before"})).await;
         sent.send(()).unwrap();
         assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));

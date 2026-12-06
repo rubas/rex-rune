@@ -56,7 +56,8 @@ type Told = (String, String, u64, bool);
 
 enum Frame {
     Event(rexrs::Event, Told),
-    Reply(u64, Value),
+    /// A read's id, its reply's seq and what it holds.
+    Reply(u64, u64, Value),
 }
 
 /// The server's side: what each pane holds, the reads it has not answered, and the
@@ -66,6 +67,8 @@ struct Server {
     panes: BTreeMap<String, (u64, u64, BTreeMap<String, u64>)>,
     version: u64,
     seq: u64,
+    /// Each status record removal: its pane, id and version.
+    removals: Vec<(String, String, u64)>,
     asked: Vec<(u64, String, Kind)>,
     wire: VecDeque<Frame>,
 }
@@ -106,6 +109,7 @@ impl Server {
                 ("process_changed", process(v), ("process", true))
             }
             2 if pane.2.remove(id).is_some() => {
+                self.removals.push((block.clone(), id.to_owned(), v));
                 ("program_status_removed", json!({"ids":[id]}), (id, false))
             }
             _ => {
@@ -128,7 +132,8 @@ impl Server {
         self.wire.push_back(Frame::Event(event, told));
     }
 
-    /// Answer a read with what the pane holds now.
+    /// Answer a read with what the pane holds now: it starts and answers at once, after
+    /// the last event sent.
     fn answer(&mut self, index: usize) {
         let (id, block, kind) = self.asked.remove(index);
         let (t, p, status) = &self.panes[&block];
@@ -141,7 +146,7 @@ impl Server {
                 r
             }).collect::<Vec<_>>()}),
         };
-        self.wire.push_back(Frame::Reply(id, payload));
+        self.wire.push_back(Frame::Reply(id, self.seq, payload));
     }
 }
 
@@ -212,8 +217,9 @@ impl Host {
     fn receive(&mut self, server: &mut Server) {
         match server.wire.pop_front() {
             Some(Frame::Event(event, told)) => self.events.push_back((event, told)),
-            Some(Frame::Reply(id, payload)) => {
-                let text = json!({"type":"response","id":id,"payload":payload}).to_string();
+            Some(Frame::Reply(id, seq, payload)) => {
+                let text =
+                    json!({"type":"response","id":id,"seq":seq,"payload":payload}).to_string();
                 self.replies.remove(&id).unwrap().send(text).unwrap();
             }
             None => {}
@@ -246,8 +252,14 @@ impl Host {
         let Some(answer) = tokio::task::unconstrained(self.sweep.finished()).now_or_never() else {
             return false;
         };
-        self.reading.remove(&(answer.block.clone(), answer.kind));
-        status_sweep::record(&self.shared, &mut self.state, answer);
+        let status_sweep::Answer {
+            session,
+            block,
+            kind,
+            reply,
+        } = answer;
+        self.reading.remove(&(block.clone(), kind));
+        status_sweep::record(&self.shared, &mut self.state, &session, &block, kind, reply);
         true
     }
 
@@ -266,14 +278,21 @@ impl Host {
     }
 
     /// Nothing the client holds is older than what a live report told it.
-    fn check_never_older(&self, run: u64, step: usize) {
+    fn check_never_older(&self, server: &Server, run: u64, step: usize) {
         for ((block, what), (told, present)) in &self.told {
             let held = self.held(block, what);
             let fine = match held {
                 Some(held) if *present => held >= *told,
                 // Set again since the removal: a read may bring that before its event.
                 Some(held) => held > *told,
-                None => !present,
+                // Removed since: a read may bring that before its event too.
+                None => {
+                    !present
+                        || server
+                            .removals
+                            .iter()
+                            .any(|(b, id, v)| b == block && id == what && v > told)
+                }
             };
             assert!(
                 fine,
@@ -380,7 +399,7 @@ async fn background_reads_and_live_reports_in_any_order_never_go_back_and_end_eq
                     }
                 }
             }
-            host.check_never_older(run, step);
+            host.check_never_older(&server, run, step);
             if rng.below(25) == 0 {
                 settle(&mut host, &mut server, &mut control, &mut rng).await;
                 host.check_same(&server, run, step);
