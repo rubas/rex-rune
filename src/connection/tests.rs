@@ -7,6 +7,8 @@ mod directory_tests;
 #[cfg(unix)]
 #[path = "download_tests.rs"]
 mod download_tests;
+#[path = "event_order_tests.rs"]
+mod event_order_tests;
 #[path = "fetch_view_tests.rs"]
 mod fetch_view_tests;
 #[path = "focus_history_tests.rs"]
@@ -1060,6 +1062,67 @@ fn progress_goes_with_the_process_not_just_its_name() {
     model.apply_block_event("s", "b".into(), report);
     model.apply_block_event("s", "b".into(), python(&[13, 1]));
     assert!(model.progress.is_empty(), "the job was replaced");
+}
+
+#[test]
+fn a_first_process_read_keeps_the_progress_of_a_program_still_running() {
+    use activity::TerminalProgress::Set;
+    let shared = Shared {
+        wake: title_wake::HostWake::new(flume::unbounded().0),
+        model: Default::default(),
+    };
+    let mut state = ControlState::default();
+    let mut read = |block: &str, seq, pid, name: &str| {
+        let value = json!({"foreground":{"pid":pid,"name":name},"child":{"pid":1,"name":"zsh"}});
+        let reply = Some(rexrs::Reply { seq, value });
+        status_sweep::record(
+            &shared,
+            &mut state,
+            "s",
+            block,
+            status_sweep::Kind::Process,
+            reply,
+        );
+    };
+    let progress = |block: &str| shared.model.lock().unwrap().progress.get(block).copied();
+    let report = |block: &str| {
+        let report = activity::BlockEvent::Progress(Some(Set(Some(42))));
+        shared.update(|m| m.apply_block_event("s", block.into(), report));
+    };
+    // The client learns which program runs only after it reported progress.
+    report("b");
+    read("b", 2, 7, "cargo");
+    assert_eq!(progress("b"), Some(Set(Some(42))), "the program still runs");
+    // Known from then on: another program in its place takes the report with it.
+    read("b", 3, 8, "vim");
+    assert_eq!(progress("b"), None, "another program took its place");
+    // The shell back in the foreground: the program that reported ended.
+    report("c");
+    read("c", 4, 1, "zsh");
+    assert_eq!(progress("c"), None, "the program ended");
+}
+
+#[test]
+fn the_shell_in_the_foreground_is_the_terminals_child_or_below_login() {
+    use activity::shell_in_foreground as shell;
+    let zsh = json!({"pid":3,"name":"zsh"});
+    let vim = json!({"pid":7,"name":"vim"});
+    assert!(shell(&json!({"child":zsh,"foreground":zsh})));
+    assert!(!shell(
+        &json!({"child":zsh,"foreground":vim,"ancestors":[zsh]})
+    ));
+    assert!(!shell(&json!({"child":zsh})));
+    assert!(!shell(
+        &json!({"child":{"name":"zsh"},"foreground":{"name":"zsh"}})
+    ));
+    // macOS: login wraps the shell.
+    let login = json!({"pid":2,"name":"login"});
+    assert!(shell(
+        &json!({"child":login,"foreground":zsh,"ancestors":[login]})
+    ));
+    assert!(!shell(
+        &json!({"child":login,"foreground":vim,"ancestors":[zsh,login]})
+    ));
 }
 
 #[test]
@@ -3325,8 +3388,8 @@ async fn client_prompt_requested_refuses_immediately_and_prompt_ended_is_quiet()
 }
 
 /// Receive the next control request, transparently answering any interleaved background
-/// `status_sweep` reads (`session.view` or `com.superlogical.terminal.program_status`) that
-/// `handle_bg` recognizes so mock tests never race with paced sweep traffic.
+/// `status_sweep` reads (`session.view` or a terminal's `program_status`, `title` or
+/// `process`) that `handle_bg` recognizes so mock tests never race with paced sweep traffic.
 async fn recv_answering_sweep(
     ws: &mut WebSocketStream<TcpStream>,
     handle_bg: &mut impl FnMut(&Value) -> Option<(u64, Value)>,
@@ -3343,6 +3406,15 @@ async fn recv_answering_sweep(
 
 /// Drain frames until the client closes the WebSocket, answering any trailing background
 /// sweep requests that were already queued when the test dropped the host.
+/// Answers the background pass's title and process reads as nothing set: it reads every
+/// pane's names after the statuses, at its own pace.
+fn answer_names(req: &Value) -> Option<(u64, Value)> {
+    let method = req["method"].as_str()?;
+    let name = method.strip_prefix(activity::TERMINAL)?;
+    (req["id"].as_str()?.starts_with("detached:") && matches!(name, ".title" | ".process"))
+        .then(|| (2, json!({})))
+}
+
 async fn expect_close_answering_sweep(
     ws: &mut WebSocketStream<TcpStream>,
     handle_bg: &mut impl FnMut(&Value) -> Option<(u64, Value)>,
@@ -4237,12 +4309,12 @@ async fn event_dropped_cancels_superseded_in_flight_status_sweep_read() {
         )
         .await;
 
-        let view_req2 = recv(&mut ws).await;
+        let view_req2 = recv_answering_sweep(&mut ws, &mut answer_names).await;
         assert_eq!(view_req2["method"], "session.view");
         assert_eq!(view_req2["payload"]["session_id"], OTHER);
         reply(&mut ws, &view_req2, 15, other_view(2)).await;
 
-        let req2 = recv(&mut ws).await;
+        let req2 = recv_answering_sweep(&mut ws, &mut answer_names).await;
         assert_eq!(req2["method"], "com.superlogical.terminal.program_status");
         assert_eq!(req2["payload"]["session_id"], OTHER);
         assert_eq!(req2["payload"]["block_id"], "b2");
@@ -4288,7 +4360,7 @@ async fn event_dropped_cancels_superseded_in_flight_status_sweep_read() {
         .await;
 
         done_tx.send(()).unwrap();
-        expect_close_answering_sweep(&mut ws, &mut |_| None).await;
+        expect_close_answering_sweep(&mut ws, &mut answer_names).await;
     });
 
     let host = HostConnection::spawn(endpoint, None, None, None, false, None);
