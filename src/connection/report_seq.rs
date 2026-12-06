@@ -68,7 +68,8 @@ impl ReportSeqs {
 
     /// Take a status read at `seq` into a block's `records`, unless a newer read was
     /// taken. The read replaces each record, except one whose live change or removal is
-    /// newer. A record the read confirms keeps its live report's news and age.
+    /// newer. A record held from a live report stays news: the read either confirms it,
+    /// keeping its age, or shows a change made since, whose report is still on its way.
     pub fn status(
         &mut self,
         seq: u64,
@@ -86,10 +87,11 @@ impl ReportSeqs {
             }
             if let Some(held) = known.get(&id)
                 && held.live
-                && held.state == record.state
             {
                 record.live = true;
-                record.age = held.age;
+                if held.state == record.state {
+                    record.age = held.age;
+                }
             }
             records.insert(id, record);
         }
@@ -198,29 +200,21 @@ mod tests {
     fn a_read_or_a_late_report_keeps_the_news_of_what_it_confirms() {
         let mut seqs = ReportSeqs::default();
         let mut records = BTreeMap::new();
-        let mut change = changed("", ProgramState::Blocked);
-        assert!(seqs.report(&mut change, 2));
-        records.insert(String::new(), record(ProgramState::Blocked, true));
-        // The read agrees with the report: still news.
-        seqs.status(
-            3,
-            &mut records,
-            vec![(String::new(), record(ProgramState::Blocked, false))],
-        );
-        assert!(records[""].live);
-        // A read that moved on is not news by itself...
-        seqs.status(
-            4,
-            &mut records,
-            vec![(String::new(), record(ProgramState::Done, false))],
-        );
+        // A read that comes ahead of a report is not news by itself...
+        let blocked = || vec![(String::new(), record(ProgramState::Blocked, false))];
+        seqs.status(3, &mut records, blocked());
         assert!(!records[""].live);
         // ...until the report it already holds arrives.
-        let late = changed("", ProgramState::Working);
-        confirm(Some(&mut records), &late);
+        confirm(Some(&mut records), &changed("", ProgramState::Working));
         assert!(!records[""].live, "a report of another state");
-        let late = changed("", ProgramState::Done);
-        confirm(Some(&mut records), &late);
+        confirm(Some(&mut records), &changed("", ProgramState::Blocked));
         assert!(records[""].live);
+        // A later read keeps the news when it agrees, and when it shows a change made
+        // since: that change's own report is still on its way.
+        seqs.status(4, &mut records, blocked());
+        assert!(records[""].live);
+        let done = vec![(String::new(), record(ProgramState::Done, false))];
+        seqs.status(5, &mut records, done);
+        assert_eq!(records[""], record(ProgramState::Done, true));
     }
 }
