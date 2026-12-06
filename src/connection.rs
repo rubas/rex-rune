@@ -2350,8 +2350,8 @@ async fn handle_event(
                 let m = shared.model.lock().expect("host model");
                 let view = m.views.get(id);
                 // A view that started after this report no longer has its pane: it closed.
-                let closed = view.is_some_and(|v| !view_blocks(v).any(|b| b == block))
-                    && event.seq <= state.view_seq.get(id).copied().unwrap_or(0);
+                let closed = event.seq <= state.view_seq.get(id).copied().unwrap_or(0)
+                    && view.is_some_and(|v| !view_blocks(v).any(|b| b == block));
                 let unplaced = view.is_none() && m.sessions.iter().any(|s| s.session_id == id);
                 (unplaced, closed)
             };
