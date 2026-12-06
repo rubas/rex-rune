@@ -26,8 +26,9 @@ impl RuntimeCore {
     pub(in crate::runtime) fn refresh_node_flags(&mut self) -> bool {
         let (mut dissolve, mut cache, mut pix, mut drawn_ly, mut mount, mut key_up, mut any_press, mut link_hover, mut pointer_lock, mut sticky, mut raise, mut any_loop) =
             (false, false, false, false, false, false, false, false, false, false, false, false);
-        let (mut ordered, mut above, mut link_help, mut icon_help, mut hover_alone, mut hover_share, mut hover_change, mut group_motion, mut hover_or_press, mut live_pixels, mut disabled) =
-            (false, false, false, false, false, false, false, false, false, false, false);
+        let (mut ordered, mut above, mut link_help, mut icon_help, mut text_help, mut hover_alone, mut hover_share, mut hover_change, mut group_motion, mut hover_or_press, mut live_pixels, mut disabled) =
+            (false, false, false, false, false, false, false, false, false, false, false, false);
+        let mut explicit_cursor = false;
         let mut fade_stops: Option<[f32; 2]> = None;
         for n in &self.tree.nodes {
             dissolve |= n.vis_flags.blend() == crate::render::Blend::PlusLighter;
@@ -48,6 +49,9 @@ impl RuntimeCore {
                 pointer_lock |= h.pointer_lock.is_some();
                 hover_change |= h.on_hover_change.is_some();
                 press_hand = h.press_scale.is_some() || h.press_offset.is_some();
+                if h.cursor.is_some() {
+                    explicit_cursor |= Self::is_handlerless_explicit_cursor(n);
+                }
             }
             let mut vc_group_motion = false;
             let mut vc_hover_paint = false;
@@ -66,6 +70,7 @@ impl RuntimeCore {
                 link_hover |= tc.on_link_hover.is_some();
                 link_help |= tc.links.iter().any(|l| l.help.is_some());
                 icon_help |= tc.pills.iter().any(|p| p.bare.as_deref().is_some_and(|b| b.help.is_some()));
+                text_help |= !tc.helps.is_empty();
                 live_pixels |= tc.pills.iter().any(crate::text::PillChip::has_image);
             }
             key_up |= n.focus.get().is_some_and(|f| f.key_up.is_some());
@@ -89,6 +94,7 @@ impl RuntimeCore {
         self.tree.has_link_hover = link_hover;
         self.tree.has_link_help = link_help;
         self.tree.has_icon_help = icon_help;
+        self.tree.has_text_help = text_help;
         self.tree.has_pointer_lock = pointer_lock;
         self.tree.has_hover_alone = hover_alone;
         self.tree.has_hover_share = hover_share;
@@ -97,6 +103,7 @@ impl RuntimeCore {
         self.tree.has_hover_or_press_visuals = hover_or_press;
         self.tree.has_live_pixels = live_pixels;
         self.tree.has_disabled = disabled;
+        self.tree.has_explicit_cursor = explicit_cursor;
         self.tree.has_sticky = self.holding() || sticky;
         self.tree.has_raise = raise;
         self.tree.has_paint_order = ordered;

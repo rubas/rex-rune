@@ -32,9 +32,8 @@ impl RuntimeCore {
     }
 
     pub(super) fn finish_focus_tx(&mut self, app: &mut dyn AppDriver, cb_tx: &mut Tx) {
-        let wakes = std::mem::take(&mut cb_tx.wakes);
         self.latch_requests(app, cb_tx);
-        if !wakes.is_empty() { self.schedule_wakes(wakes); }
+        self.schedule_tx_wakes(cb_tx);
         merge(&mut self.frame.pending, std::mem::take(cb_tx));
     }
 
@@ -177,6 +176,7 @@ impl RuntimeCore {
             did || (sync_all && flags_need_sync)
         };
         let mut reveal_caret = false;
+        let mut saw_revealed = false;
         for n in &mut self.tree.nodes {
             if let Some(input) = &mut n.input {
                 let focused = next == Some(n.path.as_str());
@@ -184,7 +184,13 @@ impl RuntimeCore {
                     reveal_caret = true;
                 }
                 changed |= sync_one(n.path.as_str(), input, focused);
+                if input.edit.masking() == crate::edit::Masking::Shown {
+                    saw_revealed = true;
+                }
             }
+        }
+        if saw_revealed {
+            self.commit.note_revealed();
         }
         for (p, input) in &mut self.commit.virtual_inputs {
             let focused = next == Some(p.as_str());
@@ -226,7 +232,7 @@ impl RuntimeCore {
         // Focus that stayed where it was, shown as it was (every commit's focus pass, most of
         // the time), moves no group: the frame's own interaction pass sees the rest.
         let regrouped = moved || shown != (self.kbd.focus.keyboard(), self.kbd.focus.shown());
-        if regrouped && self.tree.nodes.iter().any(|n| n.vis_flags.hover_group()) {
+        if regrouped && (self.tree.has_group_motion || self.tree.nodes.iter().any(|n| n.vis_flags.hover_group())) {
             changed |= self.update_interaction(None);
         }
         changed

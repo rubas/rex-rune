@@ -272,10 +272,7 @@ fn window_row(
     let model = &s.hosts[index].model;
     let active = index == s.active
         && model.selected.as_deref() == Some(session)
-        && model
-            .views
-            .get(session)
-            .is_some_and(|v| v.active_window_id.as_deref() == Some(id));
+        && model.is_active_window(session, id);
     let activity = tab_activity(model, tab);
     let label = tab_name(model, tab, s.generated_titles());
     let (target_session, target_window) = (session.to_owned(), id.to_owned());

@@ -306,7 +306,8 @@ impl GestureOwners {
 pub(in crate::runtime) struct HoverBasis {
     pub(in crate::runtime) commits: u64,
     pub(in crate::runtime) commit_gen: u64,
-    pub(in crate::runtime) build_gen: u64,
+    pub(in crate::runtime) nodes_gen: u64,
+    pub(in crate::runtime) hit_geom_gen: u64,
     pub(in crate::runtime) built: bool,
     pub(in crate::runtime) pos: Option<(u32, u32)>,
     pub(in crate::runtime) pressing: bool,
@@ -319,12 +320,16 @@ pub(in crate::runtime) struct HoverBasis {
 
 pub(in crate::runtime) type LastBuiltHover = (Option<(u32, u32)>, std::rc::Rc<crate::el::HoverSnapshot>);
 
-/// Cached [`crate::el::HoverSnapshot`] plus the last snapshot computed on built frame geometry.
+/// Cached [`crate::el::HoverSnapshot`] plus the last snapshot computed on built frame geometry and
+/// reusable paint-rank scratch for `collect_keyed_descendants`.
 #[derive(Default)]
 pub(in crate::runtime) struct HoverCache {
     pub(in crate::runtime) basis: Option<HoverBasis>,
     pub(in crate::runtime) snapshot: Option<std::rc::Rc<crate::el::HoverSnapshot>>,
     pub(in crate::runtime) last_built: Option<LastBuiltHover>,
+    pub(in crate::runtime) rank_scratch: Vec<u32>,
+    #[cfg(test)]
+    pub(in crate::runtime) recomputes: usize,
 }
 
 /// Snapshot of inputs read by `RuntimeCore::update_interaction`, used to skip redundant pre-build
@@ -400,6 +405,7 @@ pub(in crate::runtime) struct PointerState {
     pub(super) press_repeat: crate::runtime::press_repeat::PressRepeat,
     drag_data: f32,
     drag_data_xy: [f32; 2],
+    drag_data_rect: [f32; 4],
     /// The middle button's autoscroll (`runtime/input/autoscroll.rs`).
     pub(super) autoscroll: crate::runtime::autoscroll::Autoscroll,
     /// The finger that is down and the viewport a touch holds (`runtime/input/touch.rs`).
@@ -445,6 +451,7 @@ impl PointerState {
             press_repeat: Default::default(),
             drag_data: 0.0,
             drag_data_xy: [0.0; 2],
+            drag_data_rect: [0.0; 4],
             autoscroll: Default::default(),
             touch: Default::default(),
             hovered: None,
@@ -477,7 +484,14 @@ impl PointerState {
     /// Drops any cached hover snapshot (called when the pointer leaves or a modal cancels hover).
     #[inline]
     pub(in crate::runtime) fn clear_hover_cache(&self) {
-        *self.hover_cache.borrow_mut() = HoverCache::default();
+        let mut cache = self.hover_cache.borrow_mut();
+        cache.basis = None;
+        cache.snapshot = None;
+        cache.last_built = None;
+        cache.rank_scratch.clear();
+        if cache.rank_scratch.capacity() > 4096 {
+            cache.rank_scratch.shrink_to(256);
+        }
     }
 
     #[inline]
@@ -621,6 +635,12 @@ impl PointerState {
     pub(super) fn set_drag_data_xy(&mut self, data: [f32; 2]) { self.drag_data_xy = data; }
 
     #[inline]
+    pub(super) fn drag_data_rect(&self) -> [f32; 4] { self.drag_data_rect }
+
+    #[inline]
+    pub(super) fn set_drag_data_rect(&mut self, data: [f32; 4]) { self.drag_data_rect = data; }
+
+    #[inline]
     pub(super) fn tint_path(&self) -> Option<&str> { self.tint.path() }
 
     #[inline]
@@ -670,6 +690,11 @@ impl PointerState {
         self.drag_gone.iter().position(|g| g.0 == path).map(|i| self.drag_gone.remove(i).1)
     }
 
+    #[inline]
+    pub(super) fn peek_drag_gone(&self, path: &str) -> Option<crate::el::DragFn> {
+        self.drag_gone.iter().find(|g| g.0 == path).map(|g| g.1.clone())
+    }
+
     #[cfg(all(test, target_os = "macos"))]
     #[inline]
     pub(super) fn clear_drag_gone(&mut self) {
@@ -705,6 +730,7 @@ impl PointerState {
     /// swaps views.
     pub(in crate::runtime) fn clear_for_stage(&mut self) {
         self.press = Press::default();
+        self.end_press_repeat();
         self.secondary = Secondary::Up;
         self.clear_buttons_down();
         self.hovered = None;

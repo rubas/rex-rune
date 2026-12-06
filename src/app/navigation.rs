@@ -189,8 +189,8 @@ impl Workspace {
     }
 
     pub fn select_visit(&mut self, host: usize, session: String, tx: &mut Tx) {
-        // Selecting a session preserves its server-side current window; a cached active
-        // window may be stale because another client has changed it.
+        // Selecting a session shows the tab this client last showed there (the server's
+        // active tab the first time), which the host worker keeps; none is named here.
         self.observe_navigation();
         self.navigate_to(
             Visit {
@@ -405,12 +405,8 @@ impl Workspace {
                         .hosts
                         .iter()
                         .find(|h| h.id == v.host)
-                        .and_then(|h| h.model.views.get(&v.session))
-                        .and_then(|view| {
-                            view.active_window_id
-                                .clone()
-                                .or_else(|| view.windows.first()?.window_id.clone())
-                        });
+                        .and_then(|h| h.model.active_window_id(&v.session))
+                        .map(str::to_owned);
                 }
                 v
             });

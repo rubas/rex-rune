@@ -38,6 +38,10 @@ impl RuntimeCore {
             None
         };
         stale |= self.frame.queue.len() > queued_before;
+        if !changed && !self.needs_commit() && !one.frame_work() && self.frame.queue.len() == queued_before {
+            let rechecks = one.take_cold(|cold| &mut cold.recheck_held_drag);
+            stale |= self.arm_recheck_held_drags(rechecks);
+        }
         // An update runs at `now_clock()` (`begin_update`); if a resting timer's frame is
         // still pending, cancel it so the upcoming frame polls at the newer clock instead of
         // running handlers at the earlier poll's clock.
@@ -96,7 +100,7 @@ impl RuntimeCore {
     }
 
     /// [`Self::latch_requests`] once the pick callbacks have run.
-    fn latch_after_picks(&mut self, app: &mut dyn AppDriver, tx: &mut Tx) {
+    pub(in crate::runtime) fn latch_after_picks(&mut self, app: &mut dyn AppDriver, tx: &mut Tx) {
         if let Some(picked) = tx.take_cold(|cold| &mut cold.field_menu_resolution) {
             self.latch_field_menu_resolution(app, picked, tx);
         }
@@ -124,6 +128,9 @@ impl RuntimeCore {
         if !url_schemes.is_empty() { self.host.claim_url_schemes(url_schemes); }
         let shared_windows = tx.take_cold(|cold| &mut cold.shared_windows);
         if !shared_windows.is_empty() { self.host.pending_shared_windows.extend(shared_windows); }
+        if let Some((order, key)) = tx.take_cold(|cold| &mut cold.focus_window) {
+            self.host.queue_focus_window(order, key);
+        }
         if tx.take_cold(|cold| &mut cold.clear_secret) {
             if self.copy_request.as_ref().is_some_and(crate::ClipboardWrite::is_secret) { self.copy_request = None; }
             self.edit.clear_secret_request = true;
@@ -224,6 +231,9 @@ impl RuntimeCore {
         for request in tx.take_cold(|cold| &mut cold.file_dialogs).into_iter().filter_map(|call| call.take()) {
             self.request_file_dialog(request);
         }
+        for request in tx.take_cold(|cold| &mut cold.shares).into_iter().filter_map(|call| call.take()) {
+            self.request_share(request);
+        }
         for request in tx.take_cold(|cold| &mut cold.frame_captures) {
             self.host.frame_captures.enqueue(request);
         }
@@ -277,10 +287,14 @@ impl RuntimeCore {
     pub(in crate::runtime) fn transaction(&self, app: &dyn ViewDriver) -> Tx {
         let focused_at = self.focused_index();
         let focused_link = focused_at.and_then(|i| self.edit.focused_link_id(&self.tree.nodes[i])).map(String::into_boxed_str);
-        let mut tx = Tx { system_dark: Some(self.env.system_dark), mods: self.kbd.held_mods, key_modifier_state: self.kbd.key_modifier_state, selection: self.selection_snapshot(app),
-            input_time: crate::input::time::current(), clock: self.polled_at(), scale: self.env.scale, focus_visible: self.kbd.focus.keyboard(),
+        let (selection, virtual_selection) = self.selection_state_snapshot(app);
+        let mut tx = Tx { system_dark: Some(self.env.system_dark), mods: self.kbd.held_mods, key_modifier_state: self.kbd.key_modifier_state, selection,
+            input_time: crate::input::time::current(), clock: self.polled_at(), scale: self.env.scale, focus_visible: self.kbd.focus.keyboard(), keyboard_focus_only: self.commit.defaults.keyboard_focus_only,
             focused: self.focused_key_at(focused_at).map(String::into_boxed_str), text_focused: self.text_focused(), focused_path: self.kbd.focus.owned().map(String::into_boxed_str), focused_link, hover: self.hover_snapshot(),
             assistive: self.host.a11y.is_some() || cfg!(target_arch = "wasm32"), window_hidden: !self.live_visible(), window_key: self.host.window_key.clone(), window_maximized: self.host.maximized, pointer_mode: self.pointer_mode(), raw_pointer: self.share_raw_pointer(), ..Tx::default() };
+        if let Some(virtual_selection) = virtual_selection {
+            tx.cold_mut().virtual_selection = Some(virtual_selection);
+        }
         if let Some((x, y)) = crate::app_drag::is_globally_active().then(|| self.app_drag_window_pointer()).flatten() {
             tx.cold_mut().app_drag_pointer = Some([x, y]);
         }

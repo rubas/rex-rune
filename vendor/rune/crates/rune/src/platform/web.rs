@@ -316,7 +316,6 @@ struct Running {
     /// `App::on_frame_encoded`'s reports: each drawn frame, numbered.
     frame_reports: crate::frame::encoded::FrameReports,
     observability: crate::frame::stage::HostObservability,
-    frame_seq: u64,
     /// `App::font_url_later`'s fonts, fetched once that first frame is presented.
     late_fonts: Vec<String>,
     /// The app's fonts, which the page takes as its own once that first frame is presented
@@ -348,14 +347,40 @@ impl Running {
     }
 }
 
-/// Reports `message` to the console, and on screen unless the app is the page: a document's
-/// static HTML is a working page, and an opaque overlay would cover the page a reader can still
-/// read and scroll. Ending the app leaves that page as the browser found it.
+/// Reports `message` to the console, and on screen in a `<pre data-rune-error>` unless the app is
+/// a `web_document` with `--html` static HTML (`[data-rune-static]`). Fatal GPU fallback paths use
+/// [`error_with_options`] to also suppress the overlay when the host handles `runegpufallback` or
+/// `App::on_gpu_fallback`.
 fn error(message: &str, target: Option<&web_sys::HtmlCanvasElement>, embedded: bool, document: bool) {
+    error_with_options(message, target, embedded, document, false, false, false, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn error_with_options(
+    message: &str,
+    target: Option<&web_sys::HtmlCanvasElement>,
+    embedded: bool,
+    document: bool,
+    fallback_prevented: bool,
+    canvas_hidden_before: bool,
+    canvas_hidden_after: bool,
+    quitting: bool,
+) {
     web_sys::console::error_1(&message.into());
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
-    if document && doc.query_selector("[data-rune-static]").ok().flatten().is_some() { return; }
+    let has_static_html = document && doc.query_selector("[data-rune-static]").ok().flatten().is_some();
+    if !web_math::gpu_recovery::should_show_error_overlay(web_math::gpu_recovery::ErrorOverlayContext {
+        document,
+        has_static_html,
+        fallback_prevented,
+        canvas_hidden_before,
+        canvas_hidden_after,
+        quitting,
+    }) {
+        return;
+    }
     if let Ok(label) = doc.create_element("pre") {
+        label.set_attribute("data-rune-error", "").ok();
         label.set_text_content(Some(message));
         if embedded && let Some(canvas) = target && let Some(parent) = canvas.parent_element() {
             label.set_attribute("style", "margin:0;padding:16px;white-space:pre-wrap;background:Canvas;color:CanvasText;border:1px solid #444;border-radius:8px").ok();
@@ -438,10 +463,7 @@ impl Browser {
                         terminal_init_error = Some(e);
                         None
                     } else {
-                        self.shared.set_window_error(Some(e.clone()));
-                        self.notify_gpu_fallback(crate::GpuFallbackStage::Init, &e);
-                        error(&e, window.canvas().as_ref(), self.embedded, self.document);
-                        self.end(event_loop);
+                        self.fail_gpu_fatal(event_loop, crate::GpuFallbackStage::Init, &e, &e);
                         return;
                     }
                 }
@@ -457,7 +479,7 @@ impl Browser {
         let keep_awake = pending.keep_awake;
         let spec_size = pending.size;
         let on_ready = pending.on_ready.take();
-        let frame_reports = crate::frame::encoded::FrameReports::new(pending.on_frame_encoded.take(), None);
+        let on_frame_encoded = pending.on_frame_encoded.take();
         let late_fonts = std::mem::take(&mut pending.late_font_urls);
         let scale = window.scale_factor() as f32;
         let document = self.document;
@@ -489,6 +511,12 @@ impl Browser {
             Env::new(dark, scale),
             wake.clone(),
             live_wake,
+        );
+        let frame_reports = crate::frame::encoded::FrameReports::with_observability(
+            on_frame_encoded,
+            observability.wants_stages(),
+            observability.observation_slot(),
+            None,
         );
         // A page brings its own fonts for its mirror; an app's are the page's (`page_fonts`).
         let page_fonts = if document { &[][..] } else { spec_fonts };
@@ -552,10 +580,7 @@ impl Browser {
                             terminal_init_error = Some(e);
                             Draw::TerminalFailed
                         } else {
-                            self.shared.set_window_error(Some(e.clone()));
-                            self.notify_gpu_fallback(crate::GpuFallbackStage::Init, &e);
-                            error(&e, window.canvas().as_ref(), self.embedded, self.document);
-                            self.end(event_loop);
+                            self.fail_gpu_fatal(event_loop, crate::GpuFallbackStage::Init, &e, &e);
                             return;
                         }
                     }
@@ -585,7 +610,7 @@ impl Browser {
         let _dev_state = dev_state_key.map(|key| dev_state::install(key, Rc::downgrade(&self.running)));
         *self.running.borrow_mut() = Some(Running { draw, app, shared: self.shared.clone(), input, web_images: Default::default(), clipboard, frame_capture,
             clock: crate::frame::clock::FrameClock::new(now), suspended: false, full_redraw: true, embedded: self.embedded,
-            document, presented: false, cpu_blocked_on_gpu: false, last_presented: None, window_key: "main".into(), owns_gpu_device, band: None, size: physical, on_ready, frame_reports, observability, frame_seq: 0,
+            document, presented: false, cpu_blocked_on_gpu: false, last_presented: None, window_key: "main".into(), owns_gpu_device, band: None, size: physical, on_ready, frame_reports, observability,
             late_fonts, fonts: page_fonts, cursor, #[cfg(debug_assertions)] _dev_state, _menus: menus, shortcuts });
         if !queued_shared.is_empty() {
             for island in queued_shared {
@@ -598,7 +623,7 @@ impl Browser {
         crate::marks::mark("web.started");
         if let Some(reason) = terminal_init_error {
             self.enter_terminal_gpu_loss(reason.clone());
-            self.notify_gpu_fallback(crate::GpuFallbackStage::Init, &reason);
+            let _ = self.notify_gpu_fallback(crate::GpuFallbackStage::Init, &reason);
         } else {
             window.request_redraw();
         }

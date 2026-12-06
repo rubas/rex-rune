@@ -26,6 +26,8 @@ impl Host {
                     WakeEvent::Focus(_) => self.focus(event_loop),
                     WakeEvent::Position(_, position) => self.set_position(event_loop, position),
                     WakeEvent::LogicalPosition(_, position) => self.set_logical_position(event_loop, position),
+                    WakeEvent::OuterFrame(_, position, size) => self.set_outer_frame(event_loop, position, size),
+                    WakeEvent::Zoom(_) => self.zoom(),
                     WakeEvent::Place(_, place) => self.place(event_loop, *place),
                     WakeEvent::Level(_, on) => self.set_always_on_top(event_loop, on),
                     WakeEvent::ExcludeFromCapture(_, exclude) => self.set_exclude_from_capture(exclude),
@@ -50,6 +52,8 @@ impl Host {
                 super::super::render::poll_subtree_captures(self);
                 self.drain(event_loop, true);
             }
+            // `Windows::user_event` coalesces and defers `DisplayTick` to `about_to_wait` so
+            // same-turn input and wake events land in the current tick before drawing here.
             WakeEvent::DisplayTick(_) => {
                 #[cfg(target_os = "macos")]
                 self.sync_macos_full_screen_if_changed();
@@ -78,6 +82,8 @@ impl Host {
             WakeEvent::Focus(_) => self.focus(event_loop),
             WakeEvent::Position(_, position) => self.set_position(event_loop, position),
             WakeEvent::LogicalPosition(_, position) => self.set_logical_position(event_loop, position),
+            WakeEvent::OuterFrame(_, position, size) => self.set_outer_frame(event_loop, position, size),
+            WakeEvent::Zoom(_) => self.zoom(),
             WakeEvent::Place(_, place) => self.place(event_loop, *place),
             WakeEvent::Level(_, on) => self.set_always_on_top(event_loop, on),
             WakeEvent::ExcludeFromCapture(_, exclude) => self.set_exclude_from_capture(exclude),
@@ -124,7 +130,7 @@ impl Host {
             WakeEvent::MaterialPolicyChanged => {}
             #[cfg(all(debug_assertions, not(target_os = "android")))]
             WakeEvent::SaveDevState(_) | WakeEvent::SaveDevStateAndExit => {}
-            WakeEvent::Reopen | WakeEvent::Turn | WakeEvent::Quit(_) | WakeEvent::QuitRequest | WakeEvent::FileDrop | WakeEvent::LayerPending | WakeEvent::SessionLock | WakeEvent::AppColorScheme | WakeEvent::DisplaysChanged | WakeEvent::Power(_) => {}
+            WakeEvent::Reopen | WakeEvent::Turn | WakeEvent::Quit(_) | WakeEvent::QuitRequest | WakeEvent::QuitCleanup | WakeEvent::FileDrop | WakeEvent::LayerPending | WakeEvent::SessionLock | WakeEvent::AppColorScheme | WakeEvent::DisplaysChanged | WakeEvent::Power(_) => {}
         }
     }
 }

@@ -27,6 +27,8 @@ pub(super) struct NativeWindow {
     pub(super) no_activate: AtomicBool,
     #[cfg(target_os = "windows")]
     pub(super) tool_window: AtomicBool,
+    #[cfg(target_os = "windows")]
+    pub(super) skip_taskbar: AtomicBool,
     /// What the host's meter last published.
     pub(super) stats: Arc<Mutex<SurfaceStats>>,
     pub(super) route: Mutex<Route>,
@@ -368,6 +370,9 @@ impl WindowHandle {
                 self.native.no_activate.load(Ordering::Acquire),
                 self.native.tool_window.load(Ordering::Acquire),
             );
+            if self.native.skip_taskbar.load(Ordering::Acquire) {
+                let _ = crate::platform::win32::apply_hwnd_skip_taskbar(hwnd, true);
+            }
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -785,6 +790,20 @@ impl ConcealSeam for NativeConcealSeam<'_> {
         true
     }
 }
+
+mod frame;
+#[cfg(any(target_os = "macos", test))]
+pub(in crate::window) use frame::{MacZoomAction, macos_zoom_action};
+#[cfg(any(all(not(target_os = "macos"), not(target_os = "windows"), not(target_arch = "wasm32")), test))]
+pub(in crate::window) use frame::outer_to_inner_logical_size;
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(in crate::window) use frame::sanitize_outer_frame;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) use frame::physical_outer_size_to_logical;
+#[cfg(target_os = "windows")]
+pub(crate) use frame::sanitize_scale;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use frame::top_down_to_appkit_rect;
 
 #[cfg(test)]
 #[path = "handle_tests.rs"]

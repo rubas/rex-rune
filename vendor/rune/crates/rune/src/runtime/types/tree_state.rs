@@ -27,6 +27,7 @@ pub(crate) struct TreeState {
     pub(in crate::runtime) has_link_hover: bool,
     pub(in crate::runtime) has_link_help: bool,
     pub(in crate::runtime) has_icon_help: bool,
+    pub(in crate::runtime) has_text_help: bool,
     pub(in crate::runtime) has_pointer_lock: bool,
     pub(in crate::runtime) has_hover_alone: bool,
     pub(in crate::runtime) has_hover_share: bool,
@@ -36,6 +37,8 @@ pub(crate) struct TreeState {
     pub(in crate::runtime) has_live_pixels: bool,
     /// Some element is marked `El::disabled` or `El::aria_disabled`.
     pub(in crate::runtime) has_disabled: bool,
+    /// Some handler-less element (or link-only text) carries an explicit `El::cursor`.
+    pub(in crate::runtime) has_explicit_cursor: bool,
     pub(in crate::runtime) node_index: NodeIndex,
     /// The node ids the last build indexed its scratch by.
     pub(in crate::runtime) built_ids: Vec<NodeId>,
@@ -60,8 +63,17 @@ pub(crate) struct TreeState {
     pub(in crate::runtime) key_index: key_index::KeyIndex,
     /// Packed explicit piecewise-linear scroll-fade stops (`ScrollFade::stops`) for `Globals::flags[2..4]`.
     pub(in crate::runtime) fade_stops: [f32; 2],
-    /// Incremented on each `build()`, for invalidating cached hover snapshots.
+    /// Incremented on each `build()`.
     pub(in crate::runtime) build_gen: u64,
+    /// Incremented in `finish_paint_frame` only when hit targets, hover-relevant node geometry,
+    /// clips, visibility across the `0.001` opacity threshold, turns, scale, or order state changed.
+    pub(in crate::runtime) hit_geom_gen: u64,
+    /// Incremented in `finish_paint_frame` only when titlebar `.window_drag()` hit/help geometry
+    /// (or overlapping hits/tooltips, scale, tree identity, or window-modal state) changed.
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) drag_hit_gen: u64,
+    /// Previous paint's `(scale_bits, flags)` snapshot used to detect non-slice hit/order changes.
+    pub(in crate::runtime) hit_geom_meta: (u32, u8),
     /// The nodes each frame's scans visit (`node_lists.rs`).
     pub(in crate::runtime) lists: super::super::node_lists::KeptLists,
 }
@@ -87,6 +99,7 @@ impl TreeState {
             has_link_hover: false,
             has_link_help: false,
             has_icon_help: false,
+            has_text_help: false,
             has_pointer_lock: false,
             has_hover_alone: false,
             has_hover_share: false,
@@ -95,6 +108,7 @@ impl TreeState {
             has_hover_or_press_visuals: false,
             has_live_pixels: false,
             has_disabled: false,
+            has_explicit_cursor: false,
             built: false,
             has_playground: false,
             node_index: NodeIndex::default(),
@@ -110,6 +124,10 @@ impl TreeState {
             key_index: Default::default(),
             fade_stops: [0.0; 2],
             build_gen: 0,
+            hit_geom_gen: 0,
+            #[cfg(any(target_os = "windows", test))]
+            drag_hit_gen: 0,
+            hit_geom_meta: (0, 0),
             lists: Default::default(),
         }
     }

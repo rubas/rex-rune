@@ -159,14 +159,62 @@ impl Workspace {
     /// The tab on screen and its place in the order, so the toolbar reveals it again after
     /// it moves.
     pub fn active_tab_place(&self) -> Option<(String, usize)> {
-        let view = self.model().view()?;
-        let id = view.active_window_id.clone()?;
+        let model = self.model();
+        let view = model.view()?;
+        let id = model
+            .active_window_id(model.selected.as_deref()?)?
+            .to_owned();
         let place = view
             .windows
             .iter()
             .position(|w| w.window_id.as_ref() == Some(&id))
             .unwrap_or(0);
         Some((id, place))
+    }
+
+    /// Next tab (`direction` 1) or previous tab (-1) in the session on screen, stopping at the
+    /// ends as Rex does. Steps from this client's own tab, or from the tab a navigation still
+    /// on its way is going to, never from the server's active tab, which another client may
+    /// have moved (#237).
+    pub fn step_tab(&mut self, direction: isize, tx: &mut Tx) {
+        self.observe_navigation();
+        self.bindings.sequence.clear();
+        let host = self.hosts[self.active].id;
+        // A navigation on its way decides the session too: stepping the one it is leaving
+        // would undo it. One to another host, or to a session whose tabs are not known yet,
+        // has nothing to step from.
+        let pending = self.navigation.pending.as_ref().map(|p| p.visit.clone());
+        let model = self.model();
+        let (session, window) = match pending {
+            Some(visit) if visit.host != host => return,
+            Some(visit) => (visit.session, visit.window),
+            None => match model.selected.clone() {
+                Some(session) => (session, None),
+                None => return,
+            },
+        };
+        let Some(view) = model.views.get(&session) else {
+            return;
+        };
+        let Some(current) = window.or_else(|| model.active_window_id(&session).map(str::to_owned))
+        else {
+            return;
+        };
+        let tabs: Vec<&str> = view
+            .windows
+            .iter()
+            .filter_map(|w| w.window_id.as_deref())
+            .collect();
+        let Some(next) = tabs
+            .iter()
+            .position(|id| *id == current)
+            .and_then(|index| index.checked_add_signed(direction))
+            .and_then(|index| tabs.get(index))
+            .map(|id| (*id).to_owned())
+        else {
+            return;
+        };
+        self.select_window(self.active, session, next, tx);
     }
 
     /// The target's place in its session's tab order and that order, or none once it closed.

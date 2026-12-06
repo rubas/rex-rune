@@ -185,6 +185,50 @@ impl TextGeometryLine {
         let x = *l.carets.get(k).or(l.carets.last())?;
         Some([x, l.rect[1], l.rect[3]])
     }
+
+    /// 0-based visual line `(line, total)` holding display byte `at` with `side` affinity.
+    /// At a soft-wrap boundary (preceding line does not end with `\n`), `Affinity::Upstream`
+    /// resolves to the preceding line and `Affinity::Downstream` to the following line.
+    pub(crate) fn visual_line(
+        lines: &[TextGeometryLine],
+        content: &str,
+        at: usize,
+        side: crate::text::parley::Affinity,
+    ) -> Option<(usize, usize)> {
+        use crate::text::parley::Affinity;
+        let n = lines.len();
+        if n == 0 {
+            return None;
+        }
+        let ends_explicit = |l: &TextGeometryLine| {
+            content.get(l.range.clone()).is_some_and(|s| s.ends_with('\n'))
+        };
+        for (li, l) in lines.iter().enumerate() {
+            if l.range.start > l.range.end {
+                continue;
+            }
+            if at < l.range.end {
+                if at == l.range.start
+                    && li > 0
+                    && side == Affinity::Upstream
+                    && !ends_explicit(&lines[li - 1])
+                {
+                    return Some((li - 1, n));
+                }
+                return Some((li, n));
+            }
+            if at == l.range.end {
+                if li + 1 < n {
+                    if !ends_explicit(l) && side == Affinity::Upstream {
+                        return Some((li, n));
+                    }
+                    continue;
+                }
+                return Some((li, n));
+            }
+        }
+        Some((n - 1, n))
+    }
 }
 
 /// A text field bound to a [`TextEdit`] in app state.
@@ -201,8 +245,8 @@ pub struct InputSpec {
     pub selection: Color,
     /// One unwrapped line that scrolls sideways to keep the caret visible, like `<input>`.
     pub single_line: bool,
-    /// [`El::max_len`]: the most characters the field takes.
-    pub(crate) max_len: Option<usize>,
+    /// [`El::max_len`] / [`El::input_budget`]: optional length budget override for the field.
+    pub(crate) input_budget: Option<crate::edit::InputBudget>,
     /// `placeholder_color`, `caret` and `selection` came from [`El::placeholder`], [`El::caret`]
     /// and [`El::selection_color`]; otherwise they follow the field's text colour ([`El::color`],
     /// else [`Cx::foreground`](crate::Cx::foreground), else white).
@@ -220,6 +264,10 @@ pub struct InputSpec {
     pub(crate) decorations: Vec<Span>,
     /// [`El::strike`] ranges over `edit.text`, mapped onto the drawn text with the spans.
     pub(crate) decoration_strikes: Vec<(u32, u32, Option<Color>)>,
+    /// [`El::double_strike`] ranges over `edit.text`, mapped onto the drawn text with the spans.
+    pub(crate) decoration_double_strikes: Vec<(u32, u32, Option<Color>)>,
+    /// [`El::double_underline`] ranges over `edit.text`, mapped onto the drawn text with the spans.
+    pub(crate) decoration_double_underlines: Vec<(u32, u32, Option<Color>)>,
     /// [`El::overline`] ranges over `edit.text`, mapped onto the drawn text with the spans.
     pub(crate) decoration_overlines: Vec<(u32, u32, Option<Color>)>,
     /// [`El::line_fills`] ranges over `edit.text`, mapped onto the drawn text with the spans.
@@ -243,6 +291,8 @@ pub struct InputSpec {
     pub(crate) paste: Option<InputPasteFn>,
     pub(crate) copy: Option<InputCopyFn>,
     pub(crate) field_menu: Option<(FieldMenuBuildFn, FieldMenuPickFn)>,
+    /// [`El::without_field_menu`]: suppress the built-in context menu while keeping secondary-click editing.
+    pub(crate) field_menu_disabled: bool,
     /// `El::spellcheck`: the platform's checker marks misspelled words.
     pub(crate) spellcheck: bool,
     /// [`El::reveal_caret_on_focus`]: scroll enclosing viewports to the caret when this field gains focus.
@@ -321,7 +371,7 @@ pub fn text_input(edit: &TextEdit, style: TextStyle) -> El {
         caret: Color::WHITE,
         selection: DEFAULT_SELECTION,
         single_line: false,
-        max_len: None,
+        input_budget: None,
         placeholder_inked: false,
         caret_inked: false,
         caret_blink: true,
@@ -334,6 +384,8 @@ pub fn text_input(edit: &TextEdit, style: TextStyle) -> El {
         byte_order_override: None,
         decorations: Vec::new(),
         decoration_strikes: Vec::new(),
+        decoration_double_strikes: Vec::new(),
+        decoration_double_underlines: Vec::new(),
         decoration_overlines: Vec::new(),
         line_fills: Vec::new(),
         line_widgets: Vec::new(),
@@ -354,6 +406,7 @@ pub fn text_input(edit: &TextEdit, style: TextStyle) -> El {
         paste: None,
         copy: None,
         field_menu: None,
+        field_menu_disabled: false,
         spellcheck: false,
         reveal_caret_on_focus: false,
         read_only: false,
@@ -394,9 +447,20 @@ impl El {
     /// composition shows in full while it's composed; only what's committed is cut. Rich paste
     /// takes the plain text. Text the app sets longer stays, only kept from growing.
     pub fn max_len(mut self, n: usize) -> Self {
+        self.input_budget(crate::edit::InputBudget::chars(n))
+    }
+
+    /// Configure a length budget on this text field (counting unit and enforcement scope).
+    ///
+    /// Use [`InputBudget::utf16_user`](crate::InputBudget::utf16_user) for browser HTML
+    /// `maxlength` / JS `String.length` parity: UTF-16 code units (surrogate pairs such as emoji
+    /// count as 2) enforced on user typing, paste, and IME commits with a shared budget across
+    /// multi-caret insertions, while programmatic [`TextEdit::insert`](crate::TextEdit::insert)
+    /// and active [`Ime::Preedit`](crate::Ime::Preedit) stay unrestricted.
+    pub fn input_budget(mut self, budget: crate::edit::InputBudget) -> Self {
         if let Some(i) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
-            i.max_len = Some(n);
-            i.edit.set_max_len(Some(n));
+            i.input_budget = Some(budget);
+            i.edit.set_input_budget(Some(budget));
         }
         self
     }
@@ -658,6 +722,41 @@ impl El {
     pub fn on_input_key<S: 'static>(mut self, f: impl Fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool + 'static) -> Self {
         if let Some(input) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
             input.key = Some(Rc::new(move |s, key, tx| f(downcast::<S>(s), key, tx)));
+        }
+        self
+    }
+    /// Like [`El::on_input_key`], preserving any previously installed input-key handler instead of
+    /// overwriting it. No-op when this element is not a [`text_input`].
+    ///
+    /// Runs existing-first with short-circuiting on `true`, clearing any declined [`Tx::live_only`]
+    /// or [`Tx::local_only`] flags before calling `f`. Zero extra `Rc` indirection when empty.
+    pub fn chain_on_input_key<S: 'static>(mut self, f: impl Fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool + 'static) -> Self {
+        if let Some(input) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
+            input.key = Some(match input.key.take() {
+                Some(prev) => Rc::new(move |mut s, key, tx| {
+                    Tx::took(prev(s.reborrow(), key, tx), tx) || f(downcast::<S>(s), key, tx)
+                }),
+                None => Rc::new(move |s, key, tx| f(downcast::<S>(s), key, tx)),
+            });
+        }
+        self
+    }
+    /// Like [`El::on_submit`], preserving any previously installed submit handler instead of
+    /// overwriting it. No-op when this element is not a [`text_input`].
+    ///
+    /// Runs existing-first, reborrowing state across layers and meeting [`Tx::live_only`] /
+    /// [`Tx::local_only`] flags. Zero extra `Rc` indirection when empty.
+    pub fn chain_on_submit<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
+        if let Some(input) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
+            input.submit = Some(match input.submit.take() {
+                Some(prev) => Rc::new(move |mut s, tx| {
+                    prev(s.reborrow(), tx);
+                    let flags = super::handlers::take_chain_flags(tx);
+                    f(downcast::<S>(s), tx);
+                    super::handlers::merge_chain_flags(tx, flags);
+                }),
+                None => Rc::new(move |s, tx| f(downcast::<S>(s), tx)),
+            });
         }
         self
     }

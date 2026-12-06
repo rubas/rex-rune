@@ -67,6 +67,70 @@ fn resolve_path_and_id(
     (path, id)
 }
 
+fn live_text_conflict(t: &TextSpec, input: Option<&InputSpec>) -> Option<&'static str> {
+    if input.is_some() {
+        Some("it is an editable text field")
+    } else if t.redacted {
+        Some("it is marked `.secure()`")
+    } else if t.cold.positioned.is_some() {
+        Some("it is a `positioned_text` element")
+    } else if !t.spans.is_empty() {
+        Some("it has rich `.spans(..)`")
+    } else if t.reveal >= 0.0 {
+        Some("it has streaming `.reveal(..)`")
+    } else if t.cold.advance_in.is_some() {
+        Some("it uses `.advance_in(..)`")
+    } else if !t.cold.links.is_empty() {
+        Some("it has inline `.link(..)` spans")
+    } else if !t.cold.helps.is_empty() {
+        Some("it has `.text_help(..)` ranges")
+    } else if !t.cold.pills.is_empty() {
+        Some("it has inline `.pill(..)` chips")
+    } else if !t.cold.isolates.is_empty() {
+        Some("it has bidi `.isolate(..)` ranges")
+    } else if !t.cold.rings.is_empty() {
+        Some("it has span border rings")
+    } else if !t.cold.strikes.is_empty() {
+        Some("it has `.strike(..)` ranges")
+    } else if !t.cold.double_strikes.is_empty() {
+        Some("it has `.double_strike(..)` ranges")
+    } else if !t.cold.double_underlines.is_empty() {
+        Some("it has `.double_underline(..)` ranges")
+    } else if !t.cold.overlines.is_empty() {
+        Some("it has `.overline(..)` ranges")
+    } else if !t.cold.span_boxes.is_empty() {
+        Some("it has `.span_box(..)` ranges")
+    } else if !t.cold.no_wrap_ranges.is_empty() {
+        Some("it has `.no_wrap_range(..)` ranges")
+    } else if !t.cold.case_ranges.is_empty() {
+        Some("it has `.text_case_range(..)` ranges")
+    } else if !t.cold.concealed.is_empty() {
+        Some("it has `.conceal(..)` ranges")
+    } else if !t.cold.replacements.is_empty() {
+        Some("it has `.replace_range(..)` ranges")
+    } else if !t.cold.span_styles.is_empty() {
+        Some("it has `.span_family(..)` or `.span_features(..)` ranges")
+    } else if !t.cold.highlights.is_empty() {
+        Some("it has `.text_highlight(..)` ranges")
+    } else if !t.cold.line_fills.is_empty() {
+        Some("it has `.line_fills(..)`")
+    } else if !t.cold.blocks.is_empty() {
+        Some("it has rich paragraph blocks")
+    } else if !t.cold.soft_breaks.is_empty() {
+        Some("it has soft line breaks")
+    } else if !t.cold.uncopied.is_empty() {
+        Some("it has `.uncopied(..)` ranges")
+    } else if t.cold.trailing_last_line.is_some() {
+        Some("it has `.trailing_on_last_line(..)`")
+    } else if !t.cold.line_widgets.is_empty() {
+        Some("it has `.line_widget(..)`")
+    } else if t.cold.text_columns.is_active() {
+        Some("it has `.text_columns(..)`")
+    } else {
+        None
+    }
+}
+
 fn prepare_text(
     text: &mut Option<crate::cold::SharedBox<TextSpec>>,
     input: Option<&InputSpec>,
@@ -85,6 +149,20 @@ fn prepare_text(
     {
         t.dir = dir;
         t.shape = None;
+    }
+    if let Some(t) = text
+        && t.cold.live.is_some()
+        && let Some(reason) = live_text_conflict(t, input)
+    {
+        #[cfg(debug_assertions)]
+        crate::tooling::perf_warn::live_text_ignored(t.cold.live_source, reason);
+        #[cfg(not(debug_assertions))]
+        let _ = reason;
+        t.cold.live = None;
+        #[cfg(debug_assertions)]
+        {
+            t.cold.live_source = None;
+        }
     }
     if let Some(t) = text && t.redacted {
         // Rich links carry URLs and can expose them through hover, copy and tree children.
@@ -119,32 +197,6 @@ fn prepare_text(
             t.conceal();
         }
     }
-    if let Some(t) = text && t.cold.live.is_some() {
-        let incompatible = input.is_some()
-            || t.redacted
-            || !t.spans.is_empty()
-            || t.reveal >= 0.0
-            || t.cold.advance_in.is_some()
-            || !t.cold.links.is_empty()
-            || !t.cold.pills.is_empty()
-            || !t.cold.isolates.is_empty()
-            || !t.cold.rings.is_empty()
-            || !t.cold.strikes.is_empty()
-            || !t.cold.overlines.is_empty()
-            || !t.cold.span_boxes.is_empty()
-            || !t.cold.no_wrap_ranges.is_empty()
-            || !t.cold.span_styles.is_empty()
-            || !t.cold.highlights.is_empty()
-            || !t.cold.line_fills.is_empty()
-            || !t.cold.blocks.is_empty()
-            || !t.cold.soft_breaks.is_empty()
-            || !t.cold.uncopied.is_empty()
-            || t.cold.trailing_last_line.is_some()
-            || !t.cold.line_widgets.is_empty();
-        if incompatible {
-            t.cold.live = None;
-        }
-    }
     if let Some(pt) = text.as_deref().and_then(TextSpec::positioned) {
         let secure_measure = text.as_ref().is_some_and(|t| t.redacted);
         let vb = pt.view_box_size().map_or(0u64, |[w, h]| {
@@ -160,7 +212,7 @@ fn prepare_text(
         t.apply_isolates();
     }
     if input.is_none()
-        && text.as_ref().is_some_and(|t| t.redacted || t.case.is_some() || !t.cold.rings.is_empty())
+        && text.as_ref().is_some_and(|t| t.redacted || t.has_display_projection() || !t.cold.rings.is_empty())
         && let Some(t) = text
     {
         t.apply_case();
@@ -257,6 +309,7 @@ fn needs_node_cold(c: &crate::el::ElCold, meta: &ColdMeta) -> bool {
         || c.transition_motion.is_some() || c.enter_in_instant || c.matched_motion.is_some()
         || c.lead.is_some() || c.glide.is_some() || c.material.is_some()
         || c.help_cut || c.help_side.is_some() || c.help_delay.is_some() || c.help_anchor.is_some() || c.help_open || !c.data.is_empty()
+        || c.trailing_space_on_double_click.is_some()
         || c.scroll_axes != crate::el::ScrollAxes::Y
         || c.scroll_edges != crate::el::ScrollEdges::default()
         || c.a11y != crate::el::A11y::default();
@@ -274,6 +327,7 @@ fn node_cold_meta_only(meta: ColdMeta) -> NodeCold {
         scroll_edges: crate::el::ScrollEdges::default(), wheel_scrolls: None, sticky: None, growth: None, glide: None,
         a11y: crate::el::A11y::EMPTY, pixel_aspect: meta.pixel_aspect, aspect_fit: meta.aspect_fit,
         material: None, help: None, help_icons: Vec::new(), help_cut: false, help_side: None, help_delay: None, help_anchor: None, help_open: false, data: Vec::new(),
+        trailing_space_on_double_click: None,
         #[cfg(debug_assertions)]
         scroll_source: None,
     }
@@ -307,6 +361,7 @@ macro_rules! node_cold_from {
             pixel_aspect: $m.pixel_aspect, aspect_fit: $m.aspect_fit, material: $c.material,
             help: take_field!($mode, $c.help), help_icons: take_field!($mode, $c.help_icons), help_cut: $c.help_cut, help_side, help_delay: $c.help_delay, help_anchor: take_field!($mode, $c.help_anchor), help_open: $c.help_open,
             data: take_field!($mode, $c.data),
+            trailing_space_on_double_click: $c.trailing_space_on_double_click,
             #[cfg(debug_assertions)]
             scroll_source: $c.scroll_source,
         }

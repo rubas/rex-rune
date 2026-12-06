@@ -369,3 +369,23 @@ fn key_classification_accepts_printable_ascii_and_plain_backspace_only() {
         InputAction::Reset
     );
 }
+
+#[test]
+fn lock_keys_leave_predictions_alone() {
+    for name in ["caps_lock", "num_lock"] {
+        for mods in ["", "shift", "ctrl", "alt"] {
+            for action in ["press", "repeat", "release"] {
+                assert_eq!(
+                    classify_key(&key(name, "", mods, "", action)),
+                    InputAction::Ignore,
+                    "{name} {mods} {action}"
+                );
+            }
+        }
+    }
+    // Scroll Lock was a key before and still is.
+    assert_eq!(
+        classify_key(&key("scroll_lock", "", "", "", "press")),
+        InputAction::Reset
+    );
+}

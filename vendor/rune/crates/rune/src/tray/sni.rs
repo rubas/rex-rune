@@ -1,7 +1,11 @@
 //! StatusNotifierItem (`org.kde.StatusNotifierItem`) with a `com.canonical.dbusmenu` menu, on
 //! its own session-bus connection and thread. The watcher is asked to show the item, again
 //! whenever a new watcher takes the name (a bar that starts later or restarts).
-use super::{DBUSMENU_ROOT as ROOT, DbusMenu, DbusMenuValue, Handler, TrayError, TrayEvent, TrayIcon, TrayItem, TraySpec};
+use super::{
+    DBUSMENU_ROOT as ROOT, DbusMenu, DbusMenuValue, Handler, TrayError, TrayEvent, TrayIcon,
+    TrayItem, TraySpec,
+    sni_state::{HostInput, HostState, classify_watcher_owner_change},
+};
 use crate::platform::portal;
 use async_channel::{Sender, unbounded};
 use futures_lite::{FutureExt, StreamExt};
@@ -22,11 +26,26 @@ type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
 /// One dbusmenu node, `(ia{sv}av)`; children are variants holding the same shape.
 type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 
-struct Model { id: String, title: String, tooltip: String, icon_name: String, pixmaps: Pixmaps, menu: DbusMenu, token: Option<String> }
+struct Model {
+    id: String,
+    title: String,
+    tooltip: String,
+    icon_name: String,
+    pixmaps: Pixmaps,
+    menu: DbusMenu,
+    menu_on_primary_click: bool,
+    token: Option<String>,
+    host: HostState,
+}
+impl Model {
+    fn item_is_menu(&self) -> bool {
+        super::primary_click_opens_menu(self.menu_on_primary_click, !self.menu.is_empty())
+    }
+}
 type Shared = Arc<Mutex<Model>>;
 
 enum Command {
-    Menu(Vec<TrayItem>),
+    LayoutUpdated { item_is_menu_changed: bool },
     Tooltip(String),
     Icon(Pixmaps),
     IconName(String),
@@ -44,9 +63,15 @@ pub(super) fn remove_all() {
     }
 }
 
-pub(super) struct Native { id: u64, commands: Option<Sender<Command>>, worker: Option<JoinHandle<()>> }
+pub(super) struct Native { id: u64, model: Shared, commands: Option<Sender<Command>>, worker: Option<JoinHandle<()>> }
 
 fn backend(e: impl std::fmt::Display) -> TrayError { TrayError::Backend(e.to_string()) }
+
+fn dispatch_event(on_event: &Handler, event: TrayEvent) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_event(event))).is_err() {
+        eprintln!("rune: tray callback panicked");
+    }
+}
 
 /// ARGB32 in network byte order, as the spec's `IconPixmap` wants. Every non-empty bitmap on
 /// `icon` is included so tray hosts can pick the closest resolution for their panel.
@@ -92,8 +117,8 @@ struct Item { model: Shared, on_event: Handler }
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
 impl Item {
     fn activate(&self, _x: i32, _y: i32) {
-        let token = self.model.lock().unwrap().token.take();
-        (self.on_event)(TrayEvent::Activate { token });
+        let token = self.model.lock().unwrap_or_else(|e| e.into_inner()).token.take();
+        dispatch_event(&self.on_event, TrayEvent::Activate { token });
     }
     fn secondary_activate(&self, _x: i32, _y: i32) {}
     /// The host draws the menu from `Menu`.
@@ -121,7 +146,7 @@ impl Item {
         (String::new(), Vec::new(), self.model.lock().unwrap().tooltip.clone(), String::new())
     }
     #[zbus(property)]
-    fn item_is_menu(&self) -> bool { false }
+    fn item_is_menu(&self) -> bool { self.model.lock().unwrap_or_else(|e| e.into_inner()).item_is_menu() }
     #[zbus(property)]
     fn menu(&self) -> OwnedObjectPath { OwnedObjectPath::try_from(MENU_PATH).expect("MENU_PATH is an object path") }
     #[zbus(signal)]
@@ -136,8 +161,14 @@ struct Menu { model: Shared, on_event: Handler }
 impl Menu {
     fn clicked(&self, id: i32, event: &str) {
         if event != "clicked" || id <= ROOT { return; }
-        let Some(picked) = self.model.lock().unwrap().menu.action_id(id).map(str::to_owned) else { return };
-        (self.on_event)(TrayEvent::Menu(picked));
+        let Some(picked) = self.model.lock().unwrap_or_else(|e| e.into_inner()).menu.action_id(id).map(str::to_owned) else { return };
+        dispatch_event(&self.on_event, TrayEvent::Menu(picked));
+    }
+    fn open_root(&self) -> bool {
+        let before = self.model.lock().unwrap_or_else(|e| e.into_inner()).menu.revision();
+        dispatch_event(&self.on_event, TrayEvent::MenuOpened);
+        let after = self.model.lock().unwrap_or_else(|e| e.into_inner()).menu.revision();
+        after != before
     }
 }
 
@@ -162,8 +193,14 @@ impl Menu {
         for (id, event, _, _) in events { self.clicked(id, &event); }
         Vec::new()
     }
-    fn about_to_show(&self, _id: i32) -> bool { false }
-    fn about_to_show_group(&self, _ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) { (Vec::new(), Vec::new()) }
+    fn about_to_show(&self, id: i32) -> bool { id == ROOT && self.open_root() }
+    fn about_to_show_group(&self, ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
+        if ids.contains(&ROOT) && self.open_root() {
+            (vec![ROOT], Vec::new())
+        } else {
+            (Vec::new(), Vec::new())
+        }
+    }
     #[zbus(property)]
     fn version(&self) -> u32 { 3 }
     #[zbus(property)]
@@ -176,22 +213,82 @@ impl Menu {
     async fn layout_updated(emitter: &SignalEmitter<'_>, revision: u32, parent: i32) -> zbus::Result<()>;
 }
 
-/// Asks the watcher to show the item, named by this connection's unique name so the host
-/// finds it at `/StatusNotifierItem`. No watcher means no tray host yet.
-async fn register(conn: &Connection) {
-    let Some(name) = conn.unique_name().map(|n| n.to_string()) else { return };
-    let call = async {
-        let watcher = Proxy::new(conn, WATCHER, WATCHER_PATH, WATCHER).await?;
-        watcher.call::<_, _, ()>("RegisterStatusNotifierItem", &(name.as_str(),)).await
+/// Builds an uncached proxy for `org.kde.StatusNotifierWatcher` so reads of
+/// `IsStatusNotifierHostRegistered` always hit the current bus owner instead of relying on
+/// `PropertiesChanged` (which StatusNotifierWatcher implementations typically do not emit).
+async fn watcher_proxy(conn: &Connection) -> zbus::Result<Proxy<'static>> {
+    zbus::proxy::Builder::<Proxy<'static>>::new(conn)
+        .destination(WATCHER)?
+        .path(WATCHER_PATH)?
+        .interface(WATCHER)?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+}
+
+/// Applies `input` to the shared [`HostState`] and emits [`TrayEvent::HostChanged`] without
+/// holding the model lock when the resolved `Option<bool>` changed.
+fn apply_host_input(model: &Shared, on_event: &Handler, input: HostInput) {
+    let changed = model.lock().unwrap_or_else(|e| e.into_inner()).host.apply(input);
+    if let Some(shown) = changed {
+        dispatch_event(on_event, TrayEvent::HostChanged(shown));
+    }
+}
+
+/// Asks the watcher to show the item, named by this connection's unique name so the host finds it
+/// at `/StatusNotifierItem`, then queries `IsStatusNotifierHostRegistered`. Returns
+/// [`HostInput::WatcherAbsent`] when no watcher owns the name on the session bus.
+async fn register_and_probe(conn: &Connection, watcher: &Proxy<'_>) -> HostInput {
+    let Some(name) = conn.unique_name().map(|n| n.to_string()) else {
+        return HostInput::WatcherAbsent;
     };
-    let _ = portal::timeout(RPC_TIMEOUT, call).await;
+    let call = async {
+        match watcher.call::<_, _, ()>("RegisterStatusNotifierItem", &(name.as_str(),)).await {
+            Ok(()) => {}
+            Err(err) if portal::is_unavailable(&err) => return HostInput::WatcherAbsent,
+            Err(_) => {}
+        }
+        match watcher.get_property::<bool>("IsStatusNotifierHostRegistered").await {
+            Ok(host_registered) => HostInput::WatcherQueried { host_registered },
+            Err(err) if portal::is_unavailable(&err) => HostInput::WatcherAbsent,
+            Err(_) => HostInput::WatcherQueried { host_registered: false },
+        }
+    };
+    portal::timeout(RPC_TIMEOUT, call)
+        .await
+        .unwrap_or(HostInput::WatcherQueried { host_registered: false })
+}
+
+/// Re-queries `IsStatusNotifierHostRegistered` after `StatusNotifierHostUnregistered` so
+/// multi-host sessions stay reported as shown while another host remains registered.
+async fn probe_after_unregister(watcher: &Proxy<'_>) -> HostInput {
+    match portal::timeout(
+        RPC_TIMEOUT,
+        watcher.get_property::<bool>("IsStatusNotifierHostRegistered"),
+    )
+    .await
+    {
+        Some(Ok(host_registered)) => HostInput::WatcherQueried { host_registered },
+        Some(Err(err)) if portal::is_unavailable(&err) => HostInput::WatcherAbsent,
+        Some(Err(_)) | None => HostInput::HostUnregistered,
+    }
 }
 
 impl Native {
     pub(super) fn new(spec: TraySpec, on_event: Handler) -> Result<Self, TrayError> {
         let pixmaps = pixmaps_from_icon(&spec.icon)?;
-        let model = Arc::new(Mutex::new(Model { pixmaps, id: spec.id, title: spec.title, tooltip: spec.tooltip,
-            icon_name: spec.icon_name, menu: DbusMenu::new(spec.menu), token: None }));
+        let model = Arc::new(Mutex::new(Model {
+            pixmaps,
+            id: spec.id,
+            title: spec.title,
+            tooltip: spec.tooltip,
+            icon_name: spec.icon_name,
+            menu: DbusMenu::new(spec.menu),
+            menu_on_primary_click: spec.menu_on_primary_click,
+            token: None,
+            host: HostState::Unknown,
+        }));
+        let shared = model.clone();
         let (commands, receiver) = unbounded();
         let (ready, result) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new().name("rune-tray".into()).spawn(move || {
@@ -199,30 +296,48 @@ impl Native {
                 let setup = async {
                     let conn = zbus::connection::Builder::session()?
                         .serve_at(ITEM_PATH, Item { model: model.clone(), on_event: on_event.clone() })?
-                        .serve_at(MENU_PATH, Menu { model: model.clone(), on_event })?
+                        .serve_at(MENU_PATH, Menu { model: model.clone(), on_event: on_event.clone() })?
                         .build().await?;
                     let bus = Proxy::new(&conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus").await?;
                     let owners = bus.receive_signal_with_args("NameOwnerChanged", &[(0, WATCHER)]).await?;
-                    Ok::<_, zbus::Error>((conn, owners))
+                    let watcher = watcher_proxy(&conn).await?;
+                    let host_registered = watcher.receive_signal("StatusNotifierHostRegistered").await?;
+                    let host_unregistered = watcher.receive_signal("StatusNotifierHostUnregistered").await?;
+                    Ok::<_, zbus::Error>((conn, owners, watcher, host_registered, host_unregistered))
                 };
-                let (conn, mut owners) = match portal::timeout(RPC_TIMEOUT, setup).await {
-                    Some(Ok(v)) => { ready.send(Ok(())).ok(); v }
-                    Some(Err(e)) => { ready.send(Err(backend(e))).ok(); return; }
-                    None => { ready.send(Err(backend("session bus timed out"))).ok(); return; }
-                };
-                register(&conn).await;
+                let (conn, mut owners, watcher, mut host_registered, mut host_unregistered) =
+                    match portal::timeout(RPC_TIMEOUT, setup).await {
+                        Some(Ok(v)) => { ready.send(Ok(())).ok(); v }
+                        Some(Err(e)) => { ready.send(Err(backend(e))).ok(); return; }
+                        None => { ready.send(Err(backend("session bus timed out"))).ok(); return; }
+                    };
+                let initial = register_and_probe(&conn, &watcher).await;
+                if !receiver.is_closed() {
+                    apply_host_input(&model, &on_event, initial);
+                }
                 enum Wake {
                     Command(Option<Command>),
                     Owner(Option<zbus::Message>),
+                    HostRegistered(Option<zbus::Message>),
+                    HostUnregistered(Option<zbus::Message>),
                 }
                 loop {
                     let next = async { Wake::Command(receiver.recv().await.ok()) }
                         .or(async { Wake::Owner(owners.next().await) })
+                        .or(async { Wake::HostRegistered(host_registered.next().await) })
+                        .or(async { Wake::HostUnregistered(host_unregistered.next().await) })
                         .await;
                     match next {
-                        Wake::Command(Some(Command::Menu(menu))) => {
-                            let revision = model.lock().unwrap().menu.update(menu);
-                            if let Ok(emitter) = SignalEmitter::new(&conn, MENU_PATH) { Menu::layout_updated(&emitter, revision, ROOT).await.ok(); }
+                        Wake::Command(Some(Command::LayoutUpdated { item_is_menu_changed })) => {
+                            let revision = model.lock().unwrap_or_else(|e| e.into_inner()).menu.revision();
+                            if let Ok(emitter) = SignalEmitter::new(&conn, MENU_PATH) {
+                                Menu::layout_updated(&emitter, revision, ROOT).await.ok();
+                            }
+                            if item_is_menu_changed
+                                && let Ok(iface_ref) = conn.object_server().interface::<_, Item>(ITEM_PATH).await
+                            {
+                                iface_ref.get().await.item_is_menu_changed(iface_ref.signal_emitter()).await.ok();
+                            }
                         }
                         Wake::Command(Some(Command::Tooltip(tooltip))) => {
                             model.lock().unwrap().tooltip = tooltip;
@@ -240,10 +355,36 @@ impl Native {
                             model.lock().unwrap().title = title;
                             if let Ok(emitter) = SignalEmitter::new(&conn, ITEM_PATH) { Item::new_title(&emitter).await.ok(); }
                         }
-                        Wake::Command(None) | Wake::Owner(None) => break,
+                        Wake::Command(None)
+                        | Wake::Owner(None)
+                        | Wake::HostRegistered(None)
+                        | Wake::HostUnregistered(None) => break,
                         Wake::Owner(Some(changed)) => {
-                            let owner = changed.body().deserialize::<(String, String, String)>().map(|(_, _, new)| new);
-                            if owner.is_ok_and(|new| !new.is_empty()) { register(&conn).await; }
+                            if let Ok((name, _, new_owner)) =
+                                changed.body().deserialize::<(String, String, String)>()
+                                && let Some(has_owner) =
+                                    classify_watcher_owner_change(&name, &new_owner, WATCHER)
+                            {
+                                let input = if has_owner {
+                                    register_and_probe(&conn, &watcher).await
+                                } else {
+                                    HostInput::WatcherAbsent
+                                };
+                                if !receiver.is_closed() {
+                                    apply_host_input(&model, &on_event, input);
+                                }
+                            }
+                        }
+                        Wake::HostRegistered(Some(_)) => {
+                            if !receiver.is_closed() {
+                                apply_host_input(&model, &on_event, HostInput::HostRegistered);
+                            }
+                        }
+                        Wake::HostUnregistered(Some(_)) => {
+                            let input = probe_after_unregister(&watcher).await;
+                            if !receiver.is_closed() {
+                                apply_host_input(&model, &on_event, input);
+                            }
                         }
                     }
                 }
@@ -255,18 +396,27 @@ impl Native {
             Ok(Ok(())) => {
                 let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                 LIVE.lock().unwrap_or_else(|e| e.into_inner()).push((id, commands.clone()));
-                Ok(Self { id, commands: Some(commands), worker: Some(worker) })
+                Ok(Self { id, model: shared, commands: Some(commands), worker: Some(worker) })
             }
             Ok(Err(e)) => { worker.join().ok(); Err(e) }
             Err(_) => { worker.join().ok(); Err(backend("tray thread exited")) }
         }
     }
     pub(super) fn set_menu(&self, menu: Vec<TrayItem>) {
-        if let Some(c) = &self.commands { c.try_send(Command::Menu(menu)).ok(); }
+        let item_is_menu_changed = {
+            let mut m = self.model.lock().unwrap_or_else(|e| e.into_inner());
+            let was_menu = m.item_is_menu();
+            m.menu.update(menu);
+            was_menu != m.item_is_menu()
+        };
+        if let Some(c) = &self.commands {
+            c.try_send(Command::LayoutUpdated { item_is_menu_changed }).ok();
+        }
     }
     pub(super) fn set_tooltip(&self, tooltip: String) {
         if let Some(c) = &self.commands { c.try_send(Command::Tooltip(tooltip)).ok(); }
     }
+    pub(super) fn set_accessibility_label(&self, _label: String) {}
     pub(super) fn set_icon(&self, icon: TrayIcon) -> Result<(), TrayError> {
         let pixmaps = pixmaps_from_icon(&icon)?;
         if let Some(c) = &self.commands { c.try_send(Command::Icon(pixmaps)).ok(); }
@@ -279,6 +429,9 @@ impl Native {
         if let Some(c) = &self.commands { c.try_send(Command::Title(title)).ok(); }
     }
     pub(super) fn rect(&self) -> Option<[i32; 4]> { None }
+    pub(super) fn host_shown(&self) -> Option<bool> {
+        self.model.lock().unwrap_or_else(|e| e.into_inner()).host.host_shown()
+    }
 }
 
 impl Drop for Native {

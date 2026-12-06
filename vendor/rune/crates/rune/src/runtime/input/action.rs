@@ -36,7 +36,7 @@ pub(in crate::runtime) enum Action {
     /// `El::on_visible`: the element came on screen or left it.
     Visible(String, bool),
     Press(String, crate::PointerButton, bool, Option<PointerEvent>), // true for a touch tap
-    DoublePress(String, Option<PointerEvent>),
+    DoublePress(String, bool, Option<PointerEvent>), // true for a touch double tap
     /// `El::on_middle_press`.
     MiddlePress(String, Option<PointerEvent>),
     /// `El::on_any_press`: passive window-wide mouse button-down observer.
@@ -99,10 +99,12 @@ pub(in crate::runtime) enum Action {
     /// A `Tx::open_file`, `Tx::open_files`, `Tx::save_file` or `Tx::open_folder` callback's id
     /// and the dialog's answer.
     FileDialog(u64, crate::file_dialog::DialogOutcome),
+    /// A `Tx::share` callback and what the share sheet answered.
+    Shared(crate::share::DoneFn, crate::ShareResult),
     /// A `Tx::open_url_then` callback and what came of the open.
     UrlOpened(crate::open_url::OpenedFn, Result<(), crate::open_url::OpenUrlError>),
-    /// A `Tx::capture_frame` or `Tx::capture_frame_rect` callback's id and captured pixels.
-    FrameCaptured(u64, Result<crate::FramePixels, crate::CaptureError>),
+    /// A `Tx::capture_frame*` callback's id and captured pixels.
+    FrameCaptured(u64, Result<crate::frame::capture::CapturedData, crate::CaptureError>),
     /// A `Tx::after_presented` or `OverlayHandle::after_presented` callback's id and outcome.
     AfterPresented(u64, crate::PresentedOutcome),
     /// A `Tx::capture_subtree` callback's id and the captured pixels or error.
@@ -355,9 +357,10 @@ impl RuntimeCore {
                 f(app.states(), one);
                 true
             }
-            Action::DoublePress(path, point) => {
+            Action::DoublePress(path, touch, point) => {
                 let Some(f) = self.node(&path).and_then(|n| n.handlers.on_double_press.clone()) else { return false };
                 log_event!(self, "double press {path}");
+                one.touch_tap = touch;
                 one.press_point = point;
                 f(app.states(), one);
                 true
@@ -401,8 +404,17 @@ impl RuntimeCore {
                 self.run_secondary_repost(app, &modal, outer.as_deref(), down, up, one)
             }
             Action::Drag(path, mut d, button) | Action::DragRepeat(path, mut d, button) => {
-                let gone = (d.phase == Phase::Up && d.cancelled).then(|| self.pointer.take_drag_gone(&path)).flatten();
-                let Some(f) = gone.or_else(|| self.node(&path).and_then(|n| n.handlers.on_drag.clone())) else { return false };
+                let gone = (d.phase == Phase::Up).then(|| self.pointer.take_drag_gone(&path)).flatten();
+                let Some(f) = gone
+                    .or_else(|| self.node(&path).and_then(|n| n.handlers.on_drag.clone()))
+                    .or_else(|| {
+                        self.pointer
+                            .press_held()
+                            .filter(|h| h.path == path && self.virtual_drag_alive(&path))
+                            .and_then(|h| h.drag_handler.clone())
+                    })
+                    .or_else(|| (d.phase == Phase::Move).then(|| self.pointer.peek_drag_gone(&path)).flatten())
+                else { return false };
                 if d.phase == Phase::Move {
                     one.commit = one.commit.instant();
                 }
@@ -410,9 +422,11 @@ impl RuntimeCore {
                 one.drag_repeat = repeat;
                 d.data = if d.phase == Phase::Down { 0.0 } else { self.pointer.drag_data() };
                 d.data_xy = if d.phase == Phase::Down { [0.0; 2] } else { self.pointer.drag_data_xy() };
+                d.data_rect = if d.phase == Phase::Down { [0.0; 4] } else { self.pointer.drag_data_rect() };
                 f(app.states(), &mut d, one);
                 self.pointer.set_drag_data(d.data);
                 self.pointer.set_drag_data_xy(d.data_xy);
+                self.pointer.set_drag_data_rect(d.data_rect);
                 if let Some(after) = one.take_cold(|cold| &mut cold.drag_repeat_after) {
                     self.arm_press_repeat(&path, after);
                 }
@@ -438,9 +452,11 @@ impl RuntimeCore {
                 }
                 d.data = if d.phase == Phase::Down { 0.0 } else { self.pointer.touch.edge_data };
                 d.data_xy = if d.phase == Phase::Down { [0.0; 2] } else { self.pointer.touch.edge_data_xy };
+                d.data_rect = if d.phase == Phase::Down { [0.0; 4] } else { self.pointer.touch.edge_data_rect };
                 f(app.states(), &mut d, one);
                 self.pointer.touch.edge_data = d.data;
                 self.pointer.touch.edge_data_xy = d.data_xy;
+                self.pointer.touch.edge_data_rect = d.data_rect;
                 if d.phase != Phase::Move {
                     log_event!(self, "edge drag {:?} {path}", d.phase);
                 }
@@ -542,6 +558,10 @@ impl RuntimeCore {
                     false
                 }
             }
+            Action::Shared(f, result) => {
+                f(app.states(), result, one);
+                true
+            }
             Action::UrlOpened(f, result) => {
                 f(app.states(), result, one);
                 true
@@ -581,7 +601,11 @@ impl RuntimeCore {
     }
 
     /// Queues capture `id`'s result for the next frame's action drain.
-    pub(crate) fn answer_frame_capture(&mut self, id: u64, result: Result<crate::FramePixels, crate::CaptureError>) {
+    pub(crate) fn answer_frame_capture(
+        &mut self,
+        id: u64,
+        result: Result<crate::frame::capture::CapturedData, crate::CaptureError>,
+    ) {
         self.frame.queue.push(Action::FrameCaptured(id, result));
     }
 
@@ -589,7 +613,7 @@ impl RuntimeCore {
         &mut self,
         app: &mut dyn AppDriver,
         id: u64,
-        result: Result<crate::FramePixels, crate::CaptureError>,
+        result: Result<crate::frame::capture::CapturedData, crate::CaptureError>,
         one: &mut Tx,
     ) -> bool {
         let Some(f) = self.host.frame_captures.take_callback(id) else { return false };

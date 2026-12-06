@@ -109,6 +109,7 @@ fn assert_nodes_match(owned: &[Node], borrowed: &[Node], taffy_owned: Option<&La
         assert_eq!(a.aspect_fit.as_ref().map(|x| (x.0, &x.1)), b.aspect_fit.as_ref().map(|x| (x.0, &x.1)), "node {i} aspect_fit");
         assert_eq!(a.help, b.help, "node {i} help");
         assert_eq!(a.scroll_axes, b.scroll_axes, "node {i} scroll_axes");
+        assert_eq!(a.trailing_space_on_double_click, b.trailing_space_on_double_click, "node {i} trailing_space_on_double_click");
         if let (Some(ta), Some(tb)) = (taffy_owned, taffy_borrowed) {
             assert_eq!(ta.style(a.taffy), tb.style(b.taffy), "node {i} style");
         } else {
@@ -419,11 +420,15 @@ fn prepare_text_sanitizes_secure_decorations_and_rejects_live_text_with_span_sty
     let field = text_input(&pw, TextStyle::new(14.0, 400.0))
         .single_line()
         .strike(2, 7, Some(st_c))
+        .double_strike(2, 7, Some(st_c))
+        .double_underline(2, 7, Some(st_c))
         .text_highlight(crate::TextHighlight::new(2..7, hi_c))
         .secure();
     let (nodes, _) = run_flatten(field, None);
     let fspec = nodes[0].text.as_ref().unwrap();
     assert!(fspec.cold.strikes.is_empty(), "masked secure input must clear strikes");
+    assert!(fspec.cold.double_strikes.is_empty(), "masked secure input must clear double_strikes");
+    assert!(fspec.cold.double_underlines.is_empty(), "masked secure input must clear double_underlines");
     assert!(fspec.cold.highlights.is_empty(), "masked secure input must clear highlights");
     assert!(fspec.cold.isolates.is_empty(), "masked secure input must clear isolates");
 

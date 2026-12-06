@@ -137,9 +137,14 @@ pub(crate) struct TrailingLastLine {
 pub(crate) struct TextCold {
     /// Plain live run. Layout is measured from the authored placeholder before latching it.
     pub(crate) live: Option<crate::LiveText>,
+    /// Caller site of `El::live_text`, used by debug warnings when an incompatible binding is dropped.
+    #[cfg(debug_assertions)]
+    pub(crate) live_source: Option<&'static std::panic::Location<'static>>,
     /// App-positioned glyph-less text layer (`rune::positioned_text`), shared via `Arc`.
     pub(crate) positioned: Option<crate::text::PositionedText>,
     pub(crate) links: Vec<Link>,
+    /// Range-scoped hover tooltips over `content` (`El::text_help`, `El::text_helps`).
+    pub(crate) helps: Vec<crate::el::TextHelp>,
     pub(crate) on_link: Option<LinkFn>,
     pub(crate) on_link_secondary: Option<LinkSecondaryFn>,
     pub(crate) on_link_hover: Option<LinkHoverFn>,
@@ -171,18 +176,43 @@ pub(crate) struct TextCold {
     pub(crate) align_y: Align,
     /// The `truncate_fade` edge's width in ems (see [`El::truncate_fade_width`](crate::El::truncate_fade_width)).
     pub(crate) fade_em: f32,
+    /// Optional middle-truncation settings (see [`El::truncate_middle_with`](crate::El::truncate_middle_with)); `None` uses the default even split with "…".
+    pub(crate) middle_truncate: Option<crate::text::MiddleTruncate>,
     /// Strikethrough byte ranges `(start, end, color)` of `content`.
     pub(crate) strikes: Vec<(u32, u32, Option<Color>)>,
+    /// Double-strikethrough byte ranges `(start, end, color)` of `content`.
+    pub(crate) double_strikes: Vec<(u32, u32, Option<Color>)>,
+    /// Double-underline byte ranges `(start, end, color)` of `content`.
+    pub(crate) double_underlines: Vec<(u32, u32, Option<Color>)>,
     /// Overline byte ranges `(start, end, color)` of `content`.
     pub(crate) overlines: Vec<(u32, u32, Option<Color>)>,
     /// Padded inline boxes over `content` (`El::span_box`), sorted and non-overlapping.
     pub(crate) span_boxes: Vec<crate::text::SpanBoxRun>,
     /// Unbreakable byte ranges over `content` (`El::no_wrap_range`), sorted and non-overlapping.
     pub(crate) no_wrap_ranges: Vec<(u32, u32)>,
+    /// Per-range letter-casing overrides over `content` (`El::text_case_range`); kept in call
+    /// order so later overlapping entries win, and remapped onto shown bytes when applied.
+    pub(crate) case_ranges: Vec<(u32, u32, crate::TextCase)>,
+    /// Authored byte ranges hidden from static-text layout (`El::conceal`), sorted and disjoint;
+    /// drained into `TextSpec::source` when `apply_case` runs.
+    pub(crate) concealed: Vec<(u32, u32)>,
+    /// Authored byte ranges replaced with literal display strings on static text
+    /// (`El::replace_range` / `El::replace_ranges`), sorted and non-overlapping; drained into
+    /// `TextSpec::source` when `apply_case` runs.
+    pub(crate) replacements: Vec<(u32, u32, String)>,
+    /// Pre-projection `uncopied` ranges in `source.text` coordinates when `apply_case` collapses
+    /// at least one concealed range beside uncopied bytes (e.g. bidi isolate marks).
+    pub(crate) source_uncopied: Vec<(u32, u32)>,
     /// Per-range font family and OpenType feature overrides (`El::span_family`, `El::span_features`).
     pub(crate) span_styles: Vec<crate::text::SpanStyle>,
     /// Whole-element dynamic OpenType features (`El::font_features`) layered on top of `TextStyle::features`.
     pub(crate) font_features: Vec<([u8; 4], u16)>,
+    /// Width of each monospace tab stop in space columns (`El::mono_tab_columns`); defaults to 4.
+    pub(crate) mono_tab_columns: std::num::NonZeroU8,
+    /// Paragraph line-height resolution and vertical run alignment (`El::line_height_mode`).
+    pub(crate) line_height_mode: crate::text::LineHeightMode,
+    /// Multi-column flow configuration (`El::text_columns` / `El::text_columns_with`).
+    pub(crate) text_columns: crate::text::TextColumns,
     /// In-flow inline element slots over `content` (`El::inline`), keeping room for child elements.
     pub(crate) inline_boxes: Vec<crate::text::InlineBoxRun>,
     /// Authored byte anchors for `inline_boxes`, kept in lockstep so `El::live_text` updates
@@ -221,8 +251,11 @@ pub(crate) struct TextCold {
 impl Empty for TextCold {
     const EMPTY: &'static Self = &TextCold {
         live: None,
+        #[cfg(debug_assertions)]
+        live_source: None,
         positioned: None,
         links: Vec::new(),
+        helps: Vec::new(),
         on_link: None,
         on_link_secondary: None,
         on_link_hover: None,
@@ -240,12 +273,22 @@ impl Empty for TextCold {
         hanging_indent: crate::text::HangingIndent::None,
         align_y: Align::Start,
         fade_em: crate::el::TRUNCATE_FADE_EM,
+        middle_truncate: None,
         strikes: Vec::new(),
+        double_strikes: Vec::new(),
+        double_underlines: Vec::new(),
         overlines: Vec::new(),
         span_boxes: Vec::new(),
         no_wrap_ranges: Vec::new(),
+        case_ranges: Vec::new(),
+        concealed: Vec::new(),
+        replacements: Vec::new(),
+        source_uncopied: Vec::new(),
         span_styles: Vec::new(),
         font_features: Vec::new(),
+        mono_tab_columns: crate::text::DEFAULT_MONO_TAB_COLUMNS,
+        line_height_mode: crate::text::LineHeightMode::Relative,
+        text_columns: crate::text::TextColumns::SINGLE,
         inline_boxes: Vec::new(),
         inline_anchors: Vec::new(),
         trailing_last_line: None,
@@ -327,6 +370,16 @@ impl TextSpec {
     #[inline(always)]
     pub(crate) const fn greedy(&self) -> bool { self.flags.has(TextFlags::GREEDY) }
 
+    /// Whether this text carries any display-only projection (`El::text_case`,
+    /// `El::text_case_range`, or static-text `El::conceal` / `El::replace_range`).
+    #[inline]
+    pub(crate) fn has_display_projection(&self) -> bool {
+        self.case.is_some()
+            || self.cold.get().is_some_and(|c| {
+                !c.case_ranges.is_empty() || !c.concealed.is_empty() || !c.replacements.is_empty()
+            })
+    }
+
     /// Borrowed read-only layout inputs for `rune-text`.
     pub(crate) fn as_text_input(&self, scale: f32, input: bool) -> crate::text::TextInput<'_> {
         crate::text::TextInput {
@@ -341,6 +394,8 @@ impl TextSpec {
             no_wrap_ranges: &self.cold.no_wrap_ranges,
             span_styles: &self.cold.span_styles,
             element_features: &self.cold.font_features,
+            mono_tab_columns: self.cold.mono_tab_columns,
+            line_height_mode: self.cold.line_height_mode,
             text_indent: self.cold.text_indent,
             hanging_indent: self.cold.hanging_indent,
             style: self.style,
@@ -392,6 +447,8 @@ impl TextSpec {
         let key = crate::text::mix_no_wrap_ranges(key, &self.cold.no_wrap_ranges);
         let key = crate::text::mix_span_styles(key, &self.cold.span_styles);
         let key = crate::text::mix_element_features(key, &self.cold.font_features);
+        let key = crate::text::mix_mono_tab_columns(key, self.cold.mono_tab_columns);
+        let key = crate::text::mix_line_height_mode(key, self.cold.line_height_mode);
         let key = if self.total_fit() { key ^ 0x7475_7466_6974_0001 } else { key };
         crate::text::byte_ordered(crate::text::directed(key, self.base()), self.dir == TextDir::ByteOrder)
     }
@@ -420,6 +477,7 @@ impl TextSpec {
             && self.max_lines == 0 && self.cold.live.is_none() && self.cold.advance_in.is_none()
             && self.cold.inline_boxes.is_empty()
             && self.cold.trailing_last_line.is_none()
+            && !self.cold.text_columns.is_active()
             && (self.by_line || (input && !self.cold.line_widgets.is_empty()) || matches!(self.dir, TextDir::Plaintext(_)) || self.content.contains('\n') || (!self.cold.code_block_style.layout().is_default() && self.cold.blocks.contains(&crate::edit::Block::Code)))
     }
 }

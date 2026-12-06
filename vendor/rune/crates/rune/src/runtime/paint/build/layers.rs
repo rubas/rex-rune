@@ -50,8 +50,12 @@ pub(super) struct NodeLayers<'a> {
     pub(super) sc: f32,
     pub(super) scale_target: Option<f32>,
     pub(super) m: f32,
+    pub(super) base_own: f32,
+    pub(super) base_opacity: f32,
     pub(super) effective_opacity: f32,
     pub(super) paint_own: f32,
+    pub(super) loop_value: Option<f32>,
+    pub(super) loop_vis: bool,
     pub(super) hairline_alpha: f32,
     pub(super) mark: u32,
     pub(super) visible: bool,
@@ -135,12 +139,7 @@ impl paint_state::PaintState {
                 sink.commit_gen, ac, start, surface_start, sink.glyph_count,
             );
         } else {
-            let before = sink.instances.len();
-            let opacity = sink.instances[start].fill[3];
-            crate::render::end_layer(sink.instances, sink.surfaces, sink.marks, start, surface_start);
-            if sink.instances.len() < before {
-                self.keep.cycles.layer_folded(start, opacity);
-            }
+            self.end_paint_layer(sink.nodes, sink.instances, sink.surfaces, sink.marks, start, surface_start);
         }
     }
 
@@ -230,7 +229,9 @@ impl RuntimeCore {
         // outside that layer too. Reopen only the masks and turns, not opacity or blur.
         pcold.rounded = None;
         let surfaces_len = self.surfaces.len();
-        let mut chain = Vec::new();
+        // Reuse `order_above` scratch (only live inside `update_layer_paint_order`, cleared at entry there, and shrunk in `PaintState::rest`).
+        let mut chain = std::mem::take(&mut self.paint.order_above);
+        chain.clear();
         let mut parent = node_parent;
         while let Some(p) = parent {
             chain.push(p);
@@ -267,6 +268,8 @@ impl RuntimeCore {
                 layers.push((p, start, surfaces_len));
             }
         }
+        chain.clear();
+        self.paint.order_above = chain;
     }
 
     /// Closes every open paint layer (`to_parent: None`), or those outside node parent
@@ -301,7 +304,7 @@ impl RuntimeCore {
     pub(super) fn open_node_layers(&mut self, node: NodeLayers<'_>) -> LayerScope {
         let NodeLayers {
             i, s, now, p, pinh, pcold, r, r_exact, radii, w, h, sc, scale_target, m,
-            effective_opacity, paint_own, hairline_alpha, mark, visible, dissolve,
+            base_own, base_opacity, effective_opacity, paint_own, loop_value, loop_vis, hairline_alpha, mark, visible, dissolve,
             additive_parent, is_flight, allow_cache, own_turn, node_turn, next, scale_motion, vp,
             paint_state_hash, glyph_count, clip, fade, fade_origin, rounded, isolate,
             layers, active_cache,
@@ -540,7 +543,23 @@ impl RuntimeCore {
                 marker.uv = crate::render::pack_u64_f32(draw.state_hash);
                 self.paint.element_shaders.push(draw);
             }
+            let marker_rect = marker.rect;
+            let node_id = n.id;
             self.instances.push(marker);
+            self.maybe_open_cycle_layer(paint_keep::cycle::CycleLayerOpen {
+                node: i,
+                layer_start: start_idx,
+                rect: marker_rect,
+                base_own,
+                base_opacity,
+                pinh_paint_opacity: pinh.paint_opacity,
+                loop_value,
+                visible,
+                loop_vis,
+                blocked_layer: open_cache || in_cache || pinh.in_cache() || pinh.skip_paint()
+                    || pinh.turn != 0 || own_turn.is_some() || p.blur > 0.0 || dissolve
+                    || additive_parent || shader_isolate || is_flight,
+            });
             // Clip the completed layer, never its inputs (including off-wall blur taps).
             *clip = NO_CLIP; *fade = [0.0; 4]; *fade_origin = NO_CLIP; *rounded = None;
             if open_cache {
@@ -556,8 +575,8 @@ impl RuntimeCore {
                     h.finish()
                 };
                 let (scale, pass, frame) =
-                    if let Some(entry) = self.paint.node_caches.get(&n.id) {
-                        let is_resident = self.text.atlas.resident_caches.get(&n.id.0) == Some(&entry.signature);
+                    if let Some(entry) = self.paint.node_caches.get(&node_id) {
+                        let is_resident = self.text.atlas.resident_caches.get(&node_id.0) == Some(&entry.signature);
                         entry.open(eff_scale, s, self.settled, now, self.commit.commit_gen(), is_resident,
                             scale_motion, paint_hash, || self.paint.cache_check_scratch[i], glyph_count)
                     } else {
@@ -569,7 +588,7 @@ impl RuntimeCore {
                 }
                 *active_cache = Some(ActiveCache {
                     node_index: i,
-                    node_id: n.id,
+                    node_id,
                     instance_start: start_idx,
                     origin: [r[0], r[1]],
                     size: [w, h],
@@ -591,7 +610,7 @@ impl RuntimeCore {
         let primitive_start = self.instances.len();
         let surface_start = self.surfaces.len();
         // Include native surface geometry, which lives beside the primitive stream.
-        if !skip_paint && n.vis.surface.is_some() {
+        if !skip_paint && self.tree.nodes[i].vis.surface.is_some() {
             for &(_, at, _) in layers.iter() {
                 let b = &mut self.instances[at].rect;
                 let hi = [(b[0] + b[2]).max(r[2].min(clip[2])), (b[1] + b[3]).max(r[3].min(clip[3]))];
@@ -612,6 +631,37 @@ impl RuntimeCore {
             hit_origin,
             primitive_start,
             surface_start,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Color, Cx, El, Env, Live, Runtime, col, el};
+
+    #[test]
+    fn reopen_raised_layers_reuses_order_above_scratch() {
+        struct S { fill: Live<Color> }
+        fn view(s: &S, _: &mut Cx<S>) -> El {
+            col().size(120.0, 120.0).clip_rounded(8.0).child(
+                col().size(100.0, 100.0).child(
+                    col().size(80.0, 80.0).child(
+                        el().key("raised").size(40.0, 40.0).live_fill(&s.fill).raise(),
+                    ),
+                ),
+            )
+        }
+        let mut rt = Runtime::new(S { fill: Live::new(Color::WHITE) }, view, (120.0, 120.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let cap = rt.core().paint.order_above.capacity();
+        assert!(cap > 0, "raised node warmed order_above scratch");
+        assert!(rt.core().paint.order_above.is_empty(), "order_above cleared after build");
+
+        for k in 0..5 {
+            rt.state.fill.set(if k % 2 == 0 { Color::BLACK } else { Color::WHITE });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.core().paint.order_above.capacity(), cap, "frame {k}: order_above reused without realloc");
+            assert!(rt.core().paint.order_above.is_empty(), "frame {k}: order_above stays cleared");
         }
     }
 }

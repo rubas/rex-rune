@@ -19,7 +19,8 @@
 //!   rows are inserted or removed above it while the memo keeps the old handler.
 //! - **Live values and pixels** stay bound: a `Live`, `LiveText` or `Pixels` is a shared handle,
 //!   so a reused subtree shows its newest value or image without a rebuild.
-//! - **Environment.** The window's dark mode, scale, reduced-motion preference, system accent
+//! - **Environment.** The window's dark mode, scale, reduced-motion, reduced-transparency and
+//!   increased-contrast preferences, system accent
 //!   (`Cx::accent`, `Cx::focus_color`) and blend mode (`theme::blends_srgb`, which theme
 //!   colours resolve by) are part of every version, so changing any of them builds
 //!   again. App state the closure reads (a theme, a locale, a selection) must be part of
@@ -138,6 +139,8 @@ pub(crate) struct MemoCache {
     nested_scratch: Vec<(Rc<str>, u64)>,
     pub(crate) present_len: usize,
     pass: u64,
+    pub(crate) hits: u64,
+    pub(crate) misses: u64,
     #[cfg(test)]
     pub(crate) builds: usize,
 }
@@ -192,7 +195,7 @@ impl MemoCache {
 
     /// No memos, counting passes on from this cache's, for a build that must start from scratch.
     pub(crate) fn emptied(&self) -> MemoCache {
-        MemoCache { pass: self.pass, ..MemoCache::default() }
+        MemoCache { pass: self.pass, hits: self.hits, misses: self.misses, ..MemoCache::default() }
     }
 
     #[cfg(test)]
@@ -268,6 +271,7 @@ pub(crate) fn enter(
     accent: crate::SystemAccent,
     reduced_motion: bool,
     reduced_transparency: bool,
+    increased_contrast: bool,
     languages_gen: u64,
     srgb_blend: bool,
     chrome: [u32; 6],
@@ -283,7 +287,7 @@ pub(crate) fn enter(
     // So does a change to what the window's controls take (`Cx::chrome_insets`), to the icon
     // swap (`text::set_icon_swap_size`), and to overridden languages (`Runtime::set_languages`).
     let icons = crate::text::icon::swap_state();
-    let env = hash_of(&(env.system_dark, scale.to_bits(), reduced_motion, reduced_transparency, languages_gen, accent, crate::platform::scroll_bars::scoped(), srgb_blend, chrome, icons));
+    let env = hash_of(&(env.system_dark, scale.to_bits(), reduced_motion, reduced_transparency, increased_contrast, languages_gen, accent, crate::platform::scroll_bars::scoped(), srgb_blend, chrome, icons));
     let scope = Scope {
         verifying: false,
         cache,
@@ -340,6 +344,7 @@ pub(crate) fn enter_partial(
     accent: crate::SystemAccent,
     reduced_motion: bool,
     reduced_transparency: bool,
+    increased_contrast: bool,
     languages_gen: u64,
     srgb_blend: bool,
     chrome: [u32; 6],
@@ -360,7 +365,7 @@ pub(crate) fn enter_partial(
         keep_nested_rows(&mut cache, &mut nested, next);
     }
     cache.nested_scratch = nested;
-    enter(cache, env, accent, reduced_motion, reduced_transparency, languages_gen, srgb_blend, chrome, window_size, caret, layout)
+    enter(cache, env, accent, reduced_motion, reduced_transparency, increased_contrast, languages_gen, srgb_blend, chrome, window_size, caret, layout)
 }
 
 /// Ends the view build [`enter`] began; dropped without [`Guard::finish`] (a panicking view),
@@ -395,7 +400,7 @@ pub(crate) fn hash_of(v: &impl Hash) -> u64 {
 #[cfg_attr(debug_assertions, track_caller)]
 fn keyed(el: El, key: String) -> El {
     #[cfg(debug_assertions)]
-    if let Some(existing) = &el.key {
+    if let Some(existing) = el.key.as_deref() {
         crate::tooling::perf_warn::memo_key_replaced(&key, existing, std::panic::Location::caller());
     }
     el.key(key)
@@ -513,6 +518,7 @@ fn memo_inner(key: String, version: u64, region: bool, build: &mut dyn FnMut() -
             }
         }
         if let Some(built) = reused {
+            s.cache.hits = s.cache.hits.wrapping_add(1);
             if !s.cache.nested_scratch.is_empty() {
                 let mut scratch = std::mem::take(&mut s.cache.nested_scratch);
                 keep_nested_rows(&mut s.cache, &mut scratch, pass);
@@ -557,6 +563,7 @@ fn memo_inner(key: String, version: u64, region: bool, build: &mut dyn FnMut() -
         reads.states.extend(states);
         dedup_states(&mut reads.states);
         note_reads(&mut s.reads, &reads.cx, &reads.states, &reads.deferred);
+        s.cache.misses = s.cache.misses.wrapping_add(1);
         #[cfg(test)]
         {
             s.cache.builds += 1;
@@ -700,6 +707,7 @@ fn cached_inner((h1, h2): (u64, u64), build: &mut dyn FnMut() -> El) -> El {
             reused = Some((e.built.clone(), e.key.clone()));
         }
         if let Some((built, key)) = reused {
+            s.cache.hits = s.cache.hits.wrapping_add(1);
             if !s.cache.nested_scratch.is_empty() {
                 let mut scratch = std::mem::take(&mut s.cache.nested_scratch);
                 keep_nested_rows(&mut s.cache, &mut scratch, pass);
@@ -729,6 +737,7 @@ fn cached_inner((h1, h2): (u64, u64), build: &mut dyn FnMut() -> El) -> El {
         let mut reads = s.reads.pop().unwrap_or_default();
         dedup_states(&mut reads.states);
         note_reads(&mut s.reads, &reads.cx, &reads.states, &reads.deferred);
+        s.cache.misses = s.cache.misses.wrapping_add(1);
         #[cfg(test)]
         {
             s.cache.builds += 1;

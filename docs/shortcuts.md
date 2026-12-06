@@ -378,6 +378,17 @@ server’s original prefix spellings. Action arguments are checked before dispat
 Keys accept modifier aliases, named keys, F1–F12, W3C physical codes and `>`
 sequences. Letters follow the keyboard layout, with physical US-position fallbacks
 on non-Latin layouts; Shift stays a modifier instead of being folded into the key.
+Caps Lock and Num Lock, as the layout reports them, are no shortcut's key: they
+run no binding, the recorder ignores them, and they leave a pending sequence
+waiting. A `[CapsLock]` binding names the physical key, so it runs only where the
+layout makes that key something else, such as Escape under `caps:swapescape`.
+From the main view, with no popup, pending sequence, copy mode
+or focused field in the way, they go to the focused terminal as `caps_lock` and
+`num_lock` press and release, named after what the key does: under
+`caps:swapescape` the Escape key sends `caps_lock`, never `escape`. Ghostty encodes
+them only for a program that turned on the kitty keyboard protocol's report-all-keys
+flag; every other program receives no bytes. The layout-switch keys stay the
+keyboard's.
 The shortcut recorder, key modes and pane-resize bindings are described above.
 Commands runs a server action with `client.action` (origin `palette`) for the
 session and pane on screen, once: a failure is a notice and is never retried.

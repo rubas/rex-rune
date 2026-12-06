@@ -40,6 +40,9 @@ fn hot_requests_and_reads_box_nothing() {
     assert_eq!(tx.activation_token(), None);
     assert!(tx.text_selection().is_none());
     assert_eq!(tx.link_rect(), None);
+    assert_eq!(tx.input_visual_line("field"), None);
+    assert_eq!(tx.input_at_visual_edge("field", true), None);
+    assert_eq!(tx.input_at_visual_edge("field", false), None);
     assert_eq!(tx.press_activation(), None);
     assert!(tx.active_app_drag().is_none());
     assert_eq!(tx.take_cold(|cold| &mut cold.title), None);
@@ -52,7 +55,7 @@ fn hot_requests_and_reads_box_nothing() {
 #[test]
 fn drag_context_stays_inline() {
     let tx = Tx {
-        drop_point: Some(PointerEvent { x: 1.0, y: 2.0, w: 3.0, h: 4.0, window_x: 1.0, window_y: 2.0, pressing: false }),
+        drop_point: Some(PointerEvent { x: 1.0, y: 2.0, w: 3.0, h: 4.0, window_x: 1.0, window_y: 2.0, pressing: false, touch: false }),
         drag_mods: crate::Mods { shift: true, ..crate::Mods::default() },
         drop_operation: Some(crate::DragOperation::Copy),
         ..Tx::default()
@@ -68,14 +71,19 @@ fn drag_context_stays_inline() {
 #[test]
 fn scroll_flight_growth_appearance_and_drop_requests_box() {
     type Ask = fn(&mut Tx);
-    let frame_work: [(&str, Ask); 13] = [
+    let frame_work: [(&str, Ask); 18] = [
+        ("read_highlights_after_layout", |tx| tx.read_highlights_after_layout("list", ["m0"], |_: &mut (), _, _| {})),
         ("scroll_to_bottom", |tx| tx.scroll_to_bottom("list")),
         ("scroll_into_view", |tx| tx.scroll_into_view("row")),
         ("scroll_center", |tx| tx.scroll_center("row")),
+        ("scroll_center_unless_visible_in", |tx| tx.scroll_center_unless_visible_in("list", "row")),
+        ("scroll_center_highlight_in", |tx| tx.scroll_center_highlight_in("list", "row", "mark")),
+        ("scroll_center_highlight_unless_visible_in_instant", |tx| tx.scroll_center_highlight_unless_visible_in_instant("list", "row", "mark")),
         ("scroll_to", |tx| tx.scroll_to("list", 0.0, 10.0)),
         ("scroll_to_with_hand", |tx| tx.scroll_to_with_hand("list", 0.0, 10.0, crate::WheelCurve::FAST_START_SPRING)),
         ("scroll_page", |tx| tx.scroll_page("list", 1)),
         ("stop_scroll", |tx| tx.stop_scroll("list")),
+        ("release_stick_bottom", |tx| tx.release_stick_bottom("list")),
         ("keep_on_screen", |tx| tx.keep_on_screen("row")),
         ("fly_text", |tx| tx.fly_text("a", "b")),
         ("launch", |tx| tx.launch("a", "b")),
@@ -89,8 +97,10 @@ fn scroll_flight_growth_appearance_and_drop_requests_box() {
         assert!(tx.cold.is_some(), "{name} boxes");
         assert!(tx.frame_work(), "{name} is frame work");
     }
-    let others: [(&str, Ask); 11] = [
+    let others: [(&str, Ask); 16] = [
         ("drag_repeat_after", |tx| tx.drag_repeat_after(std::time::Duration::from_millis(60))),
+        ("drag_repeat_next_frame", |tx| tx.drag_repeat_next_frame()),
+        ("recheck_held_drag", |tx| tx.recheck_held_drag("track")),
         ("grow_visible_tail", |tx| tx.grow_visible_tail("rows")),
         ("grow_visible_tail_from", |tx| tx.grow_visible_tail_from("rows", "row", "panel")),
         ("unclipped_flights", |tx| tx.unclipped_flights()),
@@ -101,6 +111,9 @@ fn scroll_flight_growth_appearance_and_drop_requests_box() {
         ("set_trackpad_momentum", |tx| tx.set_trackpad_momentum(false)),
         ("set_drop_operation", |tx| tx.set_drop_operation(None)),
         ("set_drop_description", |tx| tx.set_drop_description(None)),
+        ("wake_at_key", |tx| tx.wake_at_key(WakeKey::new(1), 5.0)),
+        ("wake_after_key", |tx| tx.wake_after_key(WakeKey::new(1), std::time::Duration::from_secs(1))),
+        ("cancel_wake", |tx| tx.cancel_wake(WakeKey::new(1))),
     ];
     for (name, ask) in others {
         let mut tx = Tx::default();
@@ -137,4 +150,14 @@ fn return_focus_keeps_a_focus_already_asked() {
     tx.focus("picked", true);
     tx.return_focus("trigger", false);
     assert_eq!(tx.cold().and_then(|cold| cold.focus_to.clone()), Some(("picked".into(), true, FocusAsk::Focus)));
+}
+
+#[test]
+fn return_focus_respects_explicit_blur() {
+    let mut tx = Tx::default();
+    assert!(!tx.keyboard_focus_only());
+    tx.blur();
+    tx.return_focus("trigger", false);
+    assert!(tx.cold().and_then(|cold| cold.focus_to.as_ref()).is_none());
+    assert!(tx.blur);
 }

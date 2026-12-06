@@ -95,7 +95,8 @@ impl El {
     /// offset stays at its authored byte clamped down to the nearest UTF-8 char boundary). Where
     /// plain string replacement cannot apply (a text editor, non-text element, [`El::spans`],
     /// [`El::reveal`], [`El::secure`], links, pills, or byte-indexed text decorations), the
-    /// binding is ignored and the element keeps its authored text without panicking.
+    /// binding is ignored and the element keeps its authored text without panicking (emitting a
+    /// once-per-site warning on stderr in debug builds unless `RUNE_PERF_WARN=0`).
     ///
     /// ```no_run
     /// # use rune::{LiveText, text};
@@ -103,11 +104,29 @@ impl El {
     /// let el = text("Placeholder").size(160.0, 40.0).max_lines(2).live_text(&caption);
     /// caption.set("Live caption that wraps and elides inside the box");
     /// ```
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn live_text(mut self, value: &crate::LiveText) -> Self {
         if self.cold.input.is_none()
             && let Some(spec) = &mut self.text
         {
             spec.cold.live = Some(value.clone());
+            #[cfg(debug_assertions)]
+            {
+                spec.cold.live_source = Some(std::panic::Location::caller());
+            }
+            return self;
+        }
+        #[cfg(debug_assertions)]
+        {
+            let reason = if self.cold.input.is_some() {
+                "it is an editable text field"
+            } else {
+                "it is not a text element"
+            };
+            crate::tooling::perf_warn::live_text_ignored(
+                Some(std::panic::Location::caller()),
+                reason,
+            );
         }
         self
     }
@@ -194,6 +213,50 @@ impl El {
     pub fn text_case(mut self, case: crate::TextCase) -> Self {
         if let Some(t) = &mut self.text {
             t.case = Some(case);
+        }
+        self
+    }
+    /// Draw UTF-8 byte `range` of a static [`text`](crate::text()) or [`rich`] element in
+    /// `case` without changing its authored string (matching CSS `text-transform` on an inline
+    /// span).
+    ///
+    /// Overrides any whole-element [`El::text_case`] on `range`; when multiple per-range casing
+    /// calls overlap, later calls win. Copying, [`TextSelection::text`](crate::TextSelection::text),
+    /// accessibility, and [`ElementInfo::text`](crate::ElementInfo::text) preserve the authored
+    /// UTF-8 text; [`Span`], [`Link`], [`TextHighlight`](crate::TextHighlight), and other
+    /// authored byte ranges remap onto the displayed bytes; selection and hit-test byte offsets
+    /// stay in displayed bytes (matching [`El::text_case`]). Out-of-bounds ends clamp to the
+    /// text length; empty, inverted, or non-char-boundary ranges are skipped without allocating
+    /// cold text state. Ignored on [`text_input`] and [`El::secure`] elements.
+    pub fn text_case_range(self, range: std::ops::Range<usize>, case: crate::TextCase) -> Self {
+        self.text_case_ranges([(range, case)])
+    }
+    /// Draw multiple UTF-8 byte ranges of a static [`text`](crate::text()) or [`rich`] element
+    /// with per-range [`TextCase`](crate::TextCase) overrides (see [`El::text_case_range`]).
+    pub fn text_case_ranges(
+        mut self,
+        ranges: impl IntoIterator<Item = (std::ops::Range<usize>, crate::TextCase)>,
+    ) -> Self {
+        if self.cold.input.is_some() {
+            return self;
+        }
+        let Some(t) = &mut self.text else { return self };
+        if t.redacted {
+            return self;
+        }
+        let len = t.content.len();
+        let mut added = false;
+        for (r, case) in ranges {
+            let start = r.start.min(len);
+            let end = r.end.min(len);
+            if start >= end || !t.content.is_char_boundary(start) || !t.content.is_char_boundary(end) {
+                continue;
+            }
+            t.cold.case_ranges.push((start as u32, end as u32, case));
+            added = true;
+        }
+        if added {
+            t.shape = None;
         }
         self
     }
@@ -327,6 +390,72 @@ impl El {
             } else if t.cold.hanging_indent != next {
                 t.cold.hanging_indent = next;
             }
+        }
+        self
+    }
+    /// Sets the width of each monospace tab stop in space columns, matching CSS `tab-size`
+    /// (default `4`, [`crate::text::DEFAULT_MONO_TAB_COLUMNS`]).
+    ///
+    /// Applies to text laid out in `Family::Mono` or `Family::SystemMono` and to inline
+    /// `Span::mono` runs inside proportional text. Raw `\t` bytes stay intact in the authored
+    /// string so UTF-8 byte offsets, [`TextHighlight`](crate::text::TextHighlight) ranges,
+    /// cluster hit-testing, selection, copy, and accessibility all preserve the original `\t`.
+    ///
+    /// Passing the default (`4`) avoids allocating cold text state on plain text.
+    #[inline]
+    pub fn mono_tab_columns(mut self, columns: std::num::NonZeroU8) -> Self {
+        self.set_mono_tab_columns(columns);
+        self
+    }
+    /// [`El::mono_tab_columns`] in place.
+    #[inline]
+    pub fn set_mono_tab_columns(&mut self, columns: std::num::NonZeroU8) -> &mut Self {
+        if let Some(t) = &mut self.text
+            && t.cold.mono_tab_columns != columns
+        {
+            if columns == crate::text::DEFAULT_MONO_TAB_COLUMNS {
+                if let Some(cold) = t.cold.get_mut_if_some() {
+                    cold.mono_tab_columns = columns;
+                }
+            } else {
+                t.cold.mono_tab_columns = columns;
+            }
+            t.shape = None;
+        }
+        self
+    }
+    /// Sets how Parley resolves line height and vertical run alignment for this text element
+    /// (default [`LineHeightMode::Relative`](crate::text::LineHeightMode::Relative)).
+    ///
+    /// - `Relative`: paragraph uses `style.line_px()`, resized spans scale proportionally
+    ///   (`style.line_px() / style.size`), and intrinsic height floors at `style.line_px()`.
+    /// - `Absolute`: inline runs keep `LineHeight::Absolute(style.line_px())` without resized-span
+    ///   proportional scaling, sharing the paragraph baseline.
+    /// - `FontMetrics`: runs use `LineHeight::MetricsRelative(1.0)` (their own font metrics) and
+    ///   non-empty layouts skip the `style.line_px()` minimum height floor.
+    /// - `TopAligned`: pairs `LineHeight::Absolute(style.line_px())` with `VerticalAlign::TOP` so
+    ///   mixed-size run boxes align flush to the line box's top edge.
+    ///
+    /// Passing the default (`Relative`) avoids allocating cold text state on plain text.
+    #[inline]
+    pub fn line_height_mode(mut self, mode: crate::text::LineHeightMode) -> Self {
+        self.set_line_height_mode(mode);
+        self
+    }
+    /// [`El::line_height_mode`] in place.
+    #[inline]
+    pub fn set_line_height_mode(&mut self, mode: crate::text::LineHeightMode) -> &mut Self {
+        if let Some(t) = &mut self.text
+            && t.cold.line_height_mode != mode
+        {
+            if mode == crate::text::LineHeightMode::Relative {
+                if let Some(cold) = t.cold.get_mut_if_some() {
+                    cold.line_height_mode = mode;
+                }
+            } else {
+                t.cold.line_height_mode = mode;
+            }
+            t.shape = None;
         }
         self
     }

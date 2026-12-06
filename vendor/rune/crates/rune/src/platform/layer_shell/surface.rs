@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn wayland_input_rect(r: &[f32; 4]) -> Option<[i32; 4]> {
+pub(crate) fn wayland_input_rect(r: &[f32; 4]) -> Option<[i32; 4]> {
     if r.iter().any(|v| v.is_nan()) { return None; }
     let x0 = (r[0].floor() as i64).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
     let y0 = (r[1].floor() as i64).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
@@ -269,6 +269,7 @@ impl LayerSurface {
 
     pub fn set_placement(&mut self, placement: Option<OverlayPlacement>) {
         self.options.placement = placement;
+        self.sync_catcher_exclusive_zone();
     }
 
     /// True when the bound `zwlr_layer_surface_v1` supports live `set_layer` (protocol v2+).
@@ -277,17 +278,23 @@ impl LayerSurface {
     }
 
     /// Updates layer choice, exclusive zone, and edge-spanning policy; sends `set_layer` on v2+
-    /// when the layer changed (caller commits with `place` + `commit`).
+    /// when the layer changed and keeps any active outside-press catcher's layer and exclusive
+    /// zone in sync (caller commits the overlay surface with `place` + `commit`).
     pub fn set_layer_config(&mut self, config: crate::overlay::wayland_layer::WaylandLayerConfig) {
+        let mut catcher_dirty = false;
         if config.layer != self.layer_config.layer
             && let Some(layer) = self.role.layer()
             && placement_machine::supports_live_layer_change(layer.version())
         {
             let wl_layer = wayland_layer(config.layer);
             layer.set_layer(wl_layer);
-            self.set_catcher_layer(wl_layer);
+            catcher_dirty |= self.stage_catcher_layer(wl_layer);
         }
         self.layer_config = config;
+        catcher_dirty |= self.stage_catcher_exclusive_zone();
+        if catcher_dirty {
+            self.commit_catcher();
+        }
     }
 
     /// Updates the output logical area and display-local pointer anchor used by
@@ -377,6 +384,18 @@ impl LayerSurface {
         }
         if let Some(seat) = &self.seat { self.state.update_seat(seat, &self.queue.handle()); }
         self.sync_data_device();
+    }
+
+    /// True when `request_keys` (`take == true`) or `release_keys` (`take == false`) will issue a
+    /// `wl_surface.commit()` on this surface.
+    pub fn will_commit_key_request(&self, take: bool) -> bool {
+        let Some(layer) = self.role.layer() else { return false };
+        if take {
+            keyboard::interactivity(self.options.keys, layer.version(), true)
+                != keyboard::Interactivity::None
+        } else {
+            keyboard::can_request_keys(self.options.keys, layer.version())
+        }
     }
 
     /// Asks for keyboard interactivity: exclusive for `KeyPolicy::Exclusive`, else on demand.
@@ -574,6 +593,11 @@ impl LayerSurface {
         self.state.output.current().and_then(|id| self.globals.output_refresh_mhz(id))
     }
 
+    /// True when `commit()` will issue a bufferless `wl_surface.commit()` for this role.
+    pub fn can_commit_bufferless(&self) -> bool {
+        self.role.can_commit_bufferless(self.is_configured())
+    }
+
     /// Commit role state (placement) without a new buffer; wgpu's present commits buffers.
     pub fn commit(&mut self) {
         if !self.role.can_commit_bufferless(self.is_configured()) {
@@ -752,6 +776,7 @@ impl LayerSurface {
     }
 
     pub(super) fn fail_connection(&mut self, reason: Option<String>) {
+        self.globals.mark_dead();
         self.key_watchdog = None;
         let was_closed = self.state.readiness.closed();
         let _ = readiness::step(&mut self.state.readiness, readiness::Event::ConnectionFailed);
@@ -806,6 +831,12 @@ impl Drop for LayerSurface {
         let _ = readiness::step(&mut self.state.readiness, readiness::Event::ConnectionFailed);
         self.state.input_serial.step(activation_machine::InputEvent::Reset);
         self.state.reset_text_input_gone();
+        if self.globals.is_dead() {
+            self.state.dnd.abandon_dead_display();
+            std::mem::forget(self.state.frame_callback.take());
+            std::mem::forget(std::mem::take(&mut self.state.close_sync));
+            return;
+        }
         // Drain pending events before destroying proxies so any queued `wl_keyboard.keymap` fd is
         // received and closed via `OwnedFd` rather than dropped open by libwayland.
         self.globals.dispatch_inner_queue().ok();

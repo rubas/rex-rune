@@ -13,6 +13,8 @@ use crate::window::WindowHandle;
 
 pub(super) struct SharedFrameConfig<S: 'static> {
     pub(super) vsync: bool,
+    pub(super) ambient_period: Option<std::time::Duration>,
+    pub(super) unfocused_period: Option<std::time::Duration>,
     pub(super) on_frame_drawn: Option<crate::frame::encoded::OnFrameDrawn<S>>,
     pub(super) on_frame_encoded: Option<crate::frame::encoded::OnFrameEncoded>,
     pub(super) on_frame_presented: Option<crate::frame::presented::OnFramePresented>,
@@ -25,6 +27,8 @@ pub(super) fn take_shared_frame_config<S: 'static>(
     window_key: &str,
 ) -> SharedFrameConfig<S> {
     let vsync = spec.vsync.unwrap_or(defaults.vsync);
+    let ambient_period = spec.ambient_period.unwrap_or(defaults.ambient_period);
+    let unfocused_period = spec.unfocused_period.unwrap_or(defaults.unfocused_period);
     let on_frame_drawn = spec
         .on_frame_drawn
         .take()
@@ -37,19 +41,30 @@ pub(super) fn take_shared_frame_config<S: 'static>(
         .on_frame_presented
         .take()
         .map(|mut f| Box::new(move |p: &crate::FramePresented| f(p)) as crate::frame::presented::OnFramePresented);
-    let on_frame_stage = spec
-        .on_frame_stage
-        .take()
-        .map(|mut f| Box::new(move |e: &crate::FrameStageEvent| f(e)) as crate::frame::stage::OnFrameStage);
+    let on_frame_stage = spec.on_frame_stage.take().map(|(gate, mut f)| {
+        crate::frame::stage::StageRegistration {
+            gate,
+            hook: Box::new(move |e: &crate::FrameStageEvent| f(e)),
+        }
+    });
+    let on_frame_observation = spec.on_frame_observation.take().map(|(gate, mut f)| {
+        crate::frame::stage::ObservationRegistration {
+            gate,
+            hook: Box::new(move |e: crate::FrameObservation<'_>| f(e)),
+        }
+    });
     let observability = crate::frame::stage::HostObservability::new(
         crate::frame::stage::WindowObservability {
             on_frame_stage,
+            on_frame_observation,
             ..Default::default()
         },
         Some(window_key),
     );
     SharedFrameConfig {
         vsync,
+        ambient_period,
+        unfocused_period,
         on_frame_drawn,
         on_frame_encoded,
         on_frame_presented,
@@ -83,11 +98,15 @@ impl Host {
 
         let SharedFrameConfig {
             vsync,
+            ambient_period,
+            unfocused_period,
             on_frame_drawn,
             on_frame_encoded,
             on_frame_presented,
             observability,
         } = take_shared_frame_config(&mut spec, &defaults, native_handle.key());
+        #[cfg(not(target_os = "macos"))]
+        let _ = (ambient_period, unfocused_period);
 
         let rt_size = args.size.unwrap_or(spec.size);
         let env = Env::new(args.theme.as_deref() != Some("light"), 1.0);
@@ -177,6 +196,8 @@ impl Host {
             on_close,
             on_rest: None,
             on_quit: None,
+            on_quit_cleanup: None,
+            keep_visible_during_quit_cleanup: false,
             on_reopen: None,
             on_power: None,
             on_open_args: None,
@@ -219,9 +240,9 @@ impl Host {
                 observability,
                 on_frame_presented,
                 #[cfg(target_os = "macos")]
-                ambient_period: None,
+                ambient_period,
                 #[cfg(target_os = "macos")]
-                unfocused_period: None,
+                unfocused_period,
                 geometry,
                 args,
                 keep_running,

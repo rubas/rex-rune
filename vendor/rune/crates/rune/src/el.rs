@@ -75,16 +75,20 @@ pub(crate) use crate::clipboard::tx::{
     FormatReadFn, FormatsFn, PrimaryReadFn, PrimarySelectionRead, ReadFn,
 };
 pub use crate::cursor::{Cursor, CursorImage};
+pub use crate::states::StateAccess;
 pub use direction::Direction;
 pub(crate) use direction::{DirEffect, DirEvent, Flow, Pin, mirror_anchor, mirror_side, mirror_visual, step as step_direction};
 pub use drop::{DropDescription, DropDescriptionKind, DropFeedback, DropInfo, FileDragId};
 pub(crate) use drop::{DropHoverFn, DropSpec};
 pub(crate) use focus::{FocusSpec, ModalSpec, PressFocus};
-pub(crate) use handler_set::{CustomA11yAction, Handlers};
+pub(crate) use handler_set::{CustomA11yAction, FarFromBottomBasis, Handlers};
 pub use grid::{GridRow, grid};
-pub use handlers::{Drag, Phase, PointerEvent, PointerPress, SwipeEdge};
+pub use handlers::{
+    BoolHandler, Drag, DragHandler, EditLens, KeyHandler, LayoutHandler, Phase, PointerEvent,
+    PointerPress, StepHandler, SwipeEdge, TxHandler, ValueHandler,
+};
 pub(crate) use handlers::{A11yActionFn, AnyPressFn, DragEndFn, DragFn, DragOutFn, InputKeyFn, PointerFn, PointerMotionFn, PressFn, SetValueFn, StepFn, StepLimitFn, WindowDrag};
-pub use help::HelpKey;
+pub use help::{HelpKey, TextHelp};
 pub(crate) use help::{HELP_KEY, HELP_ROW, HelpKeyIcon, help_words};
 pub use input::{Autofill, InputMode, InputSpec, TextGeometryLine, auto_grow, edit_access, text_input};
 pub(crate) use input::InputModelFlags;
@@ -94,7 +98,7 @@ pub use layout::GridTrack;
 pub use layout::PathBind;
 pub use pills::{InlineIcon, InlineImage};
 pub use rare::{ImePurpose, OptionAsAlt};
-pub(crate) use rare::{ElCold, ElFlags, RoleTag, VirtualFlat};
+pub(crate) use rare::{ElCold, ElFlags, ElKey, RoleTag, VirtualFlat};
 pub use rune_motion::Cycle;
 pub use scroll::DragAutoScroll;
 pub(crate) use scroll::FadeStyle;
@@ -114,8 +118,8 @@ pub use text_spec::LineFill;
 pub use text_spec::TextShadow;
 pub use text_spec::TextSpec;
 pub use text_spec::TextStroke;
-pub(crate) use tx::{Commit, FocusAsk, FullScreenRequest, HoverSnapshot, MotionSource, SelectRequest, SharedWindowRequest, SubtreeCaptureFn, SubtreeCaptureRequest, TraceCalls, innermost_hover_key};
-pub use tx::{PressActivation, Shell, Tx};
+pub(crate) use tx::{Commit, FocusAsk, FullScreenRequest, HoverSnapshot, InputVisualSnapshot, InputVisualSource, KeyedWake, KeyedWakeOp, MotionSource, SelectRequest, SharedWindowRequest, SubtreeCaptureFn, SubtreeCaptureRequest, TraceCalls, innermost_hover_key, normalize_wake_deadline};
+pub use tx::{PressActivation, Shell, Tx, WakeKey};
 pub(crate) use visual::{PaintContain, VisualFlags};
 pub use visual::{Visual, VisualCold};
 pub(crate) use visuals::{GradientGeometry, RadialGradient};
@@ -405,6 +409,15 @@ impl std::fmt::Debug for PickRead {
 
 /// What an `El::selection_copy` element copies for a selection inside it.
 pub(crate) type SelectionCopy = Rc<dyn Fn(&crate::TextSelection) -> Option<String>>;
+/// What an `El::virtual_document_copy` element copies from logical virtual-row endpoints.
+pub(crate) type VirtualDocumentCopyFn = Rc<dyn Fn(&crate::VirtualDocumentCopyRange) -> Option<String>>;
+/// `El::virtual_document_copy` registration: the caller's backing-document revision plus its
+/// endpoint-based copy callback.
+#[derive(Clone)]
+pub(crate) struct VirtualDocumentCopy {
+    pub(crate) revision: u64,
+    pub(crate) call: VirtualDocumentCopyFn,
+}
 /// `El::on_selection_change`.
 pub(crate) type SelectionChangeFn = Rc<dyn Fn(crate::states::States<'_>, &crate::SelectionChange, &mut Tx)>;
 
@@ -421,7 +434,7 @@ pub struct El {
     pub(crate) style: CompactStyle,
     pub(crate) vis: Visual,
     pub(crate) children: Vec<El>,
-    pub(crate) key: Option<String>,
+    pub(crate) key: ElKey,
     pub(crate) text: Option<crate::cold::SharedBox<TextSpec>>,
     pub(crate) handlers: crate::cold::Cold<Handlers>,
     /// The cached [`memo`](crate::memo) subtree this placeholder came from. Its children come
@@ -433,13 +446,11 @@ pub struct El {
     pub(crate) flags: ElFlags,
     pub(crate) role: RoleTag,
     pub(crate) vis_flags: VisualFlags,
-    #[cfg(debug_assertions)]
-    pub(crate) key_source: Option<&'static std::panic::Location<'static>>,
 }
 
-#[cfg(all(target_pointer_width = "64", not(debug_assertions)))]
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<El>() == 192);
-#[cfg(all(target_pointer_width = "64", not(debug_assertions)))]
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Option<El>>() == 192);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Visual>() == 40);
@@ -453,7 +464,7 @@ fn base(dir: FlexDirection) -> El {
         style: CompactStyle::rune_base(dir),
         vis: Visual::default(),
         children: Vec::new(),
-        key: None,
+        key: ElKey::NONE,
         text: None,
         handlers: crate::cold::Cold::NONE,
         memo: None,
@@ -462,8 +473,6 @@ fn base(dir: FlexDirection) -> El {
         flags: ElFlags::default(),
         role: RoleTag::GROUP,
         vis_flags: VisualFlags::default(),
-        #[cfg(debug_assertions)]
-        key_source: None,
     }
 }
 
@@ -649,7 +658,7 @@ impl El {
 
     pub(crate) fn key_location(&self) -> String {
         #[cfg(debug_assertions)]
-        if let Some(source) = self.key_source { return source.to_string(); }
+        if let Some(source) = self.key.source() { return source.to_string(); }
         "unknown (build with debug assertions for source locations)".into()
     }
 
@@ -666,9 +675,7 @@ impl El {
     #[cfg_attr(debug_assertions, track_caller)]
     #[inline]
     pub fn set_key(&mut self, key: impl Into<String>) -> &mut Self {
-        self.key = Some(key.into());
-        #[cfg(debug_assertions)]
-        { self.key_source = Some(std::panic::Location::caller()); }
+        self.key.set(key.into());
         self
     }
     /// The explicit key set by [`El::key`] or [`El::set_key`], or `None` if none was set.
@@ -712,5 +719,7 @@ impl El {
     }
 }
 
+#[cfg(test)]
+mod chain_tests;
 #[cfg(test)]
 mod key_tests;

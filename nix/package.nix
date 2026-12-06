@@ -73,7 +73,7 @@ rustPlatform.buildRustPackage {
     lockFile = ../Cargo.lock;
     outputHashes = {
       # All Rune git packages, including the registry patches, share this checkout.
-      "rune-kit-0.0.1" = "sha256-vxvaDSMdNRyMQRkT4w2tEEmt6oJRpMijPHnTDOLcbC8=";
+      "rune-kit-0.0.1" = "sha256-9xoHCjamQGCISwbJxu+N2z/JcrhT5OqEoKAPgdpnCHw=";
     };
   };
   nativeBuildInputs = [

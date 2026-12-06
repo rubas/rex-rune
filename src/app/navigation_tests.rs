@@ -114,7 +114,7 @@ fn rapid_ctrl_tab_with_notice() {
 }
 
 #[test]
-fn ctrl_tab_wraps_but_page_keys_stay_server_side_without_a_view() {
+fn ctrl_tab_wraps_but_page_keys_need_a_view_and_never_ask_the_server_to_step() {
     let (ws, rx) = tabbed_workspace("single");
     let mut rt = runtime(ws);
     cycle(&mut rt, false);
@@ -138,15 +138,9 @@ fn ctrl_tab_wraps_but_page_keys_stay_server_side_without_a_view() {
         });
     }
     rt.frame(1. / 60.);
-    let sent = requests(&rx);
-    assert_eq!(
-        sent.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
-        ["session.focus_previous_window", "session.focus_next_window"]
-    );
-    assert!(
-        sent.iter()
-            .all(|r| r.2.get("wrap").is_none() && r.2.get("window_id").is_none())
-    );
+    // Stepping the server's active tab would follow another client's choice (#237); with
+    // no tabs known there is nothing of this client's to step from.
+    assert!(rx.is_empty(), "{:?}", requests(&rx));
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

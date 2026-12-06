@@ -332,17 +332,7 @@ fn query_build() -> Option<u32> {
 /// refresh: matches `"ImmersiveColorSet"` (case-insensitive, broadcast by Windows Settings on
 /// Light/Dark and accent switches) or `None` (`lParam == 0`, generic settings broadcast).
 pub(crate) fn should_refresh_color_policy_area(area: Option<&[u16]>) -> bool {
-    const TARGET: &[u8] = b"ImmersiveColorSet";
-    match area {
-        None => true,
-        Some(units) => {
-            units.len() == TARGET.len()
-                && units
-                    .iter()
-                    .zip(TARGET)
-                    .all(|(&u, &b)| u <= 0x7f && (u as u8).eq_ignore_ascii_case(&b))
-        }
-    }
+    crate::platform::accent::is_immersive_color_set_area(area)
 }
 
 /// Pure decision helper behind [`refresh_color_policy`] for off-screen tests.
@@ -420,12 +410,16 @@ unsafe extern "system" fn theme_subclass(
         // SAFETY: removes this subclass from the window being destroyed.
         unsafe { RemoveWindowSubclass(hwnd, Some(theme_subclass), THEME_SUBCLASS); }
     }
+    if message == WM_SETTINGCHANGE {
+        crate::platform::scroll_bars::notify_wm_setting_change();
+    }
     #[cfg(feature = "windows-system-material")]
     if matches!(message, WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED) {
         crate::system_material::windows::notify_wm_setting_change();
     }
     if refresh_theme {
         with_system_theme_query_and_flush(|| {
+            crate::platform::accent::on_windows_setting_change();
             // SAFETY: forwards the message to the next procedure in this window's subclass chain (winit).
             unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
         })

@@ -90,7 +90,7 @@ pub(crate) trait Member {
     fn resolve_file_dialog(&mut self, path: Option<std::path::PathBuf>) -> Result<(), crate::FileDialogError>;
     fn resolve_file_dialog_files(&mut self, paths: Option<Vec<std::path::PathBuf>>) -> Result<(), crate::FileDialogError>;
     /// Draws its frame into `slot`, `px` device pixels.
-    fn render(&mut self, gpu: &Gpu, slot: &Slot, px: (u32, u32), dt: f64, update_ms: f64, frame_start: Instant);
+    fn render(&mut self, gpu: &Gpu, slot: &Slot, px: (u32, u32), dt: f64, update_ms: f64, frame_start: Instant) -> Result<(), String>;
     fn flush_interaction(&mut self);
     fn backdrop_dark(&self) -> Option<bool>;
     fn tree(&self, t: f64) -> Value;
@@ -136,6 +136,7 @@ impl dyn DesktopApp + '_ {
     fn set_live_visible(&mut self, visible: bool) { self.driver(|rt, app| rt.set_live_visible(app, visible)); }
     fn cancel_popups(&mut self) { self.driver(|rt, app| rt.cancel_popups(app)); }
     fn cancel_file_dialogs(&mut self) { self.driver(|rt, app| rt.cancel_file_dialogs(app)); }
+    fn cancel_shares(&mut self) { self.driver(|rt, app| rt.cancel_shares(app)); }
     fn open_popup_headless(&mut self) { self.driver(|rt, app| rt.open_popup_headless(app)); }
     fn resolve_popup(&mut self, picked: Option<&str>) -> Result<(), crate::PopupMenuError> {
         self.driver(|rt, app| rt.resolve_popup(app, picked))
@@ -250,6 +251,7 @@ pub(super) struct WindowInit {
     pub(super) initial_gpu: Option<Arc<Gpu>>,
     pub(super) on_ready: Option<crate::app::OnWindow>,
     pub(super) on_frame_encoded: Option<OnFrameEncoded>,
+    pub(super) on_frame_observation: Option<crate::frame::stage::ObservationSlot>,
     pub(super) fps: f64,
     pub(super) scroll_bars: Option<crate::platform::scroll_bars::ScrollBars>,
     pub(super) key_warnings: bool,
@@ -299,12 +301,18 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    #[cfg(test)]
     pub(crate) fn new<S: 'static>(spec: WindowSpec<S>, handle: Option<WindowHandle>, args: &Args, selected: bool, main: bool, scale: f32) -> Self {
+        Self::try_new(spec, handle, args, selected, main, scale).unwrap()
+    }
+
+    pub(crate) fn try_new<S: 'static>(spec: WindowSpec<S>, handle: Option<WindowHandle>, args: &Args, selected: bool, main: bool, scale: f32) -> Result<Self, crate::tooling::StartError> {
         let WindowSpec { key, mut app, options, .. } = spec;
-        let own = app.resolve_args(inherited_window_args(args, selected));
+        let own = app.try_resolve_args(inherited_window_args(args, selected))?;
         let (initial_gpu, comp) = (app.gpu.take().map(Arc::new), app.compositor.take());
         let on_ready = app.on_ready.take().filter(|_| args.realtime);
         let on_frame_encoded = app.on_frame_encoded.take();
+        let on_frame_observation = app.observability.on_frame_observation.take().map(crate::frame::stage::ObservationSlot::new);
         let keep_awake = app.keep_awake;
         let color_scheme = app.color_scheme;
         let (open, keep_running, fit_height, centered, resize_anchor, aspect_ratio, on_close_request, on_quit_request, on_close, on_reopen, on_power) = (
@@ -316,7 +324,9 @@ impl Window {
         let shared_defaults = SharedWindowDefaults::from_app(&app);
         let shared_state = app.shared_state.take();
         crate::credentials::note_headless_runtime();
-        let (spec, state, shared, mut runtime) = app.into_parts(own.scene.as_deref());
+        let (spec, state, shared, mut runtime) = app
+            .try_into_parts(own.scene.as_deref())
+            .map_err(crate::tooling::StartError::Headless)?;
         runtime.respect_user_font_smoothing = false;
         if let Some(mode) = own.font_smoothing.or(args.font_smoothing) { runtime.font_smoothing = mode; }
         let shortcuts = crate::shortcuts::Guard::attach(&shared, Arc::new(|| {}), true, false);
@@ -327,7 +337,8 @@ impl Window {
         let mut rt = crate::tooling::runtime_for_configured(&spec, state, size, Env::new(dark, scale), Arc::new(|| {}), Some(runtime));
         rt.core_mut().set_window_key(Some(&key));
         if let Some(attach) = attach_playground {
-            attach(&mut rt, playground, &spec, own.playground.clone(), own.variant.clone(), false);
+            attach(&mut rt, playground, &spec, own.playground.clone(), own.variant.clone(), false)
+                .map_err(crate::tooling::StartError::Headless)?;
         }
         let (shared_core, shortcuts_core) = (shared.core.clone(), shared.shortcuts.core.clone());
         let rt = match shared_state {
@@ -335,7 +346,7 @@ impl Window {
             None => HostRuntime::Owned(rt),
         };
         let typed = Box::new(TypedDesktopApp { rt, shared, shared_defaults: Some(shared_defaults), comp, on_close_request, on_quit_request, on_close, on_reopen, on_power });
-        Self::from_app(typed, WindowInit {
+        Ok(Self::from_app(typed, WindowInit {
             key,
             shared_core,
             shortcuts_core,
@@ -355,6 +366,7 @@ impl Window {
             min_size,
             initial_gpu, on_ready,
             on_frame_encoded,
+            on_frame_observation,
             fps: args.fps.max(1.0),
             scroll_bars: own.scroll_bars.or(args.scroll_bars),
             key_warnings: selected && args.tree.is_some(),
@@ -362,13 +374,13 @@ impl Window {
             keep_running,
             main,
             size,
-        })
+        }))
     }
 
     pub(super) fn from_app(mut app: Box<dyn DesktopApp>, init: WindowInit) -> Self {
         let WindowInit {
             key, shared_core, shortcuts_core, shortcuts, menus, handle, options, native,
-            chrome, titlebar, fit_height, centered, color_scheme, resize_anchor, aspect_ratio, keep_awake, min_size, initial_gpu, on_ready, on_frame_encoded, fps, scroll_bars,
+            chrome, titlebar, fit_height, centered, color_scheme, resize_anchor, aspect_ratio, keep_awake, min_size, initial_gpu, on_ready, on_frame_encoded, on_frame_observation, fps, scroll_bars,
             key_warnings, open, keep_running, main, size,
         } = init;
         let has_comp = app.has_compositor();
@@ -385,7 +397,7 @@ impl Window {
             rt.track_marks = has_comp;
             if key_warnings { rt.commit.enable_key_warnings(); }
         }
-        let mut reports = FrameReports::new(on_frame_encoded, Some(&key));
+        let mut reports = FrameReports::with_observability(on_frame_encoded, false, on_frame_observation, Some(&key));
         reports.set_refresh(Some(fps));
         let limits = (options.min_size.or(min_size).unwrap_or((0.0, 0.0)), options.max_size);
         let visible = options.visible && open;
@@ -472,6 +484,7 @@ impl Window {
         self.app.rt_mut().keys_lost();
         self.app.cancel_popups();
         self.app.cancel_file_dialogs();
+        self.app.cancel_shares();
         self.app.rt_mut().cancel_pointer();
         self.publish();
     }
@@ -494,6 +507,7 @@ impl Window {
         if !self.keep_running {
             self.app.cancel_popups();
             self.app.cancel_file_dialogs();
+            self.app.cancel_shares();
             self.life.finish();
         }
     }

@@ -1,14 +1,16 @@
 # Vendored Rune
 
 `crates/rune` is [anomalyco/rune](https://github.com/anomalyco/rune) at
-`3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b` (MIT, see `LICENSE`). Its `Cargo.toml`
+`bb2342cda0d0faa8460d80d8beca6ba72fbebdee` (MIT, see `LICENSE`). Its `Cargo.toml`
 expands inherited package fields and dependencies, pins internal dependencies
 to that revision, and drops the standalone crate's workspace lint reference.
 All other Rune crates and the nine upstream registry patches, `winit`
 included, come from the same git revision.
 
 Rex Rune enables `accessibility`, `dbus`, `metal-backend`, `ogg-audio`, `svg`,
-`tooling` and `x11`. It does not use Hunspell or Rune's default embedded faces.
+`tooling` and `x11`. It does not use Hunspell or Rune's default embedded faces, nor
+`audio-decode`, a default upstream since `bb2342cd`, because Rex plays its
+activity sounds through a system player rather than Rune's `AudioClip`.
 The app supplies the OpenCode theme's fonts; this also keeps `rune-text`
 from expecting sibling Rune assets in Nix's flat vendor tree. `tooling` keeps `--snap`,
 `--script`, and `--tree` available in release builds. Hunspell is opt-in on
@@ -20,7 +22,12 @@ where the compositor has no data control (GNOME). With `x11` on, as in Rex,
 Rune skips the window clipboard hold whenever `DISPLAY` is set without checking
 reachability (`window/host/stepping.rs`), so Rex can use the window clipboard
 on Wayland without data control when `DISPLAY` is unset; a stale `DISPLAY`
-skips that fallback. Since `fa69e1fa`
+skips that fallback. Since `48ebf23d`
+([#3801](https://github.com/anomalyco/rune/pull/3801)) a focused copy
+(`Tx::copy`, not secret and without a pending image) on Wayland sets the
+selection directly through the display's shared `wl_data_device` with the
+latest input serial, whether or not `DISPLAY` is set; reads, unfocused writes
+and the window clipboard hold still follow the rules above. Since `fa69e1fa`
 ([#3435](https://github.com/anomalyco/rune/pull/3435)) upstream probes XKB
 virtual modifiers forward, which works on libxkbcommon before 1.8, in both
 `src/input/xkb_mods.rs` and its `winit`, so Rex patches neither any more.
@@ -39,10 +46,10 @@ desktop's session bus out of reach
 button layout, and an earlier test in the set starts the settings portal
 listener, which stores the desktop's own layout. Unsetting the variable is not
 enough, since zbus then finds the bus under `/run/user/<uid>/bus`. At
-`3b6bef2b` all 101 selected tests passed that way, including
-`el::tx::cold_tests::default_tx_is_small_and_boxes_nothing` (400-byte ceiling).
-With the bus in reach on a
-desktop holding a Close-only layout, that one test passed alone but failed in
+`bb2342cd` all 104 selected tests passed that way, including
+`el::tx::cold_tests::default_tx_is_small_and_boxes_nothing` (400-byte ceiling;
+`Tx` is 360 bytes with the patch). With the bus in reach on a desktop holding a
+Close-only layout, that one test passed alone but failed in
 the set, even with one test thread, so keep the bus out.
 
 ## Local patches

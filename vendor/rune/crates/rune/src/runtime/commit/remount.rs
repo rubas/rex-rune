@@ -112,7 +112,7 @@ impl Measurement<'_> {
             let horizontal = v.horizontal;
             let sticky = self.nodes[scroll_idx].scroll.unwrap().stick_bottom;
             let old_scroll = self.scrolls.get(&scroll_id);
-            let held = if horizontal { false } else { old_scroll.map_or(sticky, |s| s.pinned()) };
+            let held = !horizontal && sticky && old_scroll.map_or(true, |s| s.pinned());
             let offset = if horizontal { old_scroll.map_or(0.0, |s| s.x.offset as f32) } else { old_scroll.map_or(0.0, |s| s.offset as f32) };
             v.viewport = if horizontal { self.nodes[scroll_idx].local.w } else { self.nodes[scroll_idx].local.h };
             let (mut offset, pinned) = v.locate(offset, held);
@@ -301,6 +301,7 @@ impl Measurement<'_> {
             self.system_accent,
             self.system_reduced_motion,
             self.system_reduced_transparency,
+            self.system_increased_contrast,
             self.languages_gen,
             crate::theme::blends_srgb(),
             self.memo_chrome_bits(),
@@ -484,7 +485,7 @@ impl Measurement<'_> {
         taffy.finish_flatten();
         let root_id = nodes[0].taffy;
         let (layout, mut nodes, above_fit_styles) = self.solve(text, taffy, root_id, nodes, &reused);
-        if self.measure_virtuals(&nodes, false) {
+        if self.measure_virtuals(&nodes, false, None) {
             memo_reuse::restore_moved_nodes(self.nodes, &mut nodes, &reused, &[]);
             nodes.clear();
             *self.spare_nodes = nodes;

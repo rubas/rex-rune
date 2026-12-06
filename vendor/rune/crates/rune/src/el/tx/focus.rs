@@ -56,12 +56,25 @@ impl Tx {
     /// same change (a dialog a menu's pick opens) keeps focus, and as it closes hands it back to
     /// where focus was before that change, as a web dialog that opened from a menu item records
     /// that item: when it's gone, nothing has focus. Focus this change already asked for (a
-    /// pick that focused something with [`Tx::focus`]) stays asked, as a web menu's restore
-    /// finds focus moved outside the menu and leaves it.
+    /// pick that focused something with [`Tx::focus`]) or an explicit [`Tx::blur`] stays asked, as
+    /// a web menu's restore finds focus moved or cleared outside the menu and leaves it. A
+    /// non-ring hand-back (`ring == false`) under pointer modality drops focus instead of focusing
+    /// a non-textbox target suppressed by [`Cx::keyboard_focus_only`](crate::Cx::keyboard_focus_only)
+    /// or [`El::keyboard_focus_only`](crate::El::keyboard_focus_only) (unless marked
+    /// [`El::focus_on_press`](crate::El::focus_on_press)).
     pub fn return_focus(&mut self, key: impl Into<String>, ring: bool) {
-        if self.cold().and_then(|cold| cold.focus_to.as_ref()).is_none_or(|(.., ask)| *ask == FocusAsk::Return) {
+        if !self.blur
+            && self.cold().and_then(|cold| cold.focus_to.as_ref()).is_none_or(|(.., ask)| *ask == FocusAsk::Return)
+        {
             self.cold_mut().focus_to = Some((key.into(), ring, FocusAsk::Return));
         }
+    }
+
+    /// Whether this window enables [`Cx::keyboard_focus_only`](crate::Cx::keyboard_focus_only),
+    /// keeping pointer presses off non-textbox controls unless marked
+    /// [`El::focus_on_press`](crate::El::focus_on_press).
+    pub fn keyboard_focus_only(&self) -> bool {
+        self.keyboard_focus_only
     }
 
     /// Whether keyboard focus was showing its ring (`:focus-visible`) as this event arrived
@@ -87,7 +100,27 @@ impl Tx {
     /// reads as `None`). What this handler asks with [`Tx::select_text`] and kin shows from the
     /// next event on.
     pub fn text_selection(&self) -> Option<&crate::TextSelection> {
-        self.selection.as_deref()
+        self.selection.as_deref().or_else(|| {
+            self.cold()
+                .and_then(|c| c.virtual_selection.as_ref())
+                .and_then(|v| v.text_selection())
+        })
+    }
+
+    /// Logical endpoints of the active [`El::selectable`] text selection when both ends lie
+    /// inside the same virtualized list ([`El::virtual_rows`] or [`El::virtualize`]), without
+    /// building intermediate offscreen rows or materializing the selected string.
+    ///
+    /// `None` when nothing is selected, when the selection is collapsed, or when either endpoint
+    /// lies outside the virtual list. When an enclosing [`El::virtual_document_copy`] provider
+    /// covers the selection, [`VirtualDocumentCopyRange::revision`](crate::VirtualDocumentCopyRange::revision)
+    /// carries its revision and [`VirtualDocumentCopyRange::list_path`](crate::VirtualDocumentCopyRange::list_path)
+    /// is relative to that provider; otherwise `revision` is `0` and `list_path` is the virtual
+    /// list's full tree path.
+    pub fn virtual_document_selection(&self) -> Option<&crate::VirtualDocumentCopyRange> {
+        self.cold()
+            .and_then(|c| c.virtual_selection.as_ref())
+            .map(|v| &v.range)
     }
 
     /// Select bytes `range` of the [`El::selectable`] text named `key` (a key, path or key

@@ -67,6 +67,11 @@ pub fn classify_key(payload: &Value) -> InputAction {
     if action == "release" {
         return InputAction::Ignore;
     }
+    // Switching a lock writes nothing to the screen: a kitty keyboard program hears it,
+    // every other program gets no bytes at all. Pending predictions stay as they are.
+    if matches!(payload["key"].as_str(), Some("caps_lock" | "num_lock")) {
+        return InputAction::Ignore;
+    }
     if payload["composing"].as_bool().unwrap_or(false) {
         return InputAction::Reset;
     }

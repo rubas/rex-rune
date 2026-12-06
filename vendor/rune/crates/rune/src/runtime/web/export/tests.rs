@@ -137,6 +137,25 @@ fn text_that_wraps_anywhere_breaks_inside_a_long_word() {
 }
 
 #[test]
+fn mono_tab_columns_exports_css_tab_size_only_for_non_default_mono() {
+    fn view(_: &(), _: &mut Cx<()>) -> El {
+        let mono = crate::TextStyle::new(13.0, 400.0).family(crate::Family::Mono);
+        let two = std::num::NonZeroU8::new(2).unwrap();
+        crate::col().key("root").w_full().role("main")
+            .child(crate::text("\tcustom").key("c").font(mono).mono_tab_columns(two))
+            .child(crate::text("\tdefault").key("d").font(mono))
+            .child(crate::text("\tprose").key("p").mono_tab_columns(two))
+    }
+    let mut rt = Runtime::new((), view, (400.0, 600.0), Env::default());
+    rt.page_mode();
+    let nodes = taken(&mut rt, 400.0);
+    let decls = |needle: &str| nodes.iter().find(|n| n.inner.contains(needle)).map(|n| n.decls.clone()).unwrap_or_default();
+    assert!(decls("custom").contains(&("tab-size", "2".into())), "{:?}", decls("custom"));
+    assert!(!decls("default").iter().any(|d| d.0 == "tab-size"), "{:?}", decls("default"));
+    assert!(!decls("prose").iter().any(|d| d.0 == "tab-size"), "{:?}", decls("prose"));
+}
+
+#[test]
 fn an_image_source_set_gets_sizes_from_every_width() {
     let img = |w: f32| ExportNode { path: "0.0".into(), depth: 1, tag: "img", attrs: " src=\"a-640.avif\" srcset=\"a-640.avif 640w, a-1280.avif 1280w\"".into(), inner: String::new(), decls: vec![], width: w, text: false };
     let root = ExportNode { path: "0".into(), depth: 0, tag: "div", attrs: String::new(), inner: String::new(), decls: vec![], width: 0.0, text: false };
@@ -641,4 +660,22 @@ fn html_export_writes_shrink_by_factors_including_small_positive_weights() {
     assert!(decls("tiny").contains(&("flex-shrink", "0.001".into())), "{:?}", decls("tiny"));
     assert!(decls("fast").contains(&("flex-shrink", "3".into())), "{:?}", decls("fast"));
     assert!(decls("none").contains(&("flex-shrink", "0".into())), "{:?}", decls("none"));
+}
+#[test]
+fn text_html_exports_span_letter_spacing_and_omits_uncopied_code_pad() {
+    let s = "hi \u{202f}\u{202f}\u{2066}ok\u{2069}\u{202f}\u{202f}!";
+    let open = "hi ".len();
+    let code = s.find("ok").unwrap();
+    let close_end = s.len() - 1;
+    let padded = crate::rich(s, vec![crate::Span::new(code, code + 2).mono().bg(crate::Color::BLACK, 6.0)])
+        .span_style(crate::SpanStyle::new(open, open + 6).letter_spacing(1.5))
+        .uncopied(open..code)
+        .uncopied(code + 2..close_end);
+    let html = super::css::text_html(padded.text.as_deref().unwrap());
+    assert!(!html.contains('\u{202f}'), "uncopied CodePad must be stripped: {html}");
+    assert!(html.contains("padding:0 6px"), "code chip padding preserved: {html}");
+
+    let spaced = crate::text("hello").span_style(crate::SpanStyle::new(1, 4).letter_spacing(2.5));
+    let html_s = super::css::text_html(spaced.text.as_deref().unwrap());
+    assert!(html_s.contains("letter-spacing:2.5px"), "expected letter-spacing CSS: {html_s}");
 }

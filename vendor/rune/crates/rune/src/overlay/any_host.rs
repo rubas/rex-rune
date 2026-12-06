@@ -243,7 +243,7 @@ impl AnyHost for OverlayHost {
                 Some(crate::el::Shell::Close) => core.hide(app),
                 Some(shell @ (crate::el::Shell::Quit | crate::el::Shell::Relaunch)) => {
                     let after = shell.after().unwrap_or(crate::quit::After::Exit);
-                    if !crate::quit::start_programmatic_quit(after) {
+                    if crate::quit::request_programmatic_quit(after) {
                         event_loop.exit();
                     }
                 }
@@ -605,6 +605,7 @@ impl AnyHost for OverlayHost {
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         if core.presence.shown() && crate::window::is_wayland(_event_loop) {
             crate::platform::wayland::primary_selection::wire::ensure_for_event_loop(_event_loop);
+            crate::platform::wayland::drop::ensure_clipboard_for_event_loop(_event_loop);
         }
         core.poll_activation_tokens(crate::time::now());
         core.apply_cursor(app.rt());

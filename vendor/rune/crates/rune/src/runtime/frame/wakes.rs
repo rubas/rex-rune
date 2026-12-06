@@ -164,11 +164,12 @@ impl RuntimeCore {
         self.physical_input(crate::PhysicalInput::FocusLost);
     }
 
-    /// Keyboard input, a focus change, a file drag step, a file dialog answer or an
-    /// `open_url_then` result is queued for the next frame. A browser that comes to the front
-    /// can hide the window, and its result still has to reach the app.
+    /// Keyboard input, a focus change, a file drag step, a file dialog answer, a share answer or
+    /// an `open_url_then` result is queued for the next frame. A browser or share sheet that comes
+    /// to the front can hide the window, and its result still has to reach the app.
     pub(crate) fn keys_queued(&self) -> bool {
-        self.frame.queue.iter().any(|a| matches!(a, Action::Physical(..) | Action::Key { .. } | Action::KeyUp(_) | Action::WindowFocus(_) | Action::Files(_) | Action::FileDialog(..) | Action::UrlOpened(..)))
+        self.has_share_answers()
+            || self.frame.queue.iter().any(|a| matches!(a, Action::Physical(..) | Action::Key { .. } | Action::KeyUp(_) | Action::WindowFocus(_) | Action::Files(_) | Action::FileDialog(..) | Action::Shared(..) | Action::UrlOpened(..)))
     }
 
     /// Host time on the logical clock.
@@ -182,8 +183,19 @@ impl RuntimeCore {
     /// frame or hidden poll comes to. The clock stays at the last poll, so the frame-interval
     /// floor on timers (`window::timer_deadline`) still counts from that poll.
     pub(crate) fn schedule_pending_wakes(&mut self) {
-        let wakes = std::mem::take(&mut self.frame.pending.wakes);
-        self.schedule_wakes_from(self.now_clock(), wakes);
+        let now = self.now_clock();
+        self.frame.schedule_pending_wakes_from(now);
+    }
+
+    /// Schedules both unkeyed and keyed wakes drained from `tx` relative to `self.clock`.
+    pub(in crate::runtime) fn schedule_tx_wakes(&mut self, tx: &mut Tx) {
+        let now = self.clock;
+        if !tx.wakes.is_empty() {
+            self.frame.schedule_wakes_from(now, tx.wakes.drain(..));
+        }
+        if let Some(cold) = tx.cold.as_deref_mut() && !cold.keyed_wakes.is_empty() {
+            self.frame.schedule_keyed_wakes_from(now, cold.keyed_wakes.drain(..));
+        }
     }
 
     /// Sorted, de-duplicated deadlines on the logical clock.
@@ -224,7 +236,7 @@ impl RuntimeCore {
 
     /// Includes wakes queued by handlers that have not yet been scheduled on the clock.
     pub(crate) fn has_pending_wakes(&self) -> bool {
-        !self.frame.pending.wakes.is_empty() || self.wake_deadline().is_some()
+        self.frame.pending.has_arming_wakes() || self.wake_deadline().is_some()
     }
 
     /// The native window or overlay's frame counts; `None` headless.
@@ -241,12 +253,26 @@ impl RuntimeCore {
         self.poll_wake_deadline().into_iter().chain(self.motion.loop_wake().map(|w| w.0)).min_by(f64::total_cmp)
     }
 
+    /// Earliest wake deadline used by coarse headless timer sub-stepping, skipping any
+    /// scheduled keyed wake already cancelled or moved later in `self.frame.pending`.
+    pub(in crate::runtime) fn timer_step_wake_deadline(&self) -> Option<f64> {
+        self.poll_wake_deadline_with(self.frame.next_unshadowed_wake_deadline(self.clock))
+            .into_iter()
+            .chain(self.motion.loop_wake().map(|w| w.0))
+            .min_by(f64::total_cmp)
+    }
+
     /// The next due timer of `poll`'s (or an armed touch hold or waiting tooltip), on
     /// `wake_deadline`'s clock.
     pub(crate) fn poll_wake_deadline(&self) -> Option<f64> {
-        self.frame.next_wake_deadline().into_iter()
+        self.poll_wake_deadline_with(self.frame.next_wake_deadline())
+    }
+
+    fn poll_wake_deadline_with(&self, next_frame_wake: Option<f64>) -> Option<f64> {
+        next_frame_wake.into_iter()
             .chain(self.pointer.touch_hold_deadline())
             .chain(self.pointer.help_wake_deadline(self.clock))
+            .chain(self.pointer.press_repeat_deadline())
             .min_by(f64::total_cmp)
     }
 

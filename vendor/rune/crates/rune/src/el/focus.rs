@@ -25,6 +25,8 @@ pub(crate) struct FocusSpec {
     pub press_focus: PressFocus,
     /// [`crate::El::autofocus`].
     pub autofocus: bool,
+    /// [`crate::El::tab_always`]: stay in `Tab` order even when Full Keyboard Access is off.
+    pub tab_always: bool,
     pub order: i32,
     pub group: bool,
     /// [`crate::El::directional_focus`]: unhandled arrow keys move focus geometrically among
@@ -93,6 +95,7 @@ impl crate::cold::Empty for FocusSpec {
         disabled: false,
         press_focus: PressFocus::Default,
         autofocus: false,
+        tab_always: false,
         order: 0,
         group: false,
         directional: false,
@@ -149,6 +152,24 @@ impl El {
         self.cold_mut().focus.key = Some(Rc::new(move |s, key, tx| f(downcast::<S>(s), key, tx)));
         self
     }
+    /// Like [`El::on_key`], but preserves any previously installed key handler on this element
+    /// instead of overwriting it.
+    ///
+    /// Follows bubbling (innermost-first) order: when a handler is already installed, the
+    /// previously installed (inner/base) handler runs first. If it returns `true`, it consumes
+    /// the key and `f` does not run; if it returns `false`, any [`Tx::live_only`] or
+    /// [`Tx::local_only`] set by the declined handler is cleared before `f` runs. When no handler
+    /// is installed yet, behaves identically to [`El::on_key`] with zero extra `Rc` indirection.
+    pub fn chain_on_key<S: 'static>(mut self, f: impl Fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool + 'static) -> Self {
+        let focus = &mut *self.cold_mut().focus;
+        focus.key = Some(match focus.key.take() {
+            Some(prev) => Rc::new(move |mut s, key, tx| {
+                Tx::took(prev(s.reborrow(), key, tx), tx) || f(downcast::<S>(s), key, tx)
+            }),
+            None => Rc::new(move |s, key, tx| f(downcast::<S>(s), key, tx)),
+        });
+        self
+    }
     /// [`El::on_key`] for a component that doesn't read the app's state, so it works in any app.
     ///
     /// Runs while this element or a descendant has focus (skipped while a text field has focus),
@@ -202,6 +223,43 @@ impl El {
         self.cold_mut().focus.key_preview = Some(Rc::new(move |s, key, tx| f(downcast::<S>(s), key, tx)));
         self
     }
+    /// Like [`El::on_key_preview`], but preserves any previously installed preview handler on
+    /// this element instead of overwriting it.
+    ///
+    /// Follows capture (outermost-first) order: when a preview handler is already installed, the
+    /// newly chained (outer) handler `f` runs first. If `f` returns `true`, it consumes the key
+    /// and the earlier (inner) preview does not run; if `f` returns `false`, any
+    /// [`Tx::live_only`] or [`Tx::local_only`] set by `f` is cleared before the earlier handler
+    /// runs. When no preview handler is installed yet, behaves identically to
+    /// [`El::on_key_preview`] with zero extra `Rc` indirection.
+    pub fn chain_on_key_preview<S: 'static>(mut self, f: impl Fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool + 'static) -> Self {
+        let focus = &mut *self.cold_mut().focus;
+        focus.key_preview = Some(match focus.key_preview.take() {
+            Some(prev) => Rc::new(move |mut s, key, tx| {
+                Tx::took(f(downcast::<S>(s.reborrow()), key, tx), tx) || prev(s, key, tx)
+            }),
+            None => Rc::new(move |s, key, tx| f(downcast::<S>(s), key, tx)),
+        });
+        self
+    }
+    /// Like [`El::on_key_up`], but preserves any previously installed key-up handler on this
+    /// element instead of overwriting it.
+    ///
+    /// Follows bubbling (innermost-first) order: when a handler is already installed, the
+    /// previously installed (inner/base) handler runs first. If it returns `true`, it consumes
+    /// the release and `f` does not run; if it returns `false`, any [`Tx::live_only`] or
+    /// [`Tx::local_only`] set by the declined handler is cleared before `f` runs. When no handler
+    /// is installed yet, behaves identically to [`El::on_key_up`] with zero extra `Rc` indirection.
+    pub fn chain_on_key_up<S: 'static>(mut self, f: impl Fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool + 'static) -> Self {
+        let focus = &mut *self.cold_mut().focus;
+        focus.key_up = Some(match focus.key_up.take() {
+            Some(prev) => Rc::new(move |mut s, key, tx| {
+                Tx::took(prev(s.reborrow(), key, tx), tx) || f(downcast::<S>(s), key, tx)
+            }),
+            None => Rc::new(move |s, key, tx| f(downcast::<S>(s), key, tx)),
+        });
+        self
+    }
     /// Opt into keyboard and pointer focus. Disabled controls must set this false, which also
     /// keeps a pressable control out of the Tab order under [`Cx::web_focus`](crate::Cx::web_focus).
     pub fn focusable(mut self, enabled: bool) -> Self {
@@ -246,6 +304,39 @@ impl El {
     pub fn tab_index(mut self, order: i32) -> Self {
         if order != 0 || !self.cold.focus.is_empty() {
             self.cold_mut().focus.order = order;
+        }
+        self
+    }
+    /// Keep this control in the `Tab` / `Shift+Tab` order even when system Full Keyboard Access
+    /// is off and [`App::tab_visits_controls`](crate::App::tab_visits_controls) is `false`.
+    ///
+    /// On macOS with Keyboard navigation off, `Tab` visits only text fields, caret-browsing text,
+    /// list groups (`listbox`, `list`, `tree`, `grid`), and controls with [`El::on_key`]. Set this
+    /// to opt an individual focusable control (such as an [`El::press_on_return`] action) into
+    /// that restricted ring without turning on `App::tab_visits_controls(true)` window-wide or
+    /// attaching a dummy `on_key` handler. On a [`El::focus_group`] container, admits the group's
+    /// active Tab stop item as list groups do.
+    ///
+    /// Does not make an element focusable on its own, alter pointer-press focus or accessibility
+    /// roles, or bypass [`El::disabled`], [`El::focusable(false)`](Self::focusable),
+    /// [`El::tab_index(-1)`](Self::tab_index), [`El::inert`], or modal/key-layer boundaries.
+    /// Passing `false` clears an earlier `tab_always(true)`.
+    ///
+    /// ```
+    /// use rune::{El, el};
+    ///
+    /// struct App { refreshes: usize }
+    /// let _btn: El = el()
+    ///     .role("button")
+    ///     .label("Refresh")
+    ///     .focusable(true)
+    ///     .press_on_return()
+    ///     .tab_always(true)
+    ///     .on_press(|s: &mut App| s.refreshes += 1);
+    /// ```
+    pub fn tab_always(mut self, enabled: bool) -> Self {
+        if enabled || !self.cold.focus.is_empty() {
+            self.cold_mut().focus.tab_always = enabled;
         }
         self
     }
@@ -413,6 +504,25 @@ impl El {
         self.handlers.on_focus_change = Some(Rc::new(move |s, focused, tx| f(downcast::<S>(s), focused, tx)));
         self
     }
+    /// Like [`El::on_focus_change`], but preserves any previously installed focus-change handler
+    /// on this element instead of overwriting it.
+    ///
+    /// When no handler is installed yet, behaves identically to [`El::on_focus_change`] with zero
+    /// extra `Rc` indirection. When a handler is already installed, runs the previously installed
+    /// handler first and `f` second, reborrowing state across both layers.
+    pub fn chain_on_focus_change<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        let h = &mut *self.handlers;
+        h.on_focus_change = Some(match h.on_focus_change.take() {
+            Some(prev) => Rc::new(move |mut s, focused, tx| {
+                prev(s.reborrow(), focused, tx);
+                let flags = super::handlers::take_chain_flags(tx);
+                f(downcast::<S>(s), focused, tx);
+                super::handlers::merge_chain_flags(tx, flags);
+            }),
+            None => Rc::new(move |s, focused, tx| f(downcast::<S>(s), focused, tx)),
+        });
+        self
+    }
     /// [`El::on_focus_change`] for a component that doesn't read the app's state.
     ///
     /// ```
@@ -446,6 +556,25 @@ impl El {
     /// ```
     pub fn on_focus_within_change<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
         self.handlers.on_focus_within_change = Some(Rc::new(move |s, within, tx| f(downcast::<S>(s), within, tx)));
+        self
+    }
+    /// Like [`El::on_focus_within_change`], but preserves any previously installed
+    /// focus-within-change handler on this element instead of overwriting it.
+    ///
+    /// When no handler is installed yet, behaves identically to [`El::on_focus_within_change`]
+    /// with zero extra `Rc` indirection. When a handler is already installed, runs the previously
+    /// installed handler first and `f` second, reborrowing state across both layers.
+    pub fn chain_on_focus_within_change<S: 'static>(mut self, f: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        let h = &mut *self.handlers;
+        h.on_focus_within_change = Some(match h.on_focus_within_change.take() {
+            Some(prev) => Rc::new(move |mut s, within, tx| {
+                prev(s.reborrow(), within, tx);
+                let flags = super::handlers::take_chain_flags(tx);
+                f(downcast::<S>(s), within, tx);
+                super::handlers::merge_chain_flags(tx, flags);
+            }),
+            None => Rc::new(move |s, within, tx| f(downcast::<S>(s), within, tx)),
+        });
         self
     }
     /// [`El::on_focus_within_change`] for a component that doesn't read the app's state.
@@ -705,6 +834,26 @@ impl El {
     /// ([`El::focus_return`]). rune-kit's `Popover` gives its content one from its close callback.
     pub fn on_escape<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
         self.handlers.on_escape = Some(Rc::new(move |s, tx| f(downcast::<S>(s), tx)));
+        self
+    }
+    /// Like [`El::on_escape`], but preserves any previously installed escape handler on this
+    /// element instead of overwriting it.
+    ///
+    /// When no handler is installed yet, behaves identically to [`El::on_escape`] with zero extra
+    /// `Rc` indirection. When a handler is already installed, runs the previously installed handler
+    /// first and `f` second, reborrowing state across both layers and meeting [`Tx::live_only`] /
+    /// [`Tx::local_only`] flags.
+    pub fn chain_on_escape<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
+        let h = &mut *self.handlers;
+        h.on_escape = Some(match h.on_escape.take() {
+            Some(prev) => Rc::new(move |mut s, tx| {
+                prev(s.reborrow(), tx);
+                let flags = super::handlers::take_chain_flags(tx);
+                f(downcast::<S>(s), tx);
+                super::handlers::merge_chain_flags(tx, flags);
+            }),
+            None => Rc::new(move |s, tx| f(downcast::<S>(s), tx)),
+        });
         self
     }
     /// Keyboard layer for an open popup while another element keeps focus.

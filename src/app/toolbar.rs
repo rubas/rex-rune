@@ -265,7 +265,10 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
             let Some(id) = tab.window_id.clone() else {
                 continue;
             };
-            let active = view.active_window_id.as_ref() == Some(&id);
+            let active = model
+                .selected
+                .as_deref()
+                .is_some_and(|session| model.is_active_window(session, &id));
             let label = tab_name(model, tab, s.generated_titles());
             let activity = tab_activity(model, tab);
             let icons = tab_icons::icons_of(

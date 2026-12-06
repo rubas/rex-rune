@@ -151,6 +151,8 @@ impl<S: 'static> Runtime<S> {
 
     #[inline(always)]
     pub(crate) fn set_pointer_lock_supported(&mut self, supported: bool) { self.core_mut().set_pointer_lock_supported(supported); }
+    /// Native overlay regions from the most recent frame, in logical view points (`[x0, y0, x1, y1]`).
+    /// Map through [`Self::to_window`] before forwarding to a native surface or OS input shape.
     #[inline(always)]
     pub fn hit_regions(&self) -> &[[f32; 4]] { self.core().hit_regions() }
     #[inline(always)]
@@ -281,11 +283,15 @@ impl<S: 'static> Runtime<S> {
     pub fn fling_xy(&mut self, x: f32, y: f32, vx: f32, vy: f32) { self.core_mut().fling_xy(x, y, vx, vy); }
     #[cfg(target_os = "windows")]
     #[inline(always)]
-    pub(crate) fn windows_wheel_points(&self, delta: winit::event::MouseScrollDelta, shift: bool) -> f32 {
+    pub(crate) fn windows_wheel_points(&self, delta: winit::event::MouseScrollDelta, shift: bool) -> (f32, f32, bool) {
         self.core().windows_wheel_points(delta, shift)
     }
     #[inline(always)]
     pub fn scroll_at_bottom(&self, key: &str) -> Option<bool> { self.core().scroll_at_bottom(key) }
+    /// Whether the vertical scroll viewport keyed `key` (or the nearest one containing it) is
+    /// currently following its content's bottom (`stick_bottom` pinned), as of the last frame.
+    #[inline(always)]
+    pub fn scroll_pinned(&self, key: &str) -> Option<bool> { self.core().scroll_pinned(key) }
     /// Scrolls the focused element's enclosing vertical scroll container (or, when no focused
     /// ancestor is scrolled down, the largest visible scrolled-down vertical scroll container)
     /// back to `y = 0`, gliding smoothly unless reduced motion is active (such as an iOS
@@ -427,6 +433,27 @@ impl<S: 'static> Runtime<S> {
     pub fn physical_key_input(&mut self, event: PhysicalInput, key: KeyEvent, base: Option<char>) {
         self.with_scoped_driver(|core, app| core.physical_key_input(app, event, key, base));
     }
+
+    /// Like [`Self::physical_key_input`], carrying a pending platform fallback action
+    /// ([`Tx::key_fallback`](crate::Tx::key_fallback)) as a window host delivers handed-over
+    /// standard window keys (`Close`, `Minimize`), `Alt+Space` (`WindowMenu`), or a
+    /// [`MenuItem::keys_first`](crate::MenuItem::keys_first) shortcut (`Menu`).
+    ///
+    /// When no handler consumes the press and the fallback fires on that press (`Close`,
+    /// `Minimize`, and `WindowMenu` fire only on the initial press, not repeats; `Menu` fires on
+    /// repeats too), Rune carries out the corresponding runtime fallback action (user close
+    /// request, minimize, or window menu request; for `Menu`, `tx.key_fallback()` reports
+    /// `Some(KeyFallback::Menu)` and an unconsumed press counts as handled).
+    #[inline(always)]
+    pub fn physical_key_input_with_fallback(
+        &mut self,
+        event: PhysicalInput,
+        key: KeyEvent,
+        base: Option<char>,
+        fallback: crate::KeyFallback,
+    ) {
+        self.with_scoped_driver(|core, app| core.physical_key_input_with_fallback(app, event, key, base, fallback));
+    }
     #[cfg_attr(any(target_os = "windows", target_os = "ios", target_os = "android"), allow(dead_code))]
     #[inline(always)]
     pub(crate) fn physical_with_fallback(&mut self, event: PhysicalInput, key: Option<KeyEvent>) -> bool {
@@ -464,6 +491,12 @@ impl<S: 'static> Runtime<S> {
         self.core_mut().drag_file_handles_with(at, mods, allowed);
     }
     #[inline(always)]
+    pub fn drag_text(&mut self, at: Option<(f32, f32)>) { self.core_mut().drag_text(at); }
+    #[inline(always)]
+    pub fn drag_text_with(&mut self, at: Option<(f32, f32)>, mods: crate::Mods, allowed: crate::DragOperations) {
+        self.core_mut().drag_text_with(at, mods, allowed);
+    }
+    #[inline(always)]
     pub fn drop_files(&mut self, paths: Vec<PathBuf>, at: Option<(f32, f32)>) { self.core_mut().drop_files(paths, at); }
     #[inline(always)]
     pub fn drop_files_with(&mut self, paths: Vec<PathBuf>, at: Option<(f32, f32)>, mods: crate::Mods, allowed: crate::DragOperations, operation: Option<crate::DragOperation>) {
@@ -476,6 +509,14 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub fn drop_file_handles_with(&mut self, handles: Vec<crate::FileHandle>, at: Option<(f32, f32)>, mods: crate::Mods, allowed: crate::DragOperations, operation: Option<crate::DragOperation>) {
         self.core_mut().drop_file_handles_with(handles, at, mods, allowed, operation);
+    }
+    #[inline(always)]
+    pub fn drop_text(&mut self, text: impl Into<String>, at: Option<(f32, f32)>) {
+        self.core_mut().drop_text(text, at);
+    }
+    #[inline(always)]
+    pub fn drop_text_with(&mut self, text: impl Into<String>, at: Option<(f32, f32)>, mods: crate::Mods, allowed: crate::DragOperations, operation: Option<crate::DragOperation>) {
+        self.core_mut().drop_text_with(text, at, mods, allowed, operation);
     }
     #[inline(always)]
     pub fn dragging_files(&self) -> bool { self.core().dragging_files() }
@@ -702,6 +743,19 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub(crate) fn file_dialog_json(&self) -> Option<serde_json::Value> { self.core().file_dialog_json() }
 
+    /// Answers the pending system share sheet request in headless runs and tests.
+    #[inline(always)]
+    pub fn resolve_share(&mut self, result: crate::ShareResult) -> Result<(), crate::ShareError> {
+        self.core_mut().resolve_share(result)
+    }
+    #[inline(always)]
+    pub(crate) fn cancel_shares(&mut self) {
+        self.with_scoped_driver(|core, app| core.cancel_shares(app));
+    }
+    #[cfg(test)]
+    #[inline(always)]
+    pub(crate) fn share_json(&self) -> Option<serde_json::Value> { self.core().share_json() }
+
     #[inline(always)]
     pub fn text_selection(&self) -> Option<(&str, std::ops::Range<usize>)> { self.core().text_selection() }
     #[inline(always)]
@@ -713,6 +767,13 @@ impl<S: 'static> Runtime<S> {
     pub fn selection(&self) -> Option<TextSelection> {
         let (core, app) = self.split();
         core.selection(&app)
+    }
+    /// Logical endpoints of the active selection when both ends lie inside the same virtual list
+    /// (`El::virtual_rows` or `El::virtualize`), without building intermediate offscreen rows or
+    /// materializing the full selected string.
+    #[inline(always)]
+    pub fn virtual_document_selection(&self) -> Option<VirtualDocumentCopyRange> {
+        self.core().virtual_document_selection()
     }
     #[cfg(any(test, target_arch = "wasm32"))]
     #[inline(always)]

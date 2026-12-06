@@ -35,8 +35,10 @@ impl Host {
             }
             return;
         }
-        if crate::input::time::current().is_some() {
-            self.note_input(crate::time::now());
+        // Defer `CursorMoved` until `on_cursor_moved` knows whether the move requests a redraw so
+        // no-op mouse motion does not inflate `input_to_frame` or lift ambient frame caps.
+        if !matches!(event, WindowEvent::CursorMoved { .. }) && crate::input::time::current().is_some() {
+            self.note_input_now();
         }
         self.a11y_window_event(&event);
         // What says whether other windows cover it (`look`): the pointer reaching it shows some

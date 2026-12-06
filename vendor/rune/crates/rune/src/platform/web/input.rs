@@ -433,6 +433,7 @@ impl Running {
                     let _input = crate::input::time::scope(Some(now));
                     if !self.app.host_touch_hold(id) { return false; }
                     crate::input::time::record_last(now);
+                    self.frame_reports.note_input_dispatch(now);
                 }
                 self.full_redraw = true;
                 self.commit_dom_frame(window, false);
@@ -447,6 +448,7 @@ impl Running {
         // elements is live input too: stamp its arrival time (`Tx::input_time`) and `last_input`.
         let _input = event["kind"].as_str().is_some_and(crate::input::time::is_web_dom_input)
             .then(crate::input::time::arrived_now);
+        if _input.is_some() { self.frame_reports.note_input_now(); }
         match event["kind"].as_str() {
             // Startup snapshot combining viewport, motion, primary pointer, contrast, focus and
             // visibility so cold boot runs at most one synchronous `app.frame(0.0)` pass.
@@ -489,7 +491,7 @@ impl Running {
             Some("visibility") => match self.app.apply_visibility(&self.shared, event) {
                 VisibilityAction::NoOp => return false,
                 VisibilityAction::Redraw => return true,
-                VisibilityAction::Hide => { self.last_presented = None; self.commit_hidden(window); return false; }
+                VisibilityAction::Hide => { self.frame_reports.clear_input(); self.last_presented = None; self.commit_hidden(window); return false; }
                 VisibilityAction::Show => { self.last_presented = None; return true; }
             },
             Some("leave") => {
@@ -530,7 +532,7 @@ impl Running {
             Some("field_blur") => {
                 if !self.app.rt_mut().web_field_blur(event["key"].as_str().unwrap_or_default()) { return false; }
             }
-            Some("file_drag_over" | "file_drag_leave" | "file_drop") => return self.handle_file_drop(event, window),
+            Some("file_drag_over" | "file_drag_leave" | "file_drop" | "text_drag_over" | "text_drop") => return self.handle_file_drop(event, window),
             Some("paste") => {
                 let text = match event["text"].take() {
                     serde_json::Value::String(s) => s,
@@ -606,11 +608,7 @@ impl Running {
                 let dx_pages = event["dx"].as_f64().unwrap_or(0.0) as f32;
                 let dy_pages = event["dy"].as_f64().unwrap_or(0.0) as f32;
                 let shift = !self.input.is_mac && mods.shift && !mods.ctrl;
-                let (dx, dy) = crate::input::host_events::wheel_page_delta(self.app.rt(), dx_pages, dy_pages, shift);
-                let notch = dx_pages.fract() == 0.0 && dy_pages.fract() == 0.0;
-                let input = crate::input::host_events::WheelInput {
-                    dx, dy, ticks: None, mods, phase: crate::GesturePhase::Moved, precise: false, notch, pinch: false,
-                };
+                let input = crate::input::host_events::wheel_page_input(self.app.rt(), dx_pages, dy_pages, mods, shift);
                 let (redraw, wheel_used) = crate::input::host_events::web_wheel(self.app.rt_mut(), input, self.input.document, self.input.fit_height);
                 if let Some(used) = wheel_used { sync_wheel(&self.input.handle, used); }
                 return redraw;
@@ -714,20 +712,17 @@ impl Running {
                 }
             }
             WindowEvent::MouseWheel { delta, phase, .. } => {
-                // On macOS, AppKit swaps Shift+mouse-wheel before the browser sees it while
-                // leaving Shift+trackpad vertical. Elsewhere, browsers that keep deltaX == 0
-                // rely on wheel_delta to swap vertical into horizontal (it never double-swaps
-                // when dx != 0).
-                let shift = !self.input.is_mac && self.input.mods.shift_key() && !self.input.mods.control_key();
-                let (dx, dy) = crate::runtime::wheel_delta(*delta, scale, shift, self.app.rt().wheel_line().unwrap_or(crate::runtime::LINE_POINTS));
-                let precise = matches!(delta, winit::event::MouseScrollDelta::PixelDelta(_));
-                let notch = crate::input::host_events::line_delta_is_notch(*delta, self.input.is_mac, !self.input.is_mac);
                 // Browsers give WheelEvent no gesture phase (always Moved), matching unphased
                 // desktop mouse wheels so WheelLock uses its idle timeout.
-                let phase = crate::input::host_events::gesture_phase(*phase);
-                let input = crate::input::host_events::WheelInput {
-                    dx, dy, ticks: None, mods: crate::window::map_mods(self.input.mods), phase, precise, notch, pinch: false,
-                };
+                let points = self.app.rt().wheel_line().unwrap_or(crate::runtime::LINE_POINTS);
+                let input = crate::input::host_events::web_mouse_wheel_input(
+                    *delta,
+                    crate::input::host_events::gesture_phase(*phase),
+                    scale,
+                    crate::window::map_mods(self.input.mods),
+                    self.input.is_mac,
+                    points,
+                );
                 let (redraw, wheel_used) = crate::input::host_events::web_wheel(self.app.rt_mut(), input, self.input.document, self.input.fit_height);
                 if let Some(used) = wheel_used { sync_wheel(&self.input.handle, used); }
                 if !redraw { return false; }

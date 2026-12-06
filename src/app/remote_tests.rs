@@ -382,12 +382,8 @@ fn remote_guards_and_argument_checks_do_not_dispatch() {
 #[test]
 fn remote_view_actions_use_the_local_handlers_and_announce_requester() {
     for (name, args, method) in [
-        ("client.tab.next", Value::Null, "session.focus_next_window"),
-        (
-            "client.tab.previous",
-            Value::Null,
-            "session.focus_previous_window",
-        ),
+        ("client.tab.next", Value::Null, "next"),
+        ("client.tab.previous", Value::Null, "previous"),
         (
             "pane.focus",
             json!({"direction":"right"}),
@@ -397,7 +393,12 @@ fn remote_view_actions_use_the_local_handlers_and_announce_requester() {
         ("client.tab.goto", json!({"index":2}), "navigate"),
         ("client.sidebar.toggle", Value::Null, "sidebar"),
     ] {
-        let (mut ws, rx) = tabbed_workspace("single");
+        // Previous tab needs a tab before the one on screen; tabs stop at the ends.
+        let (mut ws, rx) = tabbed_workspace(if method == "previous" {
+            "split"
+        } else {
+            "single"
+        });
         ws.settings.hosts[0].remote_control = true;
         ws.remote_perform(0, pending(name, args), &mut rune::Tx::default());
         let mut performed = 0;
@@ -410,7 +411,11 @@ fn remote_view_actions_use_the_local_handlers_and_announce_requester() {
                 }
                 HostCommand::Request { method: m, .. } => dispatched |= m == method,
                 HostCommand::Navigate { window, .. } => {
-                    dispatched |= method == "navigate" && window.as_deref() == Some("split")
+                    dispatched |= match method {
+                        "navigate" | "next" => window.as_deref() == Some("split"),
+                        "previous" => window.as_deref() == Some("single"),
+                        _ => false,
+                    }
                 }
                 _ => {}
             }

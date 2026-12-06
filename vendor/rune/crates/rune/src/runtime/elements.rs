@@ -3,6 +3,7 @@
 use super::*;
 
 mod queries;
+pub use queries::ClickError;
 
 /// Resolved typography of a text element ([`ElementInfo::text_style`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -437,7 +438,7 @@ impl RuntimeCore {
                     } else {
                         text_width(if spec.wrap { l.width() } else { l.full_width() }) / s
                     };
-                    let h = l.spec_height(spec.style, s, spec.exact_lines) / s;
+                    let h = l.spec_height_with_mode(spec.style, s, spec.exact_lines, spec.cold.line_height_mode) / s;
                     Some([w, h])
                 }).flatten();
                 Some(ElementInfo {
@@ -558,6 +559,7 @@ impl RuntimeCore {
     }
 
     pub(super) fn run_pick_reads(&mut self, app: &mut dyn AppDriver, tx: &mut Tx) {
+        self.capture_highlight_read_anchors(tx);
         let mut elements: Option<Vec<ElementInfo>> = None;
         let mut ran_shared = false;
         for read in tx.take_cold(|cold| &mut cold.pick_reads) {
@@ -607,6 +609,7 @@ impl RuntimeCore {
             app.notify_state_changed();
         }
         // A callback may ask again, but cannot keep this dispatch running indefinitely.
+        self.capture_highlight_read_anchors(tx);
         let again = tx.take_cold(|cold| &mut cold.pick_reads);
         if !again.is_empty() { self.frame.pending.cold_mut().pick_reads.extend(again); }
     }
