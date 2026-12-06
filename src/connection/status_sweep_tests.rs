@@ -1,12 +1,16 @@
 use super::*;
 
-fn terminal_view(session: &str, blocks: &[&str]) -> Value {
+pub(super) fn terminal_view(session: &str, blocks: &[&str]) -> Value {
     json!({"session_id":session,"revision":1,"windows":[{"window_id":format!("{session}/tab"),
         "layers":[{"kind":"tiled","blocks":blocks.iter().map(|b| json!({
             "block_id":b,"creator_name":activity::TERMINAL
         })).collect::<Vec<_>>()}]}]})
 }
-async fn status(ws: &mut WebSocketStream<TcpStream>, session: &str, block: &str) -> Value {
+pub(super) async fn status(
+    ws: &mut WebSocketStream<TcpStream>,
+    session: &str,
+    block: &str,
+) -> Value {
     let request = next(ws).await;
     assert_eq!(
         request["method"],
@@ -28,7 +32,7 @@ async fn old_status(ws: &mut WebSocketStream<TcpStream>, session: &str, block: &
     )
     .await;
 }
-async fn metadata(ws: &mut WebSocketStream<TcpStream>, block: &str) {
+pub(super) async fn metadata(ws: &mut WebSocketStream<TcpStream>, block: &str) {
     for method in ["title", "process"] {
         let request = next(ws).await;
         assert_eq!(
@@ -253,7 +257,13 @@ async fn sweep_new_panes_and_sessions_join_once_and_reconnect_restarts_one_pass(
     server.await.unwrap();
 }
 
-fn block_event(seq: u64, session: &str, block: &str, name: &str, payload: Value) -> Value {
+pub(super) fn block_event(
+    seq: u64,
+    session: &str,
+    block: &str,
+    name: &str,
+    payload: Value,
+) -> Value {
     json!({"type":"event","seq":seq,"payload":{"type":"session_event","payload":{
         "session_id":session,"event":{"type":"block_event","payload":{"block_id":block,
             "creator_name":activity::TERMINAL,"name":name,"payload":payload}}}}})
@@ -335,13 +345,13 @@ async fn a_live_report_for_an_unreached_session_reads_its_layout_next_and_stays_
         reply(&mut ws, &urgent, 4, terminal_view(THIRD, &["z"])).await;
         let request = status(&mut ws, OTHER, "b").await;
         reply(&mut ws, &request, 5, json!({"records":[]})).await;
-        // The read of the reporting pane answers with something older than the report.
+        // The read of the reporting pane started after the report, so it holds it.
         let request = status(&mut ws, THIRD, "z").await;
         reply(
             &mut ws,
             &request,
             6,
-            json!({"records":[{"id":"","state":"working"}]}),
+            json!({"records":[{"id":"","state":"blocked"}]}),
         )
         .await;
         assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
@@ -393,7 +403,8 @@ async fn three_reads_are_out_at_once_never_four_and_a_removal_goes_to_its_own_pa
             "a fourth read went out with three unanswered"
         );
         // One pane's record is removed while all three reads are out. The answers then
-        // come back out of order, after the removal.
+        // come back out of order, after the removal; each holds what the server had when
+        // it started that read, before the removal.
         send(
             &mut ws,
             block_event(3, OTHER, "b", "program_status_removed", json!({"ids":[""]})),
@@ -401,13 +412,13 @@ async fn three_reads_are_out_at_once_never_four_and_a_removal_goes_to_its_own_pa
         .await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         let blocked = json!({"records":[{"id":"","state":"blocked"}]});
-        for (request, seq) in [(&c, 4), (&b, 5)] {
-            reply(&mut ws, request, seq, blocked.clone()).await;
+        for request in [&c, &b] {
+            reply(&mut ws, request, 2, blocked.clone()).await;
         }
         // Room again: the fourth pane is read while the first is still out.
         let d = status(&mut ws, OTHER, "d").await;
-        reply(&mut ws, &d, 6, json!({"records":[]})).await;
-        reply(&mut ws, &a, 7, blocked).await;
+        reply(&mut ws, &d, 3, json!({"records":[]})).await;
+        reply(&mut ws, &a, 2, blocked).await;
         assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
     });
     let host = HostConnection::spawn(endpoint, None, None, None, false, None);

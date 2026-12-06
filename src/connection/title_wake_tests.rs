@@ -21,9 +21,11 @@ fn view(active: &str) -> session::ViewResponse {
 }
 
 fn title(block: &str, text: &str, pid: u64) -> rexrs::Event {
+    // Each report comes after the last: a server never sends a seq twice.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10);
     rexrs::Event {
         name: "block_event".into(),
-        seq: 10,
+        seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         session_id: Some(SESSION.into()),
         payload: json!({"block_id":block,"creator_name":activity::TERMINAL,
             "name":"title_changed","payload":{"title":text,"owner":{"pid":pid}}}),

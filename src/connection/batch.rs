@@ -133,7 +133,7 @@ pub(super) async fn query_activity(
             let ((block, name), text) = next(&mut pending, control, shared, state, events).await?;
             let reply = match text
                 .as_deref()
-                .map(transport::detached_result::<Value>)
+                .map(transport::detached_result_with_seq::<Value>)
                 .transpose()
             {
                 Err(rexrs::Error::Api(_)) => None,
@@ -142,21 +142,37 @@ pub(super) async fn query_activity(
             if invalidated(state, events, &session, block) {
                 continue;
             }
-            match (name, reply) {
-                ("program_status", reply) => {
-                    status_sweep::record(shared, state, &session, block, reply, &HashSet::new())
-                }
-                ("title", Some(v)) => {
-                    shared.block_event(&session, block.clone(), activity::parse_title(&v))
-                }
-                ("process", Some(v)) => shared.update(|m| {
-                    m.apply_block_event(&session, block.clone(), activity::parse_process(&v))
-                }),
-                _ => {}
-            }
+            record(shared, state, &session, block, name, reply);
         }
     }
     Ok(())
+}
+
+/// Take a selected pane's `program_status`, `title` or `process` read in Rex's order
+/// ([`report_seq`]): the reports queued behind it are handled after it, and only those
+/// newer than the read apply.
+pub(super) fn record(
+    shared: &Shared,
+    state: &mut ControlState,
+    session: &str,
+    block: &str,
+    name: &str,
+    reply: Option<rexrs::Reply<Value>>,
+) {
+    if name == "program_status" {
+        return status_sweep::record(shared, state, session, block, reply);
+    }
+    let Some(reply) = reply else {
+        return;
+    };
+    let seqs = state.report_seqs.entry(block.into()).or_default();
+    if name == "title" && seqs.title(reply.seq) {
+        shared.block_event(session, block.into(), activity::parse_title(&reply.value));
+    } else if name == "process" && seqs.process(reply.seq) {
+        shared.update(|m| {
+            m.apply_block_event(session, block.into(), activity::parse_process(&reply.value))
+        });
+    }
 }
 
 pub(super) async fn declare_themes(

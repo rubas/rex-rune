@@ -55,27 +55,28 @@ pub(super) fn coverage(shared: &Shared, state: &ControlState, reading: bool) {
     }
 }
 
+/// Take a status read in Rex's order ([`super::report_seq`]): reports newer than the
+/// read stay, and a reply that arrives behind them never brings back what they removed.
 pub(super) fn record(
     shared: &Shared,
     state: &mut ControlState,
     session: &str,
     block: &str,
-    reply: Option<Value>,
-    removed: &std::collections::HashSet<String>,
+    reply: Option<rexrs::Reply<Value>>,
 ) {
     let Some(reply) = reply else {
         state.status_failed.insert(block.into());
         return;
     };
-    let mut records = activity::parse_status(&reply);
-    // Removed live while this read was out: the reply is older than the removal.
-    records.retain(|(id, _)| !removed.contains(id));
+    let read = activity::parse_status(&reply.value);
+    let seqs = state.report_seqs.entry(block.into()).or_default();
     // Most panes report nothing: don't wake the app to tell it so.
     {
         let mut model = shared.model.lock().expect("host model");
-        if records.is_empty() && !model.activity.contains_key(block) {
+        if read.is_empty() && !model.activity.contains_key(block) {
             // The pane had reported nothing, and that is now known: its first report
             // will be a state this client watched begin.
+            seqs.status(reply.seq, &mut Default::default(), read);
             model.status_read.insert(block.into());
             return;
         }
@@ -93,30 +94,12 @@ pub(super) fn record(
         m.status_read.insert(block.into());
         // Same snapshot semantics as the selected-session query. These are old reports,
         // not live news: no notification or unseen-Done receipt is invented here.
-        let records = merge(m.activity.remove(block), records);
+        let mut records = m.activity.remove(block).unwrap_or_default();
+        seqs.status(reply.seq, &mut records, read);
         if !records.is_empty() {
             m.activity.insert(block.into(), records);
         }
     });
-}
-
-/// A block's records after a status read. The read replaces what was known, except a
-/// record that arrived live on this connection: that report is at least as new as the
-/// read, and it is news. A background session's layout and status are read moments
-/// apart, so without this a report made just after connecting could be overwritten as
-/// old before the app had seen it, and its notification lost.
-fn merge(
-    known: Option<std::collections::BTreeMap<String, activity::StatusRecord>>,
-    read: Vec<(String, activity::StatusRecord)>,
-) -> std::collections::BTreeMap<String, activity::StatusRecord> {
-    let mut records: std::collections::BTreeMap<_, _> = read.into_iter().collect();
-    records.extend(
-        known
-            .into_iter()
-            .flatten()
-            .filter(|(_, record)| record.live),
-    );
-    records
 }
 
 /// Background reads in flight at once, layout reads included (at most one of those).
@@ -175,7 +158,7 @@ impl Reader {
     /// The first read to answer or to run out of time. Cancel-safe: a read is taken out
     /// only in the poll that returns it. The control socket keeps receiving in the host
     /// loop meanwhile.
-    pub async fn finished(&mut self) -> (String, String, Option<Value>) {
+    pub async fn finished(&mut self) -> (String, String, Option<rexrs::Reply<Value>>) {
         use std::{future::Future, pin::Pin, task::Poll};
         if self.reads.is_empty() {
             return std::future::pending().await;
@@ -194,65 +177,20 @@ impl Reader {
         })
         .await;
         let read = self.reads.remove(index);
-        let payload = text
+        let reply = text
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .filter(|v| v["error"].is_null() && v["payload"].is_object())
-            .map(|mut v| v["payload"].take());
-        (read.session, read.block, payload)
+            .map(|mut v| rexrs::Reply {
+                seq: v["seq"].as_u64().unwrap_or_default(),
+                value: v["payload"].take(),
+            });
+        (read.session, read.block, reply)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use activity::{ProgramState, StatusRecord};
-
-    fn record(state: ProgramState, live: bool) -> StatusRecord {
-        StatusRecord {
-            state,
-            live,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_read_replaces_old_records_but_never_a_live_report() {
-        let known = [
-            ("agent".to_owned(), record(ProgramState::Blocked, true)),
-            ("stale".to_owned(), record(ProgramState::Working, false)),
-        ]
-        .into_iter()
-        .collect();
-        let read = vec![
-            // The server's answer for the live record is no newer than the report itself.
-            ("agent".to_owned(), record(ProgramState::Working, false)),
-            ("other".to_owned(), record(ProgramState::Error, false)),
-        ];
-        let merged = merge(Some(known), read);
-        assert_eq!(
-            merged.len(),
-            2,
-            "the old record the server no longer has is gone"
-        );
-        assert_eq!(merged["agent"].state, ProgramState::Blocked);
-        assert!(
-            merged["agent"].live,
-            "still news for the app to notify about"
-        );
-        assert_eq!(merged["other"].state, ProgramState::Error);
-        assert!(!merged["other"].live);
-        // Nothing known: the read is taken as it is. Nothing read: only live reports stay.
-        let read = vec![("a".to_owned(), record(ProgramState::Done, false))];
-        assert_eq!(merge(None, read)["a"].state, ProgramState::Done);
-        let live = [("a".to_owned(), record(ProgramState::Blocked, true))]
-            .into_iter()
-            .collect();
-        assert_eq!(merge(Some(live), vec![]).len(), 1);
-        let old = [("a".to_owned(), record(ProgramState::Blocked, false))]
-            .into_iter()
-            .collect();
-        assert!(merge(Some(old), vec![]).is_empty());
-    }
 
     #[tokio::test]
     async fn a_silent_read_expires_and_a_late_reply_has_no_receiver() {
@@ -305,7 +243,7 @@ mod tests {
         c.send(answer("c")).unwrap();
         let (_, block, reply) = reader.finished().await;
         assert_eq!(block, "c");
-        assert_eq!(reply.unwrap()["records"][0]["id"], "c");
+        assert_eq!(reply.unwrap().value["records"][0]["id"], "c");
         senders.remove(0).send(answer("a")).unwrap();
         assert_eq!(reader.finished().await.1, "a");
         assert_eq!(reader.in_flight(), 1);
@@ -363,7 +301,7 @@ mod tests {
         .unwrap();
         let (session, block, reply) = reader.finished().await;
         assert_eq!((session.as_str(), block.as_str()), ("s2", "b3"));
-        assert_eq!(reply.unwrap()["records"][0]["id"], "ok");
+        assert_eq!(reply.unwrap().value["records"][0]["id"], "ok");
         assert_eq!(reader.in_flight(), 0);
     }
 }
