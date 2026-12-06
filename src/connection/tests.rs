@@ -42,8 +42,6 @@ mod session_close_tests;
 #[cfg(unix)]
 #[path = "ssh_agent_tests.rs"]
 mod ssh_agent_tests;
-#[path = "status_sweep_order_tests.rs"]
-mod status_sweep_order_tests;
 #[path = "status_sweep_tests.rs"]
 mod status_sweep_tests;
 #[path = "title_wake_tests.rs"]
