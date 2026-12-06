@@ -418,6 +418,18 @@ fn the_empty_workspace_names_the_switchers_key_only_while_it_has_one() {
         rt.frame(1. / 60.);
     };
     position(&mut rt, rex_rune::settings::TabPosition::ByState);
+    // With no terminal on any machine it offers one here, and nothing else.
+    assert!(shown(&rt, "No terminals open"));
+    assert!(shown(&rt, "Start one on test-0."));
+    assert_eq!(element_text(&rt, "empty-action"), ["New terminal"]);
+    // With one, it asks for it, and the same key finds it.
+    rt.update(|s, _| {
+        let view = json!({"session_id":"a","revision":1,"windows":[
+            {"window_id":"window:a-0","label":"Shell","layers":[]}]});
+        let view = serde_json::from_value(view).unwrap();
+        s.hosts[0].model.views.insert("a".into(), view);
+    });
+    rt.frame(1. / 60.);
     assert!(shown(&rt, "Choose a terminal"));
     assert!(shown(
         &rt,

@@ -232,6 +232,7 @@ impl Workspace {
         self.clear_focus_history_walk();
         self.exit_copy_mode();
         self.cancel_rearrange();
+        let aim = super::terminal_list::Row::aimed(&visit);
         self.navigation.serial += 1;
         let now = Instant::now();
         self.navigation.pending = Some(Pending {
@@ -246,6 +247,7 @@ impl Workspace {
         } else {
             self.dispatch_navigation(tx);
         }
+        self.aim_screen(aim);
     }
 
     fn dispatch_navigation(&mut self, tx: &mut Tx) {

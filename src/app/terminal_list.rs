@@ -16,6 +16,7 @@ use super::{
     widgets::glyph,
     workspace::Workspace,
 };
+use super::{navigation::Visit, workspace::HostId};
 use rex_rune::connection::{HostCommand, activity::TerminalProgress};
 use rune::{Cursor, El, PointerButton, Span, Tx, col, el, row, text};
 use std::{borrow::Cow, ops::Range, time::Instant};
@@ -64,12 +65,7 @@ pub fn list(s: &Workspace, now: Instant) -> (El, f32, El) {
                 None => header(header_key, section.label()),
             });
         height += HEADER_ROW;
-        // Folded, a section keeps the terminal on screen, so the list never loses it.
-        let folded = unfolded(s, section) == Some(false);
-        for listed in rows
-            .iter()
-            .filter(|l| !folded || s.tab_in_front(l.host, &l.terminal.session, &l.terminal.window))
-        {
+        for listed in rows.iter().filter(|l| s.row_shown(section, l)) {
             group = group.child(terminal_row(s, listed, section));
             height += TERMINAL_GAP + TERMINAL_ROW;
         }
@@ -503,5 +499,170 @@ impl Workspace {
             })
             .collect();
         matching::rank_in_groups(rows)
+    }
+}
+
+/// A row of the list by state: a host's tab, and the session that holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub host: HostId,
+    pub session: String,
+    pub window: String,
+}
+
+impl Row {
+    /// The terminal `visit` takes the screen to, when it names one.
+    pub(super) fn aimed(visit: &Visit) -> Option<Self> {
+        Some(Row {
+            host: visit.host,
+            session: visit.session.clone(),
+            window: visit.window.clone()?,
+        })
+    }
+}
+
+/// The terminal on screen in the list by state, or the one a navigation is taking the screen
+/// to, with the list's rows as they last stood around it.
+#[derive(Clone, Debug)]
+pub struct ScreenTerminal {
+    pub at: Row,
+    pub rows: Vec<Row>,
+}
+
+impl ScreenTerminal {
+    /// Where the screen goes when this terminal closes, as a browser's does when its tab
+    /// closes: the row below it in the list, else the row above, of those `rows` still lists;
+    /// else the list's first row.
+    fn next(&self, rows: &[Row]) -> Option<Row> {
+        let still = |old: &Row| {
+            rows.iter()
+                .find(|r| r.host == old.host && r.window == old.window)
+        };
+        let here = self.rows.iter().position(|r| r == &self.at);
+        let (above, below) = match here {
+            Some(i) => (&self.rows[..i], &self.rows[i + 1..]),
+            None => (&[][..], &[][..]),
+        };
+        below
+            .iter()
+            .chain(above.iter().rev())
+            .find_map(still)
+            .or(rows.first())
+            .cloned()
+    }
+}
+
+impl Workspace {
+    /// Whether the list shows `listed` under `section`: every row, except that a folded
+    /// section shows only the terminal on screen, so the list never loses it.
+    fn row_shown(&self, section: Section, listed: &Listed) -> bool {
+        unfolded(self, section) != Some(false)
+            || self.tab_in_front(
+                listed.host,
+                &listed.terminal.session,
+                &listed.terminal.window,
+            )
+    }
+
+    /// The list's rows in the order it shows them.
+    pub(super) fn shown_rows(&self, now: Instant) -> Vec<Row> {
+        self.terminals_by_state(now)
+            .into_iter()
+            .flat_map(|(section, rows)| {
+                rows.into_iter()
+                    .filter(move |l| self.row_shown(section, l))
+                    .map(|l| Row {
+                        host: self.hosts[l.host].id,
+                        session: l.terminal.session,
+                        window: l.terminal.window,
+                    })
+            })
+            .collect()
+    }
+
+    /// The terminal on screen: the active host's tab in its selected session.
+    pub(super) fn row_on_screen(&self) -> Option<Row> {
+        let model = self.model();
+        let session = model.selected.as_ref().filter(|_| model.connected)?;
+        Some(Row {
+            host: self.hosts[self.active].id,
+            session: session.clone(),
+            window: model.active_window_id(session)?.to_owned(),
+        })
+    }
+
+    /// Whether its host says `row`'s tab is gone: the host was removed, or it is connected and
+    /// lists the tab in no session, with the tab's session gone or its layout read. An offline
+    /// host, or a layout not read yet, can't say. A tab that moved to another session is there.
+    fn row_closed(&self, row: &Row) -> bool {
+        let Some(index) = self.host_index(row.host) else {
+            return true;
+        };
+        let model = &self.hosts[index].model;
+        let listed = model.views.values().any(|view| {
+            view.windows
+                .iter()
+                .any(|w| w.window_id.as_deref() == Some(row.window.as_str()))
+        });
+        model.connected
+            && !listed
+            && (model.views.contains_key(&row.session)
+                || !model.sessions.iter().any(|s| s.session_id == row.session))
+    }
+
+    /// The person picked what the screen shows: `at`, or nothing yet. A close passes the screen
+    /// on from there.
+    pub(super) fn aim_screen(&mut self, at: Option<Row>) {
+        self.screen_terminal = at.map(|at| ScreenTerminal {
+            at,
+            rows: self.listed_rows(),
+        });
+    }
+
+    /// The list's rows while the sidebar lists terminals by state; none otherwise.
+    fn listed_rows(&self) -> Vec<Row> {
+        if self.terminal_list() {
+            self.shown_rows(Instant::now())
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// After a host's update. In the list by state, when the person's terminal has closed, by
+    /// them, another client or its program, the screen goes to the row below it, else the row
+    /// above ([`ScreenTerminal::next`]), wherever that terminal runs, and never rests on the
+    /// empty session it leaves. Sessions stay as they are: this closes nothing. Top and Sidebar
+    /// only keep track, so switching to By state starts from the terminal on screen.
+    pub(super) fn follow_screen(&mut self, tx: &mut Tx) {
+        let rows = self.listed_rows();
+        // A navigation under way aimed the screen at its terminal.
+        let aim = match &self.navigation.pending {
+            Some(p) => Row::aimed(&p.visit),
+            None => self.row_on_screen(),
+        };
+        if self.terminal_list()
+            && let Some(last) = &self.screen_terminal
+            && aim.as_ref() != Some(&last.at)
+        {
+            let next = self
+                .row_closed(&last.at)
+                .then(|| last.next(&rows))
+                .flatten();
+            match next {
+                Some(next) if aim.as_ref() != Some(&next) => {
+                    if let Some(index) = self.host_index(next.host) {
+                        // The navigation aims the screen at it.
+                        self.select_window(index, next.session, next.window, tx);
+                        return;
+                    }
+                }
+                // Nothing on screen: the person's terminal stays theirs until its host says
+                // it closed and the list has a row to go to. A navigation refused because its
+                // terminal closed can arrive before the layout that shows the close.
+                None if aim.is_none() => return,
+                _ => {}
+            }
+        }
+        self.screen_terminal = aim.map(|at| ScreenTerminal { at, rows });
     }
 }

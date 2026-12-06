@@ -820,6 +820,25 @@ fn empty(s: &Workspace) -> El {
             "Retry connection",
             Intent::Retry,
         )
+    } else if s.terminal_list() {
+        // The list by state never shows a session, so neither does this: with terminals on
+        // some machine it asks for one, and with none it offers one here. An empty session
+        // stays on its host as it is.
+        let (title, detail) = if s.terminals_by_state(std::time::Instant::now()).is_empty() {
+            (
+                "No terminals open",
+                format!("Start one on {}.", s.settings.hosts[s.active].label),
+            )
+        } else {
+            (
+                "Choose a terminal",
+                match s.shortcut_detail("session.switch", &serde_json::Value::Null) {
+                    keys if keys.is_empty() => "Select a terminal in the sidebar.".into(),
+                    keys => format!("Select a terminal in the sidebar or press {keys}."),
+                },
+            )
+        };
+        (title, detail, "New terminal", Intent::NewSession)
     } else if model.selected.is_some() {
         (
             "This session has no tabs",
@@ -835,17 +854,11 @@ fn empty(s: &Workspace) -> El {
             Intent::NewSession,
         )
     } else {
-        // The list by state lists terminals, and the key finds one there.
-        let (title, what) = if s.terminal_list() {
-            ("Choose a terminal", "a terminal")
-        } else {
-            ("Choose a session", "a session")
-        };
         (
-            title,
+            "Choose a session",
             match s.shortcut_detail("session.switch", &serde_json::Value::Null) {
-                keys if keys.is_empty() => format!("Select {what} in the sidebar."),
-                keys => format!("Select {what} in the sidebar or press {keys}."),
+                keys if keys.is_empty() => "Select a session in the sidebar.".into(),
+                keys => format!("Select a session in the sidebar or press {keys}."),
             },
             "New session",
             Intent::NewSession,
@@ -919,16 +932,20 @@ fn empty(s: &Workspace) -> El {
                     )
                     .preserve_focus_on_press(true),
                 )
-                .children((model.connected && model.selected.is_some()).then(|| {
-                    pill(
-                        "empty-close-session",
-                        "Close session",
-                        Pill::Neutral,
-                        32.,
-                        Workspace::close_session_on_screen,
-                    )
-                    .preserve_focus_on_press(true)
-                })),
+                .children(
+                    (!s.terminal_list() && model.connected && model.selected.is_some()).then(
+                        || {
+                            pill(
+                                "empty-close-session",
+                                "Close session",
+                                Pill::Neutral,
+                                32.,
+                                Workspace::close_session_on_screen,
+                            )
+                            .preserve_focus_on_press(true)
+                        },
+                    ),
+                ),
         )
         .child(setup),
     )
