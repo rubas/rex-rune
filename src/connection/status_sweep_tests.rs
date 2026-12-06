@@ -1,12 +1,16 @@
 use super::*;
 
-fn terminal_view(session: &str, blocks: &[&str]) -> Value {
+pub(super) fn terminal_view(session: &str, blocks: &[&str]) -> Value {
     json!({"session_id":session,"revision":1,"windows":[{"window_id":format!("{session}/tab"),
         "layers":[{"kind":"tiled","blocks":blocks.iter().map(|b| json!({
             "block_id":b,"creator_name":activity::TERMINAL
         })).collect::<Vec<_>>()}]}]})
 }
-async fn status(ws: &mut WebSocketStream<TcpStream>, session: &str, block: &str) -> Value {
+pub(super) async fn status(
+    ws: &mut WebSocketStream<TcpStream>,
+    session: &str,
+    block: &str,
+) -> Value {
     let request = next(ws).await;
     assert_eq!(
         request["method"],
@@ -28,7 +32,7 @@ async fn old_status(ws: &mut WebSocketStream<TcpStream>, session: &str, block: &
     )
     .await;
 }
-async fn metadata(ws: &mut WebSocketStream<TcpStream>, block: &str) {
+pub(super) async fn metadata(ws: &mut WebSocketStream<TcpStream>, block: &str) {
     for method in ["title", "process"] {
         let request = next(ws).await;
         assert_eq!(
@@ -253,7 +257,13 @@ async fn sweep_new_panes_and_sessions_join_once_and_reconnect_restarts_one_pass(
     server.await.unwrap();
 }
 
-fn block_event(seq: u64, session: &str, block: &str, name: &str, payload: Value) -> Value {
+pub(super) fn block_event(
+    seq: u64,
+    session: &str,
+    block: &str,
+    name: &str,
+    payload: Value,
+) -> Value {
     json!({"type":"event","seq":seq,"payload":{"type":"session_event","payload":{
         "session_id":session,"event":{"type":"block_event","payload":{"block_id":block,
             "creator_name":activity::TERMINAL,"name":name,"payload":payload}}}}})
