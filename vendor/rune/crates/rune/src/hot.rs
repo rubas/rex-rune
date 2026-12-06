@@ -128,10 +128,11 @@ pub(crate) use patched_or_original;
 /// `--snap-on-patch` for a window from `rune::run`, `App::run`, `run_windows*`,
 /// `WindowSpec::from_app` or `App::window`: the same typed `Runtime<S>` a native window
 /// builds, so its view and callbacks patch the way they do on screen.
-pub(crate) fn snap_window<S: 'static>(app: crate::App<S>, args: Args) {
+pub(crate) fn snap_window<S: 'static>(app: crate::App<S>, args: Args) -> Result<(), String> {
     crate::credentials::note_headless_runtime();
-    let (spec, state, _, runtime) = app.into_parts(args.scene.as_deref());
+    let (spec, state, _, runtime) = app.try_into_parts(args.scene.as_deref())?;
     headless(&spec, state, args, runtime);
+    Ok(())
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -322,7 +323,7 @@ fn control_input_core(core: &mut RuntimeCore, app: &mut dyn AppDriver, command: 
 /// `{"id":3,"pause":true}`, `{"id":4,"step":0.05}`, or `{"id":5,"quit":true}`.
 /// Every request and patch publishes a PNG + JSON tree, then a flushed completion marker.
 #[inline]
-fn headless<S: 'static>(spec: &AppSpec<S>, state: S, args: Args, mut runtime: crate::app::RuntimeConfig<S>) {
+fn headless<S: 'static>(spec: &AppSpec<S>, state: Box<S>, args: Args, mut runtime: crate::app::RuntimeConfig<S>) {
     assert!(enabled(), "--snap-on-patch requires --hot or RUNE_HOT=1 (use scripts/rune-dev)");
     runtime.respect_user_font_smoothing = false;
     if let Some(mode) = args.font_smoothing { runtime.font_smoothing = mode; }

@@ -102,7 +102,7 @@ pub use rest::register_thread_rest_hook;
 mod scroll;
 pub(crate) mod selection;
 pub(crate) mod shared_state;
-pub(crate) use shared_state::{HostRuntime, SharedState, SharedWindowDefaults, shared_runtime_for_spec};
+pub(crate) use shared_state::{HeadlessLifecycle, HostRuntime, SharedState, SharedWindowDefaults, shared_runtime_for_spec};
 pub(crate) mod subtree_capture;
 mod system_settings;
 mod text_fill;
@@ -189,7 +189,9 @@ pub use scroll::watch::scroll_watch_state;
 pub(crate) use scroll::x::LINE_POINTS;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use scroll::trackpad::NATIVE_DEFAULT as NATIVE_TRACKPAD_MOMENTUM;
-pub(crate) use scroll::x::{SHIFT_TURNS_WHEEL, wheel_delta};
+#[cfg(test)]
+pub(crate) use scroll::x::wheel_delta;
+pub(crate) use scroll::x::{SHIFT_TURNS_WHEEL, wheel_delta_routed};
 use scroll::{
     bottom as scroll_bottom, edge as scroll_edge, mode as scroll_mode, nudge as scroll_nudge,
     offset as scroll_offset, requests, sticky, touch as scroll_touch,
@@ -203,8 +205,12 @@ use scroll::mode::ScrollMode;
 pub(crate) use selection::links::count_span_box_queries;
 pub(crate) use selection::links::origin as text_origin;
 pub(crate) use selection::selectable;
-pub use selection::selectable::{SelectedText, SelectionChange, TextSelection};
+pub use selection::selectable::{
+    SelectedText, SelectionChange, TextSelection, VirtualDocumentCopyRange, VirtualDocumentEndpoint,
+};
 pub use selection::field_lines::TextLine;
+pub(crate) use selection::highlight_reads::HighlightReadRequest;
+pub use selection::highlight_reads::{HighlightAnchor, HighlightLayout, HighlightLayoutBatch, HighlightLayoutQuery};
 pub use selection::image_menu::ImageMenu;
 pub use selection::text_marks::TextMark;
 use selection::{caret, click as input_click, links, select_all, text_marks};
@@ -220,9 +226,11 @@ use anchor::{anchor_ancestors, anchor_index, anchor_index_live, anchor_index_liv
 pub use cx::{Cx, Env, Waker, commit_generation};
 pub(crate) use cx::caret_of;
 use cx::COMMITS;
-pub use frame::scene_setup::{SceneClock, scene_clock, scene_focus, scene_hover};
-pub(crate) use frame::scene_setup::{SceneSetup, with_scene_clock, with_scene_setup};
-pub use elements::{ElementInfo, MatchedHandover, Pose, ResolvedTextStyle};
+pub use frame::scene_setup::{SceneClock, scene_clock, scene_focus, scene_hover, scene_window};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use frame::scene_setup::downcast_scene_windows;
+pub(crate) use frame::scene_setup::{SceneSetup, with_scene_clock, with_scene_setup, with_scene_setup_windows};
+pub use elements::{ClickError, ElementInfo, MatchedHandover, Pose, ResolvedTextStyle};
 pub use panic_recovery::{PanicPhase, PanicReport};
 pub use pick::{Pick, Picked};
 #[cfg(debug_assertions)]
@@ -266,6 +274,8 @@ mod drop_handles_tests;
 #[cfg(test)]
 mod drop_tests;
 #[cfg(test)]
+mod drop_text_tests;
+#[cfg(test)]
 mod elements_tests;
 #[cfg(test)]
 mod data_tests;
@@ -287,6 +297,8 @@ mod select_all_tests;
 mod selection_api_tests;
 #[cfg(test)]
 mod selection_enabled_tests;
+#[cfg(test)]
+mod trailing_space_tests;
 #[cfg(test)]
 mod anchored_grow_tests;
 #[cfg(test)]

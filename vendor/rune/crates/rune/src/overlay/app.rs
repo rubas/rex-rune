@@ -810,6 +810,15 @@ impl<T: 'static> Overlay<T> {
     pub(super) fn after_presented_new_turn(&mut self) { self.core.after_presented_new_turn(); }
     pub(super) fn poll_after_presented(&mut self) { with_app!(self, |core, app| core.poll_after_presented(&mut app)) }
     pub(super) fn on_layer_frames_done(&mut self, done_ids: &[u64]) { with_app!(self, |core, app| core.on_layer_frames_done(&mut app, done_ids)) }
+    pub(super) fn apply_wayland_presentation_outcomes(&mut self, outcomes: &[(u64, crate::PresentedOutcome)]) {
+        with_app!(self, |core, app| core.apply_wayland_presentation_outcomes(&mut app, outcomes))
+    }
+    pub(super) fn rearm_wayland_presentation_with(&mut self, request_feedback: impl FnOnce() -> Option<u64>) -> Option<u64> {
+        self.core.rearm_wayland_presentation_with(request_feedback)
+    }
+    pub(super) fn unchanged_frame_with_commit(&mut self, commit_layer: impl FnOnce(&mut OverlayCore)) -> bool {
+        with_app!(self, |core, app| core.unchanged_frame_with_commit(&mut app, true, commit_layer))
+    }
     pub(super) fn close_after_presented(&mut self) { with_app!(self, |core, app| core.close_after_presented(&mut app)) }
     pub(super) fn close_host(&mut self) { with_app!(self, |core, app| core.close_host(&mut app)) }
     pub(super) fn accent_changed(&mut self, accent: crate::SystemAccent) { self.core.accent_changed(self.rt.core_mut(), accent) }
@@ -921,6 +930,8 @@ impl<T: 'static> Overlay<T> {
     #[cfg(target_os = "macos")]
     pub(super) fn occluded(&mut self, occluded: bool) { with_app!(self, |core, app| core.occluded(&mut app, occluded)) }
     #[cfg(target_os = "macos")]
+    pub(super) fn occluded_at(&mut self, occluded: bool, now: Instant) { with_app!(self, |core, app| core.occluded_at(&mut app, occluded, now)) }
+    #[cfg(target_os = "macos")]
     pub(super) fn set_occluded(&mut self, occluded: bool) { with_app!(self, |core, app| core.set_occluded(&mut app, occluded)) }
     #[cfg(target_os = "macos")]
     pub(super) fn sync_occlusion(&mut self) { with_app!(self, |core, app| core.sync_occlusion(&mut app)) }
@@ -949,6 +960,9 @@ impl<T: 'static> Overlay<T> {
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
+#[cfg(all(test, unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[path = "clipboard_tests.rs"]
+mod clipboard_tests;
 #[cfg(test)]
 #[path = "primary_selection_tests.rs"]
 mod primary_selection_tests;

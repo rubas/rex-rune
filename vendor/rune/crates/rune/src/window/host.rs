@@ -119,6 +119,9 @@ pub(in crate::window) struct Host {
     pub(in crate::window) chores: super::win32::post_frame::Chores,
     /// Its close ends the app (`Windows::window_event`): the last window of a fast-exiting app.
     pub(in crate::window) ends_app: bool,
+    /// `on_close` already ran for a non-`keep_running` close (including a last-main-window close
+    /// kept visible for `on_quit_cleanup`), so `terminate` must not invoke `on_close` again.
+    pub(in crate::window) closed_for_quit_cleanup: bool,
     /// Whether a turn is inside `App::turn_scope` now.
     pub(in crate::window) turn: any_host::Turn,
     /// Its place among the windows receiving links (`App::on_open_url`) and files (`App::on_open_files`).
@@ -214,7 +217,8 @@ pub(in crate::window) struct Host {
 
 impl Host {
     /// Notes live user input reaching this window so an opt-in `App::ambient_fps` or
-    /// `App::unfocused_fps` cap lifts immediately on the next display refresh.
+    /// `App::unfocused_fps` cap lifts immediately on the next display refresh and active
+    /// `FrameEncoded::input_to_frame` consumers track per-window dispatch latency.
     pub(in crate::window) fn note_input(&mut self, at: Instant) {
         #[cfg(target_os = "macos")]
         if let Some(w) = &mut self.win
@@ -222,8 +226,21 @@ impl Host {
         {
             pacing.note_input(at);
         }
+        self.frame_reports.note_input_dispatch(at);
+    }
+
+    /// Calls [`Self::note_input`] with `crate::time::now()` only when macOS display pacing or an
+    /// active frame-report consumer needs the timestamp (avoiding extra clock reads when off).
+    pub(in crate::window) fn note_input_now(&mut self) {
+        #[cfg(target_os = "macos")]
+        let needs_pacing = self.win.as_ref().is_some_and(|w| w.native.pacing.is_some());
         #[cfg(not(target_os = "macos"))]
-        let _ = at;
+        let needs_pacing = false;
+        if needs_pacing || self.frame_reports.wants_input_clock() {
+            self.note_input(crate::time::now());
+        } else {
+            self.frame_reports.clear_input();
+        }
     }
 
     /// Tells the runtime where the window's content is on screen, drawing a frame when that

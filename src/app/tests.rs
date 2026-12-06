@@ -40,6 +40,8 @@ mod font_settings_tests;
 mod header_fading_tests;
 #[path = "ime_tests.rs"]
 mod ime_tests;
+#[path = "independent_tab_tests.rs"]
+mod independent_tab_tests;
 #[path = "key_mode_tests.rs"]
 mod key_mode_tests;
 #[path = "menu_tests.rs"]

@@ -190,6 +190,7 @@ impl Host {
         self.app.rt_mut().cancel_timer_frame();
         self.app.popup_cancel(&mut self.popup);
         self.app.file_dialog_cancel(&mut self.file_dialog);
+        self.app.share_cancel();
         self.app.frame_capture_cancel(crate::CaptureError::DeviceLost);
         self.cancel_window_after_presented();
         self.app.rt_mut().cancel_pointer();
@@ -496,6 +497,8 @@ pub(in crate::window) fn classify_latched_wake_event(event: &crate::window::Wake
         WakeEvent::Focus(_)
         | WakeEvent::Position(_, _)
         | WakeEvent::LogicalPosition(_, _)
+        | WakeEvent::OuterFrame(_, _, _)
+        | WakeEvent::Zoom(_)
         | WakeEvent::Place(_, _)
         | WakeEvent::Level(_, _)
         | WakeEvent::ExcludeFromCapture(_, _)

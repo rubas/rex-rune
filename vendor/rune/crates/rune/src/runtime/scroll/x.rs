@@ -391,16 +391,23 @@ impl WheelLock {
     fn lost(&mut self, pending: Option<Attempt>) { self.restart(pending); self.vertical = None; }
 }
 
-/// A wheel event's delta in points, positive moving content right and down. With Shift, a delta
-/// with no horizontal part turns horizontal, as browsers and Windows and Linux apps do for a
-/// mouse wheel. macOS turns it itself (`shift` is false there), and a delta that already has a
-/// horizontal part was turned by the system or comes from a trackpad.
-pub(crate) fn wheel_delta(delta: winit::event::MouseScrollDelta, scale: f32, shift: bool, line_points: f32) -> (f32, f32) {
+/// A wheel event's routed `(dx, dy, unrouted_dy)` in points, positive moving content right and
+/// down. With Shift, a delta with no horizontal part turns horizontal (returning the pre-shift
+/// vertical delta when non-zero), as browsers and Windows and Linux apps do for a mouse wheel.
+/// macOS turns it itself (`shift` is false there), and a delta that already has a horizontal part
+/// was turned by the system or comes from a trackpad.
+pub(crate) fn wheel_delta_routed(delta: winit::event::MouseScrollDelta, scale: f32, shift: bool, line_points: f32) -> (f32, f32, Option<f32>) {
     let (dx, dy) = match delta {
         winit::event::MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale, p.y as f32 / scale),
         winit::event::MouseScrollDelta::LineDelta(x, y) => (x * line_points, y * line_points),
     };
-    if shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) }
+    if shift && dx == 0.0 { (dy, 0.0, (dy != 0.0).then_some(dy)) } else { (dx, dy, None) }
+}
+
+#[cfg(test)]
+pub(crate) fn wheel_delta(delta: winit::event::MouseScrollDelta, scale: f32, shift: bool, line_points: f32) -> (f32, f32) {
+    let (dx, dy, _) = wheel_delta_routed(delta, scale, shift, line_points);
+    (dx, dy)
 }
 
 // Chromium 152: ui/events/event.cc (kWheelDelta on Linux), ui/events/x/events_x_utils.cc
@@ -409,29 +416,46 @@ pub(crate) fn wheel_delta(delta: winit::event::MouseScrollDelta, scale: f32, shi
 #[cfg(any(not(target_os = "windows"), test))]
 pub(crate) const LINE_POINTS: f32 = if cfg!(target_os = "linux") { 120.0 } else { 40.0 };
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 impl RuntimeCore {
-    #[allow(unsafe_code)]
-    pub(crate) fn windows_wheel_points(&self, delta: winit::event::MouseScrollDelta, shift: bool) -> f32 {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES};
-        let winit::event::MouseScrollDelta::LineDelta(x, y) = delta else { return 0.0 };
+    /// Resolves Windows `LineDelta` points per notch from an `SPI_GETWHEELSCROLLLINES` /
+    /// `SPI_GETWHEELSCROLLCHARS` `count`: `(routed_points, vertical_points, page)`.
+    pub(crate) fn resolve_windows_wheel_points(&self, delta: winit::event::MouseScrollDelta, count: u32, shift: bool) -> (f32, f32, bool) {
+        let winit::event::MouseScrollDelta::LineDelta(x, y) = delta else { return (0.0, 0.0, false) };
         let horizontal = x != 0.0;
-        let (setting, default) = if horizontal { (SPI_GETWHEELSCROLLCHARS, 1u32) } else { (SPI_GETWHEELSCROLLLINES, 3u32) };
-        let mut count = default;
-        // SAFETY: both SPI queries write one UINT. Read per event so Settings changes apply immediately.
-        if unsafe { SystemParametersInfoW(setting, 0, (&raw mut count).cast(), 0) } == 0 { count = default; }
         // Chromium 152: ui/events/blink/web_input_event_builders_win.cc, WebMouseWheelEventBuilder.
         const POINTS_PER_SCROLL_LINE: f32 = 100.0 / 3.0;
         if !horizontal && count == u32::MAX {
             // WHEEL_PAGESCROLL: cc/input/input_handler.cc, ResolveScrollGranularityToPixels,
             // uses the smaller of the scroller and the window. Clamp after applying the ticks.
-            const PAGE_FRACTION: f32 = 0.875;
-            let viewport = self.pointer().and_then(|(x, y)| self.scroll_at_axis(x, y, shift))
-                .and_then(|id| self.tree.node_index.get(&id)).map(|&i| self.tree.nodes[i].local);
-            let (window, scroller) = if shift { (self.viewport.0, viewport.map(|r| r.w)) } else { (self.viewport.1, viewport.map(|r| r.h)) };
-            let page = scroller.unwrap_or(window).min(window) * self.zoom() * PAGE_FRACTION;
-            if y == 0.0 { 0.0 } else { page.max(1.0 / y.abs()) }
-        } else { count as f32 * POINTS_PER_SCROLL_LINE }
+            let page_for = |horiz: bool| {
+                const PAGE_FRACTION: f32 = 0.875;
+                let viewport = self.pointer().and_then(|(px, py)| self.scroll_at_axis(px, py, horiz))
+                    .and_then(|id| self.tree.node_index.get(&id)).map(|&i| self.tree.nodes[i].local);
+                let (window, scroller) = if horiz { (self.viewport.0, viewport.map(|r| r.w)) } else { (self.viewport.1, viewport.map(|r| r.h)) };
+                let page = scroller.unwrap_or(window).min(window) * self.zoom() * PAGE_FRACTION;
+                if y == 0.0 { 0.0 } else { page.max(1.0 / y.abs()) }
+            };
+            let v_points = page_for(false);
+            (if shift { page_for(true) } else { v_points }, v_points, true)
+        } else {
+            let pts = count as f32 * POINTS_PER_SCROLL_LINE;
+            (pts, pts, false)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl RuntimeCore {
+    #[allow(unsafe_code)]
+    pub(crate) fn windows_wheel_points(&self, delta: winit::event::MouseScrollDelta, shift: bool) -> (f32, f32, bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES};
+        let winit::event::MouseScrollDelta::LineDelta(x, _) = delta else { return (0.0, 0.0, false) };
+        let (setting, default) = if x != 0.0 { (SPI_GETWHEELSCROLLCHARS, 1u32) } else { (SPI_GETWHEELSCROLLLINES, 3u32) };
+        let mut count = default;
+        // SAFETY: both SPI queries write one UINT. Read per event so Settings changes apply immediately.
+        if unsafe { SystemParametersInfoW(setting, 0, (&raw mut count).cast(), 0) } == 0 { count = default; }
+        self.resolve_windows_wheel_points(delta, count, shift)
     }
 }
 
@@ -729,14 +753,10 @@ impl RuntimeCore {
 
     /// `Tx::scroll_into_view` on x: scrolls the nearest horizontal viewport around row `key`
     /// (within `scope`, when given) just far enough to show it, leaving its `El::scroll_margin`.
-    pub(in crate::runtime) fn reveal_row_x(&mut self, app: &mut dyn AppDriver, scope: Option<&str>, key: &str, instant: bool) {
+    pub(in crate::runtime) fn reveal_row_x(&mut self, app: &mut dyn AppDriver, scope: Option<&str>, key: &str, highlight: Option<&str>, instant: bool) {
         for pass in 0..4 {
-            let geometry = self.live_named(scope, key)
-                .map(|i| (i, self.tree.nodes[i].target[0], self.tree.nodes[i].local.w))
-                .or_else(|| {
-                    let (i, [x0, _, x1, _]) = self.highlight_target_in(&self.tree.nodes, scope, key)?;
-                    (!self.subtree_exiting(i)).then_some((i, x0, (x1 - x0).max(0.0)))
-                })
+            let geometry = self.resolve_reveal_target(scope, key, highlight)
+                .map(|(i, [x0, _, x1, _], _)| (i, x0, (x1 - x0).max(0.0)))
                 .and_then(|(i, target_x, target_w)| {
                     let v = std::iter::successors(self.tree.nodes[i].parent, |&p| self.tree.nodes[p].parent)
                         .take_while(|&p| in_scope(&self.tree.nodes[p].path, scope))

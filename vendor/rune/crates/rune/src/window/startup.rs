@@ -133,6 +133,8 @@ pub(super) struct Windows {
     pub(super) focus_order: app_drag::FocusOrder,
     /// Closed overlay host slots available for reuse by subsequent overlays.
     pub(super) free_overlay_slots: Vec<usize>,
+    /// Bounded background cleanup phase controller (`App::on_quit_cleanup`).
+    pub(super) quit_cleanup: crate::quit::cleanup::CleanupDriver,
     /// Desktop dev-restart state handoff (`App::dev_state` + `RUNE_DEV_STATE_FILE`).
     #[cfg(all(debug_assertions, not(target_os = "android")))]
     pub(super) dev_state: Option<dev_state::DevStateBridge>,
@@ -259,6 +261,21 @@ impl Windows {
         }
     }
 
+    /// Drains any `Tx::focus_window(key)` requests queued this turn and activates the latest
+    /// matching live shown host via `Host::focus`.
+    pub(super) fn focus_requested(&mut self, event_loop: &ActiveEventLoop) {
+        if self.factory.is_some() { return; }
+        if let Some(slot) = app_events::focus_requested_host(
+            &mut self.hosts,
+            |h| h.take_pending_focus_window(),
+            |h| h.finished(),
+            |h| h.key(),
+            |h| h.focus(event_loop),
+        ) {
+            self.focus_order.promote(slot);
+        }
+    }
+
     pub(super) fn cleanup(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "macos")]
         if self.panic.is_panicking() {
@@ -266,17 +283,56 @@ impl Windows {
         }
         if !event_loop.exiting() {
             self.session_lock.poll(event_loop);
-            self.open_requested(event_loop);
-            self.connect_requested_overlays(event_loop);
+            if !self.quit_cleanup.is_active() {
+                self.open_requested(event_loop);
+                self.connect_requested_overlays(event_loop);
+            }
+            self.focus_requested(event_loop);
         }
         let _ = collect_startup_errors(&mut self.hosts, &mut self.any_shown, &mut self.startup_error);
         let ok = self.startup_error.is_none();
+        if let Some(pending) = crate::quit::cleanup::take_pending_quit()
+            && !event_loop.exiting()
+            && ok
+        {
+            self.begin_quit_cleanup(event_loop, pending.after, pending.reason, pending.terminate_open);
+        }
+        if self.quit_cleanup.is_active() {
+            self.focus_order.retain(|slot| {
+                self.hosts
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|h| !h.finished())
+            });
+            app_events::sync_quit_request_hooks(&self.hosts);
+            return;
+        }
+        if matches!(self.quit_cleanup.state, crate::quit::cleanup::CleanupState::Done { .. }) {
+            self.focus_order.retain(|slot| {
+                self.hosts
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|h| !h.finished())
+            });
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let fast_exit = ok && crate::quit::fast_exit_hook().is_some();
         #[cfg(target_arch = "wasm32")]
         let fast_exit = false;
         let exiting = event_loop.exiting();
         let no_main = !self.hosts.iter().flatten().any(|h| h.keeps_loop() && !h.finished());
+        if no_main && !exiting && ok && !app_events::collect_quit_cleanup_hooks(&self.hosts).0.is_empty() {
+            self.begin_quit_cleanup(event_loop, crate::quit::After::Exit, crate::QuitReason::User, true);
+            self.focus_order.retain(|slot| {
+                self.hosts
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|h| !h.finished())
+            });
+            app_events::sync_quit_request_hooks(&self.hosts);
+            return;
+        }
         if no_main && !exiting {
             #[cfg(all(debug_assertions, not(target_os = "android")))]
             if ok && self.dev_state.as_ref().is_some_and(|b| !b.saved_for_restart()) {

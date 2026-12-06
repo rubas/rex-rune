@@ -171,6 +171,11 @@ pub(crate) struct HostState {
     /// File dialog callbacks, by id, until their answer runs.
     pub(in crate::runtime) file_dialog_answers: Vec<(u64, crate::file_dialog::AnswerFn)>,
     pub(in crate::runtime) next_file_dialog: u64,
+    /// True when the embedding host presents share sheets itself rather than refusing them.
+    #[cfg_attr(not(any(test, target_os = "ios")), allow(dead_code))]
+    pub(crate) share_sheets: bool,
+    /// The system share sheet asked for (`Tx::share`) and not yet answered.
+    pub(crate) sharing: crate::share::Sharing,
     /// Pending frame capture requests and callbacks (`Tx::capture_frame`).
     pub(crate) frame_captures: crate::frame::capture::CaptureQueue,
     pub(crate) after_presented: crate::frame::after_presented::AfterPresentedQueue,
@@ -211,6 +216,9 @@ pub(crate) struct HostState {
     /// Shared secondary windows queued via [`Tx::open_shared_window`] waiting for the host to
     /// promote state and launch them.
     pub(crate) pending_shared_windows: Vec<crate::el::SharedWindowRequest>,
+    /// Latest cross-window activation request queued via [`Tx::focus_window`] with its monotonic
+    /// call order so requests across windows resolve last-call-wins.
+    pub(crate) pending_focus_window: Option<(std::num::NonZeroU64, String)>,
 }
 
 impl HostState {
@@ -299,6 +307,8 @@ impl HostState {
             file_dialog: Default::default(),
             file_dialog_answers: Vec::new(),
             next_file_dialog: 0,
+            share_sheets: false,
+            sharing: Default::default(),
             frame_captures: Default::default(),
             after_presented: Default::default(),
             subtree_captures: Default::default(),
@@ -318,6 +328,15 @@ impl HostState {
             keyboard_inset: 0.0,
             visual_viewport_y: None,
             pending_shared_windows: Vec::new(),
+            pending_focus_window: None,
+        }
+    }
+
+    /// Records a `Tx::focus_window` request when its monotonic `order` is at least as recent as
+    /// any currently latched request.
+    pub(crate) fn queue_focus_window(&mut self, order: std::num::NonZeroU64, key: String) {
+        if self.pending_focus_window.as_ref().is_none_or(|(prev, _)| order >= *prev) {
+            self.pending_focus_window = Some((order, key));
         }
     }
 

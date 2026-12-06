@@ -29,10 +29,11 @@ use crate::window::win32::covered_draw::CoveredDrawEvent;
 
 mod appearance;
 mod close;
+mod outer_frame;
 mod show;
 
 #[cfg(test)]
-pub(in crate::window) use close::should_park_released_gpu;
+pub(in crate::window) use close::{quit_cleanup_hook_core, should_defer_close_for_quit_cleanup, should_park_released_gpu};
 
 /// What `Host::shell` does with the pending shell, user-close, and minimize requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,10 +388,11 @@ impl Host {
     /// pop-up or file dialog (a tracking menu holds the event loop until it ends), and exits the
     /// event loop unless suppressed.
     pub(in crate::window::host) fn quit_from(&mut self, event_loop: &ActiveEventLoop, after: crate::quit::After) {
-        let suppress = crate::quit::start_programmatic_quit(after);
+        let exit_now = crate::quit::request_programmatic_quit(after);
         self.app.popup_cancel(&mut self.popup);
         self.app.file_dialog_cancel(&mut self.file_dialog);
-        if !suppress {
+        self.app.share_cancel();
+        if exit_now {
             event_loop.exit();
         }
     }
@@ -413,7 +415,7 @@ impl Host {
         }
         let clipboard = self.clipboard.receive_core(self.app.rt_mut());
         let captured = self.frame_capture.receive_core(self.app.rt_mut());
-        let answered = self.app.popup_answer(&mut self.popup) | self.file_dialog.answer_core(self.app.rt_mut());
+        let answered = self.app.popup_answer(&mut self.popup) | self.file_dialog.answer_core(self.app.rt_mut()) | self.app.rt_mut().take_share_answers();
         let (requests, had_updates, updated) = self.app.drain_window(&self.shortcuts, &mut self.menus);
         let changed = clipboard || captured || answered || updated || self.app.rt().drag_ends_pending() || self.app.rt().has_pending_frame_captures() || self.app.rt().has_pending_after_presented();
         // Only updates that changed nothing (`AppHandle::update_if`), or an empty startup drain
@@ -598,9 +600,10 @@ impl Host {
                 ShellCloseAction::Minimize => self.minimize(),
                 ShellCloseAction::None => {}
             }
-            if self.life.finished() || event_loop.exiting() {
+            if self.life.finished() || event_loop.exiting() || crate::quit::cleanup::has_pending_quit() {
                 self.app.popup_cancel(&mut self.popup);
                 self.app.file_dialog_cancel(&mut self.file_dialog);
+                self.app.share_cancel();
                 return;
             }
             if self.gpu_loss_failed() {
@@ -627,6 +630,7 @@ impl Host {
             let window = shown.map(|w| &w.window);
             if self.app.popup_open(&mut self.popup, window, paints) && let Some(w) = shown { w.request_redraw(); }
             if self.file_dialog.open_core(self.app.rt_mut(), window.map(|w| &**w)) && let Some(w) = shown { w.request_redraw(); }
+            if crate::share::show_in_window(self.app.rt_mut(), window.map(|w| &**w), || super::setup_waker(&self.shared)) && let Some(w) = shown { w.request_redraw(); }
             // A callback that ran (a menu that couldn't open) may have asked to close, quit or
             // minimize.
             if self.app.rt().shell_request.is_none()
@@ -720,6 +724,7 @@ impl Host {
     pub(in crate::window) fn rest_step(&mut self, event: RestEvent) {
         for effect in rest::step(&mut self.rest, event) {
             match effect {
+                RestEffect::TrimUnused => self.trim_unused(),
                 RestEffect::GiveBackUnused => self.give_back(false),
                 RestEffect::GiveBackAll => self.give_back(true),
             }
@@ -738,6 +743,13 @@ impl Host {
                 renderer.trim_uploads();
             }
         }
+    }
+
+    fn trim_unused(&mut self) {
+        if let Some((gpu, renderer)) = &mut self.gpu {
+            self.retire.give_back(gpu, renderer, self.app.rt_mut(), false, crate::time::now());
+        }
+        crate::window::rest::maybe_trim_heap();
     }
 
     fn give_back(&mut self, all: bool) {

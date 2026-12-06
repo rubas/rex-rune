@@ -198,8 +198,8 @@ impl Host {
         let app_id = app.app_id.take();
         let transient = std::mem::take(&mut app.transient);
         let (open_inactive, open_as, chrome, titlebar, resize_edges) = (app.open_inactive, app.open_as, app.chrome, app.titlebar, app.resize_edges);
-        let (on_close_request, on_quit_request, on_close, on_rest, on_reopen, on_power, on_quit) = (
-            app.on_close_request, app.on_quit_request, app.on_close, app.on_rest, app.on_reopen, app.on_power, app.on_quit,
+        let (on_close_request, on_quit_request, on_close, on_rest, on_reopen, on_power, on_quit, on_quit_cleanup, keep_visible_during_quit_cleanup) = (
+            app.on_close_request, app.on_quit_request, app.on_close, app.on_rest, app.on_reopen, app.on_power, app.on_quit, app.on_quit_cleanup, app.keep_visible_during_quit_cleanup,
         );
         let on_open_args = app.on_open_args.take();
         let on_spotlight_open = app.on_spotlight_open.take();
@@ -253,7 +253,10 @@ impl Host {
         rt.core_mut().set_window_key(Some(&key));
         rt.core_mut().set_resize_edges_config(resize_edges, options.borderless);
         rt.core_mut().set_trackpad_momentum(shared_defaults.trackpad_momentum.unwrap_or(crate::runtime::NATIVE_TRACKPAD_MOMENTUM));
-        if let Some(attach) = attach_playground { attach(&mut rt, playground, &spec, args.playground.clone(), args.variant.clone(), true); }
+        if let Some(attach) = attach_playground {
+            attach(&mut rt, playground, &spec, args.playground.clone(), args.variant.clone(), true)
+                .unwrap_or_else(|e| crate::tooling::die(&e));
+        }
         if let Some(seed) = layout_seed.clone() { rt.core_mut().offer_layout_seed(seed); }
         shared.core.connect(prepared.waker.clone());
         let shortcuts = crate::shortcuts::Guard::attach(&shared, prepared.waker.clone(), false, wayland);
@@ -273,7 +276,7 @@ impl Host {
         // while keeping the inherited copy installed on SharedState.
         let turn_scope = rt.take_turn_scope();
         let typed = Box::new(TypedWindowApp {
-            rt, shared, shared_waker: prepared.waker.clone(), shared_defaults: Some(shared_defaults), comp, on_frame_drawn, on_close_request, on_quit_request, on_close, on_rest, on_quit, on_reopen, on_power, on_open_args, on_spotlight_open, on_geometry, on_placement, turn_scope, turn_scope_key: None,
+            rt, shared, shared_waker: prepared.waker.clone(), shared_defaults: Some(shared_defaults), comp, on_frame_drawn, on_close_request, on_quit_request, on_close, on_rest, on_quit, on_quit_cleanup, keep_visible_during_quit_cleanup, on_reopen, on_power, on_open_args, on_spotlight_open, on_geometry, on_placement, turn_scope, turn_scope_key: None,
             keep_layout, kept_layout: layout_seed,
             #[cfg(all(debug_assertions, not(target_os = "android")))]
             dev_state,
@@ -411,9 +414,10 @@ impl Host {
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut frame_presented = crate::frame::presented::FramePresentReports::new(on_frame_presented, Some(native_handle.key()));
         let track_presented = frame_presented.wanted();
-        let frame_reports = crate::frame::encoded::FrameReports::with_presented_seq(
+        let frame_reports = crate::frame::encoded::FrameReports::with_observability(
             on_frame_encoded,
             track_presented || observability.wants_stages(),
+            observability.observation_slot(),
             Some(native_handle.key()),
         );
         app.rt_mut().set_subtree_capture_hosted(true);
@@ -495,6 +499,7 @@ impl Host {
         {
             native_handle.native.no_activate.store(windows_window.no_activate, Ordering::Release);
             native_handle.native.tool_window.store(windows_window.tool_window, Ordering::Release);
+            native_handle.native.skip_taskbar.store(windows_window.skip_taskbar, Ordering::Release);
         }
         let mut reopen = ReopenState::new(open_as);
         if let Some(saved) = initial_placement {
@@ -544,6 +549,7 @@ impl Host {
             #[cfg(target_os = "windows")]
             chores: Default::default(),
             ends_app: false,
+            closed_for_quit_cleanup: false,
             turn: any_host::Turn::Between,
             _incoming: incoming,
             release_gpu,

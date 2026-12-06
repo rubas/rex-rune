@@ -21,6 +21,19 @@ pub(in crate::runtime) struct HitState {
     /// This frame's drop targets: (node, visible rect in points, `hits.len()` before it). Kept
     /// apart from `hits`, so a drop zone doesn't cover the context menus and help under it.
     pub(in crate::runtime) drop_hits: Vec<(NodeId, [f32; 4], usize)>,
+    /// Lazily populated list of cursor candidates outside `hits` (disabled controls and
+    /// enabled handler-less elements with an explicit `El::cursor`), stored as
+    /// `(paint_rank, node_index, is_disabled_control)` in ascending paint order so
+    /// `cursor_target` never scans the whole tree on every `CursorMoved`.
+    disabled_cursor_cache: std::cell::RefCell<DisabledCursorCache>,
+}
+
+#[derive(Default)]
+struct DisabledCursorCache {
+    stamp: Option<(u64, u64, bool, usize)>,
+    entries: Vec<(u32, u32, bool)>,
+    #[cfg(test)]
+    rebuilds: usize,
 }
 
 impl HitState {
@@ -35,6 +48,7 @@ impl HitState {
             help_held: None,
             drop_hits: Vec::new(),
             overlay_hits: Vec::new(),
+            disabled_cursor_cache: std::cell::RefCell::new(DisabledCursorCache::default()),
         }
     }
 
@@ -231,6 +245,7 @@ impl RuntimeCore {
             window_x: x,
             window_y: y,
             pressing: self.pointer.any_button_down(),
+            touch: self.pointer.is_touch_input(),
         }
     }
 
@@ -539,14 +554,16 @@ impl RuntimeCore {
 
     /// The element under (x, y) that chooses the pointer's cursor: the topmost live, allowed hit
     /// target painted above any primary target that sets a cursor (itself or on an ancestor not
-    /// also enclosing the primary target), else the topmost primary target—or a live, visible
-    /// disabled control painted above it when [`Cx::disabled_cursor`] applies or the control sets
-    /// an explicit [`El::cursor`].
+    /// also enclosing the primary target), else the topmost primary target—overridden in paint
+    /// order by a live, visible disabled control (when [`Cx::disabled_cursor`] applies or the
+    /// control sets an explicit [`El::cursor`]) or, when a hit target lies beneath `(x, y)`, by an
+    /// enabled handler-less element with an explicit [`El::cursor`] painted above it.
     pub(in crate::runtime) fn cursor_target(&self, x: f32, y: f32) -> Option<usize> {
         if self.modal_blocking_point(x, y).is_some() { return None; }
         let primary = self.top_target(x, y);
         let shared_ancestor = |a: usize| primary.is_some_and(|p| self.node_holds(a, p));
         let mut hit_target = primary;
+        let mut base_hit: Option<usize> = None;
         for &(id, r) in self.hit.hits().iter().rev() {
             if !self.hit_contains(id, r, x, y) { continue; }
             let Some(&i) = self.tree.node_index.get(&id) else { continue };
@@ -562,8 +579,10 @@ impl RuntimeCore {
                 hit_target = Some(i);
                 break;
             }
+            base_hit = Some(i);
         }
-        if !self.tree.has_disabled
+        let min_hit = hit_target.or(base_hit);
+        if (!self.tree.has_disabled && (!self.tree.has_explicit_cursor || min_hit.is_none()))
             || !self.tree.built
             || self.paint.drawn.len() != self.tree.nodes.len()
             || self.paint.inh_scratch.len() != self.tree.nodes.len()
@@ -571,19 +590,79 @@ impl RuntimeCore {
             return hit_target;
         }
         let order = self.paint.layer_paint_order();
-        let count = if order.is_empty() { self.tree.nodes.len() } else { order.len() };
-        for k in (0..count).rev() {
-            let i = if order.is_empty() { k } else { order[k] };
+        let has_default = self.commit.defaults.disabled_cursor.is_some();
+        let stamp = (self.tree.nodes_gen(), self.commit.commit_gen(), has_default, order.len());
+        let needs_rebuild = {
+            let cache = self.hit.disabled_cursor_cache.borrow();
+            cache.stamp != Some(stamp)
+                || (!order.is_empty()
+                    && !cache.entries.iter().all(|&(k, i, _)| order.get(k as usize).copied() == Some(i as usize)))
+        };
+        if needs_rebuild {
+            let mut cache = self.hit.disabled_cursor_cache.borrow_mut();
+            cache.entries.clear();
+            let count = if order.is_empty() { self.tree.nodes.len() } else { order.len() };
+            for k in 0..count {
+                let i = if order.is_empty() { k } else { order[k] };
+                if self.tree.has_disabled && self.is_disabled_control(i) {
+                    let wants_default = has_default && !self.disabled_cursor_suppressed(i);
+                    let has_cursor = !wants_default
+                        && std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent)
+                            .filter(|&p| p == i || self.is_disabled_control(p))
+                            .any(|p| self.tree.nodes[p].handlers.cursor.is_some());
+                    if wants_default || has_cursor {
+                        cache.entries.push((k as u32, i as u32, true));
+                    }
+                } else if self.tree.has_explicit_cursor
+                    && Self::is_handlerless_explicit_cursor(&self.tree.nodes[i])
+                    && (!self.tree.has_disabled || !self.node_disabled(i))
+                {
+                    cache.entries.push((k as u32, i as u32, false));
+                }
+            }
+            cache.stamp = Some(stamp);
+            #[cfg(test)]
+            { cache.rebuilds += 1; }
+        }
+        let cache = self.hit.disabled_cursor_cache.borrow();
+        let mut ht_rank: Option<Option<usize>> = None;
+        let mut base_rank: Option<Option<usize>> = None;
+        for &(k, i, is_disabled) in cache.entries.iter().rev() {
+            let (k, i) = (k as usize, i as usize);
             if Some(i) == hit_target { break; }
-            if self.subtree_exiting(i) || !self.allowed(i) || !self.is_disabled_control(i) {
+            if order.is_empty() && hit_target.is_some_and(|ht| i <= ht) { break; }
+            if !is_disabled {
+                let Some(base) = min_hit else { continue };
+                if i == base || (order.is_empty() && i <= base) { continue; }
+            }
+            if self.subtree_exiting(i) || !self.allowed(i) {
                 continue;
             }
-            let wants_default = self.commit.defaults.disabled_cursor.is_some()
-                && !self.disabled_cursor_suppressed(i);
-            if !wants_default && self.disabled_control_explicit_cursor(i).is_none() {
+            if is_disabled {
+                let wants_default = has_default && !self.disabled_cursor_suppressed(i);
+                if !wants_default && self.disabled_control_explicit_cursor(i).is_none() {
+                    continue;
+                }
+            } else if self.explicit_cursor(i).is_none() {
                 continue;
             }
-            if self.disabled_node_visible_at(i, x, y) {
+            if self.cursor_node_visible_at(i, x, y) {
+                if let Some(ht) = hit_target && !order.is_empty() {
+                    let rank = *ht_rank.get_or_insert_with(|| order.iter().rposition(|&idx| idx == ht));
+                    if rank.is_some_and(|r| k <= r) {
+                        break;
+                    }
+                }
+                if !is_disabled
+                    && hit_target.is_none()
+                    && let Some(base) = base_hit
+                    && !order.is_empty()
+                {
+                    let rank = *base_rank.get_or_insert_with(|| order.iter().rposition(|&idx| idx == base));
+                    if rank.is_some_and(|r| k <= r) {
+                        continue;
+                    }
+                }
                 return Some(i);
             }
         }
@@ -592,7 +671,7 @@ impl RuntimeCore {
 
     /// Whether node `i` is drawn, visible (or hover-group-revealed at `(x, y)`), and contains
     /// window point `(x, y)` after ancestor clips and turned layers.
-    fn disabled_node_visible_at(&self, i: usize, x: f32, y: f32) -> bool {
+    fn cursor_node_visible_at(&self, i: usize, x: f32, y: f32) -> bool {
         let Some(h) = self.paint.inh_scratch.get(i) else { return false };
         if h.anchor_hidden() {
             return false;
@@ -763,6 +842,10 @@ impl RuntimeCore {
         if self.tree.has_link_help && self.tree.nodes[i].text.as_ref().and_then(|t| t.cold.get()).is_some_and(|c| c.links.iter().any(|l| l.help.is_some())) && !self.subtree_exiting(i) && self.allowed(i) && effective_opacity > 0.001 && visible {
             let c = if self.tree.nodes[i].parent.is_some() { pinh_clip } else { NO_CLIP };
             self.push_link_help_hits(i, rect_pt, [c[0] / s, c[1] / s, c[2] / s, c[3] / s], hits_before);
+        }
+        if self.tree.has_text_help && self.tree.nodes[i].text.as_ref().and_then(|t| t.cold.get()).is_some_and(|c| !c.helps.is_empty()) && !self.tree.nodes[i].is_secure() && !self.is_text_hidden(i) && !self.subtree_exiting(i) && self.allowed(i) && effective_opacity > 0.001 && visible {
+            let c = if self.tree.nodes[i].parent.is_some() { pinh_clip } else { NO_CLIP };
+            self.push_text_help_hits(i, rect_pt, [c[0] / s, c[1] / s, c[2] / s, c[3] / s], hits_before);
         }
         if self.tree.has_icon_help && self.tree.nodes[i].text.as_ref().and_then(|t| t.cold.get()).is_some_and(|c| c.pills.iter().any(|p| p.bare.as_deref().is_some_and(|b| b.help.is_some()))) && !self.subtree_exiting(i) && self.allowed(i) && effective_opacity > 0.001 && visible {
             let c = if self.tree.nodes[i].parent.is_some() { pinh_clip } else { NO_CLIP };

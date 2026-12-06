@@ -146,6 +146,10 @@ pub struct VisualCold {
     pub group_opacity: Option<[f32; 2]>,
     /// Text or icon colour while the nearest ancestor group is hovered.
     pub group_color: Option<Color>,
+    /// `El::group_fill`: replacement fill colour while the nearest ancestor hover group is lit.
+    pub(crate) group_fill: Option<Color>,
+    /// `El::group_border`: replacement border colour while the nearest ancestor hover group is lit.
+    pub(crate) group_border: Option<Color>,
     /// `El::hover_alone`: while the pointer is on this element, the hover tracks of the
     /// elements it sits inside stay off.
     pub hover_alone: bool,
@@ -171,6 +175,8 @@ pub struct VisualCold {
     pub(crate) rotate_motion: Option<Box<Anim>>,
     /// `El::child_exit`: how children removed in a commit leave, in place of their own.
     pub(crate) child_exit: Option<Box<Transition>>,
+    /// `El::child_exit_motion`: explicit exit curve override for children removed in a commit.
+    pub(crate) child_exit_motion: Option<Box<Anim>>,
     /// `El::enter_delay`: seconds a new element holds its insertion effect before entering.
     pub(crate) enter_delay: f32,
     /// `El::motion_intent`: authored motion traits inherited by this subtree.
@@ -278,6 +284,8 @@ impl Empty for VisualCold {
         press_motion: None,
         group_opacity: None,
         group_color: None,
+        group_fill: None,
+        group_border: None,
         hover_alone: false,
         hover_share: None,
         hover_pointer_only: false,
@@ -290,6 +298,7 @@ impl Empty for VisualCold {
         origin: None,
         rotate_motion: None,
         child_exit: None,
+        child_exit_motion: None,
         enter_delay: 0.0,
         motion_intent: crate::el::motion::MotionIntent::NONE,
         instant_motion: false,

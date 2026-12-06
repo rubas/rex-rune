@@ -223,6 +223,7 @@ pub(crate) fn run_embed_frame_at<E: EmbedSurface>(
     surface: &mut E,
     target: Option<Instant>,
 ) -> FrameSummary {
+    let _mask = crate::frame::stage::mask_outer_scope();
     let mut host = EmbedFrameHost {
         surface,
         target,
@@ -257,6 +258,9 @@ pub(crate) fn flush_requests_with(rt: &mut RuntimeCore, app: &mut dyn AppDriver,
     }
     if !rt.host.file_dialogs {
         rt.refuse_file_dialog("native file dialogs are unsupported in embedded views");
+    }
+    if !rt.host.share_sheets {
+        rt.refuse_share("share sheets are unsupported in embedded views");
     }
     if !preserve_shell {
         rt.shell_request = None;

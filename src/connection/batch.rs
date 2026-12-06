@@ -134,7 +134,7 @@ pub(super) async fn query_activity(
             let ((block, kind), text) = next(&mut pending, control, shared, state, events).await?;
             let reply = match text
                 .as_deref()
-                .map(transport::detached_result::<Value>)
+                .map(transport::detached_result_with_seq::<Value>)
                 .transpose()
             {
                 Err(rexrs::Error::Api(_)) => None,
@@ -143,23 +143,7 @@ pub(super) async fn query_activity(
             if invalidated(state, events, &session, block) {
                 continue;
             }
-            match (kind, reply) {
-                (Kind::Status, reply) => status_sweep::record_status(
-                    shared,
-                    state,
-                    &session,
-                    block,
-                    reply,
-                    &HashSet::new(),
-                ),
-                (Kind::Title, Some(v)) => {
-                    shared.block_event(&session, block.clone(), activity::parse_title(&v))
-                }
-                (Kind::Process, Some(v)) => shared.update(|m| {
-                    m.apply_block_event(&session, block.clone(), activity::parse_process(&v))
-                }),
-                _ => {}
-            }
+            status_sweep::record(shared, state, &session, block, kind, reply);
         }
     }
     Ok(())

@@ -220,7 +220,7 @@ impl NodePrint {
             }
         };
         type TextPart = (&'static str, fn(&TextSpec) -> u64, Option<fn(&TextSpec) -> String>);
-        let parts: [TextPart; 22] = [
+        let parts: [TextPart; 32] = [
             ("text", |t| key(|h| t.cold.live.is_none().then_some(&t.content).hash(h)), Some(snippet)),
             ("text colour", |t| key(|h| rgba(t.color).hash(h)), Some(|t| colour(t.color))),
             ("text style", |t| key(|h| bits(&[t.style.size, t.style.weight]).hash(h)), Some(|t| format!("{:.1}pt weight {}", t.style.size, t.style.weight))),
@@ -246,6 +246,8 @@ impl NodePrint {
             }), None),
             ("rings", |t| key(|h| for &(a, b, c, w) in &t.cold.rings { (a, b, c, w.to_bits()).hash(h) }), None),
             ("strikes", |t| key(|h| t.cold.strikes.hash(h)), None),
+            ("double strikes", |t| key(|h| t.cold.double_strikes.hash(h)), None),
+            ("double underlines", |t| key(|h| t.cold.double_underlines.hash(h)), None),
             ("overlines", |t| key(|h| t.cold.overlines.hash(h)), None),
             ("span boxes", |t| key(|h| for b in &t.cold.span_boxes {
                 (
@@ -279,6 +281,10 @@ impl NodePrint {
                 (f.start, f.end, f.bg, f.left_bar.map(|(w, c)| (w.to_bits(), c)), f.radius.to_bits()).hash(h)
             }), None),
             ("no-wrap ranges", |t| key(|h| t.cold.no_wrap_ranges.hash(h)), None),
+            ("text source", |t| key(|h| (t.case, t.cold.live.is_none().then_some(&t.source)).hash(h)), None),
+            ("text case ranges", |t| key(|h| t.cold.case_ranges.hash(h)), None),
+            ("concealed ranges", |t| key(|h| t.cold.concealed.hash(h)), None),
+            ("replacement ranges", |t| key(|h| t.cold.replacements.hash(h)), None),
             ("text stroke", |t| key(|h| t.cold.text_stroke.map(|s| (s.width.to_bits(), rgba(s.color))).hash(h)), None),
             ("text shadows", |t| key(|h| for sh in &t.cold.text_shadows {
                 (sh.x.to_bits(), sh.y.to_bits(), sh.blur.to_bits(), rgba(sh.color)).hash(h);
@@ -286,6 +292,12 @@ impl NodePrint {
             ("text gradient", |t| key(|h| t.cold.text_gradient.hash(h)), None),
             ("span styles", |t| key(|h| t.cold.span_styles.hash(h)), None),
             ("font features", |t| key(|h| t.cold.font_features.hash(h)), None),
+            ("mono tab columns", |t| u64::from(t.cold.mono_tab_columns.get()), None),
+            ("text helps", |t| key(|h| for th in &t.cold.helps {
+                (th.start, th.end, &th.text, th.side.map(|s| s as u8), th.delay.map(f64::to_bits)).hash(h);
+            }), None),
+            ("line height mode", |t| t.cold.line_height_mode as u64, Some(|t| format!("{:?}", t.cold.line_height_mode))),
+            ("text columns", |t| key(|h| t.cold.text_columns.hash_bits().hash(h)), None),
         ];
         parts.iter().find(|(_, k, _)| k(a) != k(b)).map(|&(what, _, show)| Difference {
             path: self.path.clone(),

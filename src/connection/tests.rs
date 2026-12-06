@@ -7,12 +7,16 @@ mod directory_tests;
 #[cfg(unix)]
 #[path = "download_tests.rs"]
 mod download_tests;
+#[path = "event_order_tests.rs"]
+mod event_order_tests;
 #[path = "fetch_view_tests.rs"]
 mod fetch_view_tests;
 #[path = "focus_history_tests.rs"]
 mod focus_history_tests;
 #[path = "hosts_tests.rs"]
 mod hosts_tests;
+#[path = "independent_tab_tests.rs"]
+mod independent_tab_tests;
 #[path = "input_tests.rs"]
 mod input_tests;
 #[path = "keymap_tests.rs"]

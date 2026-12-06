@@ -26,23 +26,25 @@ const CONTROL_ROLES: [&str; 17] = [
 ];
 
 impl RuntimeCore {
-    pub(crate) fn pointer_move(&mut self, app: &dyn ViewDriver, x: f32, y: f32) { self.move_pointer(app, x, y, true); }
+    pub(crate) fn pointer_move(&mut self, app: &dyn ViewDriver, x: f32, y: f32) { self.move_pointer(app, x, y, true, true); }
 
     /// `drag_move` false keeps a held drag from getting a `Phase::Move`: a release at the
     /// point the drag last saw has nothing new to report, and its instant transaction would
-    /// cut short whatever the press started (a tapped slider's knob mid-spring).
-    pub(in crate::runtime) fn move_pointer(&mut self, app: &dyn ViewDriver, x: f32, y: f32, drag_move: bool) {
+    /// cut short whatever the press started (a tapped slider's knob mid-spring). `emit_move`
+    /// false suppresses `Action::PointerMove` so synthetic position syncs on touch-tap commit
+    /// and touch release do not trigger hover/move handlers.
+    pub(in crate::runtime) fn move_pointer(&mut self, app: &dyn ViewDriver, x: f32, y: f32, drag_move: bool, emit_move: bool) {
         if !self.pointer.is_touch_input() {
             self.sync_primary_pointer(cx::PrimaryPointer::Hover);
         }
         if self.pointer_position_locked() { return; }
         let was_left = self.pointer.left();
         let moved = self.pointer.pos != Some((x, y));
-        if moved || was_left { self.pointer.hover_paused = false; self.release_hover_hold(); }
+        if moved || was_left || self.pointer.is_touch_input() { self.pointer.hover_paused = false; self.release_hover_hold(); }
         self.pointer.pos = Some((x, y));
         self.autoscroll_moved(x, y);
         if self.in_viewport(x, y) { self.pointer.set_left(false); }
-        if let Some(top) = self.top_hit(x, y) {
+        if emit_move && let Some(top) = self.top_hit(x, y) {
             for &(id, rect) in self.hit.hits() {
                 if self.hit_contains(id, rect, x, y)
                     && let Some(&i) = self.tree.node_index.get(&id)
@@ -100,7 +102,22 @@ impl RuntimeCore {
             self.input_drag(x, y, drag_move);
             return;
         }
-        let Some(i) = self.live_index(&path) else { return };
+        let Some(i) = self.live_index(&path) else {
+            if is_drag && self.virtual_drag_alive(&path) {
+                if (moved || was_left || claimed)
+                    && let Some(held) = self.pointer.press.held_mut().filter(|h| h.hit != capture::Hit::Cancelled)
+                {
+                    held.hit = held.hit.step(capture::HitEvent::Moved { inside: false });
+                }
+                if drag_move {
+                    let (dx, dy) = (x - at.0, y - at.1);
+                    let [lx, ly] = [d.start_x + dx, d.start_y + dy];
+                    let d = Drag { phase: Phase::Move, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), ..d };
+                    self.frame.queue.push_press(Action::Drag(path, d, button), activation);
+                }
+            }
+            return;
+        };
         let (id, r, has_drag) = (self.tree.nodes[i].id, self.tree.nodes[i].target, is_drag && self.drags_with(i, button));
         // A hit rect is where the element was drawn (after scrolling); `target` is its
         // unscrolled layout rect, kept only for elements that were never drawn. Only the
@@ -227,7 +244,8 @@ impl RuntimeCore {
         self.pointer.pos()
     }
 
-    /// Native overlay regions from the most recent frame, in logical window points (x0,y0,x1,y1).
+    /// Native overlay regions from the most recent frame, in logical view points (`[x0, y0, x1, y1]`).
+    /// Map through [`Self::to_window`] before forwarding to a native surface or OS input shape.
     #[inline]
     pub fn hit_regions(&self) -> &[[f32; 4]] { self.hit.overlay_hits() }
 
@@ -318,6 +336,36 @@ impl RuntimeCore {
         }
     }
 
+    /// Whether `n` carries an explicit [`crate::El::cursor`] (excluding the auto-assigned
+    /// `TextFlags::SELECTABLE_CURSOR`) without registering its full box in `hit.hits`.
+    #[inline]
+    pub(in crate::runtime) fn is_handlerless_explicit_cursor(n: &Node) -> bool {
+        let Some(h) = n.handlers.get() else { return false };
+        if h.cursor.is_none()
+            || n.text
+                .as_ref()
+                .is_some_and(|t| t.flags.has(crate::el::TextFlags::SELECTABLE_CURSOR))
+        {
+            return false;
+        }
+        // Non-selectable linked text only pushes its link glyph boxes into `hit.hits`, leaving
+        // the plain text around those links without a full-box hit rect.
+        let link_only_hits = n.input.is_none()
+            && n.text
+                .as_ref()
+                .is_some_and(|t| !t.selectable && t.cold.get().is_some_and(|c| !c.links.is_empty()));
+        if link_only_hits {
+            return true;
+        }
+        !(n.vis_flags.hit()
+            || h.takes_hit()
+            || n.input.is_some()
+            || n.role == "textbox"
+            || n.window_drag != crate::el::WindowDrag::None
+            || n.focus.get().is_some_and(|f| f.enabled)
+            || n.vis.cold.get().is_some_and(|c| c.image_menu.is_some()))
+    }
+
     /// The explicit cursor set on node `i`, ignoring `TextFlags::SELECTABLE_CURSOR` when text
     /// selection is disabled.
     #[inline]
@@ -329,7 +377,15 @@ impl RuntimeCore {
         {
             return None;
         }
-        Some(c)
+        Some(if n.flow == crate::el::Flow::Rtl && n.vis.mirror_rtl {
+            match c {
+                crate::el::Cursor::ResizeNwse => crate::el::Cursor::ResizeNesw,
+                crate::el::Cursor::ResizeNesw => crate::el::Cursor::ResizeNwse,
+                other => other,
+            }
+        } else {
+            c
+        })
     }
 
     /// Whether node `i` is a control: has a control role, a press or drag handler, or a text field.

@@ -4,11 +4,61 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::*;
 
+/// Per-turn deduplicated queue of deferred `WakeEvent::DisplayTick` host slots.
+///
+/// Deferring display ticks from `user_event` to `about_to_wait` lets same-turn input events and
+/// queued `App`/`Live`/`Window` wakes land in the **current** tick instead of waiting a full
+/// refresh interval, while coalescing duplicate ticks for the same window.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct PendingDisplayTicks {
+    slots: Vec<usize>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PendingDisplayTicks {
+    fn push(&mut self, slot: usize) {
+        if !self.slots.contains(&slot) {
+            self.slots.push(slot);
+        }
+    }
+
+    fn take(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.slots)
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    static PENDING_DISPLAY_TICKS: std::cell::RefCell<PendingDisplayTicks> =
+        const { std::cell::RefCell::new(PendingDisplayTicks { slots: Vec::new() }) };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn defer_display_tick(slot: usize) {
+    PENDING_DISPLAY_TICKS.with(|q| q.borrow_mut().push(slot));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn take_pending_display_ticks() -> Vec<usize> {
+    PENDING_DISPLAY_TICKS.with(|q| q.borrow_mut().take())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clear_pending_display_ticks() {
+    PENDING_DISPLAY_TICKS.with(|q| q.borrow_mut().clear());
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl ApplicationHandler<WakeEvent> for Windows {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         self.guard(event_loop, |this| {
             let _handling = crate::quit::handling();
+            this.poll_quit_cleanup(event_loop);
             for host in this.hosts.iter_mut().flatten() { host.new_events(event_loop, cause); }
             // Before resumed there are no hosts to clean up.
             if this.factory.is_none() { this.cleanup(event_loop); }
@@ -113,7 +163,7 @@ impl ApplicationHandler<WakeEvent> for Windows {
             }
             let slot = match &event {
                 WakeEvent::DisplayTick(i) | WakeEvent::App(i) | WakeEvent::Live(i) | WakeEvent::Window(i, _) | WakeEvent::Focus(i)
-                    | WakeEvent::Position(i, _) | WakeEvent::LogicalPosition(i, _) | WakeEvent::Level(i, _) | WakeEvent::ExcludeFromCapture(i, _) | WakeEvent::ColorScheme(i, _) | WakeEvent::WindowBackdrop(i, _) | WakeEvent::ResizeAnchor(i, _) | WakeEvent::SizeLimits(i, _) | WakeEvent::AspectRatio(i, _) | WakeEvent::KeepAwake(i, _) | WakeEvent::Place(i, _) | WakeEvent::Frame(i, _)
+                    | WakeEvent::Position(i, _) | WakeEvent::LogicalPosition(i, _) | WakeEvent::OuterFrame(i, _, _) | WakeEvent::Zoom(i) | WakeEvent::Level(i, _) | WakeEvent::ExcludeFromCapture(i, _) | WakeEvent::ColorScheme(i, _) | WakeEvent::WindowBackdrop(i, _) | WakeEvent::ResizeAnchor(i, _) | WakeEvent::SizeLimits(i, _) | WakeEvent::AspectRatio(i, _) | WakeEvent::KeepAwake(i, _) | WakeEvent::Place(i, _) | WakeEvent::Frame(i, _)
                     | WakeEvent::A11y(i) | WakeEvent::FrameSlot(i) | WakeEvent::GpuReady(i) | WakeEvent::ResizeSync(i) => *i,
                 WakeEvent::Reopen => {
                     this.reopen(event_loop);
@@ -127,6 +177,7 @@ impl ApplicationHandler<WakeEvent> for Windows {
                     return;
                 }
                 WakeEvent::QuitRequest => { this.quit_request(event_loop); this.cleanup(event_loop); return; }
+                WakeEvent::QuitCleanup => { this.poll_quit_cleanup(event_loop); return; }
                 WakeEvent::Turn => { #[cfg(not(target_arch = "wasm32"))] this.turn(event_loop); return; }
                 WakeEvent::FileDrop => return,
                 WakeEvent::AppColorScheme => {
@@ -189,6 +240,10 @@ impl ApplicationHandler<WakeEvent> for Windows {
             {
                 this.session_lock.poll(event_loop);
             }
+            if matches!(event, WakeEvent::DisplayTick(_)) {
+                defer_display_tick(slot);
+                return;
+            }
             if let Some(Some(host)) = this.hosts.get_mut(slot) {
                 host.user_event(event_loop, event);
             }
@@ -201,6 +256,7 @@ impl ApplicationHandler<WakeEvent> for Windows {
             // The last window's close ends a fast-exiting app: the window can go at once.
             #[cfg(not(target_arch = "wasm32"))]
             if matches!(event, WindowEvent::CloseRequested) && crate::quit::fast_exit_hook().is_some()
+                && !crate::quit::cleanup::has_hooks()
                 && !this.hosts.iter().flatten().any(|h| !h.owns(id) && !h.finished() && h.keeps_loop())
                 && let Some(host) = this.hosts.iter_mut().flatten().find(|h| h.owns(id) && h.keeps_loop())
             {
@@ -272,11 +328,28 @@ impl ApplicationHandler<WakeEvent> for Windows {
             // the app goes on with a window shown. One that came as the app ended (its last window
             // already closing, the quit not started) isn't: the process starts the app again for it.
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-            if crate::open_url::instance::launches_waiting() && !event_loop.exiting() {
+            if crate::open_url::instance::launches_waiting() && !event_loop.exiting() && !crate::quit::quitting() {
                 let windows: Vec<_> = this.hosts.iter().map(|h| h.as_ref().map(|h| h.reopen_candidate()).unwrap_or_default()).collect();
                 if crate::platform::reopen::has_visible(&windows) {
                     crate::open_url::instance::served();
                 }
+            }
+            if !event_loop.exiting() {
+                let pending = take_pending_display_ticks();
+                let had_pending = !pending.is_empty();
+                for slot in pending {
+                    if let Some(Some(host)) = this.hosts.get_mut(slot) {
+                        host.user_event(event_loop, WakeEvent::DisplayTick(slot));
+                    }
+                    if event_loop.exiting() {
+                        break;
+                    }
+                }
+                if had_pending {
+                    this.cleanup(event_loop);
+                }
+            } else {
+                clear_pending_display_ticks();
             }
             crate::marks::loop_waits();
             #[cfg(target_os = "macos")]
@@ -300,9 +373,12 @@ impl ApplicationHandler<WakeEvent> for Windows {
             }
             // A window or overlay that closed, or an overlay queued via `AppHandle::overlay`,
             // is reconciled before the loop sleeps.
-            if this.hosts.iter().flatten().any(|host| host.finished() || host.has_pending_overlays()) {
+            if this.hosts.iter().flatten().any(|host| host.finished() || host.has_pending_overlays() || host.has_pending_focus_window())
+                || crate::quit::cleanup::has_pending_quit()
+            {
                 this.cleanup(event_loop);
             }
+            this.poll_quit_cleanup(event_loop);
             #[cfg(not(target_os = "macos"))]
             if !event_loop.exiting() {
                 this.reconcile_parked_gpus();
@@ -311,38 +387,52 @@ impl ApplicationHandler<WakeEvent> for Windows {
             // putting off behind another window's.
             let now = crate::time::now();
             for host in this.hosts.iter_mut().flatten() { host.turn_ends(event_loop, now); }
+            if !event_loop.exiting() && this.hosts.iter().flatten().any(|host| host.has_pending_focus_window()) {
+                this.cleanup(event_loop);
+            }
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
-            let primary_watch = wayland
-                && !event_loop.exiting()
-                && crate::platform::wayland::primary_selection::wire::needs_wake_on_read();
+            let (primary_watch, primary_pending, clipboard_watch, clipboard_pending) =
+                if wayland && !event_loop.exiting() {
+                    let pw = crate::platform::wayland::primary_selection::wire::needs_wake_on_read();
+                    let pp = pw && crate::platform::wayland::primary_selection::wire::has_pending_events();
+                    let cw = crate::platform::wayland::drop::needs_clipboard_wake();
+                    let cp = cw && crate::platform::wayland::drop::has_pending_clipboard_events();
+                    (pw, pp, cw, cp)
+                } else {
+                    (false, false, false, false)
+                };
             #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
-            let primary_watch = false;
-            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
-            let primary_pending = primary_watch
-                && crate::platform::wayland::primary_selection::wire::has_pending_events();
-            #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
-            let primary_pending = false;
+            let (primary_watch, primary_pending, clipboard_watch, clipboard_pending) = (false, false, false, false);
             let has_display_watch = wayland
                 && !event_loop.exiting()
                 && (display_queue::has_watches()
                     || this.display_watch.needs_wayland_wake()
                     || this.session_lock.needs_wayland_wake()
-                    || primary_watch);
+                    || primary_watch
+                    || clipboard_watch);
             let has_pending_display = has_display_watch
                 && (display_queue::has_pending()
                     || this.display_watch.has_pending_wayland_events()
                     || this.session_lock.has_pending_wayland_events()
-                    || primary_pending);
+                    || primary_pending
+                    || clipboard_pending);
             let effects = wayland_wake::about_to_wait(&mut this.wayland_wake, &this.hosts, has_display_watch, has_pending_display);
             this.apply_wayland_wake(event_loop, effects);
             // Layer surfaces have no redraw events: keep turning while one animates (its vsync
             // paces the loop). Hosts whose only motion is an ambient loop sleep until its next step.
-            let deadline = this.hosts.iter().flatten().filter_map(|host| host.wake_deadline()).min();
+            let deadline = this
+                .hosts
+                .iter()
+                .flatten()
+                .filter_map(|host| host.wake_deadline())
+                .chain(this.quit_cleanup.deadline())
+                .min();
             event_loop.set_control_flow(if animating { ControlFlow::Poll }
                 else { deadline.map_or(ControlFlow::Wait, |at| ControlFlow::WaitUntil(crate::time::for_winit(at))) });
         });
     }
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        clear_pending_display_ticks();
         // A panic caught at the macOS callback boundary skips quit hooks, close hooks and fast exit
         // (matching Windows and Linux where `exiting` does not run on panic), then unwinds from
         // `run_configured`. `exiting` itself stays unguarded because `applicationWillTerminate:`
@@ -352,6 +442,7 @@ impl ApplicationHandler<WakeEvent> for Windows {
             return;
         }
         let _handling = crate::quit::handling();
+        self.quit_cleanup.on_exiting();
         crate::marks::mark("loop.exiting");
         #[cfg(not(target_arch = "wasm32"))]
         crate::render::cancel_prewarm();
@@ -363,6 +454,16 @@ impl ApplicationHandler<WakeEvent> for Windows {
         }
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         let has_display_error = self.display_error.is_some();
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+        if has_display_error
+            && let Ok(display) = winit::raw_window_handle::HasDisplayHandle::display_handle(event_loop)
+            && let winit::raw_window_handle::RawDisplayHandle::Wayland(wl) = display.as_raw()
+        {
+            let ptr = wl.display.as_ptr() as usize;
+            crate::platform::layer_shell::SharedGlobals::mark_display_dead(ptr);
+            crate::platform::wayland::drop::mark_display_dead(ptr);
+            crate::platform::wayland::serial::wire::mark_display_dead(ptr);
+        }
         #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
         let has_display_error = false;
         #[cfg(not(target_arch = "wasm32"))]
@@ -420,6 +521,7 @@ impl ApplicationHandler<WakeEvent> for Windows {
                 crate::tray::remove_all();
             },
             || {
+                self.session_lock.release_wayland();
                 app_events::finish_wayland_teardown(event_loop, has_display_error);
                 crate::marks::mark("windows.dropped");
                 crate::clipboard::shutdown();
@@ -430,5 +532,27 @@ impl ApplicationHandler<WakeEvent> for Windows {
                 crate::open_url::instance::exited();
             },
         );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::PendingDisplayTicks;
+
+    #[test]
+    fn pending_display_ticks_deduplicate_per_slot_and_preserve_order() {
+        let mut q = PendingDisplayTicks::default();
+        assert!(q.take().is_empty());
+        q.push(2);
+        q.push(0);
+        q.push(2);
+        q.push(1);
+        q.push(0);
+        assert_eq!(q.take(), vec![2, 0, 1]);
+        assert!(q.take().is_empty(), "take drains the queue");
+
+        q.push(3);
+        q.clear();
+        assert!(q.take().is_empty(), "clear discards pending ticks");
     }
 }

@@ -138,6 +138,7 @@ impl RuntimeCore {
     /// on this frame.
     pub(crate) fn frame_split(&mut self, app: &mut dyn AppDriver, catch_up: f64, dt: f64) -> bool {
         self.motion.clear_handovers();
+        let _ = self.take_share_answers();
         // Like a native shell: the logical clock follows host time (timers, poll), while
         // animations step by the frame's own dt, so idle time never lands on a fresh commit.
         let elapsed = catch_up + dt;
@@ -190,7 +191,7 @@ impl RuntimeCore {
     /// sooner than a frame interval after the last poll. None when the step's own poll at
     /// `target` takes everything due.
     pub(super) fn timer_step(&self, target: f64) -> Option<f64> {
-        let deadline = self.logical_wake_deadline()?;
+        let deadline = self.timer_step_wake_deadline()?;
         let at = deadline.max(self.clock + crate::window::TIMER_FRAME.as_secs_f64());
         (at < target).then_some(at)
     }
@@ -206,6 +207,9 @@ impl RuntimeCore {
         // Another window may have switched the font families since this one's last frame.
         self.follow_font_families();
         for v in self.commit.virtuals.values_mut() { v.frame_begins(); }
+        self.frame.cache_counts = crate::FrameCacheCounts::default();
+        let (memo_hits0, memo_misses0) = self.commit.memo_counts();
+        self.paint.reset_keep_frame_counts();
         #[cfg(feature = "hot")]
         if self.frame.hot_changed() {
             if app.has_hot_setup() {
@@ -266,7 +270,8 @@ impl RuntimeCore {
         let (polled, due) = self.frame.begin_frame_poll(self.clock);
         let due_touch = self.pointer.touch_hold_deadline().is_some_and(|d| d <= self.clock);
         let due_help = self.pointer.help_wait_due(self.clock);
-        self.frame.idle_frame_begins(self.animating, polled || due > 0 || due_touch || due_help, live_woke);
+        let due_repeat = self.pointer.press_repeat_due(self.clock);
+        self.frame.idle_frame_begins(self.animating, polled || due.any() || due_touch || due_help || due_repeat, live_woke);
         self.frame.drain_due_wakes(due);
         self.fire_hover_delays();
         self.fire_press_repeat();
@@ -409,7 +414,7 @@ impl RuntimeCore {
             self.latch_requests(app, &mut tx);
         }
         self.release_files();
-        self.schedule_wakes(tx.wakes.drain(..));
+        self.schedule_tx_wakes(&mut tx);
         if self.edit.caret_watch && self.caret_moved(None) { self.commit.dirty = true; }
         if self.app_drag_view_dirty() { self.commit.dirty = true; }
         let read_moved = self.layout_reads_moved();
@@ -442,6 +447,7 @@ impl RuntimeCore {
             if ran_other || besides || ran_layout || read_moved { self.frame.clear_live_check(); }
             let tracing = self.tracing();
             self.motion.capture_flights(&self.tree.nodes, &mut self.paint, &mut self.text, self.env.scale, self.viewport, self.t, tracing, &mut tx);
+            self.capture_highlight_read_anchors(&mut tx);
             self.capture_keeps(&mut tx);
             let flag = |on: bool, bit: u16| if on { bit } else { 0 };
             // Motion has a cause: the user, in this window. A commit nothing in this frame's
@@ -550,10 +556,23 @@ impl RuntimeCore {
         if self.deliver_popup_menu_fallback_after_paint(app, &mut tx, Some(&mut end_of_frame)) {
             animating |= self.step_motion(app, 0.0, true);
         }
+        self.run_post_layout_highlight_reads(app, &mut tx);
+        let rechecks = tx.take_cold(|cold| &mut cold.recheck_held_drag);
+        if !rechecks.is_empty() {
+            self.arm_recheck_held_drags(rechecks);
+        }
         if self.text_epoch_behind() {
             self.commit.relayout = true;
         }
         self.stats.shaped = self.text.shaped - shaped0;
+        let (memo_hits1, memo_misses1) = self.commit.memo_counts();
+        let (paint_hits, paint_misses) = self.paint.keep_frame_counts();
+        self.frame.cache_counts = crate::FrameCacheCounts {
+            memo_hits: memo_hits1.saturating_sub(memo_hits0).min(u64::from(u32::MAX)) as u32,
+            memo_misses: memo_misses1.saturating_sub(memo_misses0).min(u64::from(u32::MAX)) as u32,
+            paint_hits,
+            paint_misses,
+        };
         let filling = self.virtual_filling();
         if live_animating { self.motion.add_anim_sources(AnimSource::LIVE); }
         if self.time_scale <= 0.0 { self.motion.set_anim_sources(0); }
@@ -575,6 +594,12 @@ impl RuntimeCore {
             self.host.haptics.push_at(end_of_frame.haptics, now);
         }
         self.animating
+    }
+
+    /// Per-frame memo and paint-keep cache hit/miss counts from the latest frame step.
+    #[inline]
+    pub(crate) fn cache_counts(&self) -> crate::FrameCacheCounts {
+        self.frame.cache_counts
     }
 
     /// Carries out a deferred `Tx::cancel_pointer` once its calling handler or poll has

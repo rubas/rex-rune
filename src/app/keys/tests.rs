@@ -171,6 +171,38 @@ fn caps_remapped_to_escape_sends_escape_on_every_edge() {
 }
 
 #[test]
+fn lock_keys_are_named_after_what_they_do_on_every_edge() {
+    // `caps:swapescape` puts Caps Lock on the Escape key: it must reach a kitty keyboard
+    // program as Caps Lock, never as Escape. A base character is never its codepoint.
+    for (key, physical, name) in [
+        (Key::CapsLock, Some(C::CapsLock), "caps_lock"),
+        (Key::CapsLock, Some(C::Escape), "caps_lock"),
+        (Key::CapsLock, None, "caps_lock"),
+        (Key::NumLock, Some(C::NumLock), "num_lock"),
+        (Key::NumLock, None, "num_lock"),
+    ] {
+        for base in [None, Some('a')] {
+            for (mods, held) in [(NONE, ""), (SHIFT, "shift"), (CTRL, "ctrl")] {
+                for (action, edge) in [
+                    (Action::Press, "press"),
+                    (Action::Repeat, "repeat"),
+                    (Action::Release, "release"),
+                ] {
+                    let p = payload(&ev(key.clone(), mods), physical, base, action).unwrap();
+                    assert_eq!(
+                        fields(&p),
+                        (name, held, "", "", 0),
+                        "{key:?} on {physical:?}"
+                    );
+                    assert_eq!(p["action"], edge);
+                    assert_eq!(p["composing"], false);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn named_keys_follow_the_layout_except_for_distinct_keypad_functions() {
     for (key, physical, name, typed) in [
         (Key::Backspace, C::CapsLock, "backspace", ""),

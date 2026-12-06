@@ -119,8 +119,12 @@ impl El {
     /// one of Rune's built-in field items (`"cut"`, `"copy"`, `"paste"`, `"select-all"`,
     /// `"learn-spelling"`, `"spellcheck"`, `"no-guesses"`, `"suggestion-*"`, `"language-*"`).
     ///
-    /// Ignored when the field also sets [`El::on_secondary_press`], which replaces the field menu
-    /// outright.
+    /// Returning an empty [`PopupMenu`](crate::PopupMenu) suppresses the popup while keeping
+    /// secondary-button focus, caret placement (preserving in-selection clicks), and spellcheck
+    /// word selection intact.
+    ///
+    /// Ignored when the field also sets [`El::on_secondary_press`] (which replaces the field menu
+    /// outright) or [`El::without_field_menu`].
     pub fn field_menu<S: 'static>(
         mut self,
         build: impl Fn(&mut S, &crate::FieldMenuContext, crate::PopupMenu) -> crate::PopupMenu + 'static,
@@ -130,6 +134,26 @@ impl El {
             let build: FieldMenuBuildFn = Rc::new(move |s, ctx, menu| build(downcast::<S>(s), ctx, menu));
             let on_pick: FieldMenuPickFn = Rc::new(move |s, id, ctx, tx| on_pick(downcast::<S>(s), id, ctx, tx));
             inp.field_menu = Some((build, on_pick));
+        }
+        self
+    }
+
+    /// Suppress this [`text_input`]'s built-in context menu across every platform (native
+    /// macOS/Windows menus, [`App::on_field_menu`](crate::App::on_field_menu) /
+    /// [`App::on_popup_menu`](crate::App::on_popup_menu) fallbacks, Android/iOS floating text
+    /// menus, and the browser's web context menu) for mouse secondary-click, macOS Control-click,
+    /// the `Menu` key, `Shift+F10`, and touch long-press.
+    ///
+    /// Secondary-button focus, caret placement (preserving an existing selection when the click
+    /// lands inside it), spellcheck word selection on secondary release, [`El::on_pill_secondary`],
+    /// and explicit [`El::on_secondary_press`] remain intact. All other fields and pop-up menus in
+    /// the window are unchanged.
+    ///
+    /// To suppress the menu dynamically, attach [`El::field_menu`] and return an empty
+    /// [`PopupMenu`](crate::PopupMenu).
+    pub fn without_field_menu(mut self) -> Self {
+        if let Some(inp) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
+            inp.field_menu_disabled = true;
         }
         self
     }
@@ -179,6 +203,8 @@ impl El {
         if inp.edit.is_plain()
             && inp.decorations.is_empty()
             && inp.decoration_strikes.is_empty()
+            && inp.decoration_double_strikes.is_empty()
+            && inp.decoration_double_underlines.is_empty()
             && inp.decoration_overlines.is_empty()
             && inp.line_fills.is_empty()
             && inp.line_widgets.is_empty()
@@ -186,6 +212,8 @@ impl El {
             // A plain field lays out and draws exactly as before rich editing existed.
             t.spans.clear();
             t.cold.strikes.clear();
+            t.cold.double_strikes.clear();
+            t.cold.double_underlines.clear();
             t.cold.overlines.clear();
             t.cold.line_fills.clear();
             t.cold.line_widgets.clear();
@@ -207,6 +235,18 @@ impl El {
         for &(start, end, color) in &inp.decoration_strikes {
             for (ds, de) in inp.edit.map_range_to_display(start as usize, end as usize) {
                 strikes.push((ds, de, color));
+            }
+        }
+        let mut double_strikes = Vec::with_capacity(inp.decoration_double_strikes.len());
+        for &(start, end, color) in &inp.decoration_double_strikes {
+            for (ds, de) in inp.edit.map_range_to_display(start as usize, end as usize) {
+                double_strikes.push((ds, de, color));
+            }
+        }
+        let mut double_underlines = Vec::with_capacity(inp.decoration_double_underlines.len());
+        for &(start, end, color) in &inp.decoration_double_underlines {
+            for (ds, de) in inp.edit.map_range_to_display(start as usize, end as usize) {
+                double_underlines.push((ds, de, color));
             }
         }
         let mut overlines = Vec::with_capacity(inp.decoration_overlines.len());
@@ -239,6 +279,8 @@ impl El {
         }
         t.spans = flat;
         t.cold.strikes = strikes;
+        t.cold.double_strikes = double_strikes;
+        t.cold.double_underlines = double_underlines;
         t.cold.overlines = overlines;
         let mut line_widgets = Vec::with_capacity(inp.line_widgets.len());
         if !inp.line_widgets.is_empty() && !inp.edit.is_secure() && !inp.single_line {

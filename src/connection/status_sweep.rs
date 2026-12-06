@@ -5,10 +5,8 @@
 //! session, attached or not. Layout reads use Prefetch's detached slot; the host loop shares
 //! its pace and never runs both slots at once.
 use super::{Client, ControlState, Shared, activity, view_blocks};
-use activity::BlockEvent;
 use rexrs::api::{BlockMethod, terminal};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
@@ -103,51 +101,58 @@ pub(super) fn coverage(shared: &Shared, state: &ControlState, reading: bool, nam
     }
 }
 
-/// Apply a background read's answer. A failed title or process read leaves the pane as live
-/// reports describe it: a name is not worth a warning or a retry.
-pub(super) fn record(shared: &Shared, state: &mut ControlState, answer: Answer) {
-    let Answer {
-        session,
-        block,
-        kind,
-        reply,
-        removed,
-        overtaken,
-    } = answer;
-    let parse = match kind {
-        Kind::Status => {
-            return record_status(shared, state, &session, &block, reply, &removed);
-        }
-        Kind::Title => activity::parse_title,
-        Kind::Process => activity::parse_process,
-    };
-    if let Some(reply) = reply.filter(|_| !overtaken) {
-        shared.block_event(&session, block, parse(&reply));
-    }
-}
-
-/// Apply a status read's reply, or its failure (`None`), except the records in `removed`.
-pub(super) fn record_status(
+/// Take a read of `kind` in Rex's order ([`super::report_seq`]): reports newer than the
+/// read stay, and a reply that arrives behind them never takes back what they changed. A
+/// failed title or process read leaves the pane as live reports describe it: a name is not
+/// worth a warning or a retry.
+pub(super) fn record(
     shared: &Shared,
     state: &mut ControlState,
     session: &str,
     block: &str,
-    reply: Option<Value>,
-    removed: &HashSet<String>,
+    kind: Kind,
+    reply: Option<rexrs::Reply<Value>>,
+) {
+    let parse = match kind {
+        Kind::Status => return record_status(shared, state, session, block, reply),
+        Kind::Title => activity::parse_title,
+        Kind::Process => activity::parse_process,
+    };
+    let Some(reply) = reply else {
+        return;
+    };
+    let seqs = state.report_seqs.entry(block.into()).or_default();
+    let newest = if kind == Kind::Title {
+        seqs.title(reply.seq)
+    } else {
+        seqs.process(reply.seq)
+    };
+    if newest {
+        shared.block_event(session, block.into(), parse(&reply.value));
+    }
+}
+
+/// Take a status read, or its failure (`None`).
+fn record_status(
+    shared: &Shared,
+    state: &mut ControlState,
+    session: &str,
+    block: &str,
+    reply: Option<rexrs::Reply<Value>>,
 ) {
     let Some(reply) = reply else {
         state.status_failed.insert(block.into());
         return;
     };
-    let mut records = activity::parse_status(&reply);
-    // Removed live while this read was out: the reply is older than the removal.
-    records.retain(|(id, _)| !removed.contains(id));
+    let read = activity::parse_status(&reply.value);
+    let seqs = state.report_seqs.entry(block.into()).or_default();
     // Most panes report nothing: don't wake the app to tell it so.
     {
         let mut model = shared.model.lock().expect("host model");
-        if records.is_empty() && !model.activity.contains_key(block) {
+        if read.is_empty() && !model.activity.contains_key(block) {
             // The pane had reported nothing, and that is now known: its first report
             // will be a state this client watched begin.
+            seqs.status(reply.seq, &mut Default::default(), read);
             model.status_read.insert(block.into());
             return;
         }
@@ -165,30 +170,12 @@ pub(super) fn record_status(
         m.status_read.insert(block.into());
         // Same snapshot semantics as the selected-session query. These are old reports,
         // not live news: no notification or unseen-Done receipt is invented here.
-        let records = merge(m.activity.remove(block), records);
+        let mut records = m.activity.remove(block).unwrap_or_default();
+        seqs.status(reply.seq, &mut records, read);
         if !records.is_empty() {
             m.activity.insert(block.into(), records);
         }
     });
-}
-
-/// A block's records after a status read. The read replaces what was known, except a
-/// record that arrived live on this connection: that report is at least as new as the
-/// read, and it is news. A background session's layout and status are read moments
-/// apart, so without this a report made just after connecting could be overwritten as
-/// old before the app had seen it, and its notification lost.
-fn merge(
-    known: Option<BTreeMap<String, activity::StatusRecord>>,
-    read: Vec<(String, activity::StatusRecord)>,
-) -> BTreeMap<String, activity::StatusRecord> {
-    let mut records: BTreeMap<_, _> = read.into_iter().collect();
-    records.extend(
-        known
-            .into_iter()
-            .flatten()
-            .filter(|(_, record)| record.live),
-    );
-    records
 }
 
 /// Background reads in flight at once, layout reads included (at most one of those).
@@ -196,18 +183,14 @@ fn merge(
 /// starts stay paced, and the host loop's other work still comes first.
 pub(super) const IN_FLIGHT: usize = 3;
 
-/// What a read brought back, and what arrived live for its pane while it was out.
+/// What a read brought back.
 #[derive(Debug, PartialEq)]
 pub(super) struct Answer {
     pub session: String,
     pub block: String,
     pub kind: Kind,
-    /// The reply's payload; none for an error, a timeout or a lost connection.
-    pub reply: Option<Value>,
-    /// Status records removed live meanwhile: the reply is older than their removal.
-    removed: HashSet<String>,
-    /// A report of the same kind arrived live meanwhile, and it is at least as new.
-    overtaken: bool,
+    /// The reply; none for an error, a timeout or a lost connection.
+    pub reply: Option<rexrs::Reply<Value>>,
 }
 
 #[derive(Default)]
@@ -219,8 +202,6 @@ struct Read {
     session: String,
     block: String,
     kind: Kind,
-    removed: HashSet<String>,
-    overtaken: bool,
     reply: oneshot::Receiver<String>,
     deadline: std::pin::Pin<Box<tokio::time::Sleep>>,
 }
@@ -245,22 +226,6 @@ impl Reader {
 
     pub(super) fn cancel_session(&mut self, session: &str) {
         self.reads.retain(|read| read.session != session);
-    }
-
-    /// A live report for `block`, handled before any reply still out for it. A detached
-    /// reply is handed over while the socket is read, so an event that arrived right behind
-    /// it can be handled first: the reply must not undo that event.
-    pub(super) fn live(&mut self, block: &str, event: &BlockEvent) {
-        for read in self.reads.iter_mut().filter(|read| read.block == block) {
-            match (read.kind, event) {
-                (Kind::Status, BlockEvent::StatusRemoved { ids }) => {
-                    read.removed.extend(ids.iter().cloned());
-                }
-                (Kind::Title, BlockEvent::Title { .. })
-                | (Kind::Process, BlockEvent::Process { .. }) => read.overtaken = true,
-                _ => {}
-            }
-        }
     }
 
     pub async fn start(
@@ -293,8 +258,6 @@ impl Reader {
             session,
             block,
             kind,
-            removed: HashSet::new(),
-            overtaken: false,
             reply,
             deadline: Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(
                 Instant::now() + Duration::from_secs(8),
@@ -327,14 +290,15 @@ impl Reader {
         let reply = text
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .filter(|v| v["error"].is_null() && v["payload"].is_object())
-            .map(|mut v| v["payload"].take());
+            .map(|mut v| rexrs::Reply {
+                seq: v["seq"].as_u64().unwrap_or_default(),
+                value: v["payload"].take(),
+            });
         Answer {
             session: read.session,
             block: read.block,
             kind: read.kind,
             reply,
-            removed: read.removed,
-            overtaken: read.overtaken,
         }
     }
 }
@@ -342,15 +306,6 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use activity::{ProgramState, StatusRecord};
-
-    fn record(state: ProgramState, live: bool) -> StatusRecord {
-        StatusRecord {
-            state,
-            live,
-            ..Default::default()
-        }
-    }
 
     fn far() -> std::pin::Pin<Box<tokio::time::Sleep>> {
         Box::pin(tokio::time::sleep_until(
@@ -363,8 +318,6 @@ mod tests {
             session: session.into(),
             block: block.into(),
             kind,
-            removed: HashSet::new(),
-            overtaken: false,
             reply,
             deadline: far(),
         }
@@ -377,45 +330,6 @@ mod tests {
             answer.kind,
             answer.reply.is_some(),
         )
-    }
-
-    #[test]
-    fn a_read_replaces_old_records_but_never_a_live_report() {
-        let known = [
-            ("agent".to_owned(), record(ProgramState::Blocked, true)),
-            ("stale".to_owned(), record(ProgramState::Working, false)),
-        ]
-        .into_iter()
-        .collect();
-        let read = vec![
-            // The server's answer for the live record is no newer than the report itself.
-            ("agent".to_owned(), record(ProgramState::Working, false)),
-            ("other".to_owned(), record(ProgramState::Error, false)),
-        ];
-        let merged = merge(Some(known), read);
-        assert_eq!(
-            merged.len(),
-            2,
-            "the old record the server no longer has is gone"
-        );
-        assert_eq!(merged["agent"].state, ProgramState::Blocked);
-        assert!(
-            merged["agent"].live,
-            "still news for the app to notify about"
-        );
-        assert_eq!(merged["other"].state, ProgramState::Error);
-        assert!(!merged["other"].live);
-        // Nothing known: the read is taken as it is. Nothing read: only live reports stay.
-        let read = vec![("a".to_owned(), record(ProgramState::Done, false))];
-        assert_eq!(merge(None, read)["a"].state, ProgramState::Done);
-        let live = [("a".to_owned(), record(ProgramState::Blocked, true))]
-            .into_iter()
-            .collect();
-        assert_eq!(merge(Some(live), vec![]).len(), 1);
-        let old = [("a".to_owned(), record(ProgramState::Blocked, false))]
-            .into_iter()
-            .collect();
-        assert!(merge(Some(old), vec![]).is_empty());
     }
 
     #[tokio::test]
@@ -461,7 +375,7 @@ mod tests {
         c.send(answer("c")).unwrap();
         let done = reader.finished().await;
         assert_eq!(of(&done), ("s", "c", Kind::Process, true));
-        assert_eq!(done.reply.unwrap()["records"][0]["id"], "c");
+        assert_eq!(done.reply.unwrap().value["records"][0]["id"], "c");
         senders.remove(0).send(answer("a")).unwrap();
         assert_eq!(reader.finished().await.block, "a");
         assert_eq!(reader.in_flight(), 1);
@@ -500,60 +414,7 @@ mod tests {
         .unwrap();
         let done = reader.finished().await;
         assert_eq!(of(&done), ("s2", "b3", Kind::Status, true));
-        assert_eq!(done.reply.unwrap()["records"][0]["id"], "ok");
+        assert_eq!(done.reply.unwrap().value["records"][0]["id"], "ok");
         assert_eq!(reader.in_flight(), 0);
-    }
-
-    #[tokio::test]
-    async fn a_live_report_overtakes_only_its_own_panes_read_of_its_kind() {
-        let mut senders = Vec::new();
-        let mut reader = Reader::default();
-        for (block, kind) in [
-            ("a", Kind::Title),
-            ("a", Kind::Process),
-            ("a", Kind::Status),
-            ("b", Kind::Title),
-        ] {
-            let (sender, reply) = oneshot::channel();
-            senders.push(sender);
-            reader.reads.push(read("s", block, kind, reply));
-        }
-        let title = BlockEvent::Title {
-            text: "new".into(),
-            owner: None,
-        };
-        reader.live("a", &title);
-        reader.live("a", &BlockEvent::Bell);
-        reader.live(
-            "a",
-            &BlockEvent::StatusRemoved {
-                ids: vec!["x".into()],
-            },
-        );
-        for sender in senders {
-            sender
-                .send(json!({"type":"response","id":"x","payload":{}}).to_string())
-                .unwrap();
-        }
-        let mut answers = Vec::new();
-        for _ in 0..4 {
-            let answer = reader.finished().await;
-            answers.push((
-                answer.block.clone(),
-                answer.kind,
-                answer.overtaken,
-                answer.removed.into_iter().collect::<Vec<_>>(),
-            ));
-        }
-        answers.sort_by_key(|(block, kind, ..)| (block.clone(), format!("{kind:?}")));
-        assert_eq!(
-            answers,
-            [
-                ("a".into(), Kind::Process, false, vec![]),
-                ("a".into(), Kind::Status, false, vec!["x".to_owned()]),
-                ("a".into(), Kind::Title, true, vec![]),
-                ("b".into(), Kind::Title, false, vec![]),
-            ]
-        );
     }
 }

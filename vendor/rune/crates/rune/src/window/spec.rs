@@ -405,13 +405,23 @@ impl<S: 'static> WindowSpec<S> {
         on_close(f: fn(&mut S, &mut crate::Tx));
         /// Runs in this window when the app starts to quit, like `App::on_quit`.
         on_quit(f: fn(&mut S, &mut crate::Tx));
+        /// Registers a bounded background cleanup hook for accepted interactive quits, like
+        /// [`App::on_quit_cleanup`](crate::App::on_quit_cleanup).
+        ///
+        /// Multiple windows registering `on_quit_cleanup` share one barrier and one deadline
+        /// (the maximum registered `timeout`).
+        on_quit_cleanup(timeout: std::time::Duration, f: fn(&mut S, crate::QuitCleanup, &mut crate::Tx));
+        /// Controls whether this window stays visible during an active `on_quit_cleanup` phase
+        /// so it can show cleanup progress, like
+        /// [`App::keep_visible_during_quit_cleanup`](crate::App::keep_visible_during_quit_cleanup).
+        keep_visible_during_quit_cleanup(keep: bool);
         /// Runs `enter` before and `leave` after each event-handling turn of this window, like `App::turn_scope`.
         turn_scope(enter: fn(&mut S), leave: fn(&mut S));
         /// Like [`App::turn_scope_with_key`](crate::App::turn_scope_with_key).
         turn_scope_with_key(enter: fn(&mut S, Option<&str>), leave: fn(&mut S, Option<&str>));
         /// Runs when the app is reopened, like `App::on_reopen`.
         on_reopen(f: fn(&mut S, bool, &mut crate::Tx) -> bool);
-        /// Runs when the system sleeps, wakes, or locks/unlocks the screen, like [`App::on_power`].
+        /// Runs when the system sleeps, wakes, locks/unlocks the screen, or changes the active user session, like [`App::on_power`].
         on_power(f: fn(&mut S, crate::PowerEvent, &mut crate::Tx));
         /// Receives links opened with the app, like `App::on_open_url`.
         on_open_url(f: fn(&mut S, &str, &mut crate::Tx));
@@ -487,6 +497,12 @@ impl<S: 'static> WindowSpec<S> {
         /// Reports each CPU wall-time frame, runtime, glyph/atlas, and text stage boundary for
         /// this window, like [`App::on_frame_stage`].
         on_frame_stage(f: impl FnMut(&crate::FrameStageEvent) + 'static);
+        /// Reports each stage boundary for this window when `gate` is enabled at scope entry,
+        /// like [`App::on_frame_stage_when`].
+        on_frame_stage_when(gate: crate::FrameGate, f: impl FnMut(&crate::FrameStageEvent) + 'static);
+        /// Reports both stage boundaries and finished frame reports for this window when `gate`
+        /// is enabled at redraw entry, like [`App::on_frame_observation_when`].
+        on_frame_observation_when(gate: crate::FrameGate, f: impl FnMut(crate::FrameObservation<'_>) + 'static);
         /// Reports native key receipt on this window before routing, like [`App::on_window_key`].
         on_window_key(f: impl FnMut(&crate::WindowKeyEvent) + 'static);
         /// Reports native focus changes on this window, like [`App::on_window_focus`].

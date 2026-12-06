@@ -95,8 +95,8 @@ pub struct Workspace {
     pub layer_drag: Option<super::floating_drag::LayerDrag>,
     pub(super) rearrange: super::drag::State,
     pub copy_mode: Option<super::copy_mode::Session>,
-    /// Keys whose press went to a terminal, and whether Option composed that press.
-    pub forwarded: HashMap<super::bindings::Identity, bool>,
+    /// Keys whose press went to a terminal, with what that press sent.
+    pub forwarded: HashMap<super::bindings::Identity, super::input::Forwarded>,
     pub bindings: super::bindings::State,
     pub local_keymap: rex_rune::keymap::Resolved,
     pub keymap_generation: u64,

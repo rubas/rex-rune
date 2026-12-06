@@ -1103,7 +1103,12 @@ fn physical(
 #[test]
 fn the_recorder_takes_no_lock_or_layout_switch_key() {
     use rune::PhysicalKeyCode as Code;
-    let (ws, _host) = tabbed_workspace("split");
+    let (mut ws, _host) = tabbed_workspace("split");
+    // Lock keys reach a terminal from the bare main view, never from under the recorder.
+    let (sender, sent) = flume::unbounded();
+    for block in ["block:a", "block:b", "block:c"] {
+        live_terminal(&mut ws, block, &sender);
+    }
     let mut rt = open(ws);
     reach(&mut rt, "shortcut-key:pane.split:right:0");
     let waiting = status(&rt);
@@ -1119,10 +1124,14 @@ fn the_recorder_takes_no_lock_or_layout_switch_key() {
             mods: Mods::default(),
         };
         physical(&mut rt, code, event.clone(), true, false);
+        physical(&mut rt, code, event.clone(), true, true);
         physical(&mut rt, code, event, false, false);
         assert!(typed(&rt).is_empty(), "{code:?}");
         // No refusal either: the recorder still says what it said before the key.
         assert_eq!(status(&rt), waiting, "{code:?}");
+        assert!(rt.state.recording().is_some(), "{code:?}");
+        assert!(sent_keys(&sent).is_empty(), "{code:?}");
+        assert!(rt.state.forwarded.is_empty(), "{code:?}");
     }
 }
 

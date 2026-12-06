@@ -83,7 +83,7 @@ fn posed(at: [f32; 4], offset: [f32; 2], k: f32, s: f32, size: [f32; 2], y: [f32
 
 /// One past node `i`'s subtree: nodes go depth first, so the first node after it whose parent
 /// comes before `i`.
-fn subtree_end(nodes: &[Node], i: usize) -> usize {
+pub(super) fn subtree_end(nodes: &[Node], i: usize) -> usize {
     (i + 1..nodes.len()).find(|&j| nodes[j].parent.is_none_or(|p| p < i)).unwrap_or(nodes.len())
 }
 
@@ -264,6 +264,7 @@ impl paint_state::PaintState {
         let c = &self.keep.cycles;
         if !motion.flying.is_empty() { return Err("a slide while something flies"); }
         if c.open.is_some() { return Err("a slide inside a slide"); }
+        if c.open_cycle.is_some() { return Err("a slide inside a cycle"); }
         if c.opened != (i, instances_len) { return Err("a slide that draws itself"); }
         let n = &nodes[i];
         let (counter, end) = (i + 1, subtree_end(nodes, i));
@@ -278,7 +279,7 @@ impl paint_state::PaintState {
         let plain = (i..end).all(|j| {
             let m = &nodes[j];
             m.handlers.get().is_none() && m.focus.get().is_none() && !m.vis_flags.hit() && m.input.is_none() && m.sticky.is_none()
-                && m.vis.effect.is_none() && m.help.is_none() && m.above.is_none() && m.matched.is_none() && !m.vis_flags.raise()
+                && m.vis.effect.is_none() && m.help.is_none() && m.text.as_deref().is_none_or(|t| t.cold.helps.is_empty()) && m.above.is_none() && m.matched.is_none() && !m.vis_flags.raise()
         });
         if !plain { return Err("a slide over input"); }
         let still = (i..end).all(|j| {

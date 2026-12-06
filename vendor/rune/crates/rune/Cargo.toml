@@ -7,7 +7,7 @@ description = "GPU-rendered Rust UI framework (wgpu, winit) with keyed element t
 autotests = false
 
 [features]
-default = ["accessibility", "dbus", "embedded-fonts", "hunspell", "metal-backend", "ogg-audio", "png", "svg", "wayland-csd-title", "web-video", "x11", "rune-gpu/default", "rune-image/default", "rune-media/default", "rune-text/default"]
+default = ["accessibility", "audio-decode", "dbus", "embedded-fonts", "hunspell", "metal-backend", "ogg-audio", "png", "svg", "wayland-csd-title", "web-video", "x11", "rune-gpu/default", "rune-image/default", "rune-media/default", "rune-text/default"]
 # Bundle Inter (Regular, Medium, SemiBold; on web also IBM Plex Mono) as the fonts text falls back
 # to when the app registers none. Disable when AppSpec::fonts supplies the app's own fonts to omit
 # the bytes (about 1.25 MB native).
@@ -37,7 +37,7 @@ segmenter-dictionaries = ["rune-text/segmenter-dictionaries"]
 frame-profile = ["tooling", "dep:procwatch"]
 # A measuring build's heap dumps (procwatch's `alloc-sites`) also list the GPU device's allocations.
 alloc-sites = ["dep:procwatch", "procwatch/alloc-sites", "wgpu/counters"]
-# Native Open, Save and folder dialogs: rfd on macOS, Win32 IFileDialog on Windows, the XDG desktop portal over zbus on Linux.
+# Native Open, Save and folder dialogs: rfd / AppKit NSOpenPanel on macOS, Win32 IFileDialog on Windows, the XDG desktop portal over zbus on Linux.
 native-file-dialog = ["dep:rfd", "dbus"]
 hot = ["dep:subsecond", "dep:dioxus-devtools"]
 # macOS: let an overlay set its element's cursor while its app isn't frontmost. macOS ignores
@@ -64,6 +64,9 @@ windows-system-material = [
     "windows/Win32_System_WinRT_Composition",
     "windows/Win32_System_WinRT_Graphics_Direct2D",
 ]
+# Pure-Rust compressed audio decoding for `AudioClip` (MP3, AAC/M4A, Ogg Vorbis/Opus,
+# WebM/Matroska, FLAC, AIFF, and WAV). Uncompressed WAV and raw PCM stay available when off.
+audio-decode = ["rune-media/audio-decode"]
 # macOS: play Ogg (Vorbis, Opus) and WebM/Matroska audio, which AVFoundation can't read, by
 # decoding it in Rust (symphonia, opuscule) and handing AVPlayer the PCM. Off, those clips
 # fail at once with a clear message.
@@ -149,19 +152,19 @@ text-compare = []
 [dependencies]
 # The accessibility tree's types; the platform adapters below come with `accessibility`.
 accesskit = "0.25.2"
-procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b", optional = true }
+procwatch = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee", optional = true }
 subsecond = { version = "=0.7.10", optional = true }
 dioxus-devtools = { version = "=0.7.10", optional = true }
-rune-core = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b" }
-rune-edit = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b" }
-rune-gpu = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b", default-features = false }
-rune-image = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b", default-features = false }
-rune-media = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b", default-features = false }
-rune-motion = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b" }
-rune-spell = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b", default-features = false }
-rune-staging = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b" }
-rune-taffy = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b" }
-rune-text = { git = "https://github.com/anomalyco/rune.git", rev = "3b6bef2b9d5f56b28029eda9e26b2ff14cdb704b", default-features = false }
+rune-core = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
+rune-edit = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
+rune-gpu = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee", default-features = false }
+rune-image = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee", default-features = false }
+rune-media = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee", default-features = false }
+rune-motion = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
+rune-spell = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee", default-features = false }
+rune-staging = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
+rune-taffy = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
+rune-text = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee", default-features = false }
 # Allow backend patch fixes; headless pixel equivalence guards the precompiled Metal path.
 wgpu = { version = "~30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl"] }
 # Keep Wayland client-side frames/buttons even with `default-features = false`; the default
@@ -232,7 +235,7 @@ rfd = { version = "0.17", optional = true, default-features = false }
 # Names for the interaction watchdog's stack samples (`tooling::interaction::stack`).
 rustc-demangle = "0.1"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSCoder", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSKeyedArchiver", "NSObject", "NSRange", "NSValue", "NSProcessInfo", "NSString", "NSThread", "NSURL", "NSUserDefaults", "objc2-core-foundation"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "bitflags", "objc2-core-foundation", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSColorSpace", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSHapticFeedback", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWindowRestoration", "NSColor", "NSGraphics", "NSPanel", "NSScreen", "NSPasteboard", "NSPasteboardItem", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSGraphicsContext", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSAttributedString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "bitflags", "objc2-core-foundation", "block2", "NSAccessibilityProtocols", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSColorSpace", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSHapticFeedback", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWindowRestoration", "NSColor", "NSGraphics", "NSPanel", "NSScreen", "NSPasteboard", "NSPasteboardItem", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSGraphicsContext", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSAttributedString"] }
 objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVDisplayLink", "CVHostTime", "CVReturn", "objc2-core-graphics"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage"] }
 objc2-metal = { version = "0.3", default-features = false, features = ["MTLDevice"] }

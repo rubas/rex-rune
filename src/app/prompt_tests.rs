@@ -777,9 +777,36 @@ fn zero_pty_leaks_and_remote_performs_refused_while_prompt_is_open() {
         None,
     );
     rt.frame(1. / 60.);
+    // Caps Lock and Num Lock reach a terminal only from the bare main view.
+    for (code, lock) in [
+        (Code::CapsLock, Key::CapsLock),
+        (Code::Escape, Key::CapsLock),
+        (Code::NumLock, Key::NumLock),
+    ] {
+        for pressed in [true, false] {
+            rt.physical_key_input(
+                PhysicalInput::Key {
+                    key: code,
+                    mods: Mods::default(),
+                    pressed,
+                    repeat: false,
+                    text: None,
+                    consumed_mods: Mods::default(),
+                },
+                KeyEvent {
+                    key: lock.clone(),
+                    mods: Mods::default(),
+                },
+                None,
+            );
+            rt.frame(1. / 60.);
+        }
+    }
     for key in [
         Key::Text("a".into()),
         Key::Text("b".into()),
+        Key::CapsLock,
+        Key::NumLock,
         Key::Backspace,
         Key::Up,
         Key::Down,

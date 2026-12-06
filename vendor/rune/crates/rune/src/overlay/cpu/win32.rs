@@ -96,6 +96,8 @@ impl OverlayCore {
             crate::window::displays::track,
             crate::platform::text_scale::follow,
         );
+        crate::platform::accent::follow(&window);
+        crate::platform::scroll_bars::follow(&window);
         self.dark = window.theme().map_or_else(
             || crate::platform::preferences::desktop_dark(&window).unwrap_or(true),
             |t| t == winit::window::Theme::Dark,

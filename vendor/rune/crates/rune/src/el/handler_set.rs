@@ -4,7 +4,7 @@ use crate::cold::Empty;
 use crate::el::{
     A11yActionFn, AnyPressFn, AtBottomFn, Cursor, DragEndFn, DragFn, DragOutFn, DropSpec, InputKeyFn, LanguagesFn,
     LayoutFn, LayoutTxFn, ModalSpec, PasteFn, PointerFn, PointerMotionFn, PressFn, ScrollOffsetFn, SelectionChangeFn,
-    SelectionCopy, VisibleRowsFn, WindowFocusFn,
+    SelectionCopy, VirtualDocumentCopy, VisibleRowsFn, WindowFocusFn,
 };
 
 /// One custom accessibility action registered via [`crate::El::a11y_action`].
@@ -13,6 +13,18 @@ pub(crate) struct CustomA11yAction {
     pub id: String,
     pub label: String,
     pub handler: PressFn,
+}
+
+/// How [`crate::El::on_far_from_bottom_if`] and [`crate::El::on_scroll_tail_gap_if`] resolve their
+/// distance threshold above the scroll viewport's bottom.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FarFromBottomBasis {
+    /// More than the viewport's own height, and at least `min` points.
+    Viewport,
+    /// More than the nearest ancestor frame keyed by this string, and at least `min` points.
+    Frame(std::rc::Rc<str>),
+    /// Strictly more than `margin` points above the bottom, ignoring viewport height.
+    Fixed,
 }
 
 #[derive(Clone)]
@@ -80,9 +92,9 @@ pub(crate) struct Handlers {
     pub app_drop: Option<Box<crate::app_drag::AppDropSpec>>,
     pub on_at_bottom: Option<AtBottomFn>,
     pub on_growth_settled: Option<PressFn>,
-    /// `on_far_from_bottom`: its least distance, the key of the frame whose height counts in
-    /// place of the viewport's own (`on_far_from_bottom_under`), and its handler.
-    pub on_far_from_bottom: Option<(f32, Option<std::rc::Rc<str>>, AtBottomFn)>,
+    /// `on_far_from_bottom` / `on_scroll_tail_gap`: its distance threshold in points, whether it
+    /// clamps against the viewport/frame height or stays fixed, and its handler.
+    pub on_far_from_bottom: Option<(f32, FarFromBottomBasis, AtBottomFn)>,
     pub on_visible_rows: Option<VisibleRowsFn>,
     pub on_layout: Option<LayoutTxFn>,
     pub on_screen_layout: Option<LayoutFn>,
@@ -96,6 +108,7 @@ pub(crate) struct Handlers {
     pub on_scroll_offset: Option<ScrollOffsetFn>,
     pub selection_copy: Option<SelectionCopy>,
     pub selection_copy_html: Option<SelectionCopy>,
+    pub virtual_document_copy: Option<VirtualDocumentCopy>,
     pub on_selection_change: Option<SelectionChangeFn>,
     pub cursor: Option<Cursor>,
     /// `El::no_disabled_cursor`: keep the enclosing cursor on a disabled control.
@@ -233,6 +246,7 @@ impl Empty for Handlers {
         on_scroll_offset: None,
         selection_copy: None,
         selection_copy_html: None,
+        virtual_document_copy: None,
         on_selection_change: None,
         cursor: None,
         no_disabled_cursor: false,

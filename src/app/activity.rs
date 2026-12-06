@@ -293,10 +293,7 @@ impl Workspace {
         let model = &self.hosts[index].model;
         index == self.active
             && model.selected.as_deref() == Some(session)
-            && model
-                .views
-                .get(session)
-                .is_some_and(|v| v.active_window_id.as_deref() == Some(window))
+            && model.is_active_window(session, window)
     }
 
     /// The tab is in front of the user: this window has focus and shows that tab.
@@ -611,14 +608,7 @@ impl Workspace {
     pub fn session_icon(&self, host: usize, session: &str) -> &'static ProgramIcon {
         let model = &self.hosts[host].model;
         model
-            .views
-            .get(session)
-            .and_then(|view| {
-                view.windows
-                    .iter()
-                    .find(|w| w.window_id.is_some() && w.window_id == view.active_window_id)
-                    .or_else(|| view.windows.first())
-            })
+            .window_of(session)
             .and_then(focused_block)
             .map_or_else(shell, |block| PaneProgram::of(model, block).icon())
     }

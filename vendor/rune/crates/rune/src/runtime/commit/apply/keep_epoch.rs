@@ -82,15 +82,27 @@ fn same_pill(a: &crate::text::PillChip, b: &crate::text::PillChip) -> bool {
         && same_bare_icon(&a.bare, bare)
 }
 
+fn same_text_help(a: &crate::el::TextHelp, b: &crate::el::TextHelp) -> bool {
+    a.start == b.start
+        && a.end == b.end
+        && a.text == b.text
+        && a.side == b.side
+        && a.delay.map(f64::to_bits) == b.delay.map(f64::to_bits)
+}
+
 fn same_text_cold(a: &crate::cold::Cold<crate::el::TextCold>, b: &crate::cold::Cold<crate::el::TextCold>) -> bool {
     if crate::cold::Cold::ptr_eq(a, b) {
         return a.live.is_none();
     }
     let crate::el::TextCold {
-        live, positioned, links, on_link, on_link_secondary, on_link_hover, link_cursor, advance_in,
+        live,
+        #[cfg(debug_assertions)]
+        live_source: _,
+        positioned, links, helps, on_link, on_link_secondary, on_link_hover, link_cursor, advance_in,
         caret, selection, selection_style, uncopied, copy_breaks, copy_prefix, rings, span_radius,
-        text_indent, hanging_indent, align_y, fade_em, strikes, overlines, span_boxes, no_wrap_ranges,
-        span_styles, font_features, inline_boxes, inline_anchors, trailing_last_line, line_widgets,
+        text_indent, hanging_indent, align_y, fade_em, middle_truncate, strikes, double_strikes,
+        double_underlines, overlines, span_boxes, no_wrap_ranges, case_ranges, concealed, replacements, source_uncopied,
+        span_styles, font_features, mono_tab_columns, line_height_mode, text_columns, inline_boxes, inline_anchors, trailing_last_line, line_widgets,
         highlights, line_fills, blocks, soft_breaks, pills, isolates, pill_colors, rich_style,
         text_stroke, text_shadows, code_block_style, text_gradient, secure_revealed,
     } = &**b;
@@ -105,6 +117,8 @@ fn same_text_cold(a: &crate::cold::Cold<crate::el::TextCold>, b: &crate::cold::C
             _ => false,
         }
         && a.links == *links
+        && a.helps.len() == helps.len()
+        && a.helps.iter().zip(helps).all(|(x, y)| same_text_help(x, y))
         && a.on_link.is_some() == on_link.is_some()
         && a.on_link_secondary.is_some() == on_link_secondary.is_some()
         && a.on_link_hover.is_some() == on_link_hover.is_some()
@@ -121,12 +135,22 @@ fn same_text_cold(a: &crate::cold::Cold<crate::el::TextCold>, b: &crate::cold::C
         && a.hanging_indent == *hanging_indent
         && a.align_y == *align_y
         && a.fade_em.to_bits() == fade_em.to_bits()
+        && a.middle_truncate == *middle_truncate
         && a.strikes == *strikes
+        && a.double_strikes == *double_strikes
+        && a.double_underlines == *double_underlines
         && a.overlines == *overlines
         && a.span_boxes == *span_boxes
         && a.no_wrap_ranges == *no_wrap_ranges
+        && a.case_ranges == *case_ranges
+        && a.concealed == *concealed
+        && a.replacements == *replacements
+        && a.source_uncopied == *source_uncopied
         && a.span_styles == *span_styles
         && a.font_features == *font_features
+        && a.mono_tab_columns == *mono_tab_columns
+        && a.line_height_mode == *line_height_mode
+        && a.text_columns.hash_bits() == text_columns.hash_bits()
         && a.inline_boxes == *inline_boxes
         && a.inline_anchors == *inline_anchors
         && a.trailing_last_line == *trailing_last_line
@@ -178,7 +202,7 @@ fn same_text_spec(a: &crate::cold::SharedBox<TextSpec>, b: &crate::cold::SharedB
         && a.dir == *dir
         && a.content == *content
         && a.spans == *spans
-        && a.source.as_ref().map(|s| s.text.as_str()) == source.as_ref().map(|s| s.text.as_str())
+        && opt_box_eq(&a.source, source)
         && same_text_cold(&a.cold, cold)
 }
 
@@ -187,7 +211,7 @@ fn same_focus(a: &crate::cold::Cold<crate::el::FocusSpec>, b: &crate::cold::Cold
         return true;
     }
     let crate::el::FocusSpec {
-        physical, focus_lost, enabled, opt_out, disabled, press_focus, autofocus, order, group,
+        physical, focus_lost, enabled, opt_out, disabled, press_focus, autofocus, tab_always, order, group,
         directional, selected, reveal_selected, selected_row, preserve_on_press, ring, ring_radius,
         within, ring_off, flat_within, within_keyboard, ring_for, default, press_on_return, highlight,
         fill, border, follows, return_to, below, hover_below, wheel_dismiss, set_value, step,
@@ -200,6 +224,7 @@ fn same_focus(a: &crate::cold::Cold<crate::el::FocusSpec>, b: &crate::cold::Cold
         && a.disabled == *disabled
         && a.press_focus == *press_focus
         && a.autofocus == *autofocus
+        && a.tab_always == *tab_always
         && a.order == *order
         && a.group == *group
         && a.directional == *directional
@@ -272,11 +297,12 @@ fn same_drop(a: &Option<Box<crate::el::DropSpec>>, b: &Option<Box<crate::el::Dro
         (None, None) => true,
         (Some(x), Some(y)) => {
             let crate::el::DropSpec {
-                on_drop, on_drop_handles, accepts, accepts_drag, feedback, on_hover,
+                on_drop, on_drop_handles, on_drop_text, accepts, accepts_drag, feedback, on_hover,
                 on_reject, on_reject_handles, on_reject_hover, on_move, on_hover_within, on_move_within,
             } = &**y;
             x.on_drop.is_some() == on_drop.is_some()
                 && x.on_drop_handles.is_some() == on_drop_handles.is_some()
+                && x.on_drop_text.is_some() == on_drop_text.is_some()
                 && x.accepts.is_some() == accepts.is_some()
                 && x.accepts_drag.is_some() == accepts_drag.is_some()
                 && x.feedback.is_some() == feedback.is_some()
@@ -340,7 +366,7 @@ fn same_handlers(a: &crate::cold::Cold<crate::el::Handlers>, b: &crate::cold::Co
         edge_drags, press_on_down, control_click_presses, on_drag_start, on_drag_end, drop, app_drag, app_drop, on_at_bottom,
         on_growth_settled, on_far_from_bottom, on_visible_rows, on_layout, on_screen_layout,
         on_drawn_layout, on_visible, on_mount, drawn_rect, on_scroll_offset, selection_copy,
-        selection_copy_html, on_selection_change, cursor, no_disabled_cursor, press_scale, press_offset, local_only,
+        selection_copy_html, virtual_document_copy, on_selection_change, cursor, no_disabled_cursor, press_scale, press_offset, local_only,
         #[cfg(debug_assertions)]
         sites: _,
     } = &**b;
@@ -399,7 +425,7 @@ fn same_handlers(a: &crate::cold::Cold<crate::el::Handlers>, b: &crate::cold::Co
         && a.on_growth_settled.is_some() == on_growth_settled.is_some()
         && match (&a.on_far_from_bottom, on_far_from_bottom) {
             (None, None) => true,
-            (Some((da, ua, _)), Some((db, ub, _))) => da.to_bits() == db.to_bits() && ua == ub,
+            (Some((da, ba, _)), Some((db, bb, _))) => da.to_bits() == db.to_bits() && ba == bb,
             _ => false,
         }
         && a.on_visible_rows.is_some() == on_visible_rows.is_some()
@@ -416,6 +442,8 @@ fn same_handlers(a: &crate::cold::Cold<crate::el::Handlers>, b: &crate::cold::Co
         && a.on_scroll_offset.is_some() == on_scroll_offset.is_some()
         && a.selection_copy.is_some() == selection_copy.is_some()
         && a.selection_copy_html.is_some() == selection_copy_html.is_some()
+        && a.virtual_document_copy.as_ref().map(|v| v.revision)
+            == virtual_document_copy.as_ref().map(|v| v.revision)
         && a.on_selection_change.is_some() == on_selection_change.is_some()
         && a.cursor == *cursor
         && a.no_disabled_cursor == *no_disabled_cursor
@@ -434,7 +462,7 @@ fn same_node_cold(a: &crate::cold::Cold<NodeCold>, b: &crate::cold::Cold<NodeCol
         transition, transition_motion, enter_in_instant, matched, matched_motion, above,
         above_boundary, span_y_of, resolved_anchor, scroll, scroll_axes, scroll_edges, wheel_scrolls, sticky,
         growth, glide, a11y, pixel_aspect, aspect_fit, material, help, help_icons, help_cut,
-        help_side, help_delay, help_anchor, help_open, data,
+        help_side, help_delay, help_anchor, help_open, data, trailing_space_on_double_click,
         #[cfg(debug_assertions)]
         scroll_source: _,
     } = &**b;
@@ -484,6 +512,7 @@ fn same_node_cold(a: &crate::cold::Cold<NodeCold>, b: &crate::cold::Cold<NodeCol
         && a.help_open == *help_open
         && a.data.len() == data.len()
         && a.data.iter().zip(data).all(|(x, y)| std::sync::Arc::ptr_eq(x, y))
+        && a.trailing_space_on_double_click == *trailing_space_on_double_click
 }
 
 fn same_node(
@@ -567,7 +596,7 @@ fn same_node(
     });
     let same_layout = match text_layout {
         None => old_layout_id.is_none() && old.text_layout.is_none(),
-        Some(TextLayout::Paragraphs(_)) => false,
+        Some(TextLayout::Paragraphs(_) | TextLayout::Columns(_)) => false,
         Some(TextLayout::Single(l)) => old_layout_id.is_some() && text.layout_id(l) == old_layout_id,
     };
     if !same_layout {

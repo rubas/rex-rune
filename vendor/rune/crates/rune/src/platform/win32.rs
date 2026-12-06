@@ -58,10 +58,13 @@ pub(crate) use frame::has_window_menu;
 pub(crate) use frame::request_inner_size;
 pub(crate) use frame::window_menu;
 pub(crate) use hide_now::hide_now;
-pub(crate) use placement::{apply_window_frame, restore_frame};
+pub(crate) use placement::{
+    apply_window_frame, is_minimized_from_maximized, outer_size, restore_frame, restore_minimized,
+    set_outer_frame,
+};
 pub(crate) use window_options::{
-    apply_hwnd_styles, apply_window_styles, configure_window, set_exclude_from_capture,
-    set_hwnd_exclude_from_capture,
+    apply_hwnd_skip_taskbar, apply_hwnd_styles, apply_window_skip_taskbar, apply_window_styles,
+    configure_window, set_exclude_from_capture, set_hwnd_exclude_from_capture,
 };
 
 /// Whether this process is running under Wine or Proton (`ntdll.dll` exports `wine_get_version`).
@@ -431,12 +434,16 @@ unsafe extern "system" fn subclass(hwnd: HWND, message: u32, wparam: WPARAM, lpa
         _ => {}
     }
     let refresh_theme = message == WM_SETTINGCHANGE && dark_mode::should_refresh_color_policy(lparam);
+    if message == WM_SETTINGCHANGE {
+        crate::platform::scroll_bars::notify_wm_setting_change();
+    }
     #[cfg(feature = "windows-system-material")]
     if matches!(message, WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED) {
         crate::system_material::windows::notify_wm_setting_change();
     }
     if refresh_theme {
         dark_mode::with_system_theme_query_and_flush(|| {
+            crate::platform::accent::on_windows_setting_change();
             // SAFETY: forwards the unhandled message to the next procedure in this window's subclass chain.
             unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
         })

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use crate::el::{ClipboardFormatRead, ClipboardFormatsRead, ClipboardRead, CopyImageCallback, PickRead, PrimarySelectionRead};
 
-use super::{FocusAsk, FullScreenRequest, SelectRequest, Shell, SubtreeCaptureRequest};
+use super::{FocusAsk, FullScreenRequest, KeyedWake, KeyedWakeOp, SelectRequest, Shell, SubtreeCaptureRequest, WakeKey};
 
 /// Type-erased `SharedWindowSpec<S>` + `WindowHandle` queued by `Tx::open_shared_window`.
 #[derive(Clone)]
@@ -153,6 +153,8 @@ tx_cold_fields! {
             scroll_offsets: Vec<crate::runtime::ScrollRequest>,
             /// Scroll viewports to halt where they stand (`Tx::stop_scroll`).
             scroll_stops: Vec<String>,
+            /// `stick_bottom` viewports whose bottom-follow to release without scrolling (`Tx::release_stick_bottom`).
+            scroll_releases: Vec<String>,
             /// Elements to hold where they show across this commit (`Tx::keep_on_screen`).
             keep_on_screen: Vec<String>,
             /// `Tx::fly_text`: (source, destination).
@@ -162,6 +164,8 @@ tx_cold_fields! {
             /// `Tx::grow_visible_tail_from`: (stack, row, panel).
             tail_rooms: Vec<(String, String, String)>,
             pick_reads: Vec<PickRead>,
+            /// Batched post-layout highlight reads (`Tx::read_highlights_after_layout*`).
+            highlight_reads: Vec<crate::runtime::HighlightReadRequest>,
             /// `Tx::capture_subtree`: isolated subtree pixel captures to run after the next painted frame.
             subtree_captures: Vec<SubtreeCaptureRequest>,
             clipboard_reads: Vec<ClipboardRead>,
@@ -175,6 +179,7 @@ tx_cold_fields! {
             evict_memos: Vec<String>,
             popups: Vec<crate::popup_menu::Call>,
             file_dialogs: Vec<crate::file_dialog::Call>,
+            shares: Vec<crate::share::Call>,
             superseded_copy_images: Vec<CopyImageCallback>,
             /// `Tx::send_key`, in order.
             keys: Vec<crate::KeyEvent>,
@@ -188,6 +193,9 @@ tx_cold_fields! {
             drop_finishes: Vec<(crate::FileDragId, Option<crate::DragOperation>)>,
             /// Secondary windows sharing this runtime's `S` queued by [`Tx::open_shared_window`].
             shared_windows: Vec<SharedWindowRequest>,
+            /// [`Tx::recheck_held_drag`]: element selectors whose active held drag should hear a
+            /// post-layout recheck tick on the next frame.
+            recheck_held_drag: Vec<String>,
         }
 
         or {
@@ -250,9 +258,14 @@ tx_cold_fields! {
             rewind: Option<Option<crate::rewind::Rewind>>,
             /// `Tx::focus` and `Tx::return_focus`: the key, whether its ring shows, and which asked.
             focus_to: Option<(String, bool, FocusAsk)>,
+            /// `Tx::focus_window`: monotonic request order and key of the open window to activate.
+            focus_window: Option<(std::num::NonZeroU64, String)>,
         }
 
         custom {
+            /// Coalesced keyed timer wake requests (`Tx::wake_at_key`, `Tx::wake_after_key`,
+            /// `Tx::cancel_wake`); last operation per key wins.
+            keyed_wakes: Vec<KeyedWake>,
             /// Virtual growth stacks whose visible tail may grow for this commit alone: (selector,
             /// carry row ink).
             live_growth: Vec<(String, bool)>,
@@ -299,6 +312,12 @@ tx_cold_fields! {
             /// Window-local pointer coordinates during an active in-app payload drag, for [`Tx::active_app_drag`](super::Tx::active_app_drag).
             app_drag_pointer: Option<[f32; 2]>,
             shortcut_activation_token: Option<String>,
+            /// Focused mounted text field's layout snapshot during key dispatch, for [`Tx::input_visual_line`](super::Tx::input_visual_line) and [`Tx::input_at_visual_edge`](super::Tx::input_at_visual_edge).
+            input_visual: Option<Rc<super::InputVisualSnapshot>>,
+            /// Logical endpoints (and lazy `TextSelection` materializer when covered by
+            /// `El::virtual_document_copy`) for `Tx::virtual_document_selection` and
+            /// `Tx::text_selection`.
+            virtual_selection: Option<Rc<crate::runtime::selectable::LazyVirtualSelection>>,
         }
     }
 
@@ -311,6 +330,7 @@ impl TxCold {
     /// selection only takes its `select_from_change` alongside it.
     fn merge_custom(&mut self, one: TxColdCustom) {
         let TxColdCustom {
+            keyed_wakes,
             live_growth,
             trace,
             hold_frame,
@@ -329,6 +349,7 @@ impl TxCold {
             select,
             select_from_change,
         } = one;
+        for wake in keyed_wakes { self.set_keyed_wake(wake.key, wake.op); }
         for (stack, ink) in live_growth { self.grow_live(stack, ink); }
         if let Some(one) = trace {
             let trace = self.trace.get_or_insert_with(Default::default);
@@ -374,6 +395,16 @@ impl TxCold {
         }
     }
 
+    /// Records the latest keyed wake mutation for `key`, overwriting any earlier request for
+    /// the same key in place so repeated calls within a turn do not grow the vector.
+    pub(crate) fn set_keyed_wake(&mut self, key: WakeKey, op: KeyedWakeOp) {
+        if let Some(entry) = self.keyed_wakes.iter_mut().find(|entry| entry.key == key) {
+            entry.op = op;
+        } else {
+            self.keyed_wakes.push(KeyedWake { key, op });
+        }
+    }
+
     /// Lets `stack`'s visible tail grow for this commit, once per stack: asking again only adds
     /// the ink.
     pub(crate) fn grow_live(&mut self, stack: String, ink: bool) {
@@ -390,8 +421,8 @@ impl TxCold {
         !self.scroll_to.is_empty() || !self.scroll_bottom.is_empty() || !self.scroll_pages.is_empty() || !self.scroll_offsets.is_empty()
     }
 
-    /// Whether a stop, a reveal or a destination waits for `finish_scroll_requests`.
+    /// Whether a stop, a stick-bottom release, a reveal or a destination waits for `finish_scroll_requests`.
     pub(crate) fn scrolls(&self) -> bool {
-        self.scroll_requested() || !self.scroll_stops.is_empty()
+        self.scroll_requested() || !self.scroll_stops.is_empty() || !self.scroll_releases.is_empty()
     }
 }

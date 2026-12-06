@@ -21,13 +21,13 @@ pub(crate) fn origin(n: &Node, spec: &TextSpec, flow: TextFlow<'_>, rect: [f32; 
 
 /// Link bytes `a..b` of node `n`'s text as bytes of its drawn layout, which truncation may
 /// have cut (empty when the cut hides the link).
-fn drawn(n: &Node, a: u32, b: u32) -> (u32, u32) {
+pub(super) fn drawn(n: &Node, a: u32, b: u32) -> (u32, u32) {
     let (a, b) = n.elided.map_or((a as usize, b as usize), |e| e.mark(a as usize, b as usize, true));
     (a as u32, b as u32)
 }
 
 /// The byte length of node `n`'s drawn text.
-fn layout_len(n: &Node, spec: &TextSpec) -> usize {
+pub(super) fn layout_len(n: &Node, spec: &TextSpec) -> usize {
     n.elided.map_or(spec.content.len(), |e| e.drawn_len(spec.content.len()))
 }
 
@@ -74,19 +74,21 @@ fn link_hit_candidates<'a>(
         x >= ox + (x0 - 0.5) as f32 / px - eps && x <= ox + (x1 + 0.5) as f32 / px + eps
     };
     let para_count = match flow {
-        TextFlow::Single(_) => 1,
+        TextFlow::Single(_) | TextFlow::Columns(_) => 1,
         TextFlow::Paragraphs(pl) => pl.paragraphs.len(),
     };
     let py = (y - oy) * px;
     let margin = (spec.style.line_px() * s * 4.0).max(128.0);
     let mut out = Vec::new();
     for piece in flow.pieces_in(py - margin, py + margin) {
+        let x_off = piece.x as f64;
         let y_off = piece.y as f64;
         let plain = piece.layout.inline_boxes().next().is_none();
         let justified = piece.layout.alignment() == Some(parley::Alignment::Justify);
         let line_count = piece.layout.len();
         let has_para_newline = !piece.is_whole() && piece.index + 1 < para_count;
-        for (line_ix, line) in piece.layout.lines().enumerate() {
+        for line_ix in piece.line_range() {
+            let Some(line) = piece.layout.get(line_ix) else { continue };
             let m = line.metrics();
             let line_min = m.block_min_coord.min(m.content_block_min_coord) as f64;
             let line_max = m.block_max_coord.max(m.content_block_max_coord) as f64;
@@ -96,7 +98,7 @@ fn link_hit_candidates<'a>(
                 continue;
             }
             let lr = line.text_range();
-            let start = (m.inline_min_coord + m.offset) as f64;
+            let start = x_off + (m.inline_min_coord + m.offset) as f64;
             let end = if justified && plain {
                 start + line.runs().map(|r| r.advance() as f64).sum::<f64>()
             } else {
@@ -109,7 +111,7 @@ fn link_hit_candidates<'a>(
                 if crate::text::is_hidden_size(run.font_size()) {
                     continue;
                 }
-                let mut cx = (m.inline_min_coord
+                let mut cx = x_off + (m.inline_min_coord
                     + run.visual_clusters().next().and_then(|c| c.visual_offset()).unwrap_or(m.offset)) as f64;
                 for cl in run.visual_clusters() {
                     let adv = cl.advance() as f64;
@@ -124,7 +126,7 @@ fn link_hit_candidates<'a>(
                     if let parley::PositionedLayoutItem::InlineBox(ib) = item
                         && crate::text::replaced_pill_index(ib.id).is_some()
                         && ib.width > 0.0
-                        && near_x(ib.x as f64, (ib.x + ib.width) as f64)
+                        && near_x(x_off + ib.x as f64, x_off + (ib.x + ib.width) as f64)
                         && let Some(meta) = piece.layout.inline_boxes().find(|b| b.id == ib.id && b.baseline.is_some())
                     {
                         out.push(LinkHitCandidate::ShapedByte(piece, meta.index));
@@ -254,7 +256,7 @@ impl RuntimeCore {
 
     /// Line boxes in window points `(x0, y0, x1, y1)` for each `(index, start, end)` byte span in
     /// `spans` of node `n`, inside border box `rect` drawn at scale `z`.
-    pub(super) fn span_boxes_indexed(&self, n: &Node, rect: [f32; 4], z: f32, spans: impl IntoIterator<Item = (usize, u32, u32)>) -> Vec<(usize, [f32; 4])> {
+    pub(in crate::runtime) fn span_boxes_indexed(&self, n: &Node, rect: [f32; 4], z: f32, spans: impl IntoIterator<Item = (usize, u32, u32)>) -> Vec<(usize, [f32; 4])> {
         let mut spans = spans.into_iter().peekable();
         if spans.peek().is_none() { return Vec::new(); }
         let Some(spec) = &n.text else { return Vec::new() };
@@ -321,7 +323,7 @@ impl RuntimeCore {
             let drawn_pills = n.elided.map(|e| e.pills(&pills_here));
             let pills = drawn_pills.as_deref().unwrap_or(&pills_here);
             found.clear();
-            crate::text::bare_icons(piece.layout, pills, s, [0.0, piece.y], &mut found);
+            crate::text::bare_icons_in_lines(piece.layout, piece.line_range(), pills, s, [piece.x, piece.y], &mut found);
             for &(k, at, size) in &found {
                 if !said(&pills[k]) { continue; }
                 // Elided and per-paragraph layouts index their own pill slice; map back to spec.
@@ -455,7 +457,7 @@ impl RuntimeCore {
             let drawn_pills = n.elided.map(|e| e.pills(&pills_here));
             let pills = drawn_pills.as_deref().unwrap_or(&pills_here);
             found.clear();
-            crate::text::bare_icons(piece.layout, pills, s, [0.0, piece.y], &mut found);
+            crate::text::bare_icons_in_lines(piece.layout, piece.line_range(), pills, s, [piece.x, piece.y], &mut found);
             for &(k, at, size) in &found {
                 if !is_replaced(&pills[k]) { continue; }
                 let r = [ox + at[0] / px - scroll_x, oy + at[1] / px, ox + (at[0] + size[0]) / px - scroll_x, oy + (at[1] + size[1]) / px];
@@ -685,7 +687,7 @@ impl RuntimeCore {
         if self.tree.nodes[i].text.as_ref().is_none_or(|t| t.cold.on_link_secondary.is_none()) { return false; }
         let Some((_, r)) = self.link_boxes_for(i, k, self.drawn_box(i)).into_iter().next() else { return false };
         let path = self.tree.nodes[i].path.clone();
-        let point = self.pointer_event(i, r[0], r[3]);
+        let point = self.pointer_event(i, r[0], r[3]).with_touch(false);
         self.secondary_press_link(app, &path, k, point, tx)
     }
 
@@ -721,7 +723,7 @@ impl RuntimeCore {
                 let v = text.visible;
                 let (x0, y0) = (r[0].max(v[0]), r[1].max(v[1]));
                 let (x1, y1) = (r[2].min(v[0] + v[2]), r[3].min(v[1] + v[3]));
-                let words = (!spec.redacted).then(|| spec.source_slice(l.start, l.end).map(str::to_owned)).flatten();
+                let words = (!spec.redacted).then(|| spec.inner_source_slice(l.start, l.end).map(str::to_owned)).flatten();
                 elements.push(ElementInfo {
                     backdrop_blur: 0.0, stuck: 0.0,
                     material_fallback: false,

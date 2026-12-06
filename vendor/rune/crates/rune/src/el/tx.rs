@@ -24,6 +24,7 @@ mod pick;
 mod press;
 mod rects;
 mod scroll;
+mod wake;
 mod window;
 
 pub(crate) use capture::{SubtreeCaptureFn, SubtreeCaptureRequest};
@@ -31,7 +32,10 @@ pub(crate) use cold::{SharedWindowRequest, TraceCalls, TxCold};
 pub(crate) use commit::{Commit, MotionSource};
 pub(crate) use focus::{FocusAsk, SelectRequest};
 pub(crate) use hover::{HoverSnapshot, innermost_key as innermost_hover_key};
+pub(crate) use keys::{InputVisualSnapshot, InputVisualSource};
 pub use press::PressActivation;
+pub use wake::WakeKey;
+pub(crate) use wake::{KeyedWake, KeyedWakeOp, normalize_wake_deadline};
 pub(crate) use window::FullScreenRequest;
 pub use window::Shell;
 
@@ -52,6 +56,8 @@ pub struct Tx {
     pub(crate) key_repeat: bool,
     /// `Tx::key_inferred`.
     pub(crate) key_inferred: bool,
+    /// `Tx::key_fallback`.
+    pub(crate) key_fallback: Option<crate::KeyFallback>,
     /// `Tx::key_direction`.
     pub(crate) key_rtl: bool,
     /// `Tx::drag_repeat`.
@@ -121,6 +127,8 @@ pub struct Tx {
     pub(crate) blur: bool,
     /// `Tx::focus_visible`.
     pub(crate) focus_visible: bool,
+    /// `Tx::keyboard_focus_only`.
+    pub(crate) keyboard_focus_only: bool,
     /// `Tx::assistive_technology`.
     pub(crate) assistive: bool,
     /// Not `Tx::window_visible`, so a `Tx` no runtime made reads as visible.
@@ -189,7 +197,7 @@ impl Tx {
         self.cold().is_some_and(|cold| {
             cold.scrolls()
                 || !cold.keep_on_screen.is_empty() || !cold.text_flights.is_empty() || !cold.launches.is_empty()
-                || !cold.pick_reads.is_empty() || !cold.subtree_captures.is_empty() || !cold.haptics.is_empty() || !cold.frame_captures.is_empty() || !cold.after_presented.is_empty() || cold.select.is_some() || cold.field_menu_resolution.is_some() || cold.popup_menu_resolution.is_some() || !cold.drop_finishes.is_empty() || cold.recover_panic
+                || !cold.pick_reads.is_empty() || !cold.highlight_reads.is_empty() || !cold.subtree_captures.is_empty() || !cold.haptics.is_empty() || !cold.frame_captures.is_empty() || !cold.after_presented.is_empty() || cold.select.is_some() || cold.field_menu_resolution.is_some() || cold.popup_menu_resolution.is_some() || !cold.drop_finishes.is_empty() || cold.recover_panic
         })
     }
 

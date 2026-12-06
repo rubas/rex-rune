@@ -52,6 +52,10 @@ pub struct SharedWindowSpec<S: 'static> {
     pub(crate) font_smoothing: Option<FontSmoothing>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) vsync: Option<bool>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) ambient_period: Option<Option<std::time::Duration>>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) unfocused_period: Option<Option<std::time::Duration>>,
     pub(crate) resize_anchor: ResizeAnchor,
     pub(crate) aspect_ratio: Option<(f32, f32)>,
     pub(crate) fit_content_height: bool,
@@ -72,7 +76,10 @@ pub struct SharedWindowSpec<S: 'static> {
     pub(crate) on_frame_drawn: Option<Box<dyn FnMut(&crate::Runtime<S>) + Send>>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[allow(clippy::type_complexity)]
-    pub(crate) on_frame_stage: Option<Box<dyn FnMut(&crate::FrameStageEvent) + Send>>,
+    pub(crate) on_frame_stage: Option<(Option<crate::FrameGate>, Box<dyn FnMut(&crate::FrameStageEvent) + Send>)>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[allow(clippy::type_complexity)]
+    pub(crate) on_frame_observation: Option<(crate::FrameGate, Box<dyn FnMut(crate::FrameObservation<'_>) + Send>)>,
 }
 
 impl<S: 'static> SharedWindowSpec<S> {
@@ -113,6 +120,8 @@ impl<S: 'static> SharedWindowSpec<S> {
             srgb_blend: None,
             font_smoothing: None,
             vsync: None,
+            ambient_period: None,
+            unfocused_period: None,
             resize_anchor: ResizeAnchor::TopLeft,
             aspect_ratio: None,
             fit_content_height: false,
@@ -124,6 +133,7 @@ impl<S: 'static> SharedWindowSpec<S> {
             on_frame_presented: None,
             on_frame_drawn: None,
             on_frame_stage: None,
+            on_frame_observation: None,
         }
     }
 
@@ -280,6 +290,32 @@ impl<S: 'static> SharedWindowSpec<S> {
         self
     }
 
+    /// Caps frame pacing (Hz) for motion no recent user input is steering in this window
+    /// (defaults to the primary app's [`App::ambient_fps`](crate::App::ambient_fps); positive
+    /// finite values clamp to `>= 1.0` Hz, and zero, negative, or non-finite values override an
+    /// inherited cap back to the uncapped display rate).
+    ///
+    /// Enforced on macOS `DisplayLink` windows today; ignored on Windows, Linux, web,
+    /// overlays, and headless runs.
+    pub fn ambient_fps(mut self, fps: f32) -> Self {
+        self.ambient_period = Some(crate::app::ambient_period_from_fps(fps));
+        self
+    }
+
+    /// Caps frame pacing (Hz) for unsteered motion while this window is visible but unfocused
+    /// (defaults to the primary app's [`App::unfocused_fps`](crate::App::unfocused_fps);
+    /// positive finite values clamp to `>= 1.0` Hz, and zero, negative, or non-finite values
+    /// override an inherited cap to clear the extra unfocused cap).
+    ///
+    /// Keeps streaming updates live on secondary displays without pausing them; live input over
+    /// the unfocused window lifts the cap immediately. Composes monotonically with `ambient_fps`,
+    /// macOS Low Power Mode, and thermal pressure (lowest rate wins). Enforced on macOS
+    /// `DisplayLink` windows today.
+    pub fn unfocused_fps(mut self, fps: f32) -> Self {
+        self.unfocused_period = Some(crate::app::ambient_period_from_fps(fps));
+        self
+    }
+
     /// Sets the anchor kept fixed during programmatic resizes.
     pub fn resize_anchor(mut self, anchor: ResizeAnchor) -> Self {
         self.resize_anchor = anchor;
@@ -413,7 +449,30 @@ impl<S: 'static> SharedWindowSpec<S> {
         mut self,
         f: impl FnMut(&crate::FrameStageEvent) + Send + 'static,
     ) -> Self {
-        self.on_frame_stage = Some(Box::new(f));
+        self.on_frame_stage = Some((None, Box::new(f)));
+        self
+    }
+
+    /// Runs on the UI thread at each stage boundary of this window when `gate` is enabled at
+    /// scope entry, like [`App::on_frame_stage_when`](crate::App::on_frame_stage_when).
+    pub fn on_frame_stage_when(
+        mut self,
+        gate: crate::FrameGate,
+        f: impl FnMut(&crate::FrameStageEvent) + Send + 'static,
+    ) -> Self {
+        self.on_frame_stage = Some((Some(gate), Box::new(f)));
+        self
+    }
+
+    /// Runs on the UI thread for both stage boundaries and finished frame reports of this window
+    /// when `gate` is enabled at redraw entry, like
+    /// [`App::on_frame_observation_when`](crate::App::on_frame_observation_when).
+    pub fn on_frame_observation_when(
+        mut self,
+        gate: crate::FrameGate,
+        f: impl FnMut(crate::FrameObservation<'_>) + Send + 'static,
+    ) -> Self {
+        self.on_frame_observation = Some((gate, Box::new(f)));
         self
     }
 }

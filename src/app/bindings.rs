@@ -12,6 +12,9 @@ pub struct Input<'a> {
 }
 
 /// Identity survives modifier release; logical-only drivers have no physical code.
+/// A physical key is one hold whatever the layout makes of it: Caps Lock on Escape's key
+/// (`caps:swapescape`) is `Physical(Escape)`, so its release retires its press even when
+/// the layout switches mid-hold (`input::Forwarded` keeps what the press sent).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Identity {
     Physical(Code),

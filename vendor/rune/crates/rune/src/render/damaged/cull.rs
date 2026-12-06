@@ -2,8 +2,82 @@
 
 use super::{Instance, Kind, MAX_RECTS};
 
+/// Per-rectangle instance draw runs for a partial frame.
+pub(super) type Runs = Vec<Vec<std::ops::Range<u32>>>;
+
 /// A partial frame's rectangles, the runs drawn in each, and whether a layer is among them.
-pub(super) type Cull = (Vec<[u32; 4]>, std::sync::Arc<Vec<Vec<std::ops::Range<u32>>>>, bool);
+pub(super) type Cull = (Vec<[u32; 4]>, std::sync::Arc<Runs>, bool);
+
+/// Reusable per-renderer culling scratch shared across `arm_damage_culled` and `arm_loop`.
+#[derive(Default)]
+pub(super) struct CullScratch {
+    pub(super) units: Units,
+    pub(super) runs: Option<std::sync::Arc<Runs>>,
+    pub(super) spare: Runs,
+}
+
+impl CullScratch {
+    const UNITS_TRIM_CAP: usize = 16_384;
+
+    pub(super) fn clear_and_shrink(&mut self) {
+        self.units.clear();
+        self.units.shrink_to_fit();
+        self.runs = None;
+        self.spare.clear();
+        self.spare.shrink_to_fit();
+    }
+
+    pub(super) fn stash_runs(&mut self, runs: Option<std::sync::Arc<Runs>>) {
+        if let Some(mut arc) = runs && std::sync::Arc::get_mut(&mut arc).is_some() {
+            self.runs = Some(arc);
+        }
+    }
+
+    pub(super) fn cull_into(
+        &mut self,
+        fallback: &mut Option<std::sync::Arc<Runs>>,
+        instances: &[Instance],
+        units: &[(std::ops::Range<u32>, [i32; 4])],
+        rects: &[[i32; 4]],
+        always: &[u32],
+    ) -> (std::sync::Arc<Runs>, bool) {
+        let mut arc = [&mut self.runs, fallback]
+            .into_iter()
+            .find_map(|slot| {
+                let mut a = slot.take()?;
+                std::sync::Arc::get_mut(&mut a).is_some().then_some(a)
+            })
+            .unwrap_or_else(|| std::sync::Arc::new(Vec::new()));
+        let layers = if let Some(runs) = std::sync::Arc::get_mut(&mut arc) {
+            cull_runs_into(instances, units, rects, always, runs, &mut self.spare)
+        } else {
+            let mut runs = Vec::with_capacity(rects.len());
+            let layers = cull_runs_into(instances, units, rects, always, &mut runs, &mut self.spare);
+            arc = std::sync::Arc::new(runs);
+            layers
+        };
+        (arc, layers)
+    }
+
+    pub(super) fn cull_instances(
+        &mut self,
+        fallback: &mut Option<std::sync::Arc<Runs>>,
+        instances: &[Instance],
+        size: (u32, u32),
+        rects: &[[i32; 4]],
+    ) -> Option<(std::sync::Arc<Runs>, bool)> {
+        let mut u = std::mem::take(&mut self.units);
+        let out = units_into(instances, size, &mut u)
+            .ok()
+            .map(|()| self.cull_into(fallback, instances, &u, rects, &[]));
+        u.clear();
+        if u.capacity() > Self::UNITS_TRIM_CAP && u.capacity() > instances.len().saturating_mul(4) {
+            u.shrink_to(instances.len().saturating_mul(2).max(1024));
+        }
+        self.units = u;
+        out
+    }
+}
 
 /// What a frame draws, in units: an instance, or a layer's whole scope (its own bounds and all it
 /// holds), which `draw_layer_range` draws as one, each with its pixel bounds.
@@ -56,9 +130,47 @@ pub(super) fn unit_bounds(i: &Instance, w: i32, h: i32) -> [i32; 4] {
 /// comes within 8 px of, `MAX_RECTS` at most) and, for each, runs of what reaches it, a pixel
 /// wider still: an instance, or a layer's whole scope (its own bounds and all it holds), which
 /// `draw_layer_range` draws as one.
+/// Device-pixel bounds `[x0, y0, x1, y1)` for a patched instance at `at`. For `Kind::Layer`,
+/// unions the marker's bounds with every instance inside its balanced scope (clamped to the
+/// layer's clip) so overflowing children inside a fading layer are covered by damage rects.
+pub(super) fn patched_bounds(instances: &[Instance], at: usize, w: i32, h: i32) -> [i32; 4] {
+    let inst = &instances[at];
+    let mut b = inst.pixel_bounds(w, h);
+    if inst.kind() != Some(Kind::Layer) {
+        return b;
+    }
+    let mut depth = 1u32;
+    let mut n = at;
+    while depth > 0 {
+        n += 1;
+        let Some(i) = instances.get(n) else { break };
+        b = rect_union(b, unit_bounds(i, w, h));
+        match i.kind() {
+            Some(Kind::Layer) => depth += 1,
+            Some(Kind::LayerEnd) => depth -= 1,
+            _ => {}
+        }
+    }
+    if inst.clip != super::NO_CLIP && !rect_empty(&b) {
+        let c = inst.clip;
+        let cx0 = c[0].floor().max(0.0).min(w as f32) as i32;
+        let cy0 = c[1].floor().max(0.0).min(h as f32) as i32;
+        let cx1 = c[2].ceil().max(0.0).min(w as f32) as i32;
+        let cy1 = c[3].ceil().max(0.0).min(h as f32) as i32;
+        b = [b[0].max(cx0), b[1].max(cy0), b[2].min(cx1), b[3].min(cy1)];
+        if rect_empty(&b) {
+            return [0; 4];
+        }
+    }
+    b
+}
+
 pub(super) fn cycle_cull(instances: &[Instance], slots: &[u32], size: (u32, u32)) -> Result<Cull, &'static str> {
-    let quads = slots.iter().map(|&s| instances.get(s as usize).ok_or("slot")).collect::<Result<Vec<_>, _>>()?;
-    let rects = gather(quads.into_iter(), size);
+    if slots.iter().any(|&s| (s as usize) >= instances.len()) {
+        return Err("slot");
+    }
+    let (w, h) = (size.0 as i32, size.1 as i32);
+    let rects = gather_bounds(slots.iter().map(|&s| patched_bounds(instances, s as usize, w, h)), size);
     if rects.is_empty() {
         return Err("nothing drawn");
     }
@@ -66,14 +178,13 @@ pub(super) fn cycle_cull(instances: &[Instance], slots: &[u32], size: (u32, u32)
     Ok(cull_runs(instances, &units, &rects, &[]))
 }
 
-/// The pixels `quads` draw on, each 2 px wider, merged with those it comes within 8 px of,
+/// The pixels `bounds` draw on, each 2 px wider, merged with those it comes within 8 px of,
 /// `MAX_RECTS` at most (x0, y0, x1, y1).
-pub(super) fn gather<'a>(quads: impl Iterator<Item = &'a Instance>, size: (u32, u32)) -> Vec<[i32; 4]> {
+pub(super) fn gather_bounds(bounds: impl Iterator<Item = [i32; 4]>, size: (u32, u32)) -> Vec<[i32; 4]> {
     let (w, h) = (size.0 as i32, size.1 as i32);
     let near = |a: &[i32; 4], b: &[i32; 4]| a[0] <= b[2] + 8 && b[0] <= a[2] + 8 && a[1] <= b[3] + 8 && b[1] <= a[3] + 8;
     let mut rects: Vec<[i32; 4]> = Vec::new();
-    for q in quads {
-        let b = q.pixel_bounds(w, h);
+    for b in bounds {
         if rect_empty(&b) {
             continue;
         }
@@ -90,10 +201,13 @@ pub(super) fn gather<'a>(quads: impl Iterator<Item = &'a Instance>, size: (u32, 
     rects
 }
 
-pub(super) fn units(instances: &[Instance], size: (u32, u32)) -> Result<Units, &'static str> {
+/// Populates `out` with the culling units of `instances` at target `size`, reusing `out`'s
+/// capacity across partial-damage frames. Clears `out` on `Err("open layer")` while retaining its
+/// allocation.
+pub(super) fn units_into(instances: &[Instance], size: (u32, u32), out: &mut Units) -> Result<(), &'static str> {
+    out.clear();
     let (w, h) = (size.0 as i32, size.1 as i32);
     let bounds = |i: &Instance| unit_bounds(i, w, h);
-    let mut units: Units = Vec::new();
     let mut n = 0;
     while n < instances.len() {
         let start = n;
@@ -102,7 +216,10 @@ pub(super) fn units(instances: &[Instance], size: (u32, u32)) -> Result<Units, &
             let mut depth = 1;
             while depth > 0 {
                 n += 1;
-                let i = instances.get(n).ok_or("open layer")?;
+                let Some(i) = instances.get(n) else {
+                    out.clear();
+                    return Err("open layer");
+                };
                 b = rect_union(b, bounds(i));
                 match i.kind() {
                     Some(Kind::Layer) => depth += 1,
@@ -112,42 +229,70 @@ pub(super) fn units(instances: &[Instance], size: (u32, u32)) -> Result<Units, &
             }
         }
         n += 1;
-        units.push((start as u32..n as u32, b));
+        out.push((start as u32..n as u32, b));
     }
-    Ok(units)
+    Ok(())
+}
+
+pub(super) fn units(instances: &[Instance], size: (u32, u32)) -> Result<Units, &'static str> {
+    let mut out = Units::new();
+    units_into(instances, size, &mut out)?;
+    Ok(out)
+}
+
+#[inline]
+pub(super) fn rect_to_u32(r: &[i32; 4]) -> [u32; 4] {
+    [r[0] as u32, r[1] as u32, (r[2] - r[0]) as u32, (r[3] - r[1]) as u32]
+}
+
+/// Populates `runs` (one inner `Vec` per rectangle in `rects`, recycling excess inner buffers in
+/// `spare`) with the unit ranges reaching each rectangle, a pixel wider still, plus any unit
+/// holding one of `always` (ascending). Returns whether any emitted run contains a `Kind::Layer`.
+pub(super) fn cull_runs_into(
+    instances: &[Instance],
+    units: &[(std::ops::Range<u32>, [i32; 4])],
+    rects: &[[i32; 4]],
+    always: &[u32],
+    runs: &mut Runs,
+    spare: &mut Runs,
+) -> bool {
+    let holds = |u: &std::ops::Range<u32>| always.get(always.partition_point(|&a| a < u.start)).is_some_and(|&a| a < u.end);
+    while runs.len() > rects.len() && let Some(mut v) = runs.pop() {
+        v.clear();
+        if spare.len() < MAX_RECTS {
+            spare.push(v);
+        }
+    }
+    while runs.len() < rects.len() {
+        runs.push(spare.pop().unwrap_or_default());
+    }
+    for (r, rect_runs) in rects.iter().zip(runs.iter_mut()) {
+        rect_runs.clear();
+        for (unit, b) in units {
+            let reaches = !rect_empty(b) && b[0] - 1 < r[2] && r[0] < b[2] + 1 && b[1] - 1 < r[3] && r[1] < b[3] + 1;
+            if !reaches && !holds(unit) {
+                continue;
+            }
+            // A short gap is drawn through: what's in it doesn't reach the rectangle, and one
+            // draw costs less than two.
+            match rect_runs.last_mut() {
+                Some(run) if unit.start - run.end <= 16 => run.end = unit.end,
+                _ => rect_runs.push(unit.clone()),
+            }
+        }
+    }
+    units
+        .iter()
+        .any(|(u, _)| instances[u.start as usize].kind() == Some(Kind::Layer) && runs.iter().flatten().any(|r| r.start <= u.start && u.end <= r.end))
 }
 
 /// For each of `rects`, runs of the units that reach it, a pixel wider still, and of any unit
 /// holding one of `always` (ascending): instances whose bounds were found before they moved.
 pub(super) fn cull_runs(instances: &[Instance], units: &Units, rects: &[[i32; 4]], always: &[u32]) -> Cull {
-    let holds = |u: &std::ops::Range<u32>| always.get(always.partition_point(|&a| a < u.start)).is_some_and(|&a| a < u.end);
-    let runs: Vec<Vec<std::ops::Range<u32>>> = rects
-        .iter()
-        .map(|r| {
-            let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
-            for (unit, b) in units {
-                let reaches = !rect_empty(b) && b[0] - 1 < r[2] && r[0] < b[2] + 1 && b[1] - 1 < r[3] && r[1] < b[3] + 1;
-                if !reaches && !holds(unit) {
-                    continue;
-                }
-                // A short gap is drawn through: what's in it doesn't reach the rectangle, and one
-                // draw costs less than two.
-                match runs.last_mut() {
-                    Some(run) if unit.start - run.end <= 16 => run.end = unit.end,
-                    _ => runs.push(unit.clone()),
-                }
-            }
-            runs
-        })
-        .collect();
-    let layers = units
-        .iter()
-        .any(|(u, _)| instances[u.start as usize].kind() == Some(Kind::Layer) && runs.iter().flatten().any(|r| r.start <= u.start && u.end <= r.end));
-    (
-        rects.iter().map(|r| [r[0] as u32, r[1] as u32, (r[2] - r[0]) as u32, (r[3] - r[1]) as u32]).collect(),
-        std::sync::Arc::new(runs),
-        layers,
-    )
+    let mut runs = Vec::with_capacity(rects.len());
+    let mut spare = Vec::new();
+    let layers = cull_runs_into(instances, units, rects, always, &mut runs, &mut spare);
+    (rects.iter().map(rect_to_u32).collect(), std::sync::Arc::new(runs), layers)
 }
 
 /// Whether `effects` contains at least one `El::effect_backdrop(true)` slot (`Kind::Effect` with
@@ -221,3 +366,7 @@ impl PresentBaseline {
         *self = if drawn_ok || (hooked && clean_effect) { Self::Clean } else { Self::Stale };
     }
 }
+
+#[cfg(test)]
+#[path = "cull_tests.rs"]
+mod tests;

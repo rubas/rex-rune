@@ -1267,7 +1267,10 @@ impl Workspace {
                         Intent::Tab(id.clone()),
                     )
                     .group_named(place);
-                    e.current = view.active_window_id.as_ref() == Some(id);
+                    e.current = model
+                        .selected
+                        .as_deref()
+                        .is_some_and(|session| model.is_active_window(session, id));
                     e.id = Some(format!("tab:{}:{id}", self.hosts[self.active].id.0).into());
                     // By its name, or every tab by "tab" or the place they are in.
                     let place = format!("{} {}", e.detail, e.group);

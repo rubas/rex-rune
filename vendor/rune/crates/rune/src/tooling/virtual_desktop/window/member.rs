@@ -85,6 +85,13 @@ impl Member for Window {
                 WakeEvent::Place(_, place) => self.place(desktop, &place, t),
                 WakeEvent::Position(_, p) => self.move_to(desktop.to_points(p)),
                 WakeEvent::LogicalPosition(_, (x, y)) => self.move_to((x as f32, y as f32)),
+                WakeEvent::OuterFrame(_, (x, y), size) => {
+                    self.frame_anim = None;
+                    self.app.rt_mut().host.window_frame = None;
+                    let (w, h) = crate::window::frame::clamp_size(size, self.limits.0, self.limits.1);
+                    self.resize([x as f32, y as f32, w, h]);
+                }
+                WakeEvent::Zoom(_) => {}
                 WakeEvent::Focus(_) if self.life.shown() => { changes.front = true; changes.keys = true; }
                 #[cfg(not(target_arch = "wasm32"))]
                 WakeEvent::Level(_, on) => self.on_top = on,
@@ -121,6 +128,7 @@ impl Member for Window {
             } else {
                 self.app.cancel_popups();
                 self.app.rt_mut().refuse_file_dialog("cannot open a file dialog while the window is hidden");
+                self.app.rt_mut().refuse_share("cannot open a share sheet while the window is hidden");
             }
             if self.app.rt().shell_request.is_none() && !self.app.rt().has_user_close_request() { break; }
         }
@@ -240,7 +248,7 @@ impl Member for Window {
     fn resolve_file_dialog(&mut self, path: Option<std::path::PathBuf>) -> Result<(), crate::FileDialogError> { self.app.rt_mut().resolve_file_dialog(path) }
     fn resolve_file_dialog_files(&mut self, paths: Option<Vec<std::path::PathBuf>>) -> Result<(), crate::FileDialogError> { self.app.rt_mut().resolve_file_dialog_files(paths) }
 
-    fn render(&mut self, gpu: &Gpu, slot: &Slot, px: (u32, u32), dt: f64, update_ms: f64, frame_start: Instant) {
+    fn render(&mut self, gpu: &Gpu, slot: &Slot, px: (u32, u32), dt: f64, update_ms: f64, frame_start: Instant) -> Result<(), String> {
         let mut frame = DesktopFrame {
             window: self,
             gpu,
@@ -250,8 +258,13 @@ impl Member for Window {
             update_ms,
             frame_start,
             encoded_stamp: None,
+            error: None,
         };
         host_step::run(&mut frame);
+        match frame.error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     fn flush_interaction(&mut self) { self.app.rt_mut().interaction_flush(); }
@@ -279,6 +292,7 @@ struct DesktopFrame<'a> {
     update_ms: f64,
     frame_start: Instant,
     encoded_stamp: Option<Instant>,
+    error: Option<String>,
 }
 
 impl DesktopFrame<'_> {
@@ -314,11 +328,19 @@ impl FrameHost for DesktopFrame<'_> {
     #[inline]
     fn reblend(&mut self) -> bool {
         let format = self.target_format();
-        let renderer = self.window.renderer.get_or_insert_with(|| {
-            let mut renderer = Renderer::try_new(&self.gpu.device, format).unwrap_or_else(|e| crate::tooling::args::die(&e));
-            renderer.attach_gpu(self.gpu);
-            renderer
-        });
+        if self.window.renderer.is_none() {
+            match Renderer::try_new(&self.gpu.device, format) {
+                Ok(mut renderer) => {
+                    renderer.attach_gpu(self.gpu);
+                    self.window.renderer = Some(renderer);
+                }
+                Err(err) => {
+                    self.error = Some(err);
+                    return false;
+                }
+            }
+        }
+        let renderer = self.window.renderer.as_mut().unwrap();
         crate::window::rebuild_renderer_core(&self.gpu.device, renderer, format, self.window.app.rt_mut());
         true
     }
@@ -404,6 +426,7 @@ impl FrameHost for DesktopFrame<'_> {
 
     #[inline]
     fn settle(&mut self, _submitted: Instant, info: &StepInfo) {
+        self.window.reports.set_cache_counts(self.window.app.rt().cache_counts());
         self.window.reports.drawn(self.encoded_stamp, None, self.frame_start, info.update_ms);
     }
 }

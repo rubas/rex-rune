@@ -83,6 +83,15 @@ impl AnyHost for Host {
     fn take_pending_shared_windows(&mut self) -> Vec<crate::AnyWindowSpec> {
         self.app.take_pending_shared_windows()
     }
+    fn has_pending_focus_window(&self) -> bool { self.app.rt().host.pending_focus_window.is_some() }
+    fn take_pending_focus_window(&mut self) -> Option<(std::num::NonZeroU64, String)> {
+        self.app.rt_mut().host.pending_focus_window.take()
+    }
+    fn focus(&mut self, event_loop: &ActiveEventLoop) -> bool {
+        if !self.started || self.life.finished() || self.shown_win().is_none() { return false; }
+        Host::focus(self, event_loop);
+        true
+    }
     fn has_shown(&self) -> bool { self.shown }
     fn take_startup_error(&mut self) -> Option<String> { self.startup_error.take() }
     fn keeps_loop(&self) -> bool { self.keeps_loop }
@@ -150,6 +159,7 @@ impl AnyHost for Host {
             .chain(wayland_drop_deadline(win))
             .chain(wayland_activation_deadline(win))
             .chain(dxgi_present_deadline(win, self.frame_presented.has_pending() || self.after_presented.has_pending_drawable()))
+            .chain(win.and_then(|w| w.a11y.as_ref().and_then(crate::a11y::Adapter::sync_deadline)))
             .chain(self.window_script.as_ref().and_then(|s| s.next_at()))
             .min()
     }
@@ -163,6 +173,9 @@ impl AnyHost for Host {
         self.in_turn(|h| h.quit_request_in_turn(event_loop, reason))
     }
     fn quit_hook(&mut self) { self.in_turn(Self::quit_hook_in_turn) }
+    fn quit_cleanup_timeout(&self) -> Option<std::time::Duration> { self.app.quit_cleanup_timeout() }
+    fn keep_visible_during_quit_cleanup(&self) -> bool { self.app.keep_visible_during_quit_cleanup() }
+    fn quit_cleanup_hook(&mut self, event_loop: &ActiveEventLoop, cleanup: crate::QuitCleanup) { self.in_turn(|h| h.quit_cleanup_hook_in_turn(event_loop, cleanup)) }
     fn vanish(&mut self) {
         self.idle_inhibit.release();
         if let Some(w) = self.shown_win() { w.hide(); }
@@ -176,6 +189,7 @@ impl AnyHost for Host {
         if self.wayland {
             self.idle_inhibit.release();
             self.flush_wayland_external_links(None);
+            self.frame_reports.clear_input();
             self.notify_window_released();
             self.win = None;
         }
@@ -290,6 +304,7 @@ impl Host {
             return;
         }
         let _input = crate::input::time::arrived_now();
+        self.note_input_now();
         self.app.rt_mut().pointer_motion(mx, my);
         self.reset_frame_hold();
         if let Some(w) = self.win.as_mut() {
@@ -407,9 +422,13 @@ impl Host {
         // Once: a window that already closed ran its hook then.
         if !self.closes() { return; }
         self.life.finish();
-        self.close_hook();
+        if !self.closed_for_quit_cleanup {
+            self.closed_for_quit_cleanup = true;
+            self.close_hook();
+        }
         self.app.popup_cancel(&mut self.popup);
         self.app.file_dialog_cancel(&mut self.file_dialog);
+        self.app.share_cancel();
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         {
             self.cancel_wayland_activation();
@@ -430,6 +449,7 @@ impl Host {
     fn cancel_menus_in_turn(&mut self) {
         self.app.popup_cancel(&mut self.popup);
         self.app.file_dialog_cancel(&mut self.file_dialog);
+        self.app.share_cancel();
     }
 
     fn reopen_hook_in_turn(&mut self, event_loop: &ActiveEventLoop, has_visible_windows: bool) -> bool {
@@ -625,6 +645,7 @@ impl Host {
         self.first_frame_ready(event_loop);
         if !self.win.as_ref().is_some_and(|w| self.life.shown() || w.first_frame.revealing()) {
             self.app.rt_mut().refuse_file_dialog("cannot open a file dialog while the window is hidden");
+            self.app.rt_mut().refuse_share("cannot open a share sheet while the window is hidden");
         }
         self.hidden_input(event_loop);
         self.a11y_turn();
@@ -758,6 +779,7 @@ impl Host {
     /// Drains landed completions, then drops orphaned in-flight presentation tracking after a
     /// surface replacement, hide, release, or device loss.
     pub(in crate::window) fn reset_frame_presented(&mut self) {
+        self.frame_reports.clear_input();
         self.drain_frame_presented();
         self.frame_presented.reset();
         #[cfg(target_os = "windows")]
@@ -788,8 +810,8 @@ impl Host {
 
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
     pub(in crate::window) fn poll_wayland_present(&mut self) {
-        if !self.wayland || (!self.frame_presented.wanted() && !self.after_presented.has_pending_wayland_presentation()) { return; }
-        let Some(wp) = self.win.as_mut().and_then(|w| w.native.wayland_present.as_mut()) else { return };
+        let waiting = self.frame_presented.wanted() || self.after_presented.has_in_flight_wayland_presentation();
+        let Some(wp) = self.win.as_mut().filter(|_| self.wayland).and_then(|w| w.native.wayland_present.as_mut()).filter(|wp| waiting || wp.needs_wake_on_read()) else { return };
         let mut outcomes = Vec::new();
         wp.poll_outcomes(&mut outcomes);
         if !outcomes.is_empty() {

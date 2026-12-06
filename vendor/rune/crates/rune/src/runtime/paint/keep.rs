@@ -93,6 +93,11 @@ pub(in crate::runtime) struct PaintKeep {
     moved_at: Vec<bool>,
     /// The window's shared paint state at the last paint, when it could be kept from.
     key: Option<u64>,
+    /// Focus state at the last recorded paint, used to dirty only affected nodes instead of
+    /// invalidating `key` across the whole window.
+    prev_focus: Option<String>,
+    prev_focus_flags: (bool, bool, bool),
+    prev_default_ring: Option<NodeId>,
     /// This paint copies what it can, and records what it paints (in tree order only).
     on: bool,
     recording: bool,
@@ -138,6 +143,9 @@ pub(in crate::runtime) struct PaintKeep {
     unmarked: usize,
     /// Nodes copied this paint, and why the others weren't as they were (`RUNE_PAINT_KEEP_LOG`).
     kept: usize,
+    /// Per-frame paint-keep reuse counts (reset each frame step, populated on `keep_end`).
+    pub(in crate::runtime) frame_hits: u32,
+    pub(in crate::runtime) frame_misses: u32,
     why: [usize; 6],
     /// The next paint paints everything (the raster check's fresh paint).
     pub(in crate::runtime) off_once: bool,
@@ -157,7 +165,30 @@ fn should_panic_on_mismatch(strict_check: bool, is_test: bool, env: Option<&str>
     strict_check || env == Some("1") || (is_test && env != Some("0"))
 }
 
+/// Previous paint frame's swapped hit and geometry slices kept by [`PaintKeep`].
+pub(super) struct PrevHitGeom<'a> {
+    pub(super) hits: &'a [(NodeId, [f32; 4])],
+    #[cfg(any(target_os = "windows", test))]
+    pub(super) help: &'a [(NodeId, [f32; 4], usize, Option<usize>)],
+    pub(super) drawn: &'a [[f32; 4]],
+    pub(super) drawn_scale: &'a [f32],
+    pub(super) inh: &'a [Inh],
+}
+
 impl PaintKeep {
+    /// Read-only view of the previous paint frame's swapped hit/help/drawn/inherited buffers.
+    #[inline]
+    pub(super) fn prev_hit_geom(&self) -> PrevHitGeom<'_> {
+        PrevHitGeom {
+            hits: &self.hits,
+            #[cfg(any(target_os = "windows", test))]
+            help: &self.help,
+            drawn: &self.drawn,
+            drawn_scale: &self.drawn_scale,
+            inh: &self.inh,
+        }
+    }
+
     /// Debug builds: records a self-check mismatch, writes the diagnostic to stderr, and panics
     /// when strict mode is active. Cold path: healthy debug frames never call this, and release
     /// builds compile it out.
@@ -307,13 +338,18 @@ impl RuntimeCore {
         let lifted = !self.motion.flying.is_empty() || self.tree.has_raise || self.paint.has_lifted_anchors();
         let shareable = !lifted && self.motion.flights().is_empty() && self.paint.paint_rank.is_none()
             && !self.commit.defaults.force_focus_rings && !disabled();
+        let cur_focus = self.kbd.focus.path();
+        let cur_focus_flags = (
+            self.kbd.focus.keyboard(),
+            self.kbd.focus.shown(),
+            self.kbd.focus.entered_by_keys(),
+        );
+        let cur_default_ring = default_ring.map(|i| self.tree.nodes[i].id);
         let key = shareable.then(|| {
             let mut h = rune_motion::Fx::default();
             bits(&mut h, &[self.env.scale]);
             bits(&mut h, &vp);
             (self.paint.srgb_blend, self.track_marks, self.reduced_motion, self.host.system_reduced_transparency, self.env.system_dark, self.text.emit_key(), self.tree.has_sticky, tree_order).hash(&mut h);
-            (self.kbd.focus.path(), self.kbd.focus.keyboard(), self.kbd.focus.shown(), self.kbd.focus.entered_by_keys()).hash(&mut h);
-            default_ring.map(|i| self.tree.nodes[i].id).hash(&mut h);
             let ring = self.default_focus_ring();
             bits(&mut h, &[ring.width, ring.offset, ring.color.r, ring.color.g, ring.color.b, ring.color.a]);
             h.finish()
@@ -333,6 +369,7 @@ impl RuntimeCore {
         k.verify_shift.resize(n, None);
         k.verify_span = (0, 0);
         if !k.recording {
+            scan::sync_focus_stamp(k, cur_focus, cur_focus_flags, cur_default_ring);
             return;
         }
         k.ranged.clear();
@@ -362,6 +399,7 @@ impl RuntimeCore {
         scan::fill_fits(self);
         let k = &mut self.paint.keep;
         if !k.on {
+            scan::sync_focus_stamp(k, self.kbd.focus.path(), cur_focus_flags, cur_default_ring);
             return;
         }
         k.moved_at.clear();
@@ -371,6 +409,13 @@ impl RuntimeCore {
                 k.moved_at[i] = true;
             }
         }
+        scan::mark_focus_dirty(
+            &self.tree,
+            k,
+            self.kbd.focus.path(),
+            cur_focus_flags,
+            cur_default_ring,
+        );
         // One past each subtree, and whether each node is as it was.
         k.end.clear();
         k.end.resize(n, n as u32);
@@ -650,24 +695,17 @@ impl RuntimeCore {
                 if owner < r { break; }
                 layers.pop();
                 let before = self.instances.len();
-                let mut folded_opacity = None;
-                if active_cache.is_some_and(|ac| ac.instance_start == start) {
+                let folded = if active_cache.is_some_and(|ac| ac.instance_start == start) {
                     let ac = active_cache.take().unwrap();
                     self.paint.close_cached_layer(&self.tree.nodes, &mut self.instances, &mut self.surfaces, &mut self.marks, self.track_marks, &mut self.text, self.commit.commit_gen(), ac, start, surface_start, glyph_count);
+                    self.instances.len() < before
                 } else {
-                    let opacity = self.instances[start].fill[3];
-                    crate::render::end_layer(&mut self.instances, &mut self.surfaces, &mut self.marks, start, surface_start);
-                    if self.instances.len() < before {
-                        folded_opacity = Some(opacity);
-                    }
-                }
+                    self.paint.end_paint_layer(&self.tree.nodes, &mut self.instances, &mut self.surfaces, &mut self.marks, start, surface_start)
+                };
                 // A scope folded into its one primitive took its marker out: what its subtree
                 // recorded after the marker moved down one.
-                if self.instances.len() < before {
+                if folded {
                     scan::unmark_after(&mut self.paint.keep, owner, start);
-                    if let Some(opacity) = folded_opacity {
-                        self.paint.keep.cycles.layer_folded(start, opacity);
-                    }
                 } else if self.instances.len() != before + 1 {
                     // A cached scope elided or replaced what it drew.
                     self.paint.keep.recs[owner].keep = false;
@@ -700,14 +738,15 @@ impl RuntimeCore {
     /// The end of a paint: what was moved is painted, and what wasn't kept is said.
     pub(in crate::runtime) fn keep_end(&mut self) {
         self.paint.close_slide(self.instances.len(), self.env.scale);
+        let n = self.tree.nodes.len();
         let k = &mut self.paint.keep;
         k.moved.clear();
         if !k.recording {
+            k.frame_misses = k.frame_misses.saturating_add(n.min(u32::MAX as usize) as u32);
             k.recs.clear();
             return;
         }
         // Subtree ends, from the tree: a record holds one past its subtree.
-        let n = self.tree.nodes.len();
         let open = &mut k.open;
         debug_assert!(open.is_empty(), "paint closed every subtree");
         for i in 0..n {
@@ -719,6 +758,8 @@ impl RuntimeCore {
             open.push(i);
         }
         for r in open.drain(..) { k.recs[r].end = n as u32; }
+        k.frame_hits = k.frame_hits.saturating_add(k.kept.min(u32::MAX as usize) as u32);
+        k.frame_misses = k.frame_misses.saturating_add(n.saturating_sub(k.kept).min(u32::MAX as usize) as u32);
         #[cfg(test)]
         {
             k.last_kept = k.kept;
