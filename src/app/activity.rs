@@ -170,10 +170,11 @@ pub fn pane_activity(model: &HostModel, block: &str) -> TabActivity {
     fold_activity(model, std::iter::once(block), Some(block))
 }
 
-/// The record that speaks for a set: the highest state, and among equals one that reports
-/// progress, so a percentage doesn't depend on record or pane order.
+/// The record that speaks for a set: the highest state; among equals one that reports
+/// progress, so a percentage doesn't depend on record or pane order; then the one whose state
+/// began last, so the newest task's message speaks, not the one whose id sorts last.
 fn deciding<'a>(records: impl Iterator<Item = &'a StatusRecord>) -> Option<&'a StatusRecord> {
-    records.max_by_key(|r| (r.state, r.progress.is_some()))
+    records.max_by_key(|r| (r.state, r.progress.is_some(), r.age.and_then(|a| a.since())))
 }
 
 fn fold_activity<'a>(
@@ -649,6 +650,62 @@ mod tests {
             ..Default::default()
         };
         (model, window)
+    }
+
+    #[test]
+    fn the_newest_record_of_a_state_speaks_whatever_its_id() {
+        use rex_rune::connection::activity::time::Age;
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let working = |title: &str, minutes: u64| StatusRecord {
+            state: ProgramState::Working,
+            title: Some(title.into()),
+            age: Some(Age {
+                observed: now,
+                initial: Duration::from_secs(60 * minutes),
+                reported: true,
+            }),
+            ..Default::default()
+        };
+        let (mut model, window) = tab("window", None);
+        // A program's background tasks, each a record of its own: the id that sorts last
+        // started first.
+        model.activity.insert(
+            "block".into(),
+            [
+                ("task-a".into(), working("Wait for the build", 2)),
+                ("task-b".into(), working("Read the logs", 40)),
+            ]
+            .into(),
+        );
+        assert_eq!(
+            tab_activity(&model, &window).msg.as_deref(),
+            Some("Wait for the build")
+        );
+        // A higher state still speaks first, and among equals a percentage.
+        let mut blocked = working("Approve the deploy", 90);
+        blocked.state = ProgramState::Blocked;
+        let mut counted = working("Copy files", 60);
+        counted.progress = Some(40);
+        let block = "block".to_owned();
+        model
+            .activity
+            .get_mut(&block)
+            .unwrap()
+            .insert("task-c".into(), counted);
+        assert_eq!(
+            tab_activity(&model, &window).msg.as_deref(),
+            Some("Copy files")
+        );
+        model
+            .activity
+            .get_mut(&block)
+            .unwrap()
+            .insert("task-d".into(), blocked);
+        assert_eq!(
+            tab_activity(&model, &window).msg.as_deref(),
+            Some("Approve the deploy")
+        );
     }
 
     #[test]

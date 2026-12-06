@@ -17,7 +17,7 @@ use rex_rune::{
     layout::{Divider, shell_layout},
     platform::local::{default_socket_endpoint, env_endpoint},
     settings::{
-        Host, NoticePosition, Settings, TerminalThemeChoice, endpoint_label,
+        Host, NoticePosition, Settings, TabPosition, TerminalThemeChoice, endpoint_label,
         interface::CloseConfirm, local_host_label, terminal::OptionSides, validate_host,
     },
     terminal_theme::{TerminalTheme, ThemeDirs, ThemeInfo},
@@ -204,6 +204,8 @@ pub struct Workspace {
     pub unseen_done: HashSet<(HostId, String)>,
     /// Tabs whose programs rang the bell while the user wasn't looking; they show "Bell".
     pub unseen_bells: HashSet<(HostId, String)>,
+    /// When the next terminal that stopped running leaves the list's Running section.
+    pub running_hold_ends: Option<std::time::Instant>,
     pub activity_epochs: HashMap<HostId, u64>,
     pub notifier: Option<Notifier>,
     pub sounds: super::sounds::Sounds,
@@ -441,6 +443,7 @@ impl Workspace {
             activity_times: HashMap::new(),
             unseen_done: HashSet::new(),
             unseen_bells: HashSet::new(),
+            running_hold_ends: None,
             activity_epochs: HashMap::new(),
             notifier: None,
             sounds: Default::default(),
@@ -1424,16 +1427,19 @@ impl Workspace {
     }
 
     /// Ask each host for the views of the sessions whose tabs the sidebar lists: those of
-    /// expanded hosts, while the sidebar is open with Sidebar tab position.
+    /// expanded hosts while the sidebar is open with Sidebar tab position, and of every host
+    /// with By state, whose list has no hosts to collapse.
     pub fn sync_prefetch(&mut self) {
         let listing = self.sidebar_tabs();
+        let every = self.terminal_list();
         for index in 0..self.hosts.len() {
-            let wanted: HashSet<String> = if listing && !self.settings.hosts[index].collapsed {
-                let sessions = &self.hosts[index].model.sessions;
-                sessions.iter().map(|s| s.session_id.clone()).collect()
-            } else {
-                HashSet::new()
-            };
+            let wanted: HashSet<String> =
+                if listing && (every || !self.settings.hosts[index].collapsed) {
+                    let sessions = &self.hosts[index].model.sessions;
+                    sessions.iter().map(|s| s.session_id.clone()).collect()
+                } else {
+                    HashSet::new()
+                };
             if wanted != self.hosts[index].prefetch {
                 self.hosts[index].prefetch = wanted.clone();
                 self.send(index, HostCommand::PrefetchViews(wanted));
@@ -1694,16 +1700,30 @@ impl Workspace {
         );
     }
 
-    /// Tabs are listed in the sidebar instead of the toolbar: Sidebar tab position, and
-    /// only while the sidebar is open.
+    /// Tabs are listed in the sidebar instead of the toolbar: Sidebar or By state tab
+    /// position, and only while the sidebar is open.
     pub fn sidebar_tabs(&self) -> bool {
         self.settings.vertical_tabs && self.sidebar.is_open()
     }
 
+    /// The sidebar lists every terminal by state: By state tab position, sidebar open.
+    pub fn terminal_list(&self) -> bool {
+        self.sidebar_tabs() && self.settings.tab_position() == TabPosition::ByState
+    }
+
+    #[cfg(test)]
     pub fn set_vertical_tabs(&mut self, vertical: bool) {
+        self.set_tab_position(if vertical {
+            TabPosition::Sidebar
+        } else {
+            TabPosition::Top
+        });
+    }
+
+    pub fn set_tab_position(&mut self, position: TabPosition) {
         self.cancel_rearrange();
-        self.settings.vertical_tabs = vertical;
-        if vertical {
+        self.settings.set_tab_position(position);
+        if position != TabPosition::Top {
             self.sidebar.set_open(true);
         }
         self.save();
@@ -1769,7 +1789,6 @@ impl Workspace {
             Intent::ClientAction(name, args) => {
                 super::actions::run(self, name, &args, tx);
             }
-            Intent::Switcher => self.picker(true),
             Intent::InsertPath(index) => self.insert_path(index, tx),
             Intent::NewSession => self.create_session(self.active, None, tx),
             Intent::CreateOn(host, name) => self.create_session(host, name, tx),

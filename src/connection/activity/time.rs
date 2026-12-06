@@ -36,6 +36,11 @@ impl Age {
         self.initial
             .saturating_add(now.saturating_duration_since(self.observed))
     }
+
+    /// When the state began, on this client's clock; None before the clock's own start.
+    pub fn since(self) -> Option<Instant> {
+        self.observed.checked_sub(self.initial)
+    }
 }
 
 /// Elapsed time from a server's clock to this client's. Shared by Activity and Server.

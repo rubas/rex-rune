@@ -5,6 +5,7 @@ use super::*;
 mod review;
 use crate::app::actions::{self, HISTORY_BACK, HISTORY_FORWARD, NEXT_GLOBAL, PREVIOUS_GLOBAL};
 use crate::app::navigation::Visit;
+use rex_rune::settings::TabPosition;
 use std::time::{Duration, Instant};
 
 fn cycle(rt: &mut Runtime<Workspace>, shift: bool) {
@@ -295,24 +296,36 @@ fn a_session_read_only_for_activity_is_one_stop_until_it_is_opened_or_listed() {
     assert!(p.window.is_some(), "the opened session's next tab");
     std::fs::remove_file(&rt.state.settings_path).ok();
 
-    // With tabs listed in the sidebar its tabs are listed, so they are stops as before.
-    let (mut ws, _rx) = tabbed_workspace("split");
-    let mut view = ws.hosts[0].model.views["s"].clone();
-    view.session_id = Some("background".into());
-    let model = &mut ws.hosts[0].model;
-    model.sessions.push(session("background"));
-    model.views.insert("background".into(), view);
-    model.background_views.insert("background".into());
-    ws.settings.vertical_tabs = true;
-    if !ws.sidebar.is_open() {
-        ws.sidebar.toggle();
+    // With tabs listed in the sidebar its tabs are listed, so they are stops as before; under
+    // a collapsed host they are not, except in the list by state, which shows them anyway.
+    for (position, collapsed, stops) in [
+        (TabPosition::Sidebar, false, true),
+        (TabPosition::Sidebar, true, false),
+        (TabPosition::ByState, true, true),
+    ] {
+        let (mut ws, _rx) = tabbed_workspace("split");
+        let mut view = ws.hosts[0].model.views["s"].clone();
+        view.session_id = Some("background".into());
+        let model = &mut ws.hosts[0].model;
+        model.sessions.push(session("background"));
+        model.views.insert("background".into(), view);
+        model.background_views.insert("background".into());
+        ws.settings.set_tab_position(position);
+        ws.settings.hosts[0].collapsed = collapsed;
+        if !ws.sidebar.is_open() {
+            ws.sidebar.toggle();
+        }
+        let mut rt = runtime(ws);
+        cycle(&mut rt, false);
+        let p = rt.state.navigation.pending.as_ref().unwrap().visit.clone();
+        assert_eq!(p.session, "background");
+        assert_eq!(
+            p.window.is_some(),
+            stops,
+            "{position:?}, collapsed {collapsed}"
+        );
+        std::fs::remove_file(&rt.state.settings_path).ok();
     }
-    let mut rt = runtime(ws);
-    cycle(&mut rt, false);
-    let p = rt.state.navigation.pending.as_ref().unwrap().visit.clone();
-    assert_eq!(p.session, "background");
-    assert!(p.window.is_some(), "listed tabs are stops");
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]

@@ -2,7 +2,7 @@
 use super::pane_verb_tests::Camera;
 use super::*;
 use crate::app::panel::SettingsSection;
-use rex_rune::settings::{NoticePosition, interface::CloseConfirm};
+use rex_rune::settings::{NoticePosition, TabPosition, interface::CloseConfirm};
 
 /// Settings open on `section`, in a window large enough for the whole dialog, at rest.
 fn settings_at(section: SettingsSection, scale: f32, size: (f32, f32)) -> Runtime<Workspace> {
@@ -429,6 +429,45 @@ fn close_confirmation_settings_draw() {
     camera.snap(&mut rt, &format!("close-confirm-row-never-{suffix}"));
 }
 
+/// Tab position's three choices, at the standard and the smallest window.
+#[test]
+#[ignore = "run individually with REX_TEST_SNAP_DIR"]
+fn tab_position_settings_draw() {
+    let mut camera = Camera::new().expect("REX_TEST_SNAP_DIR");
+    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    for (size, suffix) in [((1024., 700.), "standard"), ((640., 480.), "minimum")] {
+        let mut ws = workspace();
+        ws.perform(Intent::Settings, &mut rune::Tx::default());
+        ws.open_section(SettingsSection::Interface);
+        let mut rt = Runtime::with_text(
+            ws,
+            view,
+            size,
+            Env::new(true, 2.),
+            rune::text::TextSystem::new(fonts.files, fonts.families),
+        );
+        settle(&mut rt);
+        rt.update(|_, tx| tx.scroll_center("tab-position"));
+        settle(&mut rt);
+        let cut: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.path.contains("tab-position") && e.text_cut)
+            .filter_map(|e| e.text)
+            .collect();
+        assert!(cut.is_empty(), "{suffix}: {cut:?}");
+        let control = rect(&rt, "tab-position");
+        let density = rect(&rt, "pane-density");
+        assert!(
+            close(control[0] + control[2], density[0] + density[2]),
+            "{suffix}: one right edge, {control:?} {density:?}"
+        );
+        camera.snap(&mut rt, &format!("tab-position-{suffix}"));
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+}
+
 #[test]
 fn a_choice_without_settings_behind_it_closes_and_ignores_a_stale_index() {
     fn apply(s: &mut Workspace, index: usize, _: &mut rune::Tx) {
@@ -495,9 +534,11 @@ fn disclosure_rows_and_segments_work_from_the_keyboard() {
     settle(&mut rt);
     let density = rect(&rt, "pane-density");
     let tabs = rect(&rt, "tab-position");
+    // Every segment is one width and the controls end on one edge, so Tab position's last two
+    // segments sit over Pane density's two.
     assert!(
-        close(density[0], tabs[0]) && close(density[2], tabs[2]),
-        "segmented controls share both edges: {density:?} {tabs:?}"
+        close(density[0] + density[2], tabs[0] + tabs[2]) && close(density[2] / 2., tabs[2] / 3.),
+        "segmented controls share their right edge and segment width: {density:?} {tabs:?}"
     );
     assert!(!rt.state.settings.vertical_tabs);
     // Panes includes two fading switches; the following group may now be below the fold.
@@ -518,6 +559,20 @@ fn disclosure_rows_and_segments_work_from_the_keyboard() {
     assert!(
         !rt.state.settings.vertical_tabs,
         "Left then Space picks Top"
+    );
+    let by_state = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "radio" && e.label.as_deref() == Some("By state"))
+        .expect("the By state segment")
+        .rect;
+    rt.pointer_down(by_state[0] + 4., by_state[1] + 4.);
+    rt.pointer_up(by_state[0] + 4., by_state[1] + 4.);
+    settle(&mut rt);
+    assert_eq!(rt.state.settings.tab_position(), TabPosition::ByState);
+    assert!(
+        rt.state.sidebar.is_open(),
+        "By state opens the sidebar it lists in"
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }

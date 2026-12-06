@@ -18,7 +18,7 @@ program so it can handle its own selection.
 
 | Shortcut | Behavior | Action (and args where required) |
 | --- | --- | --- |
-| Ctrl K | Search sessions across saved hosts | `session.switch` |
+| Ctrl K | Search sessions across saved hosts; where the sidebar lists terminals by state, search terminals | `session.switch` |
 | Ctrl Shift P | Search commands, sessions and current-session tabs | `client.palette.toggle` |
 | Ctrl Shift N / T | New session on the active host / new tab | `session.new` / `client.tab.new` |
 | Ctrl Shift D / Ctrl Alt D | Split right / down (left, up and best fit have no default key) | `pane.split`, `{"direction":"right"}` / `{"direction":"down"}` |
@@ -125,7 +125,7 @@ Command in Control's place, except these:
 | Ctrl Tab / Ctrl Shift Tab | the same | Next / previous tab across sessions |
 | Shift PageUp / PageDown | the same | Scroll local history |
 
-So ⌘K switches sessions, ⇧⌘P opens Commands, ⌘, opens Settings and ⌘= / ⌘− / ⌘0
+So ⌘K switches sessions (or finds a terminal while the sidebar lists them by state), ⇧⌘P opens Commands, ⌘, opens Settings and ⌘= / ⌘− / ⌘0
 zoom.
 
 - **Unbound Command keys** go to the program as Super, for the few programs that

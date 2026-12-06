@@ -44,8 +44,8 @@ sidebar that lists each terminal by name. That sidebar is not drawn here.
   `State` folds the tab's records with the Activity list's order (Needs you, Error,
   Working, Done, Idle), and Done carries the existing unseen latch. The age is the tab clock
   the Activity list uses (`tab_clock`), and `None` where nothing reported a time, such as
-  a plain shell. Nothing reads it yet; it carries an `expect(dead_code)` until the
-  sidebar's rows do.
+  a plain shell. The sidebar's list by state reads it
+  ([record](terminals-by-state.md)).
 
 ## Cost
 

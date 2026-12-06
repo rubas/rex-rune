@@ -67,6 +67,7 @@ mod stats;
 mod tab_icons;
 mod tabs;
 mod term;
+mod terminal_list;
 mod terminal_page;
 mod terminals;
 mod theme;
@@ -300,6 +301,10 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     if let Some(delay) = next_server {
         tx.wake_after(delay);
     }
+    let (holds_changed, next_hold) = s.poll_terminal_list(now);
+    if let Some(delay) = next_hold {
+        tx.wake_after(delay);
+    }
     let remote_changed = s.poll_remote_navigation(now) | s.poll_remote_mutes(now);
     if let Some(delay) = s.next_remote_mute_deadline(now) {
         tx.wake_after(delay);
@@ -318,6 +323,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         || toolbar_changed
         || activity_changed
         || server_changed
+        || holds_changed
         || appearance_changed;
     changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);
     if let Some(panel) = &mut s.panel

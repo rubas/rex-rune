@@ -251,6 +251,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     );
     let commands = matches!(panel.kind, PanelKind::Picker(false));
     let activity = matches!(panel.kind, PanelKind::Activity);
+    // The list by state's find field draws its terminals as Activity rows.
+    let terminals = matches!(panel.kind, PanelKind::Terminals);
     let ports = matches!(panel.kind, PanelKind::Ports(_)).then(|| s.ports_coverage());
     let resume = s
         .program_resume_target()
@@ -332,7 +334,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     // A machine already added carries a chip, in a column every row of the list keeps.
     let added_column = discover && entries.iter().any(|e| e.current);
     let name_limit = super::discover::name_limit(width, added_column);
-    let row_height = if activity || inspector {
+    let row_height = if activity || terminals || inspector {
         44.
     } else if commands {
         30.
@@ -390,6 +392,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let mut footer = col().w_full().gap(1.);
     let surface_id = match panel.kind {
         PanelKind::Activity => "activity",
+        PanelKind::Terminals => "terminals",
         PanelKind::Ports(_) => "ports",
         PanelKind::ProgramResume(_) => "program-resume",
         PanelKind::Picker(true) => "switcher",
@@ -623,6 +626,10 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         let empty = match panel.kind {
             PanelKind::Activity if s.query().is_empty() => "Nothing needs you.".into(),
             PanelKind::Activity => "No matching activity.".into(),
+            PanelKind::Terminals if s.query().is_empty() => {
+                "No terminals on connected machines.".into()
+            }
+            PanelKind::Terminals => "No matching terminals.".into(),
             PanelKind::Ports(_) => ports.as_ref().unwrap().empty.into(),
             PanelKind::ProgramResume(_) => resume.as_ref().unwrap().empty.clone(),
             PanelKind::Directory(_) => panel

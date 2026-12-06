@@ -423,7 +423,9 @@ fn new_session(s: &Workspace, index: usize) -> El {
         )
 }
 
-pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
+/// Hosts and their sessions, with their tabs under them in the Sidebar tab position; and the
+/// list's height for the overflow cues.
+fn sessions(s: &Workspace) -> (El, f32) {
     let mut list = col().key("sidebar-content").px(8.);
     let mut height = 0.;
     for (index, host) in s.hosts.iter().enumerate() {
@@ -492,6 +494,18 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         list = list.child(group.pb(GROUP_GAP));
         height += GROUP_GAP;
     }
+    (list, height)
+}
+
+pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
+    let by_state = s.terminal_list();
+    let (list, height, machines) = if by_state {
+        let (list, height, machines) = super::terminal_list::list(s, std::time::Instant::now());
+        (list, height, Some(machines))
+    } else {
+        let (list, height) = sessions(s);
+        (list, height, None)
+    };
     let viewport = cx.layout_size("sidebar-list").map_or(0., |[_, h]| h);
     let overflow = viewport > 0. && height > viewport + 1.;
     let width = s.sidebar.width();
@@ -509,24 +523,33 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .rearrange
         .measure_rail(scroller, super::drag::Rail::Sidebar);
     if overflow {
-        scroller = scroller.on_scroll_offset(fx.watch(width, viewport, |offset, max| {
-            if offset < max - 1. {
-                "More sessions and hosts below".into()
-            } else {
-                "Earlier sessions and hosts above".into()
-            }
-        }));
+        scroller =
+            scroller.on_scroll_offset(fx.watch(width, viewport, move |offset, max| {
+                match (offset < max - 1., by_state) {
+                    (true, true) => "More terminals below".into(),
+                    (false, true) => "Earlier terminals above".into(),
+                    (true, false) => "More sessions and hosts below".into(),
+                    (false, false) => "Earlier sessions and hosts above".into(),
+                }
+            }));
     }
     let total: usize = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
     let mut area = col().grow(1.).min_h(0.).child(scroller);
     if overflow {
         area = area.child(fx.thumb_el());
     }
+    // In the list by state the field finds terminals, and so does the switcher's key
+    // (`switch_or_find`).
+    let (find_key, find_words) = if by_state {
+        ("terminal-search", "Find a terminal")
+    } else {
+        ("session-search", "Find a session")
+    };
     let find = chip(
         row()
-            .key("session-search")
+            .key(find_key)
             .role("button")
-            .label("Find a session")
+            .label(find_words)
             .h(32.)
             .mx(8.)
             .px(10.)
@@ -536,12 +559,12 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .cursor(Cursor::Pointer)
             .preserve_focus_on_press(true)
             .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
-                s.picker(true);
+                s.switch_or_find();
                 tx.blur();
             })
             .child(glyph(&SEARCH, 14., rgb(muted())))
             .child(
-                text("Find a session")
+                text(find_words)
                     .font(ui(12.5))
                     .color(rgb(muted()))
                     .truncate()
@@ -554,7 +577,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     &s.shortcut_chords("session.switch", &serde_json::Value::Null),
                     false,
                 )
-                .key("session-search-keys"),
+                .key(format!("{find_key}-keys")),
             ),
     );
     let p = palette();
@@ -576,11 +599,12 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .child(
             row()
                 .h(30.)
-                .pl(14.)
-                .pr(6.)
+                // The list by state's title sits on its rows' edge, its + over the machines'.
+                .pl(if by_state { 18. } else { 14. })
+                .pr(if by_state { 8. } else { 6. })
                 .center_y()
                 .child(
-                    text("Sessions")
+                    text(if by_state { "Terminals" } else { "Sessions" })
                         .font(strong(13.))
                         .color(rgb(ink()))
                         .grow(1.),
@@ -596,10 +620,14 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .child(find)
         .child(area);
     if overflow {
-        panel = panel.child(fx.hint_el());
+        let hint = fx.hint_el();
+        // The list by state keeps its cue on its rows' edge.
+        panel = panel.child(if by_state { hint.pl(18.) } else { hint });
     }
-    panel = panel.child(
-        row()
+    // In the list by state the machines stay in sight under it; Add host lives in Settings.
+    panel = panel.child(match machines {
+        Some(machines) => machines,
+        None => row()
             .h(40.)
             .px(8.)
             .center_y()
@@ -628,7 +656,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .color(rgb(muted()))
                     .pr(6.),
             ),
-    );
+    });
     col()
         .key("sidebar")
         .fill(rgb(p.sidebar))
