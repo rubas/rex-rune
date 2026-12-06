@@ -2,7 +2,10 @@
 //! how long it has been in that state.
 use super::*;
 use crate::app::panel::Entry;
-use crate::app::terminals::{DONE_SHOWN, RUNNING_HOLD, Section, State, Terminal, fold_done};
+use crate::app::tabs::TabAction;
+use crate::app::terminals::{
+    BACKGROUND, DONE_SHOWN, RUNNING_HOLD, Section, State, Terminal, fold_done,
+};
 use rex_rune::connection::activity::{
     self, BlockEvent, BlockedKind, ProgramState, StatusRecord, TerminalProgress, time::Age,
 };
@@ -293,6 +296,8 @@ fn reports_from_several_sessions_and_hosts_in_any_order_end_the_same() {
         let mut finals = Vec::new();
         for _ in 0..3 {
             let (mut ws, _rx) = fixture();
+            // Host 1 runs its third session's work in the background.
+            ws.hosts[1].model.sessions[2].label = BACKGROUND.into();
             let mut next: Vec<usize> = vec![0; scripts.len()];
             loop {
                 let open: Vec<_> = (0..scripts.len())
@@ -384,8 +389,13 @@ fn check(ws: &Workspace, run: usize) {
             };
             assert!(fine, "run {run}: {t:?} over {fold:?}");
             let held = ws.running_held(h, &t.window, now);
+            let needs_you = matches!(t.state, State::NeedsYou(_) | State::Error) || t.bell;
+            assert_eq!(t.background, h == 1 && session == "third", "run {run}");
             let placed = match t.section {
-                Section::NeedsYou => matches!(t.state, State::NeedsYou(_) | State::Error) || t.bell,
+                Section::NeedsYou => needs_you,
+                // Only what needs the person leaves Background.
+                Section::Background => t.background && !needs_you,
+                _ if t.background => false,
                 Section::Running => {
                     !matches!(t.state, State::NeedsYou(_) | State::Error)
                         && (t.state == State::Working || t.running || held)
@@ -513,8 +523,8 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
     );
     assert_eq!(
         Section::ALL.map(Section::bright),
-        [true, true, false, true, false],
-        "what waits for the person is bright, Running and Done are quiet"
+        [true, true, false, true, false, false],
+        "what waits for the person is bright, Running, Done and Background are quiet"
     );
     // Done shows its newest three and folds the rest, but never the terminal on screen.
     let done = &listed[4].1;
@@ -861,6 +871,222 @@ fn the_list_by_state_reads_the_sessions_of_collapsed_hosts_too() {
     std::fs::remove_file(&ws.settings_path).ok();
 }
 
+/// Host 0's third session is its background one: its question stays in Needs you, tagged
+/// Background, and its run leaves Running for Background, last before the machines and folded.
+fn with_background() -> (Workspace, Vec<flume::Receiver<HostCommand>>, Instant) {
+    let (mut ws, rx, base) = by_state();
+    ws.hosts[0].model.sessions[2].label = BACKGROUND.into();
+    (ws, rx, base)
+}
+
+#[test]
+fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
+    let (mut ws, _rx, base) = with_background();
+    // Host 1's too, where it finished one and paused another.
+    ws.hosts[1].model.sessions[2].label = BACKGROUND.into();
+    let listed = ws.terminals_by_state(base);
+    let ids = |section: Section| -> Vec<(usize, String)> {
+        listed
+            .iter()
+            .find(|(s, _)| *s == section)
+            .map(|(_, rows)| {
+                rows.iter()
+                    .map(|l| (l.host, l.terminal.window.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(listed.last().unwrap().0, Section::Background);
+    assert_eq!(
+        ids(Section::Background),
+        [
+            (0, window_id("third", 1)),
+            (1, window_id("third", 0)),
+            (1, window_id("third", 1))
+        ]
+    );
+    assert!(ids(Section::NeedsYou).contains(&(0, window_id("third", 0))));
+    assert!(!ids(Section::Running).contains(&(0, window_id("third", 1))));
+
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    let top = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key)[1];
+    assert!(
+        top(&rt, "terminal-section-header:done") < top(&rt, "terminal-section-header:background")
+            && top(&rt, "terminal-section-header:background") < top(&rt, "machines-header"),
+        "Background comes after Done and before the machines"
+    );
+    assert_eq!(
+        element_text(&rt, "terminal-section-header:background"),
+        ["Background", "3"]
+    );
+    // Folded: its header alone.
+    let run = format!("terminal:0:third:{}", window_id("third", 1));
+    assert!(!has(&rt, &run));
+    // What needs the person says where it runs, after its machine.
+    let question = format!("0:{}", window_id("third", 0));
+    assert_eq!(
+        element_text(&rt, &format!("terminal-line2:{question}")),
+        ["test-0 · Background · Run the migration?"]
+    );
+    // Its header unfolds it, with each row's two lines and word, and folds it again.
+    click(&mut rt, "terminal-section-header:background");
+    settle(&mut rt);
+    assert!(has(&rt, &run));
+    let id = format!("0:{}", window_id("third", 1));
+    assert_eq!(
+        element_text(&rt, &format!("terminal-line2:{id}")),
+        ["test-0 · Compiling"]
+    );
+    let paused = format!("1:{}", window_id("third", 1));
+    assert_eq!(
+        element_text(&rt, &format!("terminal-word:{paused}")),
+        ["Paused 40%"]
+    );
+    click(&mut rt, "terminal-section-header:background");
+    settle(&mut rt);
+    assert!(!has(&rt, &run));
+    // Folded, it keeps the terminal on screen.
+    rt.update(|s, _| {
+        let m = &mut s.hosts[0].model;
+        m.selected = Some("third".into());
+        m.local_tabs.clear();
+        m.views.get_mut("third").unwrap().active_window_id = Some(window_id("third", 1));
+    });
+    settle(&mut rt);
+    assert!(rt.state.tab_in_front(0, "third", &window_id("third", 1)));
+    assert!(has(&rt, &run));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+fn entry_labels(ws: &Workspace, host: usize, session: &str, window: &str) -> Vec<(String, bool)> {
+    let target = ws.tab_target(host, session, window).unwrap();
+    ws.tab_entries(&target)
+        .into_iter()
+        .map(|e| (e.label.to_string(), e.enabled))
+        .collect()
+}
+
+fn transfers(rx: &flume::Receiver<HostCommand>) -> Vec<HostCommand> {
+    rx.try_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                HostCommand::LayoutDrop { .. } | HostCommand::TransferToLabelledSession { .. }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_tab_moves_to_background_and_back_by_its_menu() {
+    let (mut ws, rx, _base) = with_background();
+    for h in 0..2 {
+        ws.hosts[h].model.protocol.api_revision = Some(22);
+        ws.hosts[h].model.connection_epoch = 7;
+    }
+    let mut tx = rune::Tx::default();
+    // Beside the moves within its session.
+    let labels = entry_labels(&ws, 0, "s", &window_id("s", 1));
+    let place = labels.iter().position(|(l, _)| l == "Move to Background");
+    assert_eq!(place, Some(4), "{labels:?}");
+    assert!(labels[4].1);
+    // From a host with a background session and from one without: its worker finds the
+    // session, or makes one (`layout_drop_tests.rs`).
+    for (h, rx) in rx.iter().enumerate() {
+        let target = ws.tab_target(h, "s", &window_id("s", 1)).unwrap();
+        ws.tab_action(target, TabAction::ToBackground, &mut tx);
+        let sent = transfers(rx);
+        let [
+            HostCommand::TransferToLabelledSession {
+                epoch: 7,
+                session,
+                window,
+                label,
+            },
+        ] = &sent[..]
+        else {
+            panic!("host {h}: {} commands", sent.len());
+        };
+        assert_eq!(
+            (session.as_str(), window.as_str(), label.as_str()),
+            ("s", window_id("s", 1).as_str(), BACKGROUND)
+        );
+    }
+    // In Background, Move back takes it to the session last in front on its host, else to
+    // the host's first other session.
+    let labels = entry_labels(&ws, 0, "third", &window_id("third", 1));
+    assert!(labels.contains(&("Move back".into(), true)), "{labels:?}");
+    assert!(!labels.iter().any(|(l, _)| l == "Move to Background"));
+    let back = |ws: &mut Workspace, tx: &mut rune::Tx| {
+        let target = ws.tab_target(0, "third", &window_id("third", 1)).unwrap();
+        ws.tab_action(target, TabAction::MoveBack, tx);
+        match &transfers(&rx[0])[..] {
+            [HostCommand::LayoutDrop { operation, .. }] => {
+                operation.wire().1["to_session_id"].clone()
+            }
+            sent => panic!("{} commands", sent.len()),
+        }
+    };
+    assert_eq!(back(&mut ws, &mut tx), "s");
+    let endpoint = ws.settings.hosts[0].endpoint.clone();
+    ws.last_sessions.insert(endpoint.clone(), "other".into());
+    assert_eq!(back(&mut ws, &mut tx), "other");
+    ws.hosts[0]
+        .model
+        .sessions
+        .retain(|s| s.session_id != "other");
+    assert_eq!(
+        back(&mut ws, &mut tx),
+        "s",
+        "a session that ended is skipped"
+    );
+    // Below the transfer's API revision, both wait.
+    ws.hosts[0].model.protocol.api_revision = Some(21);
+    let labels = entry_labels(&ws, 0, "s", &window_id("s", 1));
+    assert!(labels.contains(&("Move to Background".into(), false)));
+    // Top and Sidebar keep their menus.
+    for position in [TabPosition::Sidebar, TabPosition::Top] {
+        ws.set_tab_position(position);
+        let labels = entry_labels(&ws, 0, "third", &window_id("third", 1));
+        assert!(
+            !labels
+                .iter()
+                .any(|(l, _)| l == "Move back" || l == "Move to Background"),
+            "{position:?}: {labels:?}"
+        );
+    }
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+#[test]
+fn move_back_remembers_the_last_session_in_front_that_isnt_background() {
+    let (mut ws, _rx, _base) = with_background();
+    let id = ws.hosts[0].id;
+    let mut tx = rune::Tx::default();
+    let endpoint = ws.settings.hosts[0].endpoint.clone();
+    let show = |ws: &mut Workspace, tx: &mut rune::Tx, session: &str| {
+        let mut shared = ws.hosts[0].connection.model.lock().unwrap();
+        *shared = ws.hosts[0].model.clone();
+        shared.selected = Some(session.into());
+        drop(shared);
+        ws.sync_host(id, tx);
+    };
+    show(&mut ws, &mut tx, "other");
+    assert_eq!(
+        ws.last_sessions.get(&endpoint).map(String::as_str),
+        Some("other")
+    );
+    show(&mut ws, &mut tx, "third");
+    assert_eq!(
+        ws.last_sessions.get(&endpoint).map(String::as_str),
+        Some("other"),
+        "the background session is never where a tab goes back to"
+    );
+    assert_eq!(ws.return_session(0), Some("other"));
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
 /// The list by state with made-up terminals, at 1024x1180 and twice the scale.
 /// Run individually with REX_TEST_SNAP_DIR; real fonts must not leak into parallel tests.
 #[test]
@@ -873,6 +1099,11 @@ fn terminal_list_draw() {
     let (mut ws, _rx, _base) = by_state();
     ws.settings.hosts[0].label = "laptop".into();
     ws.settings.hosts[1].label = "build-server".into();
+    // Each host runs its third session's work in the background.
+    for h in 0..2 {
+        ws.hosts[h].model.sessions[2].label = BACKGROUND.into();
+        ws.hosts[h].model.protocol.api_revision = Some(22);
+    }
     // Every tab keeps the server's name, so its program's title shows.
     for h in 0..2 {
         for view in ws.hosts[h].model.views.values_mut() {
@@ -950,6 +1181,16 @@ fn terminal_list_draw() {
     );
     settle(&mut rt);
     camera.snap(&mut rt, "terminal-list");
+    // Background unfolded, and a tab's menu, which moves it there.
+    click(&mut rt, "terminal-section-header:background");
+    settle(&mut rt);
+    camera.snap(&mut rt, "terminal-list-background");
+    let row = format!("terminal:0:s:{}", window_id("s", 1));
+    let [x, y, w, h] = super::pane_verb_tests::rect(&rt, &row);
+    rt.update(|s, _| s.tab_menu(0, "s", &window_id("s", 1), (x + w * 0.6, y + h * 0.5)));
+    settle(&mut rt);
+    camera.snap(&mut rt, "terminal-menu");
+    rt.update(|s, tx| s.close_panel(tx));
     // Its find field, with every terminal under the same sections.
     click(&mut rt, "terminal-search");
     settle(&mut rt);

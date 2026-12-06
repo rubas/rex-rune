@@ -206,6 +206,11 @@ pub struct Workspace {
     pub unseen_bells: HashSet<(HostId, String)>,
     /// The list by state shows every Done terminal, not only the newest few.
     pub done_unfolded: bool,
+    /// The list by state shows its Background section's terminals, not only its header.
+    pub background_unfolded: bool,
+    /// The session last in front on each host that isn't its background session, by endpoint:
+    /// where Move back takes a background tab.
+    pub last_sessions: HashMap<String, String>,
     /// When the next terminal that stopped running leaves the list's Running section.
     pub running_hold_ends: Option<std::time::Instant>,
     /// When the list by state next redraws for its ages.
@@ -448,6 +453,8 @@ impl Workspace {
             unseen_done: HashSet::new(),
             unseen_bells: HashSet::new(),
             done_unfolded: false,
+            background_unfolded: false,
+            last_sessions: HashMap::new(),
             running_hold_ends: None,
             terminal_list_refresh: None,
             activity_epochs: HashMap::new(),
@@ -818,10 +825,16 @@ impl Workspace {
             .get(&self.settings.hosts[index].endpoint)
             != model.selected.as_ref();
         if let Some(selected) = &model.selected {
-            self.settings.sessions.insert(
-                self.settings.hosts[index].endpoint.clone(),
-                selected.clone(),
-            );
+            let endpoint = &self.settings.hosts[index].endpoint;
+            self.settings
+                .sessions
+                .insert(endpoint.clone(), selected.clone());
+            if model.sessions.iter().any(|s| s.session_id == *selected)
+                && !super::terminals::in_background(&model, selected)
+            {
+                self.last_sessions
+                    .insert(endpoint.clone(), selected.clone());
+            }
         }
         if model.theme_declared {
             self.note_theme_declared();
