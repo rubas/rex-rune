@@ -39,13 +39,14 @@ tooltips and notification text when two reports share a state.
 Under the terminals, pinned to the sidebar's foot while the list scrolls above it, Machines
 lists every host with how many terminals it lists, a + that starts a session there, and
 Retry while it is offline. Add host leaves the foot, as hosts are added in Settings. An
-offline host's terminals are left out, because what it said before it dropped is old news. The list reads every host's layouts,
-collapsed or not, since it has no host groups to collapse.
+offline host's terminals are left out, because what it said before it dropped is old news.
+The list reads every host's layouts, collapsed or not, since it has no host groups to
+collapse.
 
 The find field says Find a terminal, with the keys of Ctrl K, which opens it too. It opens a
-list of every terminal the sidebar lists, Running's folded ones too, under the same sections and in the same order, and starts on the
-terminal on screen. Its rows are Activity rows: glyph, name and the machine with the message
-under it, the word and the age on the right. Typing filters by the name, the machine or the
+list of every terminal the sidebar lists, Running's folded ones too, under the same sections
+and in the same order, and starts on the terminal on screen. Its rows are Activity rows:
+glyph, name and the machine with the message under it, the word and the age on the right. Typing filters by the name, the machine or the
 message as the row shows it, and choosing a row opens that terminal on its own host, as an
 Activity row does. With nothing to list it says "No terminals on connected machines.", since
 an offline host's terminals are left out.
@@ -142,13 +143,14 @@ Quiet is a visible step below line 2 in all 50 palettes.
 - Captures `terminal_list_draw` (the list, the find field open and filtered, and the
   Sidebar position) and `tab_position_settings_draw`, run individually with
   `REX_TEST_SNAP_DIR`.
-- An aarch64 release build against four real hosts, read-only: the app attached only to a
-  scratch server, and the real hosts were listed with remote control and prompts off, so
-  the client only read their layouts, statuses, titles and processes. Measured from the
-  pixels of the 2x capture: glyph centres at 35.5 pt, names, line 2 and the find field's
-  words at 51.5 to 52, ages and counts ending at 237 to 238, cap top 11.5, baselines 21 and
-  38 from the row's top, the same as the mock it follows. The machine + centres at 234, as
-  does the panel header's.
+- An aarch64 release build against scratch Rex servers with made-up work, measured from the
+  pixels of its 2x captures: the title, the section labels, line 2, the Machines header and
+  the overflow cue start at 28.5 pt, the names at 28 to 29 by letter shape; the state words,
+  the find field's keys and the longest line 2 end at 237.5 to 238; the machine + and the
+  panel's + centre at 234. Rows are 54 pt apart with baselines 17 pt apart, and Running's
+  chevron sits 6 pt after its name, its centre within a pixel of the capitals'. The first
+  version also ran against four real hosts, read-only: the app attached only to a scratch
+  server, and the real hosts were listed with remote control and prompts off.
 
 ## Gaps
 
