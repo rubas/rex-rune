@@ -10,7 +10,9 @@ use super::{
     activity::{PaneProgram, TabActivity, focused_block, tab_activity, tab_name, tab_word},
     workspace::Workspace,
 };
-use rex_rune::connection::activity::{BlockedKind, ProgramState, TerminalProgress, time::Age};
+use rex_rune::connection::activity::{
+    BlockedKind, Facts, ProgramState, TerminalProgress, time::Age,
+};
 use std::{
     borrow::Cow,
     time::{Duration, Instant},
@@ -102,12 +104,6 @@ impl Section {
         }
     }
 
-    /// Needs you, Done and Idle are drawn bright; Paused and Running, which go on without
-    /// the person, are quiet.
-    pub fn bright(self) -> bool {
-        !matches!(self, Self::Paused | Self::Running)
-    }
-
     /// Where a terminal goes: trouble, a question or an unseen bell needs the person, a
     /// paused or failed progress bar says so, and one that stopped running less than
     /// [`RUNNING_HOLD`] ago (`held`) stays in Running. A terminal whose activity isn't shown
@@ -133,8 +129,14 @@ impl Section {
 pub struct Terminal {
     pub session: String,
     pub window: String,
-    /// Its name of its own, else its pane's title ([`tab_name`]).
+    /// What it is called: its name of its own, else its pane's title ([`tab_name`]); where that
+    /// says only where a shell runs (`me@laptop:~`) or names only the model, its agent's own
+    /// title for its work.
     pub name: String,
+    /// What the program in its pane in front says about itself.
+    pub facts: Facts,
+    /// Its panes, for the terminals their agents opened ([`Facts::opener`]).
+    pub blocks: Vec<String>,
     /// The folder of its pane in front, short: `~/src/app`, `…/deep/folder`.
     pub folder: Option<String>,
     /// What runs in its pane in front, for the icon.
@@ -186,6 +188,19 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
         .collect()
 }
 
+/// Whether a tab's name only stands in for a title: a shell's title, which says who runs it
+/// where (`me@laptop:~/src`), or the name of the model its agent runs on.
+pub(super) fn stands_in(name: &str, model: Option<&str>) -> bool {
+    let shell = name.split_once('@').is_some_and(|(user, place)| {
+        !user.is_empty()
+            && !user.contains(char::is_whitespace)
+            && place
+                .split_once(':')
+                .is_some_and(|(host, _)| !host.is_empty() && !host.contains(char::is_whitespace))
+    });
+    shell || model.is_some_and(|m| name.eq_ignore_ascii_case(m))
+}
+
 impl Workspace {
     /// Host `index`'s terminals in server order: each session, then each of its tabs. A
     /// session whose layout is not known yet has none to show.
@@ -206,10 +221,24 @@ impl Workspace {
                 let bell = self.bell_on(index, id);
                 let state = State::of(&activity, unseen);
                 let shown = self.tab_activity_shown(index, id);
+                let facts = focused_block(window)
+                    .map(|b| model.facts(b))
+                    .unwrap_or_default();
+                let name = tab_name(model, window, generated);
                 let mut terminal = Terminal {
                     session: session.session_id.clone(),
                     window: id.to_owned(),
-                    name: tab_name(model, window, generated),
+                    name: match &facts.title {
+                        Some(title) if stands_in(&name, facts.model.as_deref()) => title.clone(),
+                        _ => name,
+                    },
+                    blocks: window
+                        .layers
+                        .iter()
+                        .flat_map(|l| &l.blocks)
+                        .filter_map(|b| b.block_id.clone())
+                        .collect(),
+                    facts,
                     folder: focused_block(window).and_then(|b| model.directory_of(b)),
                     word: shown.then(|| tab_word(&activity, unseen, bell)).flatten(),
                     // The focused pane's, as the tab's activity has it.

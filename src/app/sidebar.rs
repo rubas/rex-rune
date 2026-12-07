@@ -7,13 +7,15 @@ use super::{
     panes::divider_handle,
     tab_icons,
     tabs::{TabAction, muted_mark, number_digits, tab_number, target_ring},
+    terminals::Section,
     theme::*,
     widgets::{SESSION_TILE, chrome_button, glyph, program_tile},
     workspace::Workspace,
 };
 use rex_rune::connection::HostCommand;
 use rune::{
-    Cursor, Cx, Edge, El, PointerButton, ScrollSpec, SpringPair, Transition, Tx, col, el, row, text,
+    Cursor, Cx, Edge, El, PointerButton, ScrollPos, ScrollSpec, SpringPair, Transition, Tx, col,
+    el, row, text,
 };
 
 const HOST_ROW: f32 = 28.;
@@ -498,14 +500,10 @@ fn sessions(s: &Workspace) -> (El, f32) {
 }
 
 pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    let by_state = s.terminal_list();
-    let (list, height, machines) = if by_state {
-        let (list, height, machines) = super::terminal_list::list(s, std::time::Instant::now());
-        (list, height, Some(machines))
-    } else {
-        let (list, height) = sessions(s);
-        (list, height, None)
-    };
+    if s.terminal_list() {
+        return by_state(s, cx);
+    }
+    let (list, height) = sessions(s);
     let viewport = cx.layout_size("sidebar-list").map_or(0., |[_, h]| h);
     let overflow = viewport > 0. && height > viewport + 1.;
     let width = s.sidebar.width();
@@ -523,33 +521,24 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .rearrange
         .measure_rail(scroller, super::drag::Rail::Sidebar);
     if overflow {
-        scroller =
-            scroller.on_scroll_offset(fx.watch(width, viewport, move |offset, max| {
-                match (offset < max - 1., by_state) {
-                    (true, true) => "More terminals below".into(),
-                    (false, true) => "Earlier terminals above".into(),
-                    (true, false) => "More sessions and hosts below".into(),
-                    (false, false) => "Earlier sessions and hosts above".into(),
-                }
-            }));
+        scroller = scroller.on_scroll_offset(fx.watch(width, viewport, move |offset, max| {
+            if offset < max - 1. {
+                "More sessions and hosts below".into()
+            } else {
+                "Earlier sessions and hosts above".into()
+            }
+        }));
     }
     let total: usize = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
     let mut area = col().grow(1.).min_h(0.).child(scroller);
     if overflow {
         area = area.child(fx.thumb_el());
     }
-    // In the list by state the field finds terminals, and so does the switcher's key
-    // (`switch_or_find`).
-    let (find_key, find_words) = if by_state {
-        ("terminal-search", "Find a terminal")
-    } else {
-        ("session-search", "Find a session")
-    };
     let find = chip(
         row()
-            .key(find_key)
+            .key("session-search")
             .role("button")
-            .label(find_words)
+            .label("Find a session")
             .h(32.)
             .mx(8.)
             .px(10.)
@@ -564,7 +553,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             })
             .child(glyph(&SEARCH, 14., rgb(muted())))
             .child(
-                text(find_words)
+                text("Find a session")
                     .font(ui(12.5))
                     .color(rgb(muted()))
                     .truncate()
@@ -577,34 +566,20 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     &s.shortcut_chords("session.switch", &serde_json::Value::Null),
                     false,
                 )
-                .key(format!("{find_key}-keys")),
+                .key("session-search-keys"),
             ),
     );
-    let p = palette();
-    let classic_rail = p.sidebar == p.ground;
-    let mut panel = col()
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .radius(CARD_RADIUS)
-        .continuous_corners()
-        .fill(if classic_rail {
-            tint(0.025)
-        } else {
-            rgb(p.sidebar)
-        })
-        .border(if classic_rail { 1. } else { 0. }, tint(0.07))
+    let mut panel = panel()
         .pt(8.)
         .gap(8.)
         .child(
             row()
                 .h(30.)
-                // The list by state's title sits on its rows' edge, its + over the machines'.
-                .pl(if by_state { 18. } else { 14. })
-                .pr(if by_state { 8. } else { 6. })
+                .pl(14.)
+                .pr(6.)
                 .center_y()
                 .child(
-                    text(if by_state { "Terminals" } else { "Sessions" })
+                    text("Sessions")
                         .font(strong(13.))
                         .color(rgb(ink()))
                         .grow(1.),
@@ -620,14 +595,10 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .child(find)
         .child(area);
     if overflow {
-        let hint = fx.hint_el();
-        // The list by state keeps its cue on its rows' edge.
-        panel = panel.child(if by_state { hint.pl(18.) } else { hint });
+        panel = panel.child(fx.hint_el());
     }
-    // In the list by state the machines stay in sight under it; Add host lives in Settings.
-    panel = panel.child(match machines {
-        Some(machines) => machines,
-        None => row()
+    panel = panel.child(
+        row()
             .h(40.)
             .px(8.)
             .center_y()
@@ -656,14 +627,39 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .color(rgb(muted()))
                     .pr(6.),
             ),
-    });
+    );
+    frame(s, panel, MARGIN).pt(super::toolbar_reveal::top_margin(s))
+}
+
+/// The sidebar's card: the sidebar's own fill, or a classic palette's faint tint and rim.
+fn panel() -> El {
+    let p = palette();
+    let classic_rail = p.sidebar == p.ground;
+    col()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .radius(CARD_RADIUS)
+        .continuous_corners()
+        .fill(if classic_rail {
+            tint(0.025)
+        } else {
+            rgb(p.sidebar)
+        })
+        .border(if classic_rail { 1. } else { 0. }, tint(0.07))
+}
+
+/// The sidebar around its card, `inset` from the window's edge.
+fn frame(s: &Workspace, panel: El, inset: f32) -> El {
+    let p = palette();
+    let classic_rail = p.sidebar == p.ground;
     col()
         .key("sidebar")
         .fill(rgb(p.sidebar))
-        .w(width)
+        .w(s.sidebar.width())
         .h_full()
         .pb(MARGIN)
-        .pl(MARGIN)
+        .pl(inset)
         .transition(
             Transition::move_edge(Edge::Leading)
                 .combined(Transition::opacity())
@@ -676,6 +672,100 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 .fill(p.border_subtle.map_or_else(|| tint(0.10), rgb))
                 .inert()
         }))
+}
+
+/// The list by state: no title and no find field (Ctrl K finds), its sections from the top and
+/// the machines pinned at the foot. When the sections don't fit, Needs you stays at the top
+/// and a folded Running, with the terminal on screen, above the machines; the sections between
+/// them scroll, the view ending on its last whole line at least 12 pt above Running, and a
+/// slim thumb in the gutter shows the share in view.
+fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
+    use super::terminal_list::{INSET, gutter, list};
+    let (mut sections, machines) = list(s, std::time::Instant::now());
+    let width = s.sidebar.width();
+    let gutter = gutter(width);
+    let room = cx.layout_size("sidebar-body").map(|[_, h]| h);
+    let total: f32 = sections.iter().map(|d| d.height).sum();
+    let scroller = |key: &str| {
+        col().key(key.to_owned()).min_h(0.).scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+    };
+    let column = |sections: Vec<super::terminal_list::Drawn>| {
+        sections
+            .into_iter()
+            .fold(col().key("sidebar-content").px(gutter), |c, d| {
+                c.child(d.el)
+            })
+    };
+    let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
+    match room.filter(|room| total > room + 0.5) {
+        None => body = body.child(scroller("sidebar-list").grow(1.).child(column(sections))),
+        Some(room) => {
+            let top = (sections.first().map(|d| d.section) == Some(Section::NeedsYou))
+                .then(|| sections.remove(0));
+            let dock = (sections.last().map(|d| d.section) == Some(Section::Running)
+                && !s.settings.running_unfolded)
+                .then(|| sections.pop())
+                .flatten();
+            let above = top.as_ref().map_or(0., |d| d.height);
+            let pinned = above + dock.as_ref().map_or(0., |d| d.height);
+            let limit = room - pinned - 12.;
+            let mut y = 0.;
+            let mut end: f32 = 0.;
+            for d in &sections {
+                for line in &d.ends {
+                    if y + line <= limit {
+                        end = end.max(y + line);
+                    }
+                }
+                y += d.height;
+            }
+            let viewport = if end > 0. { end } else { limit.max(0.) };
+            let thumb = s.sidebar_fx.thumb.clone();
+            let x = width - 2. * INSET;
+            if let Some(top) = top {
+                body = body.child(col().key("sidebar-top").px(gutter).child(top.el));
+            }
+            body = body
+                .child(
+                    scroller("sidebar-list")
+                        .h(viewport)
+                        .on_scroll_offset(move |p: ScrollPos| {
+                            let content = viewport + p.max[1];
+                            let h = (viewport * viewport / content.max(1.))
+                                .round()
+                                .min(viewport);
+                            let y = if p.max[1] > 0. {
+                                p.offset[1] / p.max[1] * (viewport - h)
+                            } else {
+                                0.
+                            };
+                            thumb.set([x, above + y, 3., h]);
+                        })
+                        .child(column(sections)),
+                )
+                .child(el().grow(1.));
+            if let Some(dock) = dock {
+                body = body.child(col().key("sidebar-dock").px(gutter).child(dock.el));
+            }
+            body = body.child(
+                el().absolute(0., 0.)
+                    .size(3., 16.)
+                    .radius(2.)
+                    .fill(rgb(quiet()).alpha(0.45))
+                    .live_rect(&s.sidebar_fx.thumb)
+                    .inert(),
+            );
+        }
+    }
+    // Without a title, the list keeps its own 7 pt from the sidebar's top, the window's
+    // margin included.
+    frame(
+        s,
+        panel().pt(7.).pr(INSET).child(body).child(machines),
+        INSET,
+    )
 }
 
 /// The sidebar's resize edge, in the gutter beside it.
