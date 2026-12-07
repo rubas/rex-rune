@@ -7,7 +7,9 @@
 //!
 //! The sidebar's list by state (By state tab position) sorts them into [`Section`]s.
 use super::{
-    activity::{PaneProgram, TabActivity, focused_block, tab_activity, tab_name, tab_word},
+    activity::{
+        PaneProgram, TabActivity, default_title, focused_block, tab_activity, tab_name, tab_word,
+    },
     workspace::Workspace,
 };
 use rex_rune::connection::activity::{
@@ -188,16 +190,18 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
         .collect()
 }
 
-/// Whether a tab's name only stands in for a title: a shell's title, which says who runs it
-/// where (`me@laptop:~/src`), or the name of the model its agent runs on.
-pub(super) fn stands_in(name: &str, model: Option<&str>) -> bool {
-    let shell = name.split_once('@').is_some_and(|(user, place)| {
-        !user.is_empty()
-            && !user.contains(char::is_whitespace)
-            && place
-                .split_once(':')
-                .is_some_and(|(host, _)| !host.is_empty() && !host.contains(char::is_whitespace))
-    });
+/// Whether a tab's name only stands in for a title: the name of the model its agent runs on,
+/// or, while the name is its pane's terminal title (`titled`) and not a label someone chose, a
+/// shell's title, which says who runs it where (`me@laptop:~/src`).
+pub(super) fn stands_in(name: &str, titled: bool, model: Option<&str>) -> bool {
+    let shell = titled
+        && name.split_once('@').is_some_and(|(user, place)| {
+            !user.is_empty()
+                && !user.contains(char::is_whitespace)
+                && place.split_once(':').is_some_and(|(host, _)| {
+                    !host.is_empty() && !host.contains(char::is_whitespace)
+                })
+        });
     shell || model.is_some_and(|m| name.eq_ignore_ascii_case(m))
 }
 
@@ -229,7 +233,11 @@ impl Workspace {
                     session: session.session_id.clone(),
                     window: id.to_owned(),
                     name: match &facts.title {
-                        Some(title) if stands_in(&name, facts.model.as_deref()) => title.clone(),
+                        Some(title)
+                            if stands_in(&name, default_title(window), facts.model.as_deref()) =>
+                        {
+                            title.clone()
+                        }
                         _ => name,
                     },
                     blocks: window

@@ -29,6 +29,8 @@ const SECTION_GAP: f32 = 16.;
 const PAD: f32 = 10.;
 const STEP: f32 = 12.;
 const DETAIL_GAP: f32 = 8.;
+/// The most of a row its model and machine take.
+const DETAIL_SHARE: f32 = 0.6;
 /// From a title to the repository or count after it.
 const AFTER_TITLE: f32 = 6.;
 const QUESTION_LINE: f32 = 16.;
@@ -86,16 +88,15 @@ pub struct Drawn {
 pub fn list(s: &Workspace, now: Instant) -> (Vec<Drawn>, El) {
     let width = s.sidebar.width();
     let inner = width - 2. * INSET - 2. * gutter(width);
+    let listed = s.terminals_by_state(now);
     let mut counts = vec![0; s.hosts.len()];
-    for (_, rows) in s.terminals_by_state(now) {
-        for listed in &rows {
-            counts[listed.host] += 1;
-        }
+    for listed in listed.iter().flat_map(|(_, rows)| rows) {
+        counts[listed.host] += 1;
     }
     // The machine most terminals run on goes unnamed on the rows; the rows name the others.
     let main = (0..counts.len()).rev().max_by_key(|&h| counts[h]);
     let sections = s
-        .arranged(now)
+        .arrange(listed)
         .into_iter()
         .map(|a| section(s, &a, main, inner))
         .collect();
@@ -119,7 +120,7 @@ fn section(s: &Workspace, a: &Arranged, main: Option<usize>, inner: f32) -> Draw
         .pb(SECTION_GAP)
         .child(match a.section {
             Section::Running => running_header(header_key, s.settings.running_unfolded),
-            Section::NeedsYou => header(header_key, a.section.label(), warning()),
+            Section::NeedsYou => header(header_key, a.section.label(), warning_on_rail()),
             _ => header(header_key, a.section.label(), quiet()),
         });
     let mut y = ROW;
@@ -207,6 +208,7 @@ fn running_header(key: String, unfolded: bool) -> El {
         .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
             s.settings.running_unfolded = !s.settings.running_unfolded;
             s.save();
+            s.relist();
             tx.blur();
         })
         .child(end_box(glyph(
@@ -289,11 +291,13 @@ fn terminal_row(
     .join(" · ");
     let id = format!("{host}:{}", t.window);
     let room = inner - 2. * PAD - f32::from(entry.depth) * STEP;
+    // A long machine name is cut before it crowds out the title.
+    let detail_room = (DETAIL_SHARE * room).round();
     let line = room
         - if detail.is_empty() {
             0.
         } else {
-            width(&detail, small) + DETAIL_GAP
+            width(&detail, small).min(detail_room) + DETAIL_GAP
         };
     let title_width = width(&t.name, title_font);
     let count = match entry.helpers {
@@ -307,7 +311,10 @@ fn terminal_row(
         let w = width(repo, small);
         title_width + AFTER_TITLE + w <= line && w <= 0.4 * room
     });
-    let hidden = title_width > line - after || entry.suffix.is_some() != suffix.is_some();
+    let detail_cut = (width(&detail, small) > detail_room).then(|| detail.clone());
+    let hidden = title_width > line - after
+        || entry.suffix.is_some() != suffix.is_some()
+        || detail_cut.is_some();
     let mut head = row().grow(1.).min_w(0.).gap(AFTER_TITLE).center_y().child(
         text(t.name.clone())
             .key(format!("terminal-name:{id}"))
@@ -338,6 +345,8 @@ fn terminal_row(
                 .key(format!("terminal-detail:{id}"))
                 .font(small)
                 .color(rgb(quiet_ink))
+                .truncate()
+                .max_w(detail_room)
                 .pt(1.),
         );
     }
@@ -401,10 +410,8 @@ fn terminal_row(
         })
         .child(first);
     if hidden {
-        row = row.help(match repo {
-            Some(repo) => format!("{} · {repo}", t.name),
-            None => t.name.clone(),
-        });
+        let parts = [Some(t.name.as_str()), repo, detail_cut.as_deref()];
+        row = row.help(parts.into_iter().flatten().collect::<Vec<_>>().join(" · "));
     }
     if let Some((question, _)) = question {
         row = row.child(
@@ -465,6 +472,7 @@ fn helpers_toggle(listed: &Listed, id: &str, count: String, helpers: Helpers, to
             if !s.helpers_open.remove(&id) {
                 s.helpers_open.insert(id);
             }
+            s.relist();
             tx.blur();
         })
 }
@@ -751,9 +759,9 @@ impl Workspace {
             )
     }
 
-    /// Each section's shown rows and how the list arranges them.
-    pub(super) fn arranged(&self, now: Instant) -> Vec<Arranged> {
-        self.terminals_by_state(now)
+    /// Each section's shown rows of `listed` and how the list arranges them.
+    fn arrange(&self, listed: Vec<(Section, Vec<Listed>)>) -> Vec<Arranged> {
+        listed
             .into_iter()
             .map(|(section, rows)| {
                 let rows: Vec<Listed> = rows
@@ -779,7 +787,7 @@ impl Workspace {
 
     /// The list's rows in the order it shows them; folded helpers are not among them.
     pub(super) fn shown_rows(&self, now: Instant) -> Vec<Row> {
-        self.arranged(now)
+        self.arrange(self.terminals_by_state(now))
             .into_iter()
             .flat_map(|a| {
                 order(&a.parts)
@@ -833,6 +841,15 @@ impl Workspace {
             at,
             rows: self.listed_rows(),
         });
+    }
+
+    /// The person changed what the list shows: a close passes the screen on along its rows as
+    /// they stand now.
+    fn relist(&mut self) {
+        let rows = self.listed_rows();
+        if let Some(screen) = &mut self.screen_terminal {
+            screen.rows = rows;
+        }
     }
 
     /// The list's rows while the sidebar lists terminals by state; none otherwise.

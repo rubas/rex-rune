@@ -31,8 +31,9 @@ to report and is Idle, as its pill is.
 
 A row is one 24 pt line: the terminal's title, and at its end the model its agent runs on and
 the machine. The machine is left out for the main one, the host with the most terminals, and
-when the title names it, as `me@laptop:~` does. Where the tab's name only says where a shell
-runs, or only names the model, the agent's own title for its work replaces it. Under Needs
+when the title names it, as `me@laptop:~` does. Where the tab's name only names the model, or is
+the pane's title and only says where a shell runs, the agent's own title for its work
+replaces it. A name someone chose stays, even one that reads like a shell's title. Under Needs
 you the row adds its question in one line, or two of about equal width. The question is the
 deciding status record's `msg`, else its `title`. The deciding record among equals is now
 the one that began last (`Age::since`), not the one whose id sorts last, which also changes
@@ -66,7 +67,7 @@ Under the terminals, pinned to the sidebar's foot while the list scrolls above i
 lists every host with how many terminals it lists, a + that starts a session there, and
 Retry while it is offline. When the sections don't fit, Needs you stays at the top and a
 folded Running above Machines, and only the sections between them scroll; the view ends on
-its last whole line. Add host leaves the foot, as hosts are added in Settings. An
+its last whole line. When not one of those lines would fit, the whole list scrolls instead. Add host leaves the foot, as hosts are added in Settings. An
 offline host's terminals are left out, because what it said before it dropped is old news.
 The list reads every host's layouts, collapsed or not, since it has no host groups to
 collapse.

@@ -80,6 +80,9 @@ pub struct Palette {
     /// [`Self::muted_on_rail`] in OKLab, moved back toward `INK` where it would miss 4.5:1 on
     /// the sidebar or on a hovered row.
     pub soft_ink: u32,
+    /// `WARNING` for small text in the sidebar, such as Needs you's name: moved toward `INK`
+    /// where it would miss 4.5:1 on the sidebar or on a hovered row.
+    pub warning_on_rail: u32,
 }
 impl std::ops::Deref for Palette {
     type Target = PaletteSpec;
@@ -141,6 +144,9 @@ impl Palette {
                 rex_rune::color::blend(spec.ink, muted_on_rail, 0.5),
                 |ink, &surface| readable(ink, surface, spec.ink, 4.5),
             ),
+            warning_on_rail: surfaces.iter().fold(spec.warning, |tone, &surface| {
+                readable(tone, surface, spec.ink, 4.5)
+            }),
             match_ink: readable(spec.accent, spec.popover, spec.ink, 4.55),
             match_ink_selected: readable(spec.accent, selected, spec.ink, 4.55),
             match_danger: readable(spec.danger, spec.popover, spec.ink, 4.55),
@@ -197,6 +203,10 @@ pub fn quiet() -> u32 {
 }
 pub fn soft_ink() -> u32 {
     palette().soft_ink
+}
+
+pub fn warning_on_rail() -> u32 {
+    palette().warning_on_rail
 }
 pub fn accent() -> u32 {
     palette().accent
@@ -725,6 +735,10 @@ mod tests {
             for under in [rail, hover] {
                 assert!(contrast(p.quiet, under) >= 4.5, "{name}: quiet text");
                 assert!(contrast(p.soft_ink, under) >= 4.5, "{name}: soft titles");
+                assert!(
+                    contrast(p.warning_on_rail, under) >= 4.5,
+                    "{name}: Needs you's name"
+                );
                 assert!(
                     contrast(p.quiet, under) <= contrast(p.soft_ink, under)
                         && contrast(p.soft_ink, under) <= contrast(p.ink, under),

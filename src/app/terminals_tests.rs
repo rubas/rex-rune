@@ -408,7 +408,13 @@ fn check(ws: &Workspace, run: usize) {
             assert_eq!(t.facts.model, live("model"), "run {run}");
             assert_eq!(t.facts.title, live("title"), "run {run}");
             let name = match live("title") {
-                Some(task) if crate::app::terminals::stands_in(&name, live("model").as_deref()) => {
+                Some(task)
+                    if crate::app::terminals::stands_in(
+                        &name,
+                        i == 0,
+                        live("model").as_deref(),
+                    ) =>
+                {
                     task
                 }
                 _ => name,
@@ -815,6 +821,15 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
         report(&mut ws, 1, block, fact(name, value, 7));
     }
     report(&mut ws, 1, "s-0-0", title("me@test-1:~"));
+    // A name someone chose stays, even one that reads like a shell's title.
+    ws.hosts[1].model.views.get_mut("third").unwrap().windows[1].label =
+        Some("build@v2:migrate".into());
+    report(
+        &mut ws,
+        1,
+        "third-1-0",
+        fact("title", "Bisect the flaky test", 7),
+    );
     let mut rt = runtime_at(ws, (1024., 1200.));
     settle(&mut rt);
     let id = |s: &str, i: usize| format!("1:{}", window_id(s, i));
@@ -861,7 +876,52 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
     assert!(!has(&rt, "terminal-repo:done:atlas"));
     assert_eq!(text(&rt, "repo", "third", 0), ["atlas"]);
     assert_eq!(text(&rt, "helpers", "other", 1), ["+1"]);
+    assert_eq!(text(&rt, "name", "third", 1), ["build@v2:migrate"]);
+    // Listing the helpers moves the row a close passes the screen to.
+    let host1 = rt.state.hosts[1].id;
+    let row = |s: &str, i: usize| Row {
+        host: host1,
+        session: s.into(),
+        window: window_id(s, i),
+    };
+    rt.update(|ws, _| ws.aim_screen(Some(row("other", 1))));
+    click(&mut rt, &format!("terminal-helpers:{}", id("other", 1)));
+    settle(&mut rt);
+    let rows = &rt.state.screen_terminal.as_ref().unwrap().rows;
+    let at = rows.iter().position(|r| *r == row("other", 1)).unwrap();
+    assert_eq!(rows[at + 1], row("s", 1));
+    // A long machine name is cut before the title is.
+    rt.update(|ws, _| ws.settings.hosts[1].label = "a-machine-with-a-very-long-name".into());
+    settle(&mut rt);
+    let rect = |rt: &Runtime<Workspace>, kind: &str| {
+        super::pane_verb_tests::rect(rt, &format!("terminal-{kind}:{}", id("third", 0)))
+    };
+    assert!(
+        rect(&rt, "detail")[2] <= 0.6 * 210. + 0.5,
+        "{:?}",
+        rect(&rt, "detail")
+    );
+    assert!(rect(&rt, "name")[2] >= 30., "{:?}", rect(&rt, "name"));
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn a_long_list_pins_needs_you_and_running_while_a_line_between_them_fits() {
+    let pinned = |height: f32| {
+        let (ws, _rx, _base) = by_state();
+        let mut rt = runtime_at(ws, (1024., height));
+        settle(&mut rt);
+        let shown = (has(&rt, "sidebar-top"), has(&rt, "sidebar-dock"));
+        std::fs::remove_file(&rt.state.settings_path).ok();
+        shown
+    };
+    assert_eq!(pinned(1200.), (false, false), "the list fits");
+    assert_eq!(pinned(600.), (true, true));
+    assert_eq!(
+        pinned(280.),
+        (false, false),
+        "too short: the whole list scrolls"
+    );
 }
 
 #[test]

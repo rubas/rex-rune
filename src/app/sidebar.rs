@@ -678,7 +678,8 @@ fn frame(s: &Workspace, panel: El, inset: f32) -> El {
 /// the machines pinned at the foot. When the sections don't fit, Needs you stays at the top
 /// and a folded Running, with the terminal on screen, above the machines; the sections between
 /// them scroll, the view ending on its last whole line at least 12 pt above Running, and a
-/// slim thumb in the gutter shows the share in view.
+/// slim thumb in the gutter shows the share in view. Where not a line of them would fit, as
+/// with many questions in a short window, the whole list scrolls.
 fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     use super::terminal_list::{INSET, gutter, list};
     let (mut sections, machines) = list(s, std::time::Instant::now());
@@ -699,66 +700,87 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             })
     };
     let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
-    match room.filter(|room| total > room + 0.5) {
-        None => body = body.child(scroller("sidebar-list").grow(1.).child(column(sections))),
-        Some(room) => {
-            let top = (sections.first().map(|d| d.section) == Some(Section::NeedsYou))
-                .then(|| sections.remove(0));
-            let dock = (sections.last().map(|d| d.section) == Some(Section::Running)
-                && !s.settings.running_unfolded)
-                .then(|| sections.pop())
-                .flatten();
-            let above = top.as_ref().map_or(0., |d| d.height);
-            let pinned = above + dock.as_ref().map_or(0., |d| d.height);
-            let limit = room - pinned - 12.;
-            let mut y = 0.;
-            let mut end: f32 = 0.;
-            for d in &sections {
-                for line in &d.ends {
-                    if y + line <= limit {
-                        end = end.max(y + line);
-                    }
+    let overflow = room.filter(|room| total > room + 0.5);
+    // Needs you at the top and a folded Running above the machines stay put while the
+    // sections between them scroll, as long as a line of those still fits.
+    let pinned = overflow.and_then(|room| {
+        let top = sections
+            .first()
+            .is_some_and(|d| d.section == Section::NeedsYou);
+        let dock = !s.settings.running_unfolded
+            && sections.len() > usize::from(top)
+            && sections
+                .last()
+                .is_some_and(|d| d.section == Section::Running);
+        let middle = &sections[usize::from(top)..sections.len() - usize::from(dock)];
+        let held: f32 = sections[..usize::from(top)]
+            .iter()
+            .chain(&sections[sections.len() - usize::from(dock)..])
+            .map(|d| d.height)
+            .sum();
+        let limit = room - held - 12.;
+        let mut y = 0.;
+        let mut end: f32 = 0.;
+        for d in middle {
+            for line in &d.ends {
+                if y + line <= limit {
+                    end = end.max(y + line);
                 }
-                y += d.height;
             }
-            let viewport = if end > 0. { end } else { limit.max(0.) };
-            let thumb = s.sidebar_fx.thumb.clone();
-            // 2 pt clear of the sidebar's edge line.
-            let x = width - 2. * INSET - 1.;
-            if let Some(top) = top {
-                body = body.child(col().key("sidebar-top").px(gutter).child(top.el));
-            }
-            body = body
-                .child(
-                    scroller("sidebar-list")
-                        .h(viewport)
-                        .on_scroll_offset(move |p: ScrollPos| {
-                            let content = viewport + p.max[1];
-                            let h = (viewport * viewport / content.max(1.))
-                                .round()
-                                .min(viewport);
-                            let y = if p.max[1] > 0. {
-                                p.offset[1] / p.max[1] * (viewport - h)
-                            } else {
-                                0.
-                            };
-                            thumb.set([x, above + y, 3., h]);
-                        })
-                        .child(column(sections)),
-                )
-                .child(el().grow(1.));
-            if let Some(dock) = dock {
-                body = body.child(col().key("sidebar-dock").px(gutter).child(dock.el));
-            }
-            body = body.child(
-                el().absolute(0., 0.)
-                    .size(3., 16.)
-                    .radius(2.)
-                    .fill(rgb(quiet()).alpha(0.45))
-                    .live_rect(&s.sidebar_fx.thumb)
-                    .inert(),
-            );
+            y += d.height;
         }
+        (end > 0.).then_some((top, dock, end))
+    });
+    let (top, dock, viewport) = match pinned {
+        Some((top, dock, end)) => (
+            top.then(|| sections.remove(0)),
+            dock.then(|| sections.pop()).flatten(),
+            Some(end),
+        ),
+        None => (None, None, overflow),
+    };
+    let above = top.as_ref().map_or(0., |d| d.height);
+    if let Some(top) = top {
+        body = body.child(col().key("sidebar-top").px(gutter).child(top.el));
+    }
+    let mut list = scroller("sidebar-list").child(column(sections));
+    list = match pinned {
+        Some(_) => list.h(viewport.unwrap_or_default()),
+        None => list.grow(1.),
+    };
+    if let Some(viewport) = viewport {
+        let thumb = s.sidebar_fx.thumb.clone();
+        // 2 pt clear of the sidebar's edge line.
+        let x = width - 2. * INSET - 1.;
+        list = list.on_scroll_offset(move |p: ScrollPos| {
+            let content = viewport + p.max[1];
+            let h = (viewport * viewport / content.max(1.))
+                .round()
+                .min(viewport);
+            let y = if p.max[1] > 0. {
+                p.offset[1] / p.max[1] * (viewport - h)
+            } else {
+                0.
+            };
+            thumb.set([x, above + y, 3., h]);
+        });
+    }
+    body = body.child(list);
+    if pinned.is_some() {
+        body = body.child(el().grow(1.));
+    }
+    if let Some(dock) = dock {
+        body = body.child(col().key("sidebar-dock").px(gutter).child(dock.el));
+    }
+    if viewport.is_some() {
+        body = body.child(
+            el().absolute(0., 0.)
+                .size(3., 16.)
+                .radius(2.)
+                .fill(rgb(quiet()).alpha(0.45))
+                .live_rect(&s.sidebar_fx.thumb)
+                .inert(),
+        );
     }
     // Without a title, the list keeps its own 7 pt from the sidebar's top, the window's
     // margin included.

@@ -65,10 +65,12 @@ pub fn arrange(
         }
     }
     let family = |(root, members): Family, depth: u8, suffix: Option<&str>| {
-        let (shown, helpers) = if members.is_empty() {
+        let alone = members.is_empty();
+        let (shown, helpers) = if alone {
             (Vec::new(), Helpers::None)
         } else if open(&rows[root]) {
-            (members.clone(), Helpers::Open(members.len()))
+            let n = members.len();
+            (members, Helpers::Open(n))
         } else {
             let shown: Vec<usize> = members
                 .iter()
@@ -86,7 +88,7 @@ pub fn arrange(
             )
         };
         // Helpers share their agent's repository, so it names it only alone.
-        let suffix = suffix.filter(|_| members.is_empty()).map(str::to_owned);
+        let suffix = suffix.filter(|_| alone).map(str::to_owned);
         std::iter::once(Entry {
             index: root,
             depth,
