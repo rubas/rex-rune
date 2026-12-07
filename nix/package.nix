@@ -133,6 +133,7 @@ rustPlatform.buildRustPackage {
     wrapProgram "$out/bin/rex-rune" \
       --prefix PATH : ${lib.makeBinPath [ fontconfig ]} \
       --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibraries}
+    install -Dm644 resources/lucide/LICENSE "$out/share/licenses/rex-rune/Lucide-LICENSE"
     # The command's name before the rename, for scripts and key bindings that start it.
     ln -s rex-rune "$out/bin/rex-linux"
   '';
