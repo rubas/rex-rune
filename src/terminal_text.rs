@@ -5,6 +5,7 @@
 //!
 //! While a full-screen program runs (an editor, an agent's full-screen interface), a terminal
 //! is on its alternate screen and Rex returns only that screen, so only what it shows is found.
+use icu_properties::{CodePointMapData, props::EastAsianWidth};
 use std::{
     ops::Range,
     sync::atomic::{AtomicU64, Ordering},
@@ -15,8 +16,8 @@ use std::{
 /// machine, so an old corner of a huge one is left out to keep a search quick.
 pub const MAX_BYTES: usize = 512 * 1024;
 
-/// How much of a long line a hit keeps before its match: enough to say what the match is
-/// part of, while the match stays near the start of a row that a long name leaves short.
+/// How many cells of a long line a hit keeps before its match: enough to say what the match
+/// is part of, while the match stays near the start of a row that a long name leaves short.
 const BEFORE: usize = 12;
 /// About how many cells of its line the narrowest row shows, next to the widest name. A line
 /// whose match ends within them isn't cut.
@@ -89,20 +90,33 @@ impl Line {
             .count()
             .min(match_char);
         let match_end = chars.partition_point(|(i, _)| *i < at + needle.len());
-        // Two cells for anything past ASCII: right for wide scripts, a little early for
-        // accented letters.
-        let cells = |&(_, c): &(usize, char)| if c.is_ascii() { 1 } else { 2 };
-        let mut first = if chars[indent..match_end].iter().map(cells).sum::<usize>() <= FIT {
+        let widths = CodePointMapData::<EastAsianWidth>::new();
+        let cells = |c: char| match widths.get(c) {
+            EastAsianWidth::Wide | EastAsianWidth::Fullwidth => 2,
+            _ => 1,
+        };
+        // Where the characters before `end` that fit in `budget` cells start.
+        let back = |end: usize, budget: usize| {
+            let (mut start, mut used) = (end, 0);
+            while start > 0 && used + cells(chars[start - 1].1) <= budget {
+                used += cells(chars[start - 1].1);
+                start -= 1;
+            }
+            start
+        };
+        let mut first = if back(match_end, FIT) <= indent {
             indent
         } else {
-            // At least BEFORE characters before the match, more when the line ends sooner.
-            let mut fits = chars.len();
-            let mut used = 0;
-            while fits > 0 && used + cells(&chars[fits - 1]) < FIT {
-                used += cells(&chars[fits - 1]);
-                fits -= 1;
-            }
-            match_char.saturating_sub(BEFORE).min(fits).max(indent)
+            // BEFORE cells before the match, fewer where the match needs them, more where the
+            // line ends sooner; the ellipsis takes the last cell.
+            let matched: usize = chars[match_char..match_end]
+                .iter()
+                .map(|&(_, c)| cells(c))
+                .sum();
+            let before = BEFORE.min((FIT - 1).saturating_sub(matched));
+            back(match_char, before)
+                .min(back(chars.len(), FIT - 1))
+                .max(indent)
         };
         while first > indent && first < match_char && chars[first].1.is_whitespace() {
             first += 1;
@@ -205,6 +219,15 @@ mod tests {
         let wide = format!("{}needle", "日".repeat(20));
         let line = found(&wide, "needle").unwrap().0;
         assert_eq!(line, format!("…{}needle", "日".repeat(12)));
+        // A wide match keeps less before it, so it shows whole.
+        let needle = "接続タイムアウト待機中";
+        let line = found(&format!("{}{needle}", "日".repeat(30)), needle)
+            .unwrap()
+            .0;
+        assert_eq!(line, format!("…{}{needle}", "日".repeat(4)));
+        // Accented letters take one cell, so this line fits.
+        let accents = "WARN café café café café needle";
+        assert_eq!(found(accents, "needle").unwrap().0, accents);
     }
 
     #[test]

@@ -50,7 +50,7 @@ pub(super) enum Step {
     /// `format` is out.
     Format,
     /// `blob_read`s of format's result `id` are out, from `offset`: `text` holds what came so
-    /// far, and `cut` says it started past the text's start, inside a line.
+    /// far, and `cut` says this part starts where a capped read does, maybe inside a character.
     Tail {
         id: u64,
         total: usize,
@@ -130,27 +130,35 @@ pub(super) fn advance(step: Step, answer: Option<Value>) -> Next {
             let Ok(part) = serde_json::from_value::<BlobReadResponse>(answer) else {
                 return Next::Failed;
             };
+            // Read from inside a character, each of its (at most 3) stray bytes comes as a
+            // replacement character: three bytes of data for one of the result.
+            const STRAY: char = '\u{FFFD}';
+            let stray = match cut {
+                true => part
+                    .data
+                    .chars()
+                    .take(3)
+                    .take_while(|c| *c == STRAY)
+                    .count(),
+                false => 0,
+            };
+            let read = part.data.len() - stray * (STRAY.len_utf8() - 1);
             // Every part must come from the same result, and move on through it.
             if part.id != id
                 || usize::try_from(part.total).ok() != Some(total)
-                || offset + part.data.len() > total
+                || offset + read > total
                 || (part.data.is_empty() && !part.eof)
             {
                 return Next::Failed;
             }
-            let offset = offset + part.data.len();
-            text.push_str(&part.data);
+            let offset = offset + read;
+            // The cut line's end stays: whatever it holds, its whole line holds too.
+            text.push_str(&part.data[stray * STRAY.len_utf8()..]);
             if !part.eof {
-                return tail(id, total, offset, text, cut);
+                return tail(id, total, offset, text, false);
             }
             if offset != total {
                 return Next::Failed;
-            }
-            if cut {
-                // A character the read's start cut in two came as a replacement character.
-                // The first line's end stays: whatever it holds, its whole line holds too.
-                let start = text.len() - text.trim_start_matches('\u{FFFD}').len();
-                text.replace_range(..start, "");
             }
             Next::Done(text)
         }

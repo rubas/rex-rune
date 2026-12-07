@@ -77,22 +77,42 @@ fn a_huge_terminal_is_read_from_where_its_newest_part_starts() {
         Some(format_reply("oldest lines", Some((3, total)))),
     );
     assert_eq!(asks(&next).1["offset"], total - MAX_BYTES);
-    // The read starts inside a line, and inside a character: the server sends that one as a
-    // replacement character.
-    let cut = "\u{FFFD}f a cut line\n";
-    let newest = format!("{cut}{}", "n".repeat(MAX_BYTES - cut.len()));
-    let next = advance(step(next), Some(part(3, total, &newest, true)));
+    // The read starts inside a line, and on the last byte of a character: the server sends
+    // that byte as a replacement character.
+    let rest = format!("f a cut line\n{}", "n".repeat(MAX_BYTES - 14));
+    let next = advance(
+        step(next),
+        Some(part(3, total, &format!("\u{FFFD}{rest}"), true)),
+    );
     let Next::Done(text) = next else {
         panic!("expected the text, got {next:?}")
     };
-    assert_eq!(text, &newest['\u{FFFD}'.len_utf8()..]);
+    assert_eq!(text, rest);
+}
+
+#[test]
+fn a_read_from_inside_a_character_counts_each_stray_byte_once() {
+    let total = MAX_BYTES * 2;
+    let next = advance(Step::Format, Some(format_reply("a", Some((5, total)))));
+    let start = total - MAX_BYTES;
+    // Two bytes of a three-byte character, then a short part.
+    let first = format!("\u{FFFD}\u{FFFD}{}", "a".repeat(1000));
+    let next = advance(step(next), Some(part(5, total, &first, false)));
+    assert_eq!(asks(&next).1["offset"], start + 2 + 1000);
+    // A later part starts on a character: one that shows a replacement character keeps it.
+    let second = format!("\u{FFFD}{}", "b".repeat(MAX_BYTES - 1005));
+    let next = advance(step(next), Some(part(5, total, &second, true)));
+    let Next::Done(text) = next else {
+        panic!("expected the text, got {next:?}")
+    };
+    assert_eq!(text, format!("{}{second}", "a".repeat(1000)));
 }
 
 #[test]
 fn a_line_longer_than_a_capped_read_keeps_its_end() {
     let total = MAX_BYTES * 3;
     let next = advance(Step::Format, Some(format_reply("start", Some((8, total)))));
-    let newest = format!("\u{FFFD}{}needle\n$ ", "x".repeat(MAX_BYTES - 12));
+    let newest = format!("\u{FFFD}{}needle\n$ ", "x".repeat(MAX_BYTES - 10));
     let next = advance(step(next), Some(part(8, total, &newest, true)));
     let Next::Done(text) = next else {
         panic!("expected the text, got {next:?}")
