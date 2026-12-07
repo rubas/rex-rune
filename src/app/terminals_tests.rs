@@ -1285,6 +1285,19 @@ fn a_long_list_pins_a_folded_background_with_running_above_the_machines() {
             "{section}: {header:?} in {dock:?}"
         );
     }
+    // Opened from there, Background joins the end of the scrolling list, its header in sight.
+    click(&mut rt, "terminal-section-header:background");
+    settle(&mut rt);
+    assert!(rt.state.settings.background_unfolded);
+    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
+    let (view, header) = (
+        rect("sidebar-list"),
+        rect("terminal-section-header:background"),
+    );
+    assert!(
+        header[1] >= view[1] && header[1] + header[3] <= view[1] + view[3],
+        "{header:?} in {view:?}"
+    );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
