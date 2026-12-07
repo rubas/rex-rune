@@ -9,10 +9,11 @@ use super::{
     notify::NoteTarget,
     panel::{Entry, Intent, Panel, PanelKind},
     program_icons::ProgramIcon,
+    terminal_list::Row,
     terminals::Listed,
     theme::*,
     widgets::{highlight, program_glyph},
-    workspace::Workspace,
+    workspace::{HostId, Workspace},
 };
 use rex_rune::{
     connection::{Command, HostCommand},
@@ -21,7 +22,7 @@ use rex_rune::{
 use rune::{Cursor, El, TextEdit, TextHighlight, Tx, row, text};
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -48,10 +49,16 @@ pub struct TextMatch {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextTarget {
     pub tab: NoteTarget,
-    pub session: String,
-    pub window: String,
     pub block: String,
     pub needle: String,
+}
+
+/// The reads a Find a terminal list asked its hosts for: its search's id, and on each host the
+/// panes asked for on its current connection (`HostModel::activity_epoch`).
+#[derive(Clone, Debug)]
+pub struct TextReads {
+    pub id: u64,
+    asked: HashMap<HostId, (u64, HashSet<String>)>,
 }
 
 /// The find bar to open once the terminal a matching line opened is on screen.
@@ -70,35 +77,58 @@ pub struct Memo {
 }
 
 impl Workspace {
-    /// Start reading what the list's terminals show, once the list's search is long enough;
-    /// a list reads them once.
+    /// Read what the list's terminals show, once its search is long enough: each pane once,
+    /// and again on a host that connected anew.
     pub(super) fn read_terminal_texts(&mut self) {
-        let Some(panel) = &self.panel else {
-            return;
-        };
-        if !matches!(panel.kind, PanelKind::Terminals)
-            || panel.text_reads.is_some()
+        if !self
+            .panel
+            .as_ref()
+            .is_some_and(|p| matches!(p.kind, PanelKind::Terminals))
             || self.query().chars().count() < MIN_QUERY
         {
             return;
         }
-        self.text_serial += 1;
-        let id = self.text_serial;
-        let mut blocks = vec![Vec::new(); self.hosts.len()];
+        let mut reads = match self.panel.as_mut().and_then(|p| p.text_reads.take()) {
+            Some(reads) => reads,
+            None => {
+                self.text_serial += 1;
+                TextReads {
+                    id: self.text_serial,
+                    asked: HashMap::new(),
+                }
+            }
+        };
+        let mut fresh = vec![Vec::new(); self.hosts.len()];
         for (_, rows) in self.terminals_by_state(Instant::now()) {
             for Listed { host, terminal } in rows {
-                blocks[host].extend(
-                    terminal_blocks(&self.hosts[host].model, &terminal.session, &terminal.window)
-                        .map(|block| (terminal.session.clone(), block)),
-                );
+                let (id, model) = (self.hosts[host].id, &self.hosts[host].model);
+                if !model.connected {
+                    continue;
+                }
+                let (epoch, asked) = reads.asked.entry(id).or_default();
+                if *epoch != model.activity_epoch {
+                    *epoch = model.activity_epoch;
+                    asked.clear();
+                }
+                for block in terminal_blocks(model, &terminal.session, &terminal.window) {
+                    if asked.insert(block.clone()) {
+                        fresh[host].push((terminal.session.clone(), block));
+                    }
+                }
             }
         }
-        for (host, blocks) in blocks.into_iter().enumerate() {
+        let id = reads.id;
+        self.panel.as_mut().unwrap().text_reads = Some(reads);
+        for (host, blocks) in fresh.into_iter().enumerate() {
             if !blocks.is_empty() {
                 self.send(host, HostCommand::ReadTexts { id, blocks });
             }
         }
-        self.panel.as_mut().unwrap().text_reads = Some(id);
+    }
+
+    /// The id of the list's search of what its terminals show, once it asked for reads.
+    fn text_reads_id(&self) -> Option<u64> {
+        Some(self.panel.as_ref()?.text_reads.as_ref()?.id)
     }
 
     /// A list that read what terminals show is gone: its reads stop and what they found goes.
@@ -118,7 +148,7 @@ impl Workspace {
         query: &str,
         listed: impl Iterator<Item = &'a Listed>,
     ) -> Vec<Entry> {
-        let Some(id) = self.panel.as_ref().and_then(|p| p.text_reads) else {
+        let Some(id) = self.text_reads_id() else {
             return Vec::new();
         };
         if query.chars().count() < MIN_QUERY {
@@ -159,8 +189,6 @@ impl Workspace {
                 GROUP,
                 Intent::TerminalText(TextTarget {
                     tab,
-                    session: t.session.clone(),
-                    window: t.window.clone(),
                     block,
                     needle: query.to_owned(),
                 }),
@@ -178,7 +206,7 @@ impl Workspace {
     /// What the list says under its rows about the terminals it searches: that some are still
     /// being read, or how many couldn't be. Nothing once every one was read.
     pub(super) fn text_coverage(&self) -> Option<String> {
-        let id = self.panel.as_ref()?.text_reads?;
+        let id = self.text_reads_id()?;
         if self.query().chars().count() < MIN_QUERY {
             return None;
         }
@@ -201,7 +229,7 @@ impl Workspace {
 
     /// Whether some of the terminals the list searches are still being read.
     pub(super) fn text_reading(&self) -> bool {
-        let Some(id) = self.panel.as_ref().and_then(|p| p.text_reads) else {
+        let Some(id) = self.text_reads_id() else {
             return false;
         };
         self.hosts.iter().any(|h| {
@@ -220,29 +248,29 @@ impl Workspace {
     }
 
     /// Open the find bar a matching line asked for once its terminal is on screen: its pane
-    /// takes the focus, and its find bar the search, at the newest match.
+    /// takes the focus, and its find bar the search, at the newest match. A move elsewhere
+    /// first, or the deadline, drops it.
     pub fn poll_pending_find(&mut self, now: Instant, tx: &mut Tx) -> bool {
         let Some(pending) = &self.pending_find else {
             return false;
         };
-        if now >= pending.deadline || self.panel.is_some() {
-            self.pending_find = None;
-            return false;
-        }
-        tx.wake_after(pending.deadline - now);
-        let target = pending.target.clone();
-        let Some(host) = self.host_index(target.tab.host) else {
+        let tab = &pending.target.tab;
+        let ours = |row: &Row| row.host == tab.host && Some(&row.window) == tab.window.as_ref();
+        let arrived = match &self.navigation.pending {
+            Some(on_the_way) => Row::aimed(&on_the_way.visit).filter(ours).map(|_| false),
+            None => self.row_on_screen().filter(ours).map(|_| true),
+        };
+        let Some(arrived) = arrived.filter(|_| now < pending.deadline && self.panel.is_none())
+        else {
             self.pending_find = None;
             return false;
         };
-        let model = &self.hosts[host].model;
-        if host != self.active
-            || model.selected.as_deref() != Some(target.session.as_str())
-            || !model.is_active_window(&target.session, &target.window)
-        {
+        tx.wake_after(pending.deadline - now);
+        if !arrived {
             return false;
         }
-        if model.focused() != Some(target.block.as_str()) {
+        let target = pending.target.clone();
+        if self.model().focused() != Some(target.block.as_str()) {
             if !pending.focus_asked {
                 self.request("session.focus_block", json!({"block_id": target.block}));
                 if let Some(pending) = &mut self.pending_find {
@@ -260,6 +288,9 @@ impl Workspace {
         let mut edit = TextEdit::new(target.needle.as_str());
         edit.focused = true;
         term.search = Some(edit);
+        // A search already open on this text keeps the match it is on: start it over, so it
+        // selects the newest, the line the row showed.
+        term.send(Command::Search(String::new()));
         term.send(Command::Search(target.needle));
         true
     }

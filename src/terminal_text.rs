@@ -18,6 +18,9 @@ pub const MAX_BYTES: usize = 512 * 1024;
 /// How much of a long line a hit keeps before its match: enough to say what the match is
 /// part of, while the match stays near the start of a row that a long name leaves short.
 const BEFORE: usize = 12;
+/// About how many characters of its line the narrowest row shows, next to the widest name. A
+/// line whose match ends within them isn't cut.
+const FIT: usize = 32;
 /// How much a hit keeps from its match on, more than the widest row shows.
 const AFTER: usize = 160;
 
@@ -66,8 +69,8 @@ impl Text {
 }
 
 /// A line that holds a match, as a row shows it: control characters as spaces, without its
-/// indent, and, when the match is far along a long line, cut to start shortly before it
-/// with an ellipsis.
+/// indent, and, when the match ends past what a narrow row shows, cut with an ellipsis to
+/// start shortly before it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
@@ -85,11 +88,19 @@ impl Line {
             .take_while(|(_, c)| c.is_whitespace() || c.is_control())
             .count()
             .min(match_char);
-        let (first, cut) = if match_char - indent > BEFORE {
-            (match_char - BEFORE, true)
+        let match_end = chars.partition_point(|(i, _)| *i < at + needle.len());
+        // At least BEFORE characters before the match, more when the line ends sooner.
+        let mut first = if match_end - indent <= FIT {
+            indent
         } else {
-            (indent, false)
+            (match_char.saturating_sub(BEFORE))
+                .min(chars.len() - (FIT - 1))
+                .max(indent)
         };
+        while first > indent && first < match_char && chars[first].1.is_whitespace() {
+            first += 1;
+        }
+        let cut = first > indent;
         let last = (match_char + AFTER).min(chars.len());
         let mut text = String::with_capacity(line.len().min(4 * (last - first)) + 3);
         if cut {
@@ -169,6 +180,20 @@ mod tests {
             .find("needle")
             .unwrap();
         assert_eq!(near.text, "a needle near the start", "the indent goes");
+    }
+
+    #[test]
+    fn a_line_a_narrow_row_shows_is_not_cut_and_a_cut_skips_blanks() {
+        let fits = "built /guide/deploy-117.html";
+        assert_eq!(found(fits, "deploy").unwrap().0, fits);
+        // The line ends soon after its match: the row fills with what comes before it.
+        let ends = "2025-06-01 12:00:03 GET /api/upstream timeout";
+        let line = found(ends, "timeout").unwrap().0;
+        assert_eq!(line.chars().count(), FIT);
+        assert!(line.starts_with('…') && line.ends_with("upstream timeout"));
+        let blank = format!("{}           Add deploy timeout handling", "y".repeat(40));
+        let line = found(&blank, "timeout").unwrap().0;
+        assert!(line.starts_with("…Add"), "{line}");
     }
 
     #[test]

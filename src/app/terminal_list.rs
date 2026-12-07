@@ -734,9 +734,11 @@ impl Workspace {
             })
             .collect();
         let mut entries = matching::rank_in_groups(rows);
-        // A terminal its name already lists gets no line of its own.
+        // A terminal whose name matched gets no line of its own; one found by its machine or
+        // message still does.
         let named: HashSet<(HostId, &str)> = entries
             .iter()
+            .filter(|e| !e.highlights.is_empty())
             .filter_map(|e| match &e.action {
                 Intent::ActivityTab(t) => Some((t.host, t.window.as_deref()?)),
                 _ => None,

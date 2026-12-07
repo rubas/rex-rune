@@ -1021,6 +1021,8 @@ impl Workspace {
             }
         }
         self.sync_prefetch();
+        // Terminals whose layout or host came since the search started are read too.
+        self.read_terminal_texts();
         self.update_title(tx);
     }
 

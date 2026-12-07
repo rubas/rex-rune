@@ -1,7 +1,8 @@
 //! The text of a host's terminals, read for Find a terminal: what each one shows, as plain text,
-//! with `com.superlogical.terminal.format`. A search reads its terminals once, a few at a time,
-//! each as detached requests that never hold up keys, events or other requests; a new search
-//! replaces the reads of the one before, and the connection's end drops them.
+//! with `com.superlogical.terminal.format`. A search reads each terminal once, a few at a time,
+//! each as detached requests that never hold up keys, events or other requests; it can ask for
+//! more terminals as they come, a new search replaces the reads of the one before, and the
+//! connection's end drops them.
 //!
 //! `format` returns a terminal's text from its oldest line, so a terminal with more than
 //! [`MAX_BYTES`] is read from where its newest [`MAX_BYTES`] start, with `blob_read`.
@@ -146,23 +147,17 @@ pub(super) fn advance(step: Step, answer: Option<Value>) -> Next {
                 return Next::Failed;
             }
             if cut {
-                // The first line began before the read did; a character cut in two came
-                // as a replacement character.
-                let start = text.find('\n').map_or(text.len(), |i| i + 1);
-                text.drain(..start);
+                // The first line began before the read did, and a character cut in two came
+                // as a replacement character. A line longer than the whole read keeps its end.
+                let start = match text.find('\n') {
+                    Some(end) => end + 1,
+                    None => text.len() - text.trim_start_matches('\u{FFFD}').len(),
+                };
+                text.replace_range(..start, "");
             }
             Next::Done(text)
         }
     }
-}
-
-/// A raw detached response: its payload, or none for an error or a reply that isn't one.
-fn payload(text: &str) -> Option<Value> {
-    let mut response: Value = serde_json::from_str(text).ok()?;
-    response["error"]
-        .is_null()
-        .then(|| response["payload"].take())
-        .filter(Value::is_object)
 }
 
 struct Read {
@@ -183,6 +178,8 @@ pub(super) struct Answer {
 #[derive(Default)]
 pub(super) struct Reader {
     id: u64,
+    /// Every terminal the search asked for, read or not.
+    asked: HashSet<String>,
     queue: VecDeque<(String, String)>,
     reads: Vec<Read>,
 }
@@ -192,7 +189,8 @@ impl Reader {
         self.reads.len()
     }
 
-    /// Read `blocks` for search `id`, in place of any search before it.
+    /// Read `blocks` for search `id` too, or in place of the search before it. A terminal is
+    /// read once per search.
     pub(super) async fn start(
         &mut self,
         control: &mut Client,
@@ -200,24 +198,34 @@ impl Reader {
         id: u64,
         blocks: Vec<(String, String)>,
     ) -> rexrs::Result<()> {
-        self.id = id;
-        self.reads.clear();
-        self.queue = blocks.into_iter().collect();
-        let reading = self.queue.iter().map(|(_, block)| block.clone()).collect();
-        shared.update(|m| {
-            m.texts = Texts {
+        if id != self.id {
+            *self = Self {
                 id,
-                reading,
-                ..Texts::default()
+                ..Self::default()
             };
+            shared.update(|m| {
+                m.texts = Texts {
+                    id,
+                    ..Texts::default()
+                }
+            });
+        }
+        let blocks: Vec<_> = blocks
+            .into_iter()
+            .filter(|(_, block)| self.asked.insert(block.clone()))
+            .collect();
+        shared.update(|m| {
+            m.texts
+                .reading
+                .extend(blocks.iter().map(|(_, b)| b.clone()))
         });
+        self.queue.extend(blocks);
         self.pump(control).await
     }
 
     /// Drop the search's reads and what they found: its list closed.
     pub(super) fn stop(&mut self, shared: &Shared) {
-        self.queue.clear();
-        self.reads.clear();
+        *self = Self::default();
         shared.update(|m| m.texts = Texts::default());
     }
 
@@ -293,7 +301,8 @@ impl Reader {
         let Answer { read, text } = answer;
         let id = self.id;
         let block = read.block.clone();
-        match advance(read.step, text.as_deref().and_then(payload)) {
+        let payload = text.and_then(|t| crate::transport::detached_result::<Value>(&t).ok());
+        match advance(read.step, payload) {
             Next::Ask(step, method, args) => {
                 self.send(control, read.session, read.block, step, method, args)
                     .await?;

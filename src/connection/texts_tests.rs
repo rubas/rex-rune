@@ -89,6 +89,18 @@ fn a_huge_terminal_is_read_from_where_its_newest_part_starts_without_its_cut_lin
 }
 
 #[test]
+fn a_line_longer_than_a_capped_read_keeps_its_end() {
+    let total = MAX_BYTES * 3;
+    let next = advance(Step::Format, Some(format_reply("start", Some((8, total)))));
+    let newest = format!("\u{FFFD}{}needle", "x".repeat(MAX_BYTES - 9));
+    let next = advance(step(next), Some(part(8, total, &newest, true)));
+    let Next::Done(text) = next else {
+        panic!("expected the text, got {next:?}")
+    };
+    assert!(text.starts_with('x') && text.ends_with("needle"));
+}
+
+#[test]
 fn a_read_fails_on_an_error_a_changed_result_no_progress_or_a_short_end() {
     let total = 100 * 1024;
     let tail = || {
@@ -222,6 +234,13 @@ async fn a_search_reads_its_terminals_a_new_one_replaces_it_and_a_dropped_connec
         reply(&mut ws, &second, 3, format_reply("a fresh needle", None)).await;
         step_tx.send(()).unwrap();
 
+        // The same search asks for a terminal it read and one more: only the new one is read.
+        go_rx.recv().await.unwrap();
+        let more = read_requests(&mut ws, 1).await.remove(0);
+        assert_eq!(more["payload"]["block_id"], B);
+        reply(&mut ws, &more, 3, format_reply("b needle", None)).await;
+        step_tx.send(()).unwrap();
+
         // A third search, and the connection drops before it answers.
         go_rx.recv().await.unwrap();
         read_requests(&mut ws, 1).await;
@@ -276,6 +295,28 @@ async fn a_search_reads_its_terminals_a_new_one_replaces_it_and_a_dropped_connec
     assert_eq!(
         texts_of(&host.model.lock().unwrap()),
         (3, vec![(A.into(), "a fresh needle".into())], vec![], 0)
+    );
+
+    host.commands
+        .send(HostCommand::ReadTexts {
+            id: 3,
+            blocks: blocks(&[A, B]),
+        })
+        .unwrap();
+    go_tx.send(()).unwrap();
+    step_rx.recv().await.unwrap();
+    until(&host, |m| m.texts.reading.is_empty()).await;
+    assert_eq!(
+        texts_of(&host.model.lock().unwrap()),
+        (
+            3,
+            vec![
+                (A.into(), "a fresh needle".into()),
+                (B.into(), "b needle".into())
+            ],
+            vec![],
+            0
+        )
     );
 
     host.commands

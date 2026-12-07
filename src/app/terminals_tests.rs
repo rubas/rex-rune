@@ -2113,25 +2113,29 @@ fn tab_panes(ws: &Workspace, h: usize, session: &str, window: &str) -> Vec<Strin
         .collect()
 }
 
-/// Whether a terminal the list names for the search also shows it in a pane that was read.
+/// Whether a terminal the list finds by its name (`lit`) or else by its machine or message
+/// also shows the search in a pane that was read.
 fn named_and_shown(
     ws: &Workspace,
     shown: &std::collections::HashMap<(usize, String), String>,
+    lit: bool,
 ) -> bool {
     let folded = ws.query().to_ascii_lowercase();
     folded.chars().count() >= crate::app::terminal_search::MIN_QUERY
         && ws.entries().iter().any(|e| match &e.action {
-            Intent::ActivityTab(t) => ws.host_index(t.host).is_some_and(|h| {
-                let m = &ws.hosts[h].model;
-                tab_panes(ws, h, &t.session, t.window.as_deref().unwrap_or_default())
-                    .iter()
-                    .any(|b| {
-                        m.texts.read.contains_key(b)
-                            && shown[&(h, b.clone())]
-                                .to_ascii_lowercase()
-                                .contains(&folded)
-                    })
-            }),
+            Intent::ActivityTab(t) if e.highlights.is_empty() != lit => {
+                ws.host_index(t.host).is_some_and(|h| {
+                    let m = &ws.hosts[h].model;
+                    tab_panes(ws, h, &t.session, t.window.as_deref().unwrap_or_default())
+                        .iter()
+                        .any(|b| {
+                            m.texts.read.contains_key(b)
+                                && shown[&(h, b.clone())]
+                                    .to_ascii_lowercase()
+                                    .contains(&folded)
+                        })
+                })
+            }
             _ => false,
         })
 }
@@ -2147,7 +2151,7 @@ fn checked_lines(
     let query = ws.query();
     let folded = query.to_ascii_lowercase();
     let holds = |text: &str| text.to_ascii_lowercase().contains(&folded);
-    let id = ws.panel.as_ref().unwrap().text_reads;
+    let id = ws.panel.as_ref().unwrap().text_reads.as_ref().map(|r| r.id);
     let listed = ws.terminals_by_state(Instant::now());
     let first = entries
         .iter()
@@ -2166,11 +2170,12 @@ fn checked_lines(
         assert!(m.connected && Some(m.texts.id) == id, "read for this list");
         assert!(
             listed.iter().flat_map(|(_, rows)| rows).any(|l| l.host == h
-                && l.terminal.session == target.session
-                && l.terminal.window == target.window),
+                && l.terminal.session == target.tab.session
+                && Some(&l.terminal.window) == target.tab.window.as_ref()),
             "a terminal the list holds"
         );
-        assert!(tab_panes(ws, h, &target.session, &target.window).contains(&target.block));
+        let window = target.tab.window.as_deref().unwrap();
+        assert!(tab_panes(ws, h, &target.tab.session, window).contains(&target.block));
         let newest = shown[&(h, target.block.clone())]
             .lines()
             .rev()
@@ -2185,15 +2190,16 @@ fn checked_lines(
         assert!(!line.marks.is_empty());
         lines.push((
             h,
-            target.window.clone(),
+            window.to_owned(),
             target.block.clone(),
             line.text.clone(),
         ));
     }
     // Every terminal of the list whose read pane shows the search, once, at its first such
-    // pane, in the list's order, unless its name already lists it.
+    // pane, in the list's order, unless its name matched (lit letters) and lists it.
     let named: Vec<(usize, String)> = entries[..first]
         .iter()
+        .filter(|e| !e.highlights.is_empty())
         .filter_map(|e| match &e.action {
             Intent::ActivityTab(t) => Some((ws.host_index(t.host)?, t.window.clone()?)),
             _ => None,
@@ -2226,15 +2232,16 @@ fn checked_lines(
 
 #[test]
 fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_order() {
+    use crate::app::terminal_search::MIN_QUERY;
     use rex_rune::{connection::texts::Texts, terminal_text::Text};
     use std::collections::{HashMap, HashSet};
     let mut rng = Rng(0x5ea7_c4ed_1157_0b0e);
     // How often each case came up, so the property can't pass by never meeting one: a line
     // listed, a key typed while reads were out, a pane closed before its read answered, a
-    // machine dropped mid-read, a list closed mid-read, a run that ended with lines, and a
-    // terminal whose name and text both match.
-    let mut seen = [0usize; 7];
-    const SEARCHES: [&str; 6] = ["error", "ok", "Zü", "TESTS", "rsync done", "xyz"];
+    // machine dropped mid-read, a list closed mid-read, a run that ended with lines, a
+    // terminal whose name and text both match, and one whose message and text both match.
+    let mut seen = [0usize; 8];
+    const SEARCHES: [&str; 7] = ["error", "ok", "Zü", "TESTS", "rsync done", "xyz", "build"];
     for _ in 0..200 {
         let (mut ws, rx, _base) = by_state();
         let mut tx = rune::Tx::default();
@@ -2297,15 +2304,25 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                     for command in rx[h].try_iter() {
                         let mut m = shared.lock().unwrap();
                         match command {
+                            // More for the same search, or a new search in place of the
+                            // last; each pane is read once per search.
                             HostCommand::ReadTexts { id, blocks } if m.connected => {
-                                let blocks: Vec<String> =
-                                    blocks.into_iter().map(|(_, b)| b).collect();
-                                m.texts = Texts {
-                                    id,
-                                    reading: blocks.iter().cloned().collect(),
-                                    ..Default::default()
-                                };
-                                reading[h] = blocks;
+                                if m.texts.id != id {
+                                    m.texts = Texts {
+                                        id,
+                                        ..Default::default()
+                                    };
+                                    reading[h].clear();
+                                }
+                                let t = &mut m.texts;
+                                for (_, block) in blocks {
+                                    if !t.read.contains_key(&block)
+                                        && !t.failed.contains(&block)
+                                        && t.reading.insert(block.clone())
+                                    {
+                                        reading[h].push(block);
+                                    }
+                                }
                             }
                             HostCommand::StopTexts if m.connected => {
                                 m.texts = Texts::default();
@@ -2369,6 +2386,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                             seen[3] += 1;
                         }
                         m.connected = !m.connected;
+                        m.activity_epoch += 1;
                         m.texts = Texts::default();
                         reading[h].clear();
                     }
@@ -2387,25 +2405,29 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
             if !checked_lines(&ws, &shown).is_empty() {
                 seen[0] += 1;
             }
-            if named_and_shown(&ws, &shown) {
+            if named_and_shown(&ws, &shown, true) {
                 seen[6] += 1;
             }
+            if named_and_shown(&ws, &shown, false) {
+                seen[7] += 1;
+            }
         }
-        // Every read ended: the list says nothing is being read, and each machine still on
-        // the read it started read every pane the list holds.
+        // Every read ended: the list says nothing is being read, and while it searches, each
+        // connected machine read every pane the list holds there, also after it came back.
         assert!(!ws.text_reading());
         assert!(
             ws.text_coverage()
                 .is_none_or(|c| c.ends_with("couldn't be read.")),
         );
-        let id = ws.panel.as_ref().unwrap().text_reads;
+        let id = ws.panel.as_ref().unwrap().text_reads.as_ref().map(|r| r.id);
         for l in ws
             .terminals_by_state(Instant::now())
             .iter()
             .flat_map(|(_, rows)| rows)
         {
             let m = &ws.hosts[l.host].model;
-            if m.connected && Some(m.texts.id) == id {
+            if m.connected && id.is_some() && typed.chars().count() >= MIN_QUERY {
+                assert_eq!(Some(m.texts.id), id, "the machine reads for this list");
                 let panes = tab_panes(&ws, l.host, &l.terminal.session, &l.terminal.window);
                 assert!(panes.iter().all(|b| m.texts.read.contains_key(b)));
             }
@@ -2419,14 +2441,50 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
 }
 
 #[test]
-fn enter_on_a_matching_line_opens_its_terminal_and_its_find_bar_on_the_search() {
-    use rex_rune::{
-        connection::{Command, Connection, TerminalSender, texts::Texts},
-        terminal_text::Text,
-    };
+fn a_pane_that_comes_after_the_search_started_is_read_too() {
     let (mut ws, rx, _base) = by_state();
     let mut tx = rune::Tx::default();
-    let mut queues: Vec<std::collections::VecDeque<Delivery>> = vec![Default::default(); 2];
+    for h in 0..2 {
+        *ws.hosts[h].connection.model.lock().unwrap() = ws.hosts[h].model.clone();
+        ws.sync(h, &mut tx);
+    }
+    ws.find_terminals();
+    ws.panel.as_mut().unwrap().inputs[0].text = "disk".into();
+    ws.query_changed();
+    let asked = |rx: &flume::Receiver<HostCommand>| -> Vec<String> {
+        rx.try_iter()
+            .filter_map(|command| match command {
+                HostCommand::ReadTexts { blocks, .. } => Some(blocks),
+                _ => None,
+            })
+            .flatten()
+            .map(|(_, block)| block)
+            .collect()
+    };
+    assert!(asked(&rx[0]).contains(&"s-0-0".to_owned()));
+    {
+        let mut m = ws.hosts[0].connection.model.lock().unwrap();
+        let window = &mut m.views.get_mut("s").unwrap().windows[0];
+        let mut split = window.layers[0].blocks[0].clone();
+        split.block_id = Some("s-0-9".into());
+        window.layers[0].blocks.push(split);
+    }
+    ws.sync(0, &mut tx);
+    assert_eq!(asked(&rx[0]), ["s-0-9"]);
+}
+
+/// Find a terminal on host 0 with a search whose line was read in "other"'s first tab, behind
+/// its focused pane, and Enter pressed on that line.
+fn enter_on_a_matching_line() -> (
+    Workspace,
+    Vec<flume::Receiver<HostCommand>>,
+    Vec<std::collections::VecDeque<Delivery>>,
+    rune::Tx,
+) {
+    use rex_rune::{connection::texts::Texts, terminal_text::Text};
+    let (mut ws, rx, _base) = by_state();
+    let mut tx = rune::Tx::default();
+    let queues: Vec<std::collections::VecDeque<Delivery>> = vec![Default::default(); 2];
     for h in 0..2 {
         *ws.hosts[h].connection.model.lock().unwrap() = ws.hosts[h].model.clone();
         ws.sync(h, &mut tx);
@@ -2434,10 +2492,15 @@ fn enter_on_a_matching_line_opens_its_terminal_and_its_find_bar_on_the_search() 
     ws.find_terminals();
     ws.panel.as_mut().unwrap().inputs[0].text = "disk FULL".into();
     ws.query_changed();
-    let id = ws.panel.as_ref().unwrap().text_reads.expect("reads out");
-    // The line is in the tab's first pane, behind the focused second one.
-    let shared = ws.hosts[0].connection.model.clone();
-    shared.lock().unwrap().texts = Texts {
+    let id = ws
+        .panel
+        .as_ref()
+        .unwrap()
+        .text_reads
+        .as_ref()
+        .expect("reads out")
+        .id;
+    ws.hosts[0].connection.model.lock().unwrap().texts = Texts {
         id,
         read: [(
             "other-0-0".to_owned(),
@@ -2456,13 +2519,12 @@ fn enter_on_a_matching_line_opens_its_terminal_and_its_find_bar_on_the_search() 
     ws.select_row(at);
     ws.submit(&mut tx);
     assert!(ws.panel.is_none());
-    for (_, delivery) in take_requests(&rx, &mut queues) {
-        deliver(&mut ws, 0, delivery, false, &mut tx);
-    }
-    // On screen: the pane is asked to take the focus, once.
-    assert!(!ws.poll_pending_find(Instant::now(), &mut tx));
-    assert!(!ws.poll_pending_find(Instant::now(), &mut tx));
-    let focus: Vec<_> = rx[0]
+    (ws, rx, queues, tx)
+}
+
+/// The pane focus requests sent to host 0.
+fn focus_requests(rx: &[flume::Receiver<HostCommand>]) -> Vec<Value> {
+    rx[0]
         .try_iter()
         .filter_map(|c| match c {
             HostCommand::Request { method, payload } if method == "session.focus_block" => {
@@ -2470,8 +2532,21 @@ fn enter_on_a_matching_line_opens_its_terminal_and_its_find_bar_on_the_search() 
             }
             _ => None,
         })
-        .collect();
-    assert_eq!(focus, [json!("other-0-0")]);
+        .collect()
+}
+
+#[test]
+fn enter_on_a_matching_line_opens_its_terminal_and_its_find_bar_on_the_search() {
+    use rex_rune::connection::{Command, Connection, TerminalSender};
+    let (mut ws, rx, mut queues, mut tx) = enter_on_a_matching_line();
+    let shared = ws.hosts[0].connection.model.clone();
+    for (_, delivery) in take_requests(&rx, &mut queues) {
+        deliver(&mut ws, 0, delivery, false, &mut tx);
+    }
+    // On screen: the pane is asked to take the focus, once.
+    assert!(!ws.poll_pending_find(Instant::now(), &mut tx));
+    assert!(!ws.poll_pending_find(Instant::now(), &mut tx));
+    assert_eq!(focus_requests(&rx), [json!("other-0-0")]);
     {
         let mut m = shared.lock().unwrap();
         let view = m.views.get_mut("other").unwrap();
@@ -2492,7 +2567,30 @@ fn enter_on_a_matching_line_opens_its_terminal_and_its_find_bar_on_the_search() 
     assert!(ws.poll_pending_find(Instant::now(), &mut tx));
     let search = ws.terminals[&key].search.as_ref().unwrap();
     assert_eq!((search.text.as_str(), search.focused), ("disk FULL", true));
-    assert!(sent.try_iter().any(|c| matches!(c,
-        HostCommand::Terminal { command: Command::Search(n), .. } if n == "disk FULL")));
+    // The search starts over, so it selects the newest match even if it was open already.
+    let searches: Vec<_> = sent
+        .try_iter()
+        .filter_map(|c| match c {
+            HostCommand::Terminal {
+                command: Command::Search(needle),
+                ..
+            } => Some(needle),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(searches, ["", "disk FULL"]);
     assert!(ws.pending_find.is_none(), "once");
+}
+
+#[test]
+fn a_matching_line_opens_no_find_bar_once_the_person_went_elsewhere() {
+    let (mut ws, rx, mut queues, mut tx) = enter_on_a_matching_line();
+    // Another tab is picked before the line's tab is on screen.
+    ws.select_window(0, "s".into(), window_id("s", 0), &mut tx);
+    for (_, delivery) in take_requests(&rx, &mut queues) {
+        deliver(&mut ws, 0, delivery, false, &mut tx);
+    }
+    assert!(!ws.poll_pending_find(Instant::now(), &mut tx));
+    assert!(ws.pending_find.is_none());
+    assert_eq!(focus_requests(&rx), Vec::<Value>::new());
 }

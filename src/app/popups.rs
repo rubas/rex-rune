@@ -641,7 +641,11 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 "No terminals on connected machines.".into()
             }
             PanelKind::Terminals if s.text_reading() => super::terminal_search::READING.into(),
-            PanelKind::Terminals => "No matching terminals.".into(),
+            // Some terminals couldn't be read, so "none" isn't the whole answer.
+            PanelKind::Terminals => match s.text_coverage() {
+                Some(failed) => format!("No matching terminals. {failed}"),
+                None => "No matching terminals.".into(),
+            },
             PanelKind::Ports(_) => ports.as_ref().unwrap().empty.into(),
             PanelKind::ProgramResume(_) => resume.as_ref().unwrap().empty.clone(),
             PanelKind::Directory(_) => panel

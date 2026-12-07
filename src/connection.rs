@@ -808,9 +808,9 @@ pub enum HostCommand {
         epoch: u64,
         session: String,
     },
-    /// Read what these terminals show, as (session, block), for Find a terminal's search `id`,
-    /// in place of the search before it; see [`texts`]. Read-only, never replayed on another
-    /// connection.
+    /// Read what these terminals show, as (session, block), for Find a terminal's search `id`:
+    /// besides those it asked for before, or in place of an earlier search's; see [`texts`].
+    /// Read-only, never replayed on another connection.
     ReadTexts {
         id: u64,
         blocks: Vec<(String, String)>,

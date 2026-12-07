@@ -527,8 +527,8 @@ pub struct Panel {
     /// For `Form::EditHost` / `PanelKind::RemoveHost`: the host's `shared.id` when the panel
     /// opened, so a stale dialog cannot mutate a host whose shared link changed meanwhile.
     pub opened_shared_id: Option<String>,
-    /// Find a terminal's search of what terminals show, once it read them: the reads' id.
-    pub text_reads: Option<u64>,
+    /// Find a terminal's reads of what its terminals show, once its search asked for them.
+    pub text_reads: Option<super::terminal_search::TextReads>,
 }
 
 impl Panel {
