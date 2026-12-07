@@ -108,12 +108,13 @@ pub struct ListInks {
     /// A terminal's detail, the machines' counts, and the icons of whatever neither waits nor
     /// runs: `MUTED` a step toward the sidebar, at 5.5:1.
     pub quiet: u32,
-    /// Needs you's label: `WARNING` at 5:1.
+    /// Needs you's label: the theme's own warning colour at 5:1.
     pub amber: u32,
     /// A waiting title at 10:1 and its question at 8:1, on the row on screen.
     pub waiting_on_screen: u32,
     pub question_on_screen: u32,
-    /// Icons at 3.5:1: what waits (`WARNING`), what runs (`ACCENT`), and what is done (`LIVE`).
+    /// Icons at 3.5:1: what waits (the theme's own warning colour, darkened without losing its
+    /// chroma), what runs (`ACCENT`), and what is done (`LIVE`).
     pub waits: Tone,
     pub runs: Tone,
     pub done: u32,
@@ -156,10 +157,10 @@ impl ListInks {
             strong,
             soft,
             quiet: push(quiet, rail, 5.5),
-            amber: push(spec.warning, rail, 5.),
+            amber: push(spec.own_warning, rail, 5.),
             waiting_on_screen: push(strong, fill, 10.),
             question_on_screen: push(soft, fill, 8.),
-            waits: tone(deepen(spec.warning, None, rail, 3.5)),
+            waits: tone(deepen(spec.own_warning, None, rail, 3.5)),
             runs: tone(deepen(spec.accent, chroma(LIGHT_RUNNING_CHROMA), rail, 3.5)),
             done: deepen(spec.live, chroma(LIGHT_DONE_CHROMA), rail, 3.5),
             line: (0..=1000)
@@ -818,9 +819,8 @@ mod tests {
         );
     }
 
-    /// Omarchy's dark and light themes give the list the type standard's table, but where a light
-    /// palette can't know its dark sibling: its green and blue keep its own hues, and its
-    /// waiting icon starts from `WARNING`, not the theme's raw yellow.
+    /// Omarchy's dark and light themes give the list the type standard's table, but where a
+    /// light palette can't know its dark sibling: its green and blue keep its own hues.
     #[test]
     fn the_omarchy_themes_give_the_list_the_standards_colours() {
         let temp = tempfile::tempdir().unwrap();
@@ -893,14 +893,14 @@ ansi = ["#eff1f5", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#1792
         );
         let light = list("custom:omarchy-light");
         assert_eq!(light.on_screen, 0.18);
-        // The standard has #55576f for quiet ink, a step further than the push needs; #b26400,
-        // #4b7baa and #667f50 for the icons, from the raw yellow and the dark palette's green
-        // and blue; and #b4b5c1 for the hairline, a step short of where the mix toward INK
-        // first holds 1.6:1.
+        // The standard has #55576f for quiet ink, a step further than the push needs; #4b7baa
+        // and #667f50 for the running and done icons, from the dark palette's blue and green,
+        // which a light theme doesn't know; and #b4b5c1 for the hairline, a step short of where
+        // the mix toward INK first holds 1.6:1.
         assert_eq!(
             hex(light),
             [
-                "2d2e3f", "3d4055", "55576e", "87540d", "a86912", "5774a9", "5d8056", "b3b5c1"
+                "2d2e3f", "3d4055", "55576e", "87540d", "b26400", "5774a9", "5d8056", "b3b5c1"
             ]
         );
     }

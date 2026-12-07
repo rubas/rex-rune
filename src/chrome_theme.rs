@@ -97,6 +97,9 @@ pub struct PaletteSpec {
     pub accent2: u32,
     pub live: u32,
     pub warning: u32,
+    /// The theme's own warning colour, before `warning` is fitted to read on every surface:
+    /// the list deepens its waiting icon from it, which keeps its chroma.
+    pub own_warning: u32,
     pub danger: u32,
     pub on_accent: u32,
     pub terminal_selection: u32,
