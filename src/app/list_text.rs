@@ -4,15 +4,22 @@ use super::terminal_rows::Helpers;
 use rune::TextStyle;
 use std::ops::Range;
 
-/// The narrowest width, to a quarter point, at which a text keeps the lines it takes at
-/// `width`: wrapped there, its lines come out as even as that many lines allow. `lines_at` is
-/// how many lines the text takes at a width.
-pub fn balanced_width(width: f32, lines_at: impl Fn(f32) -> usize) -> f32 {
-    let lines = lines_at(width);
+/// The narrowest width, to a quarter point and no narrower than `floor`, at which a text keeps
+/// the `lines` it takes at `width`: wrapped there, its lines come out as even as that many
+/// lines allow. `lines_at` is how many lines the text takes at a width.
+pub fn balanced_width(
+    floor: f32,
+    width: f32,
+    lines: usize,
+    lines_at: impl Fn(f32) -> usize,
+) -> f32 {
     if lines < 2 {
         return width;
     }
-    let (mut short, mut wide) = (0., width);
+    if lines_at(floor) <= lines {
+        return floor;
+    }
+    let (mut short, mut wide) = (floor, width);
     while wide - short > 0.25 {
         let mid = (short + wide) / 2.;
         if lines_at(mid) > lines {
@@ -25,20 +32,21 @@ pub fn balanced_width(width: f32, lines_at: impl Fn(f32) -> usize) -> f32 {
 }
 
 /// The width `text` wraps at in `style`, in a box `width` wide, for even lines, and the lines
-/// it takes there. A word wider than the box breaks where it must instead, at the box's width.
+/// it takes there. It breaks only between words, so never narrower than its longest word; a
+/// word wider than the box breaks where it must instead, at the box's width.
 pub fn balanced(text: &str, style: TextStyle, width: f32) -> (f32, usize) {
-    use rune::text::{RichLayoutOptions, measure_with};
+    use rune::text::{RichLayoutOptions, measure, measure_with};
     let anywhere = RichLayoutOptions::new().wrap_anywhere();
     let lines_at = |w: f32| {
         let (_, h) = measure_with(text, &[], style, Some(w), anywhere);
         (h / style.line_height).round().max(1.) as usize
     };
-    let at = if rune::text::measure(text, &[], style, Some(0.)).0 > width {
-        width
-    } else {
-        balanced_width(width, lines_at)
-    };
-    (at, lines_at(at))
+    let lines = lines_at(width);
+    if lines < 2 {
+        return (width, lines);
+    }
+    let longest_word = measure(text, &[], style, Some(0.)).0.min(width);
+    (balanced_width(longest_word, width, lines, lines_at), lines)
 }
 
 /// What a terminal's detail line says, in its order.
@@ -129,7 +137,8 @@ mod tests {
             (&[12., 14.][..], 20.),
         ] {
             let lines = greedy(words, width).len();
-            let at = balanced_width(width, |w| greedy(words, w).len());
+            let longest = words.iter().copied().fold(0., f32::max);
+            let at = balanced_width(longest, width, lines, |w| greedy(words, w).len());
             let even = greedy(words, at);
             assert_eq!(even.len(), lines, "{words:?} at {width}");
             let widest = even.iter().copied().fold(0., f32::max);
@@ -140,7 +149,18 @@ mod tests {
             );
         }
         // One line stays as wide as its box.
-        assert_eq!(balanced_width(40., |w| greedy(&[4., 5.], w).len()), 40.);
+        assert_eq!(
+            balanced_width(5., 40., 1, |w| greedy(&[4., 5.], w).len()),
+            40.
+        );
+        // A long first word keeps its line: narrower, it would split though the lines still
+        // count two (the fake wrap, like a box, lets a word too wide for its line run over).
+        let words = [12., 3., 3.];
+        assert_eq!(greedy(&words, 8.).len(), 2);
+        assert_eq!(
+            balanced_width(12., 17., 2, |w| greedy(&words, w).len()),
+            12.
+        );
     }
 
     #[test]
