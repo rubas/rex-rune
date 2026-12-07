@@ -13,6 +13,7 @@ use rune::Icon;
 
 pub struct ProgramIcon {
     /// The program's name, as the icon set writes it ("Claude Code", "Neovim").
+    #[cfg_attr(not(test), allow(dead_code))]
     pub name: &'static str,
     pub slug: &'static str,
     /// The glyph's colour on dark chrome: the icon's own hue, at least 3:1 on every palette's

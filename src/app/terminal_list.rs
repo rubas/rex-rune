@@ -347,11 +347,17 @@ fn terminal_row(
     let mark = if t.muted { SIZE + 4. } else { 0. };
     let room = width - TEXT - END - step - mark;
     let machine = &s.settings.hosts[host].label;
+    // The model its agent runs on, else the program in front by its own name (a login shell's
+    // leading dash dropped), else a shell's.
     let runs_on = t
         .facts
         .model
         .clone()
-        .unwrap_or_else(|| t.program.icon().name.to_lowercase());
+        .or_else(|| {
+            let name = t.program.name.as_deref()?.trim_start_matches('-');
+            (!name.is_empty()).then(|| name.to_owned())
+        })
+        .unwrap_or_else(|| "shell".to_owned());
     let (said, link) = detail(Detail {
         background: t.background && section != Section::Background,
         runs_on: &runs_on,
