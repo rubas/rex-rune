@@ -80,8 +80,8 @@ pub struct Palette {
     /// [`Self::muted_on_rail`] in OKLab, moved back toward `INK` where it would miss 4.5:1 on
     /// the sidebar or on a hovered row.
     pub soft_ink: u32,
-    /// `WARNING` for small text in the sidebar, such as Needs you's name: moved toward `INK`
-    /// where it would miss 4.5:1 on the sidebar or on a hovered row.
+    /// `WARNING` for small text on the sidebar, such as Needs you's name, which no pointer
+    /// lights: moved toward `INK` where it would miss 4.5:1.
     pub warning_on_rail: u32,
 }
 impl std::ops::Deref for Palette {
@@ -144,9 +144,7 @@ impl Palette {
                 rex_rune::color::blend(spec.ink, muted_on_rail, 0.5),
                 |ink, &surface| readable(ink, surface, spec.ink, 4.5),
             ),
-            warning_on_rail: surfaces.iter().fold(spec.warning, |tone, &surface| {
-                readable(tone, surface, spec.ink, 4.5)
-            }),
+            warning_on_rail: readable(spec.warning, rail, spec.ink, 4.5),
             match_ink: readable(spec.accent, spec.popover, spec.ink, 4.55),
             match_ink_selected: readable(spec.accent, selected, spec.ink, 4.55),
             match_danger: readable(spec.danger, spec.popover, spec.ink, 4.55),
@@ -729,16 +727,16 @@ mod tests {
                 assert!(contrast(p.muted_on_rail, under) >= 4.5, "{name}: line 2");
             }
             assert!(
+                contrast(p.warning_on_rail, rail) >= 4.5,
+                "{name}: Needs you's name"
+            );
+            assert!(
                 contrast(p.muted, selected) < 4.5 || p.muted_on_rail == p.muted,
                 "{name}: MUTED itself where it reads"
             );
             for under in [rail, hover] {
                 assert!(contrast(p.quiet, under) >= 4.5, "{name}: quiet text");
                 assert!(contrast(p.soft_ink, under) >= 4.5, "{name}: soft titles");
-                assert!(
-                    contrast(p.warning_on_rail, under) >= 4.5,
-                    "{name}: Needs you's name"
-                );
                 assert!(
                     contrast(p.quiet, under) <= contrast(p.soft_ink, under)
                         && contrast(p.soft_ink, under) <= contrast(p.ink, under),
