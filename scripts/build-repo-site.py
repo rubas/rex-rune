@@ -100,8 +100,8 @@ def select(releases, exclude, require_tag=None):
 def verify_release(directory, tag, keys, gpg_home):
     sums = directory / 'SHA256SUMS'
     for key in ('release.pub', 'release-backup.pub'):
-        result = subprocess.run(['minisign', '-Vm', str(sums), '-p', str(keys / key), '-q'],
-                                capture_output=True)
+        result = subprocess.run(['minisign', '-Vm', str(sums), '-x', f'{sums}.minisig',
+                                 '-p', str(keys / key), '-q'], capture_output=True)
         if result.returncode == 0:
             break
     else:
