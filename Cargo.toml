@@ -15,6 +15,7 @@ ui = [
     "dep:rune-theme-opencode",
     "dep:zbus",
     "dep:image",
+    "dep:notify",
     "dep:objc2",
     "dep:objc2-foundation",
     "dep:objc2-user-notifications",
@@ -58,6 +59,8 @@ icu_properties = "2"
 # Embedded desktop notification icon; no installed icon theme is required.
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 log = "0.4"
+# Follows the custom themes folder, so an edited theme file applies at once.
+notify = { version = "9", optional = true }
 rexrs = { git = "https://github.com/a10y/rexrs", rev = "780be3f9f0455c758273e57199af30bdaa145cf1", default-features = false, features = ["tokio"] }
 # Rune is pre-1.0 and pinned to a `dev` revision.
 # No Hunspell or Rune default fonts. Rex supplies its own fonts, so rune-text
