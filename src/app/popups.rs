@@ -428,6 +428,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             28.
         } else if subtitle.is_some() {
             40.
+        } else if entry.text_match.is_some() {
+            super::terminal_search::ROW
         } else {
             row_height
         };
@@ -505,6 +507,15 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         };
         let r = if let Some(port) = &entry.port {
             super::ports::port_row(entry, port, i, inspector_selected())
+        } else if let Some(found) = &entry.text_match {
+            super::terminal_search::text_row(
+                entry,
+                found,
+                i,
+                surface_id,
+                i == panel.selected && enabled,
+                move |s: &mut Workspace, tx: &mut Tx| s.perform(action.clone(), tx),
+            )
         } else if let Some(summary) = &entry.program_resume {
             super::program_resume::resume_row(entry, summary, i, inspector_selected())
         } else if let Some((_, edit)) = renaming {
@@ -629,7 +640,12 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             PanelKind::Terminals if s.query().is_empty() => {
                 "No terminals on connected machines.".into()
             }
-            PanelKind::Terminals => "No matching terminals.".into(),
+            PanelKind::Terminals if s.text_reading() => super::terminal_search::READING.into(),
+            // Some terminals couldn't be read, so "none" isn't the whole answer.
+            PanelKind::Terminals => match s.text_coverage() {
+                Some(failed) => format!("No matching terminals. {failed}"),
+                None => "No matching terminals.".into(),
+            },
             PanelKind::Ports(_) => ports.as_ref().unwrap().empty.into(),
             PanelKind::ProgramResume(_) => resume.as_ref().unwrap().empty.clone(),
             PanelKind::Directory(_) => panel
@@ -647,6 +663,16 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 .child(text(empty).font(ui(13.)).color(rgb(muted())).truncate()),
         );
         y += 52.;
+    } else if terminals && let Some(coverage) = s.text_coverage() {
+        // Under the rows, where lines still to come will join them.
+        list = list.child(
+            row()
+                .h(28.)
+                .px(10.)
+                .center_y()
+                .child(text(coverage).font(ui(11.)).color(rgb(muted())).truncate()),
+        );
+        y += 29.;
     }
     let content = y;
     // Let a short inspector list use the available space. Reserve the overflow hint only

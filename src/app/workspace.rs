@@ -104,6 +104,12 @@ pub struct Workspace {
     pub local_keymap: rex_rune::keymap::Resolved,
     pub keymap_generation: u64,
     pub navigation: super::navigation::History,
+    /// The reads Find a terminal's searches asked for, counted.
+    pub text_serial: u64,
+    /// What Find a terminal's search found in each terminal's text, for the search typed last.
+    pub text_memo: std::cell::RefCell<super::terminal_search::Memo>,
+    /// The find bar a matching line opens, once its terminal is on screen.
+    pub pending_find: Option<super::terminal_search::PendingFind>,
     pub focus_history: super::focus_history::State,
     pub last_keypress: Option<std::time::Instant>,
     pub remote_off_notices: HashSet<HostId>,
@@ -396,6 +402,9 @@ impl Workspace {
             local_keymap,
             keymap_generation: 0,
             navigation: Default::default(),
+            text_serial: 0,
+            text_memo: Default::default(),
+            pending_find: None,
             focus_history: Default::default(),
             last_keypress: None,
             remote_off_notices: HashSet::new(),
@@ -1012,6 +1021,8 @@ impl Workspace {
             }
         }
         self.sync_prefetch();
+        // Terminals whose layout or host came since the search started are read too.
+        self.read_terminal_texts();
         self.update_title(tx);
     }
 
@@ -1802,6 +1813,7 @@ impl Workspace {
         match action {
             Intent::Select(host, id) => self.select(host, id, tx),
             Intent::ActivityTab(target) => self.choose_activity(target, tx),
+            Intent::TerminalText(target) => self.show_text_match(target, tx),
             Intent::Port(key) => self.use_port(&key, false, tx),
             Intent::InspectProgramResume => {}
             Intent::Tab(id) => {
@@ -2784,6 +2796,9 @@ impl Workspace {
         if self.rearrange.in_switcher() {
             self.cancel_rearrange();
         }
+        if let Some(panel) = &panel {
+            self.stop_text_reads(panel);
+        }
         panel
     }
 
@@ -2924,6 +2939,7 @@ impl Workspace {
             self.directory_field_changed();
             return;
         }
+        self.read_terminal_texts();
         let first = self.entries().iter().position(|e| e.enabled).unwrap_or(0);
         if let Some(panel) = &mut self.panel {
             panel.error = None;

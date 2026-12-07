@@ -44,6 +44,8 @@ mod session_close_tests;
 mod ssh_agent_tests;
 #[path = "status_sweep_tests.rs"]
 mod status_sweep_tests;
+#[path = "texts_tests.rs"]
+mod texts_tests;
 #[path = "title_wake_tests.rs"]
 mod title_wake_tests;
 #[path = "undo_close_tests.rs"]

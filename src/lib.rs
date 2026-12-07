@@ -30,6 +30,7 @@ pub mod settings;
 pub mod ssh;
 pub mod tailnet;
 pub mod terminal;
+pub mod terminal_text;
 pub mod terminal_theme;
 pub mod transport;
 pub mod update;

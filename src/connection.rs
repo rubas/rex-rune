@@ -35,6 +35,7 @@ mod report_seq;
 pub mod server_info;
 pub mod session_close;
 mod status_sweep;
+pub mod texts;
 mod title_wake;
 pub mod titles;
 mod view_fetch;
@@ -492,6 +493,8 @@ pub struct HostModel {
     pub program_resume_reading: HashSet<String>,
     /// This API 24+ connection explicitly refused the read as unsupported.
     pub program_resume_unsupported: bool,
+    /// What the terminals show, for the search of Find a terminal that asked; see [`texts`].
+    pub texts: texts::Texts,
 }
 impl HostModel {
     /// Record a block's owner (none when nobody owns it), in its session's view and its pane.
@@ -805,6 +808,15 @@ pub enum HostCommand {
         epoch: u64,
         session: String,
     },
+    /// Read what these terminals show, as (session, block), for Find a terminal's search `id`:
+    /// besides those it asked for before, or in place of an earlier search's; see [`texts`].
+    /// Read-only, never replayed on another connection.
+    ReadTexts {
+        id: u64,
+        blocks: Vec<(String, String)>,
+    },
+    /// The search's list closed: its reads stop and what they found is dropped.
+    StopTexts,
     /// Open or close on-demand Program Resume inspection on this epoch (API 24+).
     /// Only the selected foreground session is eligible for reads.
     WatchProgramResume {
@@ -991,6 +1003,8 @@ struct ControlState {
     ports_reads: ports::Reader,
     resume_seq: HashMap<String, u64>,
     resume_reads: program_resume::Reader,
+    /// The reads of Find a terminal's search on this connection.
+    text_reads: texts::Reader,
 }
 
 impl ControlState {
@@ -1228,6 +1242,7 @@ impl Shared {
                 m.program_resume.clear();
                 m.program_resume_reading.clear();
                 m.program_resume_unsupported = false;
+                m.texts = Default::default();
                 m.focus_history_result = None;
                 m.session_close_checks.clear();
             }
@@ -2837,6 +2852,9 @@ async fn run_host(
                     reply = server_reads.finished(), if !exclusive && server_reads.in_flight() => server_info::record(shared, reply),
                     reply = hosts_reads.finished(), if !exclusive && hosts_reads.in_flight() => hosts::record(shared, reply),
                     _ = directory_reads.finished(shared), if !exclusive && directory_reads.in_flight() => {}
+                    answer = state.text_reads.finished(), if !exclusive && state.text_reads.in_flight() > 0 => {
+                        state.text_reads.record(&mut control, shared, answer).await?;
+                    }
                     _ = session_close_checks.finished(shared), if session_close_checks.in_flight() => {}
                     fetched = view_fetches.finished(), if !exclusive && view_fetches.in_flight() => {
                         match fetched {
@@ -3190,6 +3208,14 @@ async fn run_host(
                             }
                             continue;
                         }
+                        if let HostCommand::ReadTexts { id, blocks } = command {
+                            state.text_reads.start(&mut control, shared, id, blocks).await?;
+                            continue;
+                        }
+                        if let HostCommand::StopTexts = command {
+                            state.text_reads.stop(shared);
+                            continue;
+                        }
                         if let HostCommand::ListDir(request) = command {
                             directory_reads.start(&mut control, shared, *request).await?;
                             continue;
@@ -3438,6 +3464,9 @@ async fn run_host(
                 | HostCommand::WatchPorts { .. }
                 | HostCommand::ReadPorts { .. }
                 | HostCommand::WatchProgramResume { .. }
+                // A search reads what it can; this host's terminals are simply not found.
+                | HostCommand::ReadTexts { .. }
+                | HostCommand::StopTexts
                 | HostCommand::DownloadConfirm(_)
                 | HostCommand::DownloadCancel(_) => {}
                 _ if in_backoff => shared.update(|m| {
@@ -4323,6 +4352,8 @@ async fn handle_command(
         | HostCommand::WatchPorts { .. }
         | HostCommand::ReadPorts { .. }
         | HostCommand::WatchProgramResume { .. }
+        | HostCommand::ReadTexts { .. }
+        | HostCommand::StopTexts
         | HostCommand::PutSharedHost { .. }
         | HostCommand::RemoveSharedHost { .. }
         | HostCommand::Download(_)
