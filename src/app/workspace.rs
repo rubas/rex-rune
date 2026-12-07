@@ -2,7 +2,7 @@
 //! Rendering lives in the sibling view modules; nothing here builds elements.
 use super::{
     activity::TabStates,
-    appearance::ChromeState,
+    appearance::{ChromeState, ThemeWatch},
     notify::{Note, Notifier},
     panel::*,
     term::{Term, TermColors},
@@ -15,7 +15,10 @@ use rex_rune::{
         session_close::{self, Blocks},
     },
     layout::{Divider, shell_layout},
-    platform::local::{default_socket_endpoint, env_endpoint},
+    platform::{
+        dirs::themes_dir_for,
+        local::{default_socket_endpoint, env_endpoint},
+    },
     settings::{
         Host, NoticePosition, Settings, TabPosition, TerminalThemeChoice, endpoint_label,
         interface::CloseConfirm, local_host_label, terminal::OptionSides, validate_host,
@@ -341,7 +344,9 @@ impl Workspace {
         // A theme that can't be read leaves the setting alone: it applies again once its
         // file is back.
         let theme_dirs = ThemeDirs::from_env();
-        let chrome = ChromeState::new(&settings, &path, &theme_dirs);
+        let wake = handle.clone();
+        let watch = ThemeWatch::new(&themes_dir_for(&path), move || wake.wake());
+        let chrome = ChromeState::new(&settings, &path, &theme_dirs, watch);
         set_palette(chrome.palette.clone());
         handle.set_color_scheme(native_scheme(
             settings.match_system_appearance,
