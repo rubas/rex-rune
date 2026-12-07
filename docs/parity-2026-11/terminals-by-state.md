@@ -144,7 +144,12 @@ Background, the last section.
   listed share it. In Background the row says Move back instead, which moves the tab to the
   session last selected on its host (`Workspace::last_sessions`, kept per window), else to the
   host's first other session. Both need API 22, as the drop does. Only By state offers them;
-  Top and Sidebar keep their menus.
+  Top and Sidebar keep their menus. Moving the terminal on screen, to Background or back,
+  first sends the screen to the row below it, else the row above, as its close would
+  (`Workspace::row_after`). In By state its old place is gone, and a host sends the source's
+  layout before the destination's, so following it would look like a close for a moment.
+  With no other row, the screen waits until the host lists the terminal in its new session
+  and goes there (`Workspace::moved_to`).
 
 ### Decisions
 
@@ -213,7 +218,9 @@ Quiet is a visible step below line 2 in all 50 palettes.
 - `terminals_tests.rs` for Background: its terminals folded at the bottom unless they need
   the person, the tag, the header that folds, the terminal on screen kept, both moves from the
   menu on hosts with and without a background session, Move back's choice, the API 22 gate,
-  and Top and Sidebar without the rows; `layout_drop_tests.rs`: the session made once with
+  the screen going to the next row when the terminal on screen moves either way, and
+  following the only terminal out of the session on screen, and Top and Sidebar without the
+  rows; `layout_drop_tests.rs`: the session made once with
   only its label for two queued moves, then both transfers, only on the captured epoch and
   API 22. The event-order property test runs with a background session on one host.
 - Captures `terminal_list_draw` (the list, Background unfolded, a tab's menu, the find field

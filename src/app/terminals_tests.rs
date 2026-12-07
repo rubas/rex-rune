@@ -1684,3 +1684,124 @@ fn top_and_sidebar_stay_on_the_session_its_last_tab_left() {
         assert!(ws.model().window().is_none(), "{position:?}");
     }
 }
+
+/// The terminal on screen that moves, to Background or back, leaves the screen to the row
+/// below it, as its close would, before its host moves it. Another terminal's move leaves the
+/// screen alone.
+#[test]
+fn a_move_leaves_the_screen_to_the_next_row() {
+    let setup = || {
+        let (mut ws, rx, _base) = with_background();
+        for h in 0..2 {
+            ws.hosts[h].model.protocol.api_revision = Some(22);
+            ws.hosts[h].model.connection_epoch = 7;
+        }
+        (ws, rx, rune::Tx::default())
+    };
+    let aimed = |ws: &Workspace| {
+        ws.navigation
+            .pending
+            .as_ref()
+            .and_then(|p| Row::aimed(&p.visit))
+    };
+    // The terminal on screen, and the row below it, else above.
+    let below = |ws: &Workspace| {
+        let on = ws.row_on_screen().expect("a terminal on screen");
+        let rows = ws.shown_rows(Instant::now());
+        let at = rows.iter().position(|r| *r == on).unwrap();
+        let next = rows.get(at + 1).unwrap_or_else(|| &rows[at - 1]).clone();
+        (on, next)
+    };
+    // To Background.
+    let (mut ws, rx, mut tx) = setup();
+    let (on, next) = below(&ws);
+    let target = ws.tab_target(0, &on.session, &on.window).unwrap();
+    ws.tab_action(target, TabAction::ToBackground, &mut tx);
+    assert_eq!(aimed(&ws), Some(next));
+    assert!(matches!(
+        &transfers(&rx[0])[..],
+        [HostCommand::TransferToLabelledSession { window, .. }] if *window == on.window
+    ));
+    // Another terminal goes: the screen stays.
+    let (mut ws, rx, mut tx) = setup();
+    let other = ws
+        .shown_rows(Instant::now())
+        .into_iter()
+        .find(|r| r.host == ws.hosts[0].id && r.window != on.window)
+        .unwrap();
+    let target = ws.tab_target(0, &other.session, &other.window).unwrap();
+    ws.tab_action(target, TabAction::ToBackground, &mut tx);
+    assert!(ws.navigation.pending.is_none());
+    assert_eq!(transfers(&rx[0]).len(), 1);
+    // Back out of Background, the list's last row, so the screen goes up.
+    let (mut ws, rx, mut tx) = setup();
+    let m = &mut ws.hosts[0].model;
+    m.selected = Some("third".into());
+    m.local_tabs.clear();
+    m.views.get_mut("third").unwrap().active_window_id = Some(window_id("third", 1));
+    let (on, next) = below(&ws);
+    assert_eq!(on.window, window_id("third", 1));
+    let target = ws.tab_target(0, "third", &on.window).unwrap();
+    ws.tab_action(target, TabAction::MoveBack, &mut tx);
+    assert_eq!(aimed(&ws), Some(next));
+    assert!(matches!(
+        &transfers(&rx[0])[..],
+        [HostCommand::LayoutDrop { .. }]
+    ));
+}
+
+/// When the person's only terminal moves out of the session on screen, as with Move back, the
+/// screen waits while the move looks like a close, and follows it to the session its host lists
+/// it in.
+#[test]
+fn the_only_terminal_is_followed_out_of_the_session_on_screen() {
+    let (mut ws, rx, _base) = with_background();
+    let mut tx = rune::Tx::default();
+    ws.hosts[1].model.connected = false;
+    let on = window_id("s", 0);
+    let shared = ws.hosts[0].connection.model.clone();
+    {
+        let mut m = ws.hosts[0].model.clone();
+        for (session, view) in m.views.iter_mut() {
+            view.windows
+                .retain(|w| session == "s" && w.window_id.as_ref() == Some(&on));
+        }
+        *shared.lock().unwrap() = m;
+    }
+    ws.sync(0, &mut tx);
+    assert_eq!(ws.shown_rows(Instant::now()).len(), 1);
+    assert_eq!(ws.row_on_screen().map(|r| r.window), Some(on.clone()));
+    // It leaves "s", and its new session doesn't list it yet.
+    let tab = {
+        let mut m = shared.lock().unwrap();
+        let view = m.views.get_mut("s").unwrap();
+        let tab = view.windows.remove(0);
+        view.active_window_id = None;
+        m.settle_tabs();
+        tab
+    };
+    ws.sync(0, &mut tx);
+    assert!(ws.navigation.pending.is_none());
+    assert_eq!(ws.row_on_screen(), None);
+    // Its new session lists it: the screen goes there.
+    shared
+        .lock()
+        .unwrap()
+        .views
+        .get_mut("third")
+        .unwrap()
+        .windows
+        .push(tab);
+    rx[0].try_iter().for_each(drop);
+    ws.sync(0, &mut tx);
+    let sent: Vec<HostCommand> = rx[0].try_iter().collect();
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            HostCommand::Navigate { session, window: Some(w), .. }
+                if session == "third" && *w == on
+        )),
+        "{} commands, none to it",
+        sent.len()
+    );
+}

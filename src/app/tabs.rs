@@ -544,7 +544,10 @@ impl Workspace {
 
     /// Move to Background and Move back send the transfer a drop onto another session sends.
     /// The host's worker picks the background session, or makes one for the tab.
-    fn transfer_tab(&mut self, target: &TabTarget, action: TabAction) {
+    /// A terminal on screen that moves leaves the screen to the row after it, as its close
+    /// would, before its host moves it: in By state its old place is gone, and the
+    /// destination's layout can arrive after the source's.
+    fn transfer_tab(&mut self, target: &TabTarget, action: TabAction, tx: &mut Tx) {
         let epoch = self.hosts[target.host].model.connection_epoch;
         let command = if action == TabAction::MoveBack {
             let Some(to) = self.return_session(target.host) else {
@@ -566,6 +569,16 @@ impl Workspace {
                 label: BACKGROUND.into(),
             }
         };
+        if self.tab_in_front(target.host, &target.session, &target.window)
+            && let Some(next) = self.row_after(&super::terminal_list::Row {
+                host: self.hosts[target.host].id,
+                session: target.session.clone(),
+                window: target.window.clone(),
+            })
+            && let Some(index) = self.host_index(next.host)
+        {
+            self.select_window(index, next.session, next.window, tx);
+        }
         self.send(target.host, command);
     }
 
@@ -647,7 +660,7 @@ impl Workspace {
                 }
                 self.tab_request(&target, "session.move_window", payload);
             }
-            TabAction::ToBackground | TabAction::MoveBack => self.transfer_tab(&target, action),
+            TabAction::ToBackground | TabAction::MoveBack => self.transfer_tab(&target, action, tx),
             TabAction::New => {
                 let from = self
                     .tab_window(&target)

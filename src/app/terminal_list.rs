@@ -564,6 +564,33 @@ impl Workspace {
             )
     }
 
+    /// `row`'s tab in another session of its host, where a move took it.
+    fn moved_to(&self, row: &Row) -> Option<Row> {
+        let model = &self.hosts[self.host_index(row.host)?].model;
+        let (session, _) = model.views.iter().find(|(session, view)| {
+            **session != row.session
+                && view
+                    .windows
+                    .iter()
+                    .any(|w| w.window_id.as_deref() == Some(row.window.as_str()))
+        })?;
+        Some(Row {
+            host: row.host,
+            session: session.clone(),
+            window: row.window.clone(),
+        })
+    }
+
+    /// Where the screen goes when `at` leaves its place in the list: the row below it, else
+    /// the row above.
+    pub(super) fn row_after(&self, at: &Row) -> Option<Row> {
+        let rows = self.shown_rows(Instant::now());
+        let i = rows.iter().position(|r| r == at)?;
+        rows.get(i + 1)
+            .or_else(|| rows.get(i.checked_sub(1)?))
+            .cloned()
+    }
+
     /// The list's rows in the order it shows them.
     pub(super) fn shown_rows(&self, now: Instant) -> Vec<Row> {
         self.terminals_by_state(now)
@@ -657,9 +684,17 @@ impl Workspace {
                     }
                 }
                 // Nothing on screen: the person's terminal stays theirs until its host says
-                // it closed and the list has a row to go to. A navigation refused because its
-                // terminal closed can arrive before the layout that shows the close.
-                None if aim.is_none() => return,
+                // it closed and the list has a row to go to, or lists it in another session,
+                // where it follows it. A navigation refused because its terminal closed can
+                // arrive before the layout that shows the close.
+                None if aim.is_none() => {
+                    if let Some(moved) = self.moved_to(&last.at)
+                        && let Some(index) = self.host_index(moved.host)
+                    {
+                        self.select_window(index, moved.session, moved.window, tx);
+                    }
+                    return;
+                }
                 _ => {}
             }
         }
