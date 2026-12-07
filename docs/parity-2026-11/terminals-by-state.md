@@ -1,7 +1,8 @@
 # Terminals by state
 
 Base: `d8e48756` (terminal names in every session). Checked 2026-12-05 against Rex 1.0.1
-(API 31).
+(API 31). The rows became one line each on 2026-12-07, with the facts programs report under
+`rex-rune/`.
 
 A third Tab position, By state, lists every terminal of every connected host in the sidebar
 by what it needs, so a person with many agents across machines sees at once which ones wait
@@ -29,26 +30,53 @@ opens it, and folded it still shows the terminal on screen; the choice is saved 
 it finishes leaves an unseen Done without an age, which sorts last; once seen, it has nothing
 to report and is Idle, as its pill is.
 
-A row has two lines, both on the row's left edge: the terminal's name and the word its pill
-would show; then the machine and the program's message. It has no glyph and no age: the
-section, the word and the tone say the state. Under Paused the word is only the
-percentage, because the header already says Paused. The message is the deciding status
-record's `msg`, else its `title`. The deciding record among equals is now the one that
-began last (`Age::since`), not the one whose id sorts last, which also changes the pills'
-tooltips and notification text when two reports share a state.
+A row is one 24 pt line: the terminal's title, and at its end the model its agent runs on and
+the machine. The machine is left out for the main one, the host with the most terminals, and
+when the title names it, as `me@laptop:~` does. Where the tab's name only names the model, or is
+the pane's title and only says where a shell runs, the agent's own title for its work
+replaces it. A name someone chose stays, even one that reads like a shell's title. Under Needs
+you the row adds its question in one line, or two of about equal width. The question is the
+deciding status record's `msg`, else its `title`. The deciding record among equals is now
+the one that began last (`Age::since`), not the one whose id sorts last, which also changes
+the pills' tooltips and notification text when two reports share a state. A row has no
+glyph, age or activity word: the section and the tone say the state.
+
+A terminal that another terminal's agent opened is that agent's helper. Helpers fold into the
+agent at the root of their chain, which takes the family's newest place and shows `+N`
+after its title; the count lists them under it, and folds them again. The helper on screen
+stays in sight under its agent and leaves the count. Terminals of one repository sit under
+its name at the place of its newest; a repository with only one terminal in the section
+follows that title as a quiet suffix instead. `terminal_rows.rs` holds this arrangement as a
+pure function of a section's rows.
+
+## What programs tell it
+
+The model, the repository, the opener and the agent's own title aren't things Rex knows. A
+program reports them as OSC 7501 records with ids under `rex-rune/`, `state=idle` and the
+value in `title`: `rex-rune/model`, `rex-rune/repo`, `rex-rune/opener` (the opener
+pane's `REX_BLOCK`) and `rex-rune/title`. Each report replaces the last, so a model switched
+in the middle of a conversation, or a title an agent renames, shows at once.
+
+`HostModel` keeps them with the other records, so Rex's ordering of reports and reads
+covers them too, and `activity::statuses` leaves them out of every status reader: they
+decide no state, age, word or notification. Rex keeps a record after its program exits,
+with the program that was in front when it arrived as its `owner`. `Facts::of` drops a
+fact whose owner is no longer in the pane's foreground chain (`HostModel::foreground`), so
+a shell left behind by an agent doesn't keep the agent's model.
 
 Under the terminals, pinned to the sidebar's foot while the list scrolls above it, Machines
 lists every host with how many terminals it lists, a + that starts a session there, and
-Retry while it is offline. Add host leaves the foot, as hosts are added in Settings. An
+Retry while it is offline. When the sections don't fit, Needs you stays at the top and a
+folded Running above Machines, and only the sections between them scroll; the view ends on
+its last whole line. When not one of those lines would fit, the whole list scrolls instead. Add host leaves the foot, as hosts are added in Settings. An
 offline host's terminals are left out, because what it said before it dropped is old news.
 The list reads every host's layouts, collapsed or not, since it has no host groups to
 collapse.
 
-The find field says Find a terminal, with the keys of Ctrl K, which opens it too. It opens a
-list of every terminal the sidebar lists, Running's and Background's folded ones too, under
-the same sections and in the same order, and starts on the terminal on screen. Its rows are
-Activity rows: glyph, name and the machine with the message under it, the word and the age
-on the right. Typing filters by the name, the machine or the
+The list has no title and no find field. Ctrl K opens Find a terminal, a list of every
+terminal the sidebar lists, Running's and Background's folded ones too, under the same sections and newest
+first, and starts on the terminal on screen. Its rows are Activity rows:
+glyph, name and the machine with the message under it, the word and the age on the right. Typing filters by the name, the machine or the
 message as the row shows it, and choosing a row opens that terminal on its own host, as an
 Activity row does. With nothing to list it says "No terminals on connected machines.", since
 an offline host's terminals are left out.
@@ -65,13 +93,15 @@ machine it says No terminals open, with one action, New terminal, on the machine
   `vertical_tabs` on, and is written only when true. A client from before this ignores the
   unknown key and shows the Sidebar position, so going back to an older build loses nothing.
   `Settings::tab_position` reads the pair as one `TabPosition`.
-- **The word stays on line 1, at the right.** The first mock had it on line 2; the brief
-  moved it next to the name, where the pill puts it.
-- **Done is bright, Paused and Running quiet.** What finished is news until the person looks
-  at it; a paused or running terminal goes on without them.
-- **No glyph, no age, no counts.** Each took room the names need, and the section, the word
-  and the tone already say the state; the age still orders each section. Machines keeps its
-  counts.
+- **One line a terminal.** The rows came out of a design climb (version E), whose mock wins
+  where its text and the mock disagree. The activity word, the message under every row, the
+  title, the find field and the program icons left with it; Machines keeps its counts.
+- **Facts are reports, not values fixed at start.** The model changes with `/model`, and an
+  agent's title changes during a conversation, so a program reports each one again as it
+  changes. Rex has no API that sets a record, so a status record is the one channel a
+  program in a pane already has.
+- **The main machine goes unnamed.** It is the host with the most terminals, the first on a
+  tie, so most rows end with the model alone.
 - **Muted terminals say nothing.** A muted terminal, or any while Activity in tabs is off,
   shows no word, message or age, so nothing it does moves it within Idle.
 - **Ages read back on connecting** are the last report's (`Age::reported`). They order the
@@ -89,18 +119,20 @@ machine it says No terminals open, with one action, New terminal, on the machine
   questions before the hold, so a run that stops to ask moves to Needs you at once.
   `poll_terminal_list` wakes the app when a hold ends, and only while the list shows; the
   find field's ages redraw once a minute with the Activity list's.
-- **Quiet greys per palette.** `Palette::muted_on_rail` is `MUTED`, brightened toward `INK`
-  only as far as 4.5:1 on the selected row's fill needs. `Palette::quiet` moves it up to 10%
-  toward the sidebar, and `quiet_icon` up to 34%, while text keeps 4.5:1 and glyphs 3:1 on the
-  sidebar and on a hovered row. Quiet rows are never the selected one, since the row on screen
-  is always bright.
+- **Greys per palette.** `Palette::soft_ink` is halfway from `INK` to `Palette::muted_on_rail`
+  in OKLab, brightened toward `INK` where it would miss 4.5:1. `Palette::muted_on_rail` is `MUTED`,
+  brightened only as far as 4.5:1 on the selected row's fill needs, and `Palette::quiet` moves
+  it up to 10% toward the sidebar while it keeps 4.5:1 on the sidebar and on a hovered row.
+  The details of the row on screen take `muted_on_rail`, since quiet misses 4.5:1 on its
+  fill, and so do the machine names, Running's chevron and the machines' +, as the sidebar's
+  `MUTED`.
 - **Two windows, one position.** `tabs_by_state` and `vertical_tabs` merge as one value when
   windows save, so one window's Sidebar never keeps another's By state.
 - **The rows are not drag handles,** because the list orders itself. The tab menu's move rows
   say Move left and Move right, the order the toolbar shows when the sidebar closes.
-- **Ctrl K finds a terminal in By state.** `session.switch` opens what the find field
-  opens while the list shows (`switch_or_find`), so the field shows its keys, Commands calls
-  the row Find a terminal… and the empty workspace asks for a terminal. The session switcher
+- **Ctrl K finds a terminal in By state.** `session.switch` opens Find a terminal while the
+  list shows (`switch_or_find`), so Commands calls the row Find a terminal… and the empty
+  workspace asks for a terminal. The session switcher
   stays on the toolbar's session button, whose tooltip drops the key. Settings → Shortcuts
   still names the action Switch session, its name everywhere else. Search lights only a match
   in the name; a match in the machine or the message finds the row without lighting it, as in
@@ -127,14 +159,14 @@ A host's background work runs in its session labelled `background`: agents that 
 job starts, and watchers a person sends there. Its terminals leave the sections above for
 Background, the last section.
 
-- Background folds as Running does: its header is a button with a chevron after its name,
+- Background folds as Running does: its header is a button with a chevron at the row's end,
   folded it still shows the terminal on screen, and the choice is saved as
-  `background_unfolded`. Unfolded, its rows are the list's two-line rows with their words,
-  quiet like Paused and Running, newest change first.
+  `background_unfolded`. Unfolded, its rows are the list's one-line rows, with soft titles
+  like Done and Idle, helpers folded and repositories grouped, newest change first. When the
+  list doesn't fit, a folded Background stays above Machines with a folded Running over it.
 - A background terminal that needs the person (a question, an approval, a sign-in, input, an
-  error, a failed progress report or an unseen bell) stays in Needs you, with "· Background"
-  after its machine on line 2 in the quiet grey, so nothing that waits on the person hides. On the
-  row on screen the tag takes the line's own tone, since quiet text misses 4.5:1 on that fill.
+  error, a failed progress report or an unseen bell) stays in Needs you, with " · Background"
+  after its model and machine, in their quiet tone, so nothing that waits on the person hides.
   Running, Paused, Idle and Done background terminals stay in Background.
 - A tab's menu has Move to Background, after the moves within its session. It sends
   `session.transfer_window`, the transfer a drop onto a session row sends, to the host's first
@@ -157,8 +189,8 @@ Background, the last section.
   and Move to Background picks the first in Rex's order.
 - **Paused stays in Background.** What needs the person is a question, an approval, a
   sign-in, input or an error; a paused progress report is none of these.
-- **The tag is a word on line 2.** It reads as a place, after the machine, and keeps line 1
-  for the name and the state word.
+- **The tag ends the details.** It reads as a place, after the machine, and leaves the
+  title its room; the details give way at 60% of the row like any long machine name.
 - **Move back remembers per window.** The window records the last session selected on each
   host other than a background one, starting with the one it reopens there; without one it
   picks the host's first other session, and with none, Move back is off.
@@ -167,32 +199,41 @@ Background, the last section.
 
 Measured by `every_palette_is_legible_and_pairs_with_its_terminal_theme` and a one-off print
 of the same values. `MUTED` itself misses 4.5:1 on a hovered sidebar row in 27 palettes (as
-low as 3.86 in Rosé Pine Moon), and on the selected fill in 45, which is why line 2 has its own
-tone.
+low as 3.86 in Rosé Pine Moon), and on the selected fill in 45, which is why the details on
+the selected row have their own tone.
 
 | Tone | On the sidebar | On a hovered row | On the selected row |
 | --- | --- | --- | --- |
-| Line 2 of a bright row (`muted_on_rail`) | 5.29 to 7.89 | | 4.50 to 5.76 |
-| Quiet text | 4.86 to 6.46 | 4.50 to 5.64 | |
-| Quiet glyph | 3.24 to 4.00 | 3.00 to 3.41 | |
+| Soft title (`soft_ink`) | 5.90 to 10.46 | 5.48 to 9.37 | |
+| Details and labels (`quiet`) | 4.86 to 6.46 | 4.50 to 5.64 | |
+| Details on screen (`muted_on_rail`) | | | 4.51 to 5.76 |
 
-Quiet is a visible step below line 2 in all 50 palettes.
+In every palette a soft title sits between its details and an `INK` title.
 
 ## Checks
 
 - `terminals_tests.rs`: the section order and newest-first order across two hosts, Done
   listing every terminal newest first by its last update, unseen or not, a paused bar over
   Working, muted and Activity off going to Idle with nothing to say and in Rex's order,
-  offline hosts left out, the 2 s hold and its wakes, the view (headers in order and without
-  counts, the words, line 2 without a glyph or an age, Running folded to the terminal on
-  screen and its saved choice, the machines pinned under the list without Add host, machine
-  counts, a row opening its terminal on its own host, the + creating a session, Retry for an
-  offline host), collapsed hosts still read, and the find field (every terminal under
-  the list's sections, starting on the one on screen, found by name, machine and message, a
-  typed search and a click opening the terminal, Ctrl K and the Commands row, Sidebar keeping
-  Find a session, its keys and the switcher on Ctrl K), and the finder keeping the keyboard's
-  row when a hold ends. The event-order property test now also
-  checks every terminal's section and the list's order after any interleaving of reports.
+  offline hosts left out, the 2 s hold and its wakes, the view (headers in order, the machine
+  at a row's end and the question under Needs you, 24 and 40 pt rows, no glyph, age, word or
+  second line, Running folded to the terminal on screen and its saved choice, the machines
+  pinned under the list without Add host, machine counts, a row opening its terminal on its
+  own host, the + creating a session, Retry for an offline host), helpers folding into their
+  agent and opening under it, a repository's group and suffix, an agent's title in place of a
+  shell's, facts ending with their program, collapsed hosts still read, Ctrl K's list (every
+  terminal under the list's sections, starting on the one on screen, found by name, machine
+  and message, a typed search and a click opening the terminal, the Commands row, Sidebar
+  keeping Find a session, its keys and the switcher on Ctrl K), and the finder keeping the
+  keyboard's row when a hold ends. The event-order property test now also checks every
+  terminal's section, the list's order and its facts and name after any interleaving of
+  reports, facts from the program in front and from one that left, and programs coming and
+  going.
+- `terminal_rows.rs`: chains folding into their root at the family's newest place, the helper
+  on screen, an opened agent, an opener outside the section or in a circle, and repositories
+  grouping or naming a lone terminal.
+- `connection/tests.rs`: facts hold while their program is in front or under it, drop when
+  it leaves, and are never a status.
 - `settings_tests.rs`: the By state segment picks the position and opens the sidebar;
   `tab_position_settings_draw` checks the labels are whole and the control ends on Pane
   density's edge at 1024x700 and 640x480.
@@ -223,17 +264,18 @@ Quiet is a visible step below line 2 in all 50 palettes.
   rows; `layout_drop_tests.rs`: the session made once with
   only its label for two queued moves, then both transfers, only on the captured epoch and
   API 22. The event-order property test runs with a background session on one host.
-- Captures `terminal_list_draw` (the list, Background unfolded, a tab's menu, the find field
-  open and filtered, and the Sidebar position) and `tab_position_settings_draw`, run
-  individually with `REX_TEST_SNAP_DIR`.
-- An aarch64 release build against scratch Rex servers with made-up work, measured from the
-  pixels of its 2x captures: the title, the section labels, line 2, the Machines header and
-  the overflow cue start at 28.5 pt, the names at 28 to 29 by letter shape; the state words,
-  the find field's keys and the longest line 2 end at 237.5 to 238; the machine + and the
-  panel's + centre at 234. Rows are 54 pt apart with baselines 17 pt apart, and Running's
-  chevron sits 6 pt after its name, its centre within a pixel of the capitals'. The first
-  version also ran against four real hosts, read-only: the app attached only to a scratch
-  server, and the real hosts were listed with remote control and prompts off.
+- Captures `terminal_list_draw` (the list, Background unfolded, a tab's menu, Find a
+  terminal open and filtered, and the Sidebar position) and `tab_position_settings_draw`, run individually with
+  `REX_TEST_SNAP_DIR`.
+- An aarch64 release build against scratch Rex servers, one per machine, whose made-up
+  programs report their state and their `rex-rune/` facts as OSC 7501, captured at 2x in six
+  scenes (a normal day, a busy day that scrolls, Running open, a 200 pt sidebar, a helper on
+  screen and a light palette) and measured against the climb's mock: every band of ink starts
+  and ends within 0.5 pt of the mock's height and left edge, and the busy day's thumb has the
+  mock's length and top, 1 pt further left so it keeps 2 pt from the sidebar's edge line,
+  which the mock doesn't draw. Right edges differ by up to 2 pt, because Rune sets text without kerning and
+  Chromium kerns, and the light palette's quiet text is 3 to 4 steps a channel darker than
+  the mock's (`#64686f` against `#676c72`).
 
 ## Gaps
 
@@ -242,4 +284,6 @@ Quiet is a visible step below line 2 in all 50 palettes.
   mute (`sync_tabs` reads the tab gone from its session as closed) and its panes' progress
   bars, which only a new report brings back.
 - Machines doesn't scroll on its own: a dozen hosts in a window near its 480 pt minimum leave
-  the list little room above them. The find field still reaches every terminal.
+  the list little room above them. Ctrl K still reaches every terminal.
+- A progress report that a program made before Rex Rune connected isn't read back, so a
+  terminal paused then shows in Running until it reports again.

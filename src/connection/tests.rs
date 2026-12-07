@@ -933,6 +933,68 @@ fn status_records_keep_their_progress() {
 }
 
 #[test]
+fn a_hooks_facts_hold_while_their_program_runs_and_say_nothing_of_its_state() {
+    use activity::{Facts, statuses};
+    let mut model = HostModel::default();
+    let report = |model: &mut HostModel, id: &str, record: Value| {
+        let (block, event) = activity::parse_block_event(&json!({"block_id":"b",
+            "creator_name":activity::TERMINAL,"name":"program_status_changed",
+            "payload":{"id":id,"record":record}}))
+        .unwrap();
+        model.apply_block_event("s", block, event);
+    };
+    report(&mut model, "", json!({"state":"working"}));
+    for (name, value, pid) in [
+        ("model", "opus", 7),
+        ("repo", "atlas", 7),
+        ("opener", "block:a", 8),
+    ] {
+        report(
+            &mut model,
+            &format!("rex-rune/{name}"),
+            json!({"state":"idle","title":value,"owner":{"pid":pid,"name":"claude"}}),
+        );
+    }
+    let all = Facts {
+        model: Some("opus".into()),
+        repo: Some("atlas".into()),
+        opener: Some("block:a".into()),
+        title: None,
+    };
+    assert_eq!(
+        model.facts("b"),
+        all,
+        "no foreground known yet: every fact holds"
+    );
+    let states: Vec<_> = statuses(&model.activity["b"]).map(|r| r.state).collect();
+    assert_eq!(
+        states,
+        [activity::ProgramState::Working],
+        "facts are no status"
+    );
+    let process = |pids: Vec<u64>| activity::BlockEvent::Process {
+        name: Some("claude".into()),
+        executable: None,
+        script: None,
+        pids,
+        place: Default::default(),
+    };
+    // A fact holds while its program is in front, or under the one in front.
+    model.apply_block_event("s", "b".into(), process(vec![9, 8, 7]));
+    assert_eq!(model.facts("b"), all);
+    model.apply_block_event("s", "b".into(), process(vec![7]));
+    assert_eq!(
+        model.facts("b"),
+        Facts {
+            opener: None,
+            ..all.clone()
+        }
+    );
+    model.apply_block_event("s", "b".into(), process(vec![9]));
+    assert_eq!(model.facts("b"), Facts::default(), "its program ended");
+}
+
+#[test]
 fn progress_reports_set_and_clear_a_blocks_progress() {
     use activity::TerminalProgress::*;
     let report = |payload: Value| {

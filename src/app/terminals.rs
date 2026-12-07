@@ -9,12 +9,14 @@
 //! background work runs in its session labelled [`BACKGROUND`]: its terminals sit in their own
 //! section at the bottom, unless they need the person.
 use super::{
-    activity::{PaneProgram, TabActivity, focused_block, tab_activity, tab_name, tab_word},
+    activity::{
+        PaneProgram, TabActivity, default_title, focused_block, tab_activity, tab_name, tab_word,
+    },
     workspace::Workspace,
 };
 use rex_rune::connection::{
     HostModel,
-    activity::{BlockedKind, ProgramState, TerminalProgress, time::Age},
+    activity::{BlockedKind, Facts, ProgramState, TerminalProgress, time::Age},
 };
 use std::{
     borrow::Cow,
@@ -124,12 +126,6 @@ impl Section {
         }
     }
 
-    /// Needs you, Done and Idle are drawn bright; Paused, Running and Background, which go on
-    /// without the person, are quiet.
-    pub fn bright(self) -> bool {
-        !matches!(self, Self::Paused | Self::Running | Self::Background)
-    }
-
     /// Where a terminal goes: a background terminal sits in Background unless it needs the
     /// person, so nothing that waits on them hides there; any other goes by its activity.
     pub fn of(terminal: &Terminal, held: bool) -> Self {
@@ -165,8 +161,14 @@ impl Section {
 pub struct Terminal {
     pub session: String,
     pub window: String,
-    /// Its name of its own, else its pane's title ([`tab_name`]).
+    /// What it is called: its name of its own, else its pane's title ([`tab_name`]); where that
+    /// says only where a shell runs (`me@laptop:~`) or names only the model, its agent's own
+    /// title for its work.
     pub name: String,
+    /// What the program in its pane in front says about itself.
+    pub facts: Facts,
+    /// Its panes, for the terminals their agents opened ([`Facts::opener`]).
+    pub blocks: Vec<String>,
     /// The folder of its pane in front, short: `~/src/app`, `…/deep/folder`.
     pub folder: Option<String>,
     /// What runs in its pane in front, for the icon.
@@ -220,6 +222,21 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
         .collect()
 }
 
+/// Whether a tab's name only stands in for a title: the name of the model its agent runs on,
+/// or, while the name is its pane's terminal title (`titled`) and not a label someone chose, a
+/// shell's title, which says who runs it where (`me@laptop:~/src`).
+pub(super) fn stands_in(name: &str, titled: bool, model: Option<&str>) -> bool {
+    let shell = titled
+        && name.split_once('@').is_some_and(|(user, place)| {
+            !user.is_empty()
+                && !user.contains(char::is_whitespace)
+                && place.split_once(':').is_some_and(|(host, _)| {
+                    !host.is_empty() && !host.contains(char::is_whitespace)
+                })
+        });
+    shell || model.is_some_and(|m| name.eq_ignore_ascii_case(m))
+}
+
 impl Workspace {
     /// Host `index`'s terminals in server order: each session, then each of its tabs. A
     /// session whose layout is not known yet has none to show.
@@ -240,10 +257,28 @@ impl Workspace {
                 let bell = self.bell_on(index, id);
                 let state = State::of(&activity, unseen);
                 let shown = self.tab_activity_shown(index, id);
+                let facts = focused_block(window)
+                    .map(|b| model.facts(b))
+                    .unwrap_or_default();
+                let name = tab_name(model, window, generated);
                 let mut terminal = Terminal {
                     session: session.session_id.clone(),
                     window: id.to_owned(),
-                    name: tab_name(model, window, generated),
+                    name: match &facts.title {
+                        Some(title)
+                            if stands_in(&name, default_title(window), facts.model.as_deref()) =>
+                        {
+                            title.clone()
+                        }
+                        _ => name,
+                    },
+                    blocks: window
+                        .layers
+                        .iter()
+                        .flat_map(|l| &l.blocks)
+                        .filter_map(|b| b.block_id.clone())
+                        .collect(),
+                    facts,
                     folder: focused_block(window).and_then(|b| model.directory_of(b)),
                     word: shown.then(|| tab_word(&activity, unseen, bell)).flatten(),
                     // The focused pane's, as the tab's activity has it.
