@@ -69,16 +69,16 @@ pub struct Palette {
     /// tint, as the selected row's label is.
     pub match_danger: u32,
     pub match_danger_selected: u32,
-    /// `MUTED` for a sidebar row's second line: a hair brighter where it misses 4.5:1 on the
-    /// sidebar, on a hovered row or on the selected row's fill.
+    /// `MUTED` in the sidebar: a hair brighter where it misses 4.5:1 on the sidebar, on a
+    /// hovered row or on the selected row's fill.
     pub muted_on_rail: u32,
     /// A sidebar row's quiet text: [`Self::muted_on_rail`] a step toward the sidebar, as far as
     /// 4.5:1 on the sidebar and on a hovered row allow. On the selected row's fill, details
     /// take [`Self::muted_on_rail`].
     pub quiet: u32,
     /// The list by state's titles that don't wait for the person: halfway from `INK` to
-    /// `MUTED` in OKLab, moved back toward `INK` where it would miss 4.5:1 on the sidebar or on
-    /// a hovered row.
+    /// [`Self::muted_on_rail`] in OKLab, moved back toward `INK` where it would miss 4.5:1 on
+    /// the sidebar or on a hovered row.
     pub soft_ink: u32,
 }
 impl std::ops::Deref for Palette {
@@ -138,7 +138,7 @@ impl Palette {
             muted_on_rail,
             quiet: soften(muted_on_rail, &surfaces, 0.1, 4.5),
             soft_ink: surfaces.iter().fold(
-                rex_rune::color::blend(spec.ink, spec.muted, 0.5),
+                rex_rune::color::blend(spec.ink, muted_on_rail, 0.5),
                 |ink, &surface| readable(ink, surface, spec.ink, 4.5),
             ),
             match_ink: readable(spec.accent, spec.popover, spec.ink, 4.55),

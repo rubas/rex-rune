@@ -212,7 +212,7 @@ fn running_header(key: String, unfolded: bool) -> El {
         .child(end_box(glyph(
             if unfolded { &DOWN } else { &RIGHT },
             14.,
-            rgb(muted()),
+            rgb(muted_on_rail()),
         )))
 }
 
@@ -327,7 +327,8 @@ fn terminal_row(
     if let Some(count) = count {
         head = head.child(helpers_toggle(listed, &id, count, entry.helpers, quiet_ink));
     }
-    let mut first = row().h(ROW).gap(DETAIL_GAP).center_y().child(head);
+    // A point under the line's middle puts the title's baseline 17 pt below the row's top.
+    let mut first = row().h(ROW).pt(2.).gap(DETAIL_GAP).center_y().child(head);
     if t.muted {
         first = first.child(muted_mark(&t.window));
     }
@@ -414,7 +415,7 @@ fn terminal_row(
                 .wrap()
                 .max_lines(2)
                 // The question's first baseline sits 16 pt under the title's.
-                .mt(-4.),
+                .mt(-3.),
         );
     }
     row = if active {
@@ -500,7 +501,7 @@ fn balanced(question: &str, width: f32, style: TextStyle) -> (String, usize) {
 fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
     let config = &s.settings.hosts[index];
     let connected = s.hosts[index].model.connected;
-    let tone = if connected { muted() } else { quiet() };
+    let tone = if connected { muted_on_rail() } else { quiet() };
     let mut row = row()
         .key(format!("machine:{index}"))
         .h(ROW)
@@ -517,6 +518,7 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
                 .grow(1.)
                 .shrink()
                 .h_full()
+                .pt(2.)
                 .center_y()
                 .cursor(Cursor::Pointer)
                 .preserve_focus_on_press(true)
@@ -544,14 +546,14 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
                 .font(medium(10.5).features("'tnum' 1"))
                 .color(rgb(quiet()))
                 // On the name's baseline, its digits 4 pt before the plus.
-                .pt(1.)
+                .pt(3.)
                 .mr(-4.),
         );
     }
     if connected {
         let help = format!("New session on {}", config.label);
         row.child(
-            end_box(glyph(&PLUS, 13., rgb(muted())))
+            end_box(glyph(&PLUS, 13., rgb(muted_on_rail())))
                 .key(format!("machine-new-session:{index}"))
                 .role("button")
                 .label(help.clone())

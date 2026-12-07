@@ -117,12 +117,13 @@ machine it says No terminals open, with one action, New terminal, on the machine
   questions before the hold, so a run that stops to ask moves to Needs you at once.
   `poll_terminal_list` wakes the app when a hold ends, and only while the list shows; the
   find field's ages redraw once a minute with the Activity list's.
-- **Greys per palette.** `Palette::soft_ink` is halfway from `INK` to `MUTED` in OKLab,
-  brightened toward `INK` where it would miss 4.5:1. `Palette::muted_on_rail` is `MUTED`,
+- **Greys per palette.** `Palette::soft_ink` is halfway from `INK` to `Palette::muted_on_rail`
+  in OKLab, brightened toward `INK` where it would miss 4.5:1. `Palette::muted_on_rail` is `MUTED`,
   brightened only as far as 4.5:1 on the selected row's fill needs, and `Palette::quiet` moves
   it up to 10% toward the sidebar while it keeps 4.5:1 on the sidebar and on a hovered row.
   The details of the row on screen take `muted_on_rail`, since quiet misses 4.5:1 on its
-  fill.
+  fill, and so do the machine names, Running's chevron and the machines' +, as the sidebar's
+  `MUTED`.
 - **Two windows, one position.** `tabs_by_state` and `vertical_tabs` merge as one value when
   windows save, so one window's Sidebar never keeps another's By state.
 - **The rows are not drag handles,** because the list orders itself. The tab menu's move rows
@@ -159,7 +160,7 @@ the selected row have their own tone.
 
 | Tone | On the sidebar | On a hovered row | On the selected row |
 | --- | --- | --- | --- |
-| Soft title (`soft_ink`) | 5.81 to 10.32 | 5.39 to 9.12 | |
+| Soft title (`soft_ink`) | 5.90 to 10.46 | 5.48 to 9.37 | |
 | Details and labels (`quiet`) | 4.86 to 6.46 | 4.50 to 5.64 | |
 | Details on screen (`muted_on_rail`) | | | 4.51 to 5.76 |
 
@@ -218,7 +219,10 @@ In every palette a soft title sits between its details and an `INK` title.
   programs report their state and their `rex-rune/` facts as OSC 7501, captured at 2x in six
   scenes (a normal day, a busy day that scrolls, Running open, a 200 pt sidebar, a helper on
   screen and a light palette) and measured against the climb's mock: every band of ink starts
-  and ends within 1 pt of the mock's, and the busy day's thumb matches to the pixel.
+  and ends within 0.5 pt of the mock's height and left edge, and the busy day's thumb matches
+  to the pixel. Right edges differ by up to 2 pt, because Rune sets text without kerning and
+  Chromium kerns, and the light palette's quiet text is 3 to 4 steps a channel darker than
+  the mock's (`#64686f` against `#676c72`).
 
 ## Gaps
 

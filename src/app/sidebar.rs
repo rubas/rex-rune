@@ -723,7 +723,8 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             }
             let viewport = if end > 0. { end } else { limit.max(0.) };
             let thumb = s.sidebar_fx.thumb.clone();
-            let x = width - 2. * INSET;
+            // 2 pt clear of the sidebar's edge line.
+            let x = width - 2. * INSET - 1.;
             if let Some(top) = top {
                 body = body.child(col().key("sidebar-top").px(gutter).child(top.el));
             }
