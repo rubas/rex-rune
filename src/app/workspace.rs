@@ -214,6 +214,8 @@ pub struct Workspace {
     pub running_hold_ends: Option<std::time::Instant>,
     /// The person's terminal while the sidebar lists terminals by state.
     pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
+    /// The agents whose helpers the person listed under them in the list by state.
+    pub helpers_open: std::collections::HashSet<(HostId, String)>,
     pub activity_epochs: HashMap<HostId, u64>,
     pub notifier: Option<Notifier>,
     pub sounds: super::sounds::Sounds,
@@ -456,6 +458,7 @@ impl Workspace {
             last_sessions: HashMap::new(),
             running_hold_ends: None,
             screen_terminal: None,
+            helpers_open: Default::default(),
             activity_epochs: HashMap::new(),
             notifier: None,
             sounds: Default::default(),

@@ -69,14 +69,20 @@ pub struct Palette {
     /// tint, as the selected row's label is.
     pub match_danger: u32,
     pub match_danger_selected: u32,
-    /// `MUTED` for a sidebar row's second line: a hair brighter where it misses 4.5:1 on the
-    /// sidebar, on a hovered row or on the selected row's fill.
+    /// `MUTED` in the sidebar: a hair brighter where it misses 4.5:1 on the sidebar, on a
+    /// hovered row or on the selected row's fill.
     pub muted_on_rail: u32,
-    /// A quiet sidebar row's text and icons: [`Self::muted_on_rail`] a step toward the sidebar,
-    /// as far as 4.5:1 (icons 3:1) on the sidebar and on a hovered row allow. Quiet rows are
-    /// never the selected one.
+    /// A sidebar row's quiet text: [`Self::muted_on_rail`] a step toward the sidebar, as far as
+    /// 4.5:1 on the sidebar and on a hovered row allow. On the selected row's fill, details
+    /// take [`Self::muted_on_rail`].
     pub quiet: u32,
-    pub quiet_icon: u32,
+    /// The list by state's titles that don't wait for the person: halfway from `INK` to
+    /// [`Self::muted_on_rail`] in OKLab, moved back toward `INK` where it would miss 4.5:1 on
+    /// the sidebar or on a hovered row.
+    pub soft_ink: u32,
+    /// `WARNING` for small text on the sidebar, such as Needs you's name, which no pointer
+    /// lights: moved toward `INK` where it would miss 4.5:1.
+    pub warning_on_rail: u32,
 }
 impl std::ops::Deref for Palette {
     type Target = PaletteSpec;
@@ -134,7 +140,11 @@ impl Palette {
             selection_strength,
             muted_on_rail,
             quiet: soften(muted_on_rail, &surfaces, 0.1, 4.5),
-            quiet_icon: soften(muted_on_rail, &surfaces, 0.34, 3.),
+            soft_ink: surfaces.iter().fold(
+                rex_rune::color::blend(spec.ink, muted_on_rail, 0.5),
+                |ink, &surface| readable(ink, surface, spec.ink, 4.5),
+            ),
+            warning_on_rail: readable(spec.warning, rail, spec.ink, 4.5),
             match_ink: readable(spec.accent, spec.popover, spec.ink, 4.55),
             match_ink_selected: readable(spec.accent, selected, spec.ink, 4.55),
             match_danger: readable(spec.danger, spec.popover, spec.ink, 4.55),
@@ -189,8 +199,12 @@ pub fn muted_on_rail() -> u32 {
 pub fn quiet() -> u32 {
     palette().quiet
 }
-pub fn quiet_icon() -> u32 {
-    palette().quiet_icon
+pub fn soft_ink() -> u32 {
+    palette().soft_ink
+}
+
+pub fn warning_on_rail() -> u32 {
+    palette().warning_on_rail
 }
 pub fn accent() -> u32 {
     palette().accent
@@ -384,6 +398,10 @@ pub fn medium(size: f32) -> TextStyle {
 pub fn strong(size: f32) -> TextStyle {
     TextStyle::new(size, 620.)
 }
+/// The list by state's section labels: small capitals, a step lighter than [`label_caps`].
+pub fn section_caps() -> TextStyle {
+    TextStyle::new(10.5, 560.).tracking(0.6)
+}
 /// Small capitals for group labels.
 pub fn label_caps() -> TextStyle {
     TextStyle::new(10.5, 650.).tracking(0.6)
@@ -449,6 +467,8 @@ icon!(CHEVRON, "rex-chevron", r#"path d="m7 8.5 3 3 3-3""#);
 icon!(STEP_UP, "rex-step-up", r#"path d="m6 12 4-4 4 4""#);
 icon!(STEP_DOWN, "rex-step-down", r#"path d="m6 8 4 4 4-4""#);
 icon!(RIGHT, "rex-right", r#"path d="m8.5 6.5 3.5 3.5-3.5 3.5""#);
+// `RIGHT` turned down: an open section's header.
+icon!(DOWN, "rex-down", r#"path d="m6.5 8.5 3.5 3.5 3.5-3.5""#);
 icon!(LEFT, "rex-left", r#"path d="m11.5 6.5-3.5 3.5 3.5 3.5""#);
 icon!(CHECK, "rex-check", r#"path d="m5.5 10.5 3 3 6-7""#);
 icon!(
@@ -707,15 +727,20 @@ mod tests {
                 assert!(contrast(p.muted_on_rail, under) >= 4.5, "{name}: line 2");
             }
             assert!(
+                contrast(p.warning_on_rail, rail) >= 4.5,
+                "{name}: Needs you's name"
+            );
+            assert!(
                 contrast(p.muted, selected) < 4.5 || p.muted_on_rail == p.muted,
                 "{name}: MUTED itself where it reads"
             );
             for under in [rail, hover] {
                 assert!(contrast(p.quiet, under) >= 4.5, "{name}: quiet text");
-                assert!(contrast(p.quiet_icon, under) >= 3., "{name}: quiet glyphs");
+                assert!(contrast(p.soft_ink, under) >= 4.5, "{name}: soft titles");
                 assert!(
-                    contrast(p.quiet, under) <= contrast(p.muted_on_rail, under),
-                    "{name}: quiet is no louder than a bright row's line 2"
+                    contrast(p.quiet, under) <= contrast(p.soft_ink, under)
+                        && contrast(p.soft_ink, under) <= contrast(p.ink, under),
+                    "{name}: a soft title sits between its details and a waiting title"
                 );
             }
             let field = p

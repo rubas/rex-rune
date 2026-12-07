@@ -11,6 +11,7 @@ use rex_rune::connection::{
     DEFAULT_TAB_LABEL, HostModel,
     activity::{
         BlockedKind, ProgramState, StatusRecord, TERMINAL as TERMINAL_CREATOR, TerminalProgress,
+        statuses,
     },
 };
 use rexrs::api::session;
@@ -106,7 +107,7 @@ pub(super) fn block_program(model: &HostModel, block: &str) -> Option<String> {
     model
         .activity
         .get(block)
-        .and_then(|records| deciding(records.values()))
+        .and_then(|records| deciding(statuses(records)))
         .and_then(|r| r.app.clone())
         .or_else(|| model.programs.get(block).cloned())
 }
@@ -186,7 +187,7 @@ fn fold_activity<'a>(
         blocks
             .clone()
             .filter_map(|b| model.activity.get(b))
-            .flat_map(|records| records.values()),
+            .flat_map(statuses),
     );
     let program = focused.and_then(|b| block_program(model, b));
     let executable = focused.and_then(|b| model.executables.get(b).cloned());

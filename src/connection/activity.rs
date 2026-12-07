@@ -4,7 +4,10 @@
 //! `program_status`, `process` and `title` methods.
 use super::titles::Place;
 use serde_json::Value;
-use std::time::{Instant, SystemTime};
+use std::{
+    collections::BTreeMap,
+    time::{Instant, SystemTime},
+};
 
 pub mod time;
 
@@ -79,6 +82,9 @@ pub struct StatusRecord {
     pub live: bool,
     /// Presentation-only age; never used by notification or completion policy.
     pub age: Option<time::Age>,
+    /// The pid of the terminal's foreground process when the report arrived, when the server
+    /// could tell: the program the record speaks for.
+    pub owner: Option<u64>,
 }
 
 impl StatusRecord {
@@ -112,6 +118,7 @@ impl StatusRecord {
             age: value["updated_at"]
                 .as_str()
                 .and_then(|s| time::Age::read_back(s, now, wall)),
+            owner: value["owner"]["pid"].as_u64(),
         }
     }
 
@@ -132,6 +139,68 @@ impl StatusRecord {
                 None => self.age,
             };
         }
+    }
+}
+
+/// The id under which a program tells this client about itself, in idle records that say no
+/// state: `rex-rune/model`, `rex-rune/repo`, `rex-rune/opener` and `rex-rune/title`, each
+/// with its value as the record's title. A program reports them as it reports its status
+/// (OSC 7501), and may change them at any time.
+pub const FACTS: &str = "rex-rune";
+
+/// Whether record `id` is one of the [`FACTS`], which are never a status.
+pub fn is_fact(id: &str) -> bool {
+    id.split('/').next() == Some(FACTS)
+}
+
+/// A pane's status records, without its [`FACTS`].
+pub fn statuses(records: &BTreeMap<String, StatusRecord>) -> impl Iterator<Item = &StatusRecord> {
+    records
+        .iter()
+        .filter(|(id, _)| !is_fact(id))
+        .map(|(_, record)| record)
+}
+
+/// What the program in a pane says about itself ([`FACTS`]), for the list by state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// The model its agent runs on, as it should read: `opus`.
+    pub model: Option<String>,
+    /// The repository its folder belongs to, a worktree counted as its repository.
+    pub repo: Option<String>,
+    /// The block of the agent that opened its terminal.
+    pub opener: Option<String>,
+    /// Its agent's own title for its work, such as a conversation's.
+    pub title: Option<String>,
+}
+
+impl Facts {
+    /// The facts in a pane's `records`, from programs still running in it: a record reported
+    /// while another process was in the pane's foreground speaks for a program that has ended
+    /// when that process is gone from the foreground chain (`foreground`, foreground first).
+    /// Without a chain, or a record without an owner, nothing says it ended.
+    pub fn of(records: &BTreeMap<String, StatusRecord>, foreground: Option<&[u64]>) -> Self {
+        let mut facts = Self::default();
+        for (id, record) in records {
+            let Some(name) = id.strip_prefix(FACTS).and_then(|n| n.strip_prefix('/')) else {
+                continue;
+            };
+            let ended = record
+                .owner
+                .zip(foreground)
+                .is_some_and(|(owner, chain)| !chain.contains(&owner));
+            let slot = match name {
+                "model" => &mut facts.model,
+                "repo" => &mut facts.repo,
+                "opener" => &mut facts.opener,
+                "title" => &mut facts.title,
+                _ => continue,
+            };
+            if !ended {
+                *slot = record.title.clone();
+            }
+        }
+        facts
     }
 }
 

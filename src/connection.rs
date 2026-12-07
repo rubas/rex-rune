@@ -622,6 +622,15 @@ impl HostModel {
         true
     }
 
+    /// What the program in `block` says about itself ([`activity::Facts`]).
+    pub fn facts(&self, block: &str) -> activity::Facts {
+        self.activity
+            .get(block)
+            .map_or_else(Default::default, |records| {
+                activity::Facts::of(records, self.foreground.get(block).map(Vec::as_slice))
+            })
+    }
+
     fn forget_block(&mut self, block: &str) {
         self.activity.remove(block);
         self.status_read.remove(block);

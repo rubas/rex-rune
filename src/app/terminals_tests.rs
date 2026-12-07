@@ -73,8 +73,26 @@ fn title(text: &str) -> BlockEvent {
 }
 
 fn process(program: &str, cwd: &str) -> BlockEvent {
-    activity::parse_process(&json!({"foreground":{"pid":7,"name":program,"cwd":cwd},
+    process_as(7, program, cwd)
+}
+
+fn process_as(pid: u64, program: &str, cwd: &str) -> BlockEvent {
+    activity::parse_process(&json!({"foreground":{"pid":pid,"name":program,"cwd":cwd},
         "home":"/home/me"}))
+}
+
+/// What a hook says about its pane's agent, from the program `owner`: its model, its
+/// repository, the pane that opened it or its own title.
+fn fact(name: &str, value: &str, owner: u64) -> BlockEvent {
+    BlockEvent::StatusChanged {
+        id: format!("{}/{name}", activity::FACTS),
+        record: StatusRecord {
+            title: Some(value.into()),
+            owner: Some(owner),
+            live: true,
+            ..Default::default()
+        },
+    }
 }
 
 fn status(state: ProgramState, kind: Option<BlockedKind>) -> BlockEvent {
@@ -253,12 +271,29 @@ fn script(rng: &mut Rng, session: &str, i: usize) -> Vec<(String, BlockEvent)> {
     (0..rng.below(8))
         .map(|n| {
             let pane = panes[rng.below(panes.len())].clone();
-            let event = match rng.below(5) {
-                0 => title(&format!("{pane} title {n}")),
-                1 => process(&format!("tool{n}"), &format!("/home/me/{pane}/{n}")),
+            // Titles that stand in for an agent's own, facts from the program in front and
+            // from one that has left, and the programs coming and going.
+            let owner = [7, 9][rng.below(2)];
+            let event = match rng.below(7) {
+                0 => title(
+                    &[
+                        format!("{pane} title {n}"),
+                        "me@laptop:~".into(),
+                        "opus".into(),
+                    ][rng.below(3)],
+                ),
+                1 => process_as(owner, &format!("tool{n}"), &format!("/home/me/{pane}/{n}")),
                 2 => BlockEvent::StatusRemoved {
                     ids: vec![String::new()],
                 },
+                3 => {
+                    let name = ["model", "title", "repo", "opener"][rng.below(4)];
+                    fact(
+                        name,
+                        ["opus", &format!("{pane} task {n}")][rng.below(2)],
+                        owner,
+                    )
+                }
                 _ => status(states[rng.below(states.len())], None),
             };
             (pane, event)
@@ -362,6 +397,30 @@ fn check(ws: &Workspace, run: usize) {
                 (0, None) => format!("Window 0000abc{i}"),
                 _ => "Build".into(),
             };
+            // Facts only from the program in front now, or one it runs under; they say
+            // nothing about the state.
+            let records = model.activity.get(front);
+            let chain = model.foreground.get(front);
+            let live = |slot: &str| {
+                records
+                    .and_then(|r| r.get(&format!("{}/{slot}", activity::FACTS)))
+                    .filter(|r| r.owner.zip(chain).is_none_or(|(o, c)| c.contains(&o)))
+                    .and_then(|r| r.title.clone())
+            };
+            assert_eq!(t.facts.model, live("model"), "run {run}");
+            assert_eq!(t.facts.title, live("title"), "run {run}");
+            let name = match live("title") {
+                Some(task)
+                    if crate::app::terminals::stands_in(
+                        &name,
+                        i == 0,
+                        live("model").as_deref(),
+                    ) =>
+                {
+                    task
+                }
+                _ => name,
+            };
             assert_eq!(t.name, name, "run {run}");
             assert_eq!(t.folder, model.directory_of(front), "run {run}");
             assert_eq!(
@@ -372,7 +431,7 @@ fn check(ws: &Workspace, run: usize) {
             let fold = panes(session, i)
                 .iter()
                 .filter_map(|b| model.activity.get(b))
-                .flat_map(|r| r.values().map(|r| r.state))
+                .flat_map(|r| activity::statuses(r).map(|r| r.state))
                 .max()
                 .unwrap_or_default();
             let fine = match t.state {
@@ -519,11 +578,6 @@ fn what_waits_for_you_comes_first_and_each_section_starts_with_its_newest_change
     assert_eq!(
         listed[0].1[0].terminal.message.as_deref(),
         Some("Tests failed")
-    );
-    assert_eq!(
-        Section::ALL.map(Section::bright),
-        [true, true, true, false, false, false],
-        "Needs you, Done and Idle are bright, Paused, Running and Background quiet"
     );
     // A paused bar says Paused, also while its program reports Working, and doesn't run.
     ws.hosts[0]
@@ -676,20 +730,35 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
     let list = super::pane_verb_tests::rect(&rt, "sidebar-list");
     assert!(top(&rt, "machines-header") >= list[1] + list[3]);
     assert!(!has(&rt, "add-host"));
-    // Line 2 opens with the machine; Paused keeps only how far along.
-    let paused = format!("1:{}", window_id("third", 1));
-    assert_eq!(
-        element_text(&rt, &format!("terminal-word:{paused}")),
-        ["40%"]
-    );
+    // A row is one line: its title, and at its end the machine, unless it is the main one,
+    // here the first of two with as many terminals. A waiting row adds its question.
     let error = format!("0:{}", window_id("other", 0));
     assert_eq!(
-        element_text(&rt, &format!("terminal-line2:{error}")),
-        ["test-0 · Tests failed"]
+        element_text(&rt, &format!("terminal-question:{error}")),
+        ["Tests failed"]
     );
-    // No glyph and no age: the section, the word and the tone say the state.
-    assert!(keys(&rt, "terminal-icon:").is_empty());
-    assert!(keys(&rt, "terminal-age:").is_empty());
+    assert!(!has(&rt, &format!("terminal-detail:{error}")));
+    let paused = format!("1:{}", window_id("third", 1));
+    assert_eq!(
+        element_text(&rt, &format!("terminal-detail:{paused}")),
+        ["test-1"]
+    );
+    let row = |rt: &Runtime<Workspace>, h: usize, s: &str, i: usize| {
+        super::pane_verb_tests::rect(rt, &format!("terminal:{h}:{s}:{}", window_id(s, i)))
+    };
+    assert_eq!(
+        (row(&rt, 1, "third", 1)[3], row(&rt, 0, "other", 0)[3]),
+        (24., 40.)
+    );
+    // No glyph, no age and no second line: the section and the tone say the state.
+    for gone in [
+        "terminal-icon:",
+        "terminal-age:",
+        "terminal-word:",
+        "terminal-line2:",
+    ] {
+        assert!(keys(&rt, gone).is_empty(), "{gone}");
+    }
     // Every Done terminal shows. Running folds until its header opens it, and the choice is
     // saved.
     let run = format!("terminal:0:third:{}", window_id("third", 1));
@@ -738,6 +807,173 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
     assert!(keys(&rt, "terminal:0:").is_empty());
     assert!(has(&rt, "retry-host:0") && !has(&rt, "machine-new-session:0"));
     assert!(!has(&rt, "machine-count:0"));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
+    let (mut ws, _rx, _base) = by_state();
+    // Host 1's finished terminals, newest first: other 1, s 1, third 0, s 0 and other 0. The
+    // newest runs an agent in atlas that opened s 1; third 0 works in atlas too and other 0
+    // alone in beacon; s 0 is a shell whose agent titled its work.
+    for (block, name, value) in [
+        ("other-1-0", "model", "opus"),
+        ("other-1-0", "repo", "atlas"),
+        ("s-1-0", "opener", "other-1-0"),
+        ("s-1-0", "model", "sonnet"),
+        ("third-0-0", "repo", "atlas"),
+        ("other-0-1", "repo", "beacon"),
+        ("s-0-0", "title", "Benchmark the parser"),
+    ] {
+        report(&mut ws, 1, block, fact(name, value, 7));
+    }
+    report(&mut ws, 1, "s-0-0", title("me@test-1:~"));
+    // A name someone chose stays, even one that reads like a shell's title.
+    ws.hosts[1].model.views.get_mut("third").unwrap().windows[1].label =
+        Some("build@v2:migrate".into());
+    report(
+        &mut ws,
+        1,
+        "third-1-0",
+        fact("title", "Bisect the flaky test", 7),
+    );
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    let id = |s: &str, i: usize| format!("1:{}", window_id(s, i));
+    let text = |rt: &Runtime<Workspace>, kind: &str, s: &str, i: usize| {
+        element_text(rt, &format!("terminal-{kind}:{}", id(s, i)))
+    };
+    let left = |rt: &Runtime<Workspace>, s: &str, i: usize| {
+        super::pane_verb_tests::rect(rt, &format!("terminal-name:{}", id(s, i)))[0]
+    };
+    // The agent's row stands for its helper, under its repository's name with the other
+    // terminal of atlas, a step in.
+    assert!(has(&rt, "terminal-repo:done:atlas"));
+    assert_eq!(text(&rt, "helpers", "other", 1), ["+1"]);
+    assert!(!has(&rt, &format!("terminal:1:s:{}", window_id("s", 1))));
+    assert_eq!(text(&rt, "detail", "other", 1), ["opus · test-1"]);
+    assert_eq!(left(&rt, "other", 1), left(&rt, "third", 0));
+    assert_eq!(left(&rt, "other", 1), left(&rt, "s", 0) + 12.);
+    // A repository of one terminal follows its title; a shell's title gives way to its
+    // agent's.
+    assert_eq!(text(&rt, "repo", "other", 0), ["beacon"]);
+    assert_eq!(text(&rt, "name", "s", 0), ["Benchmark the parser"]);
+    assert_eq!(text(&rt, "detail", "s", 0), ["test-1"]);
+    // The count lists the helpers under their agent, and folds them again.
+    click(&mut rt, &format!("terminal-helpers:{}", id("other", 1)));
+    settle(&mut rt);
+    assert_eq!(text(&rt, "helpers", "other", 1), ["\u{2212}1"]);
+    assert_eq!(left(&rt, "s", 1), left(&rt, "other", 1) + 12.);
+    assert_eq!(text(&rt, "detail", "s", 1), ["sonnet · test-1"]);
+    click(&mut rt, &format!("terminal-helpers:{}", id("other", 1)));
+    settle(&mut rt);
+    assert!(!has(&rt, &format!("terminal:1:s:{}", window_id("s", 1))));
+    // Facts end with the program that reported them: once the agent of other 1 is gone, its
+    // row names no model, and third 0 is the only terminal left in atlas.
+    rt.update(|s, _| {
+        s.hosts[1].model.apply_block_event(
+            "other",
+            "other-1-0".into(),
+            process_as(9, "zsh", "/home/me"),
+        );
+        s.track_activity(1);
+    });
+    settle(&mut rt);
+    assert_eq!(text(&rt, "detail", "other", 1), ["test-1"]);
+    assert!(!has(&rt, "terminal-repo:done:atlas"));
+    assert_eq!(text(&rt, "repo", "third", 0), ["atlas"]);
+    assert_eq!(text(&rt, "helpers", "other", 1), ["+1"]);
+    assert_eq!(text(&rt, "name", "third", 1), ["build@v2:migrate"]);
+    // Listing the helpers moves the row a close passes the screen to.
+    let host1 = rt.state.hosts[1].id;
+    let row = |s: &str, i: usize| Row {
+        host: host1,
+        session: s.into(),
+        window: window_id(s, i),
+    };
+    rt.update(|ws, _| ws.aim_screen(Some(row("other", 1))));
+    click(&mut rt, &format!("terminal-helpers:{}", id("other", 1)));
+    settle(&mut rt);
+    let rows = &rt.state.screen_terminal.as_ref().unwrap().rows;
+    let at = rows.iter().position(|r| *r == row("other", 1)).unwrap();
+    assert_eq!(rows[at + 1], row("s", 1));
+    // A long machine name is cut before the title is.
+    rt.update(|ws, _| ws.settings.hosts[1].label = "a-machine-with-a-very-long-name".into());
+    settle(&mut rt);
+    let rect = |rt: &Runtime<Workspace>, kind: &str| {
+        super::pane_verb_tests::rect(rt, &format!("terminal-{kind}:{}", id("third", 0)))
+    };
+    assert!(
+        rect(&rt, "detail")[2] <= 0.6 * 210. + 0.5,
+        "{:?}",
+        rect(&rt, "detail")
+    );
+    assert!(rect(&rt, "name")[2] >= 30., "{:?}", rect(&rt, "name"));
+    // Under Needs you, a helper keeps its own row and its question.
+    rt.update(|ws, _| report(ws, 0, "third-0-0", fact("opener", "other-0-1", 7)));
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.hosts[0].model.facts("third-0-0").opener.as_deref(),
+        Some("other-0-1")
+    );
+    for (s, i) in [("third", 0), ("other", 0)] {
+        let row = format!("0:{}", window_id(s, i));
+        assert!(has(&rt, &format!("terminal-question:{row}")), "{row}");
+        assert!(!has(&rt, &format!("terminal-helpers:{row}")), "{row}");
+    }
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn a_long_list_pins_needs_you_and_running_while_a_line_between_them_fits() {
+    let pinned = |height: f32| {
+        let (ws, _rx, _base) = by_state();
+        let mut rt = runtime_at(ws, (1024., height));
+        settle(&mut rt);
+        let shown = (has(&rt, "sidebar-top"), has(&rt, "sidebar-dock"));
+        std::fs::remove_file(&rt.state.settings_path).ok();
+        shown
+    };
+    assert_eq!(pinned(1200.), (false, false), "the list fits");
+    assert_eq!(pinned(600.), (true, true));
+    assert_eq!(
+        pinned(280.),
+        (false, false),
+        "too short: the whole list scrolls"
+    );
+
+    // Opened from its pinned place, a Running taller than the view shows its header, not
+    // its end.
+    let (mut ws, _rx, base) = by_state();
+    for (i, block) in ["s-0-0", "s-1-0", "other-1-0"].into_iter().enumerate() {
+        record(
+            &mut ws,
+            1,
+            block,
+            (ProgramState::Working, "Building"),
+            base,
+            10 + i as u64,
+        );
+    }
+    ws.track_activity(1);
+    let mut rt = runtime_at(ws, (1024., 400.));
+    settle(&mut rt);
+    assert!(has(&rt, "sidebar-dock"));
+    click(&mut rt, "terminal-section-header:running");
+    settle(&mut rt);
+    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
+    let (view, header) = (
+        rect("sidebar-list"),
+        rect("terminal-section-header:running"),
+    );
+    assert!(
+        rect("terminal-section:running")[3] > view[3],
+        "Running is taller than the view"
+    );
+    assert!(
+        header[1] >= view[1] && header[1] + header[3] <= view[1] + view[3],
+        "{header:?} in {view:?}"
+    );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -799,13 +1035,13 @@ fn done_lists_every_terminal_newest_first_by_its_last_update() {
 }
 
 #[test]
-fn the_find_field_of_the_list_by_state_finds_terminals() {
+fn ctrl_k_finds_the_terminals_of_the_list_by_state() {
     let (ws, rx, _base) = by_state();
     let mut rt = runtime_at(ws, (1024., 1200.));
     settle(&mut rt);
-    assert!(!has(&rt, "session-search") && has(&rt, "terminal-search-keys"));
-    assert_eq!(element_text(&rt, "terminal-search")[0], "Find a terminal");
-    click(&mut rt, "terminal-search");
+    // The list has no find field and no title: Ctrl K finds.
+    assert!(!has(&rt, "session-search") && !has(&rt, "terminal-search"));
+    rt.update(|s, _| s.switch_or_find());
     settle(&mut rt);
     // Its rows show ages, which redraw once a minute as the Activity list's do.
     rt.update(|s, tx| {
@@ -977,6 +1213,7 @@ fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
     assert!(ids(Section::NeedsYou).contains(&(0, window_id("third", 0))));
     assert!(!ids(Section::Running).contains(&(0, window_id("third", 1))));
 
+    report(&mut ws, 0, "third-0-0", fact("model", "opus", 7));
     let mut rt = runtime_at(ws, (1024., 1200.));
     settle(&mut rt);
     let top = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key)[1];
@@ -992,27 +1229,23 @@ fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
     // Folded: its header alone.
     let run = format!("terminal:0:third:{}", window_id("third", 1));
     assert!(!has(&rt, &run));
-    // What needs the person says where it runs, after its machine.
+    // What needs the person says where it runs, before its model, and asks its question.
     let question = format!("0:{}", window_id("third", 0));
     assert_eq!(
-        element_text(&rt, &format!("terminal-line2:{question}")),
-        ["test-0 · Background · Run the migration?"]
+        element_text(&rt, &format!("terminal-detail:{question}")),
+        ["Background · opus"]
     );
-    // Its header unfolds it, with each row's two lines and word, saves that, and folds it again.
+    assert_eq!(
+        element_text(&rt, &format!("terminal-question:{question}")),
+        ["Run the migration?"]
+    );
+    // Its header unfolds it, a line a terminal, saves that, and folds it again.
     click(&mut rt, "terminal-section-header:background");
     settle(&mut rt);
     assert!(has(&rt, &run));
     assert!(rt.state.settings.background_unfolded);
-    let id = format!("0:{}", window_id("third", 1));
-    assert_eq!(
-        element_text(&rt, &format!("terminal-line2:{id}")),
-        ["test-0 · Compiling"]
-    );
     let paused = format!("1:{}", window_id("third", 1));
-    assert_eq!(
-        element_text(&rt, &format!("terminal-word:{paused}")),
-        ["Paused 40%"]
-    );
+    assert!(has(&rt, &format!("terminal-name:{paused}")));
     click(&mut rt, "terminal-section-header:background");
     settle(&mut rt);
     assert!(!has(&rt, &run));
@@ -1026,6 +1259,45 @@ fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
     settle(&mut rt);
     assert!(rt.state.tab_in_front(0, "third", &window_id("third", 1)));
     assert!(has(&rt, &run));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn a_long_list_pins_a_folded_background_with_running_above_the_machines() {
+    let (mut ws, _rx, base) = with_background();
+    record(
+        &mut ws,
+        0,
+        "s-0-0",
+        (ProgramState::Working, "Building"),
+        base,
+        30,
+    );
+    ws.track_activity(0);
+    let mut rt = runtime_at(ws, (1024., 500.));
+    settle(&mut rt);
+    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
+    let dock = rect("sidebar-dock");
+    for section in ["running", "background"] {
+        let header = rect(&format!("terminal-section-header:{section}"));
+        assert!(
+            header[1] >= dock[1] && header[1] + header[3] <= dock[1] + dock[3] + 0.5,
+            "{section}: {header:?} in {dock:?}"
+        );
+    }
+    // Opened from there, Background joins the end of the scrolling list, its header in sight.
+    click(&mut rt, "terminal-section-header:background");
+    settle(&mut rt);
+    assert!(rt.state.settings.background_unfolded);
+    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
+    let (view, header) = (
+        rect("sidebar-list"),
+        rect("terminal-section-header:background"),
+    );
+    assert!(
+        header[1] >= view[1] && header[1] + header[3] <= view[1] + view[3],
+        "{header:?} in {view:?}"
+    );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

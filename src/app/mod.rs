@@ -69,6 +69,7 @@ mod tabs;
 mod term;
 mod terminal_list;
 mod terminal_page;
+mod terminal_rows;
 mod terminals;
 mod theme;
 mod title_row;
@@ -121,7 +122,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let mut body = row().key("body").grow(1.).w_full().min_h(0.);
     if s.sidebar.is_open() {
         body = body
-            .child(sidebar::sidebar(s, cx).pt(toolbar_reveal::top_margin(s)))
+            .child(sidebar::sidebar(s, cx))
             .child(sidebar::sidebar_edge(s));
     }
     // Device pixels per point, so terminal box drawing lands on whole pixels.

@@ -111,7 +111,7 @@ fn tab_age(
         .iter()
         .flat_map(|l| &l.blocks)
         .filter_map(|b| model.activity.get(b.block_id.as_deref()?))
-        .flat_map(|r| r.values())
+        .flat_map(rex_rune::connection::activity::statuses)
         .filter(|r| r.state == state)
         .map(|r| r.age)
         .collect::<Option<Vec<_>>>()?
