@@ -426,11 +426,8 @@ fn terminal_row(
         .preserve_focus_on_press(true)
         .pointer_buttons([PointerButton::Middle])
         .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
-            // Middle-click closes, behind the same confirmation as Close tab.
             if tx.button() == PointerButton::Middle {
-                if let Some(target) = s.tab_target(host, &session, &window) {
-                    s.perform(Intent::Window(target, TabAction::Close), tx);
-                }
+                close_tab(s, host, &session, &window, tx);
             } else {
                 s.select_window(host, session.clone(), window.clone(), tx);
                 tx.blur();
@@ -513,7 +510,10 @@ fn delegates_link(
     } else {
         format!("Show {them} it opened")
     };
-    let window = listed.terminal.window.clone();
+    let (session, window) = (
+        listed.terminal.session.clone(),
+        listed.terminal.window.clone(),
+    );
     let host = listed.host;
     meta.link(
         Link::new(range, "delegates")
@@ -522,13 +522,26 @@ fn delegates_link(
             .help(action)
             .hover(LinkPaint::new().underline(rgb(tone))),
     )
-    .on_link(move |s: &mut Workspace, _, _| {
+    .on_link(move |s: &mut Workspace, _, tx| {
+        // A middle click closes the terminal, as anywhere else on its row.
+        if tx.button() == PointerButton::Middle {
+            close_tab(s, host, &session, &window, tx);
+            return;
+        }
         let id = (s.hosts[host].id, window.clone());
         if !s.helpers_open.remove(&id) {
             s.helpers_open.insert(id);
         }
         s.relist();
     })
+}
+
+/// Closes a terminal's tab, behind the same confirmation as Close tab: a middle click on its
+/// row.
+fn close_tab(s: &mut Workspace, host: usize, session: &str, window: &str, tx: &mut Tx) {
+    if let Some(target) = s.tab_target(host, session, window) {
+        s.perform(Intent::Window(target, TabAction::Close), tx);
+    }
 }
 
 /// A machine: its icon (a monitor for this one, on a local socket, a server for the others),

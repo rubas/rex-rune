@@ -728,16 +728,24 @@ fn keys(rt: &Runtime<Workspace>, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-/// Press the delegates' count at the end of terminal `id`'s detail line: a link in that text.
-fn click_delegates(rt: &mut Runtime<Workspace>, id: &str) {
+/// Where the delegates' count at the end of terminal `id`'s detail line is: a link in that
+/// text.
+fn delegates_at(rt: &Runtime<Workspace>, id: &str) -> (f32, f32) {
     let key = format!("terminal-detail:{id}");
     let said = element_text(rt, &key)[0].clone();
     let start = said.rfind(" · ").map_or(0, |i| i + " · ".len());
     assert!(said[start..].contains("delegate"), "{said}");
     let r = super::pane_verb_tests::rect(rt, &key);
     let style = crate::app::theme::ui(11.).lh(14.);
-    let x = r[0] + rune::text::measure(&said[..start], &[], style, None).0 + 4.;
-    let y = r[1] + 7.;
+    (
+        r[0] + rune::text::measure(&said[..start], &[], style, None).0 + 4.,
+        r[1] + 7.,
+    )
+}
+
+/// Press the delegates' count on terminal `id`'s detail line.
+fn click_delegates(rt: &mut Runtime<Workspace>, id: &str) {
+    let (x, y) = delegates_at(rt, id);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
@@ -907,6 +915,20 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
     assert_eq!(text(&rt, "detail", "other", 0), ["shell · test-1 · beacon"]);
     assert_eq!(text(&rt, "name", "s", 0), ["Benchmark the parser"]);
     assert_eq!(text(&rt, "detail", "s", 0), ["shell · test-1"]);
+    // A middle click on the count closes the terminal, as on the rest of its row, and lists
+    // nothing.
+    let (x, y) = delegates_at(&rt, &id("other", 1));
+    rt.button_down(x, y, rune::PointerButton::Middle);
+    rt.button_up(x, y, rune::PointerButton::Middle);
+    settle(&mut rt);
+    assert!(matches!(
+        &rt.state.panel.as_ref().expect("a close confirmation").kind,
+        PanelKind::Confirm { method, payload, .. }
+            if method == "session.close_window" && payload["window_id"] == window_id("other", 1)
+    ));
+    assert!(!has(&rt, &format!("terminal:1:s:{}", window_id("s", 1))));
+    press(&mut rt, Key::Escape);
+    settle(&mut rt);
     // The count lists the helpers under their agent, a step in, and folds them again.
     click_delegates(&mut rt, &id("other", 1));
     settle(&mut rt);
