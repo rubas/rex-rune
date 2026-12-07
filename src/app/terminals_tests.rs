@@ -902,6 +902,18 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
         rect(&rt, "detail")
     );
     assert!(rect(&rt, "name")[2] >= 30., "{:?}", rect(&rt, "name"));
+    // Under Needs you, a helper keeps its own row and its question.
+    rt.update(|ws, _| report(ws, 0, "third-0-0", fact("opener", "other-0-1", 7)));
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.hosts[0].model.facts("third-0-0").opener.as_deref(),
+        Some("other-0-1")
+    );
+    for (s, i) in [("third", 0), ("other", 0)] {
+        let row = format!("0:{}", window_id(s, i));
+        assert!(has(&rt, &format!("terminal-question:{row}")), "{row}");
+        assert!(!has(&rt, &format!("terminal-helpers:{row}")), "{row}");
+    }
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

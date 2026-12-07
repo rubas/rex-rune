@@ -210,6 +210,10 @@ fn running_header(key: String, unfolded: bool) -> El {
             s.save();
             s.relist();
             tx.blur();
+            // Opened from its pinned place, it joins the scrolling sections at their end.
+            if s.settings.running_unfolded {
+                tx.scroll_into_view("terminal-section:running");
+            }
         })
         .child(end_box(glyph(
             if unfolded { &DOWN } else { &RIGHT },
@@ -770,6 +774,7 @@ impl Workspace {
                     .collect();
                 let parts = arrange(
                     &rows,
+                    section != Section::NeedsYou,
                     |l| self.tab_in_front(l.host, &l.terminal.session, &l.terminal.window),
                     |l| {
                         self.helpers_open
