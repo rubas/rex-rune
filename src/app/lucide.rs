@@ -1,7 +1,8 @@
-//! The list by state's icons: Lucide's geometry (lucide-static 1.88, ISC licence) on a 24 pt
-//! grid, drawn at 16 pt on a 1.5 pt round stroke, the width the list's type standard gives
-//! every icon. Claude Code's asterisk runs its rays 20 of 24 long, not Lucide's 14, so the four
-//! agent icons fill one optical box: the sparkle and the hexagon stand 20 tall.
+//! The list by state's icons: Lucide's geometry (lucide-static 1.88; its licence is in
+//! `resources/lucide/LICENSE`, which packages ship) on a 24 pt grid, drawn at 16 pt on a 1.5 pt
+//! round stroke, the width the list's type standard gives every icon. Claude Code's asterisk
+//! runs its rays 20 of 24 long, not Lucide's 14, so the four agent icons fill one optical box:
+//! the sparkle and the hexagon stand 20 tall.
 use rune::Icon;
 
 /// The size every icon of the list takes.
