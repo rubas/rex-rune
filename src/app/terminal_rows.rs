@@ -1,8 +1,9 @@
 //! How the list by state arranges a section's terminals. A terminal that another terminal's
-//! agent opened is that agent's helper: it folds into the agent at the root of its chain, which
-//! takes the family's newest place, as a count after its title. The families group by their
-//! repository, at the place of the repository's newest; a repository of one family names it
-//! after its title instead.
+//! agent opened is that agent's delegate: it folds into the agent at the root of its chain,
+//! which takes the family's newest place and counts it on its detail line. The families then
+//! group: first the ones no label names (no repository, or the only family of theirs, which
+//! then names it on its detail line), then each repository of two or more under its label, in
+//! the order of its newest terminal.
 use super::terminals::Listed;
 use std::collections::HashMap;
 
@@ -11,68 +12,65 @@ use std::collections::HashMap;
 pub struct Entry {
     /// Its place in the section's rows.
     pub index: usize,
-    /// Steps in from the list's edge: one under its repository's name, one under its agent.
-    pub depth: u8,
-    /// The helpers its row stands for, when it is an agent that opened some here.
+    /// A delegate listed under its agent, a step in.
+    pub delegate: bool,
+    /// The delegates its row stands for, when it is an agent that opened some here.
     pub helpers: Helpers,
-    /// Its repository after its title, where no other terminal of it is in the section.
-    pub suffix: Option<String>,
+    /// Its repository on its detail line, where no label names it.
+    pub repo: Option<String>,
 }
 
-/// An agent's helpers in its section.
+/// An agent's delegates in its section.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Helpers {
     /// It opened none here, or the only ones are on screen under it.
     #[default]
     None,
-    /// This many are folded into its row.
+    /// This many fold into its row.
     Folded(usize),
+    /// The one on screen is listed under it, and this many more fold into its row.
+    More(usize),
     /// The person opened its row: all this many are listed under it.
     Open(usize),
 }
 
-/// An agent at the root of an opener chain, and the helpers in its chain, by row.
+/// An agent at the root of an opener chain, and the delegates in its chain, by row.
 type Family = (usize, Vec<usize>);
 
-/// A section's next part, in its order.
+/// A section's terminals under one label, or the ones before the first label under none.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Part {
-    /// An agent, or a terminal of its own, and its helpers listed under it.
-    Alone(Vec<Entry>),
-    /// A repository's terminals under its name.
-    Repo { name: String, entries: Vec<Entry> },
+pub struct Group {
+    /// The repository its label names.
+    pub label: Option<String>,
+    pub entries: Vec<Entry>,
 }
 
-/// A section's `rows` (newest first) as the list shows them. Helpers fold into their agent
+/// A section's `rows` (newest first) as the list shows them. Delegates fold into their agent
 /// when `fold`; Needs you doesn't, since each of its terminals waits for the person. `on_screen`
 /// is the terminal on screen, which stays in sight under its agent; `open` an agent whose
-/// helpers the person listed.
+/// delegates the person listed.
 pub fn arrange(
     rows: &[Listed],
     fold: bool,
     on_screen: impl Fn(&Listed) -> bool,
     open: impl Fn(&Listed) -> bool,
-) -> Vec<Part> {
+) -> Vec<Group> {
     let families = if fold {
         families(rows)
     } else {
         (0..rows.len()).map(|i| (i, Vec::new())).collect()
     };
     // Families by repository, each repository at its newest family's place.
-    let mut groups: Vec<(Option<&str>, Vec<Family>)> = Vec::new();
+    let mut repos: Vec<(Option<&str>, Vec<Family>)> = Vec::new();
     for (root, members) in families {
         let repo = rows[root].terminal.facts.repo.as_deref();
-        match groups
-            .iter_mut()
-            .find(|(r, _)| repo.is_some() && *r == repo)
-        {
+        match repos.iter_mut().find(|(r, _)| repo.is_some() && *r == repo) {
             Some((_, families)) => families.push((root, members)),
-            None => groups.push((repo, vec![(root, members)])),
+            None => repos.push((repo, vec![(root, members)])),
         }
     }
-    let family = |(root, members): Family, depth: u8, suffix: Option<&str>| {
-        let alone = members.is_empty();
-        let (shown, helpers) = if alone {
+    let family = |(root, members): Family, repo: Option<&str>| {
+        let (shown, helpers) = if members.is_empty() {
             (Vec::new(), Helpers::None)
         } else if open(&rows[root]) {
             let n = members.len();
@@ -84,43 +82,44 @@ pub fn arrange(
                 .filter(|&m| on_screen(&rows[m]))
                 .collect();
             let folded = members.len() - shown.len();
-            (
-                shown,
-                if folded > 0 {
-                    Helpers::Folded(folded)
-                } else {
-                    Helpers::None
-                },
-            )
+            let helpers = match (folded, shown.is_empty()) {
+                (0, _) => Helpers::None,
+                (n, true) => Helpers::Folded(n),
+                (n, false) => Helpers::More(n),
+            };
+            (shown, helpers)
         };
-        // Helpers share their agent's repository, so it names it only alone.
-        let suffix = suffix.filter(|_| alone).map(str::to_owned);
         std::iter::once(Entry {
             index: root,
-            depth,
+            delegate: false,
             helpers,
-            suffix,
+            repo: repo.map(str::to_owned),
         })
         .chain(shown.into_iter().map(|index| Entry {
             index,
-            depth: depth + 1,
+            delegate: true,
             helpers: Helpers::None,
-            suffix: None,
+            repo: None,
         }))
         .collect::<Vec<_>>()
     };
-    groups
+    let (loose, labelled): (Vec<_>, Vec<_>) = repos
         .into_iter()
-        .map(|(repo, mut families)| match repo {
-            Some(name) if families.len() > 1 => Part::Repo {
-                name: name.to_owned(),
-                entries: families
-                    .into_iter()
-                    .flat_map(|f| family(f, 1, None))
-                    .collect(),
-            },
-            _ => Part::Alone(family(families.remove(0), 0, repo)),
+        .partition(|(repo, families)| repo.is_none() || families.len() == 1);
+    let loose: Vec<Entry> = loose
+        .into_iter()
+        .flat_map(|(repo, families)| families.into_iter().flat_map(move |f| family(f, repo)))
+        .collect();
+    (!loose.is_empty())
+        .then_some(Group {
+            label: None,
+            entries: loose,
         })
+        .into_iter()
+        .chain(labelled.into_iter().map(|(repo, families)| Group {
+            label: repo.map(str::to_owned),
+            entries: families.into_iter().flat_map(|f| family(f, None)).collect(),
+        }))
         .collect()
 }
 
@@ -168,10 +167,8 @@ fn families(rows: &[Listed]) -> Vec<Family> {
 }
 
 /// The terminals the list shows, in its order.
-pub fn order(parts: &[Part]) -> impl Iterator<Item = &Entry> {
-    parts.iter().flat_map(|part| match part {
-        Part::Alone(entries) | Part::Repo { entries, .. } => entries.iter(),
-    })
+pub fn order(groups: &[Group]) -> impl Iterator<Item = &Entry> {
+    groups.iter().flat_map(|g| g.entries.iter())
 }
 
 #[cfg(test)]
@@ -214,16 +211,23 @@ mod tests {
         }
     }
 
-    fn entry(index: usize, depth: u8, helpers: Helpers, suffix: Option<&str>) -> Entry {
+    fn entry(index: usize, delegate: bool, helpers: Helpers, repo: Option<&str>) -> Entry {
         Entry {
             index,
-            depth,
+            delegate,
             helpers,
-            suffix: suffix.map(Into::into),
+            repo: repo.map(Into::into),
         }
     }
 
-    fn shown(rows: &[Listed], on_screen: &str, open: &str) -> Vec<Part> {
+    fn loose(entries: Vec<Entry>) -> Group {
+        Group {
+            label: None,
+            entries,
+        }
+    }
+
+    fn shown(rows: &[Listed], on_screen: &str, open: &str) -> Vec<Group> {
         arrange(
             rows,
             true,
@@ -243,27 +247,28 @@ mod tests {
         ];
         assert_eq!(
             shown(&rows, "", ""),
-            [
-                Part::Alone(vec![entry(3, 0, Helpers::Folded(2), None)]),
-                Part::Alone(vec![entry(1, 0, Helpers::None, None)]),
-            ]
+            [loose(vec![
+                entry(3, false, Helpers::Folded(2), None),
+                entry(1, false, Helpers::None, None),
+            ])]
         );
-        // The helper on screen stays in sight a step in, and leaves the count.
+        // The helper on screen stays in sight a step in, and the count says how many more
+        // fold into its agent.
         assert_eq!(
-            shown(&rows, "b", "")[0],
-            Part::Alone(vec![
-                entry(3, 0, Helpers::Folded(1), None),
-                entry(2, 1, Helpers::None, None),
-            ])
+            shown(&rows, "b", "")[0].entries[..2],
+            [
+                entry(3, false, Helpers::More(1), None),
+                entry(2, true, Helpers::None, None),
+            ]
         );
         // Opened, the agent lists every helper, newest first.
         assert_eq!(
-            shown(&rows, "", "c")[0],
-            Part::Alone(vec![
-                entry(3, 0, Helpers::Open(2), None),
-                entry(0, 1, Helpers::None, None),
-                entry(2, 1, Helpers::None, None),
-            ])
+            shown(&rows, "", "c")[0].entries[..3],
+            [
+                entry(3, false, Helpers::Open(2), None),
+                entry(0, true, Helpers::None, None),
+                entry(2, true, Helpers::None, None),
+            ]
         );
         // Every row is listed once, with the folded ones under their agent.
         let all: Vec<usize> = order(&shown(&rows, "", "c")).map(|e| e.index).collect();
@@ -275,10 +280,10 @@ mod tests {
         let rows = [row("a", None, Some("b")), row("b", None, None)];
         assert_eq!(
             arrange(&rows, false, |_| false, |_| false),
-            [
-                Part::Alone(vec![entry(0, 0, Helpers::None, None)]),
-                Part::Alone(vec![entry(1, 0, Helpers::None, None)]),
-            ]
+            [loose(vec![
+                entry(0, false, Helpers::None, None),
+                entry(1, false, Helpers::None, None),
+            ])]
         );
     }
 
@@ -291,37 +296,48 @@ mod tests {
         ];
         assert_eq!(
             shown(&rows, "", ""),
-            [
-                Part::Alone(vec![entry(0, 0, Helpers::None, None)]),
-                Part::Alone(vec![entry(1, 0, Helpers::Folded(1), None)]),
-            ]
+            [loose(vec![
+                entry(0, false, Helpers::None, None),
+                entry(1, false, Helpers::Folded(1), None),
+            ])]
         );
     }
 
     #[test]
-    fn repositories_group_at_their_newest_place_and_one_alone_follows_its_title() {
+    fn terminals_no_label_names_come_first_then_each_repository_at_its_newest_place() {
         let rows = [
             row("x", Some("atlas"), None),
             row("y", None, None),
             row("w", Some("beacon"), None),
             row("z", Some("atlas"), None),
-            // An agent with a helper names no repository, though it is alone in it.
+            // An agent alone in its repository names it, its helper folded into it.
             row("h", Some("cargo"), Some("v")),
             row("v", Some("cargo"), None),
+            row("u", Some("delta"), None),
+            row("t", Some("delta"), None),
         ];
         assert_eq!(
             shown(&rows, "", ""),
             [
-                Part::Repo {
-                    name: "atlas".into(),
+                loose(vec![
+                    entry(1, false, Helpers::None, None),
+                    entry(2, false, Helpers::None, Some("beacon")),
+                    entry(5, false, Helpers::Folded(1), Some("cargo")),
+                ]),
+                Group {
+                    label: Some("atlas".into()),
                     entries: vec![
-                        entry(0, 1, Helpers::None, None),
-                        entry(3, 1, Helpers::None, None),
+                        entry(0, false, Helpers::None, None),
+                        entry(3, false, Helpers::None, None),
                     ],
                 },
-                Part::Alone(vec![entry(1, 0, Helpers::None, None)]),
-                Part::Alone(vec![entry(2, 0, Helpers::None, Some("beacon"))]),
-                Part::Alone(vec![entry(5, 0, Helpers::Folded(1), None)]),
+                Group {
+                    label: Some("delta".into()),
+                    entries: vec![
+                        entry(6, false, Helpers::None, None),
+                        entry(7, false, Helpers::None, None),
+                    ],
+                },
             ]
         );
     }
