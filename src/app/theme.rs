@@ -100,24 +100,27 @@ pub struct ListInks {
     /// sidebar.
     pub on_screen: f32,
     /// Titles that wait for the person, and the title on screen: `INK` at 10:1 on the sidebar
-    /// and 8:1 on the row on screen.
+    /// and, where one ink can hold both, 8:1 on the row on screen.
     pub strong: u32,
-    /// Every other title, a question, the labels of sections and groups, the machines' names,
-    /// and the detail on the row on screen: halfway from `INK` to `MUTED`, at 8:1 on the
-    /// sidebar. As that detail it holds the detail's own floor, 5.5:1, on the row's fill.
+    /// Every other title, a question, the labels of sections and groups, and the machines'
+    /// names: halfway from `INK` to `MUTED`, at 8:1.
     pub soft: u32,
     /// A terminal's detail, the machines' counts, and the icons of whatever neither waits nor
     /// runs: `MUTED` a step toward the sidebar, at 5.5:1.
     pub quiet: u32,
     /// Needs you's label: the theme's own warning colour at 5:1.
     pub amber: u32,
-    /// A waiting title at 10:1 and its question at 8:1, on the row on screen.
+    /// On the row on screen: a title at 8:1 (`strong`, unless no ink holds both floors), a
+    /// waiting title at 10:1, its question at 8:1, and the detail at its own floor, 5.5:1.
+    pub strong_on_screen: u32,
     pub waiting_on_screen: u32,
     pub question_on_screen: u32,
+    pub detail_on_screen: u32,
     /// Icons at 3.5:1: what waits (the theme's own warning colour, darkened without losing its
-    /// chroma), what runs (`ACCENT`), and what is done (`LIVE`).
+    /// chroma), what runs (`ACCENT`), what rests (quiet ink), and what is done (`LIVE`).
     pub waits: Tone,
     pub runs: Tone,
+    pub rest: Tone,
     pub done: u32,
     /// The hairlines at the edges of a scrolling list and above the machines: the sidebar mixed
     /// toward `INK` until 1.6:1.
@@ -153,16 +156,20 @@ impl ListInks {
             on_screen: push(c, fill, 3.5),
         };
         let chroma = |c: f32| (!spec.dark).then_some(c);
+        let quiet = push(quiet, rail, 5.5);
         Self {
             on_screen,
             strong,
             soft,
-            quiet: push(quiet, rail, 5.5),
+            quiet,
             amber: push(spec.own_warning, rail, 5.),
             waiting_on_screen: push(strong, fill, 10.),
+            strong_on_screen: push(strong, fill, 8.),
             question_on_screen: push(soft, fill, 8.),
+            detail_on_screen: push(soft, fill, 5.5),
             waits: tone(deepen(spec.own_warning, None, rail, 3.5)),
             runs: tone(deepen(spec.accent, chroma(LIGHT_RUNNING_CHROMA), rail, 3.5)),
+            rest: tone(quiet),
             done: deepen(spec.live, chroma(LIGHT_DONE_CHROMA), rail, 3.5),
             line: (0..=1000)
                 .map(|i| blend(rail, ink, i as f32 / 1000.))
@@ -778,7 +785,7 @@ mod tests {
         );
         for (what, color, floor, grounds) in [
             ("strong ink", l.strong, 10., &[rail][..]),
-            ("strong ink on screen", l.strong, 8., &[fill]),
+            ("strong ink on screen", l.strong_on_screen, 8., &[fill]),
             ("soft ink", l.soft, 8., &[rail]),
             ("quiet ink", l.quiet, 5.5, &[rail]),
             ("amber", l.amber, 5., &[rail]),
@@ -789,8 +796,10 @@ mod tests {
                 &[fill],
             ),
             ("a question on screen", l.question_on_screen, 8., &[fill]),
-            ("the detail on screen", l.soft, 5.5, &[fill]),
-            ("a rest icon on screen", l.quiet, 3.5, &[fill]),
+            ("the detail on screen", l.detail_on_screen, 5.5, &[fill]),
+            ("a resting icon", l.rest.rail, 3.5, &[rail]),
+            ("a resting icon on hover", l.rest.hover, 3.5, &[hover]),
+            ("a resting icon on screen", l.rest.on_screen, 3.5, &[fill]),
             ("the waiting icon", l.waits.rail, 3.5, &[rail]),
             ("the waiting icon on hover", l.waits.hover, 3.5, &[hover]),
             (
@@ -819,6 +828,33 @@ mod tests {
                 && contrast(l.soft, rail) <= contrast(l.strong, rail),
             "{name}: soft ink sits between quiet and strong"
         );
+    }
+
+    /// A custom theme's palette is derived from what it gives, and its list holds the same floors,
+    /// down to a mid-grey sidebar where black or white is as far as a colour goes.
+    #[test]
+    fn the_list_holds_its_floors_on_custom_themes() {
+        use rex_rune::chrome_theme::derive::{Appearance, ChromeOverrides, derive_from_seed};
+        for (name, appearance, ground, sidebar, ink) in [
+            ("mid grey", Appearance::Dark, 0x717171, 0x707070, 0xffffff),
+            ("pale", Appearance::Light, 0xfafafa, 0xf0f0f0, 0x111111),
+            ("deep blue", Appearance::Dark, 0x0b1020, 0x141a2e, 0xc8d0e0),
+        ] {
+            let spec = derive_from_seed(&ChromeOverrides {
+                appearance: Some(appearance),
+                ground: Some(ground),
+                sidebar: Some(sidebar),
+                ink: Some(ink),
+                ..ChromeOverrides::default()
+            });
+            let p = Palette::new(spec);
+            let rail = if p.sidebar == p.ground {
+                over(rail_tint(&p), p.ground, 0.025)
+            } else {
+                p.sidebar
+            };
+            list_holds_its_floors(name, &p.list, rail, p.ink);
+        }
     }
 
     /// Omarchy's dark and light themes give the list the type standard's table, but where a

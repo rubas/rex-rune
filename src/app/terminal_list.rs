@@ -202,10 +202,10 @@ fn header(section: Section, unfolded: Option<bool>) -> El {
     let (icon, tone) = match section {
         Section::NeedsYou => (&lucide::WAITS, l.waits),
         Section::Done => (&lucide::DONE, tone(l.done)),
-        Section::Idle => (&lucide::IDLE, tone(l.quiet)),
-        Section::Paused => (&lucide::PAUSED, tone(l.quiet)),
+        Section::Idle => (&lucide::IDLE, l.rest),
+        Section::Paused => (&lucide::PAUSED, l.rest),
         Section::Running => (&lucide::RUNS, l.runs),
-        Section::Background => (&lucide::BACKGROUND, tone(l.quiet)),
+        Section::Background => (&lucide::BACKGROUND, l.rest),
     };
     let name = if section == Section::NeedsYou {
         l.amber
@@ -332,15 +332,19 @@ fn terminal_row(
     let l = list_inks();
     let waits = section == Section::NeedsYou;
     let (title_ink, question_ink, meta_ink) = match (active, waits) {
-        (true, true) => (l.waiting_on_screen, l.question_on_screen, l.soft),
-        (true, false) => (l.strong, l.question_on_screen, l.soft),
+        (true, true) => (
+            l.waiting_on_screen,
+            l.question_on_screen,
+            l.detail_on_screen,
+        ),
+        (true, false) => (l.strong_on_screen, l.question_on_screen, l.detail_on_screen),
         (false, true) => (l.strong, l.soft, l.quiet),
         (false, false) => (l.soft, l.soft, l.quiet),
     };
     let icon_tone = match section {
         Section::NeedsYou => l.waits,
         Section::Running => l.runs,
-        _ => tone(l.quiet),
+        _ => l.rest,
     };
     let step = if entry.delegate { STEP } else { 0. };
     // A muted terminal keeps room for its mark at the title's end.
