@@ -10,6 +10,7 @@ use std::{
     ops::Range,
     sync::atomic::{AtomicU64, Ordering},
 };
+use unicode_segmentation::GraphemeCursor;
 
 /// The most of one terminal's text a read keeps: its newest 512 KiB, some 6,000 lines of
 /// output. A terminal can hold about 64 MiB, and one search reads every terminal of every
@@ -118,7 +119,17 @@ impl Line {
                 .min(back(chars.len(), FIT - 1))
                 .max(indent)
         };
-        while first > indent && first < match_char && chars[first].1.is_whitespace() {
+        // A cut starts on a whole character as a person sees one (not inside an emoji
+        // sequence), and not on a blank.
+        let whole = |i: usize| {
+            GraphemeCursor::new(chars[i].0, line.len(), true)
+                .is_boundary(line, 0)
+                .unwrap_or(true)
+        };
+        while first > indent
+            && first < match_char
+            && (chars[first].1.is_whitespace() || !whole(first))
+        {
             first += 1;
         }
         let cut = first > indent;
@@ -225,6 +236,13 @@ mod tests {
             .unwrap()
             .0;
         assert_eq!(line, format!("…{}{needle}", "日".repeat(4)));
+        // A cut doesn't split an emoji sequence.
+        let emoji = format!(
+            "{}👩\u{200D}💻 checks: timeout on every retry",
+            "x".repeat(40)
+        );
+        let line = found(&emoji, "timeout").unwrap().0;
+        assert_eq!(line, "…checks: timeout on every retry");
         // Accented letters take one cell, so this line fits.
         let accents = "WARN café café café café needle";
         assert_eq!(found(accents, "needle").unwrap().0, accents);
