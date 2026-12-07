@@ -207,6 +207,7 @@ mod tests {
                 bell: false,
                 shown: true,
                 muted: false,
+                background: false,
                 word: None,
                 section: Section::Done,
             },

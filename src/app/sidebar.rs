@@ -676,12 +676,12 @@ fn frame(s: &Workspace, panel: El, inset: f32) -> El {
 
 /// The list by state: no title and no find field (Ctrl K finds), its sections from the top and
 /// the machines pinned at the foot. When the sections don't fit, Needs you stays at the top
-/// and a folded Running, with the terminal on screen, above the machines; the sections between
+/// and a folded Running and Background, with the terminal on screen, above the machines; the sections between
 /// them scroll, the view ending on its last whole line at least 12 pt above Running, and a
 /// slim thumb in the gutter shows the share in view. Where not a line of them would fit, as
 /// with many questions in a short window, the whole list scrolls.
 fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    use super::terminal_list::{INSET, gutter, list};
+    use super::terminal_list::{INSET, gutter, list, unfolded};
     let (mut sections, machines) = list(s, std::time::Instant::now());
     let width = s.sidebar.width();
     let gutter = gutter(width);
@@ -701,21 +701,22 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     };
     let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
     let overflow = room.filter(|room| total > room + 0.5);
-    // Needs you at the top and a folded Running above the machines stay put while the
-    // sections between them scroll, as long as a line of those still fits.
+    // Needs you at the top and the folded sections at the end, Running and Background, above
+    // the machines stay put while the sections between them scroll, as long as a line of those
+    // still fits.
     let pinned = overflow.and_then(|room| {
         let top = sections
             .first()
             .is_some_and(|d| d.section == Section::NeedsYou);
-        let dock = !s.settings.running_unfolded
-            && sections.len() > usize::from(top)
-            && sections
-                .last()
-                .is_some_and(|d| d.section == Section::Running);
-        let middle = &sections[usize::from(top)..sections.len() - usize::from(dock)];
+        let dock = sections[usize::from(top)..]
+            .iter()
+            .rev()
+            .take_while(|d| unfolded(s, d.section) == Some(false))
+            .count();
+        let middle = &sections[usize::from(top)..sections.len() - dock];
         let held: f32 = sections[..usize::from(top)]
             .iter()
-            .chain(&sections[sections.len() - usize::from(dock)..])
+            .chain(&sections[sections.len() - dock..])
             .map(|d| d.height)
             .sum();
         let limit = room - held - 12.;
@@ -734,10 +735,10 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let (top, dock, viewport) = match pinned {
         Some((top, dock, end)) => (
             top.then(|| sections.remove(0)),
-            dock.then(|| sections.pop()).flatten(),
+            sections.split_off(sections.len() - dock),
             Some(end),
         ),
-        None => (None, None, overflow),
+        None => (None, Vec::new(), overflow),
     };
     let above = top.as_ref().map_or(0., |d| d.height);
     if let Some(top) = top {
@@ -769,8 +770,9 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     if pinned.is_some() {
         body = body.child(el().grow(1.));
     }
-    if let Some(dock) = dock {
-        body = body.child(col().key("sidebar-dock").px(gutter).child(dock.el));
+    if !dock.is_empty() {
+        let docked = dock.into_iter().fold(col(), |c, d| c.child(d.el));
+        body = body.child(col().key("sidebar-dock").px(gutter).child(docked));
     }
     if viewport.is_some() {
         body = body.child(
