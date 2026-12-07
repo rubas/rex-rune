@@ -24,7 +24,10 @@ use super::{
     workspace::Workspace,
 };
 use super::{navigation::Visit, workspace::HostId};
-use rex_rune::connection::{HostCommand, activity::TerminalProgress};
+use rex_rune::{
+    connection::{HostCommand, activity::TerminalProgress},
+    ports::HostLocality,
+};
 use rune::{Cursor, El, Link, LinkPaint, PointerButton, TextStyle, Tx, col, el, row, text};
 use std::{borrow::Cow, collections::HashSet, time::Instant};
 
@@ -522,13 +525,14 @@ fn delegates_link(
     })
 }
 
-/// A machine: its icon, its name, how many terminals it has, and a plus for a new session
-/// there on the column of Running's chevron; Retry in the plus's place while it is offline.
+/// A machine: its icon (a monitor for this one, on a local socket, a server for the others),
+/// its name, how many terminals it has, and a plus for a new session there on the column of
+/// Running's chevron; Retry in the plus's place while it is offline.
 fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
     let l = list_inks();
     let config = &s.settings.hosts[index];
     let connected = s.hosts[index].model.connected;
-    let icon = if config.endpoint.starts_with("unix://") {
+    let icon = if HostLocality::from_endpoint(&config.endpoint) == HostLocality::Local {
         &lucide::MONITOR
     } else {
         &lucide::SERVER
