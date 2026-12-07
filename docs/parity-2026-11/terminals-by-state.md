@@ -44,7 +44,8 @@ glyph, age or activity word: the section and the tone say the state.
 A terminal that another terminal's agent opened is that agent's helper. Helpers fold into the
 agent at the root of their chain, which takes the family's newest place and shows `+N`
 after its title; the count lists them under it, and folds them again. The helper on screen
-stays in sight under its agent and leaves the count. Terminals of one repository sit under
+stays in sight under its agent and leaves the count. Under Needs you nothing folds, since
+each terminal there waits for the person with its own question. Terminals of one repository sit under
 its name at the place of its newest; a repository with only one terminal in the section
 follows that title as a quiet suffix instead. `terminal_rows.rs` holds this arrangement as a
 pure function of a section's rows.
@@ -68,7 +69,9 @@ Under the terminals, pinned to the sidebar's foot while the list scrolls above i
 lists every host with how many terminals it lists, a + that starts a session there, and
 Retry while it is offline. When the sections don't fit, Needs you stays at the top and a
 folded Running above Machines, and only the sections between them scroll; the view ends on
-its last whole line. When not one of those lines would fit, the whole list scrolls instead. Add host leaves the foot, as hosts are added in Settings. An
+its last whole line. When not one of those lines would fit, the whole list scrolls instead.
+A pinned Running that the person opens joins the scrolling sections at their end, and its
+header scrolls toward the middle of the view, as far as the list's end allows. Add host leaves the foot, as hosts are added in Settings. An
 offline host's terminals are left out, because what it said before it dropped is old news.
 The list reads every host's layouts, collapsed or not, since it has no host groups to
 collapse.
@@ -163,10 +166,12 @@ Background, the last section.
   folded it still shows the terminal on screen, and the choice is saved as
   `background_unfolded`. Unfolded, its rows are the list's one-line rows, with soft titles
   like Done and Idle, helpers folded and repositories grouped, newest change first. When the
-  list doesn't fit, a folded Background stays above Machines with a folded Running over it.
+  list doesn't fit, a folded Background stays above Machines with a folded Running over it;
+  open, it scrolls with the rest, and so does Running above it. Opened from there, its header
+  scrolls toward the middle of the view, as Running's does.
 - A background terminal that needs the person (a question, an approval, a sign-in, input, an
-  error, a failed progress report or an unseen bell) stays in Needs you, with " · Background"
-  after its model and machine, in their quiet tone, so nothing that waits on the person hides.
+  error, a failed progress report or an unseen bell) stays in Needs you, with "Background · "
+  before its model and machine, in their quiet tone, so nothing that waits on the person hides.
   Running, Paused, Idle and Done background terminals stay in Background.
 - A tab's menu has Move to Background, after the moves within its session. It sends
   `session.transfer_window`, the transfer a drop onto a session row sends, to the host's first
@@ -189,8 +194,9 @@ Background, the last section.
   and Move to Background picks the first in Rex's order.
 - **Paused stays in Background.** What needs the person is a question, an approval, a
   sign-in, input or an error; a paused progress report is none of these.
-- **The tag ends the details.** It reads as a place, after the machine, and leaves the
-  title its room; the details give way at 60% of the row like any long machine name.
+- **The tag leads the details.** It reads as a place and leaves the title its room. The
+  details give way at 60% of the row from their end, so a long machine name is cut before
+  the tag.
 - **Move back remembers per window.** The window records the last session selected on each
   host other than a background one, starting with the one it reopens there; without one it
   picks the host's first other session, and with none, Move back is off.
@@ -230,8 +236,8 @@ In every palette a soft title sits between its details and an `INK` title.
   reports, facts from the program in front and from one that left, and programs coming and
   going.
 - `terminal_rows.rs`: chains folding into their root at the family's newest place, the helper
-  on screen, an opened agent, an opener outside the section or in a circle, and repositories
-  grouping or naming a lone terminal.
+  on screen, an opened agent, an opener outside the section or in a circle, Needs you keeping
+  every helper on its own row, and repositories grouping or naming a lone terminal.
 - `connection/tests.rs`: facts hold while their program is in front or under it, drop when
   it leaves, and are never a status.
 - `settings_tests.rs`: the By state segment picks the position and opens the sidebar;

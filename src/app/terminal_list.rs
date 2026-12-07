@@ -212,6 +212,7 @@ fn fold_header(key: String, section: Section, unfolded: bool) -> El {
     } else {
         format!("Show {name} terminals")
     };
+    let reveal = key.clone();
     header(key, section.label(), quiet())
         .role("button")
         .label(action)
@@ -227,9 +228,16 @@ fn fold_header(key: String, section: Section, unfolded: bool) -> El {
                 &mut s.settings.running_unfolded
             };
             *open = !*open;
+            let opened = *open;
             s.save();
             s.relist();
             tx.blur();
+            // Opened from its pinned place, it joins the scrolling sections at their end: its
+            // header comes to the middle, with its first rows under it, or the list's end
+            // shows when the section is shorter than that.
+            if opened {
+                tx.scroll_center_in("sidebar-list", reveal.clone());
+            }
         })
         .child(end_box(glyph(
             if unfolded { &DOWN } else { &RIGHT },
@@ -302,10 +310,11 @@ fn terminal_row(
         .to_lowercase()
         .contains(&format!("@{}:", machine.to_lowercase()));
     let detail = [
+        // A background terminal that needs the person says where it comes from, first, so a
+        // long machine name gives way before it.
+        (t.background && section != Section::Background).then_some(Section::Background.label()),
         t.facts.model.as_deref(),
         (Some(host) != main && !named).then_some(machine.as_str()),
-        // A background terminal that needs the person says where it comes from.
-        (t.background && section != Section::Background).then_some(Section::Background.label()),
     ]
     .into_iter()
     .flatten()
@@ -823,6 +832,7 @@ impl Workspace {
                     .collect();
                 let parts = arrange(
                     &rows,
+                    section != Section::NeedsYou,
                     |l| self.tab_in_front(l.host, &l.terminal.session, &l.terminal.window),
                     |l| {
                         self.helpers_open

@@ -909,6 +909,18 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
         rect(&rt, "detail")
     );
     assert!(rect(&rt, "name")[2] >= 30., "{:?}", rect(&rt, "name"));
+    // Under Needs you, a helper keeps its own row and its question.
+    rt.update(|ws, _| report(ws, 0, "third-0-0", fact("opener", "other-0-1", 7)));
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.hosts[0].model.facts("third-0-0").opener.as_deref(),
+        Some("other-0-1")
+    );
+    for (s, i) in [("third", 0), ("other", 0)] {
+        let row = format!("0:{}", window_id(s, i));
+        assert!(has(&rt, &format!("terminal-question:{row}")), "{row}");
+        assert!(!has(&rt, &format!("terminal-helpers:{row}")), "{row}");
+    }
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -929,6 +941,40 @@ fn a_long_list_pins_needs_you_and_running_while_a_line_between_them_fits() {
         (false, false),
         "too short: the whole list scrolls"
     );
+
+    // Opened from its pinned place, a Running taller than the view shows its header, not
+    // its end.
+    let (mut ws, _rx, base) = by_state();
+    for (i, block) in ["s-0-0", "s-1-0", "other-1-0"].into_iter().enumerate() {
+        record(
+            &mut ws,
+            1,
+            block,
+            (ProgramState::Working, "Building"),
+            base,
+            10 + i as u64,
+        );
+    }
+    ws.track_activity(1);
+    let mut rt = runtime_at(ws, (1024., 400.));
+    settle(&mut rt);
+    assert!(has(&rt, "sidebar-dock"));
+    click(&mut rt, "terminal-section-header:running");
+    settle(&mut rt);
+    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
+    let (view, header) = (
+        rect("sidebar-list"),
+        rect("terminal-section-header:running"),
+    );
+    assert!(
+        rect("terminal-section:running")[3] > view[3],
+        "Running is taller than the view"
+    );
+    assert!(
+        header[1] >= view[1] && header[1] + header[3] <= view[1] + view[3],
+        "{header:?} in {view:?}"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]
@@ -1167,6 +1213,7 @@ fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
     assert!(ids(Section::NeedsYou).contains(&(0, window_id("third", 0))));
     assert!(!ids(Section::Running).contains(&(0, window_id("third", 1))));
 
+    report(&mut ws, 0, "third-0-0", fact("model", "opus", 7));
     let mut rt = runtime_at(ws, (1024., 1200.));
     settle(&mut rt);
     let top = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key)[1];
@@ -1182,11 +1229,11 @@ fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
     // Folded: its header alone.
     let run = format!("terminal:0:third:{}", window_id("third", 1));
     assert!(!has(&rt, &run));
-    // What needs the person says where it runs, after its machine, and asks its question.
+    // What needs the person says where it runs, before its model, and asks its question.
     let question = format!("0:{}", window_id("third", 0));
     assert_eq!(
         element_text(&rt, &format!("terminal-detail:{question}")),
-        ["Background"]
+        ["Background · opus"]
     );
     assert_eq!(
         element_text(&rt, &format!("terminal-question:{question}")),

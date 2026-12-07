@@ -43,15 +43,21 @@ pub enum Part {
     Repo { name: String, entries: Vec<Entry> },
 }
 
-/// A section's `rows` (newest first) as the list shows them. `on_screen` is the terminal on
-/// screen, which stays in sight under its agent; `open` an agent whose helpers the person
-/// listed.
+/// A section's `rows` (newest first) as the list shows them. Helpers fold into their agent
+/// when `fold`; Needs you doesn't, since each of its terminals waits for the person. `on_screen`
+/// is the terminal on screen, which stays in sight under its agent; `open` an agent whose
+/// helpers the person listed.
 pub fn arrange(
     rows: &[Listed],
+    fold: bool,
     on_screen: impl Fn(&Listed) -> bool,
     open: impl Fn(&Listed) -> bool,
 ) -> Vec<Part> {
-    let families = families(rows);
+    let families = if fold {
+        families(rows)
+    } else {
+        (0..rows.len()).map(|i| (i, Vec::new())).collect()
+    };
     // Families by repository, each repository at its newest family's place.
     let mut groups: Vec<(Option<&str>, Vec<Family>)> = Vec::new();
     for (root, members) in families {
@@ -220,6 +226,7 @@ mod tests {
     fn shown(rows: &[Listed], on_screen: &str, open: &str) -> Vec<Part> {
         arrange(
             rows,
+            true,
             |l| l.terminal.session == on_screen,
             |l| l.terminal.session == open,
         )
@@ -261,6 +268,18 @@ mod tests {
         // Every row is listed once, with the folded ones under their agent.
         let all: Vec<usize> = order(&shown(&rows, "", "c")).map(|e| e.index).collect();
         assert_eq!(all, [3, 0, 2, 1]);
+    }
+
+    #[test]
+    fn under_needs_you_every_helper_keeps_its_own_row() {
+        let rows = [row("a", None, Some("b")), row("b", None, None)];
+        assert_eq!(
+            arrange(&rows, false, |_| false, |_| false),
+            [
+                Part::Alone(vec![entry(0, 0, Helpers::None, None)]),
+                Part::Alone(vec![entry(1, 0, Helpers::None, None)]),
+            ]
+        );
     }
 
     #[test]
