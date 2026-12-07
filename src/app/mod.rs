@@ -287,7 +287,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
 }
 
 fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
-    let appearance_changed = s.system_appearance(tx);
+    let appearance_changed = s.system_appearance(tx) | s.theme_files_changed(tx);
     let now = std::time::Instant::now();
     s.sync_option_layout();
     if s.option_choice && s.panel.is_none() && tx.focused().is_none() {
