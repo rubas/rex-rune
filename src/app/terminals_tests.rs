@@ -165,8 +165,9 @@ fn every_tab_of_every_session_in_server_order_with_its_name_folder_and_program()
     assert_eq!(build.name, "Build");
     assert_eq!(build.folder.as_deref(), Some("…/a/long/folder/name"));
     assert_eq!(build.program.name.as_deref(), Some("cargo"));
+    // A tab with nothing but the server's name for it takes its session's.
     let quiet = find(&terminals, "other", 0);
-    assert_eq!(quiet.name, "Window 0000abc0");
+    assert_eq!(quiet.name, "other-label");
     assert_eq!(
         (quiet.folder.as_ref(), quiet.program.name.as_ref()),
         (None, None)
@@ -179,6 +180,23 @@ fn every_tab_of_every_session_in_server_order_with_its_name_folder_and_program()
     // A session whose layout is unknown has no terminals to show yet.
     ws.hosts[1].model.views.remove("other");
     assert_eq!(ws.terminals(1, Instant::now()).len(), 4);
+}
+
+#[test]
+fn a_row_never_takes_the_servers_default_window_name() {
+    let (mut ws, _rx) = fixture();
+    // Tab 0 of "s" keeps the server's "Window 0000abc0"; its session has a name of its own,
+    // and the title its pane last had is stale: its program has gone.
+    ws.hosts[0].model.sessions[0].label = "harbor-12-glare".into();
+    let front = panes("s", 0).pop().unwrap();
+    report(&mut ws, 0, &front, title("cargo build"));
+    ws.hosts[0].model.foreground.insert(front.clone(), vec![99]);
+    let terminals = ws.terminals(0, Instant::now());
+    assert_eq!(find(&terminals, "s", 0).name, "harbor-12-glare");
+    // Once its agent names its work, that is the row's title.
+    report(&mut ws, 0, &front, fact("title", "Fix the glare", 99));
+    let terminals = ws.terminals(0, Instant::now());
+    assert_eq!(find(&terminals, "s", 0).name, "Fix the glare");
 }
 
 #[test]
@@ -392,10 +410,9 @@ fn check(ws: &Workspace, run: usize) {
             assert_eq!(t.window, window_id(session, i), "run {run}");
             let front = panes(session, i).pop().unwrap();
             let front = &front;
-            let name = match (i, model.title(front)) {
-                (0, Some(title)) => title.to_owned(),
-                (0, None) => format!("Window 0000abc{i}"),
-                _ => "Build".into(),
+            let own = match (i, model.title(front)) {
+                (0, title) => title.map(str::to_owned),
+                _ => Some("Build".to_owned()),
             };
             // Facts only from the program in front now, or one it runs under; they say
             // nothing about the state.
@@ -409,17 +426,22 @@ fn check(ws: &Workspace, run: usize) {
             };
             assert_eq!(t.facts.model, live("model"), "run {run}");
             assert_eq!(t.facts.title, live("title"), "run {run}");
-            let name = match live("title") {
-                Some(task)
-                    if crate::app::terminals::stands_in(
-                        &name,
-                        i == 0,
-                        live("model").as_deref(),
-                    ) =>
+            // The server's default name for tab 0 never shows.
+            let name = match (own, live("title")) {
+                (Some(own), Some(task))
+                    if crate::app::terminals::stands_in(&own, i == 0, live("model").as_deref()) =>
                 {
                     task
                 }
-                _ => name,
+                (Some(own), _) => own,
+                (None, Some(task)) => task,
+                (None, None) => model
+                    .sessions
+                    .iter()
+                    .find(|s| s.session_id == session)
+                    .unwrap()
+                    .label
+                    .clone(),
             };
             assert_eq!(t.name, name, "run {run}");
             assert_eq!(t.folder, model.directory_of(front), "run {run}");
