@@ -935,16 +935,33 @@ fn a_long_list_pins_needs_you_and_running_while_a_line_between_them_fits() {
         "too short: the whole list scrolls"
     );
 
-    // Opened from its pinned place, Running scrolls into sight in the list.
-    let (ws, _rx, _base) = by_state();
-    let mut rt = runtime_at(ws, (1024., 600.));
+    // Opened from its pinned place, a Running taller than the view shows its header, not
+    // its end.
+    let (mut ws, _rx, base) = by_state();
+    for (i, block) in ["s-0-0", "s-1-0", "other-1-0"].into_iter().enumerate() {
+        record(
+            &mut ws,
+            1,
+            block,
+            (ProgramState::Working, "Building"),
+            base,
+            10 + i as u64,
+        );
+    }
+    ws.track_activity(1);
+    let mut rt = runtime_at(ws, (1024., 400.));
     settle(&mut rt);
+    assert!(has(&rt, "sidebar-dock"));
     click(&mut rt, "terminal-section-header:running");
     settle(&mut rt);
     let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
     let (view, header) = (
         rect("sidebar-list"),
         rect("terminal-section-header:running"),
+    );
+    assert!(
+        rect("terminal-section:running")[3] > view[3],
+        "Running is taller than the view"
     );
     assert!(
         header[1] >= view[1] && header[1] + header[3] <= view[1] + view[3],
