@@ -337,10 +337,11 @@ Turning the switch off returns to your manual **Theme** without forgetting eithe
 `~/.config/rex-rune/themes/` on Linux. `REX_CONFIG_DIR` changes the default
 configuration folder; `--config <path>` uses the `themes/` folder beside that
 specific settings file. When the file of a theme you chose changes, the open
-window takes it at once, and so do terminals on **Follow chrome**. A file
-that is still being written or can't be read keeps the theme it gave last.
-This needs `themes/` to exist when the app starts. Reopen the picker to see
-files you added. It shows custom files first and installed Ghostty themes
+window takes it at once, and so do terminals on **Follow chrome**. A change
+that leaves the file unreadable, such as a write still in progress, keeps the
+theme the file gave last. This needs `themes/` to exist when the app starts,
+and an edit to the target of a file that links elsewhere applies on the next
+launch. Reopen the picker to see files you added. It shows custom files first and installed Ghostty themes
 last. Ghostty files listed in the **Ghostty** group do not need to be copied
 to the custom folder.
 

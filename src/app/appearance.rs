@@ -64,8 +64,9 @@ impl ThemeWatch {
             Config::default().with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
         let watcher = RecommendedWatcher::new(
             move |_| {
-                mark.store(true, Ordering::Release);
-                wake();
+                if !mark.swap(true, Ordering::AcqRel) {
+                    wake();
+                }
             },
             config,
         )
