@@ -207,6 +207,9 @@ pub struct Workspace {
     pub unseen_done: HashSet<(HostId, String)>,
     /// Tabs whose programs rang the bell while the user wasn't looking; they show "Bell".
     pub unseen_bells: HashSet<(HostId, String)>,
+    /// The session last in front on each host that isn't its background session, by endpoint:
+    /// where Move back takes a background tab.
+    pub last_sessions: HashMap<String, String>,
     /// When the next terminal that stopped running leaves the list's Running section.
     pub running_hold_ends: Option<std::time::Instant>,
     /// The person's terminal while the sidebar lists terminals by state.
@@ -450,6 +453,7 @@ impl Workspace {
             activity_times: HashMap::new(),
             unseen_done: HashSet::new(),
             unseen_bells: HashSet::new(),
+            last_sessions: HashMap::new(),
             running_hold_ends: None,
             screen_terminal: None,
             activity_epochs: HashMap::new(),
@@ -820,10 +824,16 @@ impl Workspace {
             .get(&self.settings.hosts[index].endpoint)
             != model.selected.as_ref();
         if let Some(selected) = &model.selected {
-            self.settings.sessions.insert(
-                self.settings.hosts[index].endpoint.clone(),
-                selected.clone(),
-            );
+            let endpoint = &self.settings.hosts[index].endpoint;
+            self.settings
+                .sessions
+                .insert(endpoint.clone(), selected.clone());
+            if model.sessions.iter().any(|s| s.session_id == *selected)
+                && !super::terminals::in_background(&model, selected)
+            {
+                self.last_sessions
+                    .insert(endpoint.clone(), selected.clone());
+            }
         }
         if model.theme_declared {
             self.note_theme_declared();

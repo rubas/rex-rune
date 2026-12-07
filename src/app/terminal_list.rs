@@ -1,8 +1,10 @@
 //! The sidebar's list by state (By state tab position): every terminal of every connected
-//! host in sections, Needs you, Done, Idle, Paused and Running, each newest change first and
-//! two lines a terminal; Running folds to the terminal on screen. Under the list, pinned, the
-//! machines with a count and a plus each. The list orders itself, so its rows are not drag
-//! handles. Its find field finds terminals.
+//! host in sections, Needs you, Done, Idle, Paused, Running and Background, each newest change
+//! first and two lines a terminal. Running and Background fold to the terminal on screen.
+//! Background holds the terminals of the hosts' background sessions; one of them that needs the
+//! person sits in Needs you, tagged Background. Under the list, pinned, the machines with a
+//! count and a plus each. The list orders itself, so its rows are not drag handles. Its find
+//! field finds terminals.
 use super::{
     activity_list::{Presentation, elapsed},
     matching,
@@ -16,8 +18,8 @@ use super::{
 };
 use super::{navigation::Visit, workspace::HostId};
 use rex_rune::connection::{HostCommand, activity::TerminalProgress};
-use rune::{Cursor, El, PointerButton, Tx, col, el, row, text};
-use std::{borrow::Cow, time::Instant};
+use rune::{Cursor, El, PointerButton, Span, Tx, col, el, row, text};
+use std::{borrow::Cow, ops::Range, time::Instant};
 
 /// Rows in points: a terminal's two lines sit 17 pt apart, baseline to baseline, and 27.5 pt
 /// run from its last baseline to the next title's capitals.
@@ -40,6 +42,7 @@ fn key(section: Section) -> &'static str {
         Section::Running => "running",
         Section::Paused => "paused",
         Section::Done => "done",
+        Section::Background => "background",
     }
 }
 
@@ -57,10 +60,9 @@ pub fn list(s: &Workspace, now: Instant) -> (El, f32, El) {
         let mut group = col()
             .key(format!("terminal-section:{}", key(section)))
             .gap(TERMINAL_GAP)
-            .child(if section == Section::Running {
-                running_header(header_key, s.settings.running_unfolded)
-            } else {
-                header(header_key, section.label())
+            .child(match unfolded(s, section) {
+                Some(open) => fold_header(header_key, section, open),
+                None => header(header_key, section.label()),
             });
         height += HEADER_ROW;
         for listed in rows.iter().filter(|l| s.row_shown(section, l)) {
@@ -88,13 +90,23 @@ fn header(key: String, label: &str) -> El {
     header_row(key).child(group_label(label).grow(1.).shrink())
 }
 
-/// Running's header, a button that folds and unfolds the section, with a chevron after its
-/// name that says which. The choice is saved with the window's settings.
-fn running_header(key: String, unfolded: bool) -> El {
+/// Whether a section that folds, Running or Background, is open; `None` for the others.
+fn unfolded(s: &Workspace, section: Section) -> Option<bool> {
+    match section {
+        Section::Running => Some(s.settings.running_unfolded),
+        Section::Background => Some(s.settings.background_unfolded),
+        _ => None,
+    }
+}
+
+/// The header of a section that folds: a button with a chevron after its name that says
+/// which. The choice is saved with the window's settings.
+fn fold_header(key: String, section: Section, unfolded: bool) -> El {
+    let name = section.label().to_lowercase();
     let action = if unfolded {
-        "Hide running terminals"
+        format!("Hide {name} terminals")
     } else {
-        "Show running terminals"
+        format!("Show {name} terminals")
     };
     header_row(key)
         .role("button")
@@ -107,8 +119,13 @@ fn running_header(key: String, unfolded: bool) -> El {
         .hover_group()
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
-        .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
-            s.settings.running_unfolded = !s.settings.running_unfolded;
+        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+            let open = if section == Section::Background {
+                &mut s.settings.background_unfolded
+            } else {
+                &mut s.settings.running_unfolded
+            };
+            *open = !*open;
             s.save();
             tx.blur();
         })
@@ -120,7 +137,7 @@ fn running_header(key: String, unfolded: bool) -> El {
                 .center_y()
                 // No gap: the glyph's own side bearing sets it 6 pt from the capitals.
                 .child(
-                    group_label(Section::Running.label())
+                    group_label(section.label())
                         .shrink()
                         .group_color(rgb(ink())),
                 )
@@ -188,12 +205,19 @@ fn terminal_row(s: &Workspace, listed: &Listed, section: Section) -> El {
         first = first.child(muted_mark(&t.window));
     }
     let machine = &s.settings.hosts[host].label;
-    let said = said(machine, t);
+    let (said, tag) = said(machine, t, section);
     let second = row().h(13.).center_y().child(
         text(said.clone())
             .key(format!("terminal-line2:{id}"))
             .font(ui(11.))
             .color(rgb(line))
+            // Quiet only off the row on screen, whose fill quiet text misses 4.5:1 on.
+            .spans(
+                tag.filter(|_| !active)
+                    .map(|r| Span::new(r.start, r.end).color(rgb(quiet())))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            )
             .truncate()
             .help_when_truncated(said)
             .grow(1.)
@@ -371,13 +395,24 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
     }
 }
 
-/// A terminal's second line: its machine, then the first line of its program's message, which
-/// can run to several lines and whose first says what it is about.
-fn said(machine: &str, t: &Terminal) -> String {
-    match t.message.as_deref().and_then(|m| m.lines().next()) {
-        Some(message) => format!("{machine} · {message}"),
-        None => machine.to_owned(),
+/// A terminal's second line: its machine; Background, quiet, for a background terminal that
+/// sits in another section; then the first line of its program's message, which can run to
+/// several lines and whose first says what it is about. Returns the line and its tag's bytes.
+fn said(machine: &str, t: &Terminal, section: Section) -> (String, Option<Range<usize>>) {
+    let mut line = machine.to_owned();
+    let mut tag = None;
+    if t.background && section != Section::Background {
+        // One quiet unit with the dot before it, so it reads as part of the place.
+        let start = line.len();
+        line.push_str(" · ");
+        line.push_str(Section::Background.label());
+        tag = Some(start..line.len());
     }
+    if let Some(message) = t.message.as_deref().and_then(|m| m.lines().next()) {
+        line.push_str(" · ");
+        line.push_str(message);
+    }
+    (line, tag)
 }
 
 /// The word a terminal shows under its section: under Paused, only how far along it got.
@@ -439,7 +474,7 @@ impl Workspace {
             .into_iter()
             .flat_map(|(section, rows)| rows.into_iter().map(move |listed| (section, listed)))
             .filter_map(|(section, Listed { host, terminal: t })| {
-                let place = said(&self.settings.hosts[host].label, &t);
+                let (place, _) = said(&self.settings.hosts[host].label, &t, section);
                 let (word, tone) = word_under(section, &t).unzip();
                 let id = self.hosts[host].id;
                 let mut entry = Entry::new(
@@ -519,15 +554,41 @@ impl ScreenTerminal {
 
 impl Workspace {
     /// Whether the list shows `listed` under `section`: every row, except that a folded
-    /// Running shows only the terminal on screen, so the list never loses it.
+    /// section shows only the terminal on screen, so the list never loses it.
     fn row_shown(&self, section: Section, listed: &Listed) -> bool {
-        section != Section::Running
-            || self.settings.running_unfolded
+        unfolded(self, section) != Some(false)
             || self.tab_in_front(
                 listed.host,
                 &listed.terminal.session,
                 &listed.terminal.window,
             )
+    }
+
+    /// `row`'s tab in another session of its host, where a move took it.
+    fn moved_to(&self, row: &Row) -> Option<Row> {
+        let model = &self.hosts[self.host_index(row.host)?].model;
+        let (session, _) = model.views.iter().find(|(session, view)| {
+            **session != row.session
+                && view
+                    .windows
+                    .iter()
+                    .any(|w| w.window_id.as_deref() == Some(row.window.as_str()))
+        })?;
+        Some(Row {
+            host: row.host,
+            session: session.clone(),
+            window: row.window.clone(),
+        })
+    }
+
+    /// Where the screen goes when `at` leaves its place in the list: the row below it, else
+    /// the row above.
+    pub(super) fn row_after(&self, at: &Row) -> Option<Row> {
+        let rows = self.shown_rows(Instant::now());
+        let i = rows.iter().position(|r| r == at)?;
+        rows.get(i + 1)
+            .or_else(|| rows.get(i.checked_sub(1)?))
+            .cloned()
     }
 
     /// The list's rows in the order it shows them.
@@ -623,9 +684,17 @@ impl Workspace {
                     }
                 }
                 // Nothing on screen: the person's terminal stays theirs until its host says
-                // it closed and the list has a row to go to. A navigation refused because its
-                // terminal closed can arrive before the layout that shows the close.
-                None if aim.is_none() => return,
+                // it closed and the list has a row to go to, or lists it in another session,
+                // where it follows it. A navigation refused because its terminal closed can
+                // arrive before the layout that shows the close.
+                None if aim.is_none() => {
+                    if let Some(moved) = self.moved_to(&last.at)
+                        && let Some(index) = self.host_index(moved.host)
+                    {
+                        self.select_window(index, moved.session, moved.window, tx);
+                    }
+                    return;
+                }
                 _ => {}
             }
         }

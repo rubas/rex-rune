@@ -121,6 +121,8 @@ impl Intent {
                 TabAction::MoveRight => ("client.tab.move", json!({"direction":"right"})),
                 // A new tab in the target's session, which the shortcut's may not be.
                 TabAction::New => return None,
+                // The list by state's own moves, which no shortcut names.
+                TabAction::ToBackground | TabAction::MoveBack => return None,
                 TabAction::CloseOthers => ("client.tab.close_others", Value::Null),
                 TabAction::Close => ("client.tab.close", Value::Null),
             },

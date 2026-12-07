@@ -243,6 +243,9 @@ pub struct Settings {
     /// The list by state shows every Running terminal, not only the one on screen.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub running_unfolded: bool,
+    /// The list by state shows every Background terminal, not only the one on screen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub background_unfolded: bool,
     pub pane_density: PaneDensity,
     pub pane_header: PaneHeader,
     pub pane_padding: f32,
@@ -328,6 +331,7 @@ impl Default for Settings {
             vertical_tabs: false,
             tabs_by_state: false,
             running_unfolded: false,
+            background_unfolded: false,
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),
             pane_padding: 8.,
