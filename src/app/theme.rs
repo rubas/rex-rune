@@ -103,7 +103,8 @@ pub struct ListInks {
     /// and 8:1 on the row on screen.
     pub strong: u32,
     /// Every other title, a question, the labels of sections and groups, the machines' names,
-    /// and the detail on the row on screen: halfway from `INK` to `MUTED`, at 8:1.
+    /// and the detail on the row on screen: halfway from `INK` to `MUTED`, at 8:1 on the
+    /// sidebar. As that detail it holds the detail's own floor, 5.5:1, on the row's fill.
     pub soft: u32,
     /// A terminal's detail, the machines' counts, and the icons of whatever neither waits nor
     /// runs: `MUTED` a step toward the sidebar, at 5.5:1.
@@ -788,6 +789,7 @@ mod tests {
                 &[fill],
             ),
             ("a question on screen", l.question_on_screen, 8., &[fill]),
+            ("the detail on screen", l.soft, 5.5, &[fill]),
             ("a rest icon on screen", l.quiet, 3.5, &[fill]),
             ("the waiting icon", l.waits.rail, 3.5, &[rail]),
             ("the waiting icon on hover", l.waits.hover, 3.5, &[hover]),
