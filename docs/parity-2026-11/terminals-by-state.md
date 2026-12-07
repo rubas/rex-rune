@@ -219,8 +219,9 @@ In every palette a soft title sits between its details and an `INK` title.
   programs report their state and their `rex-rune/` facts as OSC 7501, captured at 2x in six
   scenes (a normal day, a busy day that scrolls, Running open, a 200 pt sidebar, a helper on
   screen and a light palette) and measured against the climb's mock: every band of ink starts
-  and ends within 0.5 pt of the mock's height and left edge, and the busy day's thumb matches
-  to the pixel. Right edges differ by up to 2 pt, because Rune sets text without kerning and
+  and ends within 0.5 pt of the mock's height and left edge, and the busy day's thumb has the
+  mock's length and top, 1 pt further left so it keeps 2 pt from the sidebar's edge line,
+  which the mock doesn't draw. Right edges differ by up to 2 pt, because Rune sets text without kerning and
   Chromium kerns, and the light palette's quiet text is 3 to 4 steps a channel darker than
   the mock's (`#64686f` against `#676c72`).
 
