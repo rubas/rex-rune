@@ -210,9 +210,11 @@ fn running_header(key: String, unfolded: bool) -> El {
             s.save();
             s.relist();
             tx.blur();
-            // Opened from its pinned place, it joins the scrolling sections at their end.
+            // Opened from its pinned place, it joins the scrolling sections at their end: its
+            // header comes to the middle, with its first rows under it, or the list's end
+            // shows when the section is shorter than that.
             if s.settings.running_unfolded {
-                tx.scroll_into_view("terminal-section:running");
+                tx.scroll_center_in("sidebar-list", "terminal-section-header:running");
             }
         })
         .child(end_box(glyph(

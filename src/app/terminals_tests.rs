@@ -934,6 +934,23 @@ fn a_long_list_pins_needs_you_and_running_while_a_line_between_them_fits() {
         (false, false),
         "too short: the whole list scrolls"
     );
+
+    // Opened from its pinned place, Running scrolls into sight in the list.
+    let (ws, _rx, _base) = by_state();
+    let mut rt = runtime_at(ws, (1024., 600.));
+    settle(&mut rt);
+    click(&mut rt, "terminal-section-header:running");
+    settle(&mut rt);
+    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
+    let (view, header) = (
+        rect("sidebar-list"),
+        rect("terminal-section-header:running"),
+    );
+    assert!(
+        header[1] >= view[1] && header[1] + header[3] <= view[1] + view[3],
+        "{header:?} in {view:?}"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]

@@ -69,8 +69,8 @@ lists every host with how many terminals it lists, a + that starts a session the
 Retry while it is offline. When the sections don't fit, Needs you stays at the top and a
 folded Running above Machines, and only the sections between them scroll; the view ends on
 its last whole line. When not one of those lines would fit, the whole list scrolls instead.
-A pinned Running that the person opens joins the scrolling sections at their end and scrolls
-into view. Add host leaves the foot, as hosts are added in Settings. An
+A pinned Running that the person opens joins the scrolling sections at their end, and its
+header scrolls to the middle of the view, its first rows under it. Add host leaves the foot, as hosts are added in Settings. An
 offline host's terminals are left out, because what it said before it dropped is old news.
 The list reads every host's layouts, collapsed or not, since it has no host groups to
 collapse.
