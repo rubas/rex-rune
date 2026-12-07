@@ -18,6 +18,8 @@ pub enum Intent {
     Select(usize, String),
     Tab(String),
     ActivityTab(super::notify::NoteTarget),
+    /// A line Find a terminal found in what a terminal shows.
+    TerminalText(super::terminal_search::TextTarget),
     Port(super::ports::PortKey),
     /// A named client action shared with the shortcut dispatcher.
     ClientAction(&'static str, Value),
@@ -525,6 +527,8 @@ pub struct Panel {
     /// For `Form::EditHost` / `PanelKind::RemoveHost`: the host's `shared.id` when the panel
     /// opened, so a stale dialog cannot mutate a host whose shared link changed meanwhile.
     pub opened_shared_id: Option<String>,
+    /// Find a terminal's search of what terminals show, once it read them: the reads' id.
+    pub text_reads: Option<u64>,
 }
 
 impl Panel {
@@ -562,6 +566,7 @@ impl Panel {
             rename: None,
             save_shared: false,
             opened_shared_id: None,
+            text_reads: None,
         }
     }
     pub fn is_list(&self) -> bool {
@@ -596,6 +601,8 @@ pub struct Entry {
     pub activity: Option<super::activity_list::Presentation>,
     pub port: Option<super::ports::Presentation>,
     pub program_resume: Option<super::program_resume::Presentation>,
+    /// A line Find a terminal found in what a terminal shows, drawn as one.
+    pub text_match: Option<super::terminal_search::TextMatch>,
     /// The row's own identity across a rebuild, where the list has one (`Command.id`): a
     /// host wake that reorders the list finds the same row by this, not by its position.
     pub id: Option<std::borrow::Cow<'static, str>>,
@@ -641,6 +648,7 @@ impl Entry {
             activity: None,
             port: None,
             program_resume: None,
+            text_match: None,
             id: None,
             label: label.into(),
             highlights: Vec::new(),

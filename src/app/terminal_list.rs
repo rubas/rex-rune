@@ -20,7 +20,7 @@ use super::{
 use super::{navigation::Visit, workspace::HostId};
 use rex_rune::connection::{HostCommand, activity::TerminalProgress};
 use rune::{Cursor, El, PointerButton, TextStyle, Tx, col, el, row, text};
-use std::{borrow::Cow, time::Instant};
+use std::{borrow::Cow, collections::HashSet, time::Instant};
 
 /// The list's geometry in points. A terminal is a 24 pt row, 2 pt from the next, with its
 /// title's baseline 17 pt below its top; a question adds 16 pt lines under it. Text starts
@@ -696,24 +696,29 @@ impl Workspace {
     }
 
     /// The find field's rows, drawn as Activity rows: a terminal matches by its title, its
-    /// machine or its program's message.
+    /// machine or its program's message. Under them, the lines its search found in what the
+    /// terminals show ([`text_entries`](Workspace::text_entries)).
     pub fn terminal_entries(&self, query: &str) -> Vec<Entry> {
         let now = Instant::now();
-        let rows = self
+        let listed: Vec<(Section, Listed)> = self
             .terminals_by_state(now)
             .into_iter()
             .flat_map(|(section, rows)| rows.into_iter().map(move |listed| (section, listed)))
+            .collect();
+        let rows = listed
+            .iter()
             .filter_map(|(section, Listed { host, terminal: t })| {
-                let place = said(&self.settings.hosts[host].label, &t, section);
-                let (word, tone) = word_under(section, &t).unzip();
+                let (section, host) = (*section, *host);
+                let place = said(&self.settings.hosts[host].label, t, section);
+                let (word, tone) = word_under(section, t).unzip();
                 let id = self.hosts[host].id;
                 let mut entry = Entry::new(
-                    t.name,
+                    t.name.clone(),
                     word.unwrap_or_default(),
                     section.label(),
                     Intent::ActivityTab(NoteTarget {
                         host: id,
-                        session: t.session,
+                        session: t.session.clone(),
                         window: Some(t.window.clone()),
                     }),
                 );
@@ -728,7 +733,22 @@ impl Workspace {
                 Some((entry, key))
             })
             .collect();
-        matching::rank_in_groups(rows)
+        let mut entries = matching::rank_in_groups(rows);
+        // A terminal its name already lists gets no line of its own.
+        let named: HashSet<(HostId, &str)> = entries
+            .iter()
+            .filter_map(|e| match &e.action {
+                Intent::ActivityTab(t) => Some((t.host, t.window.as_deref()?)),
+                _ => None,
+            })
+            .collect();
+        let rest = listed
+            .iter()
+            .map(|(_, l)| l)
+            .filter(|l| !named.contains(&(self.hosts[l.host].id, l.terminal.window.as_str())));
+        let lines = self.text_entries(query, rest);
+        entries.extend(lines);
+        entries
     }
 }
 

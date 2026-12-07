@@ -70,6 +70,7 @@ mod term;
 mod terminal_list;
 mod terminal_page;
 mod terminal_rows;
+mod terminal_search;
 mod terminals;
 mod theme;
 mod title_row;
@@ -315,7 +316,9 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     let prompts_changed = s.poll_prompts(now, tx);
     let focus_history_changed = s.poll_focus_history(now, tx);
     let toolbar_changed = toolbar_reveal::poll(s, clock);
+    let find_changed = s.poll_pending_find(now, tx);
     let mut changed = s.poll_navigation(now, tx)
+        || find_changed
         || remote_changed
         || updates_changed
         || settings_changed
