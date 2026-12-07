@@ -70,7 +70,7 @@ fn a_terminal_under_the_limit_is_read_on_from_the_first_part() {
 }
 
 #[test]
-fn a_huge_terminal_is_read_from_where_its_newest_part_starts_without_its_cut_line() {
+fn a_huge_terminal_is_read_from_where_its_newest_part_starts() {
     let total = MAX_BYTES * 40;
     let next = advance(
         Step::Format,
@@ -85,19 +85,19 @@ fn a_huge_terminal_is_read_from_where_its_newest_part_starts_without_its_cut_lin
     let Next::Done(text) = next else {
         panic!("expected the text, got {next:?}")
     };
-    assert_eq!(text, &newest[cut.len()..]);
+    assert_eq!(text, &newest['\u{FFFD}'.len_utf8()..]);
 }
 
 #[test]
 fn a_line_longer_than_a_capped_read_keeps_its_end() {
     let total = MAX_BYTES * 3;
     let next = advance(Step::Format, Some(format_reply("start", Some((8, total)))));
-    let newest = format!("\u{FFFD}{}needle", "x".repeat(MAX_BYTES - 9));
+    let newest = format!("\u{FFFD}{}needle\n$ ", "x".repeat(MAX_BYTES - 12));
     let next = advance(step(next), Some(part(8, total, &newest, true)));
     let Next::Done(text) = next else {
         panic!("expected the text, got {next:?}")
     };
-    assert!(text.starts_with('x') && text.ends_with("needle"));
+    assert!(text.starts_with('x') && text.ends_with("needle\n$ "));
 }
 
 #[test]

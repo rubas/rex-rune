@@ -18,8 +18,8 @@ pub const MAX_BYTES: usize = 512 * 1024;
 /// How much of a long line a hit keeps before its match: enough to say what the match is
 /// part of, while the match stays near the start of a row that a long name leaves short.
 const BEFORE: usize = 12;
-/// About how many characters of its line the narrowest row shows, next to the widest name. A
-/// line whose match ends within them isn't cut.
+/// About how many cells of its line the narrowest row shows, next to the widest name. A line
+/// whose match ends within them isn't cut.
 const FIT: usize = 32;
 /// How much a hit keeps from its match on, more than the widest row shows.
 const AFTER: usize = 160;
@@ -89,13 +89,20 @@ impl Line {
             .count()
             .min(match_char);
         let match_end = chars.partition_point(|(i, _)| *i < at + needle.len());
-        // At least BEFORE characters before the match, more when the line ends sooner.
-        let mut first = if match_end - indent <= FIT {
+        // Two cells for anything past ASCII: right for wide scripts, a little early for
+        // accented letters.
+        let cells = |&(_, c): &(usize, char)| if c.is_ascii() { 1 } else { 2 };
+        let mut first = if chars[indent..match_end].iter().map(cells).sum::<usize>() <= FIT {
             indent
         } else {
-            (match_char.saturating_sub(BEFORE))
-                .min(chars.len() - (FIT - 1))
-                .max(indent)
+            // At least BEFORE characters before the match, more when the line ends sooner.
+            let mut fits = chars.len();
+            let mut used = 0;
+            while fits > 0 && used + cells(&chars[fits - 1]) < FIT {
+                used += cells(&chars[fits - 1]);
+                fits -= 1;
+            }
+            match_char.saturating_sub(BEFORE).min(fits).max(indent)
         };
         while first > indent && first < match_char && chars[first].1.is_whitespace() {
             first += 1;
@@ -194,6 +201,10 @@ mod tests {
         let blank = format!("{}           Add deploy timeout handling", "y".repeat(40));
         let line = found(&blank, "timeout").unwrap().0;
         assert!(line.starts_with("…Add"), "{line}");
+        // Wide characters take two cells: 26 of them don't fit.
+        let wide = format!("{}needle", "日".repeat(20));
+        let line = found(&wide, "needle").unwrap().0;
+        assert_eq!(line, format!("…{}needle", "日".repeat(12)));
     }
 
     #[test]

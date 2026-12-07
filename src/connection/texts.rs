@@ -147,12 +147,9 @@ pub(super) fn advance(step: Step, answer: Option<Value>) -> Next {
                 return Next::Failed;
             }
             if cut {
-                // The first line began before the read did, and a character cut in two came
-                // as a replacement character. A line longer than the whole read keeps its end.
-                let start = match text.find('\n') {
-                    Some(end) => end + 1,
-                    None => text.len() - text.trim_start_matches('\u{FFFD}').len(),
-                };
+                // A character the read's start cut in two came as a replacement character.
+                // The first line's end stays: whatever it holds, its whole line holds too.
+                let start = text.len() - text.trim_start_matches('\u{FFFD}').len();
                 text.replace_range(..start, "");
             }
             Next::Done(text)
@@ -198,23 +195,25 @@ impl Reader {
         id: u64,
         blocks: Vec<(String, String)>,
     ) -> rexrs::Result<()> {
-        if id != self.id {
+        let fresh = id != self.id;
+        if fresh {
             *self = Self {
                 id,
                 ..Self::default()
             };
-            shared.update(|m| {
-                m.texts = Texts {
-                    id,
-                    ..Texts::default()
-                }
-            });
         }
         let blocks: Vec<_> = blocks
             .into_iter()
             .filter(|(_, block)| self.asked.insert(block.clone()))
             .collect();
+        // One update, so nobody sees the new search with nothing left to read.
         shared.update(|m| {
+            if fresh {
+                m.texts = Texts {
+                    id,
+                    ..Texts::default()
+                };
+            }
             m.texts
                 .reading
                 .extend(blocks.iter().map(|(_, b)| b.clone()))
