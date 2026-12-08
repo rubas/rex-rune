@@ -969,17 +969,15 @@ impl Workspace {
     }
 
     /// A section's rows in the order the list shows them.
-    fn rows_of(&self, a: &Arranged) -> Vec<Row> {
-        order(&a.groups)
-            .map(|e| {
-                let l = &a.rows[e.index];
-                Row {
-                    host: self.hosts[l.host].id,
-                    session: l.terminal.session.clone(),
-                    window: l.terminal.window.clone(),
-                }
-            })
-            .collect()
+    fn rows_of<'a>(&'a self, a: &'a Arranged) -> impl Iterator<Item = Row> + 'a {
+        order(&a.groups).map(|e| {
+            let l = &a.rows[e.index];
+            Row {
+                host: self.hosts[l.host].id,
+                session: l.terminal.session.clone(),
+                window: l.terminal.window.clone(),
+            }
+        })
     }
 
     /// The list's rows in the order it shows them; folded helpers are not among them.
