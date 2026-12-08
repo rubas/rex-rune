@@ -726,6 +726,34 @@ fn check_copy_chord(letter: char, code: Code, wire: &str, bindings: Value) {
     assert!(requests(&host).is_empty(), "only the local copy should run");
 }
 
+/// Ctrl and a digit go to a row the list by state numbers; without that list they are the
+/// terminal's.
+#[test]
+fn ctrl_and_a_digit_reach_the_terminal_unless_the_list_by_state_shows() {
+    let (mut ws, _rx) = tabbed_workspace("single");
+    let (sender, sent) = flume::unbounded();
+    live_terminal(&mut ws, "block:a", &sender);
+    let mut rt = runtime(ws);
+    let tap = |rt: &mut Runtime<Workspace>| {
+        for down in [true, false] {
+            key(rt, Code::Digit1, ctrl(Key::Command('1')), down, false);
+        }
+    };
+    assert!(!rt.state.terminal_list());
+    tap(&mut rt);
+    let keys = sent_keys(&sent);
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    for (payload, edge) in keys.iter().zip(["press", "release"]) {
+        assert_eq!(payload["action"], edge);
+        assert_eq!(payload["mods"], "ctrl");
+    }
+    rt.update(|s, _| s.set_tab_position(rex_rune::settings::TabPosition::ByState));
+    assert!(rt.state.terminal_list());
+    tap(&mut rt);
+    assert!(sent_keys(&sent).is_empty());
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
 #[test]
 fn caps_remapped_to_escape_forwards_both_edges_to_the_terminal() {
     let (mut ws, _rx) = tabbed_workspace("single");
