@@ -49,9 +49,6 @@ const PAD: f32 = 4.;
 const TITLE_LINE: f32 = 18.;
 const SMALL_LINE: f32 = 16.;
 const SAID_TOP: f32 = 2.;
-/// A row whose title and words take a line each: the least the list shows between its parts
-/// that stay put.
-pub const SHORTEST_ROW: f32 = 2. * PAD + TITLE_LINE + SAID_TOP + SMALL_LINE;
 /// What a terminal says shows this many lines at most, the first after its machine's icon.
 const SAID_LINES: usize = 2;
 const MACHINE_ICON: f32 = 12.;
@@ -134,11 +131,12 @@ pub(super) struct Arranged {
     pub groups: Vec<Group>,
 }
 
-/// A section drawn: its column and its height.
+/// A section drawn: its column, its height, and the height of its tallest row or its header.
 pub struct Drawn {
     pub section: Section,
     pub el: El,
     pub height: f32,
+    pub tallest: f32,
 }
 
 /// The list by state: its sections, and the machines the sidebar pins under them. The rows of
@@ -181,6 +179,7 @@ fn section(
     let card = a.section == Section::NeedsYou;
     let mut body = col();
     let mut height = 0.;
+    let mut tallest: f32 = if card { 0. } else { HEADER };
     for (g, group) in a.groups.iter().enumerate() {
         let gap = match (card, g) {
             (true, _) => 0.,
@@ -211,6 +210,7 @@ fn section(
                 on_screen,
             };
             let (row, h) = terminal_row(s, listed, entry, &place, width);
+            tallest = tallest.max(h);
             rows = rows.child(row.mt(lead));
             rows_height += lead + h;
         }
@@ -270,6 +270,7 @@ fn section(
         section: a.section,
         el,
         height,
+        tallest,
     }
 }
 

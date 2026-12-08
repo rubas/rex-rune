@@ -1106,10 +1106,20 @@ fn still(rt: &mut Runtime<Workspace>, header: &str, above: Option<&str>) {
     }
 }
 
+/// `by_state`, with what host 1's oldest finished terminal says, if anything.
+fn saying(words: &str) -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
+    let (mut ws, rx, base) = by_state();
+    if !words.is_empty() {
+        record(&mut ws, 1, "s-0-0", (ProgramState::Done, words), base, 7200);
+        ws.track_activity(1);
+    }
+    (ws, rx)
+}
+
 /// Whether the list scrolls at `height`, and if it does, whether Needs you's card and the
 /// folded Running stay where they are while it does.
-fn pinned_at(height: f32) -> Option<(bool, bool)> {
-    let (ws, _rx, _base) = by_state();
+fn pinned_at(height: f32, words: &str) -> Option<(bool, bool)> {
+    let (ws, _rx) = saying(words);
     let mut rt = runtime_at(ws, (1024., height));
     settle(&mut rt);
     let tops = |rt: &Runtime<Workspace>| {
@@ -1128,8 +1138,8 @@ fn pinned_at(height: f32) -> Option<(bool, bool)> {
 }
 
 /// The room between Needs you's card and the folded Running at `height`, where both stay put.
-fn between(height: f32) -> f32 {
-    let (ws, _rx, _base) = by_state();
+fn between(height: f32, words: &str) -> f32 {
+    let (ws, _rx) = saying(words);
     let mut rt = runtime_at(ws, (1024., height));
     settle(&mut rt);
     let card = super::pane_verb_tests::rect(&rt, "terminal-slot:needs-you");
@@ -1138,26 +1148,52 @@ fn between(height: f32) -> f32 {
     running[1] - (card[1] + card[3])
 }
 
+/// The tallest row or header between Needs you's card and Running, where nothing stays put.
+fn tallest_between(words: &str) -> f32 {
+    let (ws, _rx) = saying(words);
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    let card = super::pane_verb_tests::rect(&rt, "terminal-slot:needs-you");
+    let running = super::pane_verb_tests::rect(&rt, "terminal-slot:running");
+    let tallest = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key.as_deref().is_some_and(|k| {
+                    k.starts_with("terminal:") || k.starts_with("terminal-section-header:")
+                })
+                && e.rect[1] >= card[1] + card[3]
+                && e.rect[1] + e.rect[3] <= running[1]
+        })
+        .map(|e| e.rect[3])
+        .fold(0., f32::max);
+    std::fs::remove_file(&rt.state.settings_path).ok();
+    tallest
+}
+
 #[test]
-fn a_long_list_pins_needs_you_and_running_while_a_row_between_them_fits() {
-    use crate::app::terminal_list::SHORTEST_ROW;
-    assert_eq!(pinned_at(1200.), None, "the list fits");
-    assert_eq!(pinned_at(600.), Some((true, true)));
-    // The room between them grows with the window.
-    let room = between(600.);
+fn a_long_list_pins_needs_you_and_running_while_each_row_between_them_fits() {
+    assert_eq!(pinned_at(1200., ""), None, "the list fits");
+    assert_eq!(pinned_at(600., ""), Some((true, true)));
     assert_eq!(
-        pinned_at(600. - room + SHORTEST_ROW + 2.),
+        pinned_at(280., ""),
+        Some((false, false)),
+        "too short: the whole list scrolls"
+    );
+    // The room between them grows with the window. With a row there whose words take two
+    // lines, the list pins while that row shows whole, and no shorter.
+    let words = "Wrote the notes for every package in the release and checked each of their links";
+    let (room, tallest) = (between(600., words), tallest_between(words));
+    assert_eq!(tallest, 60.);
+    assert_eq!(
+        pinned_at(600. - room + tallest + 2., words),
         Some((true, true))
     );
     assert_eq!(
-        pinned_at(600. - room + SHORTEST_ROW - 4.),
+        pinned_at(600. - room + tallest - 4., words),
         Some((false, false)),
-        "no whole row between them: the whole list scrolls"
-    );
-    assert_eq!(
-        pinned_at(280.),
-        Some((false, false)),
-        "too short: the whole list scrolls"
+        "the row can't show whole: the whole list scrolls"
     );
 }
 
