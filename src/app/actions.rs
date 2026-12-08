@@ -15,6 +15,8 @@ pub const HISTORY_BACK: &str = "client.history.back";
 pub const HISTORY_FORWARD: &str = "client.history.forward";
 pub const FOCUS_HISTORY_REVERSE: &str = "client.focus_history.reverse";
 pub const DOWNLOAD: &str = "pane.download";
+/// Goes to a row the list by state numbers; its keys do nothing elsewhere.
+pub const GOTO_TERMINAL: &str = "client.terminal.goto";
 pub const FULL_SCREEN: &str = "client.full_screen.toggle";
 pub const UNDO_CLOSE: &str = "client.undo_close";
 
@@ -159,7 +161,7 @@ specs! {
     "pane.reconnect" => Reconnect,
     "pane.scroll" => Scroll,
     "client.tab.goto" => GotoTab,
-    "client.terminal.goto" => GotoTerminal,
+    GOTO_TERMINAL => GotoTerminal,
     "client.tab.close" => CloseTab,
     "client.tab.rename" => RenameTab,
     "session.rename" => RenameSession,
@@ -1065,8 +1067,9 @@ pub fn classify(
     }
 }
 
-/// Whether a higher binding applies everywhere a lower one does. A find-only binding
-/// cannot hide an ordinary binding that still runs while the find bar is closed.
+/// Whether a higher binding applies everywhere a lower one does. A find-only binding cannot
+/// hide an ordinary binding that still runs while the find bar is closed, nor can Go to
+/// terminal one that runs where the sidebar doesn't list terminals by state.
 pub(super) fn covers_context(
     higher: &rexrs::api::client::Binding,
     lower: &rexrs::api::client::Binding,
@@ -1077,7 +1080,10 @@ pub(super) fn covers_context(
             .as_ref()
             .is_some_and(|args| args["when"] == "searching")
     };
-    higher.mode == lower.mode && (!searching(higher) || searching(lower))
+    let listing = |binding: &rexrs::api::client::Binding| binding.action == GOTO_TERMINAL;
+    higher.mode == lower.mode
+        && (!searching(higher) || searching(lower))
+        && (!listing(higher) || listing(lower))
 }
 
 /// Bindings that can actually win, including prefix-vs-key conflicts. Parsed chords,
@@ -1154,7 +1160,7 @@ pub fn binding_title(binding: &rexrs::api::client::Binding) -> String {
             format!("Scroll {direction} · {} lines", lines.unsigned_abs())
         }
         "client.tab.goto" => format!("Go to tab {}", args["index"]),
-        "client.terminal.goto" => format!("Go to terminal {}", args["index"]),
+        GOTO_TERMINAL => format!("Go to terminal {}", args["index"]),
         "pane.send_key" => format!("{title} · {}", args["key"].as_str().unwrap_or_default()),
         _ => title.into(),
     }

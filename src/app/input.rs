@@ -121,7 +121,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) ->
             return !global_only;
         }
         // Only the list by state numbers rows; elsewhere its keys stay the terminal's.
-        if binding.action == "client.terminal.goto" && !listing {
+        if binding.action == actions::GOTO_TERMINAL && !listing {
             return false;
         }
         if binding
