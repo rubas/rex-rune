@@ -4,7 +4,12 @@
 //! report the server queued before it started the read. A layout read carries none of
 //! them and moves none of these floors. Reports, reads and layout reads can then be taken
 //! in any order, and the newest always wins.
-use super::activity::{BlockEvent, StatusRecord};
+//!
+//! Nothing reads progress, but it ends with the program that reported it. A process read
+//! can show the next program while the last progress report of the one before is still on
+//! its way, so the reports alone say when progress ends: at a process report that names
+//! another program than the process report before it.
+use super::activity::{self, BlockEvent, StatusRecord};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Default)]
@@ -15,6 +20,8 @@ pub(super) struct ReportSeqs {
     status: u64,
     /// Each status record's newest live change or removal, while newer than `status`.
     records: HashMap<String, u64>,
+    /// The program the newest process report named, with the pids of it and its ancestors.
+    foreground: Option<(Option<String>, Vec<u64>)>,
 }
 
 /// Rex's rule for a live report: only a newer seq replaces what was applied.
@@ -50,6 +57,19 @@ impl ReportSeqs {
             }
             _ => true,
         }
+    }
+
+    /// Whether a process report ends the progress reported before it, applied or not: it
+    /// names another program than the process report before it, or none came before.
+    pub fn ends_progress(&mut self, change: &BlockEvent) -> bool {
+        let BlockEvent::Process { name, pids, .. } = change else {
+            return false;
+        };
+        let ended = self.foreground.as_ref().is_none_or(|(was, was_pids)| {
+            activity::another_program((was.as_deref(), was_pids), name.as_deref(), pids)
+        });
+        self.foreground = Some((name.clone(), pids.clone()));
+        ended
     }
 
     fn record(&mut self, id: &str, seq: u64) -> bool {
@@ -194,6 +214,36 @@ mod tests {
                 ids: vec!["d".into()]
             }
         );
+    }
+
+    #[test]
+    fn a_process_report_ends_progress_when_it_names_another_program() {
+        let mut seqs = ReportSeqs::default();
+        let process = |name: &str, pids: &[u64]| BlockEvent::Process {
+            name: Some(name.into()),
+            executable: None,
+            script: None,
+            pids: pids.to_vec(),
+            place: Default::default(),
+        };
+        assert!(
+            seqs.ends_progress(&process("cargo", &[11, 10])),
+            "the progress before the first report can be any program's"
+        );
+        assert!(
+            !seqs.ends_progress(&process("cargo", &[11, 10])),
+            "the same run"
+        );
+        assert!(
+            seqs.ends_progress(&process("cargo", &[12, 10])),
+            "another run"
+        );
+        assert!(
+            !seqs.ends_progress(&process("cargo", &[13, 12, 10])),
+            "its child"
+        );
+        assert!(seqs.ends_progress(&process("zsh", &[10])));
+        assert!(!seqs.ends_progress(&BlockEvent::Bell));
     }
 
     #[test]

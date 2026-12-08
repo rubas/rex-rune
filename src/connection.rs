@@ -551,14 +551,11 @@ impl HostModel {
                 self.set_place(&block, place);
                 // A progress report belongs to the program in the foreground; one that ends
                 // without clearing its report (a crash, a kill) must not leave it on the tab.
-                // Another run of the same program has the same name, so its pid counts too;
-                // a child taking the foreground leaves its parent's pid in the chain.
-                let was = self.programs.get(&block).cloned();
-                let left = self
-                    .foreground
-                    .get(&block)
-                    .and_then(|chain| chain.first())
-                    .is_some_and(|pid| !pids.contains(pid));
+                let was = (
+                    self.programs.get(&block).map(String::as_str),
+                    self.foreground.get(&block).map_or(&[][..], Vec::as_slice),
+                );
+                let ended = activity::another_program(was, name.as_deref(), &pids);
                 match name {
                     Some(name) => self.programs.insert(block.clone(), name),
                     None => self.programs.remove(&block),
@@ -571,7 +568,7 @@ impl HostModel {
                     Some(script) => self.scripts.insert(block.clone(), script),
                     None => self.scripts.remove(&block),
                 };
-                if left || self.programs.get(&block) != was.as_ref() {
+                if ended {
                     self.progress.remove(&block);
                 }
                 if pids.is_empty() {
@@ -2359,10 +2356,16 @@ async fn handle_event(
                 return Ok(());
             }
             let seqs = state.report_seqs.entry(block.clone()).or_default();
+            let ends_progress = seqs.ends_progress(&change);
             if seqs.report(&mut change, event.seq) {
-                shared.block_event(id, block, change);
+                shared.block_event(id, block.clone(), change);
             } else if matches!(change, BlockEvent::StatusChanged { .. }) {
                 shared.update(|m| report_seq::confirm(m.activity.get_mut(&block), &change));
+            }
+            if ends_progress {
+                shared.update(|m| {
+                    m.progress.remove(&block);
+                });
             }
             // Read-only, and allowed for any session once attach_all is active. The layout
             // read is left to the paced background reader, so it never holds this event up,
