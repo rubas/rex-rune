@@ -728,22 +728,21 @@ fn keys(rt: &Runtime<Workspace>, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-/// Where the delegates' count at the end of terminal `id`'s detail line is: a link in that
-/// text.
+/// Where the delegates' count after terminal `id`'s title is: a link in that text, on its
+/// first line.
 fn delegates_at(rt: &Runtime<Workspace>, id: &str) -> (f32, f32) {
-    let key = format!("terminal-detail:{id}");
-    let said = element_text(rt, &key)[0].clone();
-    let start = said.rfind(" · ").map_or(0, |i| i + " · ".len());
-    assert!(said[start..].contains("delegate"), "{said}");
+    let key = format!("terminal-name:{id}");
+    let title = element_text(rt, &key)[0].clone();
+    let start = title.rfind(" +").expect("a count after the title") + 1;
     let r = super::pane_verb_tests::rect(rt, &key);
-    let style = crate::app::theme::ui(11.).lh(14.);
+    let style = crate::app::theme::ui(13.).lh(18.);
     (
-        r[0] + rune::text::measure(&said[..start], &[], style, None).0 + 4.,
-        r[1] + 7.,
+        r[0] + rune::text::measure(&title[..start], &[], style, None).0 + 4.,
+        r[1] + 9.,
     )
 }
 
-/// Press the delegates' count on terminal `id`'s detail line.
+/// Press the delegates' count after terminal `id`'s title.
 fn click_delegates(rt: &mut Runtime<Workspace>, id: &str) {
     let (x, y) = delegates_at(rt, id);
     rt.pointer_down(x, y);
@@ -759,9 +758,14 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
     assert!(!has(&rt, "tab-track"), "the tabs left the toolbar");
     assert!(keys(&rt, "sidebar-tab:").is_empty(), "no session tree");
     let top = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key)[1];
-    let heads: Vec<f32> = ["needs-you", "done", "idle", "paused", "running"]
-        .iter()
-        .map(|k| top(&rt, &format!("terminal-section-header:{k}")))
+    // Needs you has no header: its terminals sit in a card at the top.
+    assert!(!has(&rt, "terminal-section-header:needs-you"));
+    let heads: Vec<f32> = std::iter::once(top(&rt, "terminal-card"))
+        .chain(
+            ["done", "idle", "paused", "running"]
+                .iter()
+                .map(|k| top(&rt, &format!("terminal-section-header:{k}"))),
+        )
         .chain([top(&rt, "machine:0")])
         .collect();
     assert!(
@@ -775,36 +779,34 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
     let list = super::pane_verb_tests::rect(&rt, "sidebar-list");
     assert!(top(&rt, "machine:0") >= list[1] + list[3]);
     assert!(!has(&rt, "add-host"));
-    // A row is its title, then a detail line with what it runs and on which machine, on
-    // every row; a waiting row puts its question between them.
+    // A row is its title, then what it says after its machine's icon: the question of one
+    // that waits, else its machine's name.
     let error = format!("0:{}", window_id("other", 0));
     assert_eq!(
-        element_text(&rt, &format!("terminal-question:{error}")),
+        element_text(&rt, &format!("terminal-said:{error}")),
         ["Tests failed"]
-    );
-    assert_eq!(
-        element_text(&rt, &format!("terminal-detail:{error}")),
-        ["shell · test-0"]
     );
     let paused = format!("1:{}", window_id("third", 1));
     assert_eq!(
-        element_text(&rt, &format!("terminal-detail:{paused}")),
-        ["shell · test-1"]
+        element_text(&rt, &format!("terminal-said:{paused}")),
+        ["test-1"]
     );
     let row = |rt: &Runtime<Workspace>, h: usize, s: &str, i: usize| {
         super::pane_verb_tests::rect(rt, &format!("terminal:{h}:{s}:{}", window_id(s, i)))
     };
-    // 6 above and below, 18 a title or question line, 14 the detail.
+    // 4 above and below, 18 a title line, 2 and 16 a line of what it says.
     assert_eq!(
         (row(&rt, 1, "third", 1)[3], row(&rt, 0, "other", 0)[3]),
-        (44., 62.)
+        (44., 44.)
     );
-    // No age and no word: the section and the icon's colour say the state.
+    // No model, repository, age, word or state icon: the section says the state.
     for gone in [
         "terminal-icon:",
         "terminal-age:",
         "terminal-word:",
         "terminal-line2:",
+        "terminal-detail:",
+        "terminal-question:",
     ] {
         assert!(keys(&rt, gone).is_empty(), "{gone}");
     }
@@ -822,6 +824,12 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
     click(&mut rt, "terminal-section-header:running");
     settle(&mut rt);
     assert!(!has(&rt, &run));
+    // Done folds too, and that is saved.
+    click(&mut rt, "terminal-section-header:done");
+    settle(&mut rt);
+    assert!(keys(&rt, "terminal:1:").len() == 1 && rt.state.settings.done_folded);
+    click(&mut rt, "terminal-section-header:done");
+    settle(&mut rt);
     // Folded, it keeps the terminal on screen.
     rt.update(|s, _| {
         let m = &mut s.hosts[0].model;
@@ -899,22 +907,22 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
     let top = |rt: &Runtime<Workspace>, s: &str, i: usize| {
         super::pane_verb_tests::rect(rt, &format!("terminal:1:{s}:{}", window_id(s, i)))[1]
     };
-    // The agent's row stands for its helper and counts it on its detail line, under atlas's
-    // label with the other terminal of atlas, on every row's column.
+    // The agent's row stands for its helper and counts it after its title, under atlas's
+    // label with the other terminal of atlas, a step in from the terminals no label names.
     assert!(has(&rt, "terminal-repo:done:atlas"));
     assert!(!has(&rt, &format!("terminal:1:s:{}", window_id("s", 1))));
-    assert_eq!(
-        text(&rt, "detail", "other", 1),
-        ["opus · test-1 · 1 delegate"]
-    );
+    assert_eq!(text(&rt, "name", "other", 1), ["Build +1"]);
     assert_eq!(left(&rt, "other", 1), left(&rt, "third", 0));
-    assert_eq!(left(&rt, "other", 1), left(&rt, "s", 0));
-    // The terminals no label names come first, a repository of one on the detail line; a
-    // shell's title gives way to its agent's.
-    assert!(top(&rt, "s", 0) < top(&rt, "other", 0) && top(&rt, "other", 0) < top(&rt, "other", 1));
-    assert_eq!(text(&rt, "detail", "other", 0), ["shell · test-1 · beacon"]);
+    assert_eq!(left(&rt, "other", 1), left(&rt, "s", 0) + 12.);
+    // A repository's terminals come first, then the ones no label names, a repository of one
+    // among them; a shell's title gives way to its agent's.
+    assert!(
+        top(&rt, "other", 1) < top(&rt, "third", 0)
+            && top(&rt, "third", 0) < top(&rt, "s", 0)
+            && top(&rt, "s", 0) < top(&rt, "other", 0)
+    );
     assert_eq!(text(&rt, "name", "s", 0), ["Benchmark the parser"]);
-    assert_eq!(text(&rt, "detail", "s", 0), ["shell · test-1"]);
+    assert_eq!(text(&rt, "said", "other", 0), ["test-1"]);
     // A middle click on the count closes the terminal, as on the rest of its row, and lists
     // nothing.
     let (x, y) = delegates_at(&rt, &id("other", 1));
@@ -932,13 +940,13 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
     // The count lists the helpers under their agent, a step in, and folds them again.
     click_delegates(&mut rt, &id("other", 1));
     settle(&mut rt);
-    assert_eq!(left(&rt, "s", 1), left(&rt, "other", 1) + 24.);
-    assert_eq!(text(&rt, "detail", "s", 1), ["sonnet · test-1"]);
+    assert_eq!(left(&rt, "s", 1), left(&rt, "other", 1) + 12.);
+    assert_eq!(text(&rt, "said", "s", 1), ["test-1"]);
     click_delegates(&mut rt, &id("other", 1));
     settle(&mut rt);
     assert!(!has(&rt, &format!("terminal:1:s:{}", window_id("s", 1))));
-    // Facts end with the program that reported them: once the agent of other 1 is gone, its
-    // row names no model, and third 0 is the only terminal left in atlas.
+    // Facts end with the program that reported them: once the agent of other 1 is gone, third
+    // 0 is the only terminal left in atlas, and its label goes.
     rt.update(|s, _| {
         s.hosts[1].model.apply_block_event(
             "other",
@@ -948,13 +956,9 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
         s.track_activity(1);
     });
     settle(&mut rt);
-    let agent = text(&rt, "detail", "other", 1)[0].clone();
-    assert!(
-        !agent.contains("opus") && agent.ends_with("test-1 · 1 delegate"),
-        "{agent}"
-    );
+    assert!(text(&rt, "name", "other", 1)[0].ends_with(" +1"));
     assert!(!has(&rt, "terminal-repo:done:atlas"));
-    assert_eq!(text(&rt, "detail", "third", 0), ["shell · test-1 · atlas"]);
+    assert_eq!(left(&rt, "third", 0), left(&rt, "s", 0));
     assert_eq!(text(&rt, "name", "third", 1), ["build@v2:migrate"]);
     // Listing the helpers moves the row a close passes the screen to.
     let host1 = rt.state.hosts[1].id;
@@ -969,57 +973,174 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
     let rows = &rt.state.screen_terminal.as_ref().unwrap().rows;
     let at = rows.iter().position(|r| *r == row("other", 1)).unwrap();
     assert_eq!(rows[at + 1], row("s", 1));
-    // A long machine name shows in full: the detail wraps, and its row grows to hold it.
-    let long = "a-machine-with-a-name-long-enough-to-wrap-the-line";
-    rt.update(|ws, _| ws.settings.hosts[1].label = long.into());
-    settle(&mut rt);
-    let rect = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key);
-    let detail = rect(&rt, &format!("terminal-detail:{}", id("third", 0)));
-    assert_eq!(
-        text(&rt, "detail", "third", 0),
-        [format!("shell · {long} · atlas")]
-    );
-    assert!(detail[3] >= 28., "{detail:?}");
-    assert_eq!(
-        rect(&rt, &format!("terminal:1:third:{}", window_id("third", 0)))[3],
-        12. + 18. + detail[3]
-    );
-    // Under Needs you, a helper keeps its own row and its question.
+    // Under Needs you, a helper keeps its own row and its question, with no count.
     rt.update(|ws, _| report(ws, 0, "third-0-0", fact("opener", "other-0-1", 7)));
     settle(&mut rt);
     assert_eq!(
         rt.state.hosts[0].model.facts("third-0-0").opener.as_deref(),
         Some("other-0-1")
     );
-    for (s, i) in [("third", 0), ("other", 0)] {
+    for (s, i, said) in [
+        ("third", 0, "Run the migration?"),
+        ("other", 0, "Tests failed"),
+    ] {
         let row = format!("0:{}", window_id(s, i));
-        assert!(has(&rt, &format!("terminal-question:{row}")), "{row}");
-        let said = element_text(&rt, &format!("terminal-detail:{row}"))[0].clone();
-        assert!(!said.contains("delegate"), "{row}: {said}");
+        assert_eq!(element_text(&rt, &format!("terminal-said:{row}")), [said]);
+        let name = element_text(&rt, &format!("terminal-name:{row}"))[0].clone();
+        assert!(!name.contains(" +"), "{row}: {name}");
     }
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
+/// What a terminal says fills its first line before it wraps, as far as its row reaches,
+/// under the jump number too, and stops with an ellipsis at the end of its second line. A
+/// command's flag keeps its hyphens.
+#[test]
+fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
+    let id = format!("0:{}", window_id("other", 0));
+    let said = format!("terminal-said:{id}");
+    // The list with Needs you's error saying `message`.
+    let shown = |message: &str| {
+        let (mut ws, rx, base) = by_state();
+        record(
+            &mut ws,
+            0,
+            "other-0-1",
+            (ProgramState::Error, message),
+            base,
+            60,
+        );
+        ws.track_activity(0);
+        let mut rt = runtime_at(ws, (1024., 1200.));
+        settle(&mut rt);
+        std::fs::remove_file(&rt.state.settings_path).ok();
+        (rt, rx)
+    };
+    let rect = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key);
+    let row = format!("terminal:0:other:{}", window_id("other", 0));
+    let (rt, _rx) = shown("Tests failed");
+    // It runs from the title's left edge to the row's right edge, past the number's column.
+    let (one, jump) = (rect(&rt, &said), rect(&rt, &format!("terminal-jump:{id}")));
+    assert_eq!(one[0], rect(&rt, &format!("terminal-name:{id}"))[0]);
+    assert_eq!(one[0] + one[2], jump[0] + jump[2]);
+    let room = one[2];
+    // Words, one after another, until they take a line and a third of the next.
+    let style = crate::app::theme::ui(11.).lh(16.);
+    let width = |s: &str| 16. + rune::text::measure(s, &[], style, None).0;
+    let words = [
+        "the", "parser", "tests", "fail", "on", "the", "slow", "runner", "again", "after", "the",
+        "merge", "of", "the", "lexer", "change", "and", "two", "cases", "time", "out",
+    ];
+    let mut message = String::new();
+    for w in words.iter().cycle() {
+        if width(&message) > room * 1.3 {
+            break;
+        }
+        if !message.is_empty() {
+            message.push(' ');
+        }
+        message.push_str(w);
+    }
+    let (rt, _rx) = shown(&message);
+    let two = rect(&rt, &said);
+    assert_eq!(two[3], 32., "two lines");
+    assert_eq!(rect(&rt, &row)[3], 4. + 18. + 2. + 32. + 4.);
+    // The second line starts after every word that fits on the first.
+    let second = rt
+        .text_offset_at(&said, two[0] + 1., two[1] + 24.)
+        .expect("a second line");
+    let first = message[..second].trim_end();
+    let next = message[second..].split(' ').next().unwrap();
+    assert!(width(first) <= room + 0.5, "{message:?} at {second}");
+    assert!(
+        width(&format!("{first} {next}")) > room,
+        "{next:?} fits on the first line"
+    );
+    // Longer, it stops at the end of its second line.
+    let (rt, _rx) = shown(&format!("{message} {message} {message}"));
+    assert_eq!(rect(&rt, &said)[3], 32.);
+    assert_eq!(rect(&rt, &row)[3], 60.);
+    // A flag keeps its hyphens with it: the line breaks before it.
+    let flag = "--workspace";
+    let mut command = String::new();
+    while width(&format!("{command}--")) <= room {
+        command.push_str("cargo ");
+    }
+    command.push_str(flag);
+    let (rt, _rx) = shown(&command);
+    let two = rect(&rt, &said);
+    let second = rt
+        .text_offset_at(&said, two[0] + 1., two[1] + 24.)
+        .expect("a second line");
+    assert_eq!(&command[second..], flag);
+}
+
+/// Wheels the list by state by `by` (down when negative) and lets it settle.
+fn scroll_list(rt: &mut Runtime<Workspace>, by: f32) {
+    let list = super::pane_verb_tests::rect(rt, "sidebar-list");
+    rt.wheel(list[0] + list[2] / 2., list[1] + list[3] / 2., by);
+    settle(rt);
+}
+
+/// Presses `header` and checks on every frame of its fold that it stays where it is, and
+/// `above`, an element over it, too.
+fn still(rt: &mut Runtime<Workspace>, header: &str, above: Option<&str>) {
+    let at = |rt: &Runtime<Workspace>| {
+        (
+            super::pane_verb_tests::rect(rt, header)[1],
+            above.map(|k| super::pane_verb_tests::rect(rt, k)[1]),
+        )
+    };
+    let before = at(rt);
+    click(rt, header);
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+        let now = at(rt);
+        assert!(
+            (now.0 - before.0).abs() < 0.5
+                && now.1.zip(before.1).is_none_or(|(a, b)| (a - b).abs() < 0.5),
+            "{header}: {before:?}, then {now:?}"
+        );
+    }
+}
+
+/// Whether the list scrolls at `height`, and if it does, whether Needs you's card and the
+/// folded Running stay where they are while it does.
+fn pinned_at(height: f32) -> Option<(bool, bool)> {
+    let (ws, _rx, _base) = by_state();
+    let mut rt = runtime_at(ws, (1024., height));
+    settle(&mut rt);
+    let tops = |rt: &Runtime<Workspace>| {
+        [
+            "terminal-card",
+            "terminal-section-header:done",
+            "terminal-section-header:running",
+        ]
+        .map(|k| super::pane_verb_tests::rect(rt, k)[1])
+    };
+    let before = tops(&rt);
+    scroll_list(&mut rt, -10000.);
+    let after = tops(&rt);
+    std::fs::remove_file(&rt.state.settings_path).ok();
+    (after[1] != before[1]).then_some((after[0] == before[0], after[2] == before[2]))
+}
+
 #[test]
 fn a_long_list_pins_needs_you_and_running_while_a_line_between_them_fits() {
-    let pinned = |height: f32| {
-        let (ws, _rx, _base) = by_state();
-        let mut rt = runtime_at(ws, (1024., height));
-        settle(&mut rt);
-        let shown = (has(&rt, "sidebar-top"), has(&rt, "sidebar-dock"));
-        std::fs::remove_file(&rt.state.settings_path).ok();
-        shown
-    };
-    assert_eq!(pinned(1200.), (false, false), "the list fits");
-    assert_eq!(pinned(600.), (true, true));
+    assert_eq!(pinned_at(1200.), None, "the list fits");
+    assert_eq!(pinned_at(600.), Some((true, true)));
     assert_eq!(
-        pinned(280.),
-        (false, false),
+        pinned_at(280.),
+        Some((false, false)),
         "too short: the whole list scrolls"
     );
+}
 
-    // Opened from its pinned place, a Running taller than the view shows its header, not
-    // its end.
+/// A header that folds or opens its section stays where it is, and nothing above it moves,
+/// on every frame: Running opened from its pinned place at the foot, then Idle folded and
+/// opened again in the middle of the scrolled list.
+#[test]
+fn a_header_stays_where_it_is_while_its_section_folds_or_opens() {
     let (mut ws, _rx, base) = by_state();
     for (i, block) in ["s-0-0", "s-1-0", "other-1-0"].into_iter().enumerate() {
         record(
@@ -1034,22 +1155,177 @@ fn a_long_list_pins_needs_you_and_running_while_a_line_between_them_fits() {
     ws.track_activity(1);
     let mut rt = runtime_at(ws, (1024., 450.));
     settle(&mut rt);
-    assert!(has(&rt, "sidebar-dock"));
-    click(&mut rt, "terminal-section-header:running");
+    still(&mut rt, "terminal-section-header:running", None);
+    assert!(rt.state.settings.running_unfolded);
+    let rect = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key);
+    assert!(
+        rect(&rt, "terminal-section:running")[3] > rect(&rt, "sidebar-list")[3] / 2.,
+        "Running opened long"
+    );
+    // From the top of the list, a little down: a header between Needs you's card and the end
+    // of the view folds and opens again, the header over it still.
+    scroll_list(&mut rt, 10000.);
+    scroll_list(&mut rt, -60.);
+    let card = rect(&rt, "terminal-card");
+    let list = rect(&rt, "sidebar-list");
+    let (header, above) = [("idle", "done"), ("paused", "idle")]
+        .into_iter()
+        .map(|(h, a)| {
+            (
+                format!("terminal-section-header:{h}"),
+                format!("terminal-section-header:{a}"),
+            )
+        })
+        .find(|(h, a)| {
+            let (h, a) = (rect(&rt, h), rect(&rt, a));
+            h[1] > card[1] + card[3] + 24.
+                && h[1] + h[3] < list[1] + list[3] - 24.
+                && a[1] > card[1]
+        })
+        .expect("a header in view");
+    for _ in 0..2 {
+        still(&mut rt, &header, Some(&above));
+        settle(&mut rt);
+    }
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+/// The rows of the open sections take the numbers 1 to 9 in the list's order, the card's
+/// first, each number on its title's first baseline on one right edge; Ctrl and the digit go
+/// to them.
+#[test]
+fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
+    let (ws, rx, _base) = by_state();
+    let mut rt = runtime_at(ws, (1024., 1200.));
     settle(&mut rt);
-    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
-    let (view, header) = (
-        rect("sidebar-list"),
-        rect("terminal-section-header:running"),
+    let numbers = |rt: &Runtime<Workspace>| {
+        let mut jumps: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("terminal-jump:"))
+            })
+            .map(|e| {
+                let id = e.key.unwrap()["terminal-jump:".len()..].to_owned();
+                (e.rect, e.text.unwrap_or_default(), id)
+            })
+            .collect();
+        jumps.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+        jumps
+    };
+    let jumps = numbers(&rt);
+    let w = |h: usize, s: &str, i: usize| format!("{h}:{}", window_id(s, i));
+    // Needs you's two, then Done's five and Idle's first two: eleven rows, nine numbers.
+    assert_eq!(
+        jumps
+            .iter()
+            .map(|j| (j.1.as_str(), j.2.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("1", w(0, "other", 0)),
+            ("2", w(0, "third", 0)),
+            ("3", w(1, "other", 1)),
+            ("4", w(1, "s", 1)),
+            ("5", w(1, "third", 0)),
+            ("6", w(1, "s", 0)),
+            ("7", w(1, "other", 0)),
+            ("8", w(0, "s", 0)),
+            ("9", w(0, "s", 1)),
+        ]
     );
+    let header = super::pane_verb_tests::rect(&rt, "terminal-section-header:done");
+    for (rect, _, id) in &jumps {
+        // The right edge of the chevrons, 6 inside a header's box.
+        assert_eq!(rect[0] + rect[2], header[0] + header[2] - 6., "{id}");
+        let name = super::pane_verb_tests::rect(&rt, &format!("terminal-name:{id}"));
+        // Inter's ascent and descent: a line's baseline is half its height and half their
+        // difference times the size under its top.
+        let baseline =
+            |top: f32, size: f32, line: f32| top + (line + (0.96875 - 0.2421875) * size) / 2.;
+        assert!(
+            (baseline(rect[1], 11., 16.) - baseline(name[1], 13., 18.)).abs() < 0.01,
+            "{id}: {rect:?} by {name:?}"
+        );
+    }
+    // Ctrl 3 goes to Done's first row, on host 1.
+    rx[1].try_iter().count();
+    rt.update(|s, tx| {
+        assert!(crate::app::actions::run(
+            s,
+            "client.terminal.goto",
+            &json!({"index": 3}),
+            tx
+        ))
+    });
+    assert!(rx[1].try_iter().any(
+        |c| matches!(c, HostCommand::Navigate { session, window, .. }
+        if session == "other" && window == Some(window_id("other", 1)))
+    ));
+    // Done folded, its rows take no number, and Idle's and Paused's move up.
+    click(&mut rt, "terminal-section-header:done");
+    settle(&mut rt);
+    let ids: Vec<String> = numbers(&rt).into_iter().map(|j| j.2).collect();
+    assert_eq!(
+        ids,
+        [
+            w(0, "other", 0),
+            w(0, "third", 0),
+            w(0, "s", 0),
+            w(0, "s", 1),
+            w(0, "other", 1),
+            w(1, "third", 1),
+        ]
+    );
+    // Past the last number, nothing happens.
+    rx[0].try_iter().count();
+    rt.update(|s, tx| {
+        crate::app::actions::run(s, "client.terminal.goto", &json!({"index": 7}), tx);
+    });
     assert!(
-        rect("terminal-section:running")[3] > view[3],
-        "Running is taller than the view"
+        !rx[0]
+            .try_iter()
+            .chain(rx[1].try_iter())
+            .any(|c| matches!(c, HostCommand::Navigate { .. }))
     );
-    assert!(
-        header[1] >= view[1] && header[1] + header[3] <= view[1] + view[3],
-        "{header:?} in {view:?}"
-    );
+    // Ctrl and the digits 1 to 9 are bound to it, Command on a Mac.
+    for (command, key) in [(false, "ctrl"), (true, "cmd")] {
+        let layer = rex_rune::keymap::defaults_on(command);
+        for n in 1..=9 {
+            assert!(
+                layer
+                    .bindings
+                    .iter()
+                    .any(|b| b.keys == [format!("{key}+{n}")]
+                        && b.action == "client.terminal.goto"
+                        && b.args == Some(json!({"index": n}))),
+                "{key}+{n}"
+            );
+        }
+    }
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+/// A section with no terminals shows nothing, not even its header; with nothing that needs
+/// the person there is no card.
+#[test]
+fn the_list_hides_its_empty_sections() {
+    let (mut ws, _rx, _base) = by_state();
+    // A terminal that shows no activity waits in Idle, so Idle is all there is.
+    ws.settings.notifications.show_in_tabs = false;
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    assert!(has(&rt, "terminal-section-header:idle"));
+    assert!(!has(&rt, "terminal-card"));
+    for gone in ["needs-you", "done", "paused", "running", "background"] {
+        assert!(
+            !has(&rt, &format!("terminal-section-header:{gone}")),
+            "{gone}"
+        );
+        assert!(!has(&rt, &format!("terminal-section:{gone}")), "{gone}");
+    }
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -1305,14 +1581,10 @@ fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
     // Folded: its header alone.
     let run = format!("terminal:0:third:{}", window_id("third", 1));
     assert!(!has(&rt, &run));
-    // What needs the person says where it runs, before its model, and asks its question.
+    // What needs the person asks its question in the card.
     let question = format!("0:{}", window_id("third", 0));
     assert_eq!(
-        element_text(&rt, &format!("terminal-detail:{question}")),
-        ["Background · opus · test-0"]
-    );
-    assert_eq!(
-        element_text(&rt, &format!("terminal-question:{question}")),
+        element_text(&rt, &format!("terminal-said:{question}")),
         ["Run the migration?"]
     );
     // Its header unfolds it, a line a terminal, saves that, and folds it again.
@@ -1352,28 +1624,20 @@ fn a_long_list_pins_a_folded_background_with_running_above_the_machines() {
     ws.track_activity(0);
     let mut rt = runtime_at(ws, (1024., 600.));
     settle(&mut rt);
-    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
-    let dock = rect("sidebar-dock");
-    for section in ["running", "background"] {
-        let header = rect(&format!("terminal-section-header:{section}"));
-        assert!(
-            header[1] >= dock[1] && header[1] + header[3] <= dock[1] + dock[3] + 0.5,
-            "{section}: {header:?} in {dock:?}"
-        );
-    }
-    // Opened from there, Background joins the end of the scrolling list, its header in sight.
-    click(&mut rt, "terminal-section-header:background");
-    settle(&mut rt);
+    let tops = |rt: &Runtime<Workspace>| {
+        ["done", "running", "background"]
+            .map(|k| super::pane_verb_tests::rect(rt, &format!("terminal-section-header:{k}"))[1])
+    };
+    let before = tops(&rt);
+    scroll_list(&mut rt, -10000.);
+    let after = tops(&rt);
+    assert!(after[0] < before[0], "the list scrolls");
+    assert_eq!(after[1..], before[1..], "Running and Background stay put");
+    let machines = super::pane_verb_tests::rect(&rt, "machine:0")[1];
+    assert!(before[2] < machines);
+    // Opened from there, Background stays where it is, and the list goes on under it.
+    still(&mut rt, "terminal-section-header:background", None);
     assert!(rt.state.settings.background_unfolded);
-    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
-    let (view, header) = (
-        rect("sidebar-list"),
-        rect("terminal-section-header:background"),
-    );
-    assert!(
-        header[1] >= view[1] && header[1] + header[3] <= view[1] + view[3],
-        "{header:?} in {view:?}"
-    );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

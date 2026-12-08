@@ -14,8 +14,8 @@ use super::{
 };
 use rex_rune::connection::HostCommand;
 use rune::{
-    Cursor, Cx, Edge, El, PointerButton, ScrollPos, ScrollSpec, SpringPair, Transition, Tx, col,
-    el, row, text,
+    Cursor, Cx, Edge, El, GrowthSpec, PointerButton, ScrollPos, ScrollSpec, Shadow, SpringPair,
+    Transition, Tx, col, el, row, text,
 };
 
 const HOST_ROW: f32 = 28.;
@@ -675,150 +675,135 @@ fn frame(s: &Workspace, panel: El, inset: f32) -> El {
 }
 
 /// The list by state: no title and no find field (Ctrl K finds), its sections from the top and
-/// the machines pinned at the foot under a hairline. When the sections don't fit, Needs you
-/// stays at the top over a hairline, and a folded Running and Background, with the terminal on
-/// screen, under one above the machines; the sections between them scroll. The view ends on
-/// its last whole row whose ink stays 16 pt clear of the line that cuts it, and a slim thumb
-/// runs 16 pt inside both lines. Where not a row of them would fit, as with many questions in
-/// a short window, the whole list scrolls.
+/// the machines pinned at the foot under a hairline. When the sections don't fit, Needs you's
+/// card stays at the top and the folded sections at the end, Running and Background with the
+/// terminal on screen, stay above the machines while the sections between them scroll under
+/// both, and a slim thumb runs 16 pt inside the lines at their edges. Where not a row of them
+/// would show, as with many questions in a short window, the whole list scrolls. Every section
+/// is a row of one growth stack that folds on its own spring, so a header that folds or opens
+/// stays where it is and the rows under it open or close with one glide.
 fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    use super::terminal_list::{Drawn, INSET, SECTION_GAP, hairline, list, unfolded};
-    /// Clear air between a hairline and the ink beside it.
+    use super::terminal_list::{
+        HEADER_TOP, INSET, MACHINES_PAD, SECTION_GAP, hairline, key, list, unfolded,
+    };
+    /// The space under the list's last row.
+    const END: f32 = 10.;
+    /// The thumb's track runs this far inside the lines at its ends.
     const CLEAR: f32 = 16.;
-    /// Under Needs you, to its hairline: 16 from its last row's text, 6 inside that row.
-    const TOP_BELOW: f32 = 10.;
-    /// Over the docked sections, from their hairline: Running's loader draws 1 inside its box.
-    const DOCK_ABOVE: f32 = 9.;
-    const DOCK_BELOW: f32 = 10.;
-    /// What a docked row on screen adds under it: its fill is its own edge.
-    const FILL_BELOW: f32 = 6.;
-    let (mut sections, machines) = list(s, std::time::Instant::now());
+    /// A section folds or opens in one short glide, without a bounce.
+    const FOLD: rune::Spring = rune::Spring::new(0.18, 0.);
+    let (sections, machines) = list(s, std::time::Instant::now());
+    let l = list_inks();
+    let p = palette();
     let width = s.sidebar.width();
+    let n = sections.len();
+    // Each section's box: one under another has the hairline over its header, and each keeps
+    // the space under it; the last ends the list.
+    let boxes: Vec<f32> = sections
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let above = if i == 0 || d.section == Section::NeedsYou {
+                0.
+            } else {
+                1. + HEADER_TOP
+            };
+            above + d.height + if i + 1 == n { END } else { SECTION_GAP }
+        })
+        .collect();
     let room = cx.layout_size("sidebar-body").map(|[_, h]| h);
-    let stacked = |sections: &[Drawn]| {
-        sections.iter().map(|d| d.height).sum::<f32>()
-            + SECTION_GAP * sections.len().saturating_sub(1) as f32
-    };
-    let column = |sections: Vec<Drawn>, lead: f32| {
-        sections
-            .into_iter()
-            .enumerate()
-            .fold(col().key("sidebar-content"), |c, (i, d)| {
-                c.child(d.el.mt(if i == 0 { lead } else { SECTION_GAP }))
-            })
-    };
-    let overflow = room.filter(|room| stacked(&sections) > room + 0.5);
-    // Needs you at the top and the folded sections at the end, Running and Background, above
-    // the machines stay put while the sections between them scroll, as long as a row of those
-    // still fits.
+    let overflow = room.filter(|room| boxes.iter().sum::<f32>() > room + 0.5);
+    // Needs you at the top and the folded sections at the end stay put, all but the first of
+    // the sections between them, as long as a part of a row still scrolls between them.
     let pinned = overflow.and_then(|room| {
         let top = sections
             .first()
             .is_some_and(|d| d.section == Section::NeedsYou);
-        let dock = sections[usize::from(top)..]
+        let first = usize::from(top);
+        let dock = sections[first..]
             .iter()
+            .skip(1)
             .rev()
             .take_while(|d| unfolded(s, d.section) == Some(false))
             .count();
-        let docked = &sections[sections.len() - dock..];
-        let above = if top {
-            sections[0].height + TOP_BELOW + 1.
-        } else {
-            0.
-        };
-        let below = if docked.is_empty() {
-            0.
-        } else {
-            let fill = docked.last().is_some_and(|d| d.ends_on_fill);
-            1. + DOCK_ABOVE + stacked(docked) + DOCK_BELOW + if fill { FILL_BELOW } else { 0. }
-        };
-        // From the list's top to the line that cuts it.
-        let cut = room - above - below;
-        let lead = if top { TOP_BELOW } else { 0. };
-        let mut y = lead;
-        let mut end: f32 = 0.;
-        for d in &sections[usize::from(top)..sections.len() - dock] {
-            for &(foot, inset) in &d.ends {
-                if y + foot - inset <= cut - CLEAR + 0.5 {
-                    end = end.max(y + foot);
-                }
-            }
-            y += d.height + SECTION_GAP;
-        }
-        (end > 0.).then_some((top, dock, end, cut))
+        let above = if top { boxes[0] } else { 0. };
+        let below: f32 = boxes[n - dock..].iter().sum();
+        (room - above - below > 0.).then_some((top, n - dock, above, below, room))
     });
-    let (top, dock, viewport, cut, lead) = match pinned {
-        Some((top, dock, end, cut)) => (
-            top.then(|| sections.remove(0)),
-            sections.split_off(sections.len() - dock),
-            Some(end),
-            cut,
-            if top { TOP_BELOW } else { 0. },
-        ),
-        None => (None, Vec::new(), overflow, overflow.unwrap_or_default(), 0.),
-    };
-    let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
-    let above = top.as_ref().map_or(0., |d| d.height + TOP_BELOW + 1.);
-    if let Some(top) = top {
-        body = body.child(
-            col()
-                .key("sidebar-top")
-                .child(top.el)
-                .child(hairline().mt(TOP_BELOW)),
-        );
+    let bleed = if p.sidebar == p.ground { 0. } else { INSET };
+    let mut content = col()
+        .key("sidebar-content")
+        .growth(GrowthSpec::default())
+        .instant_entrances();
+    for (i, d) in sections.into_iter().enumerate() {
+        // Across the whole sidebar, so a part that stays put covers what scrolls under it.
+        let mut slot = col()
+            .key(format!("terminal-slot:{}", key(d.section)))
+            .pl(bleed)
+            .pr(INSET)
+            .pb(if i + 1 == n { END } else { SECTION_GAP })
+            .fold_glide(FOLD)
+            .fold_feather(0.);
+        slot = if i > 0 && d.section != Section::NeedsYou {
+            slot.child(hairline()).child(d.el.mt(HEADER_TOP))
+        } else {
+            slot.child(d.el)
+        };
+        if let Some((top, docked, ..)) = pinned {
+            if top && i == 0 {
+                slot = slot.sticky_top(0.).fill(rgb(l.rail)).stuck_shadow(Shadow {
+                    y: 1.,
+                    color: rgb(l.line),
+                    ..Default::default()
+                });
+            } else if i >= docked {
+                slot = slot
+                    .sticky_bottom(boxes[i + 1..].iter().sum())
+                    .fill(rgb(l.rail));
+            }
+        }
+        content = content.child(slot);
     }
     let mut list = col()
         .key("sidebar-list")
+        .grow(1.)
         .min_h(0.)
+        .ml(-bleed)
+        .mr(-INSET)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(column(sections, lead));
-    list = match pinned {
-        Some(_) => list.h(viewport.unwrap_or_default()),
-        None => list.grow(1.),
-    };
-    if let Some(viewport) = viewport {
+        .child(content);
+    let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
+    if let Some((_, _, above, below, room)) = pinned {
         let thumb = s.sidebar_fx.thumb.clone();
         // 2 pt in from the sidebar's edge, on a track 16 pt inside the lines at both ends.
         let x = width - 2. * INSET;
-        let track = cut - 2. * CLEAR;
+        let shown = room - above - below;
+        let track = shown - 2. * CLEAR;
         list = list.on_scroll_offset(move |p: ScrollPos| {
-            let content = viewport + p.max[1];
-            let h = (track * viewport / content.max(1.)).round().min(track);
+            let content = shown + p.max[1];
+            let h = (track * shown / content.max(1.)).round().min(track);
             let y = track * p.offset[1] / content.max(1.);
             thumb.set([x, above + CLEAR + y, 3., h]);
         });
-    }
-    body = body.child(list);
-    if pinned.is_some() {
-        body = body.child(el().grow(1.));
-    }
-    if !dock.is_empty() {
-        let fill = dock.last().is_some_and(|d| d.ends_on_fill);
-        body = body.child(hairline()).child(
-            col()
-                .key("sidebar-dock")
-                .pt(DOCK_ABOVE)
-                .pb(DOCK_BELOW + if fill { FILL_BELOW } else { 0. })
-                .child(column(dock, 0.)),
-        );
-    }
-    if viewport.is_some() {
-        body = body.child(
+        body = body.child(list).child(
             el().absolute(0., 0.)
                 .size(3., 16.)
                 .radius(1.5)
-                .fill(rgb(list_inks().quiet).alpha(0.45))
+                .fill(rgb(l.thumb))
                 .live_rect(&s.sidebar_fx.thumb)
                 .inert(),
         );
+    } else {
+        body = body.child(list);
     }
     frame(
         s,
         panel().pt(6.).pr(INSET).child(body).child(machines),
         INSET,
     )
+    .pb(MACHINES_PAD)
 }
 
 /// The sidebar's resize edge, in the gutter beside it.
