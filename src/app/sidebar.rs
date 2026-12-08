@@ -777,6 +777,8 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 .on_press(|_: &mut Workspace| {})
                 .child(
                     el().key("cover")
+                        // It goes as the slot stops staying put, without a fade over the rows.
+                        .transition(super::theme::no_presence())
                         .pin(Some(edge), Some(0.), Some(edge), Some(0.))
                         .fill(rgb(l.rail))
                         .inert(),
