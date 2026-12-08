@@ -759,11 +759,15 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .fold_feather(0.);
         let stays = pinned.is_some_and(|(top, docked, ..)| top && i == 0 || i >= docked);
         if stays {
-            slot = slot.child(
-                el().pin(Some(edge), Some(0.), Some(edge), Some(0.))
-                    .fill(rgb(l.rail))
-                    .inert(),
-            );
+            // A press between its rows is its own: it never reaches a row scrolled under it.
+            slot = slot
+                .preserve_focus_on_press(true)
+                .on_press(|_: &mut Workspace| {})
+                .child(
+                    el().pin(Some(edge), Some(0.), Some(edge), Some(0.))
+                        .fill(rgb(l.rail))
+                        .inert(),
+                );
         }
         slot = if i > 0 && d.section != Section::NeedsYou {
             slot.child(hairline()).child(d.el.mt(HEADER_TOP))

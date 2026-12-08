@@ -1138,6 +1138,54 @@ fn a_long_list_pins_needs_you_and_running_while_a_line_between_them_fits() {
     );
 }
 
+/// A press on a part of the list that stays put is that part's, between its rows too: it
+/// never reaches a row scrolled under it.
+#[test]
+fn a_press_on_a_part_that_stays_put_never_reaches_a_row_under_it() {
+    let (ws, rx, _base) = by_state();
+    let mut rt = runtime_at(ws, (1024., 600.));
+    settle(&mut rt);
+    let card = super::pane_verb_tests::rect(&rt, "terminal-card");
+    let slot = super::pane_verb_tests::rect(&rt, "terminal-slot:needs-you");
+    // In the space under the card.
+    let (x, y) = (
+        card[0] + card[2] / 2.,
+        (card[1] + card[3] + slot[1] + slot[3]) / 2.,
+    );
+    let under = |rt: &Runtime<Workspace>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key.as_deref().is_some_and(|k| k.starts_with("terminal:"))
+                    && (e.rect[1]..e.rect[1] + e.rect[3]).contains(&y)
+            })
+            .and_then(|e| e.key)
+    };
+    let mut hidden = None;
+    for _ in 0..80 {
+        scroll_list(&mut rt, -6.);
+        hidden = under(&rt);
+        if hidden.is_some() {
+            break;
+        }
+    }
+    let hidden = hidden.expect("a row under the space under the card");
+    for rx in &rx {
+        rx.try_iter().count();
+    }
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert!(
+        rx.iter().all(|rx| !rx
+            .try_iter()
+            .any(|c| matches!(c, HostCommand::Navigate { .. }))),
+        "{hidden} took the press"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
 /// A header that folds or opens its section stays where it is, and nothing above it moves,
 /// on every frame: Running opened from its pinned place at the foot, then Idle folded and
 /// opened again in the middle of the scrolled list.
