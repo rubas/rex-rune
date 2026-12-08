@@ -103,6 +103,10 @@ pub fn derive_from_terminal(term: &TerminalTheme, seed: &ChromeOverrides) -> Pal
             .or_else(|| ansi(4))
             .unwrap_or(default(0x7cc4ff, 0x285ec8)),
     );
+    let own_warning = seed
+        .warning
+        .or_else(|| ansi(3))
+        .unwrap_or(default(0xf5d48a, 0x895b09));
     let accent2 = tone(
         seed.accent2
             .or_else(|| ansi(5).or_else(|| ansi(6)).or_else(|| ansi(4)))
@@ -123,11 +127,8 @@ pub fn derive_from_terminal(term: &TerminalTheme, seed: &ChromeOverrides) -> Pal
                 .or_else(|| ansi(2))
                 .unwrap_or(default(0x5eead4, 0x187b63)),
         ),
-        warning: tone(
-            seed.warning
-                .or_else(|| ansi(3))
-                .unwrap_or(default(0xf5d48a, 0x895b09)),
-        ),
+        warning: tone(own_warning),
+        own_warning,
         danger: tone(
             seed.danger
                 .or_else(|| ansi(1))

@@ -10,7 +10,7 @@
 //! section at the bottom, unless they need the person.
 use super::{
     activity::{
-        PaneProgram, TabActivity, default_title, focused_block, tab_activity, tab_name, tab_word,
+        PaneProgram, TabActivity, default_title, focused_block, own_name, tab_activity, tab_word,
     },
     workspace::Workspace,
 };
@@ -224,7 +224,7 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
 
 /// Whether a tab's name only stands in for a title: the name of the model its agent runs on,
 /// or, while the name is its pane's terminal title (`titled`) and not a label someone chose, a
-/// shell's title, which says who runs it where (`me@laptop:~/src`).
+/// shell's title, which says who runs it where (`me@pc:~/src`).
 pub(super) fn stands_in(name: &str, titled: bool, model: Option<&str>) -> bool {
     let shell = titled
         && name.split_once('@').is_some_and(|(user, place)| {
@@ -235,6 +235,24 @@ pub(super) fn stands_in(name: &str, titled: bool, model: Option<&str>) -> bool {
                 })
         });
     shell || model.is_some_and(|m| name.eq_ignore_ascii_case(m))
+}
+
+/// What a terminal's row is called: the tab's own name (`own`, a name someone chose or, under
+/// a default label, its program's terminal title: `titled`), unless that only stands in for a
+/// title ([`stands_in`]) and its agent gave one; while the tab has nothing but a default
+/// label, its agent's title, else its session's name. A default label, such as the "Window
+/// 6ec4a0f6" the server makes from the window's ID, never names a row: it tells terminals
+/// apart by nothing a person knows them by.
+pub(super) fn row_name(own: Option<String>, titled: bool, facts: &Facts, session: &str) -> String {
+    match (own, &facts.title) {
+        (Some(own), Some(title)) if stands_in(&own, titled, facts.model.as_deref()) => {
+            title.clone()
+        }
+        (Some(own), _) => own,
+        (None, Some(title)) => title.clone(),
+        (None, None) if !session.is_empty() => session.to_owned(),
+        (None, None) => "Terminal".to_owned(),
+    }
 }
 
 impl Workspace {
@@ -260,18 +278,16 @@ impl Workspace {
                 let facts = focused_block(window)
                     .map(|b| model.facts(b))
                     .unwrap_or_default();
-                let name = tab_name(model, window, generated);
+                let name = row_name(
+                    own_name(model, window, generated),
+                    default_title(window),
+                    &facts,
+                    &session.label,
+                );
                 let mut terminal = Terminal {
                     session: session.session_id.clone(),
                     window: id.to_owned(),
-                    name: match &facts.title {
-                        Some(title)
-                            if stands_in(&name, default_title(window), facts.model.as_deref()) =>
-                        {
-                            title.clone()
-                        }
-                        _ => name,
-                    },
+                    name,
                     blocks: window
                         .layers
                         .iter()
@@ -322,5 +338,69 @@ impl Workspace {
             })
             .collect();
         by_state(listed, now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(title: Option<&str>, model: Option<&str>) -> Facts {
+        Facts {
+            title: title.map(Into::into),
+            model: model.map(Into::into),
+            ..Facts::default()
+        }
+    }
+
+    #[test]
+    fn a_row_takes_a_real_name_never_a_default_label() {
+        // Only the server's "Window 6ec4a0f6", and no title yet or a stale one: the session's
+        // name, else the agent's title.
+        assert_eq!(
+            row_name(None, true, &facts(None, None), "harbor-12-glare"),
+            "harbor-12-glare"
+        );
+        assert_eq!(
+            row_name(
+                None,
+                true,
+                &facts(Some("Fix the glare"), None),
+                "harbor-12-glare"
+            ),
+            "Fix the glare"
+        );
+        // A program's title, or a name someone chose, is the row's.
+        assert_eq!(
+            row_name(Some("cargo test".into()), true, &facts(None, None), "s"),
+            "cargo test"
+        );
+        assert_eq!(
+            row_name(Some("Build".into()), false, &facts(Some("Fix"), None), "s"),
+            "Build"
+        );
+        // A shell's prompt or the model's name gives way to the agent's title.
+        assert_eq!(
+            row_name(
+                Some("me@pc:~/src".into()),
+                true,
+                &facts(Some("Fix"), None),
+                "s"
+            ),
+            "Fix"
+        );
+        assert_eq!(
+            row_name(
+                Some("opus".into()),
+                false,
+                &facts(Some("Fix"), Some("opus")),
+                "s"
+            ),
+            "Fix"
+        );
+        assert_eq!(
+            row_name(Some("me@pc:~/src".into()), true, &facts(None, None), "s"),
+            "me@pc:~/src"
+        );
     }
 }

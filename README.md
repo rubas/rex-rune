@@ -226,7 +226,9 @@ toolkit, `rune-kit` and `rune-theme-opencode` from git), [a10y/rexrs](https://gi
 vendored), Inter and IBM Plex Mono (SIL Open Font License 1.1, via
 `rune-theme-opencode`), and the [Symbols Nerd Font](https://github.com/ryanoasis/nerd-fonts)
 3.5.1 (MIT; each icon set keeps its own license, listed in
-[resources/fonts/README.md](resources/fonts/README.md)). Superlogical's Rex app
+[resources/fonts/README.md](resources/fonts/README.md)), and
+[Lucide](https://lucide.dev)'s icons in the terminal list (ISC, some MIT from Feather; see
+[resources/lucide/LICENSE](resources/lucide/LICENSE)). Superlogical's Rex app
 and program icons are their artwork and trademarks, not covered by this
 repository's license; see [resources/icons/README.md](resources/icons/README.md)
 and [resources/program-icons/NOTICE.md](resources/program-icons/NOTICE.md).

@@ -69,21 +69,116 @@ pub struct Palette {
     /// tint, as the selected row's label is.
     pub match_danger: u32,
     pub match_danger_selected: u32,
-    /// `MUTED` in the sidebar: a hair brighter where it misses 4.5:1 on the sidebar, on a
-    /// hovered row or on the selected row's fill.
-    pub muted_on_rail: u32,
-    /// A sidebar row's quiet text: [`Self::muted_on_rail`] a step toward the sidebar, as far as
-    /// 4.5:1 on the sidebar and on a hovered row allow. On the selected row's fill, details
-    /// take [`Self::muted_on_rail`].
-    pub quiet: u32,
-    /// The list by state's titles that don't wait for the person: halfway from `INK` to
-    /// [`Self::muted_on_rail`] in OKLab, moved back toward `INK` where it would miss 4.5:1 on
-    /// the sidebar or on a hovered row.
-    pub soft_ink: u32,
-    /// `WARNING` for small text on the sidebar, such as Needs you's name, which no pointer
-    /// lights: moved toward `INK` where it would miss 4.5:1.
-    pub warning_on_rail: u32,
+    /// The list by state's colours ([`ListInks`]).
+    pub list: ListInks,
 }
+
+/// How much `INK` a hovered row of the list by state lays over the sidebar.
+pub const LIST_HOVER: f32 = 0.06;
+/// In a light palette, the done and the running icons keep their own hue at these chromas,
+/// both under amber's, so they read as green and blue on a pale rail and what waits stays the
+/// most saturated.
+const LIGHT_DONE_CHROMA: f32 = 0.075;
+const LIGHT_RUNNING_CHROMA: f32 = 0.09;
+
+/// A row icon's colour on the sidebar, on a hovered row and on the row on screen: one tone,
+/// pushed on each until it holds 3.5:1 there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tone {
+    pub rail: u32,
+    pub hover: u32,
+    pub on_screen: u32,
+}
+
+/// The list by state's colours, as its type standard derives them: each the palette's own,
+/// pushed in OKLab away from the sidebar until it holds its floor there, and pushed again on a
+/// fill that it misses its floor on. Text comes in three steps of ink and one amber; icons add
+/// a colour per state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListInks {
+    /// The share of `INK` that fills the row on screen: the whole percent nearest 1.3:1 on the
+    /// sidebar.
+    pub on_screen: f32,
+    /// Titles that wait for the person, and the title on screen: `INK` at 10:1 on the sidebar
+    /// and, where one ink can hold both, 8:1 on the row on screen.
+    pub strong: u32,
+    /// Every other title, a question, the labels of sections and groups, and the machines'
+    /// names: halfway from `INK` to `MUTED`, at 8:1.
+    pub soft: u32,
+    /// A terminal's detail, the machines' counts, and the icons of whatever neither waits nor
+    /// runs: `MUTED` a step toward the sidebar, at 5.5:1.
+    pub quiet: u32,
+    /// Needs you's label: the theme's own warning colour at 5:1.
+    pub amber: u32,
+    /// On the row on screen: a title at 8:1 (`strong`, unless no ink holds both floors), a
+    /// waiting title at 10:1, its question at 8:1, and the detail at its own floor, 5.5:1.
+    pub strong_on_screen: u32,
+    pub waiting_on_screen: u32,
+    pub question_on_screen: u32,
+    pub detail_on_screen: u32,
+    /// Icons at 3.5:1: what waits (the theme's own warning colour, darkened without losing its
+    /// chroma), what runs (`ACCENT`), what rests (quiet ink), and what is done (`LIVE`).
+    pub waits: Tone,
+    pub runs: Tone,
+    pub rest: Tone,
+    pub done: u32,
+    /// The hairlines at the edges of a scrolling list and above the machines: the sidebar mixed
+    /// toward `INK` until 1.6:1.
+    pub line: u32,
+}
+
+impl ListInks {
+    fn new(spec: &PaletteSpec, rail: u32, soft: u32, quiet: u32) -> Self {
+        use rex_rune::color::{blend, contrast, deepen, over, push};
+        let ink = spec.ink;
+        let on_screen = (1..=40)
+            .map(|p| p as f32 / 100.)
+            .min_by(|&a, &b| {
+                let off = |t| (contrast(over(ink, rail, t), rail) - 1.3).abs();
+                off(a).total_cmp(&off(b))
+            })
+            .unwrap_or(0.1);
+        let fill = over(ink, rail, on_screen);
+        let hover = over(ink, rail, LIST_HOVER);
+        // Two pushes toward the same end: the one that went further holds both floors.
+        let further = |a: u32, b: u32| {
+            if contrast(a, rail) >= contrast(b, rail) {
+                a
+            } else {
+                b
+            }
+        };
+        let strong = further(push(ink, rail, 10.), push(ink, fill, 8.));
+        let soft = push(soft, rail, 8.);
+        let tone = |c| Tone {
+            rail: c,
+            hover: push(c, hover, 3.5),
+            on_screen: push(c, fill, 3.5),
+        };
+        let chroma = |c: f32| (!spec.dark).then_some(c);
+        let quiet = push(quiet, rail, 5.5);
+        Self {
+            on_screen,
+            strong,
+            soft,
+            quiet,
+            amber: push(spec.own_warning, rail, 5.),
+            waiting_on_screen: push(strong, fill, 10.),
+            strong_on_screen: push(strong, fill, 8.),
+            question_on_screen: push(soft, fill, 8.),
+            detail_on_screen: push(soft, fill, 5.5),
+            waits: tone(deepen(spec.own_warning, None, rail, 3.5)),
+            runs: tone(deepen(spec.accent, chroma(LIGHT_RUNNING_CHROMA), rail, 3.5)),
+            rest: tone(quiet),
+            done: deepen(spec.live, chroma(LIGHT_DONE_CHROMA), rail, 3.5),
+            line: (0..=1000)
+                .map(|i| blend(rail, ink, i as f32 / 1000.))
+                .find(|&c| contrast(c, rail) >= 1.6)
+                .unwrap_or(ink),
+        }
+    }
+}
+
 impl std::ops::Deref for Palette {
     type Target = PaletteSpec;
     fn deref(&self) -> &PaletteSpec {
@@ -129,7 +224,9 @@ impl Palette {
             spec.sidebar
         };
         let surfaces = [rail, over(rail_tint(&spec), rail, 0.05)];
-        // The selected row's fill is the weakest ground in light and dark palettes alike.
+        // `MUTED`, a hair brighter where it misses 4.5:1 on a selected row's fill, the weakest
+        // ground in light and dark palettes alike: the list's soft ink sits halfway to it from
+        // `INK`, and its quiet ink a step from it toward the sidebar.
         let muted_on_rail = readable(
             spec.muted,
             over(rail_tint(&spec), rail, 0.11),
@@ -138,13 +235,12 @@ impl Palette {
         );
         Self {
             selection_strength,
-            muted_on_rail,
-            quiet: soften(muted_on_rail, &surfaces, 0.1, 4.5),
-            soft_ink: surfaces.iter().fold(
+            list: ListInks::new(
+                &spec,
+                rail,
                 rex_rune::color::blend(spec.ink, muted_on_rail, 0.5),
-                |ink, &surface| readable(ink, surface, spec.ink, 4.5),
+                soften(muted_on_rail, &surfaces, 0.1, 4.5),
             ),
-            warning_on_rail: readable(spec.warning, rail, spec.ink, 4.5),
             match_ink: readable(spec.accent, spec.popover, spec.ink, 4.55),
             match_ink_selected: readable(spec.accent, selected, spec.ink, 4.55),
             match_danger: readable(spec.danger, spec.popover, spec.ink, 4.55),
@@ -193,18 +289,8 @@ pub fn ink() -> u32 {
 pub fn muted() -> u32 {
     palette().muted
 }
-pub fn muted_on_rail() -> u32 {
-    palette().muted_on_rail
-}
-pub fn quiet() -> u32 {
-    palette().quiet
-}
-pub fn soft_ink() -> u32 {
-    palette().soft_ink
-}
-
-pub fn warning_on_rail() -> u32 {
-    palette().warning_on_rail
+pub fn list_inks() -> ListInks {
+    palette().list
 }
 pub fn accent() -> u32 {
     palette().accent
@@ -398,10 +484,6 @@ pub fn medium(size: f32) -> TextStyle {
 pub fn strong(size: f32) -> TextStyle {
     TextStyle::new(size, 620.)
 }
-/// The list by state's section labels: small capitals, a step lighter than [`label_caps`].
-pub fn section_caps() -> TextStyle {
-    TextStyle::new(10.5, 560.).tracking(0.6)
-}
 /// Small capitals for group labels.
 pub fn label_caps() -> TextStyle {
     TextStyle::new(10.5, 650.).tracking(0.6)
@@ -467,8 +549,6 @@ icon!(CHEVRON, "rex-chevron", r#"path d="m7 8.5 3 3 3-3""#);
 icon!(STEP_UP, "rex-step-up", r#"path d="m6 12 4-4 4 4""#);
 icon!(STEP_DOWN, "rex-step-down", r#"path d="m6 8 4 4 4-4""#);
 icon!(RIGHT, "rex-right", r#"path d="m8.5 6.5 3.5 3.5-3.5 3.5""#);
-// `RIGHT` turned down: an open section's header.
-icon!(DOWN, "rex-down", r#"path d="m6.5 8.5 3.5 3.5 3.5-3.5""#);
 icon!(LEFT, "rex-left", r#"path d="m11.5 6.5-3.5 3.5 3.5 3.5""#);
 icon!(CHECK, "rex-check", r#"path d="m5.5 10.5 3 3 6-7""#);
 icon!(
@@ -693,6 +773,176 @@ mod tests {
         h * 60.
     }
 
+    /// The list by state's colours hold the type standard's floors: text on the sidebar and on
+    /// the row on screen, icons on a hovered row too; and its three inks stay in order.
+    fn list_holds_its_floors(name: &str, l: &ListInks, rail: u32, ink: u32) {
+        let fill = over(ink, rail, l.on_screen);
+        let hover = over(ink, rail, LIST_HOVER);
+        let fill_contrast = contrast(fill, rail);
+        assert!(
+            (1.2..=1.4).contains(&fill_contrast),
+            "{name}: the row on screen at {fill_contrast}:1"
+        );
+        for (what, color, floor, grounds) in [
+            ("strong ink", l.strong, 10., &[rail][..]),
+            ("strong ink on screen", l.strong_on_screen, 8., &[fill]),
+            ("soft ink", l.soft, 8., &[rail]),
+            ("quiet ink", l.quiet, 5.5, &[rail]),
+            ("amber", l.amber, 5., &[rail]),
+            (
+                "a waiting title on screen",
+                l.waiting_on_screen,
+                10.,
+                &[fill],
+            ),
+            ("a question on screen", l.question_on_screen, 8., &[fill]),
+            ("the detail on screen", l.detail_on_screen, 5.5, &[fill]),
+            ("a resting icon", l.rest.rail, 3.5, &[rail]),
+            ("a resting icon on hover", l.rest.hover, 3.5, &[hover]),
+            ("a resting icon on screen", l.rest.on_screen, 3.5, &[fill]),
+            ("the waiting icon", l.waits.rail, 3.5, &[rail]),
+            ("the waiting icon on hover", l.waits.hover, 3.5, &[hover]),
+            (
+                "the waiting icon on screen",
+                l.waits.on_screen,
+                3.5,
+                &[fill],
+            ),
+            ("the running icon", l.runs.rail, 3.5, &[rail]),
+            ("the running icon on hover", l.runs.hover, 3.5, &[hover]),
+            ("the running icon on screen", l.runs.on_screen, 3.5, &[fill]),
+            ("the done icon", l.done, 3.5, &[rail]),
+            ("a hairline", l.line, 1.6, &[rail]),
+        ] {
+            // Or as far as it goes: black or white, where even that misses the floor.
+            for &ground in grounds {
+                let c = contrast(color, ground);
+                assert!(
+                    c >= floor - 0.01 || color == rex_rune::color::on(ground),
+                    "{name}: {what} at {c}:1, under {floor}"
+                );
+            }
+        }
+        assert!(
+            contrast(l.quiet, rail) <= contrast(l.soft, rail)
+                && contrast(l.soft, rail) <= contrast(l.strong, rail),
+            "{name}: soft ink sits between quiet and strong"
+        );
+    }
+
+    /// A custom theme's palette is derived from what it gives, and its list holds the same floors,
+    /// down to a mid-grey sidebar where black or white is as far as a colour goes.
+    #[test]
+    fn the_list_holds_its_floors_on_custom_themes() {
+        use rex_rune::chrome_theme::derive::{Appearance, ChromeOverrides, derive_from_seed};
+        for (name, appearance, ground, sidebar, ink) in [
+            ("mid grey", Appearance::Dark, 0x717171, 0x707070, 0xffffff),
+            ("pale", Appearance::Light, 0xfafafa, 0xf0f0f0, 0x111111),
+            ("deep blue", Appearance::Dark, 0x0b1020, 0x141a2e, 0xc8d0e0),
+        ] {
+            let spec = derive_from_seed(&ChromeOverrides {
+                appearance: Some(appearance),
+                ground: Some(ground),
+                sidebar: Some(sidebar),
+                ink: Some(ink),
+                ..ChromeOverrides::default()
+            });
+            let p = Palette::new(spec);
+            let rail = if p.sidebar == p.ground {
+                over(rail_tint(&p), p.ground, 0.025)
+            } else {
+                p.sidebar
+            };
+            list_holds_its_floors(name, &p.list, rail, p.ink);
+        }
+    }
+
+    /// Omarchy's dark and light themes give the list the type standard's table, but where a
+    /// light palette can't know its dark sibling: its green and blue keep its own hues.
+    #[test]
+    fn the_omarchy_themes_give_the_list_the_standards_colours() {
+        let temp = tempfile::tempdir().unwrap();
+        for (file, text) in [
+            (
+                "omarchy.toml",
+                r##"name = "Omarchy"
+appearance = "dark"
+ground = "#2e3440"
+ink = "#d8dee9"
+accent = "#81a1c1"
+sidebar = "#222730"
+
+[terminal]
+background = "#2e3440"
+foreground = "#d8dee9"
+ansi = ["#2e3440", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#88c0d0", "#d8dee9", "#4c566a", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#8fbcbb", "#d8dee9"]
+"##,
+            ),
+            (
+                "omarchy-light.toml",
+                r##"name = "Omarchy"
+appearance = "light"
+ground = "#eff1f5"
+ink = "#4c4f69"
+accent = "#1e66f5"
+sidebar = "#e3e4e8"
+
+[terminal]
+background = "#eff1f5"
+foreground = "#4c4f69"
+ansi = ["#eff1f5", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#179299", "#4c4f69", "#acb0be", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#179299", "#4c4f69"]
+"##,
+            ),
+        ] {
+            std::fs::write(temp.path().join(file), text).unwrap();
+        }
+        let library = rex_rune::chrome_theme::ThemeLibrary::scan(
+            temp.path(),
+            &rex_rune::terminal_theme::ThemeDirs {
+                user: None,
+                system: vec![],
+            },
+        );
+        let list = |id: &str| {
+            let id = ChromeTheme::from_id(id);
+            let (_, theme) = library.resolve(&id);
+            resolved_palette(&id, theme).list
+        };
+        let hex = |l: ListInks| {
+            [
+                l.strong,
+                l.soft,
+                l.quiet,
+                l.amber,
+                l.waits.rail,
+                l.runs.rail,
+                l.done,
+                l.line,
+            ]
+            .map(|c| format!("{c:06x}"))
+        };
+        let dark = list("custom:omarchy");
+        assert_eq!(dark.on_screen, 0.10);
+        assert_eq!(
+            hex(dark),
+            [
+                "d8dee9", "bfc6d1", "989faa", "ebcb8b", "ebcb8b", "81a1c1", "a3be8c", "414750"
+            ]
+        );
+        let light = list("custom:omarchy-light");
+        assert_eq!(light.on_screen, 0.18);
+        // The standard has #55576f for quiet ink, a step further than the push needs; #4b7baa
+        // and #667f50 for the running and done icons, from the dark palette's blue and green,
+        // which a light theme doesn't know; and #b4b5c1 for the hairline, a step short of where
+        // the mix toward INK first holds 1.6:1.
+        assert_eq!(
+            hex(light),
+            [
+                "2d2e3f", "3d4055", "55576e", "87540d", "b26400", "5774a9", "5d8056", "b3b5c1"
+            ]
+        );
+    }
+
     #[test]
     fn every_palette_is_legible_and_pairs_with_its_terminal_theme() {
         assert!((contrast(0xffffff, 0x000000) - 21.).abs() < 1e-5);
@@ -721,28 +971,7 @@ mod tests {
             } else {
                 p.sidebar
             };
-            // The list by state's quiet rows still read on the rail and under the pointer.
-            let (hover, selected) = (over(overlay, rail, 0.05), over(overlay, rail, 0.11));
-            for under in [rail, hover, selected] {
-                assert!(contrast(p.muted_on_rail, under) >= 4.5, "{name}: line 2");
-            }
-            assert!(
-                contrast(p.warning_on_rail, rail) >= 4.5,
-                "{name}: Needs you's name"
-            );
-            assert!(
-                contrast(p.muted, selected) < 4.5 || p.muted_on_rail == p.muted,
-                "{name}: MUTED itself where it reads"
-            );
-            for under in [rail, hover] {
-                assert!(contrast(p.quiet, under) >= 4.5, "{name}: quiet text");
-                assert!(contrast(p.soft_ink, under) >= 4.5, "{name}: soft titles");
-                assert!(
-                    contrast(p.quiet, under) <= contrast(p.soft_ink, under)
-                        && contrast(p.soft_ink, under) <= contrast(p.ink, under),
-                    "{name}: a soft title sits between its details and a waiting title"
-                );
-            }
+            list_holds_its_floors(name, &p.list, rail, p.ink);
             let field = p
                 .surface_raised
                 .unwrap_or_else(|| over(overlay, rail, 0.055));

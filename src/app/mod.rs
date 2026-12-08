@@ -29,6 +29,8 @@ mod input;
 mod integrations;
 mod keycaps;
 mod keys;
+mod list_text;
+mod lucide;
 mod matching;
 mod navigation;
 mod notify;

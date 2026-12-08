@@ -72,14 +72,24 @@ pub fn default_title(window: &session::Window) -> bool {
     generated || label.is_none_or(|l| l == DEFAULT_TAB_LABEL)
 }
 
-/// What a tab is called: its chosen name, or for a default label, its focused program's
-/// terminal title (or generated program and directory, when preferred).
+/// What a tab calls itself: its chosen name, or for a default label, its focused program's
+/// terminal title (or generated program and directory, when preferred). None while it has only
+/// a default label.
+pub fn own_name(model: &HostModel, window: &session::Window, generated: bool) -> Option<String> {
+    if default_title(window) {
+        focused_block(window)
+            .and_then(|b| model.shown_title(b, generated))
+            .map(Cow::into_owned)
+    } else {
+        window.label.clone()
+    }
+}
+
+/// What a tab is called: [`own_name`], else its default label, else "Terminal".
 pub fn tab_name(model: &HostModel, window: &session::Window, generated: bool) -> String {
-    let label = window.label.as_deref().filter(|l| !l.is_empty());
-    let title = default_title(window)
-        .then(|| focused_block(window).and_then(|b| model.shown_title(b, generated)))
-        .flatten();
-    title.as_deref().or(label).unwrap_or("Terminal").to_owned()
+    own_name(model, window, generated)
+        .or_else(|| window.label.clone().filter(|l| !l.is_empty()))
+        .unwrap_or_else(|| "Terminal".to_owned())
 }
 
 /// What a pane is called: its server label, or while that is still the default its terminal
