@@ -49,6 +49,9 @@ const PAD: f32 = 4.;
 const TITLE_LINE: f32 = 18.;
 const SMALL_LINE: f32 = 16.;
 const SAID_TOP: f32 = 2.;
+/// A row whose title and words take a line each: the least the list shows between its parts
+/// that stay put.
+pub const SHORTEST_ROW: f32 = 2. * PAD + TITLE_LINE + SAID_TOP + SMALL_LINE;
 /// What a terminal says shows this many lines at most, the first after its machine's icon.
 const SAID_LINES: usize = 2;
 const MACHINE_ICON: f32 = 12.;

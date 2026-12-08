@@ -684,7 +684,8 @@ fn frame(s: &Workspace, panel: El, inset: f32) -> El {
 /// stays where it is and the rows under it open or close with one glide.
 fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     use super::terminal_list::{
-        HEADER, HEADER_TOP, INSET, MACHINES_PAD, SECTION_GAP, hairline, key, list, unfolded,
+        HEADER, HEADER_TOP, INSET, MACHINES_PAD, SECTION_GAP, SHORTEST_ROW, hairline, key, list,
+        unfolded,
     };
     /// The space under the list's last row; under the folded sections that stay above the
     /// machines, 8, and 8 more under a terminal on screen, whose fill is its own edge.
@@ -716,7 +717,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let room = cx.layout_size("sidebar-body").map(|[_, h]| h);
     let overflow = room.filter(|room| boxes.iter().sum::<f32>() > room + 0.5);
     // Needs you at the top and the folded sections at the end stay put, all but the first of
-    // the sections between them, as long as a part of a row still scrolls between them.
+    // the sections between them, as long as a whole row still scrolls between them.
     let pinned = overflow.and_then(|room| {
         let top = sections
             .first()
@@ -735,7 +736,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         };
         let above = if top { boxes[0] } else { 0. };
         let below = boxes[n - dock..].iter().sum::<f32>() - END + end;
-        (room - above - below > 0.).then_some((top, n - dock, above, below, room, end))
+        (room - above - below >= SHORTEST_ROW).then_some((top, n - dock, above, below, room, end))
     });
     let end = pinned.map_or(END, |p| p.5);
     if let Some(last) = boxes.last_mut() {

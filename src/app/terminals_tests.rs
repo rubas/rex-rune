@@ -1127,10 +1127,33 @@ fn pinned_at(height: f32) -> Option<(bool, bool)> {
     (after[1] != before[1]).then_some((after[0] == before[0], after[2] == before[2]))
 }
 
+/// The room between Needs you's card and the folded Running at `height`, where both stay put.
+fn between(height: f32) -> f32 {
+    let (ws, _rx, _base) = by_state();
+    let mut rt = runtime_at(ws, (1024., height));
+    settle(&mut rt);
+    let card = super::pane_verb_tests::rect(&rt, "terminal-slot:needs-you");
+    let running = super::pane_verb_tests::rect(&rt, "terminal-slot:running");
+    std::fs::remove_file(&rt.state.settings_path).ok();
+    running[1] - (card[1] + card[3])
+}
+
 #[test]
-fn a_long_list_pins_needs_you_and_running_while_a_line_between_them_fits() {
+fn a_long_list_pins_needs_you_and_running_while_a_row_between_them_fits() {
+    use crate::app::terminal_list::SHORTEST_ROW;
     assert_eq!(pinned_at(1200.), None, "the list fits");
     assert_eq!(pinned_at(600.), Some((true, true)));
+    // The room between them grows with the window.
+    let room = between(600.);
+    assert_eq!(
+        pinned_at(600. - room + SHORTEST_ROW + 2.),
+        Some((true, true))
+    );
+    assert_eq!(
+        pinned_at(600. - room + SHORTEST_ROW - 4.),
+        Some((false, false)),
+        "no whole row between them: the whole list scrolls"
+    );
     assert_eq!(
         pinned_at(280.),
         Some((false, false)),
