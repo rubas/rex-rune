@@ -20,6 +20,9 @@ SCRIPTS = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("manifest", SCRIPTS / "release-manifest.py")
 manifest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(manifest)
+spec = importlib.util.spec_from_file_location("minisign_compat", SCRIPTS / "minisign-compat.py")
+minisign_compat = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(minisign_compat)
 VERSION = "0.8.0"
 PUBLISHED = "2026-11-20T10:00:00-08:00"
 TARGETS = {"x86_64-linux-gnu": "amd64", "aarch64-linux-gnu": "arm64"}
@@ -38,6 +41,88 @@ def fixtures(dist):
     ))
     (dist / "install.sh").write_bytes((SCRIPTS.parent / "packaging/install/install.sh").read_bytes())
     return packages
+
+
+class MinisignCompatTests(unittest.TestCase):
+    # Real `minisign -h` text. 0.11 and 0.12 exit 2, print it on stderr, have
+    # no -E and refuse the flag.
+    HELP_0_12 = """Usage:
+minisign -G [-f] [-p pubkey_file] [-s seckey_file] [-W]
+minisign -R [-s seckey_file] [-p pubkey_file]
+minisign -C [-s seckey_file] [-W]
+minisign -S [-l] [-x sig_file] [-s seckey_file] [-c untrusted_comment]
+            [-t trusted_comment] -m file [file ...]
+minisign -V [-H] [-x sig_file] [-p pubkey_file | -P pubkey] [-o] [-q] -m file
+
+-G                generate a new key pair
+-R                recreate a public key file from a secret key file
+-C                change/remove the password of the secret key
+-S                sign files
+-V                verify that a signature is valid for a given file
+-H                require input to be prehashed
+-l                sign using the legacy format
+-m <file>         file to sign/verify
+-o                combined with -V, output the file content after verification
+-p <pubkey_file>  public key file (default: ./minisign.pub)
+-P <pubkey>       public key, as a base64 string
+-s <seckey_file>  secret key file (default: ~/.minisign/minisign.key)
+-W                do not encrypt/decrypt the secret key with a password
+-x <sigfile>      signature file (default: <file>.minisig)
+-c <comment>      add a one-line untrusted comment
+-t <comment>      add a one-line trusted comment
+-q                quiet mode, suppress output
+-Q                pretty quiet mode, only print the trusted comment
+-f                force. Combined with -G, overwrite a previous key pair
+-v                display version number
+"""
+    # 2.0.0 adds -E, which keeps the Ed25519 keys these fixtures expect; its
+    # default is SLH-DSA and its default signature name is <file>.minisig2.
+    HELP_2_0 = """Usage:
+minisign -G [-E] [-f] [-p pubkey_file] [-s seckey_file] [-W]
+minisign -R [-E | -s seckey_file] [-p pubkey_file]
+minisign -C [-E | -s seckey_file] [-W]
+minisign -S [-l] [-x sig_file] [-E | -s seckey_file] [-c untrusted_comment]
+            [-t trusted_comment] -m file [file ...]
+minisign -V [-H] [-x sig_file] [-p pubkey_file | -P pubkey] [-o] [-q] [-Q]
+            -m file
+
+-G                generate a new key pair
+-R                recreate a public key file from a secret key file
+-C                change/remove the password of the secret key
+-S                sign files
+-E                use an Ed25519 key instead of an SLH-DSA key
+-V                verify that a signature is valid for a given file
+-H                require input to be prehashed
+-l                sign using the legacy format
+-m <file>         file to sign/verify
+-o                combined with -V, output the file content after verification
+-p <pubkey_file>  public key file (default: ./minisign2.pub or ./minisign.pub)
+-P <pubkey>       public key, as a base64 string
+-s <seckey_file>  secret key file (default: ~/.minisign/minisign2.key or
+                  ~/.minisign/minisign.key)
+-W                do not encrypt/decrypt the secret key with a password
+-x <sigfile>      signature file (default: <file>.minisig2 or <file>.minisig)
+-c <comment>      add a one-line untrusted comment
+-t <comment>      add a one-line trusted comment
+-q                quiet mode, suppress output
+-Q                pretty quiet mode, only print the trusted comment
+-f                force. Combined with -G, overwrite a previous key pair
+-v                display version number
+"""
+
+    def test_ed25519_flag_detection(self):
+        self.assertFalse(minisign_compat.ed25519_flag(self.HELP_0_12))
+        self.assertTrue(minisign_compat.ed25519_flag(self.HELP_2_0))
+
+    def test_ed25519_flag_matches_this_minisign(self):
+        version = subprocess.run(["minisign", "-v"], capture_output=True, text=True).stdout
+        major = int(version.split()[1].split(".")[0])
+        help_text = subprocess.run(["minisign", "-h"], capture_output=True, text=True)
+        self.assertEqual(
+            minisign_compat.ed25519_flag(help_text.stdout + help_text.stderr), major >= 2,
+            version,
+        )
+        self.assertEqual(minisign_compat.generate_args(), ["-E"] if major >= 2 else [])
 
 
 class InstallerKeyTests(unittest.TestCase):
@@ -156,10 +241,12 @@ class SigningTests(unittest.TestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         cls.root = Path(cls.temp.name)
         cls.password = "throwaway-test-password-not-a-secret"
-        # Use encrypted keys to exercise the same password input as CI.
+        # Use encrypted keys to exercise the same password input as CI. minisign
+        # 2.0.0 needs -E for the Ed25519 keys these fixtures sign with.
         for name in ("release", "release-backup"):
             subprocess.run(
-                ["minisign", "-G", "-p", str(cls.root / f"{name}.pub"), "-s", str(cls.root / f"{name}.key")],
+                ["minisign", "-G", *minisign_compat.generate_args(),
+                 "-p", str(cls.root / f"{name}.pub"), "-s", str(cls.root / f"{name}.key")],
                 input=f"{cls.password}\n{cls.password}\n", text=True, check=True, capture_output=True,
             )
 
@@ -218,7 +305,8 @@ class SigningTests(unittest.TestCase):
                 # A cryptographically valid signature must still bind the exact tag/file.
                 subprocess.run(
                     ["minisign", "-S", "-s", str(self.root / "release.key"),
-                     "-m", str(self.dist / name), "-t", f"rex-linux v0.4.2 {name}", "-q"],
+                     "-m", str(self.dist / name), "-x", str(self.dist / f"{name}.minisig"),
+                     "-t", f"rex-linux v0.4.2 {name}", "-q"],
                     input=self.password + "\n", text=True, check=True, capture_output=True,
                 )
                 result = self.run_sign("--verify-only")
