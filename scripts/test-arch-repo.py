@@ -29,6 +29,7 @@ def load(name):
 
 arch = load('package-arch')
 site_builder = load('build-repo-site')
+minisign_compat = load('minisign-compat')
 
 
 def run(*args, **kw):
@@ -167,7 +168,8 @@ def main():
         (keys / site_builder.CERTIFICATE).write_bytes(run(*gpg, '--armor', '--export', primary, env=env))
         secret = run(*gpg, '--armor', '--export-secret-subkeys', primary, env=env).decode()
         sign_env = {**os.environ, 'PACKAGE_SIGNING_KEY': secret, 'PACKAGE_SIGNING_PASSPHRASE': password}
-        run('minisign', '-G', '-W', '-p', str(keys / 'release.pub'), '-s', str(root / 'minisign.key'))
+        run('minisign', '-G', *minisign_compat.generate_args(), '-W',
+            '-p', str(keys / 'release.pub'), '-s', str(root / 'minisign.key'))
         shutil.copy2(keys / 'release.pub', keys / 'release-backup.pub')
         releases = root / 'releases'; releases.mkdir()
         metadata = []
@@ -181,7 +183,9 @@ def main():
                 packages = sorted(p for p in dist.iterdir() if p.name.endswith(('.tar.gz', '.deb', '.pkg.tar.zst')))
                 (dist / 'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in packages))
                 # The signing product id is the same before and after the rename.
-                run('minisign', '-S', '-s', str(root / 'minisign.key'), '-m', str(dist / 'SHA256SUMS'), '-t', f'rex-linux v{v} SHA256SUMS')
+                run('minisign', '-S', '-s', str(root / 'minisign.key'),
+                    '-m', str(dist / 'SHA256SUMS'), '-x', str(dist / 'SHA256SUMS.minisig'),
+                    '-t', f'rex-linux v{v} SHA256SUMS')
                 if client == 'rex-rune':
                     # Exercise the eight-package manifest, too.
                     manifest = load('release-manifest').generate(dist, v, '0.4.2', '2026-11-10T12:00:00-08:00')
