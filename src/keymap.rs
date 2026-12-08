@@ -519,6 +519,13 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
     for (keys, lines) in [("shift+pageup", -20), ("shift+pagedown", 20)] {
         bindings.push(Binding::new([keys], "pane.scroll").args(json!({"lines": lines})));
     }
+    // The rows the list by state numbers.
+    for index in 1..=9 {
+        bindings.push(
+            Binding::new([format!("{primary}+{index}")], "client.terminal.goto")
+                .args(json!({"index": index})),
+        );
+    }
     // The layer's name is its source in every report and file: it stays what it was when
     // the client was for Linux alone.
     KeymapDefault::new("linux").bindings(bindings)
@@ -917,7 +924,7 @@ mod tests {
         let layer = defaults_on(false);
         assert_eq!(layer.name, "linux");
         assert!(layer.removals.is_empty());
-        assert_eq!(layer.bindings.len(), 39);
+        assert_eq!(layer.bindings.len(), 48);
         // The terminal font size actions have no default: Ctrl Alt + / - / 0 belong to the
         // program in the terminal until the user binds them.
         assert!(

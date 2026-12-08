@@ -321,6 +321,7 @@ impl Workspace {
                 collapsed: false,
                 shell: None,
                 shared: None,
+                icon: None,
             });
         }
         let wanted = explicit_endpoint.or(settings.last_host.as_deref());
@@ -3176,6 +3177,7 @@ impl Workspace {
                             collapsed: false,
                             shell: None,
                             shared: None,
+                            icon: None,
                         },
                         tx,
                     ),
@@ -3193,6 +3195,7 @@ impl Workspace {
                                 collapsed: false,
                                 shell: None,
                                 shared: None,
+                                icon: None,
                             },
                             tx,
                         );

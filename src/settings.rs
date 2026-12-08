@@ -42,6 +42,11 @@ pub struct Host {
     /// Present when this host is linked to a record in a Rex server's shared host list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<SharedLink>,
+    /// The Lucide name of the icon the list by state shows for this machine: `laptop`,
+    /// `monitor`, `server` or `cloud`. None, or a name the list has no icon for, shows a
+    /// hard drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// A tab this client keeps quiet: no activity word or progress bar on it and no desktop
@@ -240,6 +245,13 @@ pub struct Settings {
     /// predates it still finds its tabs in the sidebar. Read through [`Settings::tab_position`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tabs_by_state: bool,
+    /// The list by state folds Done, Idle or Paused to the terminal on screen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub done_folded: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub idle_folded: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused_folded: bool,
     /// The list by state shows every Running terminal, not only the one on screen.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub running_unfolded: bool,
@@ -319,6 +331,7 @@ impl Default for Settings {
                 collapsed: false,
                 shell: None,
                 shared: None,
+                icon: None,
             }],
             sync_shared_hosts: true,
             client_label: None,
@@ -330,6 +343,9 @@ impl Default for Settings {
             interface: interface::InterfaceConfig::default(),
             vertical_tabs: false,
             tabs_by_state: false,
+            done_folded: false,
+            idle_folded: false,
+            paused_folded: false,
             running_unfolded: false,
             background_unfolded: false,
             pane_density: PaneDensity::default(),
@@ -911,6 +927,20 @@ pub fn endpoint_label(endpoint: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_host_keeps_the_icon_its_settings_name_and_saves_none_it_lacks() {
+        let host: Host = serde_json::from_value(
+            json!({"label": "a", "endpoint": "unix:///a.sock", "icon": "server"}),
+        )
+        .unwrap();
+        assert_eq!(host.icon.as_deref(), Some("server"));
+        assert_eq!(serde_json::to_value(&host).unwrap()["icon"], "server");
+        let plain: Host =
+            serde_json::from_value(json!({"label": "b", "endpoint": "unix:///b.sock"})).unwrap();
+        assert_eq!(plain.icon, None);
+        assert!(serde_json::to_value(&plain).unwrap().get("icon").is_none());
+    }
 
     #[test]
     fn local_host_labels_trim_and_fall_back_when_blank() {
@@ -1567,6 +1597,7 @@ mod tests {
             collapsed: false,
             shell: None,
             shared: None,
+            icon: None,
         }
     }
 

@@ -477,6 +477,7 @@ impl Workspace {
                                 collapsed: false,
                                 shell: None,
                                 shared: Some(link),
+                                icon: None,
                             },
                             tx,
                         );
@@ -857,6 +858,7 @@ impl Workspace {
                         collapsed: false,
                         shell: None,
                         shared: Some(add.shared),
+                        icon: None,
                     });
                     let new_index = self.settings.hosts.len() - 1;
                     self.connect_host(new_index, false);

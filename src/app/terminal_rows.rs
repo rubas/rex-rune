@@ -1,9 +1,8 @@
 //! How the list by state arranges a section's terminals. A terminal that another terminal's
 //! agent opened is that agent's delegate: it folds into the agent at the root of its chain,
-//! which takes the family's newest place and counts it on its detail line. The families then
-//! group: first the ones no label names (no repository, or the only family of theirs, which
-//! then names it on its detail line), then each repository of two or more under its label, in
-//! the order of its newest terminal.
+//! which takes the family's newest place and counts it after its title. The families then
+//! group: each repository of two or more under its label, in the order of its newest terminal,
+//! then the ones no label names (no repository, or the only family of theirs).
 use super::terminals::Listed;
 use std::collections::HashMap;
 
@@ -16,8 +15,6 @@ pub struct Entry {
     pub delegate: bool,
     /// The delegates its row stands for, when it is an agent that opened some here.
     pub helpers: Helpers,
-    /// Its repository on its detail line, where no label names it.
-    pub repo: Option<String>,
 }
 
 /// An agent's delegates in its section.
@@ -69,7 +66,7 @@ pub fn arrange(
             None => repos.push((repo, vec![(root, members)])),
         }
     }
-    let family = |(root, members): Family, repo: Option<&str>| {
+    let family = |(root, members): Family| {
         let (shown, helpers) = if members.is_empty() {
             (Vec::new(), Helpers::None)
         } else if open(&rows[root]) {
@@ -93,13 +90,11 @@ pub fn arrange(
             index: root,
             delegate: false,
             helpers,
-            repo: repo.map(str::to_owned),
         })
         .chain(shown.into_iter().map(|index| Entry {
             index,
             delegate: true,
             helpers: Helpers::None,
-            repo: None,
         }))
         .collect::<Vec<_>>()
     };
@@ -108,17 +103,17 @@ pub fn arrange(
         .partition(|(repo, families)| repo.is_none() || families.len() == 1);
     let loose: Vec<Entry> = loose
         .into_iter()
-        .flat_map(|(repo, families)| families.into_iter().flat_map(move |f| family(f, repo)))
+        .flat_map(|(_, families)| families.into_iter().flat_map(family))
         .collect();
-    (!loose.is_empty())
-        .then_some(Group {
+    labelled
+        .into_iter()
+        .map(|(repo, families)| Group {
+            label: repo.map(str::to_owned),
+            entries: families.into_iter().flat_map(family).collect(),
+        })
+        .chain((!loose.is_empty()).then_some(Group {
             label: None,
             entries: loose,
-        })
-        .into_iter()
-        .chain(labelled.into_iter().map(|(repo, families)| Group {
-            label: repo.map(str::to_owned),
-            entries: families.into_iter().flat_map(|f| family(f, None)).collect(),
         }))
         .collect()
 }
@@ -211,12 +206,11 @@ mod tests {
         }
     }
 
-    fn entry(index: usize, delegate: bool, helpers: Helpers, repo: Option<&str>) -> Entry {
+    fn entry(index: usize, delegate: bool, helpers: Helpers) -> Entry {
         Entry {
             index,
             delegate,
             helpers,
-            repo: repo.map(Into::into),
         }
     }
 
@@ -248,8 +242,8 @@ mod tests {
         assert_eq!(
             shown(&rows, "", ""),
             [loose(vec![
-                entry(3, false, Helpers::Folded(2), None),
-                entry(1, false, Helpers::None, None),
+                entry(3, false, Helpers::Folded(2)),
+                entry(1, false, Helpers::None),
             ])]
         );
         // The helper on screen stays in sight a step in, and the count says how many more
@@ -257,17 +251,17 @@ mod tests {
         assert_eq!(
             shown(&rows, "b", "")[0].entries[..2],
             [
-                entry(3, false, Helpers::More(1), None),
-                entry(2, true, Helpers::None, None),
+                entry(3, false, Helpers::More(1)),
+                entry(2, true, Helpers::None),
             ]
         );
         // Opened, the agent lists every helper, newest first.
         assert_eq!(
             shown(&rows, "", "c")[0].entries[..3],
             [
-                entry(3, false, Helpers::Open(2), None),
-                entry(0, true, Helpers::None, None),
-                entry(2, true, Helpers::None, None),
+                entry(3, false, Helpers::Open(2)),
+                entry(0, true, Helpers::None),
+                entry(2, true, Helpers::None),
             ]
         );
         // Every row is listed once, with the folded ones under their agent.
@@ -281,8 +275,8 @@ mod tests {
         assert_eq!(
             arrange(&rows, false, |_| false, |_| false),
             [loose(vec![
-                entry(0, false, Helpers::None, None),
-                entry(1, false, Helpers::None, None),
+                entry(0, false, Helpers::None),
+                entry(1, false, Helpers::None),
             ])]
         );
     }
@@ -297,14 +291,14 @@ mod tests {
         assert_eq!(
             shown(&rows, "", ""),
             [loose(vec![
-                entry(0, false, Helpers::None, None),
-                entry(1, false, Helpers::Folded(1), None),
+                entry(0, false, Helpers::None),
+                entry(1, false, Helpers::Folded(1)),
             ])]
         );
     }
 
     #[test]
-    fn terminals_no_label_names_come_first_then_each_repository_at_its_newest_place() {
+    fn each_repository_at_its_newest_place_then_the_terminals_no_label_names() {
         let rows = [
             row("x", Some("atlas"), None),
             row("y", None, None),
@@ -319,25 +313,25 @@ mod tests {
         assert_eq!(
             shown(&rows, "", ""),
             [
-                loose(vec![
-                    entry(1, false, Helpers::None, None),
-                    entry(2, false, Helpers::None, Some("beacon")),
-                    entry(5, false, Helpers::Folded(1), Some("cargo")),
-                ]),
                 Group {
                     label: Some("atlas".into()),
                     entries: vec![
-                        entry(0, false, Helpers::None, None),
-                        entry(3, false, Helpers::None, None),
+                        entry(0, false, Helpers::None),
+                        entry(3, false, Helpers::None),
                     ],
                 },
                 Group {
                     label: Some("delta".into()),
                     entries: vec![
-                        entry(6, false, Helpers::None, None),
-                        entry(7, false, Helpers::None, None),
+                        entry(6, false, Helpers::None),
+                        entry(7, false, Helpers::None),
                     ],
                 },
+                loose(vec![
+                    entry(1, false, Helpers::None),
+                    entry(2, false, Helpers::None),
+                    entry(5, false, Helpers::Folded(1)),
+                ]),
             ]
         );
     }

@@ -1,8 +1,6 @@
-//! The list by state's text: a title or a question broken into even lines, as CSS's
-//! `text-wrap: balance` sets a heading, and a terminal's detail line.
-use super::terminal_rows::Helpers;
-use rune::TextStyle;
-use std::ops::Range;
+//! The list by state's titles, broken into even lines as CSS's `text-wrap: balance` sets a
+//! heading.
+use rune::{Span, TextStyle};
 
 /// The narrowest width, to a quarter point and no narrower than `floor`, at which a text keeps
 /// the `lines` it takes at `width`: wrapped there, its lines come out as even as that many
@@ -31,71 +29,22 @@ pub fn balanced_width(
     wide
 }
 
-/// The width `text` wraps at in `style`, in a box `width` wide, for even lines, and the lines
-/// it takes there. It breaks only between words, so never narrower than its longest word; a
-/// word wider than the box breaks where it must instead, at the box's width.
-pub fn balanced(text: &str, style: TextStyle, width: f32) -> (f32, usize) {
+/// The width `text` (with `spans`) wraps at in `style`, in a box `width` wide, for even lines,
+/// and the lines it takes there. It breaks only between words, so never narrower than its
+/// longest word; a word wider than the box breaks where it must instead, at the box's width.
+pub fn balanced(text: &str, spans: &[Span], style: TextStyle, width: f32) -> (f32, usize) {
     use rune::text::{RichLayoutOptions, measure, measure_with};
     let anywhere = RichLayoutOptions::new().wrap_anywhere();
     let lines_at = |w: f32| {
-        let (_, h) = measure_with(text, &[], style, Some(w), anywhere);
+        let (_, h) = measure_with(text, spans, style, Some(w), anywhere);
         (h / style.line_height).round().max(1.) as usize
     };
     let lines = lines_at(width);
     if lines < 2 {
         return (width, lines);
     }
-    let longest_word = measure(text, &[], style, Some(0.)).0.min(width);
+    let longest_word = measure(text, spans, style, Some(0.)).0.min(width);
     (balanced_width(longest_word, width, lines, lines_at), lines)
-}
-
-/// What a terminal's detail line says, in its order.
-#[derive(Clone, Copy, Debug)]
-pub struct Detail<'a> {
-    /// A terminal of a background session listed outside Background says so first.
-    pub background: bool,
-    /// The model its agent runs on, or its program.
-    pub runs_on: &'a str,
-    pub machine: &'a str,
-    pub delegates: Helpers,
-    /// Its repository, when no group label names it.
-    pub repo: Option<&'a str>,
-}
-
-/// The detail line: its parts joined by " · ", and the bytes of the delegates' count, which
-/// lists them under their agent or folds them again.
-pub fn detail(d: Detail) -> (String, Option<Range<usize>>) {
-    let delegates = match d.delegates {
-        Helpers::None => None,
-        Helpers::Folded(n) | Helpers::Open(n) => Some(delegates(n, "")),
-        Helpers::More(n) => Some(delegates(n, " more")),
-    };
-    let mut line = String::new();
-    let mut link = None;
-    let parts = [
-        (d.background.then_some("Background"), false),
-        (Some(d.runs_on), false),
-        (Some(d.machine), false),
-        (delegates.as_deref(), true),
-        (d.repo, false),
-    ];
-    for (part, pressable) in parts {
-        let Some(part) = part.filter(|p| !p.is_empty()) else {
-            continue;
-        };
-        if !line.is_empty() {
-            line.push_str(" · ");
-        }
-        if pressable {
-            link = Some(line.len()..line.len() + part.len());
-        }
-        line.push_str(part);
-    }
-    (line, link)
-}
-
-fn delegates(n: usize, more: &str) -> String {
-    format!("{n}{more} delegate{}", if n == 1 { "" } else { "s" })
 }
 
 #[cfg(test)]
@@ -161,36 +110,5 @@ mod tests {
             balanced_width(12., 17., 2, |w| greedy(&words, w).len()),
             12.
         );
-    }
-
-    #[test]
-    fn the_detail_line_says_what_runs_where_its_delegates_and_its_repository() {
-        let d = |delegates, repo| Detail {
-            background: false,
-            runs_on: "opus",
-            machine: "lark",
-            delegates,
-            repo,
-        };
-        assert_eq!(detail(d(Helpers::None, None)), ("opus · lark".into(), None));
-        assert_eq!(
-            detail(d(Helpers::None, Some("rex-rune"))),
-            ("opus · lark · rex-rune".into(), None)
-        );
-        let (line, link) = detail(d(Helpers::Folded(1), Some("notes")));
-        assert_eq!(line, "opus · lark · 1 delegate · notes");
-        assert_eq!(&line[link.unwrap()], "1 delegate");
-        // While one shows under its agent, the count says how many more fold into it.
-        let (line, link) = detail(d(Helpers::More(2), None));
-        assert_eq!(line, "opus · lark · 2 more delegates");
-        assert_eq!(&line[link.unwrap()], "2 more delegates");
-        let (line, _) = detail(d(Helpers::Open(3), None));
-        assert_eq!(line, "opus · lark · 3 delegates");
-        let background = Detail {
-            background: true,
-            runs_on: "shell",
-            ..d(Helpers::None, None)
-        };
-        assert_eq!(detail(background).0, "Background · shell · lark");
     }
 }
