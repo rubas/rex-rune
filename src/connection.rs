@@ -2356,16 +2356,15 @@ async fn handle_event(
                 return Ok(());
             }
             let seqs = state.report_seqs.entry(block.clone()).or_default();
-            let ends_progress = seqs.ends_progress(&change);
-            if seqs.report(&mut change, event.seq) {
-                shared.block_event(id, block.clone(), change);
-            } else if matches!(change, BlockEvent::StatusChanged { .. }) {
-                shared.update(|m| report_seq::confirm(m.activity.get_mut(&block), &change));
-            }
-            if ends_progress {
+            if seqs.ends_progress(&change) {
                 shared.update(|m| {
                     m.progress.remove(&block);
                 });
+            }
+            if seqs.report(&mut change, event.seq) {
+                shared.block_event(id, block, change);
+            } else if matches!(change, BlockEvent::StatusChanged { .. }) {
+                shared.update(|m| report_seq::confirm(m.activity.get_mut(&block), &change));
             }
             // Read-only, and allowed for any session once attach_all is active. The layout
             // read is left to the paced background reader, so it never holds this event up,

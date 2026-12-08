@@ -20,8 +20,8 @@ pub(super) struct ReportSeqs {
     status: u64,
     /// Each status record's newest live change or removal, while newer than `status`.
     records: HashMap<String, u64>,
-    /// The program the newest process report named, with the pids of it and its ancestors.
-    foreground: Option<(Option<String>, Vec<u64>)>,
+    /// The program the newest process report named, and its pid.
+    foreground: Option<(Option<String>, Option<u64>)>,
 }
 
 /// Rex's rule for a live report: only a newer seq replaces what was applied.
@@ -65,10 +65,10 @@ impl ReportSeqs {
         let BlockEvent::Process { name, pids, .. } = change else {
             return false;
         };
-        let ended = self.foreground.as_ref().is_none_or(|(was, was_pids)| {
-            activity::another_program((was.as_deref(), was_pids), name.as_deref(), pids)
+        let ended = self.foreground.as_ref().is_none_or(|(was, was_pid)| {
+            activity::another_program((was.as_deref(), was_pid.as_slice()), name.as_deref(), pids)
         });
-        self.foreground = Some((name.clone(), pids.clone()));
+        self.foreground = Some((name.clone(), pids.first().copied()));
         ended
     }
 
