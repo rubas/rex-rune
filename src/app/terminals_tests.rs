@@ -1299,6 +1299,85 @@ fn a_header_stays_where_it_is_while_its_section_folds_or_opens() {
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
+/// Selecting a row changes its look only. Wherever the row sits, in Needs you's card, first
+/// under a section's header or a repository's label, further down a repository, under no label
+/// or as a delegate its agent lists, no row, header or label of the list moves or changes size
+/// on any frame, the one selected included. A terminal the list shows only while it is on
+/// screen, in a folded section or folded into its agent, comes and goes with the screen; here
+/// every section is open and the agent lists its delegates.
+#[test]
+fn selecting_a_row_moves_no_row() {
+    let (mut ws, rx, _base) = by_state();
+    // Done: atlas holds an agent with the delegate it opened and one more terminal, and two
+    // terminals stand under no label.
+    for (block, name, value) in [
+        ("other-1-0", "repo", "atlas"),
+        ("s-1-0", "opener", "other-1-0"),
+        ("third-0-0", "repo", "atlas"),
+    ] {
+        report(&mut ws, 1, block, fact(name, value, 7));
+    }
+    ws.settings.running_unfolded = true;
+    for h in 0..2 {
+        *ws.hosts[h].connection.model.lock().unwrap() = ws.hosts[h].model.clone();
+    }
+    let mut rt = runtime_at(ws, (1024., 1400.));
+    settle(&mut rt);
+    click_delegates(&mut rt, &format!("1:{}", window_id("other", 1)));
+    let delegate = format!("terminal:1:s:{}", window_id("s", 1));
+    assert!(
+        has(&rt, "terminal-card") && has(&rt, "terminal-repo:done:atlas") && has(&rt, &delegate)
+    );
+    let boxes = |rt: &Runtime<Workspace>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| {
+                let key = e.key?;
+                [
+                    "terminal:",
+                    "terminal-card",
+                    "terminal-repo:",
+                    "terminal-section-header:",
+                    "machine:",
+                ]
+                .iter()
+                .any(|p| key.starts_with(p))
+                .then_some((key, e.rect))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = boxes(&rt);
+    let rows = keys(&rt, "terminal:");
+    assert_eq!(rows.len(), 12, "{rows:?}");
+    let mut queues = vec![std::collections::VecDeque::new(); 2];
+    for row in &rows {
+        // A press on the row's edge, clear of its text and its count, then the host's answer.
+        let r = super::pane_verb_tests::rect(&rt, row);
+        rt.pointer_down(r[0] + 2., r[1] + r[3] / 2.);
+        rt.pointer_up(r[0] + 2., r[1] + r[3] / 2.);
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+            for (h, arrived) in take_requests(&rx, &mut queues) {
+                rt.update(|ws, tx| deliver(ws, h, arrived, false, tx));
+            }
+            assert_eq!(boxes(&rt), before, "selecting {row}");
+        }
+        queues
+            .iter_mut()
+            .for_each(std::collections::VecDeque::clear);
+        let [_, host, session, window] = row.splitn(4, ':').collect::<Vec<_>>()[..] else {
+            panic!("{row}");
+        };
+        assert!(
+            rt.state
+                .tab_in_front(host.parse().unwrap(), session, window),
+            "{row} is on screen"
+        );
+    }
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
 /// The rows of the open sections take the numbers 1 to 9 in the list's order, the card's
 /// first, each number on its title's first baseline on one right edge; Ctrl and the digit go
 /// to them.

@@ -65,11 +65,13 @@ const DESCENT: f32 = 0.2421875;
 pub const HEADER: f32 = 28.;
 pub const SECTION_GAP: f32 = 24.;
 pub const HEADER_TOP: f32 = 7.;
-/// A section's first group sits 2 under its header and every next one 16 under the one before;
-/// the row on screen right under a header or a label 4 under it, so its fill clears it.
+/// A section's first repository label sits 2 under its header and every next group 16 under
+/// the one before. A row's fill, hovered or on screen, keeps 4 clear of a header or a label over
+/// it: a section's first row stands 4 under its header, and a repository's first row 4 under
+/// its label, whichever row is on screen.
 const FIRST_GROUP: f32 = 2.;
 const GROUP_GAP: f32 = 16.;
-const ON_SCREEN_GAP: f32 = 4.;
+const FILL_CLEAR: f32 = 4.;
 /// A repository's guide runs down its rows' left, from 3 under their top to 4 over their foot.
 const GUIDE_TOP: f32 = 3.;
 const GUIDE_BOTTOM: f32 = 4.;
@@ -181,25 +183,21 @@ fn section(
     let mut height = 0.;
     let mut tallest: f32 = if card { 0. } else { HEADER };
     for (g, group) in a.groups.iter().enumerate() {
-        let gap = match (card, g) {
-            (true, _) => 0.,
-            (false, 0) => FIRST_GROUP,
-            (false, _) => GROUP_GAP,
-        };
         let named = group.label.as_deref();
+        // Where a group starts depends on its place alone, never on the row on screen, so
+        // selecting a row moves no other.
+        let gap = match (card, g, named) {
+            (true, ..) => 0.,
+            (false, 0, Some(_)) => FIRST_GROUP,
+            (false, 0, None) => FILL_CLEAR,
+            (false, _, _) => GROUP_GAP,
+        };
         let mut rows = col();
         let mut rows_height = 0.;
-        for (k, entry) in group.entries.iter().enumerate() {
+        for entry in &group.entries {
             let listed = &a.rows[entry.index];
             let t = &listed.terminal;
             let on_screen = s.tab_in_front(listed.host, &t.session, &t.window);
-            // The row on screen under a header or a label keeps its fill 4 clear of it, the
-            // first group's 2 included.
-            let lead = match (on_screen && k == 0 && !card, named, g) {
-                (true, Some(_), _) => ON_SCREEN_GAP,
-                (true, None, 0) => ON_SCREEN_GAP - FIRST_GROUP,
-                _ => 0.,
-            };
             let number = numbered.then(|| numbers.next()).flatten();
             let place = Place {
                 section: a.section,
@@ -211,26 +209,28 @@ fn section(
             };
             let (row, h) = terminal_row(s, listed, entry, &place, width);
             tallest = tallest.max(h);
-            rows = rows.child(row.mt(lead));
-            rows_height += lead + h;
+            rows = rows.child(row);
+            rows_height += h;
         }
         let mut group_el = col().mt(gap).transition(rune::Transition::identity());
         height += gap;
         if let Some(name) = named {
-            height += SMALL_LINE;
-            group_el = group_el.child(group_label(a.section, name)).child(
-                rows.child(
-                    el().pin(
-                        Some(TEXT - INSET),
-                        Some(GUIDE_TOP),
-                        None,
-                        Some(GUIDE_BOTTOM),
-                    )
-                    .w(1.)
-                    .fill(rgb(list_inks().line))
-                    .inert(),
-                ),
-            );
+            height += SMALL_LINE + FILL_CLEAR;
+            group_el = group_el
+                .child(group_label(a.section, name).mb(FILL_CLEAR))
+                .child(
+                    rows.child(
+                        el().pin(
+                            Some(TEXT - INSET),
+                            Some(GUIDE_TOP),
+                            None,
+                            Some(GUIDE_BOTTOM),
+                        )
+                        .w(1.)
+                        .fill(rgb(list_inks().line))
+                        .inert(),
+                    ),
+                );
         } else {
             group_el = group_el.child(rows);
         }
