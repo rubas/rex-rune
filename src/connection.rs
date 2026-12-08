@@ -2357,11 +2357,15 @@ async fn handle_event(
             }
             let seqs = state.report_seqs.entry(block.clone()).or_default();
             if seqs.ends_progress(&change) {
+                // In one update, so the tab never shows the progress apart from its program.
+                let applies = seqs.report(&mut change, event.seq);
                 shared.update(|m| {
                     m.progress.remove(&block);
+                    if applies {
+                        m.apply_block_event(id, block, change);
+                    }
                 });
-            }
-            if seqs.report(&mut change, event.seq) {
+            } else if seqs.report(&mut change, event.seq) {
                 shared.block_event(id, block, change);
             } else if matches!(change, BlockEvent::StatusChanged { .. }) {
                 shared.update(|m| report_seq::confirm(m.activity.get_mut(&block), &change));
