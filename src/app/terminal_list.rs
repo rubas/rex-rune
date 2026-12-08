@@ -381,6 +381,18 @@ fn says(t: &Terminal, machine: &str) -> String {
         .to_owned()
 }
 
+/// The words of `text` that start with a hyphen, as a command's flags do: a line breaks before
+/// one, never after its hyphens.
+fn flags(text: &str) -> Vec<std::ops::Range<usize>> {
+    text.split_whitespace()
+        .filter(|w| w.starts_with('-'))
+        .map(|w| {
+            let start = w.as_ptr() as usize - text.as_ptr() as usize;
+            start..start + w.len()
+        })
+        .collect()
+}
+
 /// A terminal: its title, the count of its folded delegates after it, and its jump number on
 /// the right edge; under them, on two lines at most, what it says, after its machine's icon.
 /// The titles of Needs you and Done, and the title on screen, are in ink; everything else in
@@ -486,8 +498,10 @@ fn terminal_row(
                 .mt(baseline(13., TITLE_LINE) - baseline(11., SMALL_LINE)),
         );
     }
+    let flags = flags(&said);
     let content = text(said)
         .key(format!("terminal-said:{id}"))
+        .no_wrap_ranges(flags)
         .font(small_style())
         .color(grey)
         .wrap_anywhere()

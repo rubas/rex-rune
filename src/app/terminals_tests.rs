@@ -1060,12 +1060,14 @@ fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     let (rt, _rx) = shown(&format!("{message} {message} {message}"));
     assert_eq!(rect(&rt, &said)[3], 32.);
     assert_eq!(rect(&rt, &row)[3], 60.);
-    // A flag keeps its hyphens with it: the line breaks before it.
+    // A flag keeps its hyphens with it: the line breaks before it, though its hyphens would
+    // fit on the first.
     let flag = "--workspace";
     let mut command = String::new();
-    while width(&format!("{command}--")) <= room {
+    while width(&format!("{command}cargo --")) <= room {
         command.push_str("cargo ");
     }
+    assert!(width(&format!("{command}--")) <= room && width(&format!("{command}{flag}")) > room);
     command.push_str(flag);
     let (rt, _rx) = shown(&command);
     let two = rect(&rt, &said);
