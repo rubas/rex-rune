@@ -746,8 +746,10 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .key("sidebar-content")
         .growth(GrowthSpec::default())
         .instant_entrances();
+    // A part that stays put covers what scrolls under it, inside a classic card's border.
+    let edge = if bleed == 0. { 1. } else { 0. };
     for (i, d) in sections.into_iter().enumerate() {
-        // Across the whole sidebar, so a part that stays put covers what scrolls under it.
+        // Across the whole sidebar, so its cover reaches both edges.
         let mut slot = col()
             .key(format!("terminal-slot:{}", key(d.section)))
             .pl(bleed)
@@ -755,6 +757,14 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .pb(if i + 1 == n { end } else { SECTION_GAP })
             .fold_glide(FOLD)
             .fold_feather(0.);
+        let stays = pinned.is_some_and(|(top, docked, ..)| top && i == 0 || i >= docked);
+        if stays {
+            slot = slot.child(
+                el().pin(Some(edge), Some(0.), Some(edge), Some(0.))
+                    .fill(rgb(l.rail))
+                    .inert(),
+            );
+        }
         slot = if i > 0 && d.section != Section::NeedsYou {
             slot.child(hairline()).child(d.el.mt(HEADER_TOP))
         } else {
@@ -762,15 +772,13 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         };
         if let Some((top, docked, ..)) = pinned {
             if top && i == 0 {
-                slot = slot.sticky_top(0.).fill(rgb(l.rail)).stuck_shadow(Shadow {
+                slot = slot.sticky_top(0.).stuck_shadow(Shadow {
                     y: 1.,
                     color: rgb(l.line),
                     ..Default::default()
                 });
             } else if i >= docked {
-                slot = slot
-                    .sticky_bottom(boxes[i + 1..].iter().sum())
-                    .fill(rgb(l.rail));
+                slot = slot.sticky_bottom(boxes[i + 1..].iter().sum());
             }
         }
         content = content.child(slot);
