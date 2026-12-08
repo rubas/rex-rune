@@ -714,7 +714,7 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
                 .label(format!("Retry connection to {}", config.label))
                 .help(status)
                 .font(small_style())
-                .color(rgb(accent()))
+                .color(grey)
                 .cursor(Cursor::Pointer)
                 .preserve_focus_on_press(true)
                 .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
