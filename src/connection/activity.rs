@@ -249,6 +249,18 @@ pub fn parse_block_event(payload: &Value) -> Option<(String, BlockEvent)> {
     Some((block, event))
 }
 
+/// Whether `name` with `pids` in front is another program than `was` with `was_pids`, so
+/// the progress the one before reported has ended. Another run of the same program has the
+/// same name, so its pid counts too; a child taking the foreground leaves its parent's pid
+/// in the chain.
+pub fn another_program(
+    (was, was_pids): (Option<&str>, &[u64]),
+    name: Option<&str>,
+    pids: &[u64],
+) -> bool {
+    was != name || was_pids.first().is_some_and(|pid| !pids.contains(pid))
+}
+
 /// A `process_changed` payload or a `process` reply.
 pub fn parse_process(body: &Value) -> BlockEvent {
     let foreground = &body["foreground"];
