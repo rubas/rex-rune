@@ -237,7 +237,11 @@ fn section(
         height += rows_height;
         body = body.child(group_el);
     }
-    let column = col().key(format!("terminal-section:{}", key(a.section)));
+    // What a fold or a click changes inside a section lands at once: its rows never cross or
+    // fade over each other, and only the section's height glides.
+    let column = col()
+        .key(format!("terminal-section:{}", key(a.section)))
+        .instant_changes();
     let (el, height) = if card {
         let l = list_inks();
         (
