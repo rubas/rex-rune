@@ -776,13 +776,16 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 .preserve_focus_on_press(true)
                 .on_press(|_: &mut Workspace| {})
                 .child(
-                    el().pin(Some(edge), Some(0.), Some(edge), Some(0.))
+                    el().key("cover")
+                        .pin(Some(edge), Some(0.), Some(edge), Some(0.))
                         .fill(rgb(l.rail))
                         .inert(),
                 );
         }
         slot = if i > 0 && d.section != Section::NeedsYou {
-            slot.child(hairline()).child(d.el.mt(HEADER_TOP))
+            // Keyed, as the cover is, so the line never takes the cover's place as it comes.
+            slot.child(hairline().key("line"))
+                .child(d.el.mt(HEADER_TOP))
         } else {
             slot.child(d.el)
         };
