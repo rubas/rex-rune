@@ -202,6 +202,85 @@ async fn a_report_from_a_pane_closed_before_a_view_reply_does_not_bring_it_back(
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn progress_queued_before_an_attach_reply_ends_with_its_program() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, mut ready) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 13).await;
+        let request = recv(&mut ws).await;
+        reply(&mut ws, &request, 1, boot_with(&[OTHER])).await;
+        let request = prefetched(&mut ws, OTHER).await;
+        reply(&mut ws, &request, 2, terminal_view(OTHER, &["b"])).await;
+        let request = status(&mut ws, OTHER, "b").await;
+        reply(&mut ws, &request, 2, json!({"records":[]})).await;
+        // A build runs in the other session's pane and reports how far it is.
+        let cargo =
+            json!({"foreground":{"name":"cargo","pid":11},"ancestors":[{"name":"zsh","pid":10}]});
+        send(
+            &mut ws,
+            block_event(3, OTHER, "b", "process_changed", cargo),
+        )
+        .await;
+        let progress = |percent| json!({"state":"set","progress":percent});
+        send(
+            &mut ws,
+            block_event(4, OTHER, "b", "progress_report", progress(40)),
+        )
+        .await;
+        sent.send(()).unwrap();
+        // The person opens that session. Just before the server starts the attach, the
+        // build reports once more and ends, so the shell is back in front: both reports are
+        // queued ahead of the reply, and the process read that follows already holds the
+        // shell.
+        let request = next(&mut ws).await;
+        assert_eq!(request["method"], "session.attach");
+        send(
+            &mut ws,
+            block_event(5, OTHER, "b", "progress_report", progress(50)),
+        )
+        .await;
+        let zsh = json!({"foreground":{"name":"zsh","pid":10}});
+        send(
+            &mut ws,
+            block_event(6, OTHER, "b", "process_changed", zsh.clone()),
+        )
+        .await;
+        let attached = json!({"client_id":"client:test","view":terminal_view(OTHER, &["b"])});
+        reply(&mut ws, &request, 6, attached).await;
+        for (method, answer) in [("title", json!({"title":"~"})), ("process", zsh)] {
+            let request = next(&mut ws).await;
+            assert_eq!(
+                request["method"],
+                format!("{}.{method}", activity::TERMINAL)
+            );
+            reply(&mut ws, &request, 6, answer).await;
+        }
+        send(&mut ws, block_event(7, OTHER, "b", "bell", json!({}))).await;
+        assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
+    });
+    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+    ready.recv().await.unwrap();
+    until(&host, |m| m.progress.contains_key("b")).await;
+    host.commands
+        .send(HostCommand::Select(OTHER.into()))
+        .unwrap();
+    until(&host, |m| !m.bells.is_empty()).await;
+    {
+        let m = host.model.lock().unwrap();
+        assert_eq!(m.programs.get("b").map(String::as_str), Some("zsh"));
+        assert_eq!(
+            m.progress.get("b"),
+            None,
+            "the build's progress stayed on the shell"
+        );
+    }
+    drop(host);
+    server.await.unwrap();
+}
+
 // The model: a server whose values carry versions sends live reports with seqs and answers
 // status, title, process and layout reads; a reply's seq is fixed when the server starts the
 // read, what it holds when it answers. The host takes frames, reports and replies in any
@@ -254,6 +333,14 @@ fn process(version: u64) -> Value {
 }
 fn record(version: u64) -> Value {
     json!({"state":STATES[version as usize % STATES.len()],"app":format!("a{version}")})
+}
+/// A progress report's percentage is its version: a run makes far fewer than 100 changes.
+fn progress(version: u64) -> Value {
+    assert!(version <= 100, "version {version} is no percentage");
+    json!({"state":"set","progress":version})
+}
+fn progress_shown(version: u64) -> activity::TerminalProgress {
+    activity::TerminalProgress::Set(Some(version as u8))
 }
 fn version(value: &str) -> u64 {
     value[1..].parse().expect("a versioned value")
@@ -321,8 +408,13 @@ impl Server {
             // What was there before this client connected: only a read tells it.
             server.version += 1;
             let v = (server.version, true);
-            let values =
-                BTreeMap::from([("title", v), ("process", v), ("", v), ("agent", (0, false))]);
+            let values = BTreeMap::from([
+                ("title", v),
+                ("process", v),
+                ("progress", (0, false)),
+                ("", v),
+                ("agent", (0, false)),
+            ]);
             server.panes.insert(block, values);
         }
         server
@@ -340,16 +432,24 @@ impl Server {
         let v = self.version;
         let values = self.panes.get_mut(&block).unwrap();
         let id = RECORDS[rng.below(RECORDS.len())];
-        let (name, body, what, present) = match rng.below(4) {
+        let (name, body, what, present) = match rng.below(5) {
             0 => ("title_changed", title(v), "title", true),
             1 => ("process_changed", process(v), "process", true),
-            2 if values[id].1 => ("program_status_removed", json!({"ids":[id]}), id, false),
+            2 => ("progress_report", progress(v), "progress", true),
+            3 if values[id].1 => ("program_status_removed", json!({"ids":[id]}), id, false),
             _ => {
                 let body = json!({"id":id,"record":record(v)});
                 ("program_status_changed", body, id, true)
             }
         };
         values.insert(what, (v, present));
+        let mut told = vec![(block.clone(), what.to_owned(), (v, present))];
+        // Every process change here brings another program, and a program's progress
+        // report ends with it.
+        if what == "process" {
+            values.insert("progress", (v, false));
+            told.push((block.clone(), "progress".to_owned(), (v, false)));
+        }
         if !present {
             let removals = self.removals.entry((block.clone(), what.to_owned()));
             removals.or_default().push(v);
@@ -361,7 +461,6 @@ impl Server {
             payload: json!({"block_id":block,"creator_name":activity::TERMINAL,
                 "name":name,"payload":body}),
         };
-        let told = vec![(block, what.to_owned(), (v, present))];
         self.wire.push_back(Frame::Event(event, told));
     }
 
@@ -658,6 +757,27 @@ impl Host {
     /// Nothing the client holds is older than what a live report or a reply it took told it.
     fn check_never_older(&self, server: &Server, run: u64, step: usize) {
         for ((block, what), (told, present)) in &self.told {
+            if what == "progress" {
+                // Nothing reads progress, and a process read that names a program the
+                // client did not hold ends the report it holds until the next one, but what
+                // it shows is never a report its program replaced or one of a program that
+                // has ended.
+                let held = self
+                    .shared
+                    .model
+                    .lock()
+                    .unwrap()
+                    .progress
+                    .get(block)
+                    .copied();
+                assert!(
+                    held.is_none() || (*present && held == Some(progress_shown(*told))),
+                    "run {run} step {step}: {block} shows progress {held:?} after being told \
+                     of version {told} ({})",
+                    if *present { "reported" } else { "ended" }
+                );
+                continue;
+            }
             let held = self.held(block, what);
             let fine = match held {
                 Some(held) if *present => held >= *told,
@@ -706,6 +826,10 @@ impl Host {
     fn check_same(&self, server: &Server, run: u64, step: usize) {
         for (block, values) in &server.panes {
             for (what, (version, present)) in values {
+                // Never read; check_never_older holds it to the server's on every step.
+                if *what == "progress" {
+                    continue;
+                }
                 let held = self.held(block, what);
                 let read = if RECORDS.contains(what) {
                     self.state.status_queried.contains(block)
