@@ -684,10 +684,12 @@ fn frame(s: &Workspace, panel: El, inset: f32) -> El {
 /// stays where it is and the rows under it open or close with one glide.
 fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     use super::terminal_list::{
-        HEADER_TOP, INSET, MACHINES_PAD, SECTION_GAP, hairline, key, list, unfolded,
+        HEADER, HEADER_TOP, INSET, MACHINES_PAD, SECTION_GAP, hairline, key, list, unfolded,
     };
-    /// The space under the list's last row.
+    /// The space under the list's last row; under the folded sections that stay above the
+    /// machines, 8, and 8 more under a terminal on screen, whose fill is its own edge.
     const END: f32 = 10.;
+    const DOCK_END: f32 = 8.;
     /// The thumb's track runs this far inside the lines at its ends.
     const CLEAR: f32 = 16.;
     /// A section folds or opens in one short glide, without a bounce.
@@ -699,7 +701,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let n = sections.len();
     // Each section's box: one under another has the hairline over its header, and each keeps
     // the space under it; the last ends the list.
-    let boxes: Vec<f32> = sections
+    let mut boxes: Vec<f32> = sections
         .iter()
         .enumerate()
         .map(|(i, d)| {
@@ -726,10 +728,19 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .rev()
             .take_while(|d| unfolded(s, d.section) == Some(false))
             .count();
+        let end = match sections.last() {
+            Some(d) if dock > 0 && d.height > HEADER => 2. * DOCK_END,
+            _ if dock > 0 => DOCK_END,
+            _ => END,
+        };
         let above = if top { boxes[0] } else { 0. };
-        let below: f32 = boxes[n - dock..].iter().sum();
-        (room - above - below > 0.).then_some((top, n - dock, above, below, room))
+        let below = boxes[n - dock..].iter().sum::<f32>() - END + end;
+        (room - above - below > 0.).then_some((top, n - dock, above, below, room, end))
     });
+    let end = pinned.map_or(END, |p| p.5);
+    if let Some(last) = boxes.last_mut() {
+        *last += end - END;
+    }
     let bleed = if p.sidebar == p.ground { 0. } else { INSET };
     let mut content = col()
         .key("sidebar-content")
@@ -741,7 +752,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .key(format!("terminal-slot:{}", key(d.section)))
             .pl(bleed)
             .pr(INSET)
-            .pb(if i + 1 == n { END } else { SECTION_GAP })
+            .pb(if i + 1 == n { end } else { SECTION_GAP })
             .fold_glide(FOLD)
             .fold_feather(0.);
         slot = if i > 0 && d.section != Section::NeedsYou {
@@ -775,7 +786,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         })
         .child(content);
     let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
-    if let Some((_, _, above, below, room)) = pinned {
+    if let Some((_, _, above, below, room, _)) = pinned {
         let thumb = s.sidebar_fx.thumb.clone();
         // 2 pt in from the sidebar's edge, on a track 16 pt inside the lines at both ends.
         let x = width - 2. * INSET;

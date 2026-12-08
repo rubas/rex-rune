@@ -62,11 +62,11 @@ const ASCENT: f32 = 0.96875;
 const DESCENT: f32 = 0.2421875;
 /// A section's header is 28 tall; above every one but the first, 24 of air and a hairline 7
 /// over it. A repository's label is one small line.
-const HEADER: f32 = 28.;
+pub const HEADER: f32 = 28.;
 pub const SECTION_GAP: f32 = 24.;
 pub const HEADER_TOP: f32 = 7.;
 /// A section's first group sits 2 under its header and every next one 16 under the one before;
-/// the row on screen right under a header or a label 4 more, so its fill clears it.
+/// the row on screen right under a header or a label 4 under it, so its fill clears it.
 const FIRST_GROUP: f32 = 2.;
 const GROUP_GAP: f32 = 16.;
 const ON_SCREEN_GAP: f32 = 4.;
@@ -191,11 +191,12 @@ fn section(
             let listed = &a.rows[entry.index];
             let t = &listed.terminal;
             let on_screen = s.tab_in_front(listed.host, &t.session, &t.window);
-            // The row on screen under a header or a label keeps its fill clear of it.
-            let lead = if on_screen && k == 0 && !card && (named.is_some() || g == 0) {
-                ON_SCREEN_GAP
-            } else {
-                0.
+            // The row on screen under a header or a label keeps its fill 4 clear of it, the
+            // first group's 2 included.
+            let lead = match (on_screen && k == 0 && !card, named, g) {
+                (true, Some(_), _) => ON_SCREEN_GAP,
+                (true, None, 0) => ON_SCREEN_GAP - FIRST_GROUP,
+                _ => 0.,
             };
             let number = numbered.then(|| numbers.next()).flatten();
             let place = Place {
