@@ -157,6 +157,7 @@ fn workspace_hosts(count: usize) -> Workspace {
                 collapsed: false,
                 shell: None,
                 shared: None,
+                icon: None,
             })
             .collect(),
         ..Settings::default()

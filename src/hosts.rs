@@ -658,6 +658,7 @@ mod tests {
             collapsed: false,
             shell: None,
             shared: None,
+            icon: None,
         }
     }
 

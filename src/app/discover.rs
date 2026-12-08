@@ -489,6 +489,7 @@ impl Workspace {
             collapsed: false,
             shell: None,
             shared: None,
+            icon: None,
         };
         let back = self.settings_back();
         self.close_panel(tx);
