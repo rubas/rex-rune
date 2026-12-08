@@ -21,7 +21,7 @@ fn sample_args(name: &str) -> Value {
         "client.mode.enter" => json!({"name":"resize"}),
         "pane.focus" => json!({"direction": "up"}),
         "pane.scroll" => json!({"lines": 3}),
-        "client.tab.goto" => json!({"index": 2}),
+        "client.tab.goto" | "client.terminal.goto" => json!({"index": 2}),
         "pane.send_key" => json!({"key": "ctrl+c"}),
         _ => Value::Null,
     }

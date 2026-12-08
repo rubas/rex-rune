@@ -66,6 +66,7 @@ enum Handler {
     Reconnect,
     Scroll,
     GotoTab,
+    GotoTerminal,
     CloseTab,
     RenameTab,
     RenameSession,
@@ -158,6 +159,7 @@ specs! {
     "pane.reconnect" => Reconnect,
     "pane.scroll" => Scroll,
     "client.tab.goto" => GotoTab,
+    "client.terminal.goto" => GotoTerminal,
     "client.tab.close" => CloseTab,
     "client.tab.rename" => RenameTab,
     "session.rename" => RenameSession,
@@ -314,7 +316,7 @@ impl Spec {
             ZoomIn | ZoomOut | ZoomReset => Remote::Never(
                 "Only the person at this computer can change saved interface preferences.",
             ),
-            NextGlobal | PreviousGlobal | Back | Forward => {
+            NextGlobal | PreviousGlobal | Back | Forward | GotoTerminal => {
                 Remote::Never("Use rex do session.select on the target host instead.")
             }
             FocusHistoryReverse => {
@@ -483,6 +485,7 @@ impl Spec {
             Handler::Reconnect => "Reconnect terminal",
             Handler::Scroll => "Scroll terminal",
             Handler::GotoTab => "Go to tab",
+            Handler::GotoTerminal => "Go to terminal",
             Handler::CloseTab => "Close tab",
             Handler::RenameTab => "Rename tab",
             Handler::RenameSession => "Rename session",
@@ -557,6 +560,7 @@ impl Spec {
             | Handler::ProgramResume
             | Handler::SelectSession
             | Handler::GotoTab
+            | Handler::GotoTerminal
             | Handler::NextSession
             | Handler::PreviousSession
             | Handler::RefreshSessions => "Navigate",
@@ -657,6 +661,7 @@ impl Spec {
                 json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX}),
             ),
             Handler::GotoTab => ("index", json!({"type":"integer","minimum":-1})),
+            Handler::GotoTerminal => ("index", json!({"type":"integer","minimum":1})),
             Handler::SendKey => ("key", json!({"type":"string"})),
             Handler::OpenUrl => ("url", json!({"type":"string"})),
             Handler::MoveTab => (
@@ -685,6 +690,7 @@ impl Spec {
                         | Handler::FocusPane
                         | Handler::Scroll
                         | Handler::GotoTab
+                        | Handler::GotoTerminal
                         | Handler::SendKey
                         | Handler::MoveTab
                 );
@@ -729,6 +735,12 @@ impl Spec {
                     && args["index"]
                         .as_i64()
                         .is_some_and(|n| n == -1 || n > 0 && usize::try_from(n).is_ok())
+            }
+            Handler::GotoTerminal => {
+                object.len() == 1
+                    && args["index"]
+                        .as_u64()
+                        .is_some_and(|n| n > 0 && usize::try_from(n).is_ok())
             }
             Handler::MoveTab => {
                 object.len() == 1
@@ -893,6 +905,11 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 .and_then(|w| w.window_id.clone())
             {
                 s.perform(Intent::Tab(id), tx);
+            }
+        }
+        Handler::GotoTerminal => {
+            if let Some(number) = args["index"].as_u64().and_then(|n| usize::try_from(n).ok()) {
+                s.goto_terminal(number, tx);
             }
         }
         Handler::CloseTab | Handler::RenameTab => {
@@ -1137,6 +1154,7 @@ pub fn binding_title(binding: &rexrs::api::client::Binding) -> String {
             format!("Scroll {direction} · {} lines", lines.unsigned_abs())
         }
         "client.tab.goto" => format!("Go to tab {}", args["index"]),
+        "client.terminal.goto" => format!("Go to terminal {}", args["index"]),
         "pane.send_key" => format!("{title} · {}", args["key"].as_str().unwrap_or_default()),
         _ => title.into(),
     }

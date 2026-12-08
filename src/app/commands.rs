@@ -43,7 +43,7 @@ pub const REPORT_ISSUE: &str = "client.issue.report";
 /// Registered actions with no row: each needs an argument Commands cannot ask for, or is
 /// the list itself.
 #[cfg(test)]
-pub const NOT_LISTED: [(&str, &str); 29] = [
+pub const NOT_LISTED: [(&str, &str); 30] = [
     (
         "pane.prompt_previous",
         "compatibility alias of an existing Commands row",
@@ -142,6 +142,10 @@ pub const NOT_LISTED: [(&str, &str); 29] = [
         "needs a session; a search lists them",
     ),
     ("client.tab.goto", "needs a tab number; a search lists tabs"),
+    (
+        "client.terminal.goto",
+        "needs a terminal number; a search lists terminals",
+    ),
     ("pane.scroll", "needs a line count"),
     ("pane.send_key", "needs a key"),
     ("pane.actions", "opens the pane menu, whose rows are here"),
