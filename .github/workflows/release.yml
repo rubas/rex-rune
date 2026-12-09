@@ -119,19 +119,22 @@ jobs:
       # CI runs these checks on every pull request and push. When a CI run passed on a commit
       # with exactly these files, this one or the head of the pull request that a merge
       # commit brought in, the release does not run them again. A pull request's run tests
-      # the head merged into its base, which holds these same files once the head is merged.
+      # the head merged into its base, which holds the same files as the head only once the
+      # head is merged, so such a run counts only for a release of a branch it merges into.
       # CI runs the vendored SDK's tests on x86_64 alone, so ARM64 still runs them here.
       - name: Did CI pass on these files
         id: ci
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MERGED: ${{ github.ref == 'refs/heads/terminal-sidebar' || github.ref == 'refs/heads/master' }}
         run: |
           tree=$(git rev-parse 'HEAD^{tree}')
           passed=false
           for commit in $(git rev-parse HEAD 'HEAD^@'); do
             [ "$(git rev-parse "$commit^{tree}")" = "$tree" ] || continue
-            runs=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$commit&status=success&per_page=1" --jq .total_count)
+            runs=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$commit&status=success&per_page=100" \
+              --jq '[.workflow_runs[] | select(.event != "pull_request" or env.MERGED == "true")] | length')
             if [ "$runs" -gt 0 ]; then
               echo "CI passed on $commit, which has the same files."
               passed=true
