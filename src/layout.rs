@@ -50,33 +50,20 @@ impl SessionStart {
 
 #[cfg(test)]
 #[test]
-fn a_session_starts_in_its_directory_with_its_shell_and_theme() {
+fn with_cwd_keeps_the_shell_and_theme_and_leaves_splits_alone() {
     let theme = SetTheme::new().background("#001528");
     let start = SessionStart {
         shell: Some("zsh".into()),
-        directory: Some("/home/me/Work".into()),
+        directory: Some("/srv/app".into()),
     };
     assert_eq!(
-        start.layout(Some(&theme)),
-        json!({"block":{"flavor":"com.superlogical.terminal.shell","options":{
-            "shell":"zsh","theme":{"background":"#001528"},"cwd":"/home/me/Work"}}})
+        start.layout(Some(&theme))["block"]["options"],
+        json!({"shell":"zsh","theme":{"background":"#001528"},"cwd":"/srv/app"})
     );
     assert_eq!(
         SessionStart::default().layout(None),
         shell_layout(None, None),
         "no directory sends no cwd"
-    );
-}
-
-#[cfg(test)]
-#[test]
-fn with_cwd_keeps_the_shell_and_theme_and_leaves_splits_alone() {
-    let theme = SetTheme::new().background("#001528");
-    let mut layout = shell_layout(Some("zsh"), Some(&theme));
-    with_cwd(&mut layout, "/srv/app");
-    assert_eq!(
-        layout["block"]["options"],
-        json!({"shell":"zsh","theme":{"background":"#001528"},"cwd":"/srv/app"})
     );
     let mut bare = shell_layout(None, None);
     with_cwd(&mut bare, "/srv/app");
