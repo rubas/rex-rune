@@ -758,9 +758,11 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     };
     let room = cx.layout_size("sidebar-body").map(|[_, h]| h);
     let overflow = room.filter(|room| height(0..n, Stack::Fits) > room + 0.5);
-    // Needs you at the top and the folded sections at the end stay put, all but the first of
-    // the sections between them, as long as the list still overflows with them pinned, each
-    // row between them can show whole above the fade and the thumb has a track.
+    // Once the list overflows, Needs you at the top and the folded sections at the end stay
+    // put, all but the first of the sections between them, as long as each row between them
+    // can show whole above the fade and the thumb has a track. Pinned, the gaps tighten, so
+    // the list may fit after all: then it stays pinned, so a header never moves out of sight as
+    // the window grows, but has no fade and no thumb.
     let pinned = overflow.and_then(|room| {
         let docked = n - dock;
         let stack = Stack::Pinned(docked);
@@ -770,8 +772,9 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .iter()
             .map(|d| d.tallest)
             .fold(0., f32::max);
-        (room - above - below - FADE >= tallest.max(2. * CLEAR) && height(0..n, stack) > room + 0.5)
-            .then_some((docked, above, below, room))
+        let scrolls = height(0..n, stack) > room + 0.5;
+        (room - above - below - FADE >= tallest.max(2. * CLEAR))
+            .then_some((docked, above, below, room, scrolls))
     });
     let stack = match (pinned, overflow) {
         (Some((docked, ..)), _) => Stack::Pinned(docked),
@@ -853,32 +856,33 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .gradient(rgb(l.rail).alpha(0.), rgb(l.rail))
         .inert()
     };
-    if let Some((_, above, below, room)) = pinned {
-        let thumb = s.sidebar_fx.thumb.clone();
-        // 1 pt in from the sidebar's edge, 3 clear of a row's fill, on a track 16 pt inside
-        // the list's ends; the line at the top is the list's first point.
-        let x = width - 3. - INSET;
-        let shown = room - above - below + 1.;
-        let track = shown - 2. * CLEAR;
-        let start = above - 1.;
-        list = list.on_scroll_offset(move |p: ScrollPos| {
-            let content = shown + p.max[1];
-            let h = (track * shown / content.max(1.)).round().min(track);
-            let y = track * p.offset[1] / content.max(1.);
-            thumb.set([x, start + CLEAR + y, 2., h]);
-        });
-        body = body.child(list).child(fade(room - below)).child(
-            el().absolute(0., 0.)
-                .size(2., 16.)
-                .radius(1.)
-                .fill(rgb(l.thumb))
-                .live_rect(&s.sidebar_fx.thumb)
-                .inert(),
-        );
-    } else if let Some(room) = overflow {
-        body = body.child(list).child(fade(room));
-    } else {
-        body = body.child(list);
+    match (pinned, overflow) {
+        (Some((_, above, below, room, true)), _) => {
+            let thumb = s.sidebar_fx.thumb.clone();
+            // 1 pt in from the sidebar's edge, 3 clear of a row's fill, on a track 16 pt inside
+            // the list's ends; the line at the top is the list's first point.
+            let x = width - 3. - INSET;
+            let shown = room - above - below + 1.;
+            let track = shown - 2. * CLEAR;
+            let start = above - 1.;
+            list = list.on_scroll_offset(move |p: ScrollPos| {
+                let content = shown + p.max[1];
+                let h = (track * shown / content.max(1.)).round().min(track);
+                let y = track * p.offset[1] / content.max(1.);
+                thumb.set([x, start + CLEAR + y, 2., h]);
+            });
+            body = body.child(list).child(fade(room - below)).child(
+                el().absolute(0., 0.)
+                    .size(2., 16.)
+                    .radius(1.)
+                    .fill(rgb(l.thumb))
+                    .live_rect(&s.sidebar_fx.thumb)
+                    .inert(),
+            );
+        }
+        (None, Some(room)) => body = body.child(list).child(fade(room)),
+        // Whole, or pinned with nothing left to scroll.
+        _ => body = body.child(list),
     }
     frame(
         s,
