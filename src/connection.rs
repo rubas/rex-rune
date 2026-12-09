@@ -1,5 +1,6 @@
 //! One control connection per host; stable, independently streamed terminals by block ID.
 use crate::{
+    layout::SessionStart,
     terminal::{Frame, Renderer, TerminalStream},
     transport::{self, Client},
     wire,
@@ -871,11 +872,11 @@ pub enum HostCommand {
         deadline: Instant,
         session: String,
     },
-    /// A new session: the server picks a unique label when `label` is none; `shell` starts
-    /// its first terminal.
+    /// A new session: the server picks a unique label when `label` is none; `start` says
+    /// how its first terminal starts.
     CreateSession {
         label: Option<String>,
-        shell: Option<String>,
+        start: SessionStart,
     },
     Request {
         method: String,
@@ -1374,8 +1375,8 @@ impl HostConnection {
     pub fn spawn(
         endpoint: String,
         preferred: Option<String>,
-        // A session to create on first connect: its label and the shell it starts.
-        create: Option<(String, Option<String>)>,
+        // A session to create on first connect: its label and how its first terminal starts.
+        create: Option<(String, SessionStart)>,
         block: Option<String>,
         visible: bool,
         // The terminal theme to declare; none declares nothing.
@@ -1395,7 +1396,7 @@ impl HostConnection {
     pub fn spawn_labeled(
         endpoint: String,
         preferred: Option<String>,
-        create: Option<(String, Option<String>)>,
+        create: Option<(String, SessionStart)>,
         block: Option<String>,
         visible: bool,
         theme: Option<SetTheme>,
@@ -1410,7 +1411,7 @@ impl HostConnection {
     pub fn spawn_with_ssh_agent(
         endpoint: String,
         preferred: Option<String>,
-        create: Option<(String, Option<String>)>,
+        create: Option<(String, SessionStart)>,
         block: Option<String>,
         visible: bool,
         theme: Option<SetTheme>,
@@ -1434,7 +1435,7 @@ impl HostConnection {
     pub fn spawn_with_prompts(
         endpoint: String,
         preferred: Option<String>,
-        create: Option<(String, Option<String>)>,
+        create: Option<(String, SessionStart)>,
         block: Option<String>,
         visible: bool,
         theme: Option<SetTheme>,
@@ -1468,7 +1469,7 @@ impl HostConnection {
     pub fn spawn_with_max_revision(
         endpoint: String,
         preferred: Option<String>,
-        create: Option<(String, Option<String>)>,
+        create: Option<(String, SessionStart)>,
         block: Option<String>,
         visible: bool,
         theme: Option<SetTheme>,
@@ -2439,7 +2440,7 @@ async fn handle_event(
 struct Startup {
     label: String,
     preferred: Option<String>,
-    create: Option<(String, Option<String>)>,
+    create: Option<(String, SessionStart)>,
     block: Option<String>,
     theme: Option<SetTheme>,
     ssh_auth_sock: Option<PathBuf>,
@@ -2592,9 +2593,9 @@ async fn run_host(
             };
             if inputs.rtt.enabled() { inputs.rtt.record(started.elapsed()); }
             apply_bootstrap(shared, &mut state, reply, started);
-            if let Some((label, shell)) = create.take() {
+            if let Some((label, start)) = create.take() {
                 // Take before calling: an uncertain response must never create twice.
-                let layout = crate::layout::shell_layout(shell.as_deref(), new_block_theme(shared, theme.as_ref()));
+                let layout = start.layout(new_block_theme(shared, theme.as_ref()));
                 let created = request(&mut control, "session.create", json!({"label":label,"initial_windows":[{"layout":layout}]})).await?;
                 preferred = created["session_id"].as_str().map(str::to_owned);
                 list(&mut control, shared, &mut state, &mut sweep).await?;
@@ -4005,11 +4006,8 @@ async fn handle_command(
             let selected = shared.model.lock().expect("host model").selected.clone();
             after_request(control, shared, workers, state, sweep, selected.as_deref()).await?;
         }
-        HostCommand::CreateSession { label, shell } => {
-            let layout = crate::layout::shell_layout(
-                shell.as_deref(),
-                new_block_theme(shared, theme.as_ref()),
-            );
+        HostCommand::CreateSession { label, start } => {
+            let layout = start.layout(new_block_theme(shared, theme.as_ref()));
             let mut payload =
                 json!({"initial_windows":[{"window_label":DEFAULT_TAB_LABEL,"layout":layout}]});
             if let Some(label) = label.filter(|l| !l.trim().is_empty()) {

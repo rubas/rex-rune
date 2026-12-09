@@ -843,6 +843,7 @@ fn font_fallback_on_the_command_line_still_overrides_the_saved_list() {
             prompts: true,
             collapsed: false,
             shell: None,
+            session_directory: None,
             shared: None,
             icon: None,
         }],

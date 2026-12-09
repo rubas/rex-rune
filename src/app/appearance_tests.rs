@@ -174,6 +174,7 @@ fn a_window_that_fell_back_to_a_host_keeps_another_windows_choice() {
                 prompts: true,
                 collapsed: false,
                 shell: None,
+                session_directory: None,
                 shared: None,
                 icon: None,
             })

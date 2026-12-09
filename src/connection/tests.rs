@@ -2079,14 +2079,22 @@ async fn themes_go_only_to_blocks_this_client_may_theme_once_each() {
         host.commands
             .send(HostCommand::CreateSession {
                 label: None,
-                shell: None,
+                start: SessionStart {
+                    shell: None,
+                    directory: Some("/home/me/Work".into()),
+                },
             })
             .unwrap();
         server.themes_until("session.create").await.1
     };
+    let options = &created["initial_windows"][0]["layout"]["block"]["options"];
     assert_eq!(
-        created["initial_windows"][0]["layout"]["block"]["options"]["theme"], second_json,
+        options["theme"], second_json,
         "new blocks start with the declared theme"
+    );
+    assert_eq!(
+        options["cwd"], "/home/me/Work",
+        "and in the host's session directory"
     );
 
     let empty = json!({});
@@ -2142,7 +2150,7 @@ async fn follow_server_declares_nothing_and_resets_what_it_declared() {
     host.commands
         .send(HostCommand::CreateSession {
             label: None,
-            shell: None,
+            start: SessionStart::default(),
         })
         .unwrap();
     let created = server.themes_until("session.create").await.1;
@@ -2306,7 +2314,7 @@ async fn a_server_without_set_theme_is_told_once_and_never_again() {
     host.commands
         .send(HostCommand::CreateSession {
             label: None,
-            shell: None,
+            start: SessionStart::default(),
         })
         .unwrap();
     let created = server.themes_until("session.create").await.1;

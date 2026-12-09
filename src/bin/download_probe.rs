@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rex_rune::{
     connection::{HostCommand, HostConnection, HostModel, downloads::Request},
     download::{Config, Failure, Limits, Reason, Records, State, next_id},
+    layout::SessionStart,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -225,7 +226,7 @@ async fn run() -> Result<()> {
     let host = HostConnection::spawn(
         endpoint,
         None,
-        Some(("rex-download-probe".into(), None)),
+        Some(("rex-download-probe".into(), SessionStart::default())),
         None,
         false,
         None,

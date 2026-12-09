@@ -2,6 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use rex_rune::{
     connection::{Command, Connection, HostCommand, HostConnection, HostModel},
+    layout::SessionStart,
     transport,
 };
 use rexrs::api::{Layout, session};
@@ -202,7 +203,7 @@ async fn run() -> Result<()> {
         wait(&ambiguous, "ambiguous selection", |m| m.connected).await?;
         ensure!(model(&ambiguous).selected.is_none() && model(&ambiguous).terminals.is_empty(), "ambiguous label selected an arbitrary session");
         drop(ambiguous);
-        let created_host = HostConnection::spawn(endpoint.clone(), None, Some((format!("probe-created-{}", std::process::id()), None)), None, true, None);
+        let created_host = HostConnection::spawn(endpoint.clone(), None, Some((format!("probe-created-{}", std::process::id()), SessionStart::default())), None, true, None);
         ready(&created_host).await?;
         created.push(model(&created_host).selected.context("created selection")?);
         ensure!(model(&created_host).protocol.data_connect_requests == 1, "new terminal did not fall back to data.connect");

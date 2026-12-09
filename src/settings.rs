@@ -39,6 +39,11 @@ pub struct Host {
     /// user's login shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    /// The folder new sessions on this host start their first terminal in: an absolute path
+    /// on the host's machine, such as `/home/me/Work`. None starts it in the server user's
+    /// home, and so does a folder the server can't enter; Rex expands no `~`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_directory: Option<String>,
     /// Present when this host is linked to a record in a Rex server's shared host list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<SharedLink>,
@@ -47,6 +52,16 @@ pub struct Host {
     /// hard drive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+}
+
+impl Host {
+    /// How a new session on this host starts its first terminal.
+    pub fn session_start(&self) -> crate::layout::SessionStart {
+        crate::layout::SessionStart {
+            shell: self.shell.clone(),
+            directory: self.session_directory.clone(),
+        }
+    }
 }
 
 /// A tab this client keeps quiet: no activity word or progress bar on it and no desktop
@@ -330,6 +345,7 @@ impl Default for Settings {
                 prompts: true,
                 collapsed: false,
                 shell: None,
+                session_directory: None,
                 shared: None,
                 icon: None,
             }],
@@ -940,6 +956,40 @@ mod tests {
             serde_json::from_value(json!({"label": "b", "endpoint": "unix:///b.sock"})).unwrap();
         assert_eq!(plain.icon, None);
         assert!(serde_json::to_value(&plain).unwrap().get("icon").is_none());
+    }
+
+    #[test]
+    fn a_host_keeps_its_session_directory_and_saves_none_it_lacks() {
+        let host: Host = serde_json::from_value(json!({
+            "label": "a",
+            "endpoint": "unix:///a.sock",
+            "shell": "zsh",
+            "session_directory": "/home/me/Work"
+        }))
+        .unwrap();
+        assert_eq!(
+            host.session_start(),
+            crate::layout::SessionStart {
+                shell: Some("zsh".into()),
+                directory: Some("/home/me/Work".into()),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&host).unwrap()["session_directory"],
+            "/home/me/Work"
+        );
+        let plain: Host =
+            serde_json::from_value(json!({"label": "b", "endpoint": "unix:///b.sock"})).unwrap();
+        assert_eq!(
+            plain.session_start(),
+            crate::layout::SessionStart::default()
+        );
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("session_directory")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1596,6 +1646,7 @@ mod tests {
             prompts: true,
             collapsed: false,
             shell: None,
+            session_directory: None,
             shared: None,
             icon: None,
         }

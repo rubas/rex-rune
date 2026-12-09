@@ -27,6 +27,47 @@ pub fn with_cwd(layout: &mut Value, cwd: &str) {
     }
 }
 
+/// How a new session's first terminal starts on a host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionStart {
+    /// The shell to start; none starts the server user's login shell.
+    pub shell: Option<String>,
+    /// The folder to start in, an absolute path on the host's machine; none, or a folder the
+    /// server can't enter, starts in the server user's home.
+    pub directory: Option<String>,
+}
+
+impl SessionStart {
+    /// The first terminal's layout, with this client's declared `theme` when it has one.
+    pub fn layout(&self, theme: Option<&SetTheme>) -> Value {
+        let mut layout = shell_layout(self.shell.as_deref(), theme);
+        if let Some(directory) = &self.directory {
+            with_cwd(&mut layout, directory);
+        }
+        layout
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_session_starts_in_its_directory_with_its_shell_and_theme() {
+    let theme = SetTheme::new().background("#001528");
+    let start = SessionStart {
+        shell: Some("zsh".into()),
+        directory: Some("/home/me/Work".into()),
+    };
+    assert_eq!(
+        start.layout(Some(&theme)),
+        json!({"block":{"flavor":"com.superlogical.terminal.shell","options":{
+            "shell":"zsh","theme":{"background":"#001528"},"cwd":"/home/me/Work"}}})
+    );
+    assert_eq!(
+        SessionStart::default().layout(None),
+        shell_layout(None, None),
+        "no directory sends no cwd"
+    );
+}
+
 #[cfg(test)]
 #[test]
 fn with_cwd_keeps_the_shell_and_theme_and_leaves_splits_alone() {

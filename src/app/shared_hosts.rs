@@ -476,6 +476,7 @@ impl Workspace {
                                 prompts: true,
                                 collapsed: false,
                                 shell: None,
+                                session_directory: None,
                                 shared: Some(link),
                                 icon: None,
                             },
@@ -857,6 +858,7 @@ impl Workspace {
                         prompts: true,
                         collapsed: false,
                         shell: None,
+                        session_directory: None,
                         shared: Some(add.shared),
                         icon: None,
                     });

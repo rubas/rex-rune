@@ -657,6 +657,7 @@ mod tests {
             prompts: true,
             collapsed: false,
             shell: None,
+            session_directory: None,
             shared: None,
             icon: None,
         }

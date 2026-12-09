@@ -14,7 +14,7 @@ use rex_rune::{
         Command, DEFAULT_TAB_LABEL, HostCommand, HostConnection, HostModel, HumanClose, Options,
         session_close::{self, Blocks},
     },
-    layout::{Divider, shell_layout},
+    layout::{Divider, SessionStart, shell_layout},
     platform::{
         dirs::themes_dir_for,
         local::{default_socket_endpoint, env_endpoint},
@@ -55,7 +55,7 @@ pub struct HostState {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct StartupSession {
     pub preferred: Option<String>,
-    pub create: Option<(String, Option<String>)>,
+    pub create: Option<(String, SessionStart)>,
 }
 
 pub struct DividerDrag {
@@ -320,6 +320,7 @@ impl Workspace {
                 prompts: true,
                 collapsed: false,
                 shell: None,
+                session_directory: None,
                 shared: None,
                 icon: None,
             });
@@ -551,7 +552,7 @@ impl Workspace {
                     .options
                     .new
                     .as_ref()
-                    .map(|label| (label.clone(), host.shell.clone())),
+                    .map(|label| (label.clone(), host.session_start())),
             }
         } else {
             StartupSession {
@@ -2134,7 +2135,8 @@ impl Workspace {
     }
 
     /// The one way to create a session: at once, on `host`, named only when a name was
-    /// typed (else the server picks a unique one), starting the host's default shell.
+    /// typed (else the server picks a unique one), starting the host's default shell in its
+    /// session directory.
     pub fn create_session(&mut self, host: usize, label: Option<String>, tx: &mut Tx) {
         if !self.hosts[host].model.connected {
             return;
@@ -2153,8 +2155,8 @@ impl Workspace {
         self.aim_screen(self.row_on_screen());
         self.save();
         self.update_title(tx);
-        let shell = self.settings.hosts[host].shell.clone();
-        self.send(host, HostCommand::CreateSession { label, shell });
+        let start = self.settings.hosts[host].session_start();
+        self.send(host, HostCommand::CreateSession { label, start });
     }
 
     /// A sidebar host header's right-click menu, at the pointer (window points).
@@ -3176,6 +3178,7 @@ impl Workspace {
                             prompts: true,
                             collapsed: false,
                             shell: None,
+                            session_directory: None,
                             shared: None,
                             icon: None,
                         },
@@ -3194,6 +3197,7 @@ impl Workspace {
                                 prompts: true,
                                 collapsed: false,
                                 shell: None,
+                                session_directory: None,
                                 shared: None,
                                 icon: None,
                             },
