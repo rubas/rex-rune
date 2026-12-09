@@ -735,10 +735,11 @@ fn delegates_at(rt: &Runtime<Workspace>, id: &str) -> (f32, f32) {
     let title = element_text(rt, &key)[0].clone();
     let start = title.rfind(" +").expect("a count after the title") + 1;
     let r = super::pane_verb_tests::rect(rt, &key);
-    let style = crate::app::theme::ui(13.).lh(18.);
+    // Done's titles, at 560.
+    let style = crate::app::theme::medium(13.).lh(17.);
     (
         r[0] + rune::text::measure(&title[..start], &[], style, None).0 + 4.,
-        r[1] + 9.,
+        r[1] + 8.5,
     )
 }
 
@@ -758,9 +759,9 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
     assert!(!has(&rt, "tab-track"), "the tabs left the toolbar");
     assert!(keys(&rt, "sidebar-tab:").is_empty(), "no session tree");
     let top = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key)[1];
-    // Needs you has no header: its terminals sit in a card at the top.
+    // Needs you has no header and no box: its terminals lead the list at the top.
     assert!(!has(&rt, "terminal-section-header:needs-you"));
-    let heads: Vec<f32> = std::iter::once(top(&rt, "terminal-card"))
+    let heads: Vec<f32> = std::iter::once(top(&rt, "terminal-waiting"))
         .chain(
             ["done", "idle", "paused", "running"]
                 .iter()
@@ -779,25 +780,29 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
     let list = super::pane_verb_tests::rect(&rt, "sidebar-list");
     assert!(top(&rt, "machine:0") >= list[1] + list[3]);
     assert!(!has(&rt, "add-host"));
-    // A row is its title, then what it says after its machine's icon: the question of one
-    // that waits, else its machine's name.
+    // A row is its title, then what it says under it, if anything: the question of one that
+    // waits, or its program's last message. One with nothing to say is its title alone, one
+    // line; its machine is the icon on its first line, named in the icon's help.
     let error = format!("0:{}", window_id("other", 0));
     assert_eq!(
         element_text(&rt, &format!("terminal-said:{error}")),
         ["Tests failed"]
     );
     let paused = format!("1:{}", window_id("third", 1));
-    assert_eq!(
-        element_text(&rt, &format!("terminal-said:{paused}")),
-        ["test-1"]
-    );
+    assert!(!has(&rt, &format!("terminal-said:{paused}")));
+    let help = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key == Some(format!("terminal-machine:{paused}")))
+        .and_then(|e| e.help);
+    assert_eq!(help.as_deref(), Some("test-1"));
     let row = |rt: &Runtime<Workspace>, h: usize, s: &str, i: usize| {
         super::pane_verb_tests::rect(rt, &format!("terminal:{h}:{s}:{}", window_id(s, i)))
     };
-    // 4 above and below, 18 a title line, 2 and 16 a line of what it says.
+    // 4 above and below, 17 a title line, and 2 and 15 a line of what it says.
     assert_eq!(
         (row(&rt, 1, "third", 1)[3], row(&rt, 0, "other", 0)[3]),
-        (44., 44.)
+        (25., 42.)
     );
     // No model, repository, age, word or state icon: the section says the state.
     for gone in [
@@ -908,7 +913,8 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
         super::pane_verb_tests::rect(rt, &format!("terminal:1:{s}:{}", window_id(s, i)))[1]
     };
     // The agent's row stands for its helper and counts it after its title, under atlas's
-    // label with the other terminal of atlas, a step in from the terminals no label names.
+    // name with the other terminal of atlas, a 12 pt step in from the terminals no repository
+    // names.
     assert!(has(&rt, "terminal-repo:done:atlas"));
     assert!(!has(&rt, &format!("terminal:1:s:{}", window_id("s", 1))));
     assert_eq!(text(&rt, "name", "other", 1), ["Build +1"]);
@@ -922,7 +928,7 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
             && top(&rt, "s", 0) < top(&rt, "other", 0)
     );
     assert_eq!(text(&rt, "name", "s", 0), ["Benchmark the parser"]);
-    assert_eq!(text(&rt, "said", "other", 0), ["test-1"]);
+    assert!(!has(&rt, &format!("terminal-said:{}", id("other", 0))));
     // A middle click on the count closes the terminal, as on the rest of its row, and lists
     // nothing.
     let (x, y) = delegates_at(&rt, &id("other", 1));
@@ -941,7 +947,7 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
     click_delegates(&mut rt, &id("other", 1));
     settle(&mut rt);
     assert_eq!(left(&rt, "s", 1), left(&rt, "other", 1) + 12.);
-    assert_eq!(text(&rt, "said", "s", 1), ["test-1"]);
+    assert!(has(&rt, &format!("terminal-name:{}", id("s", 1))));
     click_delegates(&mut rt, &id("other", 1));
     settle(&mut rt);
     assert!(!has(&rt, &format!("terminal:1:s:{}", window_id("s", 1))));
@@ -993,8 +999,9 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
 }
 
 /// What a terminal says fills its first line before it wraps, as far as its row reaches,
-/// under the jump number too, and stops with an ellipsis at the end of its second line. A
-/// command's flag keeps its hyphens.
+/// under the machine's icon and the jump number too, and stops with an ellipsis at the end of
+/// its second line; both lines start on the title's own edge. A command's flag keeps its
+/// hyphens.
 #[test]
 fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     let id = format!("0:{}", window_id("other", 0));
@@ -1019,14 +1026,20 @@ fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     let rect = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key);
     let row = format!("terminal:0:other:{}", window_id("other", 0));
     let (rt, _rx) = shown("Tests failed");
-    // It runs from the title's left edge to the row's right edge, past the number's column.
+    // It runs from the title's left edge to the row's right edge, past the machine's icon,
+    // which stands on the title's line 6 before the number's 7 pt column.
     let (one, jump) = (rect(&rt, &said), rect(&rt, &format!("terminal-jump:{id}")));
-    assert_eq!(one[0], rect(&rt, &format!("terminal-name:{id}"))[0]);
+    let name = rect(&rt, &format!("terminal-name:{id}"));
+    assert_eq!(one[0], name[0]);
+    let icon = rect(&rt, &format!("terminal-machine:{id}"));
+    assert_eq!(icon[2], 11.);
+    assert_eq!(icon[0] + 11. + 6. + 7., jump[0] + jump[2]);
+    assert!(icon[1] < name[1] + 17. && icon[1] > name[1]);
     assert_eq!(one[0] + one[2], jump[0] + jump[2]);
     let room = one[2];
     // Words, one after another, until they take a line and a third of the next.
-    let style = crate::app::theme::ui(11.).lh(16.);
-    let width = |s: &str| 16. + rune::text::measure(s, &[], style, None).0;
+    let style = crate::app::theme::ui(11.).lh(15.);
+    let width = |s: &str| rune::text::measure(s, &[], style, None).0;
     let words = [
         "the", "parser", "tests", "fail", "on", "the", "slow", "runner", "again", "after", "the",
         "merge", "of", "the", "lexer", "change", "and", "two", "cases", "time", "out",
@@ -1043,11 +1056,11 @@ fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     }
     let (rt, _rx) = shown(&message);
     let two = rect(&rt, &said);
-    assert_eq!(two[3], 32., "two lines");
-    assert_eq!(rect(&rt, &row)[3], 4. + 18. + 2. + 32. + 4.);
-    // The second line starts after every word that fits on the first.
+    assert_eq!(two[3], 30., "two lines");
+    assert_eq!(rect(&rt, &row)[3], 4. + 17. + 2. + 30. + 4.);
+    // The second line starts after every word that fits on the first, under the first word.
     let second = rt
-        .text_offset_at(&said, two[0] + 1., two[1] + 24.)
+        .text_offset_at(&said, two[0] + 1., two[1] + 22.)
         .expect("a second line");
     let first = message[..second].trim_end();
     let next = message[second..].split(' ').next().unwrap();
@@ -1058,8 +1071,8 @@ fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     );
     // Longer, it stops at the end of its second line.
     let (rt, _rx) = shown(&format!("{message} {message} {message}"));
-    assert_eq!(rect(&rt, &said)[3], 32.);
-    assert_eq!(rect(&rt, &row)[3], 60.);
+    assert_eq!(rect(&rt, &said)[3], 30.);
+    assert_eq!(rect(&rt, &row)[3], 57.);
     // A flag keeps its hyphens with it: the line breaks before it, though its hyphens would
     // fit on the first.
     let flag = "--workspace";
@@ -1072,7 +1085,7 @@ fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     let (rt, _rx) = shown(&command);
     let two = rect(&rt, &said);
     let second = rt
-        .text_offset_at(&said, two[0] + 1., two[1] + 24.)
+        .text_offset_at(&said, two[0] + 1., two[1] + 22.)
         .expect("a second line");
     assert_eq!(&command[second..], flag);
 }
@@ -1116,15 +1129,15 @@ fn saying(words: &str) -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     (ws, rx)
 }
 
-/// Whether the list scrolls at `height`, and if it does, whether Needs you's card and the
-/// folded Running stay where they are while it does.
+/// Whether the list scrolls at `height`, and if it does, whether what waits and the folded
+/// Running stay where they are while it does.
 fn pinned_at(height: f32, words: &str) -> Option<(bool, bool)> {
     let (ws, _rx) = saying(words);
     let mut rt = runtime_at(ws, (1024., height));
     settle(&mut rt);
     let tops = |rt: &Runtime<Workspace>| {
         [
-            "terminal-card",
+            "terminal-waiting",
             "terminal-section-header:done",
             "terminal-section-header:running",
         ]
@@ -1137,7 +1150,7 @@ fn pinned_at(height: f32, words: &str) -> Option<(bool, bool)> {
     (after[1] != before[1]).then_some((after[0] == before[0], after[2] == before[2]))
 }
 
-/// The room between Needs you's card and the folded Running at `height`, where both stay put.
+/// The room between what waits and the folded Running at `height`, where both stay put.
 fn between(height: f32, words: &str) -> f32 {
     let (ws, _rx) = saying(words);
     let mut rt = runtime_at(ws, (1024., height));
@@ -1148,7 +1161,7 @@ fn between(height: f32, words: &str) -> f32 {
     running[1] - (card[1] + card[3])
 }
 
-/// The tallest row or header between Needs you's card and Running, where nothing stays put.
+/// The tallest row or header between what waits and Running, where nothing stays put.
 fn tallest_between(words: &str) -> f32 {
     let (ws, _rx) = saying(words);
     let mut rt = runtime_at(ws, (1024., 1200.));
@@ -1182,16 +1195,17 @@ fn a_long_list_pins_needs_you_and_running_while_each_row_between_them_fits() {
         "too short: the whole list scrolls"
     );
     // The room between them grows with the window. With a row there whose words take two
-    // lines, the list pins while that row shows whole, and no shorter.
+    // lines, the list pins while that row shows whole above the list's 20 pt fade, and no
+    // shorter.
     let words = "Wrote the notes for every package in the release and checked each of their links";
     let (room, tallest) = (between(600., words), tallest_between(words));
-    assert_eq!(tallest, 60.);
+    assert_eq!(tallest, 57.);
     assert_eq!(
-        pinned_at(600. - room + tallest + 2., words),
+        pinned_at(600. - room + tallest + 20. + 2., words),
         Some((true, true))
     );
     assert_eq!(
-        pinned_at(600. - room + tallest - 4., words),
+        pinned_at(600. - room + tallest + 20. - 4., words),
         Some((false, false)),
         "the row can't show whole: the whole list scrolls"
     );
@@ -1204,9 +1218,9 @@ fn a_press_on_a_part_that_stays_put_never_reaches_a_row_under_it() {
     let (ws, rx, _base) = by_state();
     let mut rt = runtime_at(ws, (1024., 600.));
     settle(&mut rt);
-    let card = super::pane_verb_tests::rect(&rt, "terminal-card");
+    let card = super::pane_verb_tests::rect(&rt, "terminal-waiting");
     let slot = super::pane_verb_tests::rect(&rt, "terminal-slot:needs-you");
-    // In the space under the card.
+    // In the space under what waits, over its line.
     let (x, y) = (
         card[0] + card[2] / 2.,
         (card[1] + card[3] + slot[1] + slot[3]) / 2.,
@@ -1229,7 +1243,7 @@ fn a_press_on_a_part_that_stays_put_never_reaches_a_row_under_it() {
             break;
         }
     }
-    let hidden = hidden.expect("a row under the space under the card");
+    let hidden = hidden.expect("a row under the space under what waits");
     for rx in &rx {
         rx.try_iter().count();
     }
@@ -1241,6 +1255,60 @@ fn a_press_on_a_part_that_stays_put_never_reaches_a_row_under_it() {
             .try_iter()
             .any(|c| matches!(c, HostCommand::Navigate { .. }))),
         "{hidden} took the press"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+/// The fade's solid foot takes every press over a row scrolled under it, and its gradient
+/// lets each through to the row it shows.
+#[test]
+fn the_fades_foot_keeps_presses_from_the_row_under_it() {
+    let (ws, rx, _base) = by_state();
+    let mut rt = runtime_at(ws, (1024., 600.));
+    settle(&mut rt);
+    let foot = super::pane_verb_tests::rect(&rt, "sidebar-fade-floor");
+    let fade = super::pane_verb_tests::rect(&rt, "sidebar-fade");
+    let (x, y) = (foot[0] + foot[2] / 2., foot[1] + foot[3] / 2.);
+    let row_at = |rt: &Runtime<Workspace>, y: f32| {
+        rt.elements().into_iter().any(|e| {
+            !e.exiting
+                && e.key.as_deref().is_some_and(|k| k.starts_with("terminal:"))
+                && (e.rect[1]..e.rect[1] + e.rect[3]).contains(&y)
+        })
+    };
+    for _ in 0..80 {
+        if row_at(&rt, y) && row_at(&rt, fade[1] + fade[3] / 2.) {
+            break;
+        }
+        scroll_list(&mut rt, -3.);
+    }
+    assert!(row_at(&rt, y), "a row under the foot");
+    let picked = |y: f32| {
+        rt.element_at_with(x, y, rune::Pick::new().interactive(true))
+            .and_then(|p| p.key().map(str::to_owned))
+    };
+    assert_eq!(picked(y).as_deref(), Some("sidebar-fade-floor"));
+    let through = picked(fade[1] + fade[3] / 2.);
+    assert!(
+        through
+            .as_deref()
+            .is_some_and(|k| k.starts_with("terminal:")),
+        "the gradient took the press: {through:?}"
+    );
+    for rx in &rx {
+        rx.try_iter().count();
+    }
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.button_down(x, y, rune::PointerButton::Middle);
+    rt.button_up(x, y, rune::PointerButton::Middle);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    settle(&mut rt);
+    assert!(rt.state.panel.is_none(), "a menu opened");
+    assert!(
+        rx.iter().all(|rx| rx.try_iter().next().is_none()),
+        "a row took a press"
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
@@ -1271,11 +1339,11 @@ fn a_header_stays_where_it_is_while_its_section_folds_or_opens() {
         rect(&rt, "terminal-section:running")[3] > rect(&rt, "sidebar-list")[3] / 2.,
         "Running opened long"
     );
-    // From the top of the list, a little down: a header between Needs you's card and the end
+    // From the top of the list, a little down: a header between what waits and the end
     // of the view folds and opens again, the header over it still.
     scroll_list(&mut rt, 10000.);
     scroll_list(&mut rt, -60.);
-    let card = rect(&rt, "terminal-card");
+    let card = rect(&rt, "terminal-waiting");
     let list = rect(&rt, "sidebar-list");
     let (header, above) = [("idle", "done"), ("paused", "idle")]
         .into_iter()
@@ -1299,7 +1367,7 @@ fn a_header_stays_where_it_is_while_its_section_folds_or_opens() {
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
-/// Selecting a row changes its look only. Wherever the row sits, in Needs you's card, first
+/// Selecting a row changes its look only. Wherever the row sits, in what waits, first
 /// under a section's header or a repository's label, further down a repository, under no label
 /// or as a delegate its agent lists, no row, header or label of the list moves or changes size
 /// on any frame, the one selected included. A terminal the list shows only while it is on
@@ -1326,7 +1394,7 @@ fn selecting_a_row_moves_no_row() {
     click_delegates(&mut rt, &format!("1:{}", window_id("other", 1)));
     let delegate = format!("terminal:1:s:{}", window_id("s", 1));
     assert!(
-        has(&rt, "terminal-card") && has(&rt, "terminal-repo:done:atlas") && has(&rt, &delegate)
+        has(&rt, "terminal-waiting") && has(&rt, "terminal-repo:done:atlas") && has(&rt, &delegate)
     );
     let boxes = |rt: &Runtime<Workspace>| {
         rt.elements()
@@ -1336,7 +1404,7 @@ fn selecting_a_row_moves_no_row() {
                 let key = e.key?;
                 [
                     "terminal:",
-                    "terminal-card",
+                    "terminal-waiting",
                     "terminal-repo:",
                     "terminal-section-header:",
                     "machine:",
@@ -1378,7 +1446,91 @@ fn selecting_a_row_moves_no_row() {
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
-/// The rows of the open sections take the numbers 1 to 9 in the list's order, the card's
+/// Text keeps to three left edges, 12, 24 and 36 from the sidebar's edge: the outer level, a
+/// repository's terminals, and a delegate in a repository. Each row's fill starts 6 left of
+/// its text and ends 6 in from the right edge, so it stays clear of the 1 pt guide it hangs
+/// from, under its repository's name at 12 or under its agent's text at 24. Every machine's
+/// icon stands on one axis, a number beside it or not, and a terminal with nothing to say is
+/// one line, shorter than one that says something.
+#[test]
+fn the_list_keeps_three_text_edges_and_each_fill_clear_of_its_guide() {
+    let (mut ws, _rx, _base) = by_state();
+    for (block, name, value) in [
+        ("other-1-0", "repo", "atlas"),
+        ("s-1-0", "opener", "other-1-0"),
+        ("third-0-0", "repo", "atlas"),
+    ] {
+        report(&mut ws, 1, block, fact(name, value, 7));
+    }
+    ws.settings.running_unfolded = true;
+    let mut rt = runtime_at(ws, (1024., 1400.));
+    settle(&mut rt);
+    click_delegates(&mut rt, &format!("1:{}", window_id("other", 1)));
+    let sidebar = super::pane_verb_tests::rect(&rt, "sidebar");
+    let (x0, width) = (sidebar[0], rt.state.sidebar.width());
+    let rect = |key: String| super::pane_verb_tests::rect(&rt, &key);
+    // (row, text edge): a loose terminal, a repository's two, and the delegate in it.
+    for (h, s, i, edge) in [
+        (1, "s", 0, 12.),
+        (1, "other", 1, 24.),
+        (1, "third", 0, 24.),
+        (1, "s", 1, 36.),
+    ] {
+        let id = format!("{h}:{}", window_id(s, i));
+        let row = rect(format!("terminal:{h}:{s}:{}", window_id(s, i)));
+        let name = rect(format!("terminal-name:{id}"));
+        assert_eq!(name[0] - x0, edge, "{id}: its title");
+        assert_eq!(row[0] - x0, edge - 6., "{id}: its fill");
+        assert_eq!(
+            row[0] + row[2] - x0,
+            width - 6.,
+            "{id}: its fill's right end"
+        );
+        if has(&rt, &format!("terminal-said:{id}")) {
+            assert_eq!(rect(format!("terminal-said:{id}"))[0], name[0], "{id}");
+        }
+    }
+    assert_eq!(rect("terminal-repo:done:atlas".into())[0] - x0 + 6., 12.);
+    // The guides: atlas's under its name's first letter, the delegate's under its agent's text,
+    // each clear of the fills that hang from it.
+    let guide = crate::app::theme::rgb(crate::app::theme::list_inks().guide);
+    let mut guides: Vec<f32> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.rect[2] == 1. && e.fill == guide)
+        .map(|e| e.rect[0] - x0)
+        .collect();
+    guides.sort_by(f32::total_cmp);
+    guides.dedup();
+    assert_eq!(guides, [12., 24.]);
+    // One axis for every machine's icon, numbered rows and the rows past nine alike.
+    let icons: Vec<[f32; 4]> = keys(&rt, "terminal-machine:")
+        .into_iter()
+        .map(&rect)
+        .collect();
+    let numbered = keys(&rt, "terminal-jump:").len();
+    assert!(
+        numbered == 9 && icons.len() > numbered,
+        "{numbered} of {}",
+        icons.len()
+    );
+    assert!(
+        icons
+            .iter()
+            .all(|r| r[0] + r[2] - x0 == width - 12. - 7. - 6.),
+        "{icons:?}"
+    );
+    // A terminal with nothing to say is one line.
+    let silent = rect(format!("terminal:1:third:{}", window_id("third", 1)));
+    let says = rect(format!("terminal:0:other:{}", window_id("other", 0)));
+    assert_eq!(
+        (silent[3], says[3]),
+        (4. + 17. + 4., 4. + 17. + 2. + 15. + 4.)
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+/// The rows of the open sections take the numbers 1 to 9 in the list's order, what waits
 /// first, each number on its title's first baseline on one right edge; Ctrl and the digit go
 /// to them.
 #[test]
@@ -1434,7 +1586,7 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
         let baseline =
             |top: f32, size: f32, line: f32| top + (line + (0.96875 - 0.2421875) * size) / 2.;
         assert!(
-            (baseline(rect[1], 11., 16.) - baseline(name[1], 13., 18.)).abs() < 0.01,
+            (baseline(rect[1], 11., 15.) - baseline(name[1], 13., 17.)).abs() < 0.01,
             "{id}: {rect:?} by {name:?}"
         );
     }
@@ -1497,7 +1649,7 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
 }
 
 /// A section with no terminals shows nothing, not even its header; with nothing that needs
-/// the person there is no card.
+/// the person, nothing leads the list and no line parts it.
 #[test]
 fn the_list_hides_its_empty_sections() {
     let (mut ws, _rx, _base) = by_state();
@@ -1506,7 +1658,7 @@ fn the_list_hides_its_empty_sections() {
     let mut rt = runtime_at(ws, (1024., 1200.));
     settle(&mut rt);
     assert!(has(&rt, "terminal-section-header:idle"));
-    assert!(!has(&rt, "terminal-card"));
+    assert!(!has(&rt, "terminal-waiting") && !has(&rt, "waiting-line"));
     for gone in ["needs-you", "done", "paused", "running", "background"] {
         assert!(
             !has(&rt, &format!("terminal-section-header:{gone}")),

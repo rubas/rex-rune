@@ -1,17 +1,22 @@
 //! The sidebar's list by state (By state tab position): every terminal of every connected
 //! host in sections, Needs you, Done, Idle, Paused, Running and Background, each newest change
-//! first ([`terminal_rows`](super::terminal_rows) arranges them). Needs you has no header: its
-//! terminals sit in a card at the top. Every other section has a header that folds it to the
-//! terminal on screen, and Running and Background start folded. Background holds the terminals
-//! of the hosts' background sessions; one of them that needs the person sits in Needs you. Under
-//! the list, pinned, the machines with a count and a plus each. The list orders itself, so its
-//! rows are not drag handles. Ctrl K finds terminals, and Ctrl 1 to 9 go to the rows the list
+//! first ([`terminal_rows`](super::terminal_rows) arranges them). Needs you has no header and no
+//! box: its terminals lead the list by ink and weight alone, over one line across the sidebar.
+//! Every other section has a header that folds it to the terminal on screen, and Running and
+//! Background start folded; space alone parts them. Background holds the terminals of the
+//! hosts' background sessions; one of them that needs the person sits in Needs you. Under the
+//! list, pinned, the machines with a count and a plus each. The list orders itself, so its rows
+//! are not drag handles. Ctrl K finds terminals, and Ctrl 1 to 9 go to the rows the list
 //! numbers.
 //!
-//! Every row follows the list's type standard: two text styles, the title (13/18) and the small
-//! style (11/16), both at one weight, in two colours, ink for the titles of Needs you and Done
-//! and the grey for the rest. Each string shows in full, but what a terminal says, which shows
-//! two lines at most.
+//! Every row follows the list's type standard: two sizes, the title (13/17) and the small style
+//! (11/15, 11/14 for a name on its own line), in Inter at 450, 560 and 620, and the inks of
+//! [`ListInks`]. What waits leads in amber at 620, Done and Idle's titles sit in ink at 560, and
+//! the quiet sections (Paused, Running, Background) at 450 in muted. The row on screen and the
+//! row under the pointer lift to the present inks; weights stay, so nothing rewraps. Text keeps
+//! to three left edges, 12, 24 and 36: the outer level, a repository's terminals, and a
+//! delegate inside a repository. Each string shows in full, but what a terminal says, which
+//! shows two lines at most, and only when it says something.
 use super::{
     activity_list::{Presentation, elapsed},
     list_text::balanced,
@@ -20,7 +25,7 @@ use super::{
     notify::NoteTarget,
     panel::{Entry, Intent, PanelKind},
     tabs::{TabAction, target_ring},
-    terminal_rows::{self, Group, Helpers, arrange, order},
+    terminal_rows::{self, Helpers, arrange, order},
     terminals::{Listed, Section, Terminal},
     theme::*,
     widgets::glyph,
@@ -29,77 +34,100 @@ use super::{
 use super::{navigation::Visit, workspace::HostId};
 use rex_rune::connection::{HostCommand, activity::TerminalProgress};
 use rune::{
-    Cursor, El, InlineBox, InlineIcon, Link, LinkPaint, PointerButton, Span, TextStyle, Tx, col,
-    el, rich, row, text,
+    Color, Cursor, El, InlineBox, Link, LinkPaint, PointerButton, Span, TextStyle, Tx, col, el,
+    rich, row, text,
 };
 use std::{borrow::Cow, collections::HashSet, time::Instant};
 
-/// The list's columns in points from the sidebar's edges: a terminal's box stands 6 in from
-/// both, its text 6 inside that, so text starts 12 from the left edge and ends 12 from the
-/// right, where the jump numbers, the chevrons and the pluses end too. A repository's rows, and
-/// a delegate under its agent, step 12 in.
+/// The list's columns in points from the sidebar's edges: every box (a terminal, a header, a
+/// machine) ends 6 in from the right edge and its text 6 inside that, so text ends 12 from the
+/// right, where the jump numbers, the chevrons and the pluses end too. On the left, text keeps
+/// to three edges, 12 apart: 12 for the outer level, 24 for a repository's terminals, 36 for a
+/// delegate inside a repository. A terminal's box starts 6 left of its text, so its fill stays
+/// clear of the guide it hangs from.
 const BOX: f32 = 6.;
 const TEXT: f32 = 12.;
 const STEP: f32 = 12.;
 /// The sidebar's inset: the list's card stands this far in from the window's edge.
 pub const INSET: f32 = 5.;
-/// A terminal's lines: its title on 18 pt lines, then what it says on 16 pt lines 2 under it,
-/// 4 inside its box at the top and the foot.
+/// A terminal's lines: its title on 17 pt lines, then what it says, if anything, on 15 pt lines
+/// 2 under it, 4 inside its box at the top and the foot.
 const PAD: f32 = 4.;
-const TITLE_LINE: f32 = 18.;
-const SMALL_LINE: f32 = 16.;
+const TITLE_LINE: f32 = 17.;
+const SMALL_LINE: f32 = 15.;
 const SAID_TOP: f32 = 2.;
-/// What a terminal says shows this many lines at most, the first after its machine's icon.
+/// What a terminal says shows this many lines at most, the full width under its title.
 const SAID_LINES: usize = 2;
-const MACHINE_ICON: f32 = 12.;
-const MACHINE_ICON_GAP: f32 = 4.;
-/// The jump number's column, 8 after its title.
-const JUMP: f32 = 16.;
-const JUMP_GAP: f32 = 8.;
-/// Inter's ascent and descent in ems: a line's baseline stands half its height and half their
-/// difference times the size below its top.
+/// A name on a line of its own: a section's, a repository's.
+const NAME_LINE: f32 = 14.;
+/// The first line's right end: the machine's icon in a column of its own, 10 after the title
+/// and 6 before the jump number's column, which every row keeps, numbered or not, so every
+/// icon stands on one axis.
+const ICON: f32 = 11.;
+const ICON_BEFORE: f32 = 10.;
+const ICON_AFTER: f32 = 6.;
+const JUMP: f32 = 7.;
+/// The icon's top under the title line's: halfway between the title's capitals and the
+/// number's beside a number, on the title's capitals alone without one.
+const ICON_TOP_NUMBERED: f32 = 3.65;
+const ICON_TOP: f32 = 3.;
+/// A muted tab's bell after its title.
+const MUTED_GAP: f32 = 5.;
+/// Inter's ascent and descent in ems: a line's baseline stands half its height
+/// and half their difference times the size below its top.
 const ASCENT: f32 = 0.96875;
 const DESCENT: f32 = 0.2421875;
-/// A section's header is 28 tall; above every one but the first, 24 of air and a hairline 7
-/// over it. A repository's label is one small line.
-pub const HEADER: f32 = 28.;
-pub const SECTION_GAP: f32 = 24.;
-pub const HEADER_TOP: f32 = 7.;
-/// A section's first repository label sits 2 under its header and every next group 16 under
-/// the one before. A row's fill, hovered or on screen, keeps 4 clear of a header or a label over
-/// it: a section's first row stands 4 under its header, and a repository's first row 4 under
-/// its label, whichever row is on screen.
-const FIRST_GROUP: f32 = 2.;
-const GROUP_GAP: f32 = 16.;
-const FILL_CLEAR: f32 = 4.;
-/// A repository's guide runs down its rows' left, from 3 under their top to 4 over their foot.
-const GUIDE_TOP: f32 = 3.;
-const GUIDE_BOTTOM: f32 = 4.;
-/// Needs you's card: ink at 6% with a 2 pt amber edge down its left.
-const EDGE: f32 = 2.;
-/// The machines: 28 pt rows 2 apart, 8 under their hairline; each machine's icon 8 down, on
-/// its name's cap band.
-const MACHINE: f32 = 28.;
-const MACHINE_GAP: f32 = 2.;
-pub const MACHINES_PAD: f32 = 8.;
-const MACHINE_ICON_TOP: f32 = 8.;
+/// A section's header: its name on one small line, 4 inside its box above and below, so its
+/// fill under the pointer keeps 4 around the name. Sections stand 28 apart, name to text, with
+/// no line between them.
+const HEADER: f32 = NAME_LINE + 2. * PAD;
+pub const SECTION_GAP: f32 = 28. - 2. * PAD;
+/// Text to text: a header's name to its first repository 10, to a loose terminal 8; a
+/// repository's name to its first terminal 7, and its terminals 8 apart; repositories 16 apart,
+/// the loose terminals 18 after the last and 14 apart. In boxes, less the rows' padding.
+const FIRST_REPO: f32 = 10. - PAD;
+const UNDER_REPO: f32 = 7. - PAD;
+const REPO_GAP: f32 = 16. - PAD;
+const AFTER_REPOS: f32 = 18. - 2. * PAD;
+const LOOSE_GAP: f32 = 14. - 2. * PAD;
+/// What waits: 12 apart, text to text, and 14 over the line under it. The list's first row
+/// stands 8 under the sidebar's top.
+const WAIT_GAP: f32 = 12. - 2. * PAD;
+const UNDER_WAITING: f32 = 14. - PAD;
+const WAITING_TOP: f32 = 8. - PAD;
+/// A repository's guide runs from its first terminal's capitals to its last line's baseline;
+/// a delegate's from 3 under its agent's box, under its last line, to its own last baseline.
+const GUIDE_TOP: f32 = NAME_LINE + UNDER_REPO + PAD + 4.;
+const HELPER_GUIDE_TOP: f32 = -3.;
+/// The machines: 18 pt rows, each a small line 1.5 inside its box, its icon 2 down and its name
+/// 4 after it; the list's count and plus on the right edge, 10 apart. 6 above and under them.
+const MACHINE: f32 = SMALL_LINE + 3.;
+const MACHINE_ICON_TOP: f32 = 1.5 + 2.;
+const MACHINE_NAME: f32 = 4.;
+const MACHINE_GAP: f32 = 10.;
+pub const MACHINES_PAD: f32 = 6.;
 const RADIUS: f32 = 6.;
 
-/// The list's two text styles.
-fn title_style() -> TextStyle {
-    ui(13.).lh(TITLE_LINE)
+/// The list's two sizes: the title at 13/17 and the small style at 11/15.
+fn title_style(weight: f32) -> TextStyle {
+    TextStyle::new(13., weight).lh(TITLE_LINE)
 }
-fn small_style() -> TextStyle {
-    ui(11.).lh(SMALL_LINE)
+fn small_style(weight: f32) -> TextStyle {
+    TextStyle::new(11., weight).lh(SMALL_LINE)
 }
+/// Inter's three weights: 450 for content, names and the quiet tier, 560 for Done and Idle's
+/// titles and the numbers of what waits, 620 for what waits and the section names.
+const REGULAR: f32 = 450.;
+const MEDIUM: f32 = 560.;
+const SEMIBOLD: f32 = 620.;
 
 /// Where a line of `size` set `line` tall has its baseline, from its top.
 fn baseline(size: f32, line: f32) -> f32 {
     (line + (ASCENT - DESCENT) * size) / 2.
 }
 
-/// `INK` laid over the sidebar at `a`: a hovered row, the row on screen, the card.
-fn ink_fill(a: f32) -> rune::Color {
+/// `INK` laid over the sidebar at `a`: a hovered row, the row on screen.
+fn ink_fill(a: f32) -> Color {
     rgb(ink()).alpha(a)
 }
 
@@ -114,7 +142,16 @@ pub fn key(section: Section) -> &'static str {
     }
 }
 
-/// A one-point line across the sidebar: over each section but the first, at the dock and above
+/// The quiet sections, whose rows and names sit in muted until the pointer or the screen is
+/// on them.
+fn quiet(section: Section) -> bool {
+    matches!(
+        section,
+        Section::Paused | Section::Running | Section::Background
+    )
+}
+
+/// A one-point line across the sidebar: under what waits, at an edge rows scroll under and over
 /// the machines. On a classic palette's card it spans the card.
 pub fn hairline() -> El {
     let p = palette();
@@ -130,7 +167,7 @@ pub fn hairline() -> El {
 pub(super) struct Arranged {
     pub section: Section,
     pub rows: Vec<Listed>,
-    pub groups: Vec<Group>,
+    pub groups: Vec<terminal_rows::Group>,
 }
 
 /// A section drawn: its column, its height, and the height of its tallest row or its header.
@@ -142,7 +179,7 @@ pub struct Drawn {
 }
 
 /// The list by state: its sections, and the machines the sidebar pins under them. The rows of
-/// the open sections, the card's first, take the numbers 1 to 9 that Ctrl and the digit go to.
+/// the open sections, what waits first, take the numbers 1 to 9 that Ctrl and the digit go to.
 pub fn list(s: &Workspace, now: Instant) -> (Vec<Drawn>, El) {
     let width = s.sidebar.width();
     let listed = s.terminals_by_state(now);
@@ -157,7 +194,7 @@ pub fn list(s: &Workspace, now: Instant) -> (Vec<Drawn>, El) {
         .map(|a| section(s, &a, width, &mut numbers))
         .collect();
     let machines = col().key("machines").child(hairline()).child(
-        col().pt(MACHINES_PAD).gap(MACHINE_GAP).children(
+        col().pt(MACHINES_PAD).children(
             counts
                 .into_iter()
                 .enumerate()
@@ -178,63 +215,72 @@ fn section(
 ) -> Drawn {
     let open = unfolded(s, a.section);
     let numbered = open != Some(false);
-    let card = a.section == Section::NeedsYou;
+    let waiting = a.section == Section::NeedsYou;
+    let l = list_inks();
     let mut body = col();
     let mut height = 0.;
-    let mut tallest: f32 = if card { 0. } else { HEADER };
+    let mut tallest: f32 = if waiting { 0. } else { HEADER };
+    // Where every row starts depends on its place alone, never on the row on screen, so
+    // selecting a row moves no other.
+    let mut first = true;
     for (g, group) in a.groups.iter().enumerate() {
+        // What waits is one run of rows, without repositories (`terminal_rows::arrange`).
         let named = group.label.as_deref();
-        // Where a group starts depends on its place alone, never on the row on screen, so
-        // selecting a row moves no other.
-        let gap = match (card, g, named) {
+        let gap = match (waiting, g, named) {
             (true, ..) => 0.,
-            (false, 0, Some(_)) => FIRST_GROUP,
-            (false, 0, None) => FILL_CLEAR,
-            (false, _, _) => GROUP_GAP,
+            (false, 0, Some(_)) => FIRST_REPO,
+            (false, 0, None) => 0.,
+            (false, _, Some(_)) => REPO_GAP,
+            (false, _, None) => AFTER_REPOS,
         };
-        let mut rows = col();
-        let mut rows_height = 0.;
-        for entry in &group.entries {
+        let mut group_el = col().mt(gap).transition(rune::Transition::identity());
+        height += gap;
+        if let Some(name) = named {
+            group_el = group_el.child(repo_name(a.section, name).mb(UNDER_REPO));
+            height += NAME_LINE + UNDER_REPO;
+        }
+        let mut last_silent = false;
+        for (k, entry) in group.entries.iter().enumerate() {
             let listed = &a.rows[entry.index];
             let t = &listed.terminal;
             let on_screen = s.tab_in_front(listed.host, &t.session, &t.window);
             let number = numbered.then(|| numbers.next()).flatten();
             let place = Place {
                 section: a.section,
-                step: STEP
-                    * (f32::from(u8::from(named.is_some())) + f32::from(u8::from(entry.delegate))),
-                indent: if named.is_some() { STEP } else { 0. },
+                level: u8::from(named.is_some()) + u8::from(entry.delegate),
                 number,
                 on_screen,
             };
-            let (row, h) = terminal_row(s, listed, entry, &place, width);
+            let (row, h, silent) = terminal_row(s, listed, entry, &place, width);
             tallest = tallest.max(h);
-            rows = rows.child(row);
-            rows_height += h;
+            // A repository's terminals and a delegate under its agent stand close; what waits
+            // and the loose terminals further apart.
+            let above = match (waiting, named, k, entry.delegate) {
+                (true, ..) if first => 0.,
+                (true, ..) => WAIT_GAP,
+                (false, _, 0, _) | (false, Some(_), ..) | (false, None, _, true) => 0.,
+                (false, None, ..) => LOOSE_GAP,
+            };
+            group_el = group_el.child(row.mt(above));
+            height += above + h;
+            first = false;
+            last_silent = silent;
         }
-        let mut group_el = col().mt(gap).transition(rune::Transition::identity());
-        height += gap;
-        if let Some(name) = named {
-            height += SMALL_LINE + FILL_CLEAR;
-            group_el = group_el
-                .child(group_label(a.section, name).mb(FILL_CLEAR))
-                .child(
-                    rows.child(
-                        el().pin(
-                            Some(TEXT - INSET),
-                            Some(GUIDE_TOP),
-                            None,
-                            Some(GUIDE_BOTTOM),
-                        )
-                        .w(1.)
-                        .fill(rgb(list_inks().line))
-                        .inert(),
-                    ),
-                );
-        } else {
-            group_el = group_el.child(rows);
+        if named.is_some() {
+            // From the first terminal's capitals to the last line's baseline, under the name's
+            // first letter.
+            group_el = group_el.child(
+                el().pin(
+                    Some(TEXT - INSET),
+                    Some(GUIDE_TOP),
+                    None,
+                    Some(last_baseline(last_silent)),
+                )
+                .w(1.)
+                .fill(rgb(l.guide))
+                .inert(),
+            );
         }
-        height += rows_height;
         body = body.child(group_el);
     }
     // What a fold or a click changes inside a section lands at once: its rows never cross or
@@ -242,23 +288,14 @@ fn section(
     let column = col()
         .key(format!("terminal-section:{}", key(a.section)))
         .instant_changes();
-    let (el, height) = if card {
-        let l = list_inks();
+    let (el, height) = if waiting {
+        // The line under what waits, across the sidebar.
         (
-            column.child(
-                body.key("terminal-card")
-                    .mx(BOX - INSET)
-                    .radius(RADIUS)
-                    .clip_rounded(RADIUS)
-                    .fill(ink_fill(LIST_CARD))
-                    .child(
-                        el().pin(Some(0.), Some(0.), None, Some(0.))
-                            .w(EDGE)
-                            .fill(rgb(l.amber))
-                            .inert(),
-                    ),
-            ),
-            height,
+            column
+                .pt(WAITING_TOP)
+                .child(body.key("terminal-waiting"))
+                .child(hairline().key("waiting-line").mt(UNDER_WAITING)),
+            WAITING_TOP + height + UNDER_WAITING + 1.,
         )
     } else {
         (
@@ -271,6 +308,16 @@ fn section(
         el,
         height,
         tallest,
+    }
+}
+
+/// How far over a row's foot its last baseline stands: its title's when it says nothing, else
+/// the last line of what it says.
+fn last_baseline(silent: bool) -> f32 {
+    PAD + if silent {
+        TITLE_LINE - baseline(13., TITLE_LINE)
+    } else {
+        SMALL_LINE - baseline(11., SMALL_LINE)
     }
 }
 
@@ -301,12 +348,14 @@ fn fold(settings: &mut rex_rune::settings::Settings, section: Section) {
     *flag = !*flag;
 }
 
-/// A section's header: its name in the small style and the grey, and a chevron on the right
-/// edge, pointing right while it is folded and down while it is open. Pressed, it folds or
-/// opens, and stays where it is: nothing above it moves, and the rows under it open or close
+/// A section's header: its name in the small style at 620, tracked out a hair, Done and Idle's
+/// in `sec` and the quiet sections' in muted, in ink under the pointer; and a chevron on the
+/// right edge, pointing right while it is folded and down while it is open. Pressed, it folds
+/// or opens, and stays where it is: nothing above it moves, and the rows under it open or close
 /// with one short change of height.
 fn header(section: Section, unfolded: Option<bool>) -> El {
-    let grey = rgb(list_inks().grey);
+    let l = list_inks();
+    let rest = if quiet(section) { l.muted } else { l.sec };
     let key = format!("terminal-section-header:{}", key(section));
     let open = unfolded == Some(true);
     let name = section.label().to_lowercase();
@@ -325,7 +374,7 @@ fn header(section: Section, unfolded: Option<bool>) -> El {
         .role("button")
         .label(action)
         .radius(RADIUS)
-        .hover(ink_fill(LIST_HOVER))
+        .hover(ink_fill(l.hover))
         .hover_group_pointer()
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
@@ -338,56 +387,62 @@ fn header(section: Section, unfolded: Option<bool>) -> El {
         })
         .child(
             text(section.label().to_owned())
-                .font(small_style())
-                .color(grey)
+                .font(
+                    TextStyle::new(11., SEMIBOLD)
+                        .lh(NAME_LINE)
+                        .tracking(0.02 * 11.),
+                )
+                .color(rgb(rest))
+                .group_color(rgb(l.ink))
                 .truncate()
                 .grow(1.),
         )
-        .child(glyph(
-            if open {
-                &lucide::UNFOLDED
-            } else {
-                &lucide::FOLDED
-            },
-            SIZE,
-            grey,
-        ))
+        .child(
+            glyph(
+                if open {
+                    &lucide::UNFOLDED
+                } else {
+                    &lucide::FOLDED
+                },
+                SIZE,
+                rgb(l.sec),
+            )
+            .group_color(rgb(l.grey)),
+        )
 }
 
-/// A repository's label over its terminals, in the small style and the grey on the text's
-/// left edge.
-fn group_label(section: Section, name: &str) -> El {
+/// A repository's name over its terminals, bare, in the small style on its own line, in
+/// `label`, or muted in a quiet section, on the outer text edge.
+fn repo_name(section: Section, name: &str) -> El {
+    let l = list_inks();
     col()
         .key(format!("terminal-repo:{}:{name}", key(section)))
-        .h(SMALL_LINE)
-        .justify_end()
-        .px(TEXT - INSET)
+        .h(NAME_LINE)
+        .mx(BOX - INSET)
+        .px(TEXT - BOX)
         .child(
             text(name.to_owned())
-                .font(small_style())
-                .color(rgb(list_inks().grey))
+                .font(TextStyle::new(11., REGULAR).lh(NAME_LINE))
+                .color(rgb(if quiet(section) { l.muted } else { l.label }))
                 .truncate(),
         )
 }
 
-/// Where a terminal's row sits: its section, how far its text steps in and its box with it,
-/// its jump number, and whether it is the terminal on screen.
+/// Where a terminal's row sits: its section, how many levels its text steps in (in a
+/// repository, and as a delegate), its jump number, and whether it is the terminal on screen.
 struct Place {
     section: Section,
-    step: f32,
-    indent: f32,
+    level: u8,
     number: Option<usize>,
     on_screen: bool,
 }
 
 /// What a terminal says on its row: the first line of its program's message (the question of
-/// one that waits for the person), else its machine's name.
-fn says(t: &Terminal, machine: &str) -> String {
+/// one that waits for the person), if it says anything.
+fn says(t: &Terminal) -> Option<&str> {
     t.message
         .as_deref()
         .and_then(|m| m.lines().map(str::trim).find(|l| !l.is_empty()))
-        .unwrap_or(machine)
-        .to_owned()
 }
 
 /// The words of `text` that start with a hyphen, as a command's flags do: a line breaks before
@@ -402,27 +457,77 @@ fn flags(text: &str) -> Vec<std::ops::Range<usize>> {
         .collect()
 }
 
-/// A terminal: its title, the count of its folded delegates after it, and its jump number on
-/// the right edge; under them, on two lines at most, what it says, after its machine's icon.
-/// The titles of Needs you and Done, and the title on screen, are in ink; everything else in
-/// the grey. The row on screen has `INK`'s fill.
+/// A row's inks, at rest and where the pointer or the screen lifts them: its title, what it
+/// says and its jump number; and its count of delegates, a span of its title, which the pointer
+/// can't lift. What waits keeps its own: titles and numbers in amber, questions in `ask`.
+struct Inks {
+    title: (u32, u32),
+    said: (u32, u32),
+    count: u32,
+    jump: (u32, u32),
+    weight: f32,
+    jump_weight: f32,
+}
+
+fn inks(section: Section, on_screen: bool) -> Inks {
+    let l = list_inks();
+    let lift = |rest: u32, lit: u32| if on_screen { (lit, lit) } else { (rest, lit) };
+    let count = if on_screen { l.grey } else { l.count };
+    match section {
+        Section::NeedsYou => {
+            let amber = if on_screen { l.amber_on } else { l.amber };
+            Inks {
+                title: (amber, amber),
+                said: (l.ask, l.ask),
+                count,
+                jump: (amber, amber),
+                weight: SEMIBOLD,
+                jump_weight: MEDIUM,
+            }
+        }
+        Section::Done | Section::Idle => Inks {
+            title: (l.ink, l.ink),
+            said: (l.grey, l.grey),
+            count,
+            jump: lift(l.muted, l.grey),
+            weight: MEDIUM,
+            jump_weight: REGULAR,
+        },
+        Section::Paused | Section::Running | Section::Background => Inks {
+            title: lift(l.muted, l.ink),
+            said: lift(l.muted, l.grey),
+            count,
+            jump: lift(l.muted, l.grey),
+            weight: REGULAR,
+            jump_weight: REGULAR,
+        },
+    }
+}
+
+/// A terminal: its title and the count of its folded delegates after it; on the right edge its
+/// machine's icon and its jump number, each in a column of its own; under them, the full width
+/// and on two lines at most, what it says, if anything: a terminal with nothing to say is one
+/// line. Its box starts 6 left of its text and ends 6 in from the right edge; the row on
+/// screen has `INK`'s fill. Returns the row, its height, and whether it says nothing.
 fn terminal_row(
     s: &Workspace,
     listed: &Listed,
     entry: &terminal_rows::Entry,
     place: &Place,
     width: f32,
-) -> (El, f32) {
+) -> (El, f32, bool) {
     let Listed { host, terminal: t } = listed;
     let host = *host;
     let l = list_inks();
-    let grey = rgb(l.grey);
-    let inked = place.on_screen || matches!(place.section, Section::NeedsYou | Section::Done);
     let config = &s.settings.hosts[host];
     let machine = config.label.as_str();
+    let said = says(t);
+    let c = inks(place.section, place.on_screen);
+    let title_style = title_style(c.weight);
     // The text's room: the box less its padding and its step in.
-    let room = width - 2. * TEXT - place.step;
-    let title_room = room - place.number.map_or(0., |_| JUMP_GAP + JUMP);
+    let step = STEP * f32::from(place.level);
+    let room = width - 2. * TEXT - step;
+    let title_room = room - (ICON_BEFORE + ICON + ICON_AFTER + JUMP);
     let count = match entry.helpers {
         Helpers::None => None,
         Helpers::Folded(n) | Helpers::More(n) | Helpers::Open(n) => Some(n),
@@ -434,29 +539,33 @@ fn terminal_row(
         title.push_str(&format!(" +{n}"));
         spans.push(Span {
             size: Some(11.),
-            color: Some(grey),
+            weight: Some(REGULAR),
+            color: Some(rgb(c.count)),
             ..Span::new(start, title.len())
         });
         start + 1..title.len()
     });
-    let muted = t.muted.then_some(MACHINE_ICON_GAP + MACHINE_ICON);
+    let muted = t.muted.then_some(MUTED_GAP + ICON);
     let (title_at, title_lines) = balanced(
         &title,
         &spans,
-        title_style(),
+        title_style,
         title_room - muted.unwrap_or(0.),
     );
-    let said = says(t, machine);
-    let said_lines =
-        if MACHINE_ICON + MACHINE_ICON_GAP + rune::text::measure(&said, &[], small_style(), None).0
-            <= room
-        {
+    let said_lines = said.map_or(0, |said| {
+        if rune::text::measure(said, &[], small_style(REGULAR), None).0 <= room {
             1
         } else {
             SAID_LINES
+        }
+    });
+    let height = 2. * PAD
+        + TITLE_LINE * title_lines as f32
+        + if said_lines > 0 {
+            SAID_TOP + SMALL_LINE * said_lines as f32
+        } else {
+            0.
         };
-    let height =
-        2. * PAD + TITLE_LINE * title_lines as f32 + SAID_TOP + SMALL_LINE * said_lines as f32;
     let label = [
         Some(t.name.as_str()),
         t.facts.repo.as_deref(),
@@ -472,12 +581,13 @@ fn terminal_row(
     let (menu_session, menu_window) = (session.clone(), window.clone());
     let mut name = rich(title, spans)
         .key(format!("terminal-name:{id}"))
-        .font(title_style())
-        .color(rgb(if inked { l.ink } else { l.grey }))
+        .font(title_style)
+        .color(rgb(c.title.0))
+        .group_color(rgb(c.title.1))
         .wrap_anywhere()
         .max_w(title_at + muted.unwrap_or(0.));
     if let (Some(range), Some(n)) = (link, count) {
-        name = delegates_link(name, listed, range, n, entry.helpers, grey);
+        name = delegates_link(name, listed, range, n, entry.helpers, rgb(l.grey));
     }
     if let Some(room) = muted {
         let at = t.name.len();
@@ -486,43 +596,41 @@ fn terminal_row(
             InlineBox::new(room, TITLE_LINE),
             el().key(format!("tab-muted:{}", t.window))
                 .help("Muted: no activity word or notifications from this tab")
-                .pl(MACHINE_ICON_GAP)
+                .pl(MUTED_GAP)
                 .center_y()
-                .child(glyph(&BELL_OFF, MACHINE_ICON, grey)),
+                .child(glyph(&BELL_OFF, ICON, rgb(l.muted))),
         );
     }
-    // The title keeps its even lines; the number stays on the right edge.
-    let mut first = row()
-        .gap(JUMP_GAP)
-        .child(col().grow(1.).shrink().min_w(0.).child(name));
-    if let Some(n) = place.number {
-        first = first.child(
-            text(n.to_string())
-                .key(format!("terminal-jump:{id}"))
-                .font(small_style().features("'tnum' 1"))
-                .color(grey)
-                .w(JUMP)
-                .align(rune::Align::End)
-                // On the title's first baseline.
-                .mt(baseline(13., TITLE_LINE) - baseline(11., SMALL_LINE)),
-        );
-    }
-    let flags = flags(&said);
-    let content = text(said)
-        .key(format!("terminal-said:{id}"))
-        .no_wrap_ranges(flags)
-        .font(small_style())
-        .color(grey)
-        .wrap_anywhere()
-        .max_lines(SAID_LINES)
-        .inline_icon(
-            0,
-            InlineIcon::glyph(lucide::machine(config.icon.as_deref()))
-                .size(MACHINE_ICON)
-                .gap(MACHINE_ICON_GAP)
-                .color(grey),
+    // The title keeps its even lines; the icon and the number stay on the right edge, the
+    // number's column held when the row has none.
+    let jump = match place.number {
+        Some(n) => text(n.to_string())
+            .key(format!("terminal-jump:{id}"))
+            .font(small_style(c.jump_weight).features("'tnum' 1"))
+            .color(rgb(c.jump.0))
+            .group_color(rgb(c.jump.1))
+            .w(JUMP)
+            .align(rune::Align::End)
+            // On the title's first baseline.
+            .mt(baseline(13., TITLE_LINE) - baseline(11., SMALL_LINE)),
+        None => el().w(JUMP),
+    };
+    let first = row()
+        .items_start()
+        .child(col().grow(1.).shrink().min_w(0.).child(name))
+        .child(
+            glyph(lucide::machine(config.icon.as_deref()), ICON, rgb(l.muted))
+                .key(format!("terminal-machine:{id}"))
+                .help(machine.to_owned())
+                .ml(ICON_BEFORE)
+                .mr(ICON_AFTER)
+                .mt(if place.number.is_some() {
+                    ICON_TOP_NUMBERED
+                } else {
+                    ICON_TOP
+                }),
         )
-        .mt(SAID_TOP);
+        .child(jump);
     let mut row = col()
         .key(format!("terminal:{host}:{}:{}", t.session, t.window))
         .role("tab")
@@ -533,19 +641,10 @@ fn terminal_row(
             label
         })
         .h(height)
-        .ml(if place.section == Section::NeedsYou {
-            0.
-        } else {
-            BOX - INSET + place.indent
-        })
-        .mr(if place.section == Section::NeedsYou {
-            0.
-        } else {
-            BOX - INSET
-        })
+        .ml(BOX - INSET + step)
+        .mr(BOX - INSET)
         .py(PAD)
-        .pl(TEXT - BOX + place.step - place.indent)
-        .pr(TEXT - BOX)
+        .px(TEXT - BOX)
         .radius(RADIUS)
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
@@ -567,17 +666,44 @@ fn terminal_row(
         .on_secondary_press(move |s: &mut Workspace, p, _| {
             s.tab_menu(host, &menu_session, &menu_window, (p.x, p.y))
         })
-        .child(first)
-        .child(content);
+        .child(first);
+    if let Some(said) = said {
+        row = row.child(
+            text(said.to_owned())
+                .key(format!("terminal-said:{id}"))
+                .no_wrap_ranges(flags(said))
+                .font(small_style(REGULAR))
+                .color(rgb(c.said.0))
+                .group_color(rgb(c.said.1))
+                .wrap_anywhere()
+                .max_lines(SAID_LINES)
+                .mt(SAID_TOP),
+        );
+    }
     row = if place.on_screen {
         row.fill(ink_fill(l.on_screen))
     } else {
-        row.hover(ink_fill(LIST_HOVER)).hover_group_pointer()
+        row.hover(ink_fill(l.hover)).hover_group_pointer()
     };
+    if entry.delegate {
+        // A delegate hangs on a guide 12 left of its text, outside its fill: from under its
+        // agent's last line to its own last baseline.
+        row = row.child(
+            el().pin(
+                Some(-BOX),
+                Some(HELPER_GUIDE_TOP),
+                None,
+                Some(last_baseline(said.is_none())),
+            )
+            .w(1.)
+            .fill(rgb(l.guide))
+            .inert(),
+        );
+    }
     if s.tab_targeted(host, &t.window) {
         row = row.child(target_ring(&t.window, RADIUS));
     }
-    (row, height)
+    (row, height, said.is_none())
 }
 
 /// The count of an agent's folded delegates after its title, which lists them under it; once
@@ -588,7 +714,7 @@ fn delegates_link(
     range: std::ops::Range<usize>,
     count: usize,
     helpers: Helpers,
-    grey: rune::Color,
+    ink: Color,
 ) -> El {
     let them = if count == 1 {
         "the terminal"
@@ -610,7 +736,7 @@ fn delegates_link(
             .role("button")
             .label(action.clone())
             .help(action)
-            .hover(LinkPaint::new().underline(grey)),
+            .hover(LinkPaint::new().underline(ink)),
     )
     .on_link(move |s: &mut Workspace, _, tx| {
         // A middle click closes the terminal, as anywhere else on its row.
@@ -634,12 +760,12 @@ fn close_tab(s: &mut Workspace, host: usize, session: &str, window: &str, tx: &m
     }
 }
 
-/// A machine, in the small style and the grey: its icon from its settings and its name, as a
-/// row's content line starts, how many terminals it has, and a plus for a new session there on
-/// the right edge; Retry in the count's and the plus's place while it is offline.
+/// A machine, compact, in the small style and muted, in the grey under the pointer: its icon
+/// from its settings and its name, how many terminals it has, and a plus for a new session
+/// there on the right edge; Retry in the count's and the plus's place while it is offline.
 fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
     let l = list_inks();
-    let grey = rgb(l.grey);
+    let (rest, lit) = (rgb(l.muted), rgb(l.grey));
     let config = &s.settings.hosts[index];
     let connected = s.hosts[index].model.connected;
     let icon = lucide::machine(config.icon.as_deref());
@@ -647,18 +773,23 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
         .key(format!("machine:{index}"))
         .h(MACHINE)
         .mx(BOX - INSET)
-        .pl(TEXT - BOX + MACHINE_ICON + MACHINE_ICON_GAP)
+        .pl(TEXT - BOX + ICON + MACHINE_NAME)
         .pr(if connected {
-            TEXT - BOX + SIZE + JUMP_GAP
+            TEXT - BOX + SIZE + MACHINE_GAP
         } else {
             TEXT - BOX
         })
-        .gap(JUMP_GAP)
+        .gap(MACHINE_GAP)
         .center_y()
         .radius(RADIUS)
-        .hover(ink_fill(LIST_HOVER))
+        .hover(ink_fill(l.hover))
+        .hover_group_pointer()
         .on_secondary_press(move |s: &mut Workspace, p, _| s.host_menu(index, (p.x, p.y)))
-        .child(glyph(icon, MACHINE_ICON, grey).absolute(TEXT - BOX, MACHINE_ICON_TOP))
+        .child(
+            glyph(icon, ICON, rest)
+                .group_color(lit)
+                .absolute(TEXT - BOX, MACHINE_ICON_TOP),
+        )
         .child(
             row()
                 .key(format!("machine-label:{index}"))
@@ -676,8 +807,9 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
                 })
                 .child(
                     text(config.label.clone())
-                        .font(small_style())
-                        .color(grey)
+                        .font(small_style(REGULAR))
+                        .color(rest)
+                        .group_color(lit)
                         .truncate()
                         .grow(1.)
                         .shrink(),
@@ -692,8 +824,9 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
                     "{count} terminal{}",
                     if count == 1 { "" } else { "s" }
                 ))
-                .font(small_style().features("'tnum' 1"))
-                .color(grey),
+                .font(small_style(REGULAR).features("'tnum' 1"))
+                .color(rest)
+                .group_color(lit),
         )
         .child(
             el().key(format!("machine-new-session:{index}"))
@@ -711,7 +844,7 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
                     s.create_session(index, None, tx);
                     tx.blur();
                 })
-                .child(glyph(&lucide::PLUS, SIZE, grey)),
+                .child(glyph(&lucide::PLUS, SIZE, rgb(l.sec)).group_color(lit)),
         )
     } else {
         let status = s.hosts[index].model.status.clone();
@@ -721,8 +854,9 @@ fn machine_row(s: &Workspace, index: usize, count: usize) -> El {
                 .role("button")
                 .label(format!("Retry connection to {}", config.label))
                 .help(status)
-                .font(small_style())
-                .color(grey)
+                .font(small_style(REGULAR))
+                .color(rest)
+                .group_color(lit)
                 .cursor(Cursor::Pointer)
                 .preserve_focus_on_press(true)
                 .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
