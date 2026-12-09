@@ -57,8 +57,9 @@ fn with_cwd_keeps_the_shell_and_theme_and_leaves_splits_alone() {
         directory: Some("/srv/app".into()),
     };
     assert_eq!(
-        start.layout(Some(&theme))["block"]["options"],
-        json!({"shell":"zsh","theme":{"background":"#001528"},"cwd":"/srv/app"})
+        start.layout(Some(&theme)),
+        json!({"block":{"flavor":"com.superlogical.terminal.shell","options":{
+            "shell":"zsh","theme":{"background":"#001528"},"cwd":"/srv/app"}}})
     );
     assert_eq!(
         SessionStart::default().layout(None),
