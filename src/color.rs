@@ -117,22 +117,20 @@ pub fn push(color: u32, bg: u32, floor: f32) -> u32 {
 /// `color`'s OKLab lightness moved away from `bg` in steps of 1/2000, its hue and its chroma
 /// (or `chroma`, when given) kept as far as sRGB holds them, until it holds `floor`:1 on `bg`.
 pub fn deepen(color: u32, chroma: Option<f32>, bg: u32, floor: f32) -> u32 {
-    let [l, ..] = oklab(color);
-    away(l, color, chroma, bg, floor)
+    away(oklab(color), chroma, bg, floor)
 }
 
 /// `color`'s hue and chroma (or `chroma`, when given) at the lightness nearest `bg`'s that
 /// holds `target`:1 on `bg`: the colour a step of contrast stands at, whichever side of it
 /// `color` starts.
 pub fn lift(color: u32, chroma: Option<f32>, bg: u32, target: f32) -> u32 {
-    let [l, ..] = oklab(bg);
-    away(l, color, chroma, bg, target)
+    let [_, a, b] = oklab(color);
+    away([oklab(bg)[0], a, b], chroma, bg, target)
 }
 
-/// From lightness `l`, away from `bg` in steps of 1/2000 with `color`'s hue and chroma (or
-/// `chroma`), to the first that holds `floor`:1 on `bg`.
-fn away(l: f32, color: u32, chroma: Option<f32>, bg: u32, floor: f32) -> u32 {
-    let [_, a, b] = oklab(color);
+/// From OKLab `[l, a, b]`, its lightness away from `bg` in steps of 1/2000 with its hue and
+/// chroma (or `chroma`), to the first that holds `floor`:1 on `bg`.
+fn away([l, a, b]: [f32; 3], chroma: Option<f32>, bg: u32, floor: f32) -> u32 {
     let (a, b) = match chroma {
         Some(c) => {
             let hue = b.atan2(a);

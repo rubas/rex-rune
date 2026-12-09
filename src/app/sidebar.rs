@@ -706,14 +706,6 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let p = palette();
     let width = s.sidebar.width();
     let n = sections.len();
-    // Each section's box as the list lays it out whole: 28 under every one but the last.
-    let whole: Vec<f32> = sections
-        .iter()
-        .enumerate()
-        .map(|(i, d)| d.height + if i + 1 == n { 0. } else { SECTION_GAP })
-        .collect();
-    let room = cx.layout_size("sidebar-body").map(|[_, h]| h);
-    let overflow = room.filter(|room| whole.iter().sum::<f32>() > room + 0.5);
     let top = sections
         .first()
         .is_some_and(|d| d.section == Section::NeedsYou);
@@ -724,61 +716,70 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .rev()
         .take_while(|d| unfolded(s, d.section) == Some(false))
         .count();
-    // How a part that stays put pads: above its first part and under its last.
-    let top_box = |d: &super::terminal_list::Drawn| d.height + UNDER_TOP + 1.;
-    let dock_box = |i: usize, d: &super::terminal_list::Drawn| {
-        let above = if i == n - dock { 1. + DOCK } else { 0. };
-        above + d.height + if i + 1 == n { DOCK - 1. } else { SECTION_GAP }
+    /// How the list lays out: whole, scrolling, or with the parts from `Pinned`'s slot on
+    /// (and Needs you at the top) staying put.
+    #[derive(Clone, Copy)]
+    enum Stack {
+        Fits,
+        Scrolls,
+        Pinned(usize),
+    }
+    // Each slot's room above and under its section.
+    let pad = |i: usize, stack: Stack| match stack {
+        Stack::Pinned(_) if top && i == 0 => (0., UNDER_TOP + 1.),
+        Stack::Pinned(docked) if i >= docked => (
+            if i == docked { 1. + DOCK } else { 0. },
+            if i + 1 == n { DOCK - 1. } else { SECTION_GAP },
+        ),
+        Stack::Pinned(docked) => (
+            match (i == first, top) {
+                // Under the line at the top, or from the list's own top.
+                (true, true) => OPENS - 1.,
+                (true, false) => OPENS - TOP,
+                (false, _) => 0.,
+            },
+            if i + 1 == docked { END } else { SECTION_GAP },
+        ),
+        Stack::Fits | Stack::Scrolls => (
+            0.,
+            match (i + 1 == n, matches!(stack, Stack::Scrolls)) {
+                (false, _) => SECTION_GAP,
+                (true, true) => END,
+                (true, false) => 0.,
+            },
+        ),
     };
+    let slot_box = |i: usize, stack: Stack| {
+        let (above, below) = pad(i, stack);
+        above + sections[i].height + below
+    };
+    let height = |slots: std::ops::Range<usize>, stack: Stack| -> f32 {
+        slots.map(|i| slot_box(i, stack)).sum()
+    };
+    let room = cx.layout_size("sidebar-body").map(|[_, h]| h);
+    let overflow = room.filter(|room| height(0..n, Stack::Fits) > room + 0.5);
     // Needs you at the top and the folded sections at the end stay put, all but the first of
-    // the sections between them, as long as each row between them can show whole above the
-    // fade and the thumb has a track.
+    // the sections between them, as long as the list still overflows with them pinned, each
+    // row between them can show whole above the fade and the thumb has a track.
     let pinned = overflow.and_then(|room| {
-        let above = if top { top_box(&sections[0]) } else { 0. };
-        let below: f32 = (n - dock..n).map(|i| dock_box(i, &sections[i])).sum();
-        let tallest = sections[first..n - dock]
+        let docked = n - dock;
+        let stack = Stack::Pinned(docked);
+        let above = height(0..first, stack);
+        let below = height(docked..n, stack);
+        let tallest = sections[first..docked]
             .iter()
             .map(|d| d.tallest)
             .fold(0., f32::max);
-        (room - above - below - FADE >= tallest.max(2. * CLEAR)).then_some((
-            n - dock,
-            above,
-            below,
-            room,
-        ))
+        (room - above - below - FADE >= tallest.max(2. * CLEAR) && height(0..n, stack) > room + 0.5)
+            .then_some((docked, above, below, room))
     });
-    // Each slot's room above and under its section, as the list lays out now.
-    let pads: Vec<(f32, f32)> = (0..n)
-        .map(|i| match pinned {
-            Some(_) if top && i == 0 => (0., UNDER_TOP + 1.),
-            Some((docked, ..)) if i >= docked => (
-                if i == docked { 1. + DOCK } else { 0. },
-                if i + 1 == n { DOCK - 1. } else { SECTION_GAP },
-            ),
-            Some((docked, ..)) => (
-                match (i == first, top) {
-                    // Under the line at the top, or from the list's own top.
-                    (true, true) => OPENS - 1.,
-                    (true, false) => OPENS - TOP,
-                    (false, _) => 0.,
-                },
-                if i + 1 == docked { END } else { SECTION_GAP },
-            ),
-            None => (
-                0.,
-                match (i + 1 == n, overflow.is_some()) {
-                    (false, _) => SECTION_GAP,
-                    (true, true) => END,
-                    (true, false) => 0.,
-                },
-            ),
-        })
-        .collect();
-    let boxes: Vec<f32> = sections
-        .iter()
-        .zip(&pads)
-        .map(|(d, (above, below))| above + d.height + below)
-        .collect();
+    let stack = match (pinned, overflow) {
+        (Some((docked, ..)), _) => Stack::Pinned(docked),
+        (None, Some(_)) => Stack::Scrolls,
+        (None, None) => Stack::Fits,
+    };
+    let pads: Vec<(f32, f32)> = (0..n).map(|i| pad(i, stack)).collect();
+    let boxes: Vec<f32> = (0..n).map(|i| slot_box(i, stack)).collect();
     let bleed = if p.sidebar == p.ground { 0. } else { INSET };
     let mut content = col()
         .key("sidebar-content")
@@ -842,10 +843,15 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
     // The fade over the last 10 pt the list shows, toward the sidebar.
     let fade = |bottom: f32| {
-        el().absolute(-bleed, bottom - FADE)
-            .size(width - edge, FADE)
-            .gradient(rgb(l.rail).alpha(0.), rgb(l.rail))
-            .inert()
+        el().pin(
+            Some(-bleed + edge),
+            Some(bottom - FADE),
+            Some(-INSET + edge),
+            None,
+        )
+        .h(FADE)
+        .gradient(rgb(l.rail).alpha(0.), rgb(l.rail))
+        .inert()
     };
     if let Some((_, above, below, room)) = pinned {
         let thumb = s.sidebar_fx.thumb.clone();
