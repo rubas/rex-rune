@@ -794,10 +794,11 @@ fn the_sidebar_lists_terminals_by_state_above_the_machines() {
     let row = |rt: &Runtime<Workspace>, h: usize, s: &str, i: usize| {
         super::pane_verb_tests::rect(rt, &format!("terminal:{h}:{s}:{}", window_id(s, i)))
     };
-    // 4 above and below, 18 a title line, 2 and 16 a line of what it says.
+    // 4 above and below (6 in Needs you's block), 18 a title line, 2 and 15 a line of what it
+    // says.
     assert_eq!(
         (row(&rt, 1, "third", 1)[3], row(&rt, 0, "other", 0)[3]),
-        (44., 44.)
+        (43., 47.)
     );
     // No model, repository, age, word or state icon: the section says the state.
     for gone in [
@@ -908,12 +909,13 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
         super::pane_verb_tests::rect(rt, &format!("terminal:1:{s}:{}", window_id(s, i)))[1]
     };
     // The agent's row stands for its helper and counts it after its title, under atlas's
-    // label with the other terminal of atlas, a step in from the terminals no label names.
+    // folder with the other terminal of atlas, a 16 pt step in from the terminals no folder
+    // names.
     assert!(has(&rt, "terminal-repo:done:atlas"));
     assert!(!has(&rt, &format!("terminal:1:s:{}", window_id("s", 1))));
     assert_eq!(text(&rt, "name", "other", 1), ["Build +1"]);
     assert_eq!(left(&rt, "other", 1), left(&rt, "third", 0));
-    assert_eq!(left(&rt, "other", 1), left(&rt, "s", 0) + 12.);
+    assert_eq!(left(&rt, "other", 1), left(&rt, "s", 0) + 16.);
     // A repository's terminals come first, then the ones no label names, a repository of one
     // among them; a shell's title gives way to its agent's.
     assert!(
@@ -940,7 +942,7 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
     // The count lists the helpers under their agent, a step in, and folds them again.
     click_delegates(&mut rt, &id("other", 1));
     settle(&mut rt);
-    assert_eq!(left(&rt, "s", 1), left(&rt, "other", 1) + 12.);
+    assert_eq!(left(&rt, "s", 1), left(&rt, "other", 1) + 16.);
     assert_eq!(text(&rt, "said", "s", 1), ["test-1"]);
     click_delegates(&mut rt, &id("other", 1));
     settle(&mut rt);
@@ -993,8 +995,9 @@ fn the_list_by_state_folds_helpers_into_their_agent_and_groups_repositories() {
 }
 
 /// What a terminal says fills its first line before it wraps, as far as its row reaches,
-/// under the jump number too, and stops with an ellipsis at the end of its second line. A
-/// command's flag keeps its hyphens.
+/// under the jump number too, and stops with an ellipsis at the end of its second line. Its
+/// machine's icon stands in a column of its own, so the second line starts under the first
+/// word. A command's flag keeps its hyphens.
 #[test]
 fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     let id = format!("0:{}", window_id("other", 0));
@@ -1019,14 +1022,18 @@ fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     let rect = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key);
     let row = format!("terminal:0:other:{}", window_id("other", 0));
     let (rt, _rx) = shown("Tests failed");
-    // It runs from the title's left edge to the row's right edge, past the number's column.
+    // It runs from 16 past the title's left edge, after the icon's column, to the row's right
+    // edge, past the number's column.
     let (one, jump) = (rect(&rt, &said), rect(&rt, &format!("terminal-jump:{id}")));
-    assert_eq!(one[0], rect(&rt, &format!("terminal-name:{id}"))[0]);
+    let name = rect(&rt, &format!("terminal-name:{id}"));
+    assert_eq!(one[0], name[0] + 16.);
+    let icon = rect(&rt, &format!("terminal-machine:{id}"));
+    assert_eq!((icon[0], icon[2]), (name[0], 11.));
     assert_eq!(one[0] + one[2], jump[0] + jump[2]);
     let room = one[2];
     // Words, one after another, until they take a line and a third of the next.
-    let style = crate::app::theme::ui(11.).lh(16.);
-    let width = |s: &str| 16. + rune::text::measure(s, &[], style, None).0;
+    let style = crate::app::theme::ui(11.).lh(15.);
+    let width = |s: &str| rune::text::measure(s, &[], style, None).0;
     let words = [
         "the", "parser", "tests", "fail", "on", "the", "slow", "runner", "again", "after", "the",
         "merge", "of", "the", "lexer", "change", "and", "two", "cases", "time", "out",
@@ -1043,11 +1050,12 @@ fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     }
     let (rt, _rx) = shown(&message);
     let two = rect(&rt, &said);
-    assert_eq!(two[3], 32., "two lines");
-    assert_eq!(rect(&rt, &row)[3], 4. + 18. + 2. + 32. + 4.);
-    // The second line starts after every word that fits on the first.
+    assert_eq!(two[3], 30., "two lines");
+    // In Needs you's block a row pads 6 above and below.
+    assert_eq!(rect(&rt, &row)[3], 6. + 18. + 2. + 30. + 6.);
+    // The second line starts after every word that fits on the first, under the first word.
     let second = rt
-        .text_offset_at(&said, two[0] + 1., two[1] + 24.)
+        .text_offset_at(&said, two[0] + 1., two[1] + 22.)
         .expect("a second line");
     let first = message[..second].trim_end();
     let next = message[second..].split(' ').next().unwrap();
@@ -1058,8 +1066,8 @@ fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     );
     // Longer, it stops at the end of its second line.
     let (rt, _rx) = shown(&format!("{message} {message} {message}"));
-    assert_eq!(rect(&rt, &said)[3], 32.);
-    assert_eq!(rect(&rt, &row)[3], 60.);
+    assert_eq!(rect(&rt, &said)[3], 30.);
+    assert_eq!(rect(&rt, &row)[3], 62.);
     // A flag keeps its hyphens with it: the line breaks before it, though its hyphens would
     // fit on the first.
     let flag = "--workspace";
@@ -1072,7 +1080,7 @@ fn what_a_terminal_says_fills_its_first_line_and_ends_on_its_second() {
     let (rt, _rx) = shown(&command);
     let two = rect(&rt, &said);
     let second = rt
-        .text_offset_at(&said, two[0] + 1., two[1] + 24.)
+        .text_offset_at(&said, two[0] + 1., two[1] + 22.)
         .expect("a second line");
     assert_eq!(&command[second..], flag);
 }
@@ -1182,16 +1190,17 @@ fn a_long_list_pins_needs_you_and_running_while_each_row_between_them_fits() {
         "too short: the whole list scrolls"
     );
     // The room between them grows with the window. With a row there whose words take two
-    // lines, the list pins while that row shows whole, and no shorter.
+    // lines, the list pins while that row shows whole above the list's 10 pt fade, and no
+    // shorter.
     let words = "Wrote the notes for every package in the release and checked each of their links";
     let (room, tallest) = (between(600., words), tallest_between(words));
-    assert_eq!(tallest, 60.);
+    assert_eq!(tallest, 58.);
     assert_eq!(
-        pinned_at(600. - room + tallest + 2., words),
+        pinned_at(600. - room + tallest + 10. + 2., words),
         Some((true, true))
     );
     assert_eq!(
-        pinned_at(600. - room + tallest - 4., words),
+        pinned_at(600. - room + tallest + 10. - 4., words),
         Some((false, false)),
         "the row can't show whole: the whole list scrolls"
     );
@@ -1434,7 +1443,7 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
         let baseline =
             |top: f32, size: f32, line: f32| top + (line + (0.96875 - 0.2421875) * size) / 2.;
         assert!(
-            (baseline(rect[1], 11., 16.) - baseline(name[1], 13., 18.)).abs() < 0.01,
+            (baseline(rect[1], 11., 15.) - baseline(name[1], 13., 18.)).abs() < 0.01,
             "{id}: {rect:?} by {name:?}"
         );
     }

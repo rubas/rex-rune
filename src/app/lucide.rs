@@ -1,19 +1,19 @@
 //! The list by state's icons: Lucide's geometry (lucide-static 1.88; its licence is in
-//! `resources/lucide/LICENSE`, which packages ship) on a 24 pt grid, on a round stroke 2.25
-//! of 24 wide: 1.5 pt at 16 pt, the size of the chevrons and the pluses, and 1.125 pt at 12 pt,
-//! the size of a machine's icon. The chevrons' and the plus's view boxes end on their ink, so it
-//! meets the right edge the list's text ends on.
+//! `resources/lucide/LICENSE`, which packages ship) on a 24 pt grid, on a round stroke 2 of 24
+//! wide: 1 pt at 12 pt, the size of the chevrons and the pluses, and 0.92 pt at 11 pt, the size
+//! of a machine's or a folder's icon beside small text. The chevrons' and the plus's view boxes
+//! end on their ink, so it meets the right edge the list's text ends on.
 use rune::Icon;
 
 /// The size of the chevrons and the pluses.
-pub const SIZE: f32 = 16.;
+pub const SIZE: f32 = 12.;
 
 macro_rules! lucide {
     ($(#[$doc:meta])* $name:ident, $id:literal, view $view:literal, $($el:literal),+) => {
         $(#[$doc])*
         pub static $name: Icon = Icon::svg(
             $id,
-            concat!(r#"<svg viewBox=""#, $view, r#"">"#, $("<", $el, r#" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>"#),+, "</svg>"),
+            concat!(r#"<svg viewBox=""#, $view, r#"">"#, $("<", $el, r#" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#),+, "</svg>"),
         );
     };
     ($(#[$doc:meta])* $name:ident, $id:literal, $($el:literal),+) => {
@@ -62,24 +62,31 @@ lucide!(
     r#"path d="M6 16h.01""#
 );
 lucide!(
+    /// A repository's folder, its ink moved half a point up to the middle of its grid.
+    FOLDER,
+    "lucide-folder",
+    view "0 -0.5 24 24",
+    r#"path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z""#
+);
+lucide!(
     /// A folded section.
     FOLDED,
     "lucide-chevron-right",
-    view "-7.875 0 24 24",
+    view "-8 0 24 24",
     r#"path d="m9 18 6-6-6-6""#
 );
 lucide!(
     /// An open section.
     UNFOLDED,
     "lucide-chevron-down",
-    view "-4.875 0 24 24",
+    view "-5 0 24 24",
     r#"path d="m6 9 6 6 6-6""#
 );
 lucide!(
     /// A new session.
     PLUS,
     "lucide-plus",
-    view "-3.875 0 24 24",
+    view "-4 0 24 24",
     r#"path d="M5 12h14""#,
     r#"path d="M12 5v14""#
 );

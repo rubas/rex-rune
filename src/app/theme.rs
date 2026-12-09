@@ -73,59 +73,86 @@ pub struct Palette {
     pub list: ListInks,
 }
 
-/// How much `INK` a hovered row of the list by state lays over what is under it.
-pub const LIST_HOVER: f32 = 0.06;
-/// How much `INK` fills Needs you's card in the list by state.
-pub const LIST_CARD: f32 = 0.06;
-
-/// The list by state's colours: two for text, the edge of what waits for the person, and the
-/// hairline and the scroll thumb. Each is the palette's own, pushed in OKLab away from what it
-/// sits on until it holds its floor on every fill it meets.
+/// The list by state's colours, each derived from the palette: the neutrals from `MUTED`'s and
+/// `INK`'s hue at a step of contrast on the sidebar, the amber of what waits from the theme's
+/// own warning colour, and the fills as `INK` laid over the sidebar. Every text holds 4.5:1 and
+/// every icon 3:1 on each fill it meets, at rest, on screen and hovered.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ListInks {
     /// The sidebar as the list draws on it, a classic palette's faint tint over the ground
     /// included: what a part that stays put while the rest scrolls under it fills with.
     pub rail: u32,
-    /// The share of `INK` that fills the row on screen: the whole percent nearest 1.3:1 on the
-    /// sidebar.
+    /// How much `INK` fills the row on screen, a hovered row, and the same inside the block of
+    /// what waits.
     pub on_screen: f32,
-    /// The titles of Needs you and Done, and the title on screen: `INK` at 10:1 on Needs you's
-    /// card and 8:1 on the row on screen.
+    pub hover: f32,
+    pub wait_on: f32,
+    pub wait_hover: f32,
+    /// Titles of what waits, of Done and Idle, and of the row on screen or hovered.
     pub ink: u32,
-    /// Every other text and every icon: `MUTED` a step toward the sidebar, at 5.5:1 on the
-    /// sidebar, the card and the row on screen, and 4.5:1 on a hovered row of the card.
+    /// The questions in the block of what waits, a step under `ink`.
+    pub ask: u32,
+    /// What Done and Idle terminals say, and the quiet rows' content on screen or hovered.
     pub grey: u32,
-    /// The edge down Needs you's card: the theme's own warning colour at 3.5:1 on the card.
+    /// The names of Done and Idle.
+    pub sec: u32,
+    /// Folder names, and a silent row's machine line on screen or hovered.
+    pub label: u32,
+    /// The quiet rows and their section names, silent machine lines, counts, jump numbers,
+    /// machines and every icon.
+    pub muted: u32,
+    /// The jump numbers of what waits: the theme's warning colour.
     pub amber: u32,
-    /// The hairlines over each section, at the dock and above the machines, and a repository's
-    /// guide: the sidebar mixed toward `INK` until 1.6:1.
+    /// The block of what waits: an amber wash over the sidebar, and the line between two of
+    /// its rows.
+    pub wait: u32,
+    pub wait_line: u32,
+    /// The line beside a delegate listed under its agent.
+    pub helper_line: u32,
+    /// The lines at the edges the rows scroll under, and over the machines.
     pub line: u32,
     /// The scroll thumb: the sidebar mixed toward `INK` until 3:1.
     pub thumb: u32,
 }
 
 impl ListInks {
-    fn new(spec: &PaletteSpec, rail: u32, grey: u32) -> Self {
-        use rex_rune::color::{blend, contrast, deepen, over};
-        let ink = spec.ink;
-        let on_screen = (1..=40)
-            .map(|p| p as f32 / 100.)
-            .min_by(|&a, &b| {
-                let off = |t| (contrast(over(ink, rail, t), rail) - 1.3).abs();
-                off(a).total_cmp(&off(b))
-            })
-            .unwrap_or(0.1);
-        let fill = over(ink, rail, on_screen);
-        let card = over(ink, rail, LIST_CARD);
-        let card_hover = over(ink, card, LIST_HOVER);
-        // The theme's colour, its lightness moved away from each ground until it holds its
-        // floor there, its hue and chroma kept: the one that went furthest holds every floor.
-        let furthest = |pushes: &[u32]| {
-            pushes
+    fn new(spec: &PaletteSpec, rail: u32) -> Self {
+        use rex_rune::color::{blend, contrast, deepen, lift, over};
+        let (ink, dark) = (spec.ink, spec.dark);
+        // Dark and light palettes lay different shares of `INK` and of amber: a dark sidebar
+        // shows a fill at a smaller share, and a light one needs a yellower, stronger wash to
+        // read as amber rather than beige.
+        let [on_screen, hover, wait_on, wait_hover, helper, edge] = if dark {
+            [0.10, 0.05, 0.06, 0.03, 0.16, 0.14]
+        } else {
+            [0.15, 0.06, 0.08, 0.04, 0.22, 0.22]
+        };
+        let (glow, wash_share, rule, rule_share) = if dark {
+            (0xffaa28, 0.135, 0xffaa28, 0.18)
+        } else {
+            (0xffc81e, 0.25, 0x966000, 0.20)
+        };
+        let on = over(ink, rail, on_screen);
+        let hovered = over(ink, rail, hover);
+        let wait = over(glow, rail, wash_share);
+        let waiting = [wait, over(ink, wait, wait_on), over(ink, wait, wait_hover)];
+        // Each step of contrast on the sidebar, then moved away from every fill it meets until
+        // it holds 4.5:1 there too: the one that went furthest holds them all.
+        let held = |color: u32, grounds: &[u32]| {
+            grounds
                 .iter()
-                .copied()
+                .map(|&g| deepen(color, None, g, 4.5))
+                .chain([color])
                 .max_by(|&a, &b| contrast(a, rail).total_cmp(&contrast(b, rail)))
-                .unwrap_or(rail)
+                .unwrap_or(color)
+        };
+        let step = |target: f32| lift(spec.muted, None, rail, target);
+        let all = [on, hovered, waiting[0], waiting[1], waiting[2]];
+        // On a dark wash the questions take a little of its warmth.
+        let ask = if dark {
+            blend(ink, spec.own_warning, 0.25)
+        } else {
+            ink
         };
         let toward = |floor: f32| {
             (0..=1000)
@@ -136,19 +163,31 @@ impl ListInks {
         Self {
             rail,
             on_screen,
-            ink: furthest(&[
-                deepen(ink, None, rail, 8.),
-                deepen(ink, None, card, 10.),
-                deepen(ink, None, fill, 8.),
-            ]),
-            grey: furthest(&[
-                deepen(grey, None, rail, 5.5),
-                deepen(grey, None, card, 5.5),
-                deepen(grey, None, fill, 5.5),
-                deepen(grey, None, card_hover, 4.5),
-            ]),
-            amber: deepen(spec.own_warning, None, card, 3.5),
-            line: toward(1.6),
+            hover,
+            wait_on,
+            wait_hover,
+            ink: held(lift(ink, None, rail, if dark { 11.7 } else { 10.9 }), &all),
+            ask: held(
+                lift(ask, None, wait, if dark { 8.5 } else { 8.7 }),
+                &waiting[1..],
+            ),
+            grey: held(step(7.1), &all),
+            sec: held(step(if dark { 7. } else { 6.9 }), &[hovered]),
+            label: held(step(6.2), &[on, hovered]),
+            muted: held(step(5.), &[hovered]),
+            amber: held(
+                lift(
+                    spec.own_warning,
+                    Some(if dark { 0.12 } else { 0.10 }),
+                    wait,
+                    if dark { 7.15 } else { 5.6 },
+                ),
+                &waiting[1..],
+            ),
+            wait,
+            wait_line: over(rule, wait, rule_share),
+            helper_line: over(ink, rail, helper),
+            line: over(ink, rail, edge),
             thumb: toward(3.),
         }
     }
@@ -184,33 +223,22 @@ pub fn resolved_palette(id: &ChromeTheme, theme: &ResolvedTheme) -> Arc<Palette>
 
 impl Palette {
     fn new(spec: PaletteSpec) -> Self {
-        use rex_rune::color::{over, readable, soften};
+        use rex_rune::color::{over, readable};
         let selection_strength = selection_strength(&spec);
         let selected = over(
             spec.accent,
             spec.popover,
             SELECTION_FILL * selection_strength,
         );
-        // The sidebar's own fill, or a classic palette's faint tint over the ground, and the
-        // same under a hovered row's 5% tint.
+        // The sidebar's own fill, or a classic palette's faint tint over the ground.
         let rail = if spec.sidebar == spec.ground {
             over(rail_tint(&spec), spec.ground, 0.025)
         } else {
             spec.sidebar
         };
-        let surfaces = [rail, over(rail_tint(&spec), rail, 0.05)];
-        // `MUTED`, a hair brighter where it misses 4.5:1 on a selected row's fill, the weakest
-        // ground in light and dark palettes alike: the list's grey starts a step from it toward
-        // the sidebar.
-        let muted_on_rail = readable(
-            spec.muted,
-            over(rail_tint(&spec), rail, 0.11),
-            spec.ink,
-            4.5,
-        );
         Self {
             selection_strength,
-            list: ListInks::new(&spec, rail, soften(muted_on_rail, &surfaces, 0.1, 4.5)),
+            list: ListInks::new(&spec, rail),
             match_ink: readable(spec.accent, spec.popover, spec.ink, 4.55),
             match_ink_selected: readable(spec.accent, selected, spec.ink, 4.55),
             match_danger: readable(spec.danger, spec.popover, spec.ink, 4.55),
@@ -743,27 +771,29 @@ mod tests {
         h * 60.
     }
 
-    /// The list by state's colours hold the type standard's floors: a title 10:1 in the card and
-    /// 8:1 elsewhere, every other text 5.5:1 at rest and 4.5:1 on a hovered card row, the card's
-    /// edge 3.5:1; and the grey stays under ink.
+    /// The list by state's colours hold their floors: every text 4.5:1 and every icon 3:1 on
+    /// each fill it meets, at rest, on screen and hovered, in the block of what waits too; and
+    /// the neutrals keep their order of contrast.
     fn list_holds_its_floors(name: &str, l: &ListInks, rail: u32, ink: u32) {
-        let fill = over(ink, rail, l.on_screen);
-        let card = over(ink, rail, LIST_CARD);
-        let hover = over(ink, card, LIST_HOVER);
+        let on = over(ink, rail, l.on_screen);
+        let hover = over(ink, rail, l.hover);
+        let [wait, wait_on, wait_hover] = [
+            l.wait,
+            over(ink, l.wait, l.wait_on),
+            over(ink, l.wait, l.wait_hover),
+        ];
         assert_eq!(l.rail, rail, "{name}: the list's sidebar");
-        let fill_contrast = contrast(fill, rail);
-        assert!(
-            (1.2..=1.4).contains(&fill_contrast),
-            "{name}: the row on screen at {fill_contrast}:1"
-        );
+        let every = [rail, on, hover, wait, wait_on, wait_hover];
         for (what, color, floor, grounds) in [
-            ("ink in the card", l.ink, 10., &[card][..]),
-            ("ink", l.ink, 8., &[rail, fill]),
-            ("the grey", l.grey, 5.5, &[rail, card, fill]),
-            ("the grey on a hovered card row", l.grey, 4.5, &[hover]),
-            ("the card's edge", l.amber, 3.5, &[card]),
-            ("a hairline", l.line, 1.6, &[rail]),
-            ("the thumb", l.thumb, 3., &[rail]),
+            ("ink", l.ink, 4.5, &every[..]),
+            ("the grey", l.grey, 4.5, &every[..]),
+            ("a question", l.ask, 4.5, &every[3..]),
+            ("an amber number", l.amber, 4.5, &every[3..]),
+            ("a section's name", l.sec, 4.5, &[rail, hover][..]),
+            ("a folder's name", l.label, 4.5, &every[..3]),
+            ("muted text", l.muted, 4.5, &[rail, hover][..]),
+            ("an icon", l.muted, 3., &every[..]),
+            ("the thumb", l.thumb, 3., &[rail][..]),
         ] {
             // Or as far from the sidebar as it goes, black or white, where even that misses
             // the floor.
@@ -771,14 +801,16 @@ mod tests {
                 let c = contrast(color, ground);
                 assert!(
                     c >= floor - 0.01 || color == rex_rune::color::on(rail),
-                    "{name}: {what} at {c}:1, under {floor}"
+                    "{name}: {what} at {c}:1 on {ground:06x}, under {floor}"
                 );
             }
         }
-        assert!(
-            contrast(l.grey, rail) <= contrast(l.ink, rail),
-            "{name}: the grey stays under ink"
-        );
+        let steps = [l.muted, l.label, l.sec, l.grey, l.ink].map(|c| contrast(c, rail));
+        assert!(steps.is_sorted(), "{name}: the neutrals' order {steps:?}");
+        for (what, fill) in [("the row on screen", on), ("the block", wait)] {
+            let c = contrast(fill, rail);
+            assert!((1.04..=1.45).contains(&c), "{name}: {what} at {c}:1");
+        }
     }
 
     /// A custom theme's palette is derived from what it gives, and its list holds the same floors,
@@ -808,7 +840,8 @@ mod tests {
         }
     }
 
-    /// Omarchy's dark and light themes give the list the type standard's table.
+    /// Omarchy's dark and light themes give the list the colours of its design: ink, the
+    /// question, grey, section, folder, muted, amber and the block's wash.
     #[test]
     fn the_omarchy_themes_give_the_list_the_standards_colours() {
         let temp = tempfile::tempdir().unwrap();
@@ -858,21 +891,27 @@ ansi = ["#eff1f5", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#1792
             let (_, theme) = library.resolve(&id);
             resolved_palette(&id, theme).list
         };
-        let hex =
-            |l: ListInks| [l.ink, l.grey, l.amber, l.line, l.thumb].map(|c| format!("{c:06x}"));
+        let hex = |l: ListInks| {
+            [
+                l.ink, l.ask, l.grey, l.sec, l.label, l.muted, l.amber, l.wait,
+            ]
+            .map(|c| format!("{c:06x}"))
+        };
         let dark = list("custom:omarchy");
         assert_eq!(dark.on_screen, 0.10);
         assert_eq!(
             hex(dark),
-            ["dee4ef", "acb4bf", "ebcb8b", "414750", "6a707a"]
+            [
+                "dee4ef", "e2dfd8", "acb4bf", "abb2bd", "a1a7b2", "9198a2", "f3c76c", "40392f"
+            ]
         );
         let light = list("custom:omarchy-light");
-        assert_eq!(light.on_screen, 0.18);
-        // The standard has #b4b5c1 for the hairline, a step short of where the mix toward INK
-        // first holds 1.6:1.
+        assert_eq!(light.on_screen, 0.15);
         assert_eq!(
             hex(light),
-            ["292b42", "44475f", "ab5e00", "b3b5c1", "7f8195"]
+            [
+                "282b42", "33364e", "45475f", "474961", "4d5068", "5a5d76", "794900", "eaddb6"
+            ]
         );
     }
 
