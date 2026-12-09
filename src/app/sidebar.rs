@@ -871,7 +871,9 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .h(SOLID)
                     .fill(rgb(l.rail))
                     .preserve_focus_on_press(true)
-                    .on_press(|_: &mut Workspace| {}),
+                    .on_press(|_: &mut Workspace| {})
+                    .wheel_scrolls("sidebar-list")
+                    .a11y_hidden(),
             )
     };
     match (pinned, overflow) {
