@@ -43,8 +43,9 @@ pub struct Group {
 }
 
 /// A section's `rows` (newest first) as the list shows them. Delegates fold into their agent
-/// when `fold`; Needs you doesn't, since each of its terminals waits for the person. `on_screen`
-/// is the terminal on screen, which stays in sight under its agent; `open` an agent whose
+/// and families group by repository when `fold`; Needs you does neither, since each of its
+/// terminals waits for the person: its rows stay newest first under no label. `on_screen` is
+/// the terminal on screen, which stays in sight under its agent; `open` an agent whose
 /// delegates the person listed.
 pub fn arrange(
     rows: &[Listed],
@@ -52,14 +53,24 @@ pub fn arrange(
     on_screen: impl Fn(&Listed) -> bool,
     open: impl Fn(&Listed) -> bool,
 ) -> Vec<Group> {
-    let families = if fold {
-        families(rows)
-    } else {
-        (0..rows.len()).map(|i| (i, Vec::new())).collect()
-    };
+    if !fold {
+        return (!rows.is_empty())
+            .then(|| Group {
+                label: None,
+                entries: (0..rows.len())
+                    .map(|index| Entry {
+                        index,
+                        delegate: false,
+                        helpers: Helpers::None,
+                    })
+                    .collect(),
+            })
+            .into_iter()
+            .collect();
+    }
     // Families by repository, each repository at its newest family's place.
     let mut repos: Vec<(Option<&str>, Vec<Family>)> = Vec::new();
-    for (root, members) in families {
+    for (root, members) in families(rows) {
         let repo = rows[root].terminal.facts.repo.as_deref();
         match repos.iter_mut().find(|(r, _)| repo.is_some() && *r == repo) {
             Some((_, families)) => families.push((root, members)),
@@ -271,14 +282,21 @@ mod tests {
 
     #[test]
     fn under_needs_you_every_helper_keeps_its_own_row() {
-        let rows = [row("a", None, Some("b")), row("b", None, None)];
+        // Newest first, even where a repository's oldest would join its newest.
+        let rows = [
+            row("a", Some("atlas"), Some("b")),
+            row("b", Some("beacon"), None),
+            row("c", Some("atlas"), None),
+        ];
         assert_eq!(
             arrange(&rows, false, |_| false, |_| false),
             [loose(vec![
                 entry(0, false, Helpers::None),
                 entry(1, false, Helpers::None),
+                entry(2, false, Helpers::None),
             ])]
         );
+        assert_eq!(arrange(&[], false, |_| false, |_| false), []);
     }
 
     #[test]

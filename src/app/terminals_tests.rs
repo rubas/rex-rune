@@ -1259,6 +1259,60 @@ fn a_press_on_a_part_that_stays_put_never_reaches_a_row_under_it() {
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
+/// The fade's solid foot takes every press over a row scrolled under it, and its gradient
+/// lets each through to the row it shows.
+#[test]
+fn the_fades_foot_keeps_presses_from_the_row_under_it() {
+    let (ws, rx, _base) = by_state();
+    let mut rt = runtime_at(ws, (1024., 600.));
+    settle(&mut rt);
+    let foot = super::pane_verb_tests::rect(&rt, "sidebar-fade-floor");
+    let fade = super::pane_verb_tests::rect(&rt, "sidebar-fade");
+    let (x, y) = (foot[0] + foot[2] / 2., foot[1] + foot[3] / 2.);
+    let row_at = |rt: &Runtime<Workspace>, y: f32| {
+        rt.elements().into_iter().any(|e| {
+            !e.exiting
+                && e.key.as_deref().is_some_and(|k| k.starts_with("terminal:"))
+                && (e.rect[1]..e.rect[1] + e.rect[3]).contains(&y)
+        })
+    };
+    for _ in 0..80 {
+        if row_at(&rt, y) && row_at(&rt, fade[1] + fade[3] / 2.) {
+            break;
+        }
+        scroll_list(&mut rt, -3.);
+    }
+    assert!(row_at(&rt, y), "a row under the foot");
+    let picked = |y: f32| {
+        rt.element_at_with(x, y, rune::Pick::new().interactive(true))
+            .and_then(|p| p.key().map(str::to_owned))
+    };
+    assert_eq!(picked(y).as_deref(), Some("sidebar-fade-floor"));
+    let through = picked(fade[1] + fade[3] / 2.);
+    assert!(
+        through
+            .as_deref()
+            .is_some_and(|k| k.starts_with("terminal:")),
+        "the gradient took the press: {through:?}"
+    );
+    for rx in &rx {
+        rx.try_iter().count();
+    }
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.button_down(x, y, rune::PointerButton::Middle);
+    rt.button_up(x, y, rune::PointerButton::Middle);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    settle(&mut rt);
+    assert!(rt.state.panel.is_none(), "a menu opened");
+    assert!(
+        rx.iter().all(|rx| rx.try_iter().next().is_none()),
+        "a row took a press"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
 /// A header that folds or opens its section stays where it is, and nothing above it moves,
 /// on every frame: Running opened from its pinned place at the foot, then Idle folded and
 /// opened again in the middle of the scrolled list.

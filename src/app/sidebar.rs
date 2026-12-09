@@ -788,7 +788,6 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         (None, Some(_)) => Stack::Scrolls,
         (None, None) => Stack::Fits,
     };
-    let pads: Vec<(f32, f32)> = (0..n).map(|i| pad(i, stack)).collect();
     let boxes: Vec<f32> = (0..n).map(|i| slot_box(i, stack)).collect();
     let bleed = if p.sidebar == p.ground { 0. } else { INSET };
     let mut content = col()
@@ -797,7 +796,8 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .instant_entrances();
     // A part that stays put covers what scrolls under it, inside a classic card's border.
     let edge = if bleed == 0. { 1. } else { 0. };
-    for (i, (d, (above, below))) in sections.into_iter().zip(pads).enumerate() {
+    for (i, d) in sections.into_iter().enumerate() {
+        let (above, below) = pad(i, stack);
         // Across the whole sidebar, so its cover reaches both edges.
         let mut slot = col()
             .key(format!("terminal-slot:{}", key(d.section)))
@@ -859,11 +859,20 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             )
             .h(FADE)
             .child(
-                el().h(FADE - SOLID)
-                    .gradient(rgb(l.rail).alpha(0.), rgb(l.rail)),
+                el().key("sidebar-fade")
+                    .h(FADE - SOLID)
+                    .gradient(rgb(l.rail).alpha(0.), rgb(l.rail))
+                    .inert(),
             )
-            .child(el().h(SOLID).fill(rgb(l.rail)))
-            .inert()
+            // Where nothing of a row shows, a press is the fade's own, as between the rows of
+            // a part that stays put.
+            .child(
+                el().key("sidebar-fade-floor")
+                    .h(SOLID)
+                    .fill(rgb(l.rail))
+                    .preserve_focus_on_press(true)
+                    .on_press(|_: &mut Workspace| {}),
+            )
     };
     match (pinned, overflow) {
         (Some((_, above, below, room, true)), _) => {

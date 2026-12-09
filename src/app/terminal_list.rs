@@ -224,8 +224,8 @@ fn section(
     // selecting a row moves no other.
     let mut first = true;
     for (g, group) in a.groups.iter().enumerate() {
-        // What waits is one run of rows, without repositories.
-        let named = group.label.as_deref().filter(|_| !waiting);
+        // What waits is one run of rows, without repositories (`terminal_rows::arrange`).
+        let named = group.label.as_deref();
         let gap = match (waiting, g, named) {
             (true, ..) => 0.,
             (false, 0, Some(_)) => FIRST_REPO,
