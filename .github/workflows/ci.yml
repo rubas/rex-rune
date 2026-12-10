@@ -4,8 +4,9 @@ name: CI
 # for plus the x86_64-linux and aarch64-linux Nix flake checks. Linux is the released
 # platform and runs everything. macOS builds the app and runs the tests. Windows builds the
 # probes and app and runs the full unit/headless suite. Native Windows UI and server
-# attachment are not tested (docs/plans/cross-platform.md). Pushes to master also push the
-# final ./result Nix outputs to the rex-rune Cachix cache (docs/nix.md).
+# attachment are not tested (docs/plans/cross-platform.md). Pushes to master of
+# shuv1337/rex-rune also push the final ./result Nix outputs to the rex-rune Cachix cache
+# (docs/nix.md); a fork has no token for that cache.
 on:
   pull_request:
   push:
@@ -125,12 +126,13 @@ jobs:
 
   # The flake's package, with the toolchain in flake.lock rather than mise's. Its
   # checkPhase runs fmt, Clippy with -D warnings and the tests inside the Nix sandbox.
-  # Two mutually exclusive jobs: `nix` runs on pull requests and manual dispatches with no
-  # environment and no secrets, and `nix-cachix` runs only on pushes to master, inside the
-  # `cachix` environment that holds CACHIX_AUTH_TOKEN, so a pull request never reaches it.
+  # Two mutually exclusive jobs: `nix` runs with no environment and no secrets, and
+  # `nix-cachix` runs only on pushes to master of the repository that owns the cache, inside
+  # the `cachix` environment that holds CACHIX_AUTH_TOKEN, so a pull request or a fork never
+  # reaches it.
   nix:
     name: Nix (${{ matrix.system }})
-    if: github.event_name != 'push' || github.ref != 'refs/heads/master'
+    if: github.repository != 'shuv1337/rex-rune' || github.event_name != 'push' || github.ref != 'refs/heads/master'
     strategy:
       fail-fast: false
       matrix:
@@ -176,7 +178,7 @@ jobs:
   # inputs (Zig, Ghostty sources, vendored crates) stay out of the cache.
   nix-cachix:
     name: Nix + Cachix (${{ matrix.system }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: github.repository == 'shuv1337/rex-rune' && github.event_name == 'push' && github.ref == 'refs/heads/master'
     environment: cachix
     strategy:
       fail-fast: false
