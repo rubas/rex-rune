@@ -125,6 +125,19 @@ async fn bounded<T>(
         .map_err(failure)
 }
 
+async fn supports_body_markup(proxy: &Proxy<'_>) -> zbus::Result<bool> {
+    match proxy
+        .call::<_, _, Vec<String>>("GetCapabilities", &())
+        .await
+    {
+        Ok(capabilities) => Ok(super::markup::has_body_markup(&capabilities)),
+        // Minimal daemons may omit GetCapabilities; treat them as plain text and only
+        // fail connecting when the bus or service itself did not answer.
+        Err(error) if answered(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl Desktop {
     pub fn new() -> Self {
         Self {
@@ -203,19 +216,27 @@ impl Backend for Desktop {
         } else {
             vec![]
         };
-        let body = (
-            "Rex",
-            replaces,
-            "dev.shuv.rex-rune",
-            &note.summary,
-            &note.body,
-            actions,
-            hints,
-            -1i32,
-        );
         // A refusal keeps the connection: reconnecting would take a new bus name and
-        // lose the clicks and closes of notifications already sent.
-        let result = pinned(bus.proxy.call::<_, _, u32>("Notify", &body)).await;
+        // lose the clicks and closes of notifications already sent. Query capabilities
+        // per send so runtime daemon reloads (such as makoctl or dunstctl reload) take
+        // effect without a bus owner change.
+        let result = pinned(async {
+            let body_markup = supports_body_markup(&bus.proxy).await?;
+            let summary = super::markup::summary_text(&note.summary);
+            let note_body = super::markup::body_text(&note.body, body_markup);
+            let body = (
+                "Rex",
+                replaces,
+                "dev.shuv.rex-rune",
+                summary.as_ref(),
+                note_body.as_ref(),
+                actions,
+                hints,
+                -1i32,
+            );
+            bus.proxy.call::<_, _, u32>("Notify", &body).await
+        })
+        .await;
         result.map_err(|(error, lost)| {
             if lost {
                 self.bus = None;
@@ -283,6 +304,8 @@ pub fn restart_failure(message: &str) -> anyhow::Result<()> {
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             let conn = Connection::session().await?;
             let proxy = Proxy::new(&conn, DEST, PATH, DEST).await?;
+            let body_markup = supports_body_markup(&proxy).await?;
+            let body = super::markup::body_text(message, body_markup);
             let hints = HashMap::from([
                 ("desktop-entry", Variant::from("dev.shuv.rex-rune")),
                 ("urgency", Variant::from(2u8)),
@@ -295,7 +318,7 @@ pub fn restart_failure(message: &str) -> anyhow::Result<()> {
                         0u32,
                         "dev.shuv.rex-rune",
                         "Rex restart failed",
-                        message,
+                        body.as_ref(),
                         Vec::<String>::new(),
                         hints,
                         0i32,

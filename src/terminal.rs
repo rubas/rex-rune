@@ -4,7 +4,7 @@ use ghostty_vt::{
     RenderState, Terminal,
     render::{CellIterator, CursorVisualStyle, RowIterator},
     style::{RgbColor, StyleColor},
-    terminal::{Mode, Point, PointCoordinate},
+    terminal::{ClipboardWritePolicy, Mode, Point, PointCoordinate},
 };
 use serde_json::Value;
 use std::{
@@ -24,6 +24,17 @@ pub use copy_mode::{CopyModeInput, CopyModeOp, CopyMotion, CopyUnit, CopyView, C
 pub enum Part {
     Output(Vec<u8>),
     Metadata(Value),
+}
+
+/// Bound how many VT bytes enter Ghostty per drain so repeated sequences cannot
+/// grow its internal event queue without limit within a single frame.
+const VT_WRITE_CHUNK: usize = 4096;
+
+fn write_vt(terminal: &mut Terminal, bytes: &[u8]) {
+    for chunk in bytes.chunks(VT_WRITE_CHUNK) {
+        terminal.vt_write(chunk);
+        drop(terminal.events());
+    }
 }
 
 /// Retains partial escape prefixes across frames and reconnects. Only a Rex
@@ -143,6 +154,12 @@ impl TerminalStream {
                 return Ok(());
             };
             graphics::configure(&mut terminal)?;
+            // The Rex server owns the PTY and forwards notifications, clipboard writes, and
+            // query replies over the control channel; discard unused client-side VT events and
+            // skip queuing clipboard payloads or size reports.
+            terminal.set_clipboard_write_policy(ClipboardWritePolicy::Deny);
+            terminal.set_size_reports(false);
+            drop(terminal.events());
             // A restored terminal has the server's default cursor, a block.
             if self.cursor_style != CursorShape::Block {
                 set_default_cursor(&mut terminal, self.cursor_style)?;
@@ -157,7 +174,7 @@ impl TerminalStream {
         let terminal = self.terminal.as_mut().expect("snapshot installed terminal");
         for part in self.parser.feed(bytes)? {
             match part {
-                Part::Output(bytes) => terminal.vt_write(&bytes),
+                Part::Output(bytes) => write_vt(terminal, &bytes),
                 Part::Metadata(value) => match value["type"].as_str() {
                     Some("resize") => {
                         let cols = value["cols"]
@@ -176,6 +193,7 @@ impl TerminalStream {
                             value["cell_width_px"].as_u64().unwrap_or(0) as u32,
                             value["cell_height_px"].as_u64().unwrap_or(0) as u32,
                         )?;
+                        drop(terminal.events());
                     }
                     Some("theme") => {
                         terminal.set_default_fg_color(parse_color(value["foreground"].as_str()))?;
@@ -1150,5 +1168,74 @@ mod tests {
             ),
             (0xffffff, 0x1d2a2b, true)
         );
+    }
+
+    #[test]
+    fn terminal_stream_drains_events_across_fragmented_sequences_and_bursts() {
+        let payload = concat!(
+            "\x07",
+            "\x1b]0;first\x07",
+            "\x1b]2;second\x1b\\",
+            "\x1b]7;file://host/work\x07",
+            "\x1b]9;ping\x07",
+            "\x1b]777;notify;hi;there\x07",
+            "\x1b]9;4;1;50\x07",
+            "\x1b]52;c;aGVsbG8=\x07",
+            "\x1b[c\x1b[>q\x1b[?7$p\x1b[18t",
+            "\x1b[?2026h\x1b[?2048hhello\x1b[?2026l",
+        );
+        // Confirm the un-drained Terminal actually queues Ghostty events for this input.
+        let mut raw = Terminal::new(ghostty_vt::TerminalOptions::default()).unwrap();
+        raw.resize(80, 24, 8, 16).unwrap();
+        raw.vt_write(payload.as_bytes());
+        assert!(raw.has_events());
+        assert!(raw.events().len() >= 10);
+
+        let initial = Terminal::new(ghostty_vt::TerminalOptions {
+            cols: 80,
+            rows: 24,
+            ..Default::default()
+        })
+        .unwrap();
+        let snapshot = ghostty_vt::snapshot::encode(&initial).unwrap();
+        let mut framed = payload.as_bytes().to_vec();
+        framed.extend_from_slice(
+            b"\x1b_rex1;42;{\"type\":\"resize\",\"cols\":90,\"rows\":30,\"cell_width_px\":8,\"cell_height_px\":16}\x1b\\",
+        );
+
+        for chunk_size in [1, 7] {
+            let mut stream = TerminalStream::new(42);
+            stream.feed(&snapshot).unwrap();
+            assert_eq!(stream.terminal.as_mut().unwrap().events().len(), 0);
+
+            for chunk in framed.chunks(chunk_size) {
+                stream.feed(chunk).unwrap();
+                let terminal = stream.terminal.as_mut().unwrap();
+                assert_eq!(
+                    terminal.events().len(),
+                    0,
+                    "chunk size {chunk_size} left queued events"
+                );
+            }
+
+            let terminal = stream.terminal.as_mut().unwrap();
+            assert_eq!(terminal.title().unwrap(), "second");
+            assert_eq!(terminal.pwd().unwrap(), "file://host/work");
+            assert_eq!(terminal.cols().unwrap(), 90);
+            assert!(stream.text().unwrap().contains("hello"));
+        }
+
+        // A single feed larger than VT_WRITE_CHUNK filled with BEL and OSC sequences leaves
+        // zero queued events behind.
+        let mut stream = TerminalStream::new(42);
+        stream.feed(&snapshot).unwrap();
+        let mut burst = vec![b'\x07'; VT_WRITE_CHUNK * 4 + 17];
+        for _ in 0..200 {
+            burst.extend_from_slice(b"\x1b]2;burst\x07\x1b[?7$p");
+        }
+        stream.feed(&burst).unwrap();
+        let terminal = stream.terminal.as_mut().unwrap();
+        assert_eq!(terminal.events().len(), 0);
+        assert_eq!(terminal.title().unwrap(), "burst");
     }
 }

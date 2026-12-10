@@ -8,6 +8,8 @@
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod dbus;
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+pub(crate) mod markup;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub use dbus::{Desktop, restart_failure};
 

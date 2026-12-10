@@ -188,6 +188,46 @@ fn a_test_on_its_way_stays_sending_until_its_own_answer() {
     assert_eq!(ws.notification_health, answered);
 }
 
+#[test]
+fn untrusted_activity_and_program_notices_are_escaped_for_markup_dbus_daemons() {
+    use crate::app::platform::notify::markup;
+    use rex_rune::connection::activity::{DesktopNotice, ProgramState::Blocked};
+    let (mut ws, _host) = tabbed_workspace("single");
+    ws.settings.hosts[0].label = "Ops & Prod".into();
+    ws.track_activity(0);
+
+    let mut status = record(Blocked, true);
+    status.msg = Some("<b>Fake</b> & <a href=\"https://evil.example\">login</a>".into());
+    set_activity(&mut ws, "block:b", &[("", status)]);
+
+    ws.deliver_program_notices(
+        0,
+        vec![DesktopNotice {
+            session: "s".into(),
+            block: "block:b".into(),
+            title: "<b>Title</b>".into(),
+            body: "<a href=\"https://evil.example\">Click</a> & wait".into(),
+        }],
+    );
+
+    assert_eq!(ws.outbox.len(), 2);
+    let activity_note = &ws.outbox[0];
+    let program_note = &ws.outbox[1];
+    assert_eq!(
+        markup::body_text(&activity_note.body, true),
+        "&lt;b&gt;Fake&lt;/b&gt; &amp; &lt;a href=\"https://evil.example\"&gt;login&lt;/a&gt;\ns-label · Ops &amp; Prod"
+    );
+    assert_eq!(
+        markup::body_text(&program_note.body, true),
+        "&lt;a href=\"https://evil.example\"&gt;Click&lt;/a&gt; &amp; wait\ns-label · Ops &amp; Prod"
+    );
+    assert_eq!(markup::summary_text(&program_note.summary), "<b>Title</b>");
+    assert_eq!(
+        markup::body_text(&program_note.body, false),
+        program_note.body
+    );
+}
+
 /// Opt-in real worker test, without native UI libraries that can terminate the process
 /// when their own session-bus connection disappears. Never falls back to a personal bus.
 #[test]
