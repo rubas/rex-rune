@@ -243,7 +243,7 @@ fn section(
         for (k, entry) in group.entries.iter().enumerate() {
             let listed = &a.rows[entry.index];
             let t = &listed.terminal;
-            let on_screen = s.tab_in_front(listed.host, &t.session, &t.window);
+            let on_screen = s.lights(listed.host, &t.session, &t.window);
             let number = numbered.then(|| numbers.next()).flatten();
             let place = Place {
                 section: a.section,
@@ -924,7 +924,7 @@ impl Workspace {
             Intent::ActivityTab(t) => self.host_index(t.host).is_some_and(|host| {
                 t.window
                     .as_deref()
-                    .is_some_and(|window| self.tab_in_front(host, &t.session, window))
+                    .is_some_and(|window| self.lights(host, &t.session, window))
             }),
             _ => false,
         });
@@ -1042,11 +1042,28 @@ impl ScreenTerminal {
 }
 
 impl Workspace {
+    /// Whether the list lights `host`'s tab `window` in `session` as the terminal on screen:
+    /// the tab a navigation already sent is taking the screen to, else the tab in front.
+    /// Outside a workspace a navigation to another host shows that host before it answers,
+    /// still on the tab it showed last; the list goes where the person is going instead of
+    /// lighting, or listing, that tab for the round trip.
+    fn lights(&self, host: usize, session: &str, window: &str) -> bool {
+        match &self.navigation.pending {
+            Some(p) if p.dispatch_at.is_none() && !self.slots.in_workspace() => {
+                let to = self.resolve_visit(&p.visit);
+                to.host == self.hosts[host].id
+                    && to.session == session
+                    && to.window.as_deref() == Some(window)
+            }
+            _ => self.tab_in_front(host, session, window),
+        }
+    }
+
     /// Whether the list shows `listed` under `section`: every row, except that a folded
-    /// section shows only the terminal on screen, so the list never loses it.
+    /// section shows only the terminal it lights, so the list never loses it.
     fn row_shown(&self, section: Section, listed: &Listed) -> bool {
         unfolded(self, section) != Some(false)
-            || self.tab_in_front(
+            || self.lights(
                 listed.host,
                 &listed.terminal.session,
                 &listed.terminal.window,
@@ -1092,7 +1109,7 @@ impl Workspace {
                 let groups = arrange(
                     &rows,
                     section != Section::NeedsYou,
-                    |l| self.tab_in_front(l.host, &l.terminal.session, &l.terminal.window),
+                    |l| self.lights(l.host, &l.terminal.session, &l.terminal.window),
                     |l| {
                         self.helpers_open
                             .contains(&(self.hosts[l.host].id, l.terminal.window.clone()))

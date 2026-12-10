@@ -1446,6 +1446,158 @@ fn selecting_a_row_moves_no_row() {
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
+/// `by_state`, with host 1's agent `other-1` holding the delegate `s-1` it opened, folded under
+/// it, as the tab host 1 showed last.
+fn delegate_shown_last() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
+    let (mut ws, rx, _base) = by_state();
+    for (block, name, value) in [
+        ("other-1-0", "repo", "atlas"),
+        ("s-1-0", "opener", "other-1-0"),
+    ] {
+        report(&mut ws, 1, block, fact(name, value, 7));
+    }
+    let m = &mut ws.hosts[1].model;
+    m.selected = Some("s".into());
+    m.views.get_mut("s").unwrap().active_window_id = Some(window_id("s", 1));
+    m.local_tabs.clear();
+    m.settle_tabs();
+    for host in &mut ws.hosts {
+        *host.connection.model.lock().unwrap() = host.model.clone();
+    }
+    (ws, rx)
+}
+
+/// Host 1 last showed the delegate its agent opened, folded under it. Going there from host
+/// 0, with the list scrolled and its ends pinned, the list never lists or lights that
+/// delegate and moves no row on any frame: while the host is asked, when it answers, refuses
+/// or never does. Answered, the terminal pressed is the one lit; otherwise host 0's is again.
+#[test]
+fn going_to_another_host_never_shows_the_tab_it_showed_last() {
+    use super::pane_verb_tests::rect;
+    let (ws, rx) = delegate_shown_last();
+    let mut rt = runtime_at(ws, (1024., 500.));
+    settle(&mut rt);
+    scroll_list(&mut rt, -20.);
+    assert!(
+        rect(&rt, "sidebar-content")[1] < rect(&rt, "sidebar-list")[1],
+        "scrolled"
+    );
+    assert_eq!(keys(&rt, "cover").len(), 2, "Needs you and Running pinned");
+    let stale = format!("terminal:1:s:{}", window_id("s", 1));
+    let target = format!("terminal:1:third:{}", window_id("third", 0));
+    let origin = format!("terminal:0:s:{}", window_id("s", 0));
+    let boxes = |rt: &Runtime<Workspace>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| {
+                let key = e.key?;
+                [
+                    "terminal:",
+                    "terminal-section-header:",
+                    "sidebar-content",
+                    "machine:",
+                ]
+                .iter()
+                .any(|p| key.starts_with(p))
+                .then_some((key, e.rect))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    // The rows with the fill of the terminal on screen, hover aside.
+    let lit = |rt: &Runtime<Workspace>| -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.fill.a > 0.)
+            .filter_map(|e| e.key.filter(|k| k.starts_with("terminal:")))
+            .collect()
+    };
+    let before = boxes(&rt);
+    assert!(!has(&rt, &stale));
+    assert_eq!(lit(&rt), [origin.as_str()]);
+    for end in ["times out", "is refused", "answers"] {
+        let r = rect(&rt, &target);
+        rt.pointer_down(r[0] + 2., r[1] + r[3] / 2.);
+        rt.pointer_up(r[0] + 2., r[1] + r[3] / 2.);
+        let mut queues = vec![std::collections::VecDeque::new(); 2];
+        let mut asked = Vec::new();
+        for k in 0..40 {
+            if k == 5 {
+                if end == "times out" {
+                    rt.update(|s, tx| {
+                        s.poll_navigation(Instant::now() + Duration::from_secs(31), tx);
+                    });
+                } else {
+                    for (h, arrived) in asked.drain(..) {
+                        rt.update(|s, tx| deliver(s, h, arrived, end == "is refused", tx));
+                    }
+                }
+            }
+            rt.frame(1. / 60.);
+            asked.extend(take_requests(&rx, &mut queues));
+            assert!(!has(&rt, &stale), "{end}, frame {k}");
+            assert_eq!(boxes(&rt), before, "{end}, frame {k}");
+            let rows = lit(&rt);
+            assert!(
+                rows.iter().all(|r| *r == target || *r == origin),
+                "{end}, frame {k}: {rows:?}"
+            );
+        }
+        assert!(rt.state.navigation.pending.is_none(), "{end}");
+        let (on, active) = if end == "answers" {
+            (&target, 1)
+        } else {
+            (&origin, 0)
+        };
+        assert_eq!(rt.state.active, active, "{end}");
+        assert_eq!(lit(&rt), [on.as_str()], "{end}");
+    }
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+/// In a workspace the list lights the tab of every slot, as before: a server's navigation
+/// within the focused slot's host lights nothing else while it is on its way.
+#[test]
+fn a_workspace_lights_its_slots_tabs_while_a_navigation_is_on_its_way() {
+    use crate::app::navigation::Visit;
+    use rex_rune::slots::SplitAxis;
+    let (mut ws, _rx) = super::workspaces_tests::two_hosts((1024., 700.));
+    ws.set_tab_position(TabPosition::ByState);
+    ws.hosts[1].model.views.insert(
+        "s1".into(),
+        super::workspaces_tests::view_of(&["w", "second"], 1),
+    );
+    let tx = &mut rune::Tx::default();
+    let to = |window: &str| Visit {
+        host: ws.hosts[1].id,
+        session: "s1".into(),
+        window: Some(window.into()),
+    };
+    let (w, second) = (to("w"), to("second"));
+    ws.open_in_split(w, SplitAxis::Horizontal, tx);
+    ws.remote_dispatch = Some(ws.hosts[1].id);
+    ws.navigate_remote(second, tx);
+    ws.remote_dispatch = None;
+    assert!(ws.slots.in_workspace());
+    assert!(
+        ws.navigation
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.remote && p.dispatch_at.is_none())
+    );
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    let mut lit: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.fill.a > 0.)
+        .filter_map(|e| e.key.filter(|k| k.starts_with("terminal:")))
+        .collect();
+    lit.sort();
+    assert_eq!(lit, ["terminal:0:s0:w", "terminal:1:s1:w"]);
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
 /// Text keeps to three left edges, 12, 24 and 36 from the sidebar's edge: the outer level, a
 /// repository's terminals, and a delegate in a repository. Each row's fill starts 6 left of
 /// its text and ends 6 in from the right edge, so it stays clear of the 1 pt guide it hangs
