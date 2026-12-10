@@ -501,6 +501,7 @@ impl Workspace {
         self.claim_visible();
         self.track_activity(host);
         self.observe_navigation();
+        self.aim_screen(self.row_on_screen());
         self.update_title(tx);
     }
 

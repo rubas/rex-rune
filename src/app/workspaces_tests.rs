@@ -1359,3 +1359,30 @@ fn moving_another_slots_tab_to_background_keeps_the_focused_slot() {
             .any(|c| matches!(c, HostCommand::TransferToLabelledSession { .. }))
     );
 }
+
+#[test]
+fn a_close_after_focusing_another_slot_leaves_that_slot_alone() {
+    let (mut ws, _rx) = split_on_second();
+    ws.set_tab_position(rex_rune::settings::TabPosition::ByState);
+    let tx = &mut Tx::default();
+    // Slot 0's tab is on screen and its host says so, then the person clicks slot 1.
+    ws.focus_slot(SlotId(0), tx);
+    let shared = ws.hosts[0].connection.model.clone();
+    *shared.lock().unwrap() = ws.hosts[0].model.clone();
+    ws.sync(0, tx);
+    ws.focus_slot(SlotId(1), tx);
+    // Slot 0's tab closes.
+    {
+        let mut m = shared.lock().unwrap();
+        m.views.get_mut("s0").unwrap().windows.clear();
+        m.settle_tabs();
+    }
+    ws.sync(0, tx);
+    assert!(ws.navigation.pending.is_none());
+    assert!(ws.slots.in_workspace());
+    assert_eq!(ws.slots.focused, SlotId(1));
+    assert_eq!(
+        ws.slots.get(SlotId(1)).unwrap().window.as_deref(),
+        Some("second")
+    );
+}
