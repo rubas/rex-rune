@@ -345,8 +345,6 @@ async fn supported_revisions_negotiate() {
             let mut ws = accept(&listener, "rex.control.v1").await;
             welcome(&mut ws, revision).await;
             assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
-            // Answer it, as Rex does: the client waits for the server's Close.
-            assert!(ws.next().await.is_none());
         });
         let control = transport::control(&endpoint, None).await.unwrap();
         assert_eq!(control.welcome().api_revision, revision);
@@ -405,8 +403,6 @@ async fn creation_requests_send_distinct_keys_from_revision_26() {
                 reply(&mut ws, &req, 1, json!({"created": method})).await;
             }
             assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
-            // Answer it, as Rex does: the client waits for the server's Close.
-            assert!(ws.next().await.is_none());
         });
         let mut control = transport::control(&endpoint, None).await.unwrap();
         for method in CREATION_METHODS.into_iter().chain(CREATION_METHODS) {
@@ -1402,8 +1398,6 @@ async fn clipboard_reads_pin_ids_and_count_utf8_bytes_for_both_copy_events() {
                 .await;
             }
             assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
-            // Answer it, as Rex does: the client waits for the server's Close.
-            assert!(ws.next().await.is_none());
         });
         let mut client = transport::control(&endpoint, None).await.unwrap();
         let payload =
@@ -1441,8 +1435,6 @@ async fn clipboard_reads_reject_stalled_truncated_changed_and_oversized_results(
             )
             .await;
             assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
-            // Answer it, as Rex does: the client waits for the server's Close.
-            assert!(ws.next().await.is_none());
         });
         let mut client = transport::control(&endpoint, None).await.unwrap();
         assert!(

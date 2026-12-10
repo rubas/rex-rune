@@ -238,24 +238,25 @@ impl rexrs::AsyncTransport for Transport {
             }
         }
     }
-    /// Sends this client's Close and reads up to the server's. Closing a socket over unread
-    /// frames resets the connection, and a reset may discard the Close before the server reads
-    /// it (Windows does), so the server would keep this client for about a minute.
+    /// Sends this client's Close, then reads up to the server's Close, so the socket ends with
+    /// nothing unread. Closing over unread frames resets the connection, and a reset may discard
+    /// the Close before the server reads it (Windows does). Only sending the Close can fail.
     async fn close(&mut self) -> rexrs::Result<()> {
-        let handshake = async {
-            self.socket.close(None).await?;
-            // Nothing follows the server's Close, so the socket ends with nothing unread.
-            while let Some(message) = self.socket.next().await {
-                if message?.is_close() {
+        let deadline = tokio::time::Instant::now() + CLOSE_HANDSHAKE;
+        tokio::time::timeout_at(deadline, self.socket.close(None))
+            .await
+            .map_err(rexrs::Error::transport)?
+            .map_err(rexrs::Error::transport)?;
+        // A server that ends the connection first, or never answers, leaves nothing to wait for.
+        let _ = tokio::time::timeout_at(deadline, async {
+            while let Some(Ok(message)) = self.socket.next().await {
+                if message.is_close() {
                     break;
                 }
             }
-            Ok::<_, tokio_tungstenite::tungstenite::Error>(())
-        };
-        tokio::time::timeout(CLOSE_HANDSHAKE, handshake)
-            .await
-            .map_err(rexrs::Error::transport)?
-            .map_err(rexrs::Error::transport)
+        })
+        .await;
+        Ok(())
     }
 }
 
