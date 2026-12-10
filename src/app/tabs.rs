@@ -426,22 +426,15 @@ impl Workspace {
                 connected && place + 1 < count,
                 1 + after,
             ),
-            ("New tab", TabAction::New, connected, 2 + after),
-            (
-                "Close other tabs…",
-                TabAction::CloseOthers,
-                connected && count > 1,
-                3 + after,
-            ),
-            ("Close tab…", TabAction::Close, connected, 3 + after),
         ]);
+        // After the moves within its session.
         if self.terminal_list() {
             let model = &self.hosts[target.host].model;
             let transfer = connected
                 && model
                     .protocol
                     .api_revision_at_least(TRANSFER_WINDOW_MIN_API_REVISION);
-            let row = if in_background(model, &target.session) {
+            rows.push(if in_background(model, &target.session) {
                 let back = self.return_session(target.host).is_some();
                 (
                     "Move back",
@@ -456,10 +449,18 @@ impl Workspace {
                     transfer,
                     1 + after,
                 )
-            };
-            // After the moves within its session.
-            rows.insert(4 + 3 * usize::from(multi), row);
+            });
         }
+        rows.extend([
+            ("New tab", TabAction::New, connected, 2 + after),
+            (
+                "Close other tabs…",
+                TabAction::CloseOthers,
+                connected && count > 1,
+                3 + after,
+            ),
+            ("Close tab…", TabAction::Close, connected, 3 + after),
+        ]);
         for (label, action, enabled, section) in rows {
             // On screen, New tab is the toolbar's: it starts in the focused pane's directory.
             let intent = if action == TabAction::New && self.tab_on_screen(target) {
@@ -619,12 +620,14 @@ impl Workspace {
                 label: BACKGROUND.into(),
             }
         };
-        if self.tab_in_front(target.host, &target.session, &target.window)
-            && let Some(next) = self.row_after(&super::terminal_list::Row {
-                host: self.hosts[target.host].id,
-                session: target.session.clone(),
-                window: target.window.clone(),
-            })
+        let row = super::terminal_list::Row {
+            host: self.hosts[target.host].id,
+            session: target.session.clone(),
+            window: target.window.clone(),
+        };
+        // Only the terminal on screen hands the screen on; another workspace slot's stays.
+        if self.row_on_screen().as_ref() == Some(&row)
+            && let Some(next) = self.row_after(&row)
             && let Some(index) = self.host_index(next.host)
         {
             self.select_window(index, next.session, next.window, tx);

@@ -1293,3 +1293,69 @@ fn opening_and_recovering_a_tabless_session_shows_no_tabs_not_missing() {
     );
     assert_eq!(ws.slot_state(SlotId(0)), Some(slots::SlotState::NoTabs));
 }
+
+/// Host 1's session `s1` with tabs `w` and `second`, shown in a split beside host 0's `s0`:
+/// the focused slot 1 shows `second` while `s1` itself remembers `w`.
+fn split_on_second() -> (Workspace, [flume::Receiver<HostCommand>; 2]) {
+    let (mut ws, rx) = two_hosts((1024., 700.));
+    ws.hosts[1]
+        .model
+        .views
+        .insert("s1".into(), view_of(&["w", "second"], 1));
+    let tx = &mut Tx::default();
+    ws.open_in_split(
+        Visit {
+            host: ws.hosts[1].id,
+            session: "s1".into(),
+            window: Some("second".into()),
+        },
+        SplitAxis::Horizontal,
+        tx,
+    );
+    ws.focus_slot(SlotId(1), tx);
+    assert!(ws.slots.in_workspace());
+    assert_eq!(ws.hosts[1].model.active_window_id("s1"), Some("w"));
+    (ws, rx)
+}
+
+#[test]
+fn the_terminal_on_screen_is_the_focused_slots_tab() {
+    use crate::app::terminal_list::Row;
+    let (mut ws, _rx) = split_on_second();
+    let row = |ws: &Workspace, host: usize, session: &str, window: &str| Row {
+        host: ws.hosts[host].id,
+        session: session.into(),
+        window: window.into(),
+    };
+    assert_eq!(ws.row_on_screen(), Some(row(&ws, 1, "s1", "second")));
+    ws.focus_slot(SlotId(0), &mut Tx::default());
+    assert_eq!(ws.row_on_screen(), Some(row(&ws, 0, "s0", "w")));
+    ws.hosts[0].model.connected = false;
+    assert_eq!(ws.row_on_screen(), None);
+}
+
+#[test]
+fn moving_another_slots_tab_to_background_keeps_the_focused_slot() {
+    let (mut ws, rx) = split_on_second();
+    ws.set_tab_position(rex_rune::settings::TabPosition::ByState);
+    assert!(ws.terminal_list());
+    rx[0].try_iter().count();
+    let target = ws.tab_target(0, "s0", "w").unwrap();
+    ws.tab_action(
+        target,
+        crate::app::tabs::TabAction::ToBackground,
+        &mut Tx::default(),
+    );
+    assert!(ws.navigation.pending.is_none());
+    assert!(ws.slots.in_workspace());
+    assert_eq!(ws.slots.focused, SlotId(1));
+    assert_eq!(
+        ws.slots.get(SlotId(1)).unwrap().window.as_deref(),
+        Some("second")
+    );
+    assert!(
+        rx[0]
+            .try_iter()
+            .any(|c| matches!(c, HostCommand::TransferToLabelledSession { .. }))
+    );
+}

@@ -1155,8 +1155,18 @@ impl Workspace {
         }
     }
 
-    /// The terminal on screen: the active host's tab in its selected session.
+    /// The terminal on screen: the focused workspace slot's tab, or outside a workspace the
+    /// active host's tab in its selected session.
     pub(super) fn row_on_screen(&self) -> Option<Row> {
+        if self.slots.in_workspace() {
+            let cx = self.slot_ctx(Some(self.slots.focused))?;
+            let window = cx.window.and_then(|w| w.window_id.as_deref())?;
+            return Some(Row {
+                host: cx.host_id,
+                session: cx.session.filter(|_| cx.model.connected)?.to_owned(),
+                window: window.to_owned(),
+            });
+        }
         let model = self.model();
         let session = model.selected.as_ref().filter(|_| model.connected)?;
         Some(Row {
