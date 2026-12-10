@@ -1,9 +1,10 @@
 name: CI
 
 # Every pull request and every push to master or terminal-sidebar, the branch this fork ships
-# from, on the three platforms the client builds for plus the x86_64-linux and aarch64-linux
-# Nix flake checks. Linux is the released platform and runs everything. macOS builds the app
-# and runs the tests. Windows builds the probes and app and runs the full unit/headless suite.
+# from. A pull request runs Linux, the released platform, which runs everything, and the
+# x86_64-linux Nix flake check. Pushes and manual runs also run the aarch64-linux Nix flake
+# check, macOS, which builds the app and runs the tests, and Windows, which builds the probes
+# and app and runs the full unit/headless suite.
 # Native Windows UI and server attachment are not tested (docs/plans/cross-platform.md).
 # Pushes to master also push the final ./result Nix outputs to the rex-rune Cachix cache
 # (docs/nix.md).
@@ -136,12 +137,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            system: x86_64-linux
-          - runner: ubuntu-24.04-arm
-            system: aarch64-linux
-    runs-on: ${{ matrix.runner }}
+        system: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64-linux"]' || '["x86_64-linux", "aarch64-linux"]') }}
+    runs-on: ${{ matrix.system == 'aarch64-linux' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -249,6 +246,7 @@ jobs:
 
   macos:
     name: macOS
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -298,6 +296,7 @@ jobs:
 
   windows:
     name: Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
