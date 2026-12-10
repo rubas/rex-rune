@@ -160,7 +160,18 @@ jobs:
           test -x "$cachix_bin"
           "$cachix_bin" --version
       - name: Build and check the package
+        if: github.event_name != 'pull_request'
         run: nix build --print-build-logs .#checks.${{ matrix.system }}.rex-rune
+      # The package's check phase rebuilds everything in release mode for Clippy and the tests,
+      # which the Linux job already runs on a pull request, so a pull request builds the package
+      # without it. Pushes and manual runs keep the full check.
+      - name: Build the package
+        if: github.event_name == 'pull_request'
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          nix build --print-build-logs --impure --expr \
+            "(builtins.getFlake \"git+file://$PWD\").packages.$SYSTEM.rex-rune.overrideAttrs { doCheck = false; }"
       - name: Check packaged binaries
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
