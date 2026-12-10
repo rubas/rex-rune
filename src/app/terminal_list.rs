@@ -680,11 +680,18 @@ fn terminal_row(
                 .mt(SAID_TOP),
         );
     }
-    row = if place.on_screen {
-        row.fill(ink_fill(l.on_screen))
+    // The row on screen keeps its fill under the pointer. Every row stays a hover group, so a
+    // row that comes on screen or leaves it under the pointer keeps the pointer's lift while
+    // its fill and inks spring, instead of dropping to rest for a frame.
+    let lift = ink_fill(if place.on_screen {
+        l.on_screen
     } else {
-        row.hover(ink_fill(l.hover)).hover_group_pointer()
-    };
+        l.hover
+    });
+    if place.on_screen {
+        row = row.fill(lift);
+    }
+    row = row.hover_fill(lift).hover_group_pointer();
     if entry.delegate {
         // A delegate hangs on a guide 12 left of its text, outside its fill: from under its
         // agent's last line to its own last baseline.

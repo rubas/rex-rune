@@ -1446,6 +1446,175 @@ fn selecting_a_row_moves_no_row() {
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
+/// What each element paints, frame by frame, as Rune's motion gate records it.
+struct Painted(rune::motion_gate::Sampler);
+
+impl Painted {
+    fn new(rt: &mut Runtime<Workspace>) -> Self {
+        Painted(rune::motion_gate::Sampler::new(rt, 60.))
+    }
+
+    fn frame(&mut self, rt: &mut Runtime<Workspace>) {
+        self.0.before(rt);
+        let awake = rt.frame(1. / 60.);
+        self.0.frame(rt, awake);
+    }
+
+    /// The fill and the text colour `key` painted on the last frame.
+    fn of(&self, rt: &Runtime<Workspace>, key: &str) -> (rune::Color, rune::Color) {
+        use rune::motion_gate::check::paint::{C_FILL, C_TEXT};
+        let path = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .path;
+        let rec = &self.0.rec;
+        let paint = rec
+            .tracks
+            .iter()
+            .find(|t| t.path == path)
+            .and_then(|t| t.paint_at(rec.frames - 1))
+            .unwrap_or_else(|| panic!("{key} painted nothing"));
+        (paint.colors[C_FILL], paint.colors[C_TEXT])
+    }
+}
+
+/// 40 frames, each after `before` its index, with each host answering a navigation 3 frames
+/// after the client asked for it: on each, `row`'s fill alpha and its title's colour.
+fn lift(
+    rt: &mut Runtime<Workspace>,
+    painted: &mut Painted,
+    rx: &[flume::Receiver<HostCommand>],
+    (row, title): (&str, &str),
+    mut before: impl FnMut(usize, &mut Runtime<Workspace>),
+) -> Vec<(f32, [f32; 3])> {
+    let mut queues = vec![std::collections::VecDeque::new(); rx.len()];
+    let mut asked = Vec::new();
+    let mut trace = Vec::new();
+    for k in 0..40 {
+        before(k, rt);
+        let (due, later): (Vec<_>, Vec<_>) = asked.into_iter().partition(|(at, _)| k >= at + 3);
+        asked = later;
+        for (_, (h, arrived)) in due {
+            rt.update(|ws, tx| deliver(ws, h, arrived, false, tx));
+        }
+        painted.frame(rt);
+        asked.extend(take_requests(rx, &mut queues).into_iter().map(|n| (k, n)));
+        let (fill, _) = painted.of(rt, row);
+        let (_, text) = painted.of(rt, title);
+        trace.push((fill.a, [text.r, text.g, text.b]));
+    }
+    trace
+}
+
+/// A hovered row the person presses keeps its lift: its fill rises from the hovered fill to the
+/// fill of the row on screen without dropping on any frame, and a quiet row's title stays in
+/// the ink the pointer lifted it to. Pressed with the pointer leaving at once, its fill never
+/// drops below the hovered one. Leaving the screen under the pointer it keeps the hovered
+/// fill and ink, and away from the pointer it eases back to rest. On a dark palette and on a
+/// light one.
+#[test]
+fn a_hovered_row_comes_on_screen_and_leaves_it_without_a_dip() {
+    use crate::app::theme::{self, MIDNIGHT, list_inks, rgb};
+    let light = rex_rune::chrome_theme::BUILTINS
+        .iter()
+        .find(|b| !b.palette.dark)
+        .unwrap();
+    for chrome in [
+        rex_rune::settings::ChromeTheme::Midnight,
+        light.chrome.clone(),
+    ] {
+        let (mut ws, rx, _base) = by_state();
+        ws.settings.running_unfolded = true;
+        ws.settings.chrome_theme = chrome;
+        ws.sync_chrome(&mut rune::Tx::default());
+        for host in &mut ws.hosts {
+            *host.connection.model.lock().unwrap() = host.model.clone();
+        }
+        let mut rt = runtime_at(ws, (1024., 1000.));
+        settle(&mut rt);
+        let l = list_inks();
+        let mut painted = Painted::new(&mut rt);
+        // Running's quiet row: its title muted at rest, in ink hovered or on screen.
+        let window = window_id("third", 1);
+        let keys = (
+            &*format!("terminal:0:third:{window}"),
+            &*format!("terminal-name:0:{window}"),
+        );
+        let r = super::pane_verb_tests::rect(&rt, keys.0);
+        let (x, y) = (r[0] + 2., r[1] + r[3] / 2.);
+        let [ink, muted] = [l.ink, l.muted].map(|c| {
+            let c = rgb(c);
+            [c.r, c.g, c.b]
+        });
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-3);
+        let off = |a: [f32; 3]| a.iter().zip(muted).map(|(a, b)| (a - b).abs()).sum::<f32>();
+        let press = |rt: &mut Runtime<Workspace>| {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+        };
+        let away = |rt: &mut Runtime<Workspace>| {
+            rt.update(|s, tx| s.select_window(0, "s".into(), window_id("s", 0), tx))
+        };
+        let dark = theme::palette().dark;
+        rt.pointer_move(x, y);
+        for _ in 0..20 {
+            painted.frame(&mut rt);
+        }
+        let hovered = painted.of(&rt, keys.0).0.a;
+        assert!((hovered - l.hover).abs() < 1e-3, "{hovered}");
+
+        // Pressed under the pointer: it lights at once, and never drops below the hover.
+        let pressed = lift(&mut rt, &mut painted, &rx, keys, |k, rt| {
+            if k == 0 {
+                press(rt)
+            }
+        });
+        assert!(rt.state.tab_in_front(0, "third", &window));
+        assert!(pressed[0].0 >= l.hover - 1e-3, "{pressed:?}");
+        for w in pressed.windows(2) {
+            assert!(w[1].0 >= w[0].0 - 1e-4, "dark={dark}: {pressed:?}");
+        }
+        assert!((pressed.last().unwrap().0 - l.on_screen).abs() < 1e-3);
+        assert!(pressed.iter().all(|t| near(t.1, ink)), "dark={dark}");
+
+        // Another tab comes on screen while the pointer stays on the row.
+        let left_hovered = lift(&mut rt, &mut painted, &rx, keys, |k, rt| {
+            if k == 0 {
+                away(rt)
+            }
+        });
+        assert!(left_hovered.iter().all(|t| t.0 >= l.hover - 1e-3));
+        assert!((left_hovered.last().unwrap().0 - l.hover).abs() < 1e-3);
+        assert!(left_hovered.iter().all(|t| near(t.1, ink)), "dark={dark}");
+
+        // Pressed, and the pointer leaves at once.
+        let pressed_leaving = lift(&mut rt, &mut painted, &rx, keys, |k, rt| match k {
+            0 => press(rt),
+            1 => rt.pointer_move(900., 500.),
+            _ => {}
+        });
+        assert!(pressed_leaving.iter().all(|t| t.0 >= l.hover - 1e-3));
+        assert!((pressed_leaving.last().unwrap().0 - l.on_screen).abs() < 1e-3);
+
+        // Another tab comes on screen, the pointer away: the row eases back to rest.
+        let left = lift(&mut rt, &mut painted, &rx, keys, |k, rt| {
+            if k == 0 {
+                away(rt)
+            }
+        });
+        for w in left.windows(2) {
+            assert!(w[1].0 <= w[0].0 + 1e-4, "{left:?}");
+            assert!(off(w[1].1) <= off(w[0].1) + 1e-4, "{left:?}");
+        }
+        assert!(left.last().unwrap().0 < 1e-3);
+        assert!(near(left.last().unwrap().1, muted));
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+    theme::set_palette(MIDNIGHT.clone());
+}
+
 /// `by_state`, with host 1's agent `other-1` holding the delegate `s-1` it opened, folded under
 /// it, as the tab host 1 showed last.
 fn delegate_shown_last() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
