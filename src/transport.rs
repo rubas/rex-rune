@@ -238,15 +238,31 @@ impl rexrs::AsyncTransport for Transport {
             }
         }
     }
+    /// Sends this client's Close and reads up to the server's. Closing a socket over unread
+    /// frames resets the connection, and a reset may discard the Close before the server reads
+    /// it (Windows does), so the server would keep this client for about a minute.
     async fn close(&mut self) -> rexrs::Result<()> {
-        self.socket
-            .close(None)
+        let handshake = async {
+            self.socket.close(None).await?;
+            // Nothing follows the server's Close, so the socket ends with nothing unread.
+            while let Some(message) = self.socket.next().await {
+                if message?.is_close() {
+                    break;
+                }
+            }
+            Ok::<_, tokio_tungstenite::tungstenite::Error>(())
+        };
+        tokio::time::timeout(CLOSE_HANDSHAKE, handshake)
             .await
+            .map_err(rexrs::Error::transport)?
             .map_err(rexrs::Error::transport)
     }
 }
 
 pub type Client = AsyncRexClient<Transport>;
+/// How long closing waits for the server's Close: a round trip for a server that answers,
+/// well inside the two seconds the app gives its hosts at exit.
+const CLOSE_HANDSHAKE: Duration = Duration::from_secs(1);
 pub const MIN_API_REVISION: u32 = 0;
 pub const API_REVISION: u32 = rexrs::api::API_REVISION;
 pub async fn control(endpoint: &str, reconnect: Option<&str>) -> Result<Client> {
@@ -336,11 +352,12 @@ async fn connect(
     Ok(client)
 }
 
-// socket2 exposes the keepalive time and interval getters only on Unix.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    // socket2 exposes the keepalive time and interval getters only on Unix.
+    #[cfg(unix)]
     #[tokio::test]
     async fn tcp_connections_are_set_to_notice_a_silent_peer() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -366,5 +383,59 @@ mod tests {
         } else {
             assert_eq!(limit, None);
         }
+    }
+
+    /// Events the client never read are still waiting when it closes. Closing a socket over
+    /// unread data resets the connection, and a reset may discard the client's Close before
+    /// the server reads it (Windows does), so close reads up to the server's Close first.
+    #[tokio::test]
+    async fn close_reads_up_to_the_servers_close_so_the_connection_ends_without_a_reset() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tcp, accepted) = tokio::join!(
+            tokio::net::TcpStream::connect(listener.local_addr().unwrap()),
+            listener.accept()
+        );
+        let tcp: Box<dyn Io> = Box::new(tcp.unwrap());
+        let (client, server) = tokio::join!(
+            tokio_tungstenite::client_async_tls_with_config("ws://localhost/", tcp, None, None),
+            tokio_tungstenite::accept_async(accepted.unwrap().0)
+        );
+        let mut server = server.unwrap();
+        let mut transport = Transport {
+            socket: client.unwrap().0,
+            detached: HashMap::new(),
+            next_detached: 0,
+            max_message_bytes: 0,
+        };
+        for n in 1..=3 {
+            server
+                .send(Message::text(format!("unread {n}")))
+                .await
+                .unwrap();
+        }
+        let (closed, ()) = tokio::join!(
+            async move {
+                let closed = rexrs::AsyncTransport::close(&mut transport).await;
+                drop(transport);
+                closed
+            },
+            async {
+                assert!(matches!(
+                    server.next().await,
+                    Some(Ok(Message::Close(None)))
+                ));
+                // The client has not let the connection go: it waits for the server's Close.
+                let reset = server.get_ref().take_error().unwrap();
+                assert!(
+                    reset.is_none(),
+                    "the client reset the connection: {reset:?}"
+                );
+                server.flush().await.unwrap();
+                // Then it ends the connection cleanly.
+                assert_eq!(server.get_mut().read(&mut [0; 1]).await.unwrap(), 0);
+            }
+        );
+        closed.unwrap();
     }
 }
