@@ -1049,19 +1049,15 @@ impl ScreenTerminal {
 }
 
 impl Workspace {
-    /// Whether the list lights `host`'s tab `window` in `session` as the terminal on screen:
-    /// the tab a navigation already sent is taking the screen to, else the tab in front.
-    /// Outside a workspace a navigation to another host shows that host before it answers,
-    /// still on the tab it showed last; the list goes where the person is going instead of
-    /// lighting, or listing, that tab for the round trip.
+    /// Whether the list lights `host`'s tab `window` in `session` as the terminal on screen.
+    /// Outside a workspace, while a navigation is on its way, that is the terminal in front
+    /// when it set off: one to another host makes that host active before it answers, still
+    /// on the tab it showed last, and the list never lights or lists that tab meanwhile.
     fn lights(&self, host: usize, session: &str, window: &str) -> bool {
         match &self.navigation.pending {
-            Some(p) if p.dispatch_at.is_none() && !self.slots.in_workspace() => {
-                let to = self.resolve_visit(&p.visit);
-                to.host == self.hosts[host].id
-                    && to.session == session
-                    && to.window.as_deref() == Some(window)
-            }
+            Some(p) if !self.slots.in_workspace() => p.from.as_ref().is_some_and(|from| {
+                from.host == self.hosts[host].id && from.session == session && from.window == window
+            }),
             _ => self.tab_in_front(host, session, window),
         }
     }

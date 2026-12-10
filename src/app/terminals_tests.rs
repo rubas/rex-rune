@@ -1480,6 +1480,18 @@ impl Painted {
     }
 }
 
+/// The rows with the fill of the terminal on screen, hover aside.
+fn lit(rt: &Runtime<Workspace>) -> Vec<String> {
+    let mut rows: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.fill.a > 0.)
+        .filter_map(|e| e.key.filter(|k| k.starts_with("terminal:")))
+        .collect();
+    rows.sort();
+    rows
+}
+
 /// 40 frames, each after `before` its index, with each host answering a navigation 3 frames
 /// after the client asked for it: on each, `row`'s fill alpha and its title's colour.
 fn lift(
@@ -1508,12 +1520,13 @@ fn lift(
     trace
 }
 
-/// A hovered row the person presses keeps its lift: its fill rises from the hovered fill to the
-/// fill of the row on screen without dropping on any frame, and a quiet row's title stays in
-/// the ink the pointer lifted it to. Pressed with the pointer leaving at once, its fill never
-/// drops below the hovered one. Leaving the screen under the pointer it keeps the hovered
-/// fill and ink, and away from the pointer it eases back to rest. On a dark palette and on a
-/// light one.
+/// A hovered row the person presses keeps its lift: while its host is asked the terminal on
+/// screen stays the one lit and the row keeps the hovered fill, and when the host answers the
+/// fill rises to the fill of the row on screen without dropping on any frame, while a quiet
+/// row's title stays in the ink the pointer lifted it to. With the pointer leaving the frame
+/// after the answer, its fill never drops below the hovered one. Leaving the screen under the
+/// pointer it keeps the hovered fill and ink, and away from the pointer it eases back to rest.
+/// On a dark palette and on a light one.
 #[test]
 fn a_hovered_row_comes_on_screen_and_leaves_it_without_a_dip() {
     use crate::app::theme::{self, MIDNIGHT, list_inks, rgb};
@@ -1562,17 +1575,22 @@ fn a_hovered_row_comes_on_screen_and_leaves_it_without_a_dip() {
         for _ in 0..20 {
             painted.frame(&mut rt);
         }
+        let origin = format!("terminal:0:s:{}", window_id("s", 0));
         let hovered = painted.of(&rt, keys.0).0.a;
         assert!((hovered - l.hover).abs() < 1e-3, "{hovered}");
 
-        // Pressed under the pointer: it lights at once, and never drops below the hover.
-        let pressed = lift(&mut rt, &mut painted, &rx, keys, |k, rt| {
-            if k == 0 {
-                press(rt)
-            }
+        // Pressed under the pointer: it keeps the hover until the host answers on frame 3, the
+        // terminal on screen lit meanwhile, then lights without dropping below the hover.
+        let pressed = lift(&mut rt, &mut painted, &rx, keys, |k, rt| match k {
+            0 => press(rt),
+            1..=3 => assert_eq!(lit(rt), [origin.as_str()], "frame {k}"),
+            _ => {}
         });
         assert!(rt.state.tab_in_front(0, "third", &window));
-        assert!(pressed[0].0 >= l.hover - 1e-3, "{pressed:?}");
+        assert!(
+            pressed[..3].iter().all(|t| (t.0 - l.hover).abs() < 1e-3),
+            "{pressed:?}"
+        );
         for w in pressed.windows(2) {
             assert!(w[1].0 >= w[0].0 - 1e-4, "dark={dark}: {pressed:?}");
         }
@@ -1589,10 +1607,10 @@ fn a_hovered_row_comes_on_screen_and_leaves_it_without_a_dip() {
         assert!((left_hovered.last().unwrap().0 - l.hover).abs() < 1e-3);
         assert!(left_hovered.iter().all(|t| near(t.1, ink)), "dark={dark}");
 
-        // Pressed, and the pointer leaves at once.
+        // Pressed, and the pointer leaves the frame after the host answers.
         let pressed_leaving = lift(&mut rt, &mut painted, &rx, keys, |k, rt| match k {
             0 => press(rt),
-            1 => rt.pointer_move(900., 500.),
+            4 => rt.pointer_move(900., 500.),
             _ => {}
         });
         assert!(pressed_leaving.iter().all(|t| t.0 >= l.hover - 1e-3));
@@ -1610,7 +1628,6 @@ fn a_hovered_row_comes_on_screen_and_leaves_it_without_a_dip() {
         }
         assert!(left.last().unwrap().0 < 1e-3);
         assert!(near(left.last().unwrap().1, muted));
-        std::fs::remove_file(&rt.state.settings_path).ok();
     }
     theme::set_palette(MIDNIGHT.clone());
 }
@@ -1639,21 +1656,15 @@ fn delegate_shown_last() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
 /// Host 1 last showed the delegate its agent opened, folded under it. Going there from host
 /// 0, with the list scrolled and its ends pinned, the list never lists or lights that
 /// delegate and moves no row on any frame: while the host is asked, when it answers, refuses
-/// or never does. Answered, the terminal pressed is the one lit; otherwise host 0's is again.
+/// or never does, and when the person presses another of its terminals meanwhile. Host 0's
+/// terminal stays the one lit until the host answers; answered, the terminal pressed last is
+/// the one lit, otherwise host 0's still is.
 #[test]
 fn going_to_another_host_never_shows_the_tab_it_showed_last() {
     use super::pane_verb_tests::rect;
-    let (ws, rx) = delegate_shown_last();
-    let mut rt = runtime_at(ws, (1024., 500.));
-    settle(&mut rt);
-    scroll_list(&mut rt, -20.);
-    assert!(
-        rect(&rt, "sidebar-content")[1] < rect(&rt, "sidebar-list")[1],
-        "scrolled"
-    );
-    assert_eq!(keys(&rt, "cover").len(), 2, "Needs you and Running pinned");
     let stale = format!("terminal:1:s:{}", window_id("s", 1));
     let target = format!("terminal:1:third:{}", window_id("third", 0));
+    let chained = format!("terminal:1:other:{}", window_id("other", 0));
     let origin = format!("terminal:0:s:{}", window_id("s", 0));
     let boxes = |rt: &Runtime<Workspace>| {
         rt.elements()
@@ -1673,24 +1684,31 @@ fn going_to_another_host_never_shows_the_tab_it_showed_last() {
             })
             .collect::<std::collections::BTreeMap<_, _>>()
     };
-    // The rows with the fill of the terminal on screen, hover aside.
-    let lit = |rt: &Runtime<Workspace>| -> Vec<String> {
-        rt.elements()
-            .into_iter()
-            .filter(|e| !e.exiting && e.fill.a > 0.)
-            .filter_map(|e| e.key.filter(|k| k.starts_with("terminal:")))
-            .collect()
-    };
-    let before = boxes(&rt);
-    assert!(!has(&rt, &stale));
-    assert_eq!(lit(&rt), [origin.as_str()]);
-    for end in ["times out", "is refused", "answers"] {
-        let r = rect(&rt, &target);
+    let press = |rt: &mut Runtime<Workspace>, key: &str| {
+        let r = rect(rt, key);
         rt.pointer_down(r[0] + 2., r[1] + r[3] / 2.);
         rt.pointer_up(r[0] + 2., r[1] + r[3] / 2.);
+    };
+    for end in ["times out", "is refused", "answers", "answers the second"] {
+        let (ws, rx) = delegate_shown_last();
+        let mut rt = runtime_at(ws, (1024., 500.));
+        settle(&mut rt);
+        scroll_list(&mut rt, -20.);
+        assert!(
+            rect(&rt, "sidebar-content")[1] < rect(&rt, "sidebar-list")[1],
+            "scrolled"
+        );
+        assert_eq!(keys(&rt, "cover").len(), 2, "Needs you and Running pinned");
+        let before = boxes(&rt);
+        assert!(!has(&rt, &stale));
+        assert_eq!(lit(&rt), [origin.as_str()]);
+        press(&mut rt, &target);
         let mut queues = vec![std::collections::VecDeque::new(); 2];
         let mut asked = Vec::new();
         for k in 0..40 {
+            if k == 2 && end == "answers the second" {
+                press(&mut rt, &chained);
+            }
             if k == 5 {
                 if end == "times out" {
                     rt.update(|s, tx| {
@@ -1707,21 +1725,24 @@ fn going_to_another_host_never_shows_the_tab_it_showed_last() {
             assert!(!has(&rt, &stale), "{end}, frame {k}");
             assert_eq!(boxes(&rt), before, "{end}, frame {k}");
             let rows = lit(&rt);
+            if k < 5 {
+                assert_eq!(rows, [origin.as_str()], "{end}, frame {k}");
+            }
             assert!(
-                rows.iter().all(|r| *r == target || *r == origin),
+                rows.iter()
+                    .all(|r| [&target, &chained, &origin].contains(&r)),
                 "{end}, frame {k}: {rows:?}"
             );
         }
         assert!(rt.state.navigation.pending.is_none(), "{end}");
-        let (on, active) = if end == "answers" {
-            (&target, 1)
-        } else {
-            (&origin, 0)
+        let (on, active) = match end {
+            "answers" => (&target, 1),
+            "answers the second" => (&chained, 1),
+            _ => (&origin, 0),
         };
         assert_eq!(rt.state.active, active, "{end}");
         assert_eq!(lit(&rt), [on.as_str()], "{end}");
     }
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 /// In a workspace the list lights the tab of every slot, as before: a server's navigation
@@ -1756,15 +1777,7 @@ fn a_workspace_lights_its_slots_tabs_while_a_navigation_is_on_its_way() {
     );
     let mut rt = runtime_at(ws, (1024., 700.));
     settle(&mut rt);
-    let mut lit: Vec<String> = rt
-        .elements()
-        .into_iter()
-        .filter(|e| !e.exiting && e.fill.a > 0.)
-        .filter_map(|e| e.key.filter(|k| k.starts_with("terminal:")))
-        .collect();
-    lit.sort();
-    assert_eq!(lit, ["terminal:0:s0:w", "terminal:1:s1:w"]);
-    std::fs::remove_file(&rt.state.settings_path).ok();
+    assert_eq!(lit(&rt), ["terminal:0:s0:w", "terminal:1:s1:w"]);
 }
 
 /// Text keeps to three left edges, 12, 24 and 36 from the sidebar's edge: the outer level, a
