@@ -4,7 +4,13 @@
 use super::*;
 
 mod pills;
+pub use pills::InputPress;
+mod secret;
+pub use secret::{secret_edit_access, secret_edit_access_opt, secret_input};
+#[cfg(test)]
+mod secret_tests;
 mod selection;
+pub use selection::edit_access_opt;
 mod spans;
 mod wrap;
 
@@ -54,13 +60,13 @@ impl El {
             let content = content.into();
             if redacted {
                 t.replace_content(content);
-                if let Some(mut src) = t.source.take() {
+                if let Some(mut src) = t.take_source() {
                     text_spec::wipe_string(&mut src.text);
                 }
             } else {
                 t.content = content;
-                t.shape = None;
-                t.source = None;
+                t.clear_shape();
+                t.clear_source();
             }
             t.spans.clear();
             if let Some(cold) = t.cold.get_mut_if_some() {
@@ -73,7 +79,7 @@ impl El {
     #[inline]
     pub fn set_font(&mut self, s: TextStyle) -> &mut Self {
         if let Some(t) = &mut self.text {
-            t.style = s;
+            t.set_style(s);
         }
         if self.cold.input.is_some() {
             self.sync_input_rich();
@@ -105,11 +111,38 @@ impl El {
     /// caption.set("Live caption that wraps and elides inside the box");
     /// ```
     #[cfg_attr(debug_assertions, track_caller)]
-    pub fn live_text(mut self, value: &crate::LiveText) -> Self {
+    pub fn live_text(self, value: &crate::LiveText) -> Self {
+        self.bind_live_text(value, false)
+    }
+    /// Like [`El::live_text`], and each change whose measured size or first-line baseline differs
+    /// re-measures this element in place: layout runs again without calling `view`, and any rects
+    /// that move animate on their layout spring (as in an animated commit). Use
+    /// [`LiveText::set_instant`](crate::LiveText::set_instant), [`El::instant_changes`], or
+    /// Reduce Motion to land in one frame.
+    ///
+    /// Unwrapped updates whose measured width, height, and baseline are unchanged (such as
+    /// tabular-digit ticks), and elements with definite pixel width and height outside a baseline
+    /// row, stay on the zero-layout fast path. Wrapped text ([`El::wrap`], [`El::max_lines`])
+    /// reflows its height and moves siblings automatically. Incompatible elements degrade with
+    /// the same debug warning as [`El::live_text`].
+    ///
+    /// ```no_run
+    /// # use rune::{LiveText, row, text};
+    /// let status = LiveText::new("Idle");
+    /// let pill = row().px(10.0).child(text("Idle").live_text_reflow(&status));
+    /// status.set("Agent inspecting");
+    /// ```
+    #[cfg_attr(debug_assertions, track_caller)]
+    pub fn live_text_reflow(self, value: &crate::LiveText) -> Self {
+        self.bind_live_text(value, true)
+    }
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn bind_live_text(mut self, value: &crate::LiveText, reflow: bool) -> Self {
         if self.cold.input.is_none()
             && let Some(spec) = &mut self.text
         {
             spec.cold.live = Some(value.clone());
+            spec.cold.live_reflow = reflow;
             #[cfg(debug_assertions)]
             {
                 spec.cold.live_source = Some(std::panic::Location::caller());
@@ -140,7 +173,7 @@ impl El {
     pub fn set_color(&mut self, c: Color) -> &mut Self {
         if let Some(t) = &mut self.text {
             t.color = c;
-            t.inked = true;
+            t.set_inked(true);
         }
         if let Some(cold) = self.vis.cold.get_mut_if_some() && let Some((_, ic)) = &mut cold.icon {
             *ic = c;
@@ -212,7 +245,7 @@ impl El {
     /// Text fields draw what is typed and ignore it.
     pub fn text_case(mut self, case: crate::TextCase) -> Self {
         if let Some(t) = &mut self.text {
-            t.case = Some(case);
+            t.set_case(Some(case));
         }
         self
     }
@@ -256,7 +289,7 @@ impl El {
             added = true;
         }
         if added {
-            t.shape = None;
+            t.clear_shape();
         }
         self
     }
@@ -347,8 +380,8 @@ impl El {
             && let Some(t) = &mut self.text
         {
             if next.is_none() {
-                if let Some(cold) = t.cold.get_mut_if_some() {
-                    cold.hanging_indent = next;
+                if let Some(rare) = t.cold.get_mut_if_some().and_then(|c| c.rare.get_mut_if_some()) {
+                    rare.hanging_indent = next;
                 }
             } else if t.cold.hanging_indent != next {
                 t.cold.hanging_indent = next;
@@ -384,11 +417,53 @@ impl El {
         let next = crate::text::HangingIndent::chars(chars);
         if let Some(t) = &mut self.text {
             if next.is_none() {
-                if let Some(cold) = t.cold.get_mut_if_some() {
-                    cold.hanging_indent = next;
+                if let Some(rare) = t.cold.get_mut_if_some().and_then(|c| c.rare.get_mut_if_some()) {
+                    rare.hanging_indent = next;
                 }
             } else if t.cold.hanging_indent != next {
                 t.cold.hanging_indent = next;
+            }
+        }
+        self
+    }
+    /// Attaches optional per-source-line horizontal layout overrides to a [`text`](crate::text()),
+    /// [`rich`], or [`text_input`] element.
+    ///
+    /// Entries are indexed by zero-based `\n`-delimited source line; lines beyond `layouts.len()`
+    /// use [`LineLayout::default()`](crate::LineLayout). Non-finite offsets are replaced with
+    /// `0.0`, `-0.0` is canonicalised to `0.0`, and trailing default entries are trimmed so an
+    /// empty or all-default slice allocates no cold state on plain text.
+    ///
+    /// On an editable [`text_input`], active IME preedit spanning or inserting newlines remaps
+    /// committed line layouts onto display paragraphs without shifting geometry onto later
+    /// untouched lines. Passing an empty `Vec` clears existing overrides.
+    #[inline]
+    pub fn line_layouts(mut self, layouts: Vec<crate::text::LineLayout>) -> Self {
+        self.set_line_layouts(layouts);
+        self
+    }
+    /// [`El::line_layouts`] in place.
+    #[inline]
+    pub fn set_line_layouts(&mut self, mut layouts: Vec<crate::text::LineLayout>) -> &mut Self {
+        for ll in &mut layouts {
+            *ll = ll.normalized();
+        }
+        let trimmed_len = crate::text::trim_line_layouts(&layouts).len();
+        layouts.truncate(trimmed_len);
+        if let Some(inp) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
+            if inp.line_layouts != layouts {
+                inp.line_layouts = layouts;
+                self.sync_input_rich();
+            }
+            return self;
+        }
+        if let Some(t) = &mut self.text {
+            if layouts.is_empty() {
+                if let Some(rare) = t.cold.get_mut_if_some().and_then(|c| c.rare.get_mut_if_some()) {
+                    rare.line_layouts.clear();
+                }
+            } else if t.cold.line_layouts != layouts {
+                t.cold.line_layouts = layouts;
             }
         }
         self
@@ -420,7 +495,7 @@ impl El {
             } else {
                 t.cold.mono_tab_columns = columns;
             }
-            t.shape = None;
+            t.clear_shape();
         }
         self
     }
@@ -449,13 +524,13 @@ impl El {
             && t.cold.line_height_mode != mode
         {
             if mode == crate::text::LineHeightMode::Relative {
-                if let Some(cold) = t.cold.get_mut_if_some() {
-                    cold.line_height_mode = mode;
+                if let Some(rare) = t.cold.get_mut_if_some().and_then(|c| c.rare.get_mut_if_some()) {
+                    rare.line_height_mode = mode;
                 }
             } else {
                 t.cold.line_height_mode = mode;
             }
-            t.shape = None;
+            t.clear_shape();
         }
         self
     }
@@ -482,8 +557,8 @@ impl El {
                 if t.cold.text_stroke != next {
                     t.cold.text_stroke = next;
                 }
-            } else if let Some(cold) = t.cold.get_mut_if_some() {
-                cold.text_stroke = None;
+            } else if let Some(rare) = t.cold.get_mut_if_some().and_then(|c| c.rare.get_mut_if_some()) {
+                rare.text_stroke = None;
             }
         }
         self
@@ -528,9 +603,9 @@ impl El {
     #[inline]
     pub fn clear_text_shadows(&mut self) -> &mut Self {
         if let Some(t) = &mut self.text
-            && let Some(cold) = t.cold.get_mut_if_some()
+            && let Some(rare) = t.cold.get_mut_if_some().and_then(|c| c.rare.get_mut_if_some())
         {
-            cold.text_shadows.clear();
+            rare.text_shadows.clear();
         }
         self
     }
@@ -557,8 +632,8 @@ impl El {
                 if t.cold.text_gradient != next {
                     t.cold.text_gradient = next;
                 }
-            } else if let Some(cold) = t.cold.get_mut_if_some() {
-                cold.text_gradient = None;
+            } else if let Some(rare) = t.cold.get_mut_if_some().and_then(|c| c.rare.get_mut_if_some()) {
+                rare.text_gradient = None;
             }
         }
         self

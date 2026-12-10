@@ -304,7 +304,7 @@ impl IslandManager {
             }
             let pending_gpu: Rc<RefCell<Option<Result<gpu::ReadyGpu, String>>>> = Rc::default();
             if let Some(shared_gpu) = shared_webgpu.as_ref()
-                && pending.compositor_features.is_empty()
+                && crate::gpu::experimental::filter(pending.compositor_features).is_empty()
             {
                 *pending_gpu.borrow_mut() = Some(share_webgpu_canvas(shared_gpu, &canvas));
             } else {
@@ -470,11 +470,8 @@ impl IslandManager {
             };
             app.rt_mut().set_renderer_kind(crate::RendererKind::Gpu);
             let cursor = crate::cursor::os::OsCursor::new();
-            app.rt_mut().set_touch_hold_policy(web_math::web_touch_hold_policy(input::live_touch_context_menu()));
-            let Some(canvas) = slot.window.canvas() else {
-                failed_ids.push(slot.id);
-                continue;
-            };
+            input::configure_runtime_policies(app.rt_mut());
+            let Some(canvas) = slot.window.canvas() else { failed_ids.push(slot.id); continue; };
             let input = input::Bridge::new(
                 &canvas,
                 Rc::downgrade(&slot.running),
@@ -521,7 +518,7 @@ impl IslandManager {
                 input,
                 web_images: Default::default(),
                 clipboard,
-                frame_capture,
+                frame_capture, in_canvas: Default::default(),
             });
             slot.window.request_redraw();
         }
@@ -721,7 +718,8 @@ impl IslandManager {
                     r.full_redraw = true;
                     slot.window.request_redraw();
                 }
-                if side.subtree_readbacks.poll(Some(&side.gpu.device), side.gpu.is_lost(), r.app.rt_mut()) {
+                let completed = side.subtree_readbacks.poll(Some(&side.gpu.device), side.gpu.is_lost());
+                if r.app.rt_mut().resolve_subtree_captures(completed) {
                     r.full_redraw = true;
                     slot.window.request_redraw();
                 }

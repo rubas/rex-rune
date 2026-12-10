@@ -203,6 +203,7 @@ impl El {
 
     /// An outer drop shadow offset by `(0, y)` with CSS `blur` radius (`blur = 2σ`; pass
     /// `2.0 * r` to match `CALayer.shadowRadius`). Springs like [`Self::box_shadow`].
+    /// Unfilled boxes (`alpha == 0`) glow across their full rect; see [`Self::shadow_outside`].
     pub fn shadow(mut self, y: f32, blur: f32, color: Color) -> Self {
         self.vis.cold_mut().shadows.push(Shadow { y, blur, color, ..Shadow::default() });
         self
@@ -213,8 +214,20 @@ impl El {
     /// shadows spring: a change to one's offset, blur or spread moves on the element's layout
     /// spring and its colour on the colour spring, so a pressed card's shadow tightens as it
     /// sinks. Under Reduce Motion, and in an instant transaction, the geometry lands at once.
+    /// Translucent fills leave the interior clear; unfilled boxes keep the full rect for glows
+    /// unless [`Self::shadow_outside`] is set.
     pub fn box_shadow(mut self, s: Shadow) -> Self {
         self.vis.cold_mut().shadows.push(s);
+        self
+    }
+
+    /// Clip outer shadows ([`Self::shadow`], [`Self::box_shadow`], [`Self::stuck_shadow`]) to
+    /// outside the border box even when unfilled (`alpha == 0`), matching CSS `box-shadow` (inset
+    /// shadows are unaffected; translucent and dimmed fills already leave the interior clear).
+    /// Honours [`Self::continuous_corners`] with a single clamped corner radius; slanted boxes
+    /// ([`Self::slant`]) do not cut an interior hole.
+    pub fn shadow_outside(mut self) -> Self {
+        self.vis.cold_mut().shadow_outside = true;
         self
     }
 
@@ -330,6 +343,66 @@ impl El {
         let cold = self.vis.cold_mut();
         cold.shape = None;
         cold.shape_builder = Some(Rc::new(crate::el::visual::ShapeBuilder::new(build)));
+        self
+    }
+
+    /// Like [`Self::shape_with`], re-building whenever `(size, scale)` **or** the passive `rev`
+    /// counter changes, and handing back the previously cached, cleared [`Shape`] buffer so
+    /// steady-state updates reuse its operation storage without allocating.
+    ///
+    /// Mutating `rev` is strictly passive: it carries no waker, never schedules a frame, never
+    /// sets `animating`, never dirties the view, and never triggers layout. Quiet/speculative
+    /// idle frame comparisons hold the last painted revision so a pending `rev` bump alone never
+    /// turns an `Unchanged` frame into `Drawn`. On the next real drawn frame, only this leaf
+    /// (its ancestor path and any enclosing [`El::cache`] layer) repaints while sibling subtrees
+    /// stay reused.
+    ///
+    /// Callers must advance `rev` monotonically whenever the underlying data changes (never reuse
+    /// an earlier revision number for different geometry) and must not mutate `rev` from inside
+    /// `build`.
+    pub fn shape_with_rev(
+        mut self,
+        rev: Rc<std::cell::Cell<u64>>,
+        build: impl Fn([f32; 2], f32, Shape) -> Shape + 'static,
+    ) -> Self {
+        let cold = self.vis.cold_mut();
+        cold.shape = None;
+        cold.shape_builder = Some(Rc::new(crate::el::visual::ShapeBuilder::new_rev(rev, build)));
+        self
+    }
+
+    /// Paints a live, thread-safe [`LiveShape`](crate::LiveShape) over the element's fill and
+    /// under any text, updating without rebuilding or laying out the view.
+    ///
+    /// Calling [`LiveShape::set`](crate::LiveShape::set) or
+    /// [`LiveShape::update`](crate::LiveShape::update) (from a
+    /// [`Tx::live_only`](crate::Tx::live_only) handler or any background thread) wakes idle
+    /// windows and overlays, invalidates only this leaf (its ancestor path and any enclosing
+    /// [`El::cache`] layer), and leaves sibling subtrees reused.
+    pub fn live_shape(mut self, shape: &crate::LiveShape) -> Self {
+        let cold = self.vis.cold_mut();
+        cold.shape = None;
+        cold.shape_builder = Some(Rc::new(crate::el::visual::ShapeBuilder::new_live_shape(shape.clone())));
+        self
+    }
+
+    /// Like [`Self::shape_with_rev`], re-building whenever `(size, scale)` **or** `rev` changes
+    /// with a cleared, capacity-recycled [`Shape`] buffer, except **active**: calling
+    /// [`LiveRev::bump`](crate::LiveRev::bump) (from a [`Tx::live_only`](crate::Tx::live_only)
+    /// handler or any background thread) wakes idle windows and overlays instead of holding
+    /// across quiet frames.
+    ///
+    /// Only this leaf (its ancestor path and any enclosing [`El::cache`] layer) repaints while
+    /// sibling subtrees stay reused. Do not call [`LiveRev::bump`](crate::LiveRev::bump) from
+    /// inside `build`.
+    pub fn shape_with_live(
+        mut self,
+        rev: &crate::LiveRev,
+        build: impl Fn([f32; 2], f32, Shape) -> Shape + 'static,
+    ) -> Self {
+        let cold = self.vis.cold_mut();
+        cold.shape = None;
+        cold.shape_builder = Some(Rc::new(crate::el::visual::ShapeBuilder::new_live_rev(rev.clone(), build)));
         self
     }
 
@@ -470,15 +543,30 @@ impl El {
         self
     }
 
+    /// Clamps a soft-clip fade width to `[0.0, 65504.0]`, normalizing `NaN` and `-0.0` to `0.0`.
+    #[inline]
+    fn clamp_clip_fade(w: f32) -> f32 {
+        if w <= 0.0 || w.is_nan() { 0.0 } else { w.min(65504.0) }
+    }
+
+    /// Negated [`Self::clamp_clip_fade`] tagging linear ramps while keeping `0.0` positive.
+    #[inline]
+    fn neg_clip_fade(w: f32) -> f32 {
+        let c = Self::clamp_clip_fade(w);
+        if c == 0.0 { 0.0 } else { -c }
+    }
+
     /// A scroll area's wrapper passes its clip to the viewport, beside which it draws the bar.
-    fn set_clip(&mut self, clip: [f32; 4]) {
-        if self.vis.clip_to_content
+    fn set_clip_with_axes(&mut self, clip: [f32; 4], axes: crate::el::ClipAxes) {
+        let cold = if self.vis.clip_to_content
             && let Some(viewport) = self.children.first_mut()
         {
-            viewport.vis.cold_mut().clip = Some(clip);
+            viewport.vis.cold_mut()
         } else {
-            self.vis.cold_mut().clip = Some(clip);
-        }
+            self.vis.cold_mut()
+        };
+        cold.clip = Some(clip);
+        cold.clip_axes = axes;
     }
 
     /// Clip children to this box with soft gradient edges (never a hard crop).
@@ -490,7 +578,58 @@ impl El {
 
     /// [`El::clip_soft`] in place.
     pub fn set_clip_soft(&mut self, fade: f32) -> &mut Self {
-        self.set_clip([fade; 4]);
+        self.set_clip_with_axes([fade; 4], crate::el::ClipAxes::Both);
+        self
+    }
+
+    /// Clip children strictly horizontally (`left..right`) to this element's presented box while
+    /// inheriting vertical clip bounds from the enclosing ancestor (CSS `overflow-x: clip;
+    /// overflow-y: visible`). Preserves glyph ascenders, descenders, underlines, and focus rings
+    /// without extra vertical padding or offscreen layers on the common path. If this clip cuts
+    /// through an enclosing [`Self::clip_rounded`] / [`Self::clip_corners`] corner square, paint
+    /// isolates a layer to preserve the rounded corner centres (clips strictly inside the central
+    /// strip stay unisolated). Scroll viewports always clip both axes to their viewport rect.
+    #[inline]
+    pub fn clip_x(mut self) -> Self {
+        self.set_clip_with_axes([0.0; 4], crate::el::ClipAxes::X);
+        self
+    }
+
+    /// Clip children strictly horizontally with symmetrical eased soft fade ramps of `width`
+    /// points on both left and right edges while inheriting vertical bounds from the enclosing
+    /// clip. See [`Self::clip_fade_x_edges`] for independent edge widths.
+    #[inline]
+    pub fn clip_fade_x(self, width: f32) -> Self {
+        self.clip_fade_x_edges(width, width)
+    }
+
+    /// Clip children strictly horizontally with independent eased soft fade widths (`left`,
+    /// `right`, in points; mirrors in right-to-left containers) while inheriting vertical bounds
+    /// from the enclosing clip. Non-positive and `NaN` widths produce a crisp anti-aliased edge.
+    #[inline]
+    pub fn clip_fade_x_edges(mut self, left: f32, right: f32) -> Self {
+        self.set_clip_with_axes(
+            [Self::clamp_clip_fade(left), 0.0, Self::clamp_clip_fade(right), 0.0],
+            crate::el::ClipAxes::X,
+        );
+        self
+    }
+
+    /// [`Self::clip_fade_x_edges`] with linear ramps (matching [`Self::clip_fade_linear`]): alpha
+    /// falls linearly from opaque `width` points inside each horizontal edge to transparent at the
+    /// edge, while inheriting vertical bounds from the enclosing clip.
+    #[inline]
+    pub fn clip_fade_x_linear(mut self, left: f32, right: f32) -> Self {
+        self.set_clip_with_axes([Self::neg_clip_fade(left), 0.0, Self::neg_clip_fade(right), 0.0], crate::el::ClipAxes::X);
+        self
+    }
+
+    /// Clip children strictly vertically (`top..bottom`) to this element's presented box while
+    /// inheriting horizontal clip bounds from the enclosing ancestor (CSS `overflow-x: visible;
+    /// overflow-y: clip`). Scroll viewports always clip both axes to their viewport rect.
+    #[inline]
+    pub fn clip_y(mut self) -> Self {
+        self.set_clip_with_axes([0.0; 4], crate::el::ClipAxes::Y);
         self
     }
 
@@ -578,7 +717,7 @@ impl El {
 
     /// Soft clip with a fade width per side (left, top, right, bottom).
     pub fn clip_fade(mut self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
-        self.set_clip([left, top, right, bottom].map(|w| w.clamp(0.0, 65504.0)));
+        self.set_clip_with_axes([left, top, right, bottom].map(Self::clamp_clip_fade), crate::el::ClipAxes::Both);
         self
     }
 
@@ -586,7 +725,74 @@ impl El {
     /// `width` in from each side to nothing at it, rather than easing at both ends. A mask that
     /// runs straight into an edge, such as a transcript fading into the top of a composer.
     pub fn clip_fade_linear(mut self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
-        self.set_clip([left, top, right, bottom].map(|w| -w.clamp(0.0, 65504.0)));
+        self.set_clip_with_axes([left, top, right, bottom].map(Self::neg_clip_fade), crate::el::ClipAxes::Both);
+        self
+    }
+
+    /// Multiplies this element and its entire subtree's premultiplied alpha by a linear gradient
+    /// evaluated over the element's laid-out box.
+    ///
+    /// `angle` is in radians following CSS convention (matching [`Self::linear_gradient`]): `0.0`
+    /// runs bottom-to-top, `FRAC_PI_2` runs left-to-right, and `PI` runs top-to-bottom. Mirrors
+    /// horizontally in right-to-left containers. `stops` are up to 16 `(position, alpha)` pairs in
+    /// `0.0..=1.0` (sorted stably so coincident positions form hard steps). `NaN` stops are skipped,
+    /// infinite positions/alphas clamp to `0.0..=1.0`, and a non-finite `angle`, empty stop list,
+    /// or uniformly opaque (`1.0`) mask is a zero-cost no-op that clears any previous mask without
+    /// allocating an offscreen layer.
+    pub fn mask_linear(mut self, angle: f32, stops: impl AsRef<[(f32, f32)]>) -> Self {
+        self.set_mask_linear(angle, stops);
+        self
+    }
+
+    /// [`El::mask_linear`] in place.
+    pub fn set_mask_linear(&mut self, angle: f32, stops: impl AsRef<[(f32, f32)]>) -> &mut Self {
+        let mask = normalize_alpha_mask_stops(angle, stops.as_ref()).map(Box::new);
+        if mask.is_some() || !self.vis.cold.is_empty() {
+            self.vis.cold_mut().mask = mask;
+        }
+        self
+    }
+
+    /// Fades this element and its subtree horizontally at the start and end edges using normalized
+    /// box fractions in `0.0..=1.0` (e.g. `.mask_fade_x(0.1, 0.1)` for a carousel row). Mirrors in
+    /// right-to-left containers; zero/negative/NaN widths on both sides are a zero-cost no-op.
+    pub fn mask_fade_x(self, start: f32, end: f32) -> Self {
+        match edge_fade_stops(start, end) {
+            Some((stops, len)) => self.mask_linear(std::f32::consts::FRAC_PI_2, &stops[..len]),
+            None => self.clear_mask(),
+        }
+    }
+
+    /// Fades this element and its subtree vertically at the top and bottom edges using normalized
+    /// box fractions in `0.0..=1.0`. Zero/negative/NaN widths on both sides are a zero-cost no-op.
+    pub fn mask_fade_y(self, top: f32, bottom: f32) -> Self {
+        match edge_fade_stops(top, bottom) {
+            Some((stops, len)) => self.mask_linear(std::f32::consts::PI, &stops[..len]),
+            None => self.clear_mask(),
+        }
+    }
+
+    /// Removes any linear alpha mask set by [`Self::mask_linear`], [`Self::mask_fade_x`], or
+    /// [`Self::mask_fade_y`]. No-op without cold allocation when no mask is set.
+    pub fn clear_mask(mut self) -> Self {
+        if let Some(cold) = self.vis.cold.get_mut_if_some() {
+            cold.mask = None;
+        }
+        self
+    }
+
+    /// Applies this element's soft clip fade ramps ([`Self::clip_fade`], [`Self::clip_fade_linear`])
+    /// only while a descendant in its subtree is animating `prop::OFFSET` or `prop::PRESENCE`,
+    /// falling back to a hard rectangular clip at rest.
+    #[doc(hidden)]
+    pub fn clip_fade_while_moving(mut self) -> Self {
+        if self.vis.clip_to_content
+            && let Some(viewport) = self.children.first_mut()
+        {
+            viewport.vis.cold_mut().clip_fade_while_moving = true;
+        } else {
+            self.vis.cold_mut().clip_fade_while_moving = true;
+        }
         self
     }
 }

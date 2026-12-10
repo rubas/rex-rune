@@ -18,6 +18,7 @@ mod drop;
 mod file_dialog;
 mod frame;
 mod full_faces;
+mod fullscreen;
 mod gpu;
 mod handler;
 mod handover;
@@ -28,10 +29,13 @@ mod page;
 mod page_fonts;
 mod pipelines;
 pub(crate) mod platform;
+mod pointer_telemetry;
 mod readback;
 mod recovery;
 mod web_images;
+mod windows;
 pub(crate) use rune_text::segmenter;
+pub(crate) use windows::notify_opened;
 pub use crate::IslandHandle;
 pub use islands::mount_island;
 pub(crate) use islands::{PendingIsland, pending_from_app as pending_island_from_app};
@@ -212,6 +216,7 @@ fn spawn(mut app: PendingApp) -> Result<(), String> {
     for extra in std::mem::take(&mut app.initial_windows) {
         islands.enqueue(extra)?;
     }
+    windows::install_wake(&proxy);
     islands.install_page_host(&proxy);
     page::occupy(quitting(&shared), app.same_tab_router.take());
     let resize_redraw = frame::ResizeRedraw::new(proxy.clone());
@@ -334,12 +339,14 @@ struct Running {
     web_images: web_images::WebImagesSync,
     clipboard: crate::clipboard::Client,
     frame_capture: crate::frame::capture::CaptureClient,
+    in_canvas: windows::WebWindows,
 }
 
 impl Running {
     /// Ends the app: listeners off the page, then the GPU device, which the WebGPU backend
     /// doesn't destroy on drop.
-    fn close(self) {
+    fn close(mut self) {
+        self.in_canvas.shutdown();
         self.shared.set_visible(false);
         let device = self.owns_gpu_device.then(|| self.draw.gpu().map(|side| side.gpu.device.clone())).flatten();
         drop(self);
@@ -481,6 +488,9 @@ impl Browser {
         let on_ready = pending.on_ready.take();
         let on_frame_encoded = pending.on_frame_encoded.take();
         let late_fonts = std::mem::take(&mut pending.late_font_urls);
+        let initial_in_canvas = std::mem::take(&mut pending.initial_in_canvas);
+        let initial_overlays = std::mem::take(&mut pending.initial_overlays);
+        let overlay_defaults = pending.overlay_defaults.clone();
         let scale = window.scale_factor() as f32;
         let document = self.document;
         let max_dim = gpu.as_ref().map_or(frame::CPU_MAX_DIM, |ready| ready.gpu.device.limits().max_texture_dimension_2d.max(1));
@@ -510,7 +520,7 @@ impl Browser {
             (size.width as f32 / scale, size.height as f32 / scale),
             Env::new(dark, scale),
             wake.clone(),
-            live_wake,
+            live_wake.clone(),
         );
         let frame_reports = crate::frame::encoded::FrameReports::with_observability(
             on_frame_encoded,
@@ -551,7 +561,7 @@ impl Browser {
         let mut clipboard = crate::clipboard::Client::default();
         clipboard.connect(wake.clone());
         let mut frame_capture = crate::frame::capture::CaptureClient::default();
-        frame_capture.connect(wake);
+        frame_capture.connect(wake.clone());
         self.shared.set_visible(true);
         let physical = (size.width.clamp(1, max_dim), size.height.clamp(1, max_dim));
         let sync_proxy = self.proxy.clone();
@@ -602,13 +612,25 @@ impl Browser {
         };
         if started_webgl { self.ensure_webgl_watch(); }
         let cursor = crate::cursor::os::OsCursor::new();
-        app.rt_mut().set_touch_hold_policy(web_math::web_touch_hold_policy(input::live_touch_context_menu()));
+        input::configure_runtime_policies(app.rt_mut());
         let input = input::Bridge::new(&window.canvas().unwrap(), Rc::downgrade(&self.running), window.clone(),
             input::Mode { embedded: self.embedded, fit_height, document, test_id_attr: app.rt().test_id_attribute(), automation: app.rt().host.web_automation });
         if keep_awake { input::sync_keep_awake(&input.handle, true); }
         #[cfg(debug_assertions)]
         let _dev_state = dev_state_key.map(|key| dev_state::install(key, Rc::downgrade(&self.running)));
-        *self.running.borrow_mut() = Some(Running { draw, app, shared: self.shared.clone(), input, web_images: Default::default(), clipboard, frame_capture,
+        let in_canvas = windows::WebWindows::new(
+            "main",
+            (physical.0 as f32 / scale, physical.1 as f32 / scale),
+            scale,
+            dark,
+            wake,
+            live_wake,
+            overlay_defaults,
+            true,
+            initial_in_canvas,
+            initial_overlays,
+        );
+        *self.running.borrow_mut() = Some(Running { draw, app, shared: self.shared.clone(), input, web_images: Default::default(), clipboard, frame_capture, in_canvas,
             clock: crate::frame::clock::FrameClock::new(now), suspended: false, full_redraw: true, embedded: self.embedded,
             document, presented: false, cpu_blocked_on_gpu: false, last_presented: None, window_key: "main".into(), owns_gpu_device, band: None, size: physical, on_ready, frame_reports, observability,
             late_fonts, fonts: page_fonts, cursor, #[cfg(debug_assertions)] _dev_state, _menus: menus, shortcuts });

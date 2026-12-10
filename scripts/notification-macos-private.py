@@ -161,7 +161,7 @@ class Run:
 def config(path):
     path.write_text(json.dumps({
         "hosts": [{"label": "notifications", "endpoint": endpoint}],
-        "last_host": endpoint, "sessions": {endpoint: sid}, "font_size": 14,
+        "last_host": endpoint, "sessions": {endpoint: sid}, "font_size": 14, "font_size_unit": "pt",
         "updates": {"check": False},
         "notifications": {"system_notifications": True},
     }))

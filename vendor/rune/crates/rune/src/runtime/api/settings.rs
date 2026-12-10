@@ -26,6 +26,8 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub fn set_window_key(&mut self, key: Option<&str>) { self.core_mut().set_window_key(key); }
 
+    /// Sets the host dark-mode preference reflected in [`Self::env`] and
+    /// [`Cx::system_dark`](crate::Cx::system_dark), marking the view dirty when it changes.
     #[inline(always)]
     pub fn set_system_dark(&mut self, dark: bool) { self.core_mut().set_system_dark(dark); }
 
@@ -162,6 +164,15 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub fn set_tab_visits_controls(&mut self, on: bool) { self.core_mut().set_tab_visits_controls(on); }
 
+    /// Overrides whether menu access-key underline cues are always shown (matching Windows'
+    /// `SPI_GETKEYBOARDCUES` setting). Headless runtimes default to `false`.
+    #[inline(always)]
+    pub fn set_keyboard_cues(&mut self, always_show: bool) { self.core_mut().set_keyboard_cues(always_show); }
+
+    /// Whether menu access-key underline cues are currently visible on this window.
+    #[inline(always)]
+    pub fn keyboard_cues(&self) -> bool { self.core().keyboard_cues() }
+
     /// Whether pop-up and text-field menus route to
     /// [`App::on_popup_menu`](crate::App::on_popup_menu) /
     /// [`App::on_field_menu`](crate::App::on_field_menu) on macOS and Windows too (default `false`).
@@ -172,6 +183,12 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub fn set_in_window_popup_menus(&mut self, enabled: bool) { self.core_mut().set_in_window_popup_menus(enabled); }
 
+    /// Sets [`App::on_popup_menu`](crate::App::on_popup_menu) on this runtime, for hosts that build
+    /// it without an `App` (such as an embedded `LayerHost` drawing pop-up menus in its own layer
+    /// when [`Self::set_in_window_popup_menus`] is enabled).
+    #[inline(always)]
+    pub fn set_on_popup_menu(&mut self, f: Option<fn(&mut S, crate::PopupMenuRequest, &mut Tx)>) { self.hooks.on_popup_menu = f; }
+
     #[inline(always)]
     pub fn set_system_contrast(&mut self, contrast: Option<crate::SystemContrast>) { self.core_mut().set_system_contrast(contrast); }
 
@@ -179,16 +196,64 @@ impl<S: 'static> Runtime<S> {
     pub fn set_system_increased_contrast(&mut self, on: bool) { self.core_mut().set_system_increased_contrast(on); }
 
     #[inline(always)]
+    pub fn system_increased_contrast(&self) -> bool { self.core().system_increased_contrast() }
+
+    #[inline(always)]
     pub fn set_system_reduced_transparency(&mut self, reduced: bool) { self.core_mut().set_system_reduced_transparency(reduced); }
 
     #[inline(always)]
-    pub fn system_reduced_transparency(&self) -> bool { self.core().host.system_reduced_transparency() }
+    pub fn system_reduced_transparency(&self) -> bool { self.core().system_reduced_transparency() }
 
+    /// Sets the host reduced-motion preference, marking the view dirty when it changes.
+    ///
+    /// [`Self::system_reduced_motion`] updates immediately; [`Self::reduced_motion`] and the
+    /// retained animation scene reflect the new effective value on the next committed
+    /// [`Self::frame`] (unless the view overrides it with
+    /// [`Cx::reduced_motion`](crate::Cx::reduced_motion)).
     #[inline(always)]
     pub fn set_system_reduced_motion(&mut self, reduced: bool) { self.core_mut().set_system_reduced_motion(reduced); }
 
+    /// The host reduced-motion preference set via [`Self::set_system_reduced_motion`] (`false` by
+    /// default). Contrast with [`Self::reduced_motion`], which returns the effective committed
+    /// value after any per-commit [`Cx::reduced_motion`](crate::Cx::reduced_motion) override.
     #[inline(always)]
-    pub fn system_reduced_motion(&self) -> bool { self.core().host.system_reduced_motion() }
+    pub fn system_reduced_motion(&self) -> bool { self.core().system_reduced_motion() }
+
+    /// Effective reduced-motion flag from the last commit (`false` by default).
+    ///
+    /// Each commit seeds this from [`Self::system_reduced_motion`], applies any
+    /// [`Cx::reduced_motion`](crate::Cx::reduced_motion) override, and synchronizes the retained
+    /// animation scene. Copy this `bool` out before borrowing `&mut self.state` when both are
+    /// needed in the same scope.
+    ///
+    /// ```
+    /// use rune::{Env, Runtime, el};
+    ///
+    /// let mut rt = Runtime::new((), |_: &(), _| el(), (100.0, 100.0), Env::default());
+    /// rt.set_system_reduced_motion(true);
+    /// rt.frame(0.0);
+    /// assert!(rt.reduced_motion());
+    /// ```
+    #[inline(always)]
+    pub fn reduced_motion(&self) -> bool { self.core().reduced_motion() }
+
+    /// Effective animation clock scale from the last commit (`1.0` by default; `0.0` pauses
+    /// window-clock motion).
+    ///
+    /// Configured from the view via [`Cx::time_scale`](crate::Cx::time_scale), which clamps to
+    /// `0.0..=8.0` and normalizes `NaN` to `1.0`.
+    ///
+    /// ```
+    /// use rune::{Cx, El, Env, Runtime, el};
+    ///
+    /// fn view(_: &(), cx: &mut Cx<()>) -> El { cx.time_scale(0.5); el() }
+    /// let mut rt = Runtime::new((), view, (100.0, 100.0), Env::default());
+    /// assert_eq!(rt.time_scale(), 1.0);
+    /// rt.frame(0.0);
+    /// assert_eq!(rt.time_scale(), 0.5);
+    /// ```
+    #[inline(always)]
+    pub fn time_scale(&self) -> f32 { self.core().time_scale() }
 
     /// Sets the host caret blink `(on, off)` durations in seconds, or `None` when the OS
     /// disables caret blinking (steady caret). Non-positive or non-finite values disable blinking.
@@ -348,6 +413,12 @@ impl<S: 'static> Runtime<S> {
         self.core().script_fallback(script)
     }
 
+    /// Invalidates cached text layouts, memos, and leaf measurements when an external
+    /// [`TextMeasurer`](crate::text::TextMeasurer) changes its metrics (for example cell size or
+    /// zoom), triggering a full rebuild and relayout on the next frame.
+    #[inline(always)]
+    pub fn invalidate_text_measurements(&mut self) { self.core_mut().invalidate_text_measurements(); }
+
     #[inline(always)]
     pub(crate) fn follow_font_families(&mut self) -> bool { self.core_mut().follow_font_families() }
 
@@ -373,6 +444,39 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub fn srgb_blend(&self) -> bool { self.core().srgb_blend() }
 
+    /// Pauses (`true`) or resumes (`false`) every animated raster image (`GIF`, `WebP`, `APNG`)
+    /// drawn in this runtime without rebuilding the view, matching
+    /// [`Tx::set_animated_images_paused`](crate::Tx::set_animated_images_paused) (`false` by
+    /// default).
+    ///
+    /// While paused, visible animated images hold their currently displayed frame with zero
+    /// frame-advance timer wakes or background stream prefetches, and newly inserted animated
+    /// images hold their initial frame. Resuming continues smoothly from each held frame without
+    /// fast-forwarding across the paused interval. Per-view
+    /// [`AnimationControl`](crate::AnimationControl) pause flags remain independent.
+    ///
+    /// ```
+    /// use rune::{Env, Runtime, el};
+    ///
+    /// let mut rt = Runtime::new((), |_: &(), _| el(), (200.0, 120.0), Env::new(true, 1.0));
+    /// assert!(!rt.animated_images_paused());
+    /// rt.set_animated_images_paused(true);
+    /// assert!(rt.animated_images_paused());
+    /// rt.set_animated_images_paused(false);
+    /// assert!(!rt.animated_images_paused());
+    /// ```
+    #[inline(always)]
+    pub fn set_animated_images_paused(&mut self, paused: bool) {
+        self.core_mut().set_animated_images_paused(paused);
+    }
+
+    /// Whether animated raster images drawn in this runtime are currently paused (`false` by
+    /// default).
+    #[inline(always)]
+    pub fn animated_images_paused(&self) -> bool {
+        self.core().animated_images_paused()
+    }
+
     /// Enables or disables a transparent alpha background for this runtime, matching
     /// [`WindowOptions::transparent`](crate::WindowOptions::transparent) (`false` by default).
     ///
@@ -393,6 +497,9 @@ impl<S: 'static> Runtime<S> {
     pub fn set_transparent(&mut self, transparent: bool) { self.core_mut().set_transparent(transparent); }
 
     /// Whether this runtime uses a transparent alpha background (`false` by default).
+    ///
+    /// In compositors that also hold `&mut rt.state`, copy `let transparent = rt.transparent();`
+    /// before taking the mutable borrow on `rt.state` so the borrow checker sees disjoint usage.
     #[inline(always)]
     pub fn transparent(&self) -> bool { self.core().transparent() }
 
@@ -458,5 +565,87 @@ impl<S: 'static> Runtime<S> {
     pub fn font_smoothing(&self) -> crate::FontSmoothing { self.core().font_smoothing() }
 
     #[inline(always)]
+    pub fn set_subpixel_order(&mut self, order: crate::SubpixelOrder) { self.core_mut().set_subpixel_order(order); }
+
+    #[inline(always)]
+    pub fn subpixel_order(&self) -> crate::SubpixelOrder { self.core().subpixel_order() }
+
+    #[inline(always)]
     pub fn clear_color(&self) -> [f32; 4] { self.core().clear_color() }
+
+    /// Overrides the visible unoccluded viewport rectangle `[x, y, width, height]` in logical
+    /// window points reported by [`Cx::visible_viewport`](crate::Cx::visible_viewport) (divided
+    /// by [`Cx::zoom`](crate::Cx::zoom) and clamped to [`Cx::window_size`](crate::Cx::window_size)).
+    /// Negative and non-finite components clamp to `0.0`. Pass `None` to restore automatic
+    /// derivation from the host visual viewport / [`Cx::keyboard_inset`](crate::Cx::keyboard_inset).
+    /// Marks the view dirty only when the value changes and the last commit read a viewport metric.
+    ///
+    /// ```
+    /// # use rune::{Cx, El, Env, Runtime, col, el};
+    /// fn view(_: &(), cx: &mut Cx<()>) -> El {
+    ///     let [_, y, _, h] = cx.visible_viewport();
+    ///     col().child(el().key(if y == 24.0 && h == 362.0 { "ok" } else { "bad" }).size(10.0, 10.0))
+    /// }
+    /// let mut rt = Runtime::new((), view, (390.0, 699.0), Env::default());
+    /// rt.set_visible_viewport(Some([0.0, 24.0, 390.0, 362.0]));
+    /// rt.frame(0.0);
+    /// assert!(rt.find("ok").is_some());
+    /// ```
+    #[inline(always)]
+    pub fn set_visible_viewport(&mut self, rect: Option<[f32; 4]>) {
+        self.core_mut().set_visible_viewport(rect);
+    }
+
+    /// Overrides the stable pre-keyboard layout viewport size `(width, height)` in logical window
+    /// points reported by [`Cx::unoccluded_viewport_size`](crate::Cx::unoccluded_viewport_size)
+    /// (divided by [`Cx::zoom`](crate::Cx::zoom)). Negative and non-finite dimensions clamp to
+    /// `0.0`. Pass `None` to fall back to [`Cx::window_size`](crate::Cx::window_size). Marks the
+    /// view dirty only when the value changes and the last commit read a viewport metric.
+    ///
+    /// ```
+    /// # use rune::{Cx, El, Env, Runtime, col, el};
+    /// fn view(_: &(), cx: &mut Cx<()>) -> El {
+    ///     let (_, h) = cx.unoccluded_viewport_size();
+    ///     col().child(el().key(if h == 844.0 { "stable" } else { "shrunk" }).size(10.0, 10.0))
+    /// }
+    /// let mut rt = Runtime::new((), view, (390.0, 460.0), Env::default());
+    /// rt.set_unoccluded_viewport_size(Some((390.0, 844.0)));
+    /// rt.frame(0.0);
+    /// assert!(rt.find("stable").is_some());
+    /// ```
+    #[inline(always)]
+    pub fn set_unoccluded_viewport_size(&mut self, size: Option<(f32, f32)>) {
+        self.core_mut().set_unoccluded_viewport_size(size);
+    }
+
+    /// Sets whether the host currently shrank the root layout viewport for the software keyboard,
+    /// reported by [`Cx::keyboard_resizes_viewport`](crate::Cx::keyboard_resizes_viewport) (for
+    /// example, simulating Firefox Android or Chrome Android `resizes-content` in headless
+    /// tests). Marks the view dirty only when changed and the last commit read a viewport metric.
+    #[inline(always)]
+    pub fn set_keyboard_resizes_viewport(&mut self, resizes: bool) {
+        self.core_mut().set_keyboard_resizes_viewport(resizes);
+    }
+
+    /// Current Extended Dynamic Range (EDR) headroom of the display hosting this window, matching
+    /// [`Cx::edr_headroom`](crate::Cx::edr_headroom) and
+    /// [`Frame::edr_headroom`](crate::compose::Frame::edr_headroom). Defaults to
+    /// [`EdrHeadroom::SDR`](crate::EdrHeadroom::SDR) (`1.0`) on SDR displays, unsupported
+    /// platforms, and headless runs until set with [`Self::set_edr_headroom`].
+    #[inline(always)]
+    pub fn edr_headroom(&self) -> crate::EdrHeadroom {
+        self.core().edr_headroom()
+    }
+
+    /// Overrides the [`EdrHeadroom`](crate::EdrHeadroom) reported by
+    /// [`Cx::edr_headroom`](crate::Cx::edr_headroom),
+    /// [`Frame::edr_headroom`](crate::compose::Frame::edr_headroom), and [`Self::edr_headroom`]
+    /// (for headless tests or custom embedding hosts). Non-finite and sub-`1.0` values sanitize
+    /// to `1.0`, `potential` clamps to at least `current`, and non-positive or non-finite
+    /// `reference` normalizes to `None`. Marks the view dirty only when changed and the last
+    /// commit read [`Cx::edr_headroom`](crate::Cx::edr_headroom).
+    #[inline(always)]
+    pub fn set_edr_headroom(&mut self, headroom: crate::EdrHeadroom) {
+        self.core_mut().set_edr_headroom(headroom);
+    }
 }

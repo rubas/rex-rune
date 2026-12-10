@@ -23,8 +23,9 @@
 //!   increased-contrast preferences, system accent
 //!   (`Cx::accent`, `Cx::focus_color`) and blend mode (`theme::blends_srgb`, which theme
 //!   colours resolve by) are part of every version, so changing any of them builds
-//!   again. App state the closure reads (a theme, a locale, a selection) must be part of
-//!   `version`. For a text field that's the
+//!   again. So are active [`Provided`](crate::Provided) values (`Cx::provide`), including in
+//!   deferred virtual list rows built under that scope. Other app state (a locale, a selection)
+//!   must be part of `version`. For a text field that's the
 //!   `TextEdit` itself, which hashes its text, selection, composition and focus.
 //! - **`Cx` reads.** `Cx::window_size`, `Cx::layout`, `Cx::layout_with`, `Cx::layout_size`, `Cx::window_layout`,
 //!   `Cx::window_layout_with`, their subtree-scoped `*_in` forms, `Cx::anchor_placement`, `Cx::caret`, `Cx::selection_rects` and `Cx::field_selection_rects` called inside the closure are recorded with
@@ -58,6 +59,7 @@ use crate::runtime::layout_read::LayoutRects;
 
 mod built;
 pub(crate) mod deferred;
+pub(crate) mod provided;
 #[cfg(test)]
 mod deferred_tests;
 #[cfg(test)]
@@ -66,6 +68,16 @@ mod regression_tests;
 mod derived_tests;
 mod reads;
 mod region;
+pub mod retained;
+#[cfg(test)]
+mod retained_regression_tests;
+#[cfg(test)]
+mod retained_tests;
+mod retention;
+#[cfg(test)]
+mod retention_tests;
+#[cfg(test)]
+mod selector_fast_path_tests;
 pub(crate) mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -83,11 +95,24 @@ pub(crate) use reads::read_caret;
 pub(crate) use reads::read_field_selection;
 pub(crate) use reads::read_layout;
 pub(crate) use reads::read_layout_with;
+pub(crate) use reads::{read_edr_headroom, read_popup_open};
+
+#[cfg(test)]
+/// Whether the innermost active memo scope is running a debug stale-`region` verification pass.
+pub(crate) fn is_verifying() -> bool {
+    SCOPES.with_borrow(|scopes| scopes.last().is_some_and(|s| s.verifying))
+}
 pub(crate) use reads::read_selection;
+pub(crate) use reads::read_keyboard_resizes_viewport;
+pub(crate) use reads::read_unoccluded_viewport_size;
+pub(crate) use reads::read_visible_viewport;
 pub(crate) use reads::read_window_size;
 pub(crate) use reads::recording;
 pub(crate) use reads::recording_with;
-use reads::{Read, Seen, dedup_states, note_reads};
+use reads::{DepScratch, Read, Seen, dedup_deps, dedup_states, note_reads};
+
+#[cfg(debug_assertions)]
+pub(crate) use region::{Verification, print_el};
 
 pub use reads::anchor_placement;
 pub use reads::layout;
@@ -103,11 +128,19 @@ pub use reads::window_layout_with;
 pub use region::region;
 pub use region::region_warnings;
 pub use region::region_with;
+pub use retained::RegionSubscription;
+pub use retained::RegionToken;
+pub use retained::RetainedFallbackReason;
+pub use retained::RetainedKey;
+pub use retained::RetainedRegion;
+pub use retained::RetainedStats;
 pub use snapshot::snapshot;
 
 struct Entry {
     id: Rc<str>,
     version: u64,
+    /// Exact chain of active `Provided::id`s when built (no strong refs to values).
+    provided: Option<Rc<provided::IdNode>>,
     built: Rc<Built>,
     key: Option<String>,
     /// The `Cx` and `Tracked` reads its build made, its nested memos' included.
@@ -116,8 +149,12 @@ struct Entry {
     nested: Vec<Rc<str>>,
     /// The view build that last used it.
     pass: u64,
+    /// `0` while live; otherwise the `keep_epoch` when this entry first went unmounted.
+    cold_since: u64,
     /// `0` when built in `view`, else [`virtual_row_tag`] of the `virtual_rows` row that built it.
     virtual_row: u64,
+    /// `0` outside a [`RetainedRegion`], else the owning region's monotonic id.
+    retained_region: u64,
 }
 
 /// One window's cached subtrees.
@@ -132,17 +169,23 @@ pub(crate) struct MemoCache {
     pub(crate) split_scratch: Vec<bool>,
     pub(crate) remount_spine: Vec<bool>,
     pub(crate) remount_old_to_new: Vec<u32>,
-    pub(crate) taken_paths_scratch: Vec<(u32, u32)>,
     pub(crate) path_scratch: String,
     id_scratch: String,
     pure_counts: HashMap<(u64, u64, u64), u32>,
     nested_scratch: Vec<(Rc<str>, u64)>,
+    live_ids_scratch: crate::runtime::HashSet<u64>,
+    cold_evict_scratch: Vec<(u64, u64, Rc<str>)>,
     pub(crate) present_len: usize,
     pass: u64,
+    last_since: u64,
+    keep_epoch: u64,
     pub(crate) hits: u64,
     pub(crate) misses: u64,
+    gauges: retention::MemoGauges,
     #[cfg(test)]
     pub(crate) builds: usize,
+    #[cfg(test)]
+    pub(crate) dep_pull_validations: usize,
 }
 
 impl MemoCache {
@@ -151,51 +194,19 @@ impl MemoCache {
         self.flattened.clear();
         self.flattened_lists.clear();
         self.present_len = 0;
+        self.last_since = 0;
+        self.gauges.clear();
     }
 
     pub(crate) fn has_pixels(&self) -> bool {
         self.entries.values().any(|e| e.built.has_pixels)
     }
 
-    pub(crate) fn rest(&mut self) {
-        fn shrink_vec<T>(v: &mut Vec<T>, floor: usize) {
-            let cap = (v.len().saturating_mul(2)).max(floor);
-            if v.capacity() > cap { v.shrink_to(cap); }
-        }
-        fn shrink_map<K: Eq + std::hash::Hash, V, S: std::hash::BuildHasher>(m: &mut std::collections::HashMap<K, V, S>, floor: usize) {
-            let cap = (m.len().saturating_mul(2)).max(floor);
-            if m.capacity() > cap { m.shrink_to(cap); }
-        }
-        shrink_map(&mut self.entries, 64);
-        shrink_map(&mut self.flattened, 64);
-        shrink_map(&mut self.flattened_lists, 32);
-        self.pending_scratch.clear();
-        self.reused_scratch.clear();
-        self.skip_scratch.clear();
-        self.split_scratch.clear();
-        self.remount_spine.clear();
-        self.remount_old_to_new.clear();
-        self.taken_paths_scratch.clear();
-        self.path_scratch.clear();
-        self.id_scratch.clear();
-        self.pure_counts.clear();
-        self.nested_scratch.clear();
-        shrink_vec(&mut self.pending_scratch, 32);
-        shrink_vec(&mut self.reused_scratch, 32);
-        shrink_vec(&mut self.skip_scratch, 32);
-        shrink_vec(&mut self.split_scratch, 64);
-        shrink_vec(&mut self.remount_spine, 64);
-        shrink_vec(&mut self.remount_old_to_new, 64);
-        shrink_vec(&mut self.taken_paths_scratch, 32);
-        if self.path_scratch.capacity() > 256 { self.path_scratch.shrink_to(256); }
-        if self.id_scratch.capacity() > 256 { self.id_scratch.shrink_to(256); }
-        shrink_map(&mut self.pure_counts, 32);
-        shrink_vec(&mut self.nested_scratch, 32);
-    }
+
 
     /// No memos, counting passes on from this cache's, for a build that must start from scratch.
     pub(crate) fn emptied(&self) -> MemoCache {
-        MemoCache { pass: self.pass, hits: self.hits, misses: self.misses, ..MemoCache::default() }
+        MemoCache { pass: self.pass, keep_epoch: self.keep_epoch, hits: self.hits, misses: self.misses, ..MemoCache::default() }
     }
 
     #[cfg(test)]
@@ -209,45 +220,29 @@ impl MemoCache {
     }
 
     /// Drops the memos whose own id starts with `prefix`, wherever they nest, and those built
-    /// inside them.
+    /// inside them (live and cold entries alike).
     pub(crate) fn evict_prefix(&mut self, prefix: &str) {
         let before = self.entries.len();
         self.entries.retain(|id, _| !(id.starts_with(prefix) || id.match_indices('/').any(|(i, _)| id[i + 1..].starts_with(prefix))));
         if self.entries.len() < before {
-            let live: crate::runtime::HashSet<u64> = self.entries.values().map(|e| e.built.id).collect();
-            self.flattened.retain(|id, _| live.contains(id));
+            self.prune_flattened();
             self.flattened_lists.clear();
-        }
-    }
-
-    /// Drops the memos no build since pass `since` (a [`MemoCache::next_pass`]) used: a commit
-    /// keeps what any of its view builds used.
-    pub(crate) fn keep_since(&mut self, since: u64) {
-        // A commit that didn't build the view used no memos, and drops none.
-        if self.pass < since { return; }
-        let before = self.entries.len();
-        self.entries.retain(|_, e| e.pass >= since);
-        if self.entries.len() < before && !self.flattened.is_empty() {
-            let live: crate::runtime::HashSet<u64> = self.entries.values().map(|e| e.built.id).collect();
-            self.flattened.retain(|id, _| live.contains(id));
+            self.sync_gauges();
         }
     }
 }
 
-impl crate::runtime::RuntimeCore {
-    pub(crate) fn invalidate_memos_by_prefix(&mut self, prefix: &str) {
-        self.commit.evict_memo_prefix(prefix);
-        self.invalidate();
-    }
-}
 
 struct Scope {
     /// Debug comparison can query the environment but never changes cache or dependency state.
     verifying: bool,
     cache: MemoCache,
+    base_env: u64,
     env: u64,
+    provided: Option<Rc<provided::IdNode>>,
     scale: f32,
     virtual_row: u64,
+    retained_region: u64,
     /// The ids of the memos whose closures are running, innermost last.
     path: Vec<Rc<str>>,
     /// The memos each running closure has created so far.
@@ -276,32 +271,123 @@ pub(crate) fn enter(
     srgb_blend: bool,
     chrome: [u32; 6],
     window_size: (f32, f32),
+    viewport_metrics: crate::runtime::ViewportMetrics,
     caret: Option<(String, [f32; 4])>,
     layout: LayoutRects,
 ) -> Guard {
     cache.pass += 1;
     cache.pure_counts.clear();
-    let accent = [accent.accent(env.system_dark), accent.focus(env.system_dark)].map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits));
     let scale = env.scale;
-    // Theme colours resolve per blend mode (`theme::blends_srgb`), so a switch rebuilds memos.
-    // So does a change to what the window's controls take (`Cx::chrome_insets`), to the icon
-    // swap (`text::set_icon_swap_size`), and to overridden languages (`Runtime::set_languages`).
-    let icons = crate::text::icon::swap_state();
-    let env = hash_of(&(env.system_dark, scale.to_bits(), reduced_motion, reduced_transparency, increased_contrast, languages_gen, accent, crate::platform::scroll_bars::scoped(), srgb_blend, chrome, icons));
+    let env = env_hash(
+        env,
+        accent,
+        reduced_motion,
+        reduced_transparency,
+        increased_contrast,
+        languages_gen,
+        srgb_blend,
+        chrome,
+        crate::platform::scroll_bars::scoped(),
+    );
     let scope = Scope {
         verifying: false,
         cache,
+        base_env: env,
         env,
+        provided: None,
         scale,
         virtual_row: 0,
+        retained_region: 0,
         path: Vec::new(),
         nested: Vec::new(),
         reads: Vec::new(),
-        seen: Seen { caret, layout, window_size },
+        seen: Seen { caret, layout, window_size, viewport_metrics },
         replayed: Replayed::default(),
     };
     SCOPES.with_borrow_mut(|s| s.push(scope));
     Guard(true)
+}
+
+/// Computes the exact environment hash mixed into every memo and checked before isolated
+/// [`RetainedRegion`] splices.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn env_hash(
+    env: crate::Env,
+    accent: crate::SystemAccent,
+    reduced_motion: bool,
+    reduced_transparency: bool,
+    increased_contrast: bool,
+    languages_gen: u64,
+    srgb_blend: bool,
+    chrome: [u32; 6],
+    scroll_bars: Option<crate::platform::scroll_bars::SystemScrollBars>,
+) -> u64 {
+    let accent = [
+        accent.accent(env.system_dark),
+        accent.focus(env.system_dark),
+        accent.selection(env.system_dark),
+    ]
+    .map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits));
+    // Theme colours resolve per blend mode (`theme::blends_srgb`), so a switch rebuilds memos.
+    // So does a change to what the window's controls take (`Cx::chrome_insets`), to the icon
+    // swap (`text::set_icon_swap_size`), and to overridden languages (`Runtime::set_languages`).
+    let icons = crate::text::icon::swap_state();
+    hash_of(&(
+        env.system_dark,
+        env.scale.to_bits(),
+        reduced_motion,
+        reduced_transparency,
+        increased_contrast,
+        languages_gen,
+        accent,
+        scroll_bars,
+        srgb_blend,
+        chrome,
+        icons,
+    ))
+}
+
+#[inline]
+pub(crate) fn note_retained_seen() {
+    SCOPES.with_borrow_mut(|scopes| {
+        if let Some(s) = scopes.last_mut().filter(|s| !s.verifying) {
+            s.replayed.retained_seen = true;
+        }
+    });
+}
+
+#[inline]
+pub(crate) fn take_retained_seen() -> bool {
+    SCOPES.with_borrow_mut(|scopes| {
+        scopes
+            .last_mut()
+            .is_some_and(|s| std::mem::take(&mut s.replayed.retained_seen))
+    })
+}
+
+struct RetainedRegionGuard(Option<u64>);
+
+impl Drop for RetainedRegionGuard {
+    fn drop(&mut self) {
+        if let Some(prev) = self.0 {
+            SCOPES.with_borrow_mut(|scopes| {
+                if let Some(s) = scopes.last_mut() {
+                    s.retained_region = prev;
+                }
+            });
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn in_retained_region<R>(region_id: u64, f: impl FnOnce() -> R) -> R {
+    let prev = SCOPES.with_borrow_mut(|scopes| {
+        scopes
+            .last_mut()
+            .map(|s| std::mem::replace(&mut s.retained_region, region_id))
+    });
+    let _reset = RetainedRegionGuard(prev);
+    f()
 }
 
 pub(crate) fn virtual_row_tag(list_path: &str, row_key: &str) -> u64 {
@@ -349,15 +435,18 @@ pub(crate) fn enter_partial(
     srgb_blend: bool,
     chrome: [u32; 6],
     window_size: (f32, f32),
+    viewport_metrics: crate::runtime::ViewportMetrics,
     caret: Option<(String, [f32; 4])>,
     layout: LayoutRects,
 ) -> Guard {
     let next = cache.pass + 1;
     let mut nested = std::mem::take(&mut cache.nested_scratch);
     nested.clear();
+    let live_since = cache.last_since;
     for e in cache.entries.values_mut() {
-        if e.virtual_row == 0 || kept_rows.contains(&e.virtual_row) {
+        if e.pass >= live_since && (e.virtual_row == 0 || kept_rows.contains(&e.virtual_row)) {
             e.pass = next;
+            retention::revive_entry(&mut cache.gauges, e);
             nested.extend(e.nested.iter().map(|id| (id.clone(), e.virtual_row)));
         }
     }
@@ -365,7 +454,47 @@ pub(crate) fn enter_partial(
         keep_nested_rows(&mut cache, &mut nested, next);
     }
     cache.nested_scratch = nested;
-    enter(cache, env, accent, reduced_motion, reduced_transparency, increased_contrast, languages_gen, srgb_blend, chrome, window_size, caret, layout)
+    enter(cache, env, accent, reduced_motion, reduced_transparency, increased_contrast, languages_gen, srgb_blend, chrome, window_size, viewport_metrics, caret, layout)
+}
+
+/// [`enter`] for an isolated [`RetainedRegion`] splice that skips running root `view()` and
+/// rebuilds only regions in `dirty_regions`, preserving every live memo outside those regions
+/// (including live `virtual_rows` memos).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enter_retained(
+    mut cache: MemoCache,
+    dirty_regions: &crate::runtime::HashSet<u64>,
+    env: crate::Env,
+    accent: crate::SystemAccent,
+    reduced_motion: bool,
+    reduced_transparency: bool,
+    increased_contrast: bool,
+    languages_gen: u64,
+    srgb_blend: bool,
+    chrome: [u32; 6],
+    window_size: (f32, f32),
+    viewport_metrics: crate::runtime::ViewportMetrics,
+    caret: Option<(String, [f32; 4])>,
+    layout: LayoutRects,
+) -> Guard {
+    let next = cache.pass + 1;
+    let mut nested = std::mem::take(&mut cache.nested_scratch);
+    nested.clear();
+    let live_since = cache.last_since;
+    for e in cache.entries.values_mut() {
+        if e.pass >= live_since
+            && (e.retained_region == 0 || !dirty_regions.contains(&e.retained_region))
+        {
+            e.pass = next;
+            retention::revive_entry(&mut cache.gauges, e);
+            nested.extend(e.nested.iter().map(|id| (id.clone(), e.virtual_row)));
+        }
+    }
+    if !nested.is_empty() {
+        keep_nested_rows(&mut cache, &mut nested, next);
+    }
+    cache.nested_scratch = nested;
+    enter(cache, env, accent, reduced_motion, reduced_transparency, increased_contrast, languages_gen, srgb_blend, chrome, window_size, viewport_metrics, caret, layout)
 }
 
 /// Ends the view build [`enter`] began; dropped without [`Guard::finish`] (a panicking view),
@@ -388,6 +517,15 @@ impl Drop for Guard {
             SCOPES.with_borrow_mut(|s| s.pop());
         }
     }
+}
+
+/// Strips internal `\0`-prefixed `cached()` path segments so `ElementInfo::memo` only shows public `memo` / `region` paths.
+fn public_memo_id(id: &Rc<str>) -> Rc<str> {
+    if !id.contains('\0') {
+        return id.clone();
+    }
+    let clean: Vec<&str> = id.split('/').filter(|seg| !seg.starts_with('\0')).collect();
+    clean.join("/").into()
 }
 
 pub(crate) fn hash_of(v: &impl Hash) -> u64 {
@@ -469,62 +607,160 @@ pub fn memo_with_hash(id: impl Into<String>, version: u64, build: impl FnOnce() 
     memo_inner(id.into(), version, false, &mut || build.take().expect("memo builds once")())
 }
 
-/// A memo, or with `region` a [`region`]: a region's reads of [`Tracked`](crate::Tracked)
-/// values join its reads. A memo's don't: its version says when it builds again, as it always
-/// has, so a cell that moves every frame (a clock) it reads doesn't rebuild it.
-#[cfg_attr(debug_assertions, track_caller)]
-fn memo_inner(key: String, version: u64, region: bool, build: &mut dyn FnMut() -> El) -> El {
-    enum Step {
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn record_hit_on_entry(
+    e: &mut Entry,
+    gauges: &mut retention::MemoGauges,
+    replayed: &mut Replayed,
+    reads: &mut [Reads],
+    nested_stack: &mut [Vec<Rc<str>>],
+    nested_scratch: &mut Vec<(Rc<str>, u64)>,
+    pass: u64,
+    virtual_row: u64,
+    retained_region: u64,
+) -> (Rc<Built>, Option<String>) {
+    e.pass = pass;
+    retention::revive_entry(gauges, e);
+    e.virtual_row = virtual_row;
+    e.retained_region = retained_region;
+    e.reads.replay_cx(replayed);
+    if e.built.has_retained {
+        replayed.retained_seen = true;
+    }
+    note_reads(reads, &e.reads.cx, &e.reads.states, &e.reads.deps, &e.reads.deferred);
+    if let Some(parent) = nested_stack.last_mut() {
+        parent.push(e.id.clone());
+    }
+    if !e.nested.is_empty() {
+        nested_scratch.extend(e.nested.iter().map(|id| (id.clone(), virtual_row)));
+    }
+    (e.built.clone(), e.key.clone())
+}
+
+fn finish_hit(cache: &mut MemoCache, pass: u64) {
+    cache.hits = cache.hits.wrapping_add(1);
+    if !cache.nested_scratch.is_empty() {
+        let mut scratch = std::mem::take(&mut cache.nested_scratch);
+        keep_nested_rows(cache, &mut scratch, pass);
+        cache.nested_scratch = scratch;
+    }
+}
+
+fn finish_entry_reuse(
+    s: &mut Scope,
+    name: &str,
+    built_id: u64,
+    version: u64,
+    pass: u64,
+) -> Option<(Rc<Built>, Option<String>)> {
+    let e = s.cache.entries.get_mut(name)?;
+    if e.pass == pass
+        || e.built.id != built_id
+        || e.version != version
+        || !provided::ids_eq(&e.provided, &s.provided)
+        || !e.reads.holds_sync(Some(&s.seen))
+    {
+        return None;
+    }
+    let out = record_hit_on_entry(
+        e,
+        &mut s.cache.gauges,
+        &mut s.replayed,
+        &mut s.reads,
+        &mut s.nested,
+        &mut s.cache.nested_scratch,
+        pass,
+        s.virtual_row,
+        s.retained_region,
+    );
+    finish_hit(&mut s.cache, pass);
+    Some(out)
+}
+
+enum MemoStep {
+    Reuse(Rc<Built>),
+    Build { id: Rc<str>, version: u64, store: bool },
+    Plain,
+}
+
+#[inline(never)]
+fn prepare_memo_step(key: &str, raw_version: u64) -> MemoStep {
+    enum RawStep {
         Reuse(Rc<Built>),
+        ValidateDeps { id: Rc<str>, built_id: u64 },
         Build { id: Rc<str>, version: u64, store: bool },
         Plain,
     }
-    let step = SCOPES.with_borrow_mut(|scopes| {
-        let Some(s) = scopes.last_mut().filter(|s| !s.verifying) else { return Step::Plain };
-        let version = hash_of(&(version, s.env));
+    let mut deps = DepScratch::Empty;
+    let raw = SCOPES.with_borrow_mut(|scopes| {
+        let Some(s) = scopes.last_mut().filter(|s| !s.verifying) else { return RawStep::Plain };
+        let version = hash_of(&(raw_version, s.env));
         let name: &str = if let Some(p) = s.path.last() {
             s.cache.id_scratch.clear();
             s.cache.id_scratch.reserve(p.len() + 1 + key.len());
             s.cache.id_scratch.push_str(p);
             s.cache.id_scratch.push('/');
-            s.cache.id_scratch.push_str(&key);
+            s.cache.id_scratch.push_str(key);
+            &s.cache.id_scratch
+        } else if s.retained_region != 0 {
+            // Isolate top-level memo ids inside each `RetainedRegion`; `public_memo_id` strips
+            // the leading `\0r<id>` segment so inspector paths stay clean.
+            use std::fmt::Write;
+            s.cache.id_scratch.clear();
+            write!(s.cache.id_scratch, "\0r{}/{key}", s.retained_region).ok();
             &s.cache.id_scratch
         } else {
-            &key
+            key
         };
         let pass = s.cache.pass;
-        let mut reused = None;
         let mut store = true;
+        let mut validate: Option<(Rc<str>, u64)> = None;
+        let mut reused: Option<Rc<Built>> = None;
         if let Some(e) = s.cache.entries.get_mut(name) {
             if e.pass == pass {
                 store = false;
             } else {
-                report_miss(&key, e.version == version, &e.reads, &s.seen);
-                let hit = e.version == version
-                    && e.reads.holds(Some(&s.seen));
-                if hit {
-                    e.pass = pass;
-                    e.virtual_row = s.virtual_row;
-                    e.reads.replay_cx(&mut s.replayed);
-                    note_reads(&mut s.reads, &e.reads.cx, &e.reads.states, &e.reads.deferred);
-                    if let Some(parent) = s.nested.last_mut() {
-                        parent.push(e.id.clone());
+                let same_provided = provided::ids_eq(&e.provided, &s.provided);
+                report_miss(key, e.version == version, same_provided, &e.reads, &s.seen);
+                if e.version == version && same_provided && e.reads.holds_sync(Some(&s.seen)) {
+                    match e.reads.check_deps_inline() {
+                        crate::tracked::DepsCheck::Hold => {
+                            // Single-lookup, zero-allocation fast path (also handles clean `Selector<T>` deps).
+                            let (built, _) = record_hit_on_entry(
+                                e,
+                                &mut s.cache.gauges,
+                                &mut s.replayed,
+                                &mut s.reads,
+                                &mut s.nested,
+                                &mut s.cache.nested_scratch,
+                                pass,
+                                s.virtual_row,
+                                s.retained_region,
+                            );
+                            reused = Some(built);
+                        }
+                        crate::tracked::DepsCheck::Missed(dep_id, rev) => {
+                            report_miss_selector(key, dep_id, rev);
+                        }
+                        crate::tracked::DepsCheck::NeedsPull => {
+                            e.reads.collect_deps(&mut deps);
+                            validate = Some((e.id.clone(), e.built.id));
+                        }
                     }
-                    if !e.nested.is_empty() {
-                        s.cache.nested_scratch.extend(e.nested.iter().map(|id| (id.clone(), s.virtual_row)));
-                    }
-                    reused = Some(e.built.clone());
                 }
             }
         }
         if let Some(built) = reused {
-            s.cache.hits = s.cache.hits.wrapping_add(1);
-            if !s.cache.nested_scratch.is_empty() {
-                let mut scratch = std::mem::take(&mut s.cache.nested_scratch);
-                keep_nested_rows(&mut s.cache, &mut scratch, pass);
-                s.cache.nested_scratch = scratch;
+            finish_hit(&mut s.cache, pass);
+            return RawStep::Reuse(built);
+        }
+        if let Some((id, built_id)) = validate {
+            #[cfg(test)]
+            {
+                s.cache.dep_pull_validations += 1;
             }
-            return Step::Reuse(built);
+            return RawStep::ValidateDeps { id, built_id };
         }
         let id: Rc<str> = name.into();
         if let Some(parent) = s.nested.last_mut() {
@@ -533,27 +769,67 @@ fn memo_inner(key: String, version: u64, region: bool, build: &mut dyn FnMut() -
         s.path.push(id.clone());
         s.nested.push(Vec::new());
         s.reads.push(Reads::default());
-        Step::Build { id, version, store }
+        RawStep::Build { id, version, store }
     });
-    let (id, version, store) = match step {
-        Step::Reuse(built) => return built.placeholder(Some(key)),
-        Step::Plain => return keyed(build(), key),
-        Step::Build { id, version, store } => (id, version, store),
+    match raw {
+        RawStep::Reuse(built) => MemoStep::Reuse(built),
+        RawStep::Build { id, version, store } => MemoStep::Build { id, version, store },
+        RawStep::Plain => MemoStep::Plain,
+        RawStep::ValidateDeps { id, built_id } => {
+            // Pull-validate `Selector` dependencies outside the `SCOPES` borrow so selector
+            // computations can never collide with TLS memo state.
+            let missed_dep = deps.find_missed();
+            drop(deps);
+            if let Some((dep_id, rev)) = missed_dep {
+                report_miss_selector(key, dep_id, rev);
+            }
+            SCOPES.with_borrow_mut(|scopes| {
+                let Some(s) = scopes.last_mut().filter(|s| !s.verifying) else { return MemoStep::Plain };
+                let version = hash_of(&(raw_version, s.env));
+                let pass = s.cache.pass;
+                if missed_dep.is_none()
+                    && let Some((built, _)) = finish_entry_reuse(s, &id, built_id, version, pass)
+                {
+                    return MemoStep::Reuse(built);
+                }
+                let store = s.cache.entries.get(&id).is_none_or(|e| e.pass != pass);
+                if let Some(parent) = s.nested.last_mut() {
+                    parent.push(id.clone());
+                }
+                s.path.push(id.clone());
+                s.nested.push(Vec::new());
+                s.reads.push(Reads::default());
+                MemoStep::Build { id, version, store }
+            })
+        }
+    }
+}
+
+/// A memo, or with `region` a [`region`]: a region's reads of [`Tracked`](crate::Tracked)
+/// values join its reads. A memo's don't: its version says when it builds again, as it always
+/// has, so a cell that moves every frame (a clock) it reads doesn't rebuild it.
+#[cfg_attr(debug_assertions, track_caller)]
+fn memo_inner(key: String, raw_version: u64, region: bool, build: &mut dyn FnMut() -> El) -> El {
+    let (id, version, store) = match prepare_memo_step(&key, raw_version) {
+        MemoStep::Reuse(built) => return built.placeholder(Some(key)),
+        MemoStep::Plain => return keyed(build(), key),
+        MemoStep::Build { id, version, store } => (id, version, store),
     };
     #[cfg(debug_assertions)]
     if !store {
         crate::tooling::perf_warn::memo_id_reused(&id, std::panic::Location::caller());
     }
-    // A region's `Tracked` reads join its reads; a memo's closure records none of its own (a
-    // region inside it still does, and they reach it as any nested read does).
-    let (el, states) = if region {
+    // A region's `Tracked` and `Selector` reads join its reads; a memo's closure records none of
+    // its own (a region inside it still does, and they reach it as any nested read does).
+    let (el, states, deps) = if region {
         let scope = crate::tracked::ReadScope::new();
         let el = keyed(build(), key);
-        (el, scope.finish())
+        let (states, deps) = scope.finish_generational_with_deps();
+        (el, states, deps)
     } else {
         let _paused = crate::tracked::Paused::new();
         let el = keyed(build(), key);
-        (el, Vec::new())
+        (el, Vec::new(), Vec::new())
     };
     SCOPES.with_borrow_mut(|scopes| {
         let Some(s) = scopes.last_mut() else { return el };
@@ -562,7 +838,9 @@ fn memo_inner(key: String, version: u64, region: bool, build: &mut dyn FnMut() -
         let mut reads = s.reads.pop().unwrap_or_default();
         reads.states.extend(states);
         dedup_states(&mut reads.states);
-        note_reads(&mut s.reads, &reads.cx, &reads.states, &reads.deferred);
+        reads.deps.extend(deps);
+        dedup_deps(&mut reads.deps);
+        note_reads(&mut s.reads, &reads.cx, &reads.states, &reads.deps, &reads.deferred);
         s.cache.misses = s.cache.misses.wrapping_add(1);
         #[cfg(test)]
         {
@@ -571,23 +849,36 @@ fn memo_inner(key: String, version: u64, region: bool, build: &mut dyn FnMut() -
         if !store {
             return el;
         }
-        let (built, key) = Built::new(el, s.scale, region);
+        let (built, key) = Built::new(el, s.scale, region, Some((public_memo_id(&id), version)));
+        if built.has_retained {
+            s.replayed.retained_seen = true;
+        }
         let el = built.placeholder(key.clone());
         let pass = s.cache.pass;
         let virtual_row = s.virtual_row;
+        let retained_region = s.retained_region;
         let entry_id = id.clone();
-        s.cache.entries.insert(id, Entry { id: entry_id, version, built, key, reads, nested, pass, virtual_row });
+        let provided = s.provided.clone();
+        s.cache.insert_entry(id, Entry { id: entry_id, version, provided, built, key, reads, nested, pass, cold_since: 0, virtual_row, retained_region });
         el
     })
 }
 
+fn report_miss_selector(key: &str, selector_id: u64, rev: u64) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| crate::env::var_os("RUNE_REGION_MISS").is_some()) {
+        eprintln!("rune-miss {key} selector {selector_id} r{rev}");
+    }
+}
+
 /// With `RUNE_REGION_MISS` set, prints what made a memo or region build again: the first read
-/// that no longer holds (`state <cell> v<version>` for a [`Tracked`](crate::Tracked) value,
+/// that no longer holds (`state <slot> v<version>` for a [`Tracked`](crate::Tracked) value,
 /// `layout <key>`, `caret <key>`, `selection`), or `version` when its version changed. For
-/// finding what keeps a region rebuilding; `Tracked::id` names the cells.
-fn report_miss(key: &str, same_version: bool, reads: &Reads, seen: &Seen) {
+/// finding what keeps a region rebuilding.
+fn report_miss(key: &str, same_version: bool, same_provided: bool, reads: &Reads, seen: &Seen) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("RUNE_REGION_MISS").is_some()) { return; }
+    if !same_provided { return eprintln!("rune-miss {key} provided"); }
     if !same_version { return eprintln!("rune-miss {key} version"); }
     if let Some(r) = reads.cx.iter().find(|r| !seen.holds(r)) {
         let why = match r {
@@ -597,11 +888,16 @@ fn report_miss(key: &str, same_version: bool, reads: &Reads, seen: &Seen) {
             Read::Selection(_) => "selection".into(),
             Read::FieldSelection(k, _) => format!("field_selection {k}"),
             Read::WindowSize(_) => "window_size".into(),
+            Read::VisibleViewport(_) => "visible_viewport".into(),
+            Read::UnoccludedViewportSize(_) => "unoccluded_viewport_size".into(),
+            Read::KeyboardResizesViewport(_) => "keyboard_resizes_viewport".into(),
+            Read::PopupOpen(..) => "popup_menu_fallback_open".into(),
+            Read::EdrHeadroom(..) => "edr_headroom".into(),
         };
         return eprintln!("rune-miss {key} {why}");
     }
-    if let Some(&(id, v)) = reads.states.iter().find(|&&(id, v)| crate::tracked::version(id) != v) {
-        eprintln!("rune-miss {key} state {id} v{v}");
+    if let Some(&(state_key, v)) = reads.states.iter().find(|&&(k, v)| !crate::tracked::key_holds(k, v)) {
+        eprintln!("rune-miss {key} state {} v{}", crate::tracked::key_slot(state_key), crate::tracked::key_version(v));
     }
 }
 
@@ -663,14 +959,23 @@ pub fn cached(digest: (u64, u64), build: impl FnOnce() -> El) -> El {
     cached_inner(digest, &mut || build.take().expect("cached builds once")())
 }
 
-fn cached_inner((h1, h2): (u64, u64), build: &mut dyn FnMut() -> El) -> El {
-    enum Step {
+enum CachedStep {
+    Reuse(Rc<Built>, Option<String>),
+    Build { id: Rc<str>, version: u64 },
+    Plain,
+}
+
+#[inline(never)]
+fn prepare_cached_step(h1: u64, h2: u64) -> CachedStep {
+    enum RawStep {
         Reuse(Rc<Built>, Option<String>),
+        ValidateDeps { id: Rc<str>, built_id: u64 },
         Build { id: Rc<str>, version: u64 },
         Plain,
     }
-    let step = SCOPES.with_borrow_mut(|scopes| {
-        let Some(s) = scopes.last_mut().filter(|s| !s.verifying) else { return Step::Plain };
+    let mut deps = DepScratch::Empty;
+    let raw = SCOPES.with_borrow_mut(|scopes| {
+        let Some(s) = scopes.last_mut().filter(|s| !s.verifying) else { return RawStep::Plain };
         let occ = *s
             .cache
             .pure_counts
@@ -684,36 +989,51 @@ fn cached_inner((h1, h2): (u64, u64), build: &mut dyn FnMut() -> El) -> El {
             if let Some(p) = s.path.last() {
                 s.cache.id_scratch.push_str(p);
                 s.cache.id_scratch.push('/');
+            } else if s.retained_region != 0 {
+                write!(s.cache.id_scratch, "\0r{}/", s.retained_region).ok();
             }
             write!(s.cache.id_scratch, "\0{}:{h1:016x}:{h2:016x}:{occ}", s.virtual_row).ok();
         }
         let pass = s.cache.pass;
-        let mut reused = None;
+        let mut validate: Option<(Rc<str>, u64)> = None;
+        let mut reused: Option<(Rc<Built>, Option<String>)> = None;
         if let Some(e) = s.cache.entries.get_mut(s.cache.id_scratch.as_str())
             && e.pass != pass
             && e.version == version
-            && e.reads.holds(Some(&s.seen))
+            && provided::ids_eq(&e.provided, &s.provided)
+            && e.reads.holds_sync(Some(&s.seen))
         {
-            e.pass = pass;
-            e.virtual_row = s.virtual_row;
-            e.reads.replay_cx(&mut s.replayed);
-            note_reads(&mut s.reads, &e.reads.cx, &e.reads.states, &e.reads.deferred);
-            if let Some(parent) = s.nested.last_mut() {
-                parent.push(e.id.clone());
+            match e.reads.check_deps_inline() {
+                crate::tracked::DepsCheck::Hold => {
+                    reused = Some(record_hit_on_entry(
+                        e,
+                        &mut s.cache.gauges,
+                        &mut s.replayed,
+                        &mut s.reads,
+                        &mut s.nested,
+                        &mut s.cache.nested_scratch,
+                        pass,
+                        s.virtual_row,
+                        s.retained_region,
+                    ));
+                }
+                crate::tracked::DepsCheck::Missed(..) => {}
+                crate::tracked::DepsCheck::NeedsPull => {
+                    e.reads.collect_deps(&mut deps);
+                    validate = Some((e.id.clone(), e.built.id));
+                }
             }
-            if !e.nested.is_empty() {
-                s.cache.nested_scratch.extend(e.nested.iter().map(|id| (id.clone(), s.virtual_row)));
-            }
-            reused = Some((e.built.clone(), e.key.clone()));
         }
         if let Some((built, key)) = reused {
-            s.cache.hits = s.cache.hits.wrapping_add(1);
-            if !s.cache.nested_scratch.is_empty() {
-                let mut scratch = std::mem::take(&mut s.cache.nested_scratch);
-                keep_nested_rows(&mut s.cache, &mut scratch, pass);
-                s.cache.nested_scratch = scratch;
+            finish_hit(&mut s.cache, pass);
+            return RawStep::Reuse(built, key);
+        }
+        if let Some((id, built_id)) = validate {
+            #[cfg(test)]
+            {
+                s.cache.dep_pull_validations += 1;
             }
-            return Step::Reuse(built, key);
+            return RawStep::ValidateDeps { id, built_id };
         }
         let id: Rc<str> = s.cache.id_scratch.as_str().into();
         if let Some(parent) = s.nested.last_mut() {
@@ -722,12 +1042,39 @@ fn cached_inner((h1, h2): (u64, u64), build: &mut dyn FnMut() -> El) -> El {
         s.path.push(id.clone());
         s.nested.push(Vec::new());
         s.reads.push(Reads::default());
-        Step::Build { id, version }
+        RawStep::Build { id, version }
     });
-    let (id, version) = match step {
-        Step::Reuse(built, key) => return built.placeholder(key),
-        Step::Plain => return build(),
-        Step::Build { id, version } => (id, version),
+    match raw {
+        RawStep::Reuse(built, key) => CachedStep::Reuse(built, key),
+        RawStep::Build { id, version } => CachedStep::Build { id, version },
+        RawStep::Plain => CachedStep::Plain,
+        RawStep::ValidateDeps { id, built_id } => {
+            let deps_ok = deps.find_missed().is_none();
+            drop(deps);
+            SCOPES.with_borrow_mut(|scopes| {
+                let Some(s) = scopes.last_mut().filter(|s| !s.verifying) else { return CachedStep::Plain };
+                let version = hash_of(&(h1, h2, s.env));
+                let pass = s.cache.pass;
+                if deps_ok && let Some((built, key)) = finish_entry_reuse(s, &id, built_id, version, pass) {
+                    return CachedStep::Reuse(built, key);
+                }
+                if let Some(parent) = s.nested.last_mut() {
+                    parent.push(id.clone());
+                }
+                s.path.push(id.clone());
+                s.nested.push(Vec::new());
+                s.reads.push(Reads::default());
+                CachedStep::Build { id, version }
+            })
+        }
+    }
+}
+
+fn cached_inner((h1, h2): (u64, u64), build: &mut dyn FnMut() -> El) -> El {
+    let (id, version) = match prepare_cached_step(h1, h2) {
+        CachedStep::Reuse(built, key) => return built.placeholder(key),
+        CachedStep::Plain => return build(),
+        CachedStep::Build { id, version } => (id, version),
     };
     let el = { let _paused = crate::tracked::Paused::new(); build() };
     SCOPES.with_borrow_mut(|scopes| {
@@ -736,18 +1083,24 @@ fn cached_inner((h1, h2): (u64, u64), build: &mut dyn FnMut() -> El) -> El {
         let nested = s.nested.pop().unwrap_or_default();
         let mut reads = s.reads.pop().unwrap_or_default();
         dedup_states(&mut reads.states);
-        note_reads(&mut s.reads, &reads.cx, &reads.states, &reads.deferred);
+        dedup_deps(&mut reads.deps);
+        note_reads(&mut s.reads, &reads.cx, &reads.states, &reads.deps, &reads.deferred);
         s.cache.misses = s.cache.misses.wrapping_add(1);
         #[cfg(test)]
         {
             s.cache.builds += 1;
         }
-        let (built, key) = Built::new(el, s.scale, false);
+        let (built, key) = Built::new(el, s.scale, false, None);
+        if built.has_retained {
+            s.replayed.retained_seen = true;
+        }
         let el = built.placeholder(key.clone());
         let pass = s.cache.pass;
         let virtual_row = s.virtual_row;
+        let retained_region = s.retained_region;
         let entry_id = id.clone();
-        s.cache.entries.insert(id, Entry { id: entry_id, version, built, key, reads, nested, pass, virtual_row });
+        let provided = s.provided.clone();
+        s.cache.insert_entry(id, Entry { id: entry_id, version, provided, built, key, reads, nested, pass, cold_since: 0, virtual_row, retained_region });
         el
     })
 }
@@ -759,6 +1112,7 @@ fn keep_nested_rows(cache: &mut MemoCache, ids: &mut Vec<(Rc<str>, u64)>, pass: 
             && e.pass != pass
         {
             e.pass = pass;
+            retention::revive_entry(&mut cache.gauges, e);
             e.virtual_row = virtual_row;
             ids.extend(e.nested.iter().map(|nested| (nested.clone(), virtual_row)));
         }
@@ -783,8 +1137,10 @@ pub(crate) fn keep_rows(tags: impl Iterator<Item = u64>) {
         let pass = s.cache.pass;
         let mut nested = std::mem::take(&mut s.cache.nested_scratch);
         nested.clear();
-        for e in s.cache.entries.values_mut().filter(|e| tags.contains(&e.virtual_row)) {
+        let live_since = s.cache.last_since;
+        for e in s.cache.entries.values_mut().filter(|e| e.pass >= live_since && tags.contains(&e.virtual_row)) {
             e.pass = pass;
+            retention::revive_entry(&mut s.cache.gauges, e);
             nested.extend(e.nested.iter().map(|id| (id.clone(), e.virtual_row)));
         }
         keep_nested_rows(&mut s.cache, &mut nested, pass);

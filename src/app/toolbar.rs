@@ -1,10 +1,12 @@
 //! The 52pt bar on the window ground: sidebar toggle, identity chip, tab track, drag space,
-//! Commands, New tab and Settings, a divider, and the window's own buttons where the desktop's
+//! Split workspace (with multi-server workspaces on), Commands, New tab and Settings, a divider, and the window's own buttons where the desktop's
 //! layout puts them (`window_controls.rs`): Close alone at the right unless it says otherwise.
 //! Tooltips name each control's shortcut from the effective keymap (`keycaps.rs`), never from a
 //! literal.
 use super::{
-    activity::{progress_bar, tab_activity, tab_name, tab_programs, tab_progress, tab_word},
+    activity::{
+        progress_bar, tab_activity, tab_name, tab_programs, tab_progress, tab_word_with_working,
+    },
     panel::Intent,
     tab_icons,
     tabs::{muted_mark, number_digits, number_width, tab_number, target_ring},
@@ -80,23 +82,46 @@ fn narrow_bar(s: &Workspace) -> bool {
 
 /// Whether the session's tabs are on a track in the bar.
 fn has_tab_track(s: &Workspace) -> bool {
-    !s.sidebar_tabs()
-        && s.model()
-            .view()
-            .is_some_and(|view| view.windows.iter().any(|tab| tab.window_id.is_some()))
+    !s.shown_pins().is_empty()
+        || !s.sidebar_tabs()
+            && s.model()
+                .view()
+                .is_some_and(|view| view.windows.iter().any(|tab| tab.window_id.is_some()))
 }
 
 /// How far the bar runs past the window with every part at its floor, when the window
-/// buttons a desktop's layout adds take more of it than Close alone does: their width is
-/// reserved first, and the identity chip and then the mode chip give up this much, so no
-/// button leaves the window. Nothing where Close is alone: the floors fit the smallest
-/// window by themselves.
-///
-/// The parts are `toolbar`'s children in order; an absent one takes neither width nor gap.
+/// buttons a desktop's layout adds take more of it than Close alone does, or Split workspace
+/// is drawn: their width is reserved first, and the identity chip and then the mode chip give
+/// up this much, so no button leaves the window. Nothing where Close is alone and multi-server
+/// workspaces are off: the floors fit the smallest window by themselves.
 fn shortfall(s: &Workspace) -> f32 {
-    if window_controls::reserve(s) <= 0. {
+    if window_controls::reserve(s) <= 0. && !s.multi_server_enabled() {
         return 0.;
     }
+    over(s, split_fits(s))
+}
+
+/// What the identity chip and the mode chip can give up between them.
+fn give(s: &Workspace) -> f32 {
+    IDENTITY_MIN - IDENTITY_SQUEEZED
+        + if s.has_mode_chip() {
+            MODE_CHIP_FLOOR - MODE_CHIP_SQUEEZED
+        } else {
+            0.
+        }
+}
+
+/// Split workspace is drawn while multi-server workspaces are on, unless the window buttons
+/// and live chips already take all the bar can give: then it is left to Commands and its
+/// shortcut, as no other button leaves the window for it.
+fn split_fits(s: &Workspace) -> bool {
+    s.multi_server_enabled() && over(s, true) <= give(s)
+}
+
+/// The bar's floors past the window, with or without Split workspace.
+///
+/// The parts are `toolbar`'s children in order; an absent one takes neither width nor gap.
+fn over(s: &Workspace, split: bool) -> f32 {
     let sequence = s.settings.terminal.key_sequence_hints
         && s.bindings.pending_label(s.effective_keymap()).is_some();
     let download = super::downloads_view::chip_label(s).map(|chip| {
@@ -116,7 +141,7 @@ fn shortfall(s: &Workspace) -> f32 {
         s.activity_chip_shown().map(|_| ACTIVITY_CHIP),
         download,
         Some(DRAG_SPACE),
-        Some(3. * 36.),
+        Some(if split { 4. } else { 3. } * 36.),
     ];
     let drawn = parts.iter().flatten();
     let gaps = GAP * (drawn.clone().count() - 1) as f32;
@@ -151,29 +176,53 @@ fn mode_chip_floor(s: &Workspace) -> f32 {
 /// wide as its words. So do the window buttons a desktop's layout adds to Close, once they
 /// leave the bar less room than the smallest window has with Close alone.
 fn bar_is_shared(s: &Workspace) -> bool {
-    s.has_mode_chip()
+    !s.shown_pins().is_empty()
+        || s.has_mode_chip()
         || s.settings.terminal.key_sequence_hints
             && s.bindings.pending_label(s.effective_keymap()).is_some()
         || s.has_waiting_prompt()
         || super::downloads_view::chip_label(s).is_some()
         || window_controls::reserve(s) > 0. && s.bar_room() < SMALLEST_BAR
+        || s.multi_server_enabled() && shortfall(s) > 0.
+}
+
+/// In a workspace: its name, and the focused slot's host and session under it.
+pub(super) fn workspace_identity(s: &Workspace) -> Option<(String, (String, u32))> {
+    let ws = s.open_workspace()?;
+    let model = s.model();
+    let host = &s.settings.hosts[s.active].label;
+    let detail = match model.view().and_then(|v| v.label.clone()) {
+        _ if s.slots.is_empty_canvas() => ("Empty workspace".to_owned(), muted()),
+        _ if !model.connected => (format!("{host} · Reconnecting"), warning()),
+        Some(session) => (format!("{host} · {session}"), muted()),
+        None => (host.clone(), muted()),
+    };
+    Some((ws.name.clone(), detail))
 }
 
 fn identity(s: &Workspace) -> El {
     let floor = identity_floor(s);
     let model = s.model();
     let host = &s.settings.hosts[s.active].label;
-    let session = model
-        .view()
-        .and_then(|v| v.label.clone())
-        .unwrap_or_else(|| "Choose session".into());
+    let workspace = workspace_identity(s);
+    let session = match &workspace {
+        Some((name, _)) => name.clone(),
+        None => model
+            .view()
+            .and_then(|v| v.label.clone())
+            .unwrap_or_else(|| "Choose session".into()),
+    };
     let mut words = col().grow(1.).shrink().min_w(0.).gap(1.).child(
         text(session.clone())
             .font(strong(12.5))
             .color(rgb(ink()))
             .truncate(),
     );
-    if let Some((detail, tone)) = identity_detail(s) {
+    let detail = match workspace {
+        Some((_, detail)) => Some(detail),
+        None => identity_detail(s),
+    };
+    if let Some((detail, tone)) = detail {
         words = words.child(
             text(detail)
                 .key("identity-host")
@@ -202,12 +251,14 @@ fn identity(s: &Workspace) -> El {
             .center_y()
             .hover(tint(0.08))
             .help(format!("{session} · {host} · {}", s.switch_session_help()))
-            .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
+            .on_press(|s: &mut Workspace, tx: &mut Tx| {
                 s.picker(true);
                 tx.blur();
             })
             .on_secondary_press(|s: &mut Workspace, p, _| {
-                if let Some(session) = s.model().selected.clone() {
+                if s.slots.in_workspace() {
+                    s.open_workspace_menu_at("identity");
+                } else if let Some(session) = s.model().selected.clone() {
                     s.session_menu(s.active, session, (p.x, p.y));
                 }
             })
@@ -239,13 +290,16 @@ fn fill_floor(icons: usize, digits: Option<usize>, word: Option<&str>, quiet: bo
 /// would be a sliver of chip.
 pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
     let model = s.model();
+    let pins = s.shown_pins();
+    let session = model.selected.clone().unwrap_or_default();
     let tabs = model
         .view()
-        .is_some_and(|view| view.windows.iter().any(|tab| tab.window_id.is_some()));
-    if !tabs {
+        .filter(|_| !s.sidebar_tabs() || pins.is_empty());
+    if pins.is_empty()
+        && tabs.is_none_or(|view| !view.windows.iter().any(|tab| tab.window_id.is_some()))
+    {
         return el();
     }
-    let session = model.selected.clone().unwrap_or_default();
     let fill = s.settings.interface.tabs_fill_available_space;
     let mut floors = -2.;
     let mut names = row()
@@ -253,7 +307,78 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
         .h(pill)
         .gap(2.)
         .on_layout(|s: &mut Workspace, r| s.tab_strip.content = r[2]);
-    if let Some(view) = model.view() {
+    for (index, pin) in pins.iter().enumerate() {
+        let (label, state, active) = s.pin_presentation(pin);
+        let go = pin.clone();
+        let menu = pin.clone();
+        let title = state.map_or_else(|| label.clone(), |state| format!("{label} · {state}"));
+        let mut item = row()
+            .key(format!("pinned-tab:{index}"))
+            .role("tab")
+            .label(title.clone())
+            .focus_selected(active)
+            .help(title)
+            .radius(8.)
+            .h_full()
+            .px(9.)
+            .min_w(96.)
+            .max_w(188.)
+            .gap(5.)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .preserve_focus_on_press(true)
+            .hover(tint(0.09))
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+                s.perform(Intent::GoPinned(index + 1, go.clone()), tx);
+                tx.blur();
+            })
+            .on_secondary_press(move |s: &mut Workspace, p, _| {
+                s.pin_menu(menu.clone(), (p.x, p.y));
+            })
+            .child(host_dot_on(
+                format!("pinned-dot:{index}"),
+                &pin.endpoint,
+                &pinned_pill_surfaces(),
+                7.,
+            ))
+            .child(
+                text(label.clone())
+                    .key(format!("pinned-label:{index}"))
+                    .font(medium(11.5))
+                    .color(rgb(if active { ink() } else { muted() }))
+                    .truncate()
+                    .help_when_truncated(label)
+                    .shrink(),
+            );
+        if active {
+            item = item.fill(tint(0.11)).border(1., tint(0.13));
+        }
+        if let Some(state) = state {
+            item = item.child(text(state).font(medium(10.)).color(rgb(warning())));
+        }
+        if fill {
+            floors += 98.;
+            item = item.grow(1.);
+        }
+        names = names.child(item);
+    }
+    if let Some(view) = tabs {
+        if !pins.is_empty()
+            && view.windows.iter().any(|w| {
+                w.window_id
+                    .as_deref()
+                    .is_some_and(|id| s.shown_pin_index(s.active, &session, id).is_none())
+            })
+        {
+            names = names.child(
+                el().key("pinned-divider")
+                    .w(1.)
+                    .h(16.)
+                    .self_center()
+                    .fill(tint(0.13)),
+            );
+            floors += 3.;
+        }
         let numbered = s.settings.interface.tab_numbers;
         // The highest number is the tab count, so every tab reserves room for its digits
         // and the fill floor never squeezes the name when 9 tabs become 10.
@@ -262,10 +387,14 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
             let Some(id) = tab.window_id.clone() else {
                 continue;
             };
-            let active = model
-                .selected
-                .as_deref()
-                .is_some_and(|session| model.is_active_window(session, &id));
+            if s.shown_pin_index(s.active, &session, &id).is_some() {
+                continue;
+            }
+            let active = if s.slots.in_workspace() {
+                model.window().and_then(|w| w.window_id.as_ref()) == Some(&id)
+            } else {
+                model.is_active_window(&session, &id)
+            };
             let label = tab_name(model, tab, s.generated_titles());
             let activity = tab_activity(model, tab);
             let icons = tab_icons::icons_of(
@@ -274,8 +403,10 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
             );
             let shown = s.tab_activity_shown(s.active, &id);
             let quiet = s.tab_muted(s.active, &id);
+            let working = shown && model.connected && s.settings.notifications.show_working_in_tabs;
             let word =
-                tab_word(&activity, s.unseen(&id), s.bell_on(s.active, &id)).filter(|_| shown);
+                tab_word_with_working(&activity, s.unseen(&id), s.bell_on(s.active, &id), working)
+                    .filter(|_| shown);
             let (press_id, rename_id, menu_id) = (id.clone(), id.clone(), id.clone());
             let menu_session = session.clone();
             let mut tab_el = row()
@@ -294,7 +425,7 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
                 .cursor(Cursor::Pointer)
                 .preserve_focus_on_press(true)
                 .pointer_buttons([PointerButton::Middle])
-                .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                .on_press(move |s: &mut Workspace, tx: &mut Tx| {
                     // Middle-click closes, behind the same confirmation as Close tab.
                     if tx.button() == PointerButton::Middle {
                         s.perform(Intent::CloseWindow(press_id.clone()), tx);
@@ -303,7 +434,7 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
                         tx.blur();
                     }
                 })
-                .on_double_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                .on_double_press(move |s: &mut Workspace, tx: &mut Tx| {
                     s.perform(Intent::RenameWindow(rename_id.clone()), tx);
                 })
                 .on_secondary_press(move |s: &mut Workspace, p, _| {
@@ -358,6 +489,11 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
             // The label truncates first; the word always stays whole.
             if let Some((word, tone)) = word {
                 let done = word == "Done";
+                let tone = if tone == muted() {
+                    muted_on_pill()
+                } else {
+                    tone
+                };
                 let mut mark = text(word)
                     .key(format!("tab-word:{id}"))
                     .font(medium(11.5))
@@ -470,6 +606,20 @@ pub(super) fn bar_button(
     destructive: bool,
     f: impl Fn(&mut Workspace, &mut Tx) + 'static,
 ) -> El {
+    bar_button_in(key, i, label, help, width, destructive, rgb(muted()), f)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bar_button_in(
+    key: &str,
+    i: &'static rune::Icon,
+    label: &str,
+    help: &str,
+    width: f32,
+    destructive: bool,
+    ink: rune::Color,
+    f: impl Fn(&mut Workspace, &mut Tx) + 'static,
+) -> El {
     let hover = if destructive {
         rgb(danger()).alpha(0.22)
     } else {
@@ -489,7 +639,7 @@ pub(super) fn bar_button(
         .preserve_focus_on_press(true)
         .tab_index(-1)
         .help(help.to_owned())
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             f(s, tx);
             tx.blur();
         })
@@ -504,8 +654,49 @@ pub(super) fn bar_button(
                         .fill(hover)
                         .group_opacity(0., 1.),
                 )
-                .child(glyph(i, 15., rgb(muted()))),
+                .child(glyph(i, 15., ink)),
         )
+}
+
+/// The workspace button's tooltip: what a press opens now.
+pub(super) fn workspace_split_help(s: &Workspace) -> String {
+    if s.slots.in_workspace() {
+        "Workspace layout".to_owned()
+    } else {
+        "Workspaces".to_owned()
+    }
+}
+
+/// A press, like a right-click, opens the workspace menu under the button: the workspaces in
+/// one server's view, the layout in a workspace.
+pub(super) fn workspace_split_press(s: &mut Workspace, _: &mut Tx) {
+    s.open_workspace_split_menu();
+}
+
+/// The workspace button, while multi-server workspaces are on and the bar has room
+/// ([`split_fits`]). Its glyph is lit while a workspace is open.
+fn workspace_split(s: &Workspace) -> Option<El> {
+    if !split_fits(s) {
+        return None;
+    }
+    let ink = rgb(if s.slots.in_workspace() {
+        accent()
+    } else {
+        muted()
+    });
+    Some(
+        bar_button_in(
+            "workspace-split",
+            &SPLIT_RIGHT,
+            "Split workspace",
+            &workspace_split_help(s),
+            36.,
+            false,
+            ink,
+            workspace_split_press,
+        )
+        .on_secondary_press(|s: &mut Workspace, _, _| s.open_workspace_split_menu()),
+    )
 }
 
 /// One chip while a tab out of sight waits on the person, or failing that has errored:
@@ -563,7 +754,7 @@ pub(super) fn download_chip(s: &Workspace) -> Option<El> {
             .hover(tint(0.08))
             .help(format!("{spoken} · click for the list"))
             .on_layout(|s: &mut Workspace, r| s.downloads.chip = r)
-            .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
+            .on_press(|s: &mut Workspace, tx: &mut Tx| {
                 s.open_downloads_from_chip(tx);
                 tx.blur();
             })
@@ -735,6 +926,7 @@ pub fn toolbar(s: &Workspace) -> El {
         .child(
             row()
                 .center_y()
+                .children(workspace_split(s))
                 .child(bar_button(
                     "commands",
                     &COMMAND,

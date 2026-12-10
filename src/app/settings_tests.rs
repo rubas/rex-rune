@@ -666,3 +666,30 @@ fn the_acceptance_scripts_settings_click_lands_on_remote_hosts() {
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
+
+#[test]
+fn working_in_tabs_sits_under_activity_and_needs_it() {
+    let mut rt = settings_at(SettingsSection::Notifications, 1., (1440., 1000.));
+    assert!(has(&rt, "notify-tabs") && has(&rt, "notify-working-tabs"));
+    assert!(!rt.state.settings.notifications.show_working_in_tabs);
+    assert!(
+        rect(&rt, "notify-working-tabs")[1] > rect(&rt, "notify-tabs")[1],
+        "directly under Activity in tabs"
+    );
+    click(&mut rt, "notify-working-tabs");
+    assert!(rt.state.settings.notifications.show_working_in_tabs);
+    assert!(
+        rt.state.settings.notifications.show_in_tabs,
+        "the parent switch is unchanged"
+    );
+
+    // With Activity in tabs off, the dependent switch is disabled and keeps its choice.
+    click(&mut rt, "notify-tabs");
+    assert!(!rt.state.settings.notifications.show_in_tabs);
+    click(&mut rt, "notify-working-tabs");
+    assert!(
+        rt.state.settings.notifications.show_working_in_tabs,
+        "a disabled switch does nothing"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}

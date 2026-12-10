@@ -89,6 +89,7 @@ impl Browser {
                 side.gpu.device.destroy();
                 drop(side);
                 r.app.release_compositor_gpu();
+                r.in_canvas.release_gpu();
                 return false;
             }
             web_math::LossAction::FallbackToCpu { .. } => {}
@@ -177,6 +178,7 @@ impl Browser {
             r.last_presented = None;
             r.draw.enter_terminal_failed();
             r.app.release_compositor_gpu();
+            r.in_canvas.release_gpu();
             r.app.cancel_frame_captures(crate::CaptureError::DeviceLost);
     r.app.cancel_after_presented();
             r.teardown_terminal_input(window.as_ref());
@@ -301,6 +303,11 @@ impl Browser {
                             // made after them is answered once they're built.
                             side.gpu.queue.submit([]);
                             let barrier = gpu::when_done(&side, &self.proxy, Wake::HandoverBuilt);
+                            {
+                                let rt = r.app.rt_mut();
+                                rt.text.atlas.resident_caches.clear();
+                                rt.invalidate();
+                            }
                             let Draw::Cpu { cpu, .. } = std::mem::replace(&mut r.draw, Draw::Moving) else { unreachable!("checked above") };
                             r.draw = Draw::HandingOver {
                                 cpu,

@@ -17,7 +17,14 @@ fn the_default_typography_is_the_cell_it_always_was() {
         let m = metrics_for(size, &Typography::default());
         let plain = metrics(size);
         let advance = rune::text::advance("M", m.style);
-        assert!(m == plain);
+        // The test helper takes points and converts like `Workspace::metrics` does.
+        assert!(
+            plain
+                == metrics_for(
+                    size * crate::app::platform::fonts::PT_TO_PX,
+                    &Typography::default()
+                )
+        );
         let previous = TextStyle::new(size, 400.)
             .lh((size * 1.4).ceil())
             .features(FEATURES)
@@ -37,7 +44,7 @@ fn the_default_typography_is_the_cell_it_always_was() {
 fn line_height_scales_the_rows_and_keeps_the_text_in_the_middle_of_them() {
     let _fonts = rune::text::with_fonts(rune_theme_opencode::FONTS, ("Inter", "Inter"));
     let (plain, tall, short, most) = (
-        metrics(15.),
+        metrics_for(15., &Typography::default()),
         metrics_for(15., &font(|f| f.line_height = 20)),
         metrics_for(15., &font(|f| f.line_height = -20)),
         metrics_for(15., &font(|f| f.line_height = 5000)),
@@ -60,7 +67,7 @@ fn character_spacing_widens_the_cell_and_the_text_runs_alike() {
     let _fonts = rune::text::with_fonts(rune_theme_opencode::FONTS, ("Inter", "Inter"));
     // One character repeated: a headless runtime sets the grid in a proportional font.
     const RUNS: [(&str, f32); 3] = [("M", 1.), ("MMMM", 4.), ("MMMMMMMMMMMMMMMMMMMMMMMMM", 25.)];
-    let plain = metrics(15.);
+    let plain = metrics_for(15., &Typography::default());
     let wide = metrics_for(15., &font(|f| f.spacing = 2));
     let tight = metrics_for(15., &font(|f| f.spacing = -1));
     let tenth = metrics_for(
@@ -71,9 +78,11 @@ fn character_spacing_widens_the_cell_and_the_text_runs_alike() {
         }),
     );
     let runs = RUNS.map(|(text, _)| rune::text::advance(text, wide.style));
-    assert!((wide.cell.0 - plain.cell.0 - 2.).abs() < 1e-4);
+    // Absolute spacing is in points, converted to pixels like the font size.
+    let pt_to_px = crate::app::platform::fonts::PT_TO_PX;
+    assert!((wide.cell.0 - plain.cell.0 - 2. * pt_to_px).abs() < 1e-4);
     assert_eq!(wide.cell.1, plain.cell.1, "rows are as tall as before");
-    assert_eq!(wide.inset, 1., "half before the glyph, half after");
+    assert_eq!(wide.inset, pt_to_px, "half before the glyph, half after");
     // A run of characters advances exactly one cell each, so one text element can hold a
     // whole row and its last character is still in its own cell.
     for ((text, cells), run) in RUNS.into_iter().zip(runs) {
@@ -83,8 +92,8 @@ fn character_spacing_widens_the_cell_and_the_text_runs_alike() {
             wide.cell.0
         );
     }
-    assert!((tight.cell.0 - plain.cell.0 + 1.).abs() < 1e-4);
-    assert_eq!(tight.inset, -0.5);
+    assert!((tight.cell.0 - plain.cell.0 + pt_to_px).abs() < 1e-4);
+    assert_eq!(tight.inset, -0.5 * pt_to_px);
     // In percent, of the font's own character width.
     assert!((tenth.cell.0 - plain.cell.0 * 1.1).abs() < 1e-3);
     // The memoized rows and the fit cache follow the spacing: the style differs.
@@ -307,4 +316,228 @@ fn an_underline_stays_with_its_text_in_a_taller_row() {
     assert_eq!((row, tall_row), (21., 30.));
     assert!((tall - plain - 4.5).abs() <= 0.5, "{plain} then {tall}");
     assert!(tall < tall_row - 4., "not at the row's foot: {tall}");
+}
+
+fn render_rows(rows: Vec<Vec<Cell>>, metrics: Metrics, size: (f32, f32)) -> (Vec<u8>, u32, u32) {
+    let mut rt = crate::app::fonts::test_runtime(
+        Rows { rows, metrics },
+        rows_view,
+        size,
+        Env::new(true, metrics.px),
+    );
+    rt.frame(1. / 60.);
+    let dw = (size.0 * metrics.px).round() as u32;
+    let dh = (size.1 * metrics.px).round() as u32;
+    let mut buf = vec![0u8; (dw * dh * 4) as usize];
+    let scene = rune::render::cpu_boot::Scene::new(
+        &rt.instances,
+        &rt.text.atlas,
+        &rt.images,
+        (dw, dh),
+        [0.0; 4],
+    );
+    rune::render::cpu_boot::paint(
+        &scene,
+        &mut rune::render::cpu_boot::Target::new(&mut buf, dw, dh),
+        1,
+    )
+    .expect("cpu_boot paints terminal rows");
+    (buf, dw, dh)
+}
+
+fn ink_y_bounds(buf: &[u8], dw: u32, dh: u32, x0: u32, x1: u32) -> Option<(u32, u32)> {
+    let (mut top, mut bot) = (u32::MAX, 0u32);
+    for y in 0..dh {
+        for x in x0..x1.min(dw) {
+            let a = buf[((y * dw + x) * 4 + 3) as usize];
+            if a > 0 {
+                top = top.min(y);
+                bot = bot.max(y);
+            }
+        }
+    }
+    (top <= bot).then_some((top, bot))
+}
+
+#[test]
+fn powerline_range_is_covered_by_sprites() {
+    for cp in 0xe0b0..=0xe0bf {
+        let ch = char::from_u32(cp).unwrap();
+        assert!(
+            Sprite::of(ch).is_some(),
+            "U+{cp:04X} should be drawn as a sprite"
+        );
+    }
+    for ch in ['\u{e0a0}', '\u{e0af}', '\u{e0c0}'] {
+        assert!(
+            Sprite::of(ch).is_none(),
+            "U+{:04X} should stay a font glyph",
+            ch as u32
+        );
+    }
+    // The line dividers keep Ghostty's directions: the lower-left and upper-right
+    // triangles' lines fall, the lower-right and upper-left ones rise.
+    for ch in ['\u{e0b9}', '\u{e0bf}'] {
+        assert!(
+            matches!(
+                Sprite::of(ch),
+                Some(Sprite::Diagonal {
+                    rising: false,
+                    falling: true
+                })
+            ),
+            "U+{:04X} should fall",
+            ch as u32
+        );
+    }
+    for ch in ['\u{e0bb}', '\u{e0bd}'] {
+        assert!(
+            matches!(
+                Sprite::of(ch),
+                Some(Sprite::Diagonal {
+                    rising: true,
+                    falling: false
+                })
+            ),
+            "U+{:04X} should rise",
+            ch as u32
+        );
+    }
+}
+
+fn blank_cell() -> Cell {
+    Cell {
+        explicit_bg: false,
+        text: " ".into(),
+        spacer_tail: false,
+        fg: 0xffffff,
+        bg: 0,
+        underline_color: None,
+        style: Default::default(),
+        link: None,
+    }
+}
+
+#[test]
+fn powerline_capsules_match_adjacent_background_edges() {
+    let _fonts = rune::text::with_fonts(rune_theme_opencode::FONTS, ("Inter", "ui-monospace"));
+    let cap = |ch: char| Cell {
+        text: ch.to_string(),
+        ..blank_cell()
+    };
+    let body = || Cell {
+        explicit_bg: true,
+        bg: 0xffffff,
+        ..blank_cell()
+    };
+    let empty_row = vec![blank_cell(); 6];
+    let pill_row = vec![
+        blank_cell(),
+        cap('\u{e0b6}'),
+        body(),
+        body(),
+        cap('\u{e0b4}'),
+        blank_cell(),
+    ];
+
+    for line_height in [0, 20, -10] {
+        let base = metrics_for(15., &font(|f| f.line_height = line_height));
+        for (px, cw) in [
+            (1., base.cell.0),
+            (1.25, base.cell.0),
+            (1.5, base.cell.0),
+            (2., base.cell.0),
+            (2., 10.875),
+        ] {
+            let m = Metrics {
+                cell: (cw, base.cell.1),
+                px,
+                ..base
+            };
+            let (buf, dw, dh) = render_rows(
+                vec![empty_row.clone(), pill_row.clone(), empty_row.clone()],
+                m,
+                (160., 120.),
+            );
+            let col_x = |c: usize| (c as f32 * cw * px).round() as u32;
+            let (c1, c2, c4, c5) = (col_x(1), col_x(2), col_x(4), col_x(5));
+
+            let body_y = ink_y_bounds(&buf, dw, dh, c2, c4).expect("pill body draws");
+            let left_cap_y = ink_y_bounds(&buf, dw, dh, c1, c2).expect("left cap draws");
+            let right_cap_y = ink_y_bounds(&buf, dw, dh, c4, c5).expect("right cap draws");
+
+            assert_eq!(
+                left_cap_y, body_y,
+                "U+E0B6 vertical bounds differ at lh={line_height}, px={px}, cw={cw}"
+            );
+            assert_eq!(
+                right_cap_y, body_y,
+                "U+E0B4 vertical bounds differ at lh={line_height}, px={px}, cw={cw}"
+            );
+
+            // The joining pixel columns on both sides of the pill must be solid across the
+            // full vertical span, with no seam between cap and body.
+            let mid_y = (body_y.0 + body_y.1) / 2;
+            for x in [c2 - 1, c2, c4 - 1, c4] {
+                let a = buf[((mid_y * dw + x) * 4 + 3) as usize];
+                assert_eq!(
+                    a, 255,
+                    "seam at x={x} (c2={c2}, c4={c4}) for lh={line_height}, px={px}, cw={cw}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn powerline_separators_stay_within_their_row_and_solid_ones_reach_both_edges() {
+    let _fonts = rune::text::with_fonts(rune_theme_opencode::FONTS, ("Inter", "ui-monospace"));
+    let base = metrics_for(15., &font(|f| f.line_height = 20));
+    let m = Metrics { px: 2., ..base };
+    let row_top = (m.cell.1 * m.px).round() as u32;
+    let row_bot = (2. * m.cell.1 * m.px).round() as u32 - 1;
+    let col_x = |c: usize| (c as f32 * m.cell.0 * m.px).round() as u32;
+    let (c1, c2) = (col_x(1), col_x(2));
+
+    let solid = [
+        '\u{e0b0}', '\u{e0b2}', '\u{e0b4}', '\u{e0b6}', '\u{e0b8}', '\u{e0ba}', '\u{e0bc}',
+        '\u{e0be}',
+    ];
+    let thin = ['\u{e0b1}', '\u{e0b3}', '\u{e0b5}', '\u{e0b7}'];
+
+    for ch in solid.into_iter().chain(thin) {
+        let empty = vec![blank_cell(); 4];
+        let mid = vec![
+            blank_cell(),
+            Cell {
+                text: ch.to_string(),
+                ..blank_cell()
+            },
+            blank_cell(),
+            blank_cell(),
+        ];
+        let (buf, dw, dh) = render_rows(vec![empty.clone(), mid, empty], m, (120., 120.));
+        let (top, bot) = ink_y_bounds(&buf, dw, dh, 0, dw)
+            .unwrap_or_else(|| panic!("U+{:04X} drew nothing", ch as u32));
+        assert!(
+            top >= row_top && bot <= row_bot,
+            "U+{:04X} leaked outside row [{row_top}..={row_bot}]: got [{top}..={bot}]",
+            ch as u32
+        );
+        if solid.contains(&ch) {
+            assert_eq!(
+                (top, bot),
+                (row_top, row_bot),
+                "solid U+{:04X} must reach both row edges",
+                ch as u32
+            );
+        }
+        // Thin and solid Powerline sprites must not leak horizontally into adjacent columns.
+        assert!(
+            ink_y_bounds(&buf, dw, dh, 0, c1).is_none()
+                && ink_y_bounds(&buf, dw, dh, c2, dw).is_none(),
+            "U+{:04X} leaked horizontally outside [{c1}..{c2})",
+            ch as u32
+        );
+    }
 }

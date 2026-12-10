@@ -1,12 +1,59 @@
 use std::ops::Range;
 
-use super::plan::Disposition;
+use super::plan::{Disposition, Planned};
 use super::*;
+
+impl Layers {
+    /// Summarizes how the `Kind::Layer` starting at instance index `begin` writes into its
+    /// enclosing pass, for `backdrop_blur` batch dependency planning.
+    pub(in crate::render) fn layer_step_at(&self, begin: u32) -> Option<backdrop_blur::LayerStep> {
+        let index = self.plan.binary_search_by_key(&begin, |l| l.begin).ok()?;
+        let l = self.plan[index];
+        if l.end < begin { return None; }
+        let disposition = self.planner.dispositions.get(index).copied().unwrap_or(Disposition::Skip);
+        match disposition {
+            Disposition::Skip => Some(backdrop_blur::LayerStep::Skip { end: l.end }),
+            Disposition::Inline => Some(backdrop_blur::LayerStep::Inline),
+            Disposition::Render { rect, .. } | Disposition::Cached { rect, .. } | Disposition::Tiled { rect } => {
+                let has_backing = if matches!(disposition, Disposition::Tiled { .. }) {
+                    self.tiled.get(index).is_some_and(|al| !al.tiles.is_empty())
+                } else {
+                    self.targets.get(index).and_then(Option::as_ref).is_some()
+                };
+                if !has_backing {
+                    return Some(backdrop_blur::LayerStep::Skip { end: l.end });
+                }
+                let grow = shader_consts::GROW_FLAT;
+                let rx = l.motion_blur_reach[0];
+                let ry = l.motion_blur_reach[1];
+                let raw = [rect[0] - grow - rx, rect[1] - grow - ry, rect[0] + rect[2] + grow + rx, rect[1] + rect[3] + grow + ry];
+                let turned = match l.turn {
+                    Some(lt) => lt.forward_bounds(raw),
+                    None => raw,
+                };
+                if !turned.iter().all(|v| v.is_finite()) || !l.clip.iter().all(|v| v.is_finite()) {
+                    return Some(backdrop_blur::LayerStep::Barrier);
+                }
+                let bounds = [
+                    turned[0].max(l.clip[0] - 1.0),
+                    turned[1].max(l.clip[1] - 1.0),
+                    turned[2].min(l.clip[2] + 1.0),
+                    turned[3].min(l.clip[3] + 1.0),
+                ];
+                if bounds[2] <= bounds[0] || bounds[3] <= bounds[1] {
+                    Some(backdrop_blur::LayerStep::Skip { end: l.end })
+                } else {
+                    Some(backdrop_blur::LayerStep::Composite { end: l.end, bounds })
+                }
+            }
+        }
+    }
+}
 
 impl Renderer {
     /// Encode isolated scopes before opening a compositor render pass that calls `draw_range`.
-    /// `draw`/`draw_timed` do this automatically. Contents are redrawn each presentation so GPU
-    /// springs and newly latched native surfaces stay live; textures, not content, are pooled.
+    /// `draw`/`draw_timed` do this automatically. Contents are redrawn each presentation so newly
+    /// latched native surfaces stay live; textures, not content, are pooled.
     pub fn encode_layers(&self, encoder: &mut wgpu::CommandEncoder) {
         self.encode_layers_timed(encoder, None, &mut |_, _| {});
     }
@@ -41,7 +88,7 @@ impl Renderer {
             let l = self.layers.plan[index];
             let disposition = self.layers.planner.dispositions.get(index).copied().unwrap_or(Disposition::Skip);
             match disposition {
-                Disposition::Skip | Disposition::Cached { .. } => return None,
+                Disposition::Skip | Disposition::Cached { .. } | Disposition::Tiled { .. } => return None,
                 Disposition::Render { .. } => {
                     if self.layers.targets[index].is_some() {
                         return Some((Some(index), clip));
@@ -62,6 +109,14 @@ impl Renderer {
         Some((None, clip))
     }
 
+    /// Whether `target` (an isolated layer pass) runs an `El::shader` pass on its contents.
+    pub(in crate::render) fn layer_has_shader(&self, target: Option<usize>) -> bool {
+        target.is_some_and(|p| {
+            self.layers.plan.get(p).is_some_and(|l| l.shader.is_some())
+                || self.layers.targets.get(p).and_then(Option::as_ref).is_some_and(|t| t.shader.as_ref().is_some_and(|s| s.active()))
+        })
+    }
+
     /// Origin and size of a pass's target: a layer's bounds, or the frame viewport.
     pub(in crate::render) fn target_frame(&self, target: Option<usize>) -> ([f32; 2], [u32; 2]) {
         match target {
@@ -79,6 +134,31 @@ impl Renderer {
         let mut first = true;
         for (index, l) in self.layers.plan.iter().enumerate().rev() {
             let disposition = self.layers.planner.dispositions.get(index).copied().unwrap_or(Disposition::Skip);
+            if matches!(disposition, Disposition::Tiled { .. }) {
+                let Some(al) = self.layers.tiled.get(index) else { continue };
+                for tile in &al.tiles {
+                    if !tile.needs_render { continue; }
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("tiled cache"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &tile.target.view, depth_slice: None, resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                        })], depth_stencil_attachment: None,
+                        timestamp_writes: if first { timestamps.map(|t| wgpu::RenderPassTimestampWrites {
+                            query_set: t.query_set, beginning_of_pass_write_index: t.beginning_of_pass_write_index,
+                            end_of_pass_write_index: None,
+                        }) } else { None },
+                        occlusion_query_set: None, multiview_mask: None,
+                    });
+                    first = false;
+                    pass.set_viewport(0.0, 0.0, tile.rect[2], tile.rect[3], 0.0, 1.0);
+                    self.draw_tile_range(
+                        &mut pass, self.layer_format(), l.begin + 1..l.end, index, &tile.target,
+                        [tile.rect[0], tile.rect[1]], [tile.rect[2] as u32, tile.rect[3] as u32], None,
+                    );
+                }
+                continue;
+            }
             if !matches!(disposition, Disposition::Render { .. }) { continue; }
             let Some(target) = &self.layers.targets[index] else { continue };
             let rect = disposition.rect();
@@ -98,7 +178,7 @@ impl Renderer {
             first = false;
             pass.set_viewport(0.0, 0.0, rect[2], rect[3], 0.0, 1.0);
             let mut active = ActivePass::owned(pass, encoder, draw_view);
-            self.draw_layer_range(&mut active, FORMAT, l.begin + 1..l.end, Some(index), hook);
+            self.draw_layer_range(&mut active, self.layer_format(), l.begin + 1..l.end, Some(index), hook);
             drop(active);
             if let Some(shader) = target.shader.as_ref().filter(|s| s.active()) {
                 self.layers.element_shaders.as_ref().unwrap().encode(encoder, shader, &target.view);
@@ -117,14 +197,56 @@ impl Renderer {
             self.draw_plain(pass, format, cursor..l.begin, target, true, hook);
             let disposition = self.layers.planner.dispositions.get(index).copied().unwrap_or(Disposition::Skip);
             if let (Disposition::Render { .. } | Disposition::Cached { .. }, Some(t)) = (disposition, &self.layers.targets[index]) {
+                let blend_mode = if !l.blend_mode.is_normal() {
+                    l.blend_mode
+                } else {
+                    BlendMode::from(self.layer_blend(target))
+                };
+                if let Some(mb_idx) = l.motion_blur {
+                    self.draw_motion_blur_layer(pass, format, blend_mode, t, mb_idx);
+                } else if let Some(mask_idx) = l.mask {
+                    self.draw_masked_layer(pass, format, blend_mode, t, mask_idx);
+                } else if matches!(l.turn, Some(LayerTransform::Affine(_) | LayerTransform::Perspective(_))) {
+                    if let Some(pipeline) = self.layers.affine.as_ref().and_then(|a| a.get(format, blend_mode)) {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &t.composite, &[]);
+                        pass.set_vertex_buffer(0, t.quad.slice(..));
+                        pass.draw(0..4, 0..1);
+                    } else {
+                        debug_assert!(false, "prepared affine layer composite pipeline");
+                    }
+                } else if !l.blend_mode.is_normal() {
+                    if let Some((_, _, pipeline)) = self.layers.blend_pipelines.iter().find(|(f, m, _)| *f == format && *m == blend_mode) {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &t.composite, &[]);
+                        pass.set_vertex_buffer(0, t.quad.slice(..));
+                        pass.draw(0..4, 0..1);
+                    } else {
+                        debug_assert!(false, "prepared blend mode layer composite pipeline");
+                    }
+                } else {
+                    let pipeline = if self.layer_blend(target) == Blend::PlusLighter {
+                        &self.layers.additive.as_ref().expect("prepared dissolve").1
+                    } else { &self.layers.pipelines.iter().find(|(f, _)| *f == format).expect("Renderer::add_format first").1 };
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &t.composite, &[]);
+                    pass.set_vertex_buffer(0, t.quad.slice(..));
+                    pass.draw(0..4, 0..1);
+                }
+            } else if let (Disposition::Tiled { .. }, Some(al)) = (disposition, self.layers.tiled.get(index))
+                && !al.tiles.is_empty()
+            {
                 let pipeline = if self.layer_blend(target) == Blend::PlusLighter {
                     &self.layers.additive.as_ref().expect("prepared dissolve").1
-                } else { &self.layers.pipelines.iter().find(|(f, _)| *f == format).expect("Renderer::add_format first").1 };
+                } else {
+                    &self.layers.pipelines.iter().find(|(f, _)| *f == format).expect("Renderer::add_format first").1
+                };
                 pass.set_pipeline(pipeline);
-                if let Some(properties) = &self.springs { pass.set_bind_group(1, &properties.group, &[]); }
-                pass.set_bind_group(0, &t.composite, &[]);
-                pass.set_vertex_buffer(0, t.quad.slice(..));
-                pass.draw(0..4, 0..1);
+                for tile in &al.tiles {
+                    pass.set_bind_group(0, &tile.target.composite, &[]);
+                    pass.set_vertex_buffer(0, tile.target.quad.slice(..));
+                    pass.draw(0..4, 0..1);
+                }
             } else if disposition == Disposition::Inline {
                 // An opaque group that needs no target, or any group while layers can't isolate
                 // (`breaker`).
@@ -151,6 +273,84 @@ impl Renderer {
         }
         let include_end = range.end == self.count || self.layers.plan.iter().any(|l| l.end == range.end);
         self.draw_plain(pass, format, cursor..range.end, target, include_end, hook);
+    }
+
+    /// Ensures lazy fixed-function composite pipelines exist for every non-`Normal` [`BlendMode`]
+    /// used by visible standard layers this frame, across all active target formats.
+    pub(super) fn ensure_blend_mode_pipelines(&mut self, device: &wgpu::Device) {
+        let mut modes: Vec<BlendMode> = Vec::new();
+        for l in &self.layers.plan {
+            if l.planned == Planned::Hidden || l.blend_mode.is_normal() {
+                continue;
+            }
+            if l.mask.is_some() || l.motion_blur.is_some() || matches!(l.turn, Some(LayerTransform::Affine(_) | LayerTransform::Perspective(_))) {
+                continue;
+            }
+            if !modes.contains(&l.blend_mode) {
+                modes.push(l.blend_mode);
+            }
+        }
+        if modes.is_empty() {
+            return;
+        }
+        let mut formats: Vec<wgpu::TextureFormat> =
+            Vec::with_capacity(2 + self.layers.explicit_formats.len() + self.extra.len());
+        for fmt in [self.format, self.layer_format()]
+            .into_iter()
+            .chain(self.layers.explicit_formats.iter().copied())
+            .chain(self.extra.iter().map(|&(f, _)| f))
+        {
+            if !formats.contains(&fmt) {
+                formats.push(fmt);
+            }
+        }
+        for mode in modes {
+            for &fmt in &formats {
+                self.ensure_blend_mode_pipeline(device, fmt, mode);
+            }
+        }
+    }
+
+    /// Ensures any already-compiled [`BlendMode`] composite pipelines also exist for `format`.
+    pub(super) fn ensure_blend_modes_for_format(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let mut modes: Vec<BlendMode> = Vec::new();
+        for &(_, mode, _) in &self.layers.blend_pipelines {
+            if !modes.contains(&mode) {
+                modes.push(mode);
+            }
+        }
+        for mode in modes {
+            self.ensure_blend_mode_pipeline(device, format, mode);
+        }
+    }
+
+    fn ensure_blend_mode_pipeline(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, mode: BlendMode) {
+        if self.layers.blend_pipelines.iter().any(|(f, m, _)| *f == format && *m == mode) {
+            return;
+        }
+        let blend = blend_mode_state(mode);
+        let layout = &self.layout;
+        let make = |s: &dxbc::Shaders| Self::pipeline_with(device, layout, s, format, "vs", "layer blend", blend);
+        let pipeline = if let Some(s) = self.shader.as_ref() {
+            make(s)
+        } else {
+            let device_cache = (format != wgpu::TextureFormat::Rgba8Snorm)
+                .then(|| super::super::pipelines::cache::for_device(device))
+                .flatten();
+            if let Some(s) = device_cache.as_ref().and_then(|c| c.get_uber(self.uber_key)).and_then(|u| u.shader) {
+                let p = make(&s);
+                self.shader = Some(s);
+                p
+            } else {
+                let (rebuilt, p) = Self::compile_uber_for_key(device, self.uber_key, make);
+                if let Some(c) = &device_cache {
+                    c.set_uber_shader(self.uber_key, rebuilt.clone());
+                }
+                self.shader = Some(rebuilt);
+                p
+            }
+        };
+        self.layers.blend_pipelines.push((format, mode, pipeline));
     }
 
     pub(in crate::render) fn validate_layer_range(&self, range: &Range<u32>) {

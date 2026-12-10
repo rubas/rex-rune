@@ -63,8 +63,9 @@ fn isolated_layers_match_scalar_overlap_crossfade_and_nesting() {
     renderer.prepare(&gpu.device, &gpu.queue, &mut atlas, &instances, (32, 16));
     let out = pixels(&gpu, &renderer, &target);
     for x in [6, 16, 26] { near(&out[(8 * 32 + x) * 4..(8 * 32 + x + 1) * 4], rgba([0.5; 4])); }
+    assert_eq!(renderer.layer_format(), wgpu::TextureFormat::Rgba8UnormSrgb);
     assert_eq!(renderer.layer_stats().targets, 1);
-    assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 8, "minimum bucket");
+    assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 4, "minimum bucket");
     let allocations = renderer.layer_stats().allocations;
 
     // Two opaque states, each with internal overlap. Source-over crossfade is B(1-t) over
@@ -89,7 +90,7 @@ fn isolated_layers_match_scalar_overlap_crossfade_and_nesting() {
     instances = group(bounds, 0.5, [1.0; 4]);
     for i in &mut instances[..3] { i.clip = [8.0, 5.0, 24.0, 11.0]; }
     renderer.prepare(&gpu.device, &gpu.queue, &mut atlas, &instances, (32, 16));
-    assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 8, "clip uses the minimum bucket");
+    assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 4, "clip uses the minimum bucket");
     assert_eq!(renderer.layers.planner.dispositions[0].rect(), [8.0, 5.0, 16.0, 6.0]);
     let out = pixels(&gpu, &renderer, &target);
     near(&out[(8 * 32 + 6) * 4..(8 * 32 + 7) * 4], [0; 4]);
@@ -169,7 +170,9 @@ fn dissolve_keeps_opaque_coverage_and_isolates_each_state() {
         let want = [((1.0-t)*255.0).round() as u8, 0, (t*255.0).round() as u8, 255];
         for x in [6, 16, 26] {
             near(&out[(8*32+x)*4..(8*32+x+1)*4], want);
-            assert_eq!(out[(8*32+x)*4+3], 255, "opaque coverage at t={t}");
+            // On 8-bit SDR Rgba8Unorm* layers, complementary One/One additive draws (e.g. t = 0.5)
+            // can round each half down by 0.5 LSB (127 + 127 = 254 instead of 255).
+            assert!(out[(8*32+x)*4+3] >= 254, "opaque coverage at t={t}: got {}", out[(8*32+x)*4+3]);
         }
         near(&out[..4], [0; 4]);
     }
@@ -224,7 +227,8 @@ fn dissolve_samples_sequence_opacity_before_selecting_scopes() {
         assert_eq!(rt.instances.iter().any(|i| i.params[1] == KIND_LAYER), active);
         renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (32, 16));
         let out = pixels(&gpu, &renderer, &target);
-        assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "complementary sequences retain opaque coverage");
+        // On 8-bit SDR Rgba8Unorm layers, complementary One/One additive draws at t = 0.5 can round to 254/255.
+        assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] >= 254), "complementary sequences retain opaque coverage");
     }
 }
 
@@ -244,8 +248,8 @@ fn dissolve_adds_direct_primitives_and_native_surfaces_then_clamps_before_opacit
     let surface = NativeSurface::new();
     surface.push_bytes(ByteFrame { width: 1, height: 1, format: Format::Bgra, color: ColorInfo::default(),
         planes: [vec![255, 0, 0, 255], vec![]] }, 1).unwrap();
-    renderer.prepare_surfaces(&gpu.device, &gpu.queue, &[SurfaceDraw { surface, fit: SurfaceFit::Fill,
-        before_instance: 3, rect: bounds, radii: [0.0; 4], clip: NO_CLIP, fade: [0; 4], opacity: 1.0 }], (32, 16));
+    renderer.prepare_surfaces(&gpu.device, &gpu.queue, &[SurfaceDraw { fit: SurfaceFit::Fill,
+        before_instance: 3, ..SurfaceDraw::new(surface, bounds) }], (32, 16));
     let out = pixels(&gpu, &renderer, &target);
     // Red + blue saturates alpha to 1, then .5 opacity composites over green with source-over.
     near(&out[(8*32+16)*4..(8*32+17)*4], [128,128,128,255]);
@@ -286,7 +290,7 @@ fn scale_and_fade_reuse_bucket_for_sixty_growing_frames() {
     for size in [20.0, 19.0, 20.0] {
         let content = group([4.0, 4.0, size, size], 0.5, [1.0; 4]);
         renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &content, (256, 256));
-        assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 8);
+        assert_eq!(renderer.layer_stats().bytes, 64 * 64 * 4);
         assert_eq!(renderer.layer_stats().allocations, allocations + 1);
     }
 }
@@ -440,15 +444,13 @@ fn opacity_motion_samples_group_alpha_until_the_terminal_frame() {
 }
 
 #[test]
-fn isolated_layers_preserve_image_video_spring_and_list_order() {
+fn isolated_layers_preserve_image_video_and_list_order() {
     use crate::native_surface::{ByteFrame, ColorInfo, Format, NativeSurface, SurfaceDraw, SurfaceFit};
-    use crate::gpu::springs::{Node, Track};
     use crate::pixels::Pixels;
     let Some(gpu) = Gpu::test_headless() else { return };
     let bounds = [4.0, 4.0, 24.0, 8.0];
     let mut content = group(bounds, 0.5, [1.0, 0.0, 0.0, 1.0]);
-    // A glyph, a vector and a page-1 image inside the nonzero-origin layer. Absolute spring
-    // indices differ from local draw indices, so a shifted subrange would use the wrong node.
+    // A glyph, a vector and a page-1 image inside the nonzero-origin layer.
     let mut atlas = crate::text::TextSystem::default().atlas;
     atlas.data.resize(crate::text::ATLAS_SIZE.pow(2) as usize, 0);
     atlas.data[0] = 255; atlas.dirty = Some((0, 1));
@@ -463,19 +465,14 @@ fn isolated_layers_preserve_image_video_spring_and_list_order() {
     content.insert(4, Instance { rect: [15.0, 6.0, 2.0, 2.0], fill: [0.0, 0.0, 0.0, 1.0],
         params: [image.page as f32, KIND_IMAGE, 0.0, 1.0], uv: image.rect.map(|v| v as f32), clip: NO_CLIP, ..Instance::zeroed() });
     let prefix = [rect([0.0, 0.0, 2.0, 2.0], [1.0; 4])];
-    let zero = Track::constant(0.0);
-    let nodes = [Node { x: zero, y: zero, opacity: Track::constant(1.0) },
-        Node { x: Track::constant(1.0), y: zero, opacity: Track::constant(1.0) }];
-    let mut ids = vec![0; prefix.len() + content.len()];
-    ids[4] = 1; // glyph at absolute index 4, translated from x=9 to x=10
-    let mut renderer = Renderer::with_springs(&gpu.device, OFFSCREEN_FORMAT, &nodes, &ids);
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let ranges = renderer.prepare_lists(&gpu.device, &gpu.queue, &mut atlas, &[&prefix, &content], (32, 16));
     renderer.upload_images(&gpu.device, &gpu.queue, &mut images);
     let surface = NativeSurface::new();
     surface.push_bytes(ByteFrame { width: 2, height: 2, format: Format::Bgra, color: ColorInfo::default(),
         planes: [[255, 0, 0, 255].repeat(4), vec![]] }, 1).unwrap();
-    renderer.prepare_surfaces(&gpu.device, &gpu.queue, &[SurfaceDraw { surface, fit: SurfaceFit::Fill,
-        before_instance: 4, rect: [22.0, 6.0, 2.0, 2.0], radii: [0.0; 4], clip: NO_CLIP, fade: [0; 4], opacity: 1.0 }], (32, 16));
+    renderer.prepare_surfaces(&gpu.device, &gpu.queue, &[SurfaceDraw { fit: SurfaceFit::Fill,
+        before_instance: 4, ..SurfaceDraw::new(surface, [22.0, 6.0, 2.0, 2.0]) }], (32, 16));
     let format = wgpu::TextureFormat::Rgba8Unorm;
     renderer.add_format(&gpu.device, format);
     let target = Offscreen::with_format(&gpu.device, 32, 16, format);
@@ -492,7 +489,7 @@ fn isolated_layers_preserve_image_video_spring_and_list_order() {
     }
     target.copy(&mut enc); renderer.submit(&gpu.queue, enc);
     let out = target.read(&gpu.device);
-    for (x, y, want) in [(0,0,[255;4]), (9,6,[128,0,0,128]), (10,6,[128;4]), (15,6,[0,128,0,128]), (22,6,[0,0,128,128])] {
+    for (x, y, want) in [(0,0,[255;4]), (9,6,[128;4]), (10,6,[128,0,0,128]), (15,6,[0,128,0,128]), (22,6,[0,0,128,128])] {
         near(&out[(y*32+x)*4..(y*32+x+1)*4], want);
     }
 }

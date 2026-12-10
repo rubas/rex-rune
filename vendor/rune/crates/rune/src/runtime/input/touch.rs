@@ -13,6 +13,8 @@ use crate::machine::{Attempt, Effects, Seq};
 use super::touch_machine::{
     Finger, Mode, SlopResolution, TouchEffect, TouchInput, TouchState, TwoFingerTargets, step_touch,
 };
+mod raw;
+pub(in crate::runtime) use raw::RawTouchAction;
 use super::*;
 /// A finger held still this long (seconds) opens the menu under it (Chromium's
 /// `long_press_time_in_ms`).
@@ -230,10 +232,17 @@ pub(in crate::runtime) struct Touch {
     /// Keyboard modifiers held when the current single-finger touch started (`Drag::press_mods`
     /// for `El::on_edge_drag` swipes activated after crossing `TOUCH_SLOP`).
     pub(in crate::runtime) down_mods: crate::Mods,
+    /// Event timestamp of the active touch callback (`Some` inside `touch_down`/`move`/`up`).
+    pub(in crate::runtime) event_time: Option<f64>,
+    /// Event timestamp when the current single-finger touch started.
+    pub(in crate::runtime) down_time: f64,
+    /// Pre-slop velocity history handed across `CancelPointer` when a touch enters `Mode::Edge`.
+    pub(in crate::runtime) pending_edge_vel: Option<Box<super::pointer::velocity::DragVelocity>>,
     /// Active `El::on_edge_drag` target and fallback handler, kept in lockstep with `Mode::Edge`.
     pub(in crate::runtime) active_edge: Option<edge_drag::ActiveEdge>,
     /// Fallback handlers for cancelled `Action::EdgeDrag` `Phase::Up` events whose element left.
     edge_gone: Vec<(String, crate::el::DragFn)>,
+    pub(in crate::runtime) raw: raw::RawTouches,
 }
 
 impl Touch {
@@ -260,6 +269,7 @@ impl Touch {
 
     pub(in crate::runtime) fn clear_edge_state(&mut self) {
         self.active_edge = None;
+        self.pending_edge_vel = None;
         self.edge_gone.clear();
     }
 
@@ -269,7 +279,6 @@ impl Touch {
         self.state.single()
     }
 
-    #[cfg(test)]
     #[inline]
     pub(super) fn state(&self) -> TouchState {
         self.state
@@ -280,13 +289,13 @@ impl capture::PointerState {
     /// Whether any tracked finger is down: a host ignores the mouse events its system makes up from it.
     #[inline]
     pub(in crate::runtime) fn touching(&self) -> bool {
-        self.touch.state.is_active()
+        self.touch.state.is_active() || self.touch.raw.has_down_contact()
     }
 
     /// Whether a touch finger is active or a touch down/up event is being processed now.
     #[inline]
     pub(in crate::runtime) fn is_touch_input(&self) -> bool {
-        self.touch.state.is_active() || self.touch.in_touch
+        self.touching() || self.touch.in_touch
     }
 
     /// Next wake deadline on the runtime clock for an armed touch hold, or `None` when idle.
@@ -349,6 +358,7 @@ impl RuntimeCore {
         if phase != TouchPhase::Cancelled {
             self.sync_primary_pointer(pointer);
         }
+        if self.enqueue_raw_touch(id, phase, x, y, time, pointer) { return; }
         match phase {
             TouchPhase::Started => self.touch_down(app, id, x, y, time),
             TouchPhase::Moved => self.touch_move(app, id, x, y, time),
@@ -392,13 +402,17 @@ impl RuntimeCore {
     /// Cancels any armed hold timer or pending host confirmation without dropping an active
     /// `Mode::Menu` touch whose finger is still down.
     pub(in crate::runtime) fn cancel_touch_hold(&mut self) {
+        self.pointer.long_press.disarm_touch();
         let effects = step_hold(&mut self.pointer.touch.hold_seq, &mut self.pointer.touch.hold, HoldEvent::Cancel);
         let _ = self.apply_hold_effects(effects);
     }
 
     fn touch_down(&mut self, app: &mut dyn AppDriver, id: u64, x: f32, y: f32, time: f64) {
+        self.cancel_pending_keymap();
         self.pointer.touch.in_touch = true;
+        self.pointer.touch.event_time = Some(time);
         self.touch_down_inner(app, id, x, y, time);
+        self.pointer.touch.event_time = None;
         self.pointer.touch.in_touch = false;
     }
 
@@ -420,7 +434,7 @@ impl RuntimeCore {
                     break;
                 }
             }
-            at = self.tree.nodes[i].parent;
+            at = self.tree.nodes[i].parent();
         }
         targets
     }
@@ -435,7 +449,14 @@ impl RuntimeCore {
                 }
                 TouchEffect::ClearTitlebar => self.host.titlebar.clear(),
                 TouchEffect::BeginPan { origin, horizontal, vertical } => {
-                    let _ = self.touch_scroll_pan(origin.0, origin.1, horizontal, vertical);
+                    if self.touch_scroll_pan(origin.0, origin.1, horizontal, vertical).0.is_some()
+                        && self.pointer.app_drag.is_pending()
+                    {
+                        self.cancel_app_drag_with(false);
+                        if let Some(held) = self.pointer.press.held_mut() {
+                            held.hit = held.hit.step(capture::HitEvent::Cancel);
+                        }
+                    }
                 }
                 TouchEffect::PanMove { scroll, along } => self.touch_scroll_move(scroll, along),
                 TouchEffect::EndScroll { scroll, velocity } => self.touch_scroll_end(scroll, velocity),
@@ -461,7 +482,7 @@ impl RuntimeCore {
                     }
                 }
                 TouchEffect::CancelDrag => { let _ = self.cancel_drag(); }
-                TouchEffect::CancelPointer => self.cancel_pointer(),
+                TouchEffect::CancelPointer => self.cancel_pointer_keep_raw_touches(),
                 TouchEffect::EdgeDrag { node, edge, phase, origin, pos, cancelled } => {
                     self.queue_edge_drag(node, edge, phase, origin, pos, cancelled);
                 }
@@ -470,21 +491,21 @@ impl RuntimeCore {
                     self.secondary_down_touch(x, y);
                     self.secondary_up(app, x, y);
                 }
-                TouchEffect::EmitTouchWheel { dx, dy, mid, hit, phase } => {
+                TouchEffect::EmitTouchWheel { dx, dy, mid, hit, phase, cancelled } => {
                     self.touch_wheel_event_at(
-                        crate::WheelEvent::new(dx, dy).at(mid.0, mid.1).phase(phase).precise(true).touch(true),
+                        crate::WheelEvent::new(dx, dy).at(mid.0, mid.1).phase(phase).cancelled(cancelled).precise(true).touch(true),
                         hit,
                     );
                 }
-                TouchEffect::EmitMagnify { delta, mid, hit, phase } => {
+                TouchEffect::EmitMagnify { delta, mid, hit, phase, cancelled } => {
                     self.magnify_event_at(
-                        crate::MagnifyEvent::new(delta).at(mid.0, mid.1).phase(phase),
+                        crate::MagnifyEvent::new(delta).at(mid.0, mid.1).phase(phase).cancelled(cancelled),
                         hit,
                     );
                 }
-                TouchEffect::EmitRotate { degrees, mid, hit, phase } => {
+                TouchEffect::EmitRotate { degrees, mid, hit, phase, cancelled } => {
                     self.rotate_event_at(
-                        crate::RotateEvent::new(degrees).at(mid.0, mid.1).phase(phase),
+                        crate::RotateEvent::new(degrees).at(mid.0, mid.1).phase(phase).cancelled(cancelled),
                         hit,
                     );
                 }
@@ -540,40 +561,55 @@ impl RuntimeCore {
                 }
                 // `on_drag` without its own `on_secondary_press` (or any `touch_drags_at_once`)
                 // suppresses long-press context menus so apps can time long-press pickup themselves.
-                None => (Mode::Pending { scroll, edge, tap_focus }, !self.press_suppresses_hold()),
+                None => (Mode::Pending { scroll, edge, tap_focus }, self.touch_should_arm_hold(x, y)),
             }
         };
-        let hold_event = if start_hold {
-            HoldEvent::Start { now, event_time: time, policy, delay: self.touch_long_press() }
-        } else {
-            HoldEvent::Cancel
-        };
+        let hold_event = self.prepare_touch_hold(start_hold, matches!(mode, Mode::Pending { .. }), (x, y), now, time, policy);
         let hold_effects = step_hold(&mut self.pointer.touch.hold_seq, &mut self.pointer.touch.hold, hold_event);
         let _ = self.apply_hold_effects(hold_effects);
         self.pointer.touch.down_mods = self.kbd.held_mods;
+        self.pointer.touch.down_time = time;
         let effects = step_touch(&mut self.pointer.touch.state, TouchInput::StartSingle { id, pos: (x, y), time, mode });
         self.apply_touch_effects(app, effects);
     }
 
     fn touch_move(&mut self, app: &dyn ViewDriver, id: u64, x: f32, y: f32, time: f64) {
+        let runtime_now = self.input_clock();
+        self.pointer.touch.event_time = Some(time);
+        if self.pointer.touch.state.single().is_some_and(|f| f.id == id)
+            && let Some(held) = self.pointer.press.held_mut().filter(|h| h.touch)
+        {
+            let (dx, dy) = (x - held.at.0, y - held.at.1);
+            held.vel.record(Some(time), runtime_now, dx, dy);
+        }
         let slop = self.pointer.touch.state.single_slop_query(id, (x, y)).map(|(origin, horizontal_bias, scroll)| {
-            let press_drags = self.press_drags();
+            let (press_drags, drag_axis) = (self.press_drags(), self.press_drag_axis());
             let across = horizontal_bias.then(|| self.scroll_at_axis(origin.0, origin.1, true)).flatten();
             let same_axis_scroll = if horizontal_bias { across } else { scroll };
+            let can_claim = !press_drags || drag_axis == Some(!horizontal_bias);
             SlopResolution {
                 press_drags,
-                drag_axis: self.press_drag_axis(),
+                drag_axis,
                 across,
-                claim: (!press_drags).then(|| self.touch_drag_claim(horizontal_bias, same_axis_scroll)).flatten(),
+                claim: can_claim.then(|| self.touch_drag_claim(horizontal_bias, same_axis_scroll)).flatten(),
             }
         });
         let effects = step_touch(&mut self.pointer.touch.state, TouchInput::Move { id, pos: (x, y), time, slop });
+        if self.pointer.touch.active_edge.is_none()
+            && self.pointer.touch.state.single().is_some_and(|f| matches!(f.mode, Mode::Edge { .. }))
+        {
+            self.pointer.touch.pending_edge_vel = self.pointer.press.held().filter(|h| h.touch).map(|h| Box::new(h.vel));
+        }
         self.apply_touch_effects(app, effects);
+        self.pointer.touch.pending_edge_vel = None;
+        self.pointer.touch.event_time = None;
     }
 
     fn touch_up(&mut self, app: &dyn ViewDriver, id: u64, x: f32, y: f32, time: f64, cancelled: bool) {
         self.pointer.touch.in_touch = true;
+        self.pointer.touch.event_time = Some(time);
         self.touch_up_inner(app, id, x, y, time, cancelled);
+        self.pointer.touch.event_time = None;
         self.pointer.touch.in_touch = false;
     }
 
@@ -618,7 +654,10 @@ impl RuntimeCore {
     /// fallback timer/confirmation, and ignores duplicate or post-lift events.
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
     pub(crate) fn host_touch_hold(&mut self, app: &dyn ViewDriver, id: u64) -> bool {
-        if !self.pointer.touch.state.single().is_some_and(|f| f.id == id && f.mode.hold_eligible()) || self.press_suppresses_hold() {
+        if !self.pointer.touch.state.single().is_some_and(|f| f.id == id && f.mode.hold_eligible())
+            || self.pointer.long_press.touch_uses_rune_timer()
+            || (!self.pointer.long_press.has_touch_armed() && self.press_suppresses_hold())
+        {
             return false;
         }
         let effects = step_hold(&mut self.pointer.touch.hold_seq, &mut self.pointer.touch.hold, HoldEvent::HostHold);
@@ -629,24 +668,63 @@ impl RuntimeCore {
         false
     }
 
-    /// Turns the held press into a secondary click where it went down: the press it began lets go
-    /// without a click (a drag it started hears a cancelled `Phase::Up`), and a secondary click
-    /// lands where it went down.
+    /// Turns a long-held pending touch into a lifted in-app payload drag when over a live
+    /// `drag_payload` / `on_drag_payload` source that yields `Some(payload)` (with a medium
+    /// impact haptic tick), or otherwise into a secondary click where the finger went down.
     fn commit_touch_hold(&mut self, app: &dyn ViewDriver) {
-        let effects = step_touch(&mut self.pointer.touch.state, TouchInput::HoldFired);
+        let pending = self.pointer.touch.state.single().and_then(|f| matches!(f.mode, Mode::Pending { .. }).then_some(f.pos));
+        let (lift_drag, secondary) = self.resolve_touch_hold(app, pending);
+        let effects = step_touch(&mut self.pointer.touch.state, TouchInput::HoldFired { lift_drag, secondary });
         self.apply_touch_effects(app, effects);
     }
 
-    /// Whether the held press is on an `El::touch_drags_at_once` element.
+    /// Attempts to lift a pending in-app payload drag on touch long-press at `at`.
+    pub(super) fn try_lift_touch_app_drag(&mut self, app: &dyn ViewDriver, at: (f32, f32)) -> bool {
+        let Some(path) = self.pointer.app_drag.pending_path().map(str::to_owned) else {
+            return false;
+        };
+        if !self.pointer.press.held().is_some_and(|h| h.hit != capture::Hit::Cancelled) {
+            self.cancel_app_drag_with(false);
+            return false;
+        }
+        if !self.pointer_position_locked() {
+            self.pointer.pos = Some(at);
+            if self.in_viewport(at.0, at.1) {
+                self.pointer.set_left(false);
+            }
+        }
+        if !self.try_start_app_drag(app, &path, at) {
+            return false;
+        }
+        self.host
+            .haptics
+            .push_at([crate::Haptic::Impact(crate::ImpactStrength::Medium)], self.now_clock());
+        true
+    }
+
+    fn press_drag_source(&self) -> Option<(&crate::el::Handlers, bool, bool)> {
+        let path = self.pointer.press.path()?;
+        let i = self.live_index(path)?;
+        let n = &self.tree.nodes[i];
+        let h = &*n.handlers;
+        let app_drag = h.app_drag.as_ref().is_some_and(|s| s.payload.is_some());
+        if self.drags_out(n) && !app_drag { return None; }
+        let on_drag = !app_drag && !self.drags_out(n) && h.on_drag.is_some();
+        Some((h, on_drag, app_drag))
+    }
+
+    /// Whether the held press is on an `El::touch_drags_at_once` element (`on_drag` or payload source).
     fn press_drags_at_once(&self) -> bool {
-        let Some(path) = self.pointer.press.path() else { return false };
-        self.live_index(path).is_some_and(|i| self.tree.nodes[i].handlers.touch_at_once && self.tree.nodes[i].handlers.on_drag.is_some())
+        self.press_drag_source().is_some_and(|(h, on_drag, app_drag)| h.touch_at_once && (on_drag || app_drag))
     }
 
     /// A non-scrollable finger crossed `TOUCH_SLOP` off any `on_drag` control: start selection
     /// dragging only if it landed on selectable text (cancelling a dragged press on a text input
     /// so it neither steals focus nor fires a press).
     fn begin_touch_selection_drag(&mut self, x: f32, y: f32) {
+        if self.pointer.app_drag.is_pending() {
+            return;
+        }
         let target = self.primary_target(x, y);
         if target.and_then(|t| self.textbox_input(t)).is_some() {
             if let Some(held) = self.pointer.press.held_mut() {
@@ -691,32 +769,29 @@ impl RuntimeCore {
         self.apply_press_focus(ti, x, y, on_link);
     }
 
-    /// Whether the held press suppresses touch long-press context menus: `El::touch_drags_at_once`,
-    /// or any `El::on_drag` element without an `on_secondary_press` of its own.
-    fn press_suppresses_hold(&self) -> bool {
-        let Some(path) = self.pointer.press.path() else { return false };
-        self.live_index(path).is_some_and(|i| {
-            let h = &self.tree.nodes[i].handlers;
-            h.on_drag.is_some()
-                && !self.drags_out(&self.tree.nodes[i])
-                && (h.touch_at_once || h.on_secondary_press.is_none())
+    /// Whether the held press suppresses touch long-press recognition: `El::touch_drags_at_once`
+    /// (on `on_drag` or payload sources), or an `El::on_drag` element without its own
+    /// `on_secondary_press`.
+    pub(super) fn press_suppresses_hold(&self) -> bool {
+        self.press_drag_source().is_some_and(|(h, on_drag, app_drag)| {
+            (on_drag && (h.touch_at_once || h.on_secondary_press.is_none()))
+                || (app_drag && h.touch_at_once)
         })
     }
 
-    /// Touch drag axis constraint (`El::touch_drag_axis`) on the held `on_drag` element, if any.
-    fn press_drag_axis(&self) -> Option<bool> {
-        let path = self.pointer.press.path()?;
-        let i = self.live_index(path)?;
-        let h = &self.tree.nodes[i].handlers;
-        (h.on_drag.is_some() && !self.drags_out(&self.tree.nodes[i]))
-            .then_some(h.touch_drag_axis)
-            .flatten()
+    /// Touch drag axis constraint (`El::touch_drag_axis`) on the held drag or payload source.
+    pub(super) fn press_drag_axis(&self) -> Option<bool> {
+        let (h, on_drag, app_drag) = self.press_drag_source()?;
+        (on_drag || app_drag).then_some(h.touch_drag_axis).flatten()
     }
 
-    /// Whether the held press is on an element that drags, so a finger drags it, not the page.
+    /// Whether the held press immediately claims touch moves past slop instead of panning scroll
+    /// views: any `on_drag`, or a payload source opting into `touch_drags_at_once` or
+    /// `touch_drag_axis`. Plain payload sources pan on quick swipe and lift on long press.
     fn press_drags(&self) -> bool {
-        let Some(path) = self.pointer.press.path() else { return false };
-        self.live_index(path).is_some_and(|i| self.tree.nodes[i].handlers.on_drag.is_some() && !self.drags_out(&self.tree.nodes[i]))
+        self.press_drag_source().is_some_and(|(h, on_drag, app_drag)| {
+            on_drag || (app_drag && (h.touch_at_once || h.touch_drag_axis.is_some()))
+        })
     }
 }
 
@@ -743,3 +818,7 @@ mod drag_axis_tests;
 #[cfg(test)]
 #[path = "touch_modality_tests.rs"]
 mod modality_tests;
+
+#[cfg(test)]
+#[path = "touch_payload_drag_tests.rs"]
+mod payload_drag_tests;

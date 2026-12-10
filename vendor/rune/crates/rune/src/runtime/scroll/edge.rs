@@ -56,11 +56,31 @@ impl requests::ScrollTables {
 }
 
 impl RuntimeCore {
+    /// Whether node `i`'s soft-clip fade ramps apply on this frame: always unless
+    /// `VisualCold::clip_fade_while_moving` gates them on a descendant in `i`'s subtree animating
+    /// `prop::OFFSET` or `prop::PRESENCE`.
+    pub(in crate::runtime) fn clip_fade_active(&self, i: usize) -> bool {
+        if !self.tree.nodes[i].vis.cold.get().is_some_and(|vc| vc.clip_fade_while_moving) {
+            return true;
+        }
+        let store = self.scene.store();
+        if store.active_len() == 0 {
+            return false;
+        }
+        (i + 1..self.tree.nodes.len())
+            .take_while(|&j| self.tree.nodes[j].parent().is_some_and(|p| p >= i))
+            .any(|j| {
+                let id = self.tree.nodes[j].id;
+                store.is_animating(id, prop::OFFSET) || store.is_animating(id, prop::PRESENCE)
+            })
+    }
+
     /// Node `i`'s own soft-clip widths `f` (points) as a device-pixel fade and the rect its ramps
     /// start from. With `scroll_edge_fade`, top and bottom follow the content hidden under them:
     /// the ramp starts outside `r` so the edge itself only partly fades. `bottom` is the
     /// presented bottom edge (see `stuck_offset`).
     pub(in crate::runtime) fn scroll_edge_fade(&self, i: usize, f: [f32; 4], r: [f32; 4], k: f32, bottom: f32) -> ([f32; 4], [f32; 4]) {
+        let f = if self.clip_fade_active(i) { f } else { [0.0; 4] };
         let n = &self.tree.nodes[i];
         let stuck = if n.scroll_edges.fade > 0.0 && n.scroll.is_some() { self.stuck_offset(i, bottom) } else { None };
         self.scroll.edge_fade(n, f, r, k, stuck)
@@ -77,8 +97,8 @@ impl RuntimeCore {
     /// the clip it had (`sticky_bands`).
     pub(in crate::runtime) fn fade_below_header(&mut self, section: usize, s: f32) {
         let h = section + 1;
-        if self.tree.nodes.get(h).is_none_or(|c| c.parent != Some(section)) { return; }
-        let Some((crate::el::StickyEdge::Top, inset, false)) = self.sticky_of(h) else { return };
+        if self.tree.nodes.get(h).is_none_or(|c| c.parent() != Some(section)) { return; }
+        let Some((crate::el::StickyEdge::Top, inset, false)) = self.sticky_y_of(h) else { return };
         let (frame, Some(viewport)) = self.sticky_frame_of(h, crate::el::StickyEdge::Top) else { return };
         let edges = self.tree.nodes[viewport].scroll_edges;
         if !edges.fade_style.below_sticky || edges.fade <= 0.0 { return; }
@@ -91,7 +111,7 @@ impl RuntimeCore {
         let height = if self.paint.row_h[h] >= 0.0 { self.paint.row_h[h] } else { p.rect.h };
         let shift = sticky::shift(crate::el::StickyEdge::Top, inset, [top, top + height, left, left + p.rect.w], frame);
         let (band, hidden) = (frame[0] + inset, frame[0] + inset - top);
-        let pad_bottom = if self.tree.nodes[section].virtual_list { 0.0 } else { self.tree.nodes[section].inset[3] };
+        let pad_bottom = if self.tree.nodes[section].virtual_list() { 0.0 } else { self.tree.nodes[section].inset[3] };
         let next_top = frame[3] + pad_bottom;
         if shift <= 0.0 || next_top - band < height { return; }
         let k = inh.scale * s;
@@ -100,7 +120,7 @@ impl RuntimeCore {
         let mut cold = *self.paint.inh_cold_of(&inh);
         let raw_top = cold.anchor_to[1] + (top + shift - cold.anchor[1]) * inh.scale;
         let raw_bottom = cold.anchor_to[1] + (top + shift + height - cold.anchor[1]) * inh.scale;
-        let bottom = if !inh.snap_off() && !n.vis_flags.no_pixel_snap() && inh.turn == 0 && p.transform.rotate == 0.0 && (inh.scale - 1.0).abs() <= 1e-5 {
+        let bottom = if !inh.snap_off() && !n.vis_flags.no_pixel_snap() && inh.turn == 0 && p.transform.rotate == 0.0 && presented_rotate_y(&self.scene, n) == 0.0 && !n.vis.has_layer_affine() && (inh.scale - 1.0).abs() <= 1e-5 {
             // Snap to the same device-pixel edge the stuck header box itself draws at (`pixel_snap::snap`),
             // applying the header's sticky shift so `rigid[1]` cancels the viewport scroll offset.
             let mut rigid = inh.rigid;

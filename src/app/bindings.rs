@@ -1,7 +1,7 @@
 //! Layout-aware matching and sequence/repeat state, adapted from Andrea Zito
 //! (nivox), 8037d78. Input is plain data: no Tx or workspace needed by the matcher.
 use rex_rune::keymap::{Chord, Key as BindingKey, Resolved};
-use rune::{Key, KeyEvent, PhysicalKeyCode as Code};
+use rune::{Key, KeyEvent, PhysicalKeyCode as Code, Tx};
 
 #[derive(Clone, Copy)]
 pub struct Input<'a> {
@@ -9,6 +9,9 @@ pub struct Input<'a> {
     pub code: Option<Code>,
     pub base: Option<char>,
     pub repeat: bool,
+    /// AltGr / `ISO_Level3_Shift` is held. Rune keeps it out of `Mods`, but it is what
+    /// makes a key type its higher layout level, so matching and recording need it.
+    pub alt_graph: bool,
 }
 
 /// Identity survives modifier release; logical-only drivers have no physical code.
@@ -20,6 +23,19 @@ pub enum Identity {
     Physical(Code),
     Logical(String),
 }
+impl<'a> Input<'a> {
+    /// The input of one key press as Rune's handler sees it.
+    pub fn from_tx(event: &'a KeyEvent, tx: &Tx) -> Self {
+        Self {
+            event,
+            code: tx.physical_key(),
+            base: tx.key_base(),
+            repeat: tx.key_repeat(),
+            alt_graph: tx.key_modifier_state().alt_graph(),
+        }
+    }
+}
+
 impl Input<'_> {
     pub fn identity(&self) -> Identity {
         self.code.map(Identity::Physical).unwrap_or_else(|| {
@@ -32,7 +48,7 @@ impl Input<'_> {
     }
 }
 
-fn us_character(code: Code) -> Option<char> {
+pub(super) fn us_character(code: Code) -> Option<char> {
     let name = format!("{code:?}");
     if let Some(letter) = name.strip_prefix("Key").filter(|s| s.len() == 1) {
         return letter.chars().next().map(|c| c.to_ascii_lowercase());
@@ -65,6 +81,47 @@ fn character(key: &Key) -> Option<char> {
     }
 }
 
+/// Whether two characters are the same key, Caps Lock's case change included. Unlike
+/// `eq_ignore_ascii_case` this also folds non-ASCII letters (`ö`/`Ö`, `ß`/`ẞ`, Greek
+/// `ς`/`Σ`, Turkish `ı`/`I` and `i`/`İ`) without equating distinct lowercase letters
+/// such as `i` and `ı` or `σ` and `ς`.
+fn same_char_case_insensitive(a: char, b: char) -> bool {
+    a == b
+        || a.to_lowercase().eq(b.to_lowercase())
+        || (a.is_uppercase() != b.is_uppercase() && a.to_uppercase().eq(b.to_uppercase()))
+        || matches!((a, b), ('İ', 'i') | ('i', 'İ'))
+}
+
+/// Whether `typed` is a higher XKB layout level's character rather than the key's own.
+///
+/// Without Shift or Alt only a higher level (AltGr / Level 3, Neo's Mod3 and Mod4 levels)
+/// changes what a key types, beyond Caps Lock's case. Held AltGr makes the modified chords
+/// on those levels (`alt+[`, `ctrl+alt+[`, `shift+ε`) the higher character too. A plain
+/// Option+A on macOS (`m.alt`, no AltGr) and a Shift or Ctrl+Shift chord on a US layout
+/// stay the key's base character.
+///
+/// Off macOS Rune remaps a non-ASCII `Key::Command` to its US physical character (Russian
+/// `Ctrl+М` -> `'v'`, German `Ctrl+Ö` -> `';'`, Turkish Caps Lock `Ctrl+İ` -> `'\''`), and
+/// macOS switches non-Latin layouts to Latin under `Cmd`: those are Level-1 chords, not
+/// higher layout levels, so they keep matching both the base letter and the US fallback.
+fn higher_level_char(input: Input<'_>, typed: char, command: bool) -> bool {
+    let Some(base) = input.base else {
+        return false;
+    };
+    if same_char_case_insensitive(typed, base) {
+        return false;
+    }
+    let m = input.event.mods;
+    if !input.alt_graph
+        && matches!(input.event.key, Key::Command(_))
+        && (!command || !base.is_ascii())
+        && input.code.and_then(us_character) == Some(typed)
+    {
+        return false;
+    }
+    (!m.shift && !m.alt) || input.alt_graph
+}
+
 pub fn matches(chord: &Chord, input: Input<'_>) -> bool {
     matches_on(chord, input, rex_rune::keymap::command_key())
 }
@@ -87,13 +144,20 @@ pub fn matches_on(chord: &Chord, input: Input<'_>, command: bool) -> bool {
         }),
         BindingKey::Character(wanted) => {
             let typed = character(&input.event.key);
+            // A higher layout level's character is the key's own: `Mod3+E` is `[`, never
+            // `e`, and AltGr's `€` never falls back to its US physical spelling.
+            if let Some(t) = typed
+                && higher_level_char(input, t, command)
+            {
+                return same_char_case_insensitive(t, *wanted);
+            }
             let logical = input.base.or(typed);
-            if logical.is_some_and(|c| c.eq_ignore_ascii_case(wanted)) {
+            if logical.is_some_and(|c| same_char_case_insensitive(c, *wanted)) {
                 return true;
             }
             match logical {
                 Some(c) if c.is_ascii_alphanumeric() || c.is_ascii_punctuation() || c == ' ' => {
-                    c.eq_ignore_ascii_case(wanted)
+                    same_char_case_insensitive(c, *wanted)
                         // Without a base, a shifted symbol still has its physical unshifted
                         // spelling. Do not use this for letters: Dvorak stays logical.
                         || (input.base.is_none() && m.shift && c.is_ascii_punctuation()
@@ -162,15 +226,23 @@ pub fn chord_of_on(input: Input<'_>, command: bool) -> Option<Chord> {
         _ if typed == Some(' ') => spellings.push("space".into()),
         _ => {}
     }
-    let characters = [input.base, typed, input.code.and_then(us_character)];
+    let higher_level = typed.is_some_and(|t| higher_level_char(input, t, command));
+    let characters = if higher_level {
+        // A higher layout level's character is spelled as itself, with no base, US or
+        // physical fallback: recording `Mod3+E` is `[`, not `e`, and an unspellable
+        // character like `>` or NBSP is refused instead of saving bare `[KeyI]`.
+        [typed, None, None]
+    } else {
+        [input.base, typed, input.code.and_then(us_character)]
+    };
     for ascii in [true, false] {
         for c in characters.into_iter().flatten() {
             if c.is_ascii() == ascii {
-                spellings.extend(c.to_lowercase().next().map(String::from));
+                spellings.push(c.to_lowercase().to_string());
             }
         }
     }
-    if let Some(code) = input.code {
+    if !higher_level && let Some(code) = input.code {
         spellings.push(match code {
             Code::SuperLeft => "[MetaLeft]".into(),
             Code::SuperRight => "[MetaRight]".into(),

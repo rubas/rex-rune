@@ -603,6 +603,15 @@ impl Workspace {
     /// Save `host`, make it the active one and connect. Nothing happens for an endpoint the
     /// workspace already has; it is selected instead.
     pub fn add_host(&mut self, host: Host, tx: &mut Tx) {
+        // The host a person adds is shown in one server's view, never behind a workspace
+        // slot that shows another host.
+        self.leave_for_server(tx);
+        self.add_host_as(host, true, tx);
+    }
+
+    /// Saves and connects `host`, and puts it in front when `show`; a passive addition (a
+    /// shared host's write finishing under an open workspace) keeps the focused slot's host.
+    pub(super) fn add_host_as(&mut self, host: Host, show: bool, tx: &mut Tx) {
         self.navigation.cancel();
         if let Some(existing) = self
             .settings
@@ -610,11 +619,16 @@ impl Workspace {
             .iter()
             .position(|h| h.endpoint == host.endpoint)
         {
-            self.active = existing;
+            if show {
+                self.active = existing;
+            }
         } else {
             self.settings.hosts.push(host);
-            self.active = self.settings.hosts.len() - 1;
-            self.connect_host(self.active, false);
+            let index = self.settings.hosts.len() - 1;
+            self.connect_host(index, false);
+            if show {
+                self.active = index;
+            }
         }
         self.update_visibility();
         self.save();

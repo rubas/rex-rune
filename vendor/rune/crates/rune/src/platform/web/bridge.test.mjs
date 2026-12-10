@@ -6625,3 +6625,802 @@ test('automation mode: clearing focus in island A never steals DOM focus from is
         bridge.destroy(hB);
     }
 });
+
+test('setFullScreen and toggleFullScreen target documentElement for full-window pages, update strictly from fullscreenchange, and handle rejections and missing APIs', async () => {
+    const { events, doc, h } = setup();
+    const flushMicrotasks = () => new Promise(r => queueMicrotask(r));
+    const root = doc.documentElement;
+    const reqCalls = [];
+    let exitCalls = 0;
+    doc.fullscreenElement = null;
+    doc.fullscreenEnabled = true;
+
+    try {
+        // 1. Missing APIs are safe no-ops and never flip state optimistically.
+        bridge.setFullScreen(h, true);
+        bridge.toggleFullScreen(h);
+        bridge.setFullScreen(h, false);
+        assert.deepEqual(events, []);
+
+        // 2. Rejected requestFullscreen promise is swallowed cleanly without flipping state.
+        let unhandled = 0;
+        const onUnhandled = () => { unhandled++; };
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            root.requestFullscreen = () => {
+                reqCalls.push('reject');
+                return Promise.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+            };
+            bridge.setFullScreen(h, true);
+            assert.deepEqual(reqCalls, ['reject'], 'requestFullscreen must be called synchronously');
+            assert.deepEqual(events, [], 'must not emit fullscreen event optimistically');
+            await flushMicrotasks();
+            await new Promise(r => setTimeout(r, 0));
+            assert.equal(unhandled, 0, 'rejected requestFullscreen must not trigger unhandledRejection');
+            assert.deepEqual(events, []);
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+        }
+
+        // 3. Explicit fullscreenEnabled === false skips calling requestFullscreen.
+        reqCalls.length = 0;
+        doc.fullscreenEnabled = false;
+        bridge.setFullScreen(h, true);
+        assert.deepEqual(reqCalls, []);
+        doc.fullscreenEnabled = true;
+
+        // 4. Synchronous throw from requestFullscreen is caught cleanly.
+        root.requestFullscreen = () => { reqCalls.push('throw'); throw new Error('boom'); };
+        bridge.setFullScreen(h, true);
+        assert.deepEqual(reqCalls, ['throw']);
+        assert.deepEqual(events, []);
+
+        // 5. Enter updates strictly on fullscreenchange; duplicate webkitfullscreenchange is ignored.
+        reqCalls.length = 0;
+        root.requestFullscreen = () => { reqCalls.push('enter'); return Promise.resolve(); };
+        doc.exitFullscreen = () => { exitCalls++; return Promise.resolve(); };
+        bridge.toggleFullScreen(h);
+        assert.deepEqual(reqCalls, ['enter']);
+        assert.deepEqual(events, [], 'still false until fullscreenchange fires');
+
+        doc.fullscreenElement = root;
+        doc.dispatchEvent({ type: 'fullscreenchange' });
+        doc.dispatchEvent({ type: 'webkitfullscreenchange' });
+        assert.deepEqual(events, [{ kind: 'fullscreen', active: true }]);
+
+        // Redundant setFullScreen(true) while already fullscreen is a no-op.
+        bridge.setFullScreen(h, true);
+        assert.deepEqual(reqCalls, ['enter']);
+
+        // 6. Toggle while fullscreen exits via document.exitFullscreen, updating on fullscreenchange.
+        events.length = 0;
+        bridge.toggleFullScreen(h);
+        assert.equal(exitCalls, 1);
+        assert.deepEqual(events, [], 'must not exit optimistically before fullscreenchange');
+
+        doc.fullscreenElement = null;
+        doc.dispatchEvent({ type: 'fullscreenchange' });
+        assert.deepEqual(events, [{ kind: 'fullscreen', active: false }]);
+
+        // 7. Synchronous fullscreenchange inside requestFullscreen is deferred via h.syncing microtask.
+        events.length = 0;
+        root.requestFullscreen = () => {
+            doc.fullscreenElement = root;
+            doc.dispatchEvent({ type: 'fullscreenchange' });
+        };
+        bridge.setFullScreen(h, true);
+        assert.deepEqual(events, [], 're-entrant fullscreenchange must defer while h.syncing is true');
+        await flushMicrotasks();
+        assert.deepEqual(events, [{ kind: 'fullscreen', active: true }]);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+
+test('inline embedded canvases target canvas.parentElement and stay isolated across sibling islands', async () => {
+    const { doc, body, canvas: canvasInit, h: hInit } = setup({ embedded: true });
+    bridge.destroy(hInit);
+    canvasInit.remove();
+
+    const containerA = doc.createElement('div');
+    const containerB = doc.createElement('div');
+    const canvasA = doc.createElement('canvas');
+    const canvasB = doc.createElement('canvas');
+    containerA.append(canvasA);
+    containerB.append(canvasB);
+    body.append(containerA, containerB);
+
+    const eventsA = [];
+    const eventsB = [];
+    const calls = [];
+    doc.fullscreenElement = null;
+    doc.fullscreenEnabled = true;
+    doc.documentElement.requestFullscreen = () => { calls.push('doc'); };
+    containerA.requestFullscreen = () => { calls.push('A'); return Promise.resolve(); };
+    containerB.requestFullscreen = () => { calls.push('B'); return Promise.resolve(); };
+    doc.exitFullscreen = () => { calls.push('exit'); return Promise.resolve(); };
+
+    const hA = bridge.mount(canvasA, msg => eventsA.push(JSON.parse(msg)), true, false, false);
+    const hB = bridge.mount(canvasB, msg => eventsB.push(JSON.parse(msg)), true, false, false);
+    try {
+        bridge.setFullScreen(hA, true);
+        assert.deepEqual(calls, ['A'], 'embedded canvas must fullscreen its container, not documentElement');
+
+        doc.fullscreenElement = containerA;
+        doc.dispatchEvent({ type: 'fullscreenchange' });
+        assert.deepEqual(eventsA, [{ kind: 'fullscreen', active: true }]);
+        assert.deepEqual(eventsB, [], 'sibling island must stay non-fullscreen');
+
+        // Island B requesting exit must NOT exit island A's fullscreen.
+        bridge.setFullScreen(hB, false);
+        assert.deepEqual(calls, ['A']);
+
+        // Island A exiting calls document.exitFullscreen and clears only island A on fullscreenchange.
+        eventsA.length = 0;
+        bridge.setFullScreen(hA, false);
+        assert.deepEqual(calls, ['A', 'exit']);
+        doc.fullscreenElement = null;
+        doc.dispatchEvent({ type: 'fullscreenchange' });
+        assert.deepEqual(eventsA, [{ kind: 'fullscreen', active: false }]);
+        assert.deepEqual(eventsB, []);
+
+        // Pre-fullscreen mount reports active: true on a microtask.
+        doc.fullscreenElement = containerB;
+        const lateEvents = [];
+        const hLate = bridge.mount(canvasB, msg => lateEvents.push(JSON.parse(msg)), true, false, false);
+        assert.deepEqual(lateEvents, []);
+        await new Promise(r => queueMicrotask(r));
+        assert.deepEqual(lateEvents, [{ kind: 'fullscreen', active: true }]);
+        bridge.destroy(hLate);
+    } finally {
+        bridge.destroy(hA);
+        bridge.destroy(hB);
+    }
+});
+
+test('app-drawn El::ime_cursor focuses hidden textarea, positions caret, and routes composition/commit without breaking plain keys or copy', async () => {
+    const { doc, canvas, events, h } = setup();
+    try {
+        // Place canvas in focus (normal post-boot state).
+        canvas.focus();
+        assert.equal(doc.activeElement, canvas);
+
+        // Position caret and enable appIme (key === '', appIme === true).
+        bridge.syncCaret(h, 42, 64, 2, 18);
+        bridge.sync(h, '', '', 0, 0, 0, false, false, 'text', '', '', false, '', '', '', true);
+        assert.equal(doc.activeElement, h.textarea, 'appIme must focus hidden textarea when canvas holds focus');
+        assert.equal(h.textarea.inert, false);
+        assert.equal(h.input.inert, true);
+        assert.equal(h.password.inert, true);
+        assert.equal(h.textarea.getAttribute('autocapitalize'), 'off');
+        assert.equal(h.textarea.getAttribute('autocorrect'), 'off');
+        assert.equal(h.textarea.getAttribute('autocomplete'), 'off');
+        assert.equal(h.textarea.spellcheck, false);
+        assert.equal(h.textarea.style.left, '42px');
+        assert.equal(h.textarea.style.top, '64px');
+        assert.equal(h.textarea.style.width, '2px');
+        assert.equal(h.textarea.style.height, '18px');
+
+        // Enabled notification arrives once (deferred microtask during sync).
+        await new Promise(r => queueMicrotask(r));
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'enabled' }]);
+        events.length = 0;
+
+        // Repeated activate() must not emit a duplicate enabled event.
+        bridge.activate(h);
+        assert.equal(events.length, 0);
+
+        // Plain hardware key is prevented and forwarded once as Key without releasing textarea focus.
+        let keyPrevented = false;
+        h.textarea.dispatchEvent({
+            type: 'keydown',
+            key: 'a',
+            code: 'KeyA',
+            isComposing: false,
+            preventDefault() { keyPrevented = true; },
+        });
+        assert.equal(keyPrevented, true);
+        assert.equal(doc.activeElement, h.textarea, 'plain key in appIme must keep textarea focused');
+        assert.deepEqual(events, [{
+            kind: 'key', key: 'a', code: 'KeyA',
+            shift: false, ctrl: false, alt: false, meta: false, repeat: false,
+        }]);
+        events.length = 0;
+
+        // Dead key stays un-prevented so browser native composition runs.
+        let deadPrevented = false;
+        h.textarea.dispatchEvent({
+            type: 'keydown',
+            key: 'Dead',
+            code: 'KeyE',
+            altKey: true,
+            isComposing: false,
+            preventDefault() { deadPrevented = true; },
+        });
+        assert.equal(deadPrevented, false);
+        assert.equal(events.length, 0);
+
+        // CJK / CDP Input.imeSetComposition sequence: compositionstart -> compositionupdate -> input -> compositionend.
+        h.textarea.dispatchEvent({ type: 'compositionstart' });
+        h.textarea.dispatchEvent({ type: 'compositionupdate', data: '日本' });
+        h.textarea._value = '日本';
+        h.textarea.selectionStart = 0;
+        h.textarea.selectionEnd = 1;
+        h.textarea.dispatchEvent({ type: 'input', inputType: 'insertCompositionText', data: '日本', isComposing: true });
+        // Escape during active composition must NOT be prevented or sent to on_key.
+        let escPrevented = false;
+        h.textarea.dispatchEvent({
+            type: 'keydown',
+            key: 'Escape',
+            code: 'Escape',
+            isComposing: false,
+            preventDefault() { escPrevented = true; },
+        });
+        assert.equal(escPrevented, false);
+        // Same-target sync() mid-composition preserves active composition state and textarea value.
+        bridge.sync(h, '', '', 0, 0, 0, false, false, 'text', '', '', false, '', '', '', true);
+        assert.equal(h.composing, true);
+        assert.equal(h.textarea.value, '日本');
+
+        await new Promise(r => queueMicrotask(r));
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'preedit', text: '日本', start: 0, end: 1 }]);
+        events.length = 0;
+
+        // Selection change within preedit (clause move) emits updated range and deduplicates repeats.
+        h.textarea.selectionStart = 1;
+        h.textarea.selectionEnd = 2;
+        h.textarea.dispatchEvent({ type: 'select' });
+        h.textarea.dispatchEvent({ type: 'select' });
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'preedit', text: '日本', start: 1, end: 2 }]);
+        events.length = 0;
+
+        // Confirm composition + Safari trailing insertFromComposition must emit commit once and empty textarea.
+        h.textarea.dispatchEvent({ type: 'compositionend', data: '日本' });
+        h.textarea.dispatchEvent({ type: 'input', inputType: 'insertFromComposition', data: '日本', isComposing: false });
+        assert.equal(h.textarea.value, '');
+        assert.equal(h.composing, false);
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'commit', text: '日本' }]);
+        events.length = 0;
+        await new Promise(r => queueMicrotask(r));
+
+        // compositionupdate without input still emits preedit on microtask; empty compositionend cancels once.
+        h.textarea.dispatchEvent({ type: 'compositionstart' });
+        h.textarea.dispatchEvent({ type: 'compositionupdate', data: '´' });
+        await new Promise(r => queueMicrotask(r));
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'preedit', text: '´', start: 1, end: 1 }]);
+        events.length = 0;
+        h.textarea.dispatchEvent({ type: 'compositionend', data: '' });
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'preedit', text: '' }]);
+        events.length = 0;
+
+        // CDP Input.insertText / emoji picker via cancelable beforeinput emits commit without dropping focus.
+        assert.equal(dispatchBeforeInput(h.textarea, { inputType: 'insertText', data: 'hello 😀' }), true);
+        assert.equal(doc.activeElement, h.textarea);
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'commit', text: 'hello 😀' }]);
+        events.length = 0;
+
+        // Non-cancelable beforeinput falls through to input listener and commits once.
+        assert.equal(dispatchBeforeInput(h.textarea, { inputType: 'insertReplacementText', data: 'é', cancelable: false }), false);
+        h.textarea._value = 'é';
+        h.textarea.dispatchEvent({ type: 'input', inputType: 'insertReplacementText', data: 'é', isComposing: false });
+        assert.equal(h.textarea.value, '');
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'commit', text: 'é' }]);
+        events.length = 0;
+
+        // Soft-keyboard delete in appIme sends Backspace and preserves textarea focus.
+        assert.equal(dispatchBeforeInput(h.textarea, { inputType: 'deleteContentBackward' }), true);
+        assert.equal(doc.activeElement, h.textarea);
+        assert.deepEqual(events, [{
+            kind: 'key', key: 'Backspace', code: 'Backspace',
+            shift: false, ctrl: false, alt: false, meta: false, repeat: false,
+        }]);
+        events.length = 0;
+
+        // Copy event for selectable / caret_browsing copyText still works while textarea holds appIme focus.
+        bridge.syncCopy(h, 'selected text');
+        let copied = '';
+        let copyPrevented = false;
+        doc.dispatchEvent({
+            type: 'copy',
+            clipboardData: { setData(mime, data) { if (mime === 'text/plain') copied = data; } },
+            preventDefault() { copyPrevented = true; },
+        });
+        assert.equal(copyPrevented, true);
+        assert.equal(copied, 'selected text');
+
+        // Keyboard visualViewport shift activates for appIme.
+        bridge.syncCaret(h, 42, 520, 2, 20);
+        bridge.syncVisualViewport(h, 0, 400, 800);
+        assert.ok(h.keyboardShiftY > 0, 'keyboardShift must lift covered appIme caret');
+
+        // Transitioning appIme -> built-in text_input restores field semantics and emits disabled once.
+        bridge.sync(h, 'field', 'abc', 0, 3, 3, false, false, 'text', '', '', false, '', '', '', false);
+        assert.equal(doc.activeElement, h.textarea);
+        assert.equal(h.textarea.value, 'abc');
+        assert.equal(h.textarea.getAttribute('autocapitalize'), 'sentences');
+        assert.equal(h.textarea.getAttribute('autocorrect'), 'on');
+        assert.equal(h.textarea.spellcheck, true);
+        await new Promise(r => queueMicrotask(r));
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'disabled' }]);
+        events.length = 0;
+
+        // Transitioning built-in text_input -> appIme keeps textarea focused, empties it, emits enabled.
+        bridge.sync(h, '', '', 0, 0, 0, false, false, 'text', '', '', false, '', '', '', true);
+        assert.equal(doc.activeElement, h.textarea);
+        assert.equal(h.textarea.value, '');
+        await new Promise(r => queueMicrotask(r));
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'enabled' }]);
+        events.length = 0;
+
+        // Turning appIme off returns focus to canvas, parks textarea, and emits disabled.
+        bridge.sync(h, '', '', 0, 0, 0, false, false, 'text', '', '', false, '', '', '', false);
+        assert.equal(doc.activeElement, canvas);
+        assert.equal(h.textarea.inert, true);
+        await new Promise(r => queueMicrotask(r));
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'disabled' }]);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+
+test('appIme external blur emits disabled without field_blur, cancelIme clears state, and page/embedded isolation holds', async () => {
+    const { doc, body, canvas, events, h } = setup({ embedded: true });
+    const outside = doc.createElement('input');
+    body.append(outside);
+    try {
+        // When another DOM element holds focus on an embedded page, sync(appIme=true) must not steal it.
+        outside.focus();
+        bridge.sync(h, '', '', 0, 0, 0, false, false, 'text', '', '', false, '', '', '', true);
+        assert.equal(doc.activeElement, outside);
+        await new Promise(r => queueMicrotask(r));
+        assert.deepEqual(events, []);
+
+        // User gesture (activate) focuses textarea and emits enabled.
+        bridge.activate(h);
+        assert.equal(doc.activeElement, h.textarea);
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'enabled' }]);
+        events.length = 0;
+
+        // Start a composition, then cancelIme clears composition state and textarea value.
+        h.textarea.dispatchEvent({ type: 'compositionstart' });
+        h.textarea._value = 'に';
+        h.textarea.dispatchEvent({ type: 'input', inputType: 'insertCompositionText', data: 'に', isComposing: true });
+        events.length = 0;
+        bridge.cancelIme(h);
+        assert.equal(h.composing, false);
+        assert.equal(h.textarea.value, '');
+
+        // External blur moving focus to outside input emits ime disabled and never sends field_blur.
+        outside.focus();
+        await new Promise(r => queueMicrotask(r));
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'disabled' }]);
+        assert.equal(events.some(e => e.kind === 'field_blur'), false);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+
+test('appIme activates in document (page) mode on user gesture and stays parked when disabled', () => {
+    const { doc, body, events, h } = setup({ page: true });
+    try {
+        doc.activeElement = body;
+        bridge.activate(h);
+        assert.equal(doc.activeElement, body, 'page mode without key or appIme leaves focus alone');
+
+        bridge.sync(h, '', '', 0, 0, 0, false, false, 'text', '', '', false, '', '', '', true);
+        bridge.activate(h);
+        assert.equal(doc.activeElement, h.textarea, 'page mode with appIme focuses hidden textarea');
+        assert.deepEqual(events, [{ kind: 'ime', phase: 'enabled' }]);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+
+test('appIme leaves Ctrl+V and Cmd+V un-prevented so native paste reaches on_paste without breaking other chords or stray proxies', () => {
+    const { doc, canvas, events, h } = setup();
+    try {
+        canvas.focus();
+        bridge.sync(h, '', '', 0, 0, 0, false, false, 'text', '', '', false, '', '', '', true);
+        assert.equal(doc.activeElement, h.textarea);
+        events.length = 0;
+
+        // Ctrl+V, Cmd+V, and uppercase Ctrl+Shift+V / CapsLock stay un-prevented with no synthetic keydown.
+        for (const extra of [
+            { key: 'v', code: 'KeyV', ctrlKey: true },
+            { key: 'v', code: 'KeyV', metaKey: true },
+            { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true },
+            { key: 'V', code: 'KeyV', metaKey: true, shiftKey: true },
+        ]) {
+            assert.equal(dispatchKeydown(h.textarea, extra), false, `appIme must not prevent ${JSON.stringify(extra)}`);
+            assert.equal(doc.activeElement, h.textarea);
+        }
+        assert.deepEqual(events, []);
+
+        // Following native paste event is prevented on the DOM textarea and forwarded to Rune.
+        let pastePrevented = false;
+        h.textarea.dispatchEvent({
+            type: 'paste',
+            clipboardData: {
+                getData(mime) {
+                    if (mime === 'text/plain') return 'pasted text';
+                    if (mime === 'text/html') return '<b>pasted text</b>';
+                    return '';
+                },
+                items: [],
+                files: [],
+            },
+            preventDefault() { pastePrevented = true; },
+        });
+        assert.equal(pastePrevented, true);
+        assert.equal(h.textarea.value, '');
+        assert.equal(doc.activeElement, h.textarea);
+        assert.deepEqual(events, [{
+            kind: 'paste',
+            text: 'pasted text',
+            html: '<b>pasted text</b>',
+            image: false,
+            files: [],
+        }]);
+        events.length = 0;
+
+        // AltGr+V is not a paste chord; it stays prevented and forwards as a printable key.
+        assert.equal(dispatchKeydown(h.textarea, {
+            key: 'v',
+            code: 'KeyV',
+            ctrlKey: true,
+            altKey: true,
+            getModifierState: mod => mod === 'AltGraph',
+        }), true);
+        assert.equal(events.length, 1);
+        assert.equal(events[0].key, 'v');
+        events.length = 0;
+
+        // Cut (Ctrl+X) and editing chords (Ctrl+A) remain prevented and forwarded; Ctrl+R stays browser-owned.
+        assert.equal(dispatchKeydown(h.textarea, { key: 'x', code: 'KeyX', ctrlKey: true }), true);
+        assert.equal(dispatchKeydown(h.textarea, { key: 'a', code: 'KeyA', ctrlKey: true }), true);
+        assert.equal(dispatchKeydown(h.textarea, { key: 'r', code: 'KeyR', ctrlKey: true }), false);
+        assert.deepEqual(events.map(e => e.key), ['x', 'a', 'r']);
+        assert.equal(doc.activeElement, h.textarea);
+        events.length = 0;
+
+        // Plain Ctrl+C stays un-prevented when unused (so selectable copy works) and stays prevented if consumed without copyText.
+        bridge.syncCopy(h, '');
+        assert.equal(dispatchKeydown(h.textarea, { key: 'c', code: 'KeyC', ctrlKey: true }), false);
+        assert.equal(events.length, 1);
+        events.length = 0;
+
+        // While appIme owns textarea, stray input/password proxies still forward Ctrl+V and ignore paste.
+        for (const stray of [h.input, h.password]) {
+            events.length = 0;
+            stray._inert = false;
+            doc.activeElement = stray;
+            assert.equal(dispatchKeydown(stray, { key: 'v', code: 'KeyV', ctrlKey: true }), true, stray.tagName);
+            assert.deepEqual(events.map(e => e.key), ['v']);
+            events.length = 0;
+            let strayPastePrevented = false;
+            stray.dispatchEvent({
+                type: 'paste',
+                clipboardData: { getData: () => 'ignored', items: [], files: [] },
+                preventDefault() { strayPastePrevented = true; },
+            });
+            assert.equal(strayPastePrevented, false);
+            assert.deepEqual(events, []);
+        }
+
+        // After appIme turns off, stray textarea proxy resumes preventing/forwarding Ctrl+V and returning focus to canvas.
+        bridge.sync(h, '', '', 0, 0, 0, false, false, 'text', '', '', false, '', '', '', false);
+        events.length = 0;
+        h.textarea._inert = false;
+        doc.activeElement = h.textarea;
+        assert.equal(dispatchKeydown(h.textarea, { key: 'v', code: 'KeyV', ctrlKey: true }), true);
+        assert.equal(doc.activeElement, canvas);
+        assert.deepEqual(events.map(e => e.key), ['v']);
+        events.length = 0;
+        let inactivePastePrevented = false;
+        h.textarea.dispatchEvent({
+            type: 'paste',
+            clipboardData: { getData: () => 'ignored', items: [], files: [] },
+            preventDefault() { inactivePastePrevented = true; },
+        });
+        assert.equal(inactivePastePrevented, false);
+        assert.deepEqual(events, []);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+
+test('appIme Ctrl+C stays prevented when consumed without copyText and un-prevented when copyText is set', () => {
+    const { doc, body } = installDom({ platform: 'Linux x86_64' });
+    globalThis.innerWidth = 800;
+    const canvas = doc.createElement('canvas');
+    body.append(canvas);
+    let h = null;
+    h = bridge.mount(canvas, msg => {
+        const ev = JSON.parse(msg);
+        if (ev.kind === 'key' && ev.key === 'c' && h) bridge.syncKey(h, true);
+    }, false, false, false);
+    try {
+        canvas.focus();
+        bridge.sync(h, '', '', 0, 0, 0, false, false, 'text', '', '', false, '', '', '', true);
+        bridge.syncCopy(h, '');
+        assert.equal(dispatchKeydown(h.textarea, { key: 'c', code: 'KeyC', ctrlKey: true }), true);
+        bridge.syncCopy(h, 'selectable copy');
+        assert.equal(dispatchKeydown(h.textarea, { key: 'c', code: 'KeyC', ctrlKey: true }), false);
+        assert.equal(doc.activeElement, h.textarea);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+
+test('navigatorPlatformHint encodes userAgentData, platform, userAgent, mobile flag and strips unit separators', () => {
+    assert.equal(bridge.navigatorPlatformHint(null), '\x1f\x1f\x1f0');
+    assert.equal(
+        bridge.navigatorPlatformHint({
+            userAgentData: { platform: 'Linux', mobile: false },
+            platform: 'Linux x86_64',
+            userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+        }),
+        'Linux\x1fLinux x86_64\x1fMozilla/5.0 (X11; Linux x86_64)\x1f0',
+    );
+    assert.equal(
+        bridge.navigatorPlatformHint({
+            userAgentData: { platform: 'Android', mobile: true },
+            platform: 'Linux armv8l',
+            userAgent: 'Mozilla/5.0 (Linux; Android 15)',
+        }),
+        'Android\x1fLinux armv8l\x1fMozilla/5.0 (Linux; Android 15)\x1f1',
+    );
+    assert.equal(
+        bridge.navigatorPlatformHint({
+            platform: 'Win\x1f32',
+            userAgent: 'UA\x1fX',
+        }),
+        '\x1fWin 32\x1fUA X\x1f0',
+    );
+});
+
+test('middle-click autoscroll suppresses Linux primary-selection paste, prevents canvas auxclick, preserves idle link middle-click, and forwards cancelling events', async () => {
+    const { doc, win, body } = installDom({ platform: 'Linux x86_64' });
+    globalThis.innerWidth = 800;
+    const canvas = doc.createElement('canvas');
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300 });
+    body.append(canvas);
+    const events = [];
+    const canvasPtrEvents = [];
+    canvas.addEventListener('pointerdown', ev => canvasPtrEvents.push(['down', ev.button, ev.pointerId]));
+    canvas.addEventListener('pointerup', ev => canvasPtrEvents.push(['up', ev.button, ev.pointerId]));
+
+    const h = bridge.mount(canvas, msg => events.push(JSON.parse(msg)), false, false, false);
+    const makePaste = text => {
+        let prevented = false;
+        const ev = {
+            type: 'paste',
+            clipboardData: { getData: mime => (mime === 'text/plain' ? text : ''), items: [], files: [] },
+            preventDefault() { prevented = true; },
+        };
+        return { ev, get prevented() { return prevented; } };
+    };
+    const makeBeforeInput = inputType => {
+        let prevented = false;
+        const ev = { type: 'beforeinput', inputType, isComposing: false, preventDefault() { prevented = true; } };
+        return { ev, get prevented() { return prevented; } };
+    };
+    const makeMouse = (type, button, extra = {}) => {
+        let prevented = false;
+        const ev = { type, button, pointerType: 'mouse', pointerId: 1, clientX: 50, clientY: 50, preventDefault() { prevented = true; }, ...extra };
+        return { ev, get prevented() { return prevented; } };
+    };
+    try {
+        // Focus a Rune text field so the hidden textarea is active.
+        bridge.sync(h, 'msg', 'hi', 0, 2, 2, false, false, 'text', '', '', false, '', '', '', false);
+        bridge.activate(h);
+        events.length = 0;
+
+        // 1. Canvas auxclick with button === 1 is prevented; non-middle auxclick is left alone.
+        const midAux = makeMouse('auxclick', 1, { target: canvas });
+        canvas.dispatchEvent(midAux.ev);
+        assert.equal(midAux.prevented, true, 'canvas middle auxclick prevented');
+        const rightAux = makeMouse('auxclick', 2, { target: canvas });
+        canvas.dispatchEvent(rightAux.ev);
+        assert.equal(rightAux.prevented, false, 'canvas non-middle auxclick untouched');
+
+        // 2. Hidden IME field blocks middle pointerdown/mousedown/auxclick directly.
+        for (const type of ['pointerdown', 'mousedown', 'auxclick']) {
+            const m = makeMouse(type, 1, { target: h.textarea });
+            h.textarea.dispatchEvent(m.ev);
+            assert.equal(m.prevented, true, `field middle ${type} prevented`);
+        }
+
+        // 3. Idle paste into focused field works normally.
+        const pIdle = makePaste('normal');
+        h.textarea.dispatchEvent(pIdle.ev);
+        assert.equal(pIdle.prevented, true);
+        assert.deepEqual(events.filter(e => e.kind === 'paste').map(e => e.text), ['normal']);
+        events.length = 0;
+
+        // 4. Mirror link can be hovered and middle-clicked normally when autoscroll is inactive.
+        bridge.syncA11y(h, JSON.stringify([{
+            k: 'text', p: '#0/docs', r: [20, 20, 120, 30], t: 'Docs',
+            u: [{ t: 'Docs', h: 'https://example.com', p: '#0/docs', i: 0 }],
+        }]));
+        const link = h.a11y.querySelectorAll('a[href]')[0];
+        link.getClientRects = () => [{ left: 20, top: 20, width: 120, height: 30, right: 140, bottom: 50 }];
+        canvas.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', buttons: 0, clientX: 40, clientY: 30 });
+        assert.equal(h.hoverLink, link, 'link armed on hover when idle');
+        const idleLinkDown = makeMouse('pointerdown', 1, { target: link, clientX: 40, clientY: 30 });
+        h.a11y.dispatchEvent(idleLinkDown.ev);
+        assert.equal(idleLinkDown.prevented, false, 'idle middle-click on link stays with browser');
+        const idleLinkAux = makeMouse('auxclick', 1, { target: link, clientX: 40, clientY: 30 });
+        h.a11y.dispatchEvent(idleLinkAux.ev);
+        assert.equal(idleLinkAux.prevented, false, 'idle middle auxclick on link stays with browser');
+
+        // 5. Starting autoscroll disarms the hover link and blocks arming links while latched (buttons === 0).
+        bridge.syncAutoscroll(h, true);
+        assert.equal(h.hoverLink, null, 'syncAutoscroll(true) disarms active hover link');
+        canvas.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', buttons: 0, clientX: 45, clientY: 30 });
+        assert.equal(h.hoverLink, null, 'latched autoscroll does not arm links on hover');
+
+        // 6. While autoscroll is active, Linux primary-selection paste & beforeinput insertFromPaste are suppressed.
+        const biActive = makeBeforeInput('insertFromPaste');
+        h.textarea.dispatchEvent(biActive.ev);
+        assert.equal(biActive.prevented, true, 'insertFromPaste prevented while autoscroll active');
+        const pActive = makePaste('primary-sel');
+        h.textarea.dispatchEvent(pActive.ev);
+        assert.equal(pActive.prevented, true);
+        assert.deepEqual(events.filter(e => e.kind === 'paste'), [], 'paste not forwarded during autoscroll');
+
+        // 7. While autoscroll is active, field keydown forwards printable keys and Ctrl+V with preventDefault to cancel.
+        assert.equal(dispatchKeydown(h.textarea, { key: 'Shift', code: 'ShiftLeft' }), false, 'bare modifier ignored');
+        assert.equal(dispatchKeydown(h.textarea, { key: 'a', code: 'KeyA' }), true, 'printable key prevented and forwarded');
+        assert.equal(dispatchKeydown(h.textarea, { key: 'v', code: 'KeyV', ctrlKey: true }), true, 'Ctrl+V prevented and forwarded while active');
+        assert.deepEqual(events.filter(e => e.kind === 'key').map(e => e.key), ['a', 'v']);
+        events.length = 0;
+
+        // 8. Ending autoscroll via a second middle-click held past a macrotask still suppresses paste on release.
+        win.dispatchEvent({ type: 'pointerdown', target: canvas, button: 1, pointerType: 'mouse', pointerId: 7 });
+        bridge.syncAutoscroll(h, false);
+        // Trailing synchronous paste right after release is suppressed.
+        const pSync = makePaste('primary-sync');
+        h.textarea.dispatchEvent(pSync.ev);
+        assert.equal(pSync.prevented, true);
+        assert.deepEqual(events.filter(e => e.kind === 'paste'), [], 'sync paste suppressed right after autoscroll ends');
+        // Wait for macrotask while second middle button is still held.
+        await new Promise(r => setTimeout(r, 0));
+        // Releasing that middle button re-arms suppression for its trailing auxclick/paste.
+        win.dispatchEvent({ type: 'pointerup', target: canvas, button: 1, pointerType: 'mouse', pointerId: 7 });
+        const pUp = makePaste('primary-after-hold');
+        h.textarea.dispatchEvent(pUp.ev);
+        assert.equal(pUp.prevented, true);
+        assert.deepEqual(events.filter(e => e.kind === 'paste'), [], 'paste after held-cancel middle release suppressed');
+
+        // 9. Immediate Ctrl+V clears suppression right away without waiting for setTimeout(0).
+        assert.equal(dispatchKeydown(h.textarea, { key: 'v', code: 'KeyV', ctrlKey: true }), false);
+        const pCtrlV = makePaste('clipboard-paste');
+        h.textarea.dispatchEvent(pCtrlV.ev);
+        assert.deepEqual(events.filter(e => e.kind === 'paste').map(e => e.text), ['clipboard-paste']);
+        events.length = 0;
+
+        // 10. Clicking a mirrored link while autoscroll is active prevents default, forwards down+up, and suppresses click.
+        canvasPtrEvents.length = 0;
+        bridge.syncAutoscroll(h, true);
+        const activeLinkDown = makeMouse('pointerdown', 0, { target: link, pointerId: 9, clientX: 40, clientY: 30 });
+        h.a11y.dispatchEvent(activeLinkDown.ev);
+        assert.equal(activeLinkDown.prevented, true, 'mirror pointerdown prevented during autoscroll');
+        win.dispatchEvent({ type: 'pointerup', target: link, button: 0, pointerType: 'mouse', pointerId: 9, clientX: 40, clientY: 30 });
+        assert.deepEqual(canvasPtrEvents, [['down', 0, 9], ['up', 0, 9]], 'forwarded cancelling press + release to canvas');
+        let clickPrevented = false;
+        h.a11y.dispatchEvent({ type: 'click', target: link, preventDefault() { clickPrevented = true; } });
+        assert.equal(clickPrevented, true, 'link click suppressed when dismissing autoscroll');
+
+        // 11. Window blur clears autoscroll and paste suppression cleanly.
+        win.dispatchEvent({ type: 'blur' });
+        assert.equal(h.autoscroll, false);
+        assert.equal(h.suppressMiddlePaste, false);
+        assert.equal(h.middleDownInAutoscroll, false);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+
+test('takePointerTelemetry and takeTouchTelemetry capture W3C Pointer Events Level 3 pen, mouse, and touch fields', () => {
+    const { win, canvas, h } = setup();
+    const out = new Float64Array(10);
+    try {
+        assert.equal(bridge.takePointerTelemetry(h, false, out), false);
+        assert.ok(Number.isNaN(out[0]));
+
+        // Pen pointerdown with full telemetry + barrel button (buttons bit 1 = 2).
+        win.dispatchEvent({
+            type: 'pointerdown',
+            target: canvas,
+            pointerType: 'pen',
+            pointerId: 14,
+            pressure: 0.625,
+            tiltX: 22,
+            tiltY: -15,
+            twist: 135,
+            width: 4,
+            height: 3,
+            tangentialPressure: 0.25,
+            button: 0,
+            buttons: 3,
+            timeStamp: 100,
+        });
+        assert.equal(bridge.takePointerTelemetry(h, false, out), true);
+        assert.equal(out[0], 2); // pen
+        assert.equal(out[1], 14);
+        assert.equal(out[2], 0.625);
+        assert.equal(out[3], 22);
+        assert.equal(out[4], -15);
+        assert.equal(out[5], 135);
+        assert.equal(out[6], 4);
+        assert.equal(out[7], 3);
+        assert.equal(out[8], 0.25);
+        assert.equal(out[9], 2); // barrel
+
+        // Coalesced pen pointermove drains in FIFO order with eraser flag (buttons bit 5 = 32).
+        win.dispatchEvent({
+            type: 'pointermove',
+            target: canvas,
+            pointerType: 'pen',
+            pointerId: 14,
+            button: -1,
+            buttons: 32,
+            timeStamp: 120,
+            getCoalescedEvents: () => [
+                { pressure: 0.4, tiltX: 10, tiltY: 5, twist: 10, width: 2, height: 2, tangentialPressure: 0 },
+                { pressure: 0.8, tiltX: 18, tiltY: 9, twist: 20, width: 3, height: 3, tangentialPressure: -0.5 },
+            ],
+        });
+        assert.equal(bridge.takePointerTelemetry(h, true, out), true);
+        assert.equal(out[2], 0.4);
+        assert.ok(Number.isNaN(out[8]), 'zero tangentialPressure omitted');
+        assert.equal(out[9], 1); // eraser
+        assert.equal(bridge.takePointerTelemetry(h, true, out), true);
+        assert.equal(out[2], 0.8);
+        assert.equal(out[8], -0.5);
+        assert.equal(out[9], 1);
+
+        // Mouse reports kind 0 with NaN synthetic pressure and contact size.
+        win.dispatchEvent({
+            type: 'pointerdown',
+            target: canvas,
+            pointerType: 'mouse',
+            pointerId: 1,
+            pressure: 0.5,
+            width: 1,
+            height: 1,
+            button: 0,
+            buttons: 1,
+            timeStamp: 150,
+        });
+        assert.equal(bridge.takePointerTelemetry(h, false, out), true);
+        assert.equal(out[0], 0);
+        assert.equal(out[1], 1);
+        assert.ok(Number.isNaN(out[2]));
+        assert.ok(Number.isNaN(out[6]));
+        assert.ok(Number.isNaN(out[7]));
+
+        // Touch telemetry travels alongside timestamp.
+        win.dispatchEvent({
+            type: 'pointerdown',
+            target: canvas,
+            pointerType: 'touch',
+            pointerId: 9,
+            pressure: 0.75,
+            width: 24,
+            height: 20,
+            timeStamp: 50,
+        });
+        const ts = bridge.takeTouchTelemetry(h, 9, out);
+        assert.equal(typeof ts, 'number');
+        assert.equal(out[0], 1);
+        assert.equal(out[1], 9);
+        assert.equal(out[2], 0.75);
+        assert.equal(out[6], 24);
+        assert.equal(out[7], 20);
+    } finally {
+        bridge.destroy(h);
+    }
+});
+

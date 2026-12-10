@@ -104,7 +104,7 @@ async fn start_control(listener: &TcpListener) -> Ws {
     control
 }
 
-async fn live_pane() -> (TcpListener, HostConnection, Ws) {
+pub(super) async fn live_pane() -> (TcpListener, HostConnection, Ws) {
     tokio::time::timeout(WAIT, async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = HostConnection::spawn_with_prompts(
@@ -127,7 +127,7 @@ async fn live_pane() -> (TcpListener, HostConnection, Ws) {
     .unwrap()
 }
 
-async fn next(ws: &mut Ws, method: &str) -> Value {
+pub(super) async fn next(ws: &mut Ws, method: &str) -> Value {
     let req = tokio::time::timeout(WAIT, recv(ws))
         .await
         .expect("request deadline");
@@ -135,7 +135,7 @@ async fn next(ws: &mut Ws, method: &str) -> Value {
     req
 }
 
-fn key(host: &HostConnection, text: &str) {
+pub(super) fn key(host: &HostConnection, text: &str) {
     send_term(
         host,
         BLOCK,
@@ -145,7 +145,7 @@ fn key(host: &HostConnection, text: &str) {
 
 // A directed reply behind earlier commands in the channel proves the worker read them,
 // while the server still holds their predecessors. No wall-clock absence assertions.
-async fn prompt_barrier(host: &HostConnection, ws: &mut Ws, id: &str) {
+pub(super) async fn prompt_barrier(host: &HostConnection, ws: &mut Ws, id: &str) {
     send(ws, json!({"type":"event","seq":3,"payload":{"type":"client_prompt_requested","payload":{
         "call_id":id,"action":"ask","timeout_ms":10000,"prompt":{"kind":"input","title":"Ready?"}
     }}})).await;
@@ -168,7 +168,7 @@ async fn prompt_barrier(host: &HostConnection, ws: &mut Ws, id: &str) {
     reply(ws, &req, 4, json!({})).await;
 }
 
-async fn close(host: HostConnection, ws: &mut Ws) {
+pub(super) async fn close(host: HostConnection, ws: &mut Ws) {
     drop(host);
     assert!(matches!(
         tokio::time::timeout(WAIT, ws.next()).await.unwrap(),
@@ -492,7 +492,7 @@ async fn perform_received_time_is_fresh_while_input_is_outstanding() {
 }
 
 #[tokio::test]
-async fn visibility_bypasses_a_full_pipeline_in_both_command_queues() {
+async fn visibility_at_the_fifo_head_bypasses_a_full_pipeline() {
     let (_listener, host, mut ws) = live_pane().await;
     // Queue the whole burst before dispatch so motion coalescing must peek the
     // following visibility command into the deferred FIFO as it fills slot 64.
@@ -525,13 +525,17 @@ async fn visibility_bypasses_a_full_pipeline_in_both_command_queues() {
     until(&host, |m| !m.visible).await;
     // This visibility command comes from the channel, behind the two queued keys.
     host.commands.send(HostCommand::Visibility(true)).unwrap();
-    until(&host, |m| m.visible).await;
     prompt_barrier(&host, &mut ws, "still full").await;
+    assert!(
+        !host.model.lock().unwrap().visible,
+        "visibility must stay behind the blocked front"
+    );
     for text in ["first queued", "second queued"] {
         reply(&mut ws, &held.pop().unwrap(), 6, json!({})).await;
         let req = next(&mut ws, "client.key").await;
         assert_eq!(req["payload"]["key"]["text"], text);
     }
+    until(&host, |m| m.visible).await;
     close(host, &mut ws).await;
 }
 

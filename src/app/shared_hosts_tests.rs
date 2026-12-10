@@ -2166,3 +2166,81 @@ fn long_shared_host_form_errors_wrap_inside_640x480_dialog() {
         "form-error overflows dialog horizontally at 640x480: {err_r:?} not in {dlg_r:?}"
     );
 }
+
+#[test]
+fn a_shared_endpoint_move_carries_open_and_saved_workspaces_without_a_snapshot() {
+    use rex_rune::settings::workspaces::{SavedLayout, SavedSide, SavedSlot, SavedWorkspace};
+    let mut ws = workspace_hosts(2);
+    ws.settings.experimental.multi_server_workspaces = true;
+    let source_ep = ws.settings.hosts[0].endpoint.clone();
+    ws.shared_hosts.source_override = Some(source_ep.clone());
+    let _rx0 = stub_host(&mut ws, 0);
+    let _rx1 = stub_host(&mut ws, 1);
+    let old_ep = "https://old-box.invalid".to_owned();
+    ws.settings.hosts[1].endpoint = old_ep.clone();
+    ws.settings.hosts[1].shared = Some(SharedLink {
+        id: "host:box".into(),
+        from: source_ep.clone(),
+    });
+    let slot = |endpoint: &str, session: &str| {
+        SavedLayout::Slot(SavedSlot {
+            endpoint: endpoint.into(),
+            session: session.into(),
+            window: None,
+            label: String::new(),
+        })
+    };
+    let split = |a, b| SavedLayout::Split {
+        split: SavedSide::Right,
+        ratio: 0.5,
+        first: Box::new(a),
+        second: Box::new(b),
+    };
+    ws.settings.workspaces = vec![
+        SavedWorkspace {
+            id: "open".into(),
+            name: "Open".into(),
+            layout: Some(split(slot(&source_ep, "s0"), slot(&old_ep, "s1"))),
+        },
+        SavedWorkspace {
+            id: "away".into(),
+            name: "Away".into(),
+            layout: Some(slot(&old_ep, "s1")),
+        },
+    ];
+    ws.enter_workspace("open", &mut rune::Tx::default());
+    let old_id = ws.hosts[1].id;
+    // A live change no gesture stored, which a wake must not write into the saved copy.
+    ws.slots.tree.set_ratio(1, 0.3);
+
+    push_shared_state(
+        &mut ws,
+        0,
+        SharedHostState::Loaded(SharedHostList {
+            hash: "h-moved".into(),
+            hosts: vec![host_record(
+                "host:box",
+                "Box",
+                &["new-box.invalid"],
+                None,
+                None,
+            )],
+            diagnostics: Vec::new(),
+        }),
+        None,
+    );
+    let new_ep = "https://new-box.invalid";
+    assert_eq!(ws.settings.hosts[1].endpoint, new_ep);
+    let new_id = ws.hosts[1].id;
+    assert_ne!(new_id, old_id);
+    assert_eq!(
+        ws.settings.workspaces[0].layout,
+        Some(split(slot(&source_ep, "s0"), slot(new_ep, "s1"))),
+        "renamed where it was saved, ratio untouched"
+    );
+    assert_eq!(ws.settings.workspaces[1].layout, Some(slot(new_ep, "s1")));
+    assert_eq!(ws.slots.workspace_id(), Some("open"));
+    assert_eq!(ws.slots.leaves.len(), 2);
+    assert!(ws.slots.leaves.iter().any(|s| s.host == new_id));
+    assert!(ws.slots.leaves.iter().all(|s| s.host != old_id));
+}

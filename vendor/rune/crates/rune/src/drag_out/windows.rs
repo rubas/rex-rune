@@ -214,7 +214,7 @@ fn custom_format(mime: &str) -> Option<u16> {
 
 /// Builds and populates the shell `IDataObject` with built-in formats (files, PNG, text) and any
 /// custom MIME entries from `DragItem::data`.
-unsafe fn populate_data_object(item: &DragItem) -> Option<IDataObject> {
+pub(crate) unsafe fn populate_data_object(item: &DragItem) -> Option<IDataObject> {
     // SAFETY: caller ensures COM/OLE is initialized on this thread; every HGLOBAL handed to
     // `set` is either owned by `data` on success or freed on error.
     unsafe {
@@ -229,6 +229,9 @@ unsafe fn populate_data_object(item: &DragItem) -> Option<IDataObject> {
             let Some(fmt) = custom_format(mime) else { continue };
             let Some(medium) = hglobal(bytes) else { continue };
             set(&data, fmt, medium);
+        }
+        if !item.promises().is_empty() {
+            return Some(super::windows_promise::wrap_with_promises(data, item.promises().to_vec()));
         }
         Some(data)
     }
@@ -267,7 +270,7 @@ fn drop_files(item: &DragItem) -> Option<HGLOBAL> {
     hglobal(&bytes)
 }
 
-fn hglobal(bytes: &[u8]) -> Option<HGLOBAL> {
+pub(super) fn hglobal(bytes: &[u8]) -> Option<HGLOBAL> {
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock};
     // SAFETY: a new zeroed movable block of at least 1 byte (Windows refuses to lock a 0-byte
@@ -381,7 +384,7 @@ fn outcome(result: HRESULT, effect: DROPEFFECT, end: SourceEnd) -> DragOutcome {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+pub(super) fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
 /// A path as the shell parses it: backslashes.
 fn native(path: &std::path::Path) -> String { path_text(path).replace('/', "\\") }

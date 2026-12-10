@@ -75,12 +75,19 @@ python3 check_rune_pins.py --rune-manifest rune-Cargo.toml
 
 ### Linux system packages
 
-Linux builds link `libxkbcommon` and `libwayland-client`:
+Linux builds load `libxkbcommon.so.0` and `libwayland-client.so.0` at runtime via `dlopen` (no
+link-time `-lxkbcommon` or `-lwayland-client` dependency, so headerless hosts and
+`x86_64-unknown-linux-musl` targets link without `-dev` headers). Install the runtime libraries on
+hosts that open windows or run Linux keyboard tests:
 
-- **Debian/Ubuntu:** `apt-get install libxkbcommon-dev libwayland-dev` (plus `libxkbcommon-x11-0`
+- **Debian/Ubuntu:** `apt-get install libxkbcommon0 libwayland-client0` (plus `libxkbcommon-x11-0`
   and `mesa-vulkan-drivers` for X11/Xvfb or software Vulkan).
-- **Fedora:** `dnf install libxkbcommon-devel wayland-devel`
+- **Fedora:** `dnf install libxkbcommon wayland-client`
 - **Arch:** `pacman -S libxkbcommon wayland`
+
+On `musl` targets, Rust defaults to `+crt-static`, where musl's stub `dlopen` cannot load shared
+libraries at runtime. Windowed binaries on musl distributions (such as Alpine) need
+`RUSTFLAGS="-C target-feature=-crt-static"`.
 
 Headless `--snap` runs need no display server. Visible opaque and transparent windows fall back to
 `CpuPainter` when no Vulkan driver is present unless `CpuFirst::Off` or `WGPU_ADAPTER_NAME` is set.
@@ -95,7 +102,7 @@ libraries are linked (clipboard then uses `wl-clipboard-rs` over Wayland data-co
   `row()`, `col()`, `el()`, and `text()`. Explicit `.key(..)` strings preserve retained identity
   across commits; scope app keys (or use `"parent/child"` paths) so they don't collide with
   component internals.
-- **Queued handlers:** `.on_press(|s: &mut S| ..)`, `.on_press_tx(|s, tx| ..)`, and
+- **Queued handlers:** `.on_press(|s: &mut S| ..)`, `.on_press(|s: &mut S, tx: &mut Tx| ..)`, and
   `.on_drag(|s, drag, tx| ..)` queue mutations between frames with `&mut S`, then re-run `view`
   and retarget spring tracks. Pointer hover and press states retarget tracks directly without
   re-running `view`.
@@ -114,18 +121,20 @@ libraries are linked (clipboard then uses `wl-clipboard-rs` over Wayland data-co
 
 ### Derived data and reactive regions
 
-Keep a `Derived<T>` on the window state to cache a pure computation. It owns one `Rc<T>`
-and records the same `Tracked` reads as `region`. A hit checks those versions and returns
-the same `Rc`, without calling the closure; its dependencies still reach enclosing regions
-and other derived computations. The cache also works in polls and event handlers.
+Keep a `Selector<T>` on the window state to cache a pure computation (either `Selector::new()`
+for ad-hoc call-site closures with optional keys, or `Selector::computed(...)` for owned
+pull-validated selectors with early cutoff). It owns one `Rc<T>` and records the same `Tracked`
+reads as `region`. A hit checks those versions and returns the same `Rc`, without calling the
+closure; its output revision reaches enclosing regions and outer selectors. The cache also
+works in polls and event handlers.
 
 ```rust
-use rune::{Cx, Derived, El, Tracked, region, text};
+use rune::{Cx, El, Selector, Tracked, region, text};
 
 #[derive(Default)]
 struct State {
     names: Tracked<Vec<String>>,
-    joined: Derived<String>,
+    joined: Selector<String>,
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
@@ -348,7 +357,8 @@ $S --window KEY --list-windows                 # select a secondary window or ov
 
 - **Headless integration tests:** `App::headless_runtime` drives clicks, keys, `TextEdit` input,
   timers, and layout/a11y assertions in `cargo test` without opening windows (`on_ready` is
-  skipped unless `--realtime` is passed on the CLI).
+  skipped by default; use `App::headless_runtime_with_on_ready` in tests or `--realtime` on the
+  CLI to run it once after the first frame).
 - **Playground (`App::playground`):** register component stories via `rune-register` and launch
   with `--playground` to browse stories across themes, scales, and reduced motion, or snapshot
   them headlessly by story ID.

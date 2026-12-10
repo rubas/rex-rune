@@ -32,6 +32,12 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub fn live_only_warnings(&self) -> &[String] { self.core().live_only_warnings() }
 
+    /// Diagnostics recorded on the most recent commit for [`El::portal`](crate::El::portal)
+    /// attachments whose [`OverlayTarget`](crate::OverlayTarget) was missing, empty, duplicated,
+    /// cyclic, or exceeded the maximum nesting depth. Cleared automatically once resolved.
+    #[inline(always)]
+    pub fn portal_warnings(&self) -> &[String] { self.core().portal_warnings() }
+
     /// Debug builds: opt into panicking when `PaintKeep`'s self-check detects that a copied
     /// subtree would differ from a fresh paint (unshifted or scroll-shifted).
     ///
@@ -88,7 +94,7 @@ impl<S: 'static> Runtime<S> {
     pub fn element_path(&self, id: NodeId) -> Option<(&str, Option<&str>)> { self.core().element_path(id) }
 
     #[inline(always)]
-    pub fn rewind(&self) -> Option<&crate::rewind::Rewind> { self.core().motion.rewind() }
+    pub fn rewind(&self) -> Option<&crate::rewind::Rewind> { self.core().rewind() }
 
     #[inline(always)]
     pub(crate) fn poll_hidden(&mut self) -> bool {
@@ -164,6 +170,34 @@ impl<S: 'static> Runtime<S> {
     pub fn invalidate_memos_by_prefix(&mut self, prefix: &str) {
         self.core_mut().invalidate_memos_by_prefix(prefix);
     }
+
+    /// Takes and clears the pending clipboard write requested by a focused field or handler
+    /// (`Tx::copy`), leaving `copy_request` empty.
+    ///
+    /// ```
+    /// use rune::{Env, Runtime, el};
+    ///
+    /// let mut rt = Runtime::new((), |_, _| el(), (40.0, 40.0), Env::default());
+    /// rt.update(|_, tx| tx.copy("hello"));
+    /// assert_eq!(rt.take_copy_request().as_deref(), Some("hello"));
+    /// assert!(rt.take_copy_request().is_none());
+    /// ```
+    #[inline(always)]
+    pub fn take_copy_request(&mut self) -> Option<crate::ClipboardWrite> { self.core_mut().take_copy_request() }
+
+    /// Takes and clears the pending window-close, quit, or relaunch request
+    /// ([`Tx::close_window`], [`Tx::quit`], [`Tx::relaunch`]), leaving `shell_request` empty.
+    ///
+    /// ```
+    /// use rune::{Env, Runtime, Shell, el};
+    ///
+    /// let mut rt = Runtime::new((), |_, _| el(), (40.0, 40.0), Env::default());
+    /// rt.update(|_, tx| tx.close_window());
+    /// assert_eq!(rt.take_shell_request(), Some(Shell::Close));
+    /// assert!(rt.take_shell_request().is_none());
+    /// ```
+    #[inline(always)]
+    pub fn take_shell_request(&mut self) -> Option<Shell> { self.core_mut().take_shell_request() }
 
     /// Takes the links handlers asked to open that this runtime didn't open.
     #[inline(always)]

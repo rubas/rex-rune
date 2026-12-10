@@ -12,6 +12,16 @@
 /// compiled only where this is true; a module cannot be chosen by a constant.)
 pub const HAS_RELEASES: bool = cfg!(target_os = "linux");
 
+/// The terminal font size a fresh settings file starts from, in whole points (the
+/// Settings stepper only steps whole points), drawn at about 15 logical pixels on
+/// every platform: 11 pt off macOS (a point is 4/3 px at the 96 dpi reference, so
+/// 14.67 px), 15 pt on macOS (a point already is a logical pixel).
+pub const DEFAULT_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 15. } else { 11. };
+
+/// A point of terminal font size is not one logical pixel here, so a settings file saved
+/// before sizes were points, which held pixels, is converted once when it is read.
+pub const PIXELS_ARE_NOT_POINTS: bool = !cfg!(target_os = "macos");
+
 /// The Control-key preset used when the app has not opted into Command shortcuts.
 pub const CONTROL_KEYMAP: crate::keymap::DefaultPlatform = if cfg!(target_os = "windows") {
     crate::keymap::DefaultPlatform::Windows
@@ -35,3 +45,14 @@ pub mod pty;
 #[cfg(unix)]
 pub mod process;
 pub mod tools;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_font_size_is_a_whole_number_of_points() {
+        #[cfg(target_os = "macos")]
+        assert_eq!(super::DEFAULT_FONT_SIZE, 15.);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(super::DEFAULT_FONT_SIZE, 11.);
+    }
+}

@@ -32,6 +32,8 @@ fn attach_starts_display_link_and_idle_frame_stops_it_for_zero_cpu_rest() {
             Effect::SetDark(true),
             Effect::SetAccent(SystemAccent::DEFAULT),
             Effect::SetReduceMotion(false),
+            Effect::SetIncreasedContrast(false),
+            Effect::SetReducedTransparency(false),
             Effect::SetTextScale(1.0),
             Effect::SetSafeArea([59.0, 0.0, 34.0, 0.0]),
             Effect::SetKeyboardInset(0.0),
@@ -85,6 +87,7 @@ fn background_stops_display_link_cancels_touches_trims_memory_and_foreground_res
             x: 100.0,
             y: 200.0,
             time_secs: 1.5,
+            telemetry: Default::default(),
         },
     );
 
@@ -99,6 +102,7 @@ fn background_stops_display_link_cancels_touches_trims_memory_and_foreground_res
                 x: 0.0,
                 y: 0.0,
                 time_secs: 0.0,
+                telemetry: crate::el::PointerTelemetry::touch(7, None),
             },
             Effect::StopDisplayLink,
             Effect::SetActive(false),
@@ -197,6 +201,8 @@ fn tint_reduce_motion_and_dynamic_type_persist_before_attach_and_deduplicate_aft
     // Events arriving before WindowAttached update state without emitting premature effects.
     assert!(collect(&mut s, Event::TintChanged(purple)).is_empty());
     assert!(collect(&mut s, Event::ReduceMotionChanged(true)).is_empty());
+    assert!(collect(&mut s, Event::IncreasedContrastChanged(true)).is_empty());
+    assert!(collect(&mut s, Event::ReducedTransparencyChanged(true)).is_empty());
     assert!(collect(&mut s, Event::TextScaleChanged(1.5)).is_empty());
 
     let fx = collect(
@@ -210,6 +216,8 @@ fn tint_reduce_motion_and_dynamic_type_persist_before_attach_and_deduplicate_aft
     );
     assert!(fx.contains(&Effect::SetAccent(purple)));
     assert!(fx.contains(&Effect::SetReduceMotion(true)));
+    assert!(fx.contains(&Effect::SetIncreasedContrast(true)));
+    assert!(fx.contains(&Effect::SetReducedTransparency(true)));
     assert!(fx.contains(&Effect::SetTextScale(1.5)));
 
     let _ = collect(&mut s, Event::FrameDone { animating: false, wake_after_secs: None });
@@ -218,12 +226,26 @@ fn tint_reduce_motion_and_dynamic_type_persist_before_attach_and_deduplicate_aft
     // Repeating identical values is a no-op.
     assert!(collect(&mut s, Event::TintChanged(purple)).is_empty());
     assert!(collect(&mut s, Event::ReduceMotionChanged(true)).is_empty());
+    assert!(collect(&mut s, Event::IncreasedContrastChanged(true)).is_empty());
+    assert!(collect(&mut s, Event::ReducedTransparencyChanged(true)).is_empty());
     assert!(collect(&mut s, Event::TextScaleChanged(1.5)).is_empty());
 
     // Changing any preference updates and wakes the display link.
     assert_eq!(
         collect(&mut s, Event::ReduceMotionChanged(false)),
         vec![Effect::SetReduceMotion(false), Effect::StartDisplayLink]
+    );
+    let _ = collect(&mut s, Event::FrameDone { animating: false, wake_after_secs: None });
+
+    assert_eq!(
+        collect(&mut s, Event::IncreasedContrastChanged(false)),
+        vec![Effect::SetIncreasedContrast(false), Effect::StartDisplayLink]
+    );
+    let _ = collect(&mut s, Event::FrameDone { animating: false, wake_after_secs: None });
+
+    assert_eq!(
+        collect(&mut s, Event::ReducedTransparencyChanged(false)),
+        vec![Effect::SetReducedTransparency(false), Effect::StartDisplayLink]
     );
     let _ = collect(&mut s, Event::FrameDone { animating: false, wake_after_secs: None });
 
@@ -347,6 +369,8 @@ fn zero_bounds_on_attach_defers_surface_until_layout_subviews() {
             Effect::SetDark(false),
             Effect::SetAccent(SystemAccent::DEFAULT),
             Effect::SetReduceMotion(false),
+            Effect::SetIncreasedContrast(false),
+            Effect::SetReducedTransparency(false),
             Effect::SetTextScale(1.0),
             Effect::SetSafeArea([59.0, 0.0, 34.0, 0.0]),
             Effect::SetKeyboardInset(0.0),
@@ -456,6 +480,7 @@ fn touch_forwarding_skips_stationary_and_wakes_idle_link() {
                 x: 50.0,
                 y: 60.0,
                 time_secs: 1.0,
+                telemetry: Default::default(),
             }
         )
         .is_empty()
@@ -472,6 +497,7 @@ fn touch_forwarding_skips_stationary_and_wakes_idle_link() {
                 x: 50.0,
                 y: 60.0,
                 time_secs: 1.0,
+                telemetry: Default::default(),
             }
         ),
         vec![
@@ -481,6 +507,7 @@ fn touch_forwarding_skips_stationary_and_wakes_idle_link() {
                 x: 50.0,
                 y: 60.0,
                 time_secs: 1.0,
+                telemetry: crate::el::PointerTelemetry::touch(42, None),
             },
             Effect::StartDisplayLink,
         ]
@@ -494,6 +521,7 @@ fn touch_forwarding_skips_stationary_and_wakes_idle_link() {
                 x: 55.0,
                 y: 80.0,
                 time_secs: 1.016,
+                telemetry: Default::default(),
             }
         ),
         vec![Effect::Touch {
@@ -502,6 +530,7 @@ fn touch_forwarding_skips_stationary_and_wakes_idle_link() {
             x: 55.0,
             y: 80.0,
             time_secs: 1.016,
+            telemetry: crate::el::PointerTelemetry::touch(42, None),
         }]
     );
     assert_eq!(
@@ -513,6 +542,7 @@ fn touch_forwarding_skips_stationary_and_wakes_idle_link() {
                 x: 55.0,
                 y: 80.0,
                 time_secs: 1.032,
+                telemetry: Default::default(),
             }
         ),
         vec![Effect::Touch {
@@ -521,6 +551,7 @@ fn touch_forwarding_skips_stationary_and_wakes_idle_link() {
             x: 55.0,
             y: 80.0,
             time_secs: 1.032,
+            telemetry: crate::el::PointerTelemetry::touch(42, None),
         }]
     );
 }
@@ -659,6 +690,8 @@ fn window_reattach_replays_every_environment_preference_including_keyboard_inset
             Effect::SetDark(false),
             Effect::SetAccent(SystemAccent::DEFAULT),
             Effect::SetReduceMotion(false),
+            Effect::SetIncreasedContrast(false),
+            Effect::SetReducedTransparency(false),
             Effect::SetTextScale(1.0),
             Effect::SetSafeArea([59.0, 0.0, 34.0, 0.0]),
             Effect::SetKeyboardInset(301.0),
@@ -894,4 +927,47 @@ fn background_while_short_wake_keeps_link_running_preserves_pending_wake() {
     );
     assert_eq!(s.link, LinkState::Running);
     assert!(!s.pending_wake);
+}
+
+#[test]
+fn display_features_deduplicate_sanitize_wake_and_replay_on_attach() {
+    let mut s = State::default();
+    assert!(s.display_features.is_empty());
+    assert!(collect(&mut s, Event::DisplayFeaturesChanged(Vec::new())).is_empty());
+
+    let fold = crate::DisplayFeature::fold(
+        [390.0, 0.0, 0.0, 844.0],
+        crate::DisplayFeatureOrientation::Vertical,
+        crate::DisplayFeatureState::HalfOpened,
+    );
+    // Before attach: records feature and emits SetDisplayFeatures without starting display link.
+    assert_eq!(
+        collect(&mut s, Event::DisplayFeaturesChanged(vec![fold])),
+        vec![Effect::SetDisplayFeatures(vec![fold])],
+    );
+
+    let attached = collect(
+        &mut s,
+        Event::WindowAttached {
+            viewport: (780.0, 844.0),
+            scale: 3.0,
+            dark: true,
+            safe_area: [0.0; 4],
+        },
+    );
+    assert!(attached.contains(&Effect::SetDisplayFeatures(vec![fold])));
+
+    // Stop display link to confirm subsequent change wakes it.
+    let idle = collect(&mut s, Event::FrameDone { animating: false, wake_after_secs: None });
+    assert!(idle.contains(&Effect::StopDisplayLink));
+    assert_eq!(s.link, LinkState::Stopped);
+
+    let mut dup = fold;
+    dup.bounds = [390.0, -2.0, f32::NAN, 844.0];
+    assert!(collect(&mut s, Event::DisplayFeaturesChanged(vec![dup])).is_empty());
+    assert_eq!(s.link, LinkState::Stopped);
+
+    let cleared = collect(&mut s, Event::DisplayFeaturesChanged(Vec::new()));
+    assert_eq!(cleared, vec![Effect::SetDisplayFeatures(Vec::new()), Effect::StartDisplayLink]);
+    assert!(s.display_features.is_empty());
 }

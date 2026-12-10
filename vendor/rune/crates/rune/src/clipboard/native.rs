@@ -8,13 +8,14 @@ impl Client {
         send_request(Request::Read { purpose, reply: self.sender.clone(), wake: self.wake.clone() });
     }
     pub(crate) fn flush_core(&self, rt: &mut crate::runtime::RuntimeCore) {
-        if rt.edit.has_clipboard() { return flush_memory(rt); }
+        if rt.has_memory_clipboard() { return flush_memory(rt); }
         #[cfg(test)]
         if let Some(m) = &self.memory { return flush_to_memory(rt, m); }
         #[cfg(target_os = "linux")]
         self.flush_primary(rt);
+        let pending = rt.take_clipboard_requests();
         // Nothing to clear before the first write.
-        if std::mem::take(&mut rt.edit.clear_secret_request) && let Some(slot) = WORKER.get() {
+        if pending.clear_secret && let Some(slot) = WORKER.get() {
             slot.send_if_running(Request::Clear(None));
         }
         if let Some(mut copy) = rt.copy_request.take() {
@@ -35,20 +36,20 @@ impl Client {
                 global_slot().send_write(copy, Some(Notify { changed: self.changed.clone(), wake: self.wake.clone() }), revision());
             }
         }
-        if let Some(target) = rt.edit.paste_request.take() { self.read_for(Purpose::paste(rt, target)); }
-        for id in std::mem::take(&mut rt.edit.read_requests) { self.read_for(Purpose::Read(id)); }
-        for id in std::mem::take(&mut rt.edit.format_list_requests) {
+        if let Some(target) = pending.paste { self.read_for(Purpose::paste(rt, target)); }
+        for id in pending.reads { self.read_for(Purpose::Read(id)); }
+        for id in pending.format_lists {
             send_request(Request::Formats { id, reply: self.sender.clone(), wake: self.wake.clone() });
         }
-        for (id, mime) in std::mem::take(&mut rt.edit.format_read_requests) {
+        for (id, mime) in pending.format_reads {
             send_request(Request::ReadFormat { id, mime, reply: self.sender.clone(), wake: self.wake.clone() });
         }
         #[cfg(target_os = "linux")]
         {
-            for id in std::mem::take(&mut rt.edit.primary_read_requests) {
+            for id in pending.primary_reads {
                 send_request(Request::ReadPrimary { id, reply: self.sender.clone(), wake: self.wake.clone() });
             }
-            for (id, mime) in std::mem::take(&mut rt.edit.primary_format_read_requests) {
+            for (id, mime) in pending.primary_format_reads {
                 if !is_valid_mime(&mime) {
                     if self.sender.send(Reply::FormatData { id, data: None }).is_ok() { (self.wake)(); }
                 } else {
@@ -58,10 +59,10 @@ impl Client {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            for id in std::mem::take(&mut rt.edit.primary_read_requests) {
+            for id in pending.primary_reads {
                 if self.sender.send(Reply::PrimaryText { id, text: None }).is_ok() { (self.wake)(); }
             }
-            for (id, _mime) in std::mem::take(&mut rt.edit.primary_format_read_requests) {
+            for (id, _mime) in pending.primary_format_reads {
                 if self.sender.send(Reply::FormatData { id, data: None }).is_ok() { (self.wake)(); }
             }
         }
@@ -435,29 +436,50 @@ impl Backend for arboard::Clipboard {
     fn content(&mut self, all: bool) -> Option<ClipboardContent> {
         general_pasteboard().and_then(|pb| macos::read(&pb, all))
     }
-    /// Text, HTML, and with `all` an image and files; RTF isn't read here. Windows and Linux
-    /// images come through arboard as pixels (Windows `PNG` or `CF_DIBV5`, Linux `image/png`),
-    /// encoded as PNG again.
+    /// Text, HTML, and with `all` an image, files, and (on Windows) advertised MIME formats; RTF
+    /// isn't read here. Windows reads `PNG` verbatim or decodes `CF_DIBV5`/`CF_DIB` directly
+    /// (falling back to arboard only for size-validated legacy bit depths/RLE); Linux reads
+    /// pixels through arboard (`image/png`), encoded as PNG again.
     #[cfg(not(target_os = "macos"))]
     fn content(&mut self, all: bool) -> Option<ClipboardContent> {
         let text = self.text();
         #[cfg(target_os = "windows")]
-        let html = super::windows::win32::read_html().or_else(|| self.get().html().ok()).filter(|h| !h.is_empty() && h.len() <= html::MAX_RICH_BYTES);
+        let html = super::windows::win32::read_html().or_else(|| self.get().html().ok());
         #[cfg(not(target_os = "windows"))]
-        let html = self.get().html().ok().filter(|h| !h.is_empty() && h.len() <= html::MAX_RICH_BYTES);
-        #[cfg(any(target_os = "windows", all(unix, not(any(target_os = "ios", target_os = "android")))))]
+        let html = self.get().html().ok();
+        #[cfg(target_os = "windows")]
+        let image = if all {
+            match super::windows::win32::read_image() {
+                super::windows::win32::ImageRead::Image(img) => Some(img),
+                super::windows::win32::ImageRead::Unsupported => self.get_image().ok().and_then(|i| {
+                    u32::try_from(i.width)
+                        .ok()
+                        .zip(u32::try_from(i.height).ok())
+                        .and_then(|(w, h)| ClipboardImage::from_rgba(w, h, &i.bytes))
+                }),
+                super::windows::win32::ImageRead::None => None,
+            }
+        } else {
+            None
+        };
+        #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         let image = all.then(|| self.get_image().ok()).flatten()
             .and_then(|i| u32::try_from(i.width).ok().zip(u32::try_from(i.height).ok()).and_then(|(w, h)| ClipboardImage::from_rgba(w, h, &i.bytes)));
         #[cfg(not(any(target_os = "windows", all(unix, not(any(target_os = "ios", target_os = "android"))))))]
         let image: Option<ClipboardImage> = None;
         let files = if all { self.get().file_list().unwrap_or_default() } else { Vec::new() };
-        if text.is_none() && html.is_none() && image.is_none() && files.is_empty() { return None; }
-        let mut content = ClipboardContent::from(text.unwrap_or_default()).with_files(files);
-        if let Some(html) = html { content = content.with_html(html); }
-        if let Some(image) = image { content = content.with_image(image); }
         #[cfg(target_os = "windows")]
-        if all { content = content.with_offered_types(super::windows::win32::available_formats()); }
-        Some(content)
+        let offered_types = if all { super::windows::win32::available_formats() } else { Vec::new() };
+        #[cfg(not(target_os = "windows"))]
+        let offered_types = Vec::new();
+        ClipboardContent::from_read_forms(ReadForms {
+            text,
+            html,
+            image,
+            files,
+            offered_types,
+            ..ReadForms::default()
+        })
     }
     fn available_formats(&mut self) -> Vec<String> {
         #[cfg(target_os = "macos")]
@@ -487,7 +509,12 @@ impl Backend for arboard::Clipboard {
     fn read_primary_format(&mut self, mime: &str) -> Option<Vec<u8>> {
         is_plain_text_mime(mime).then(|| self.primary_text().map(String::into_bytes)).flatten()
     }
-    fn revision(&self) -> Option<u64> { revision() }
+    fn revision(&self) -> Option<u64> {
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+        { None }
+        #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+        { revision() }
+    }
     fn clear(&mut self) -> Result<(), String> { arboard::Clipboard::clear(self).map_err(|e| e.to_string()) }
 }
 
@@ -618,7 +645,8 @@ pub(super) fn revision() -> Option<u64> {
     { return Some(unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() } as u64); }
     #[cfg(target_os = "android")]
     { return crate::platform::android::clipboard_revision(); }
-    // Linux has no portable generation counter; compare the current text.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+    { return super::watch::linux_revision(); }
     #[allow(unreachable_code)]
     None
 }

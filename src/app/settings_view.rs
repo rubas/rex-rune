@@ -17,6 +17,7 @@ use super::{
 use rex_rune::settings::{
     NoticePosition, NotificationsConfig, PaneDensity, PaneHeader, TabPosition,
     interface::{CloseConfirm, InterfaceConfig, ToolbarBehavior},
+    workspaces::MAX_WORKSPACES,
 };
 use rune::{El, KeyEvent, PointerButton, ScrollPos, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::Switch;
@@ -533,6 +534,19 @@ fn notifications(s: &Workspace) -> El {
                     ),
                 ),
                 setting(
+                    "Working in tabs",
+                    "A muted Working word on tabs, sidebar rows and the session switcher while a \
+                     program reports it is working (tabs with a progress bar keep the bar alone). \
+                     Needs Activity in tabs.",
+                    notify_switch(
+                        "notify-working-tabs",
+                        "Show working in tabs",
+                        n.show_working_in_tabs,
+                        !n.show_in_tabs,
+                        |n| &mut n.show_working_in_tabs,
+                    ),
+                ),
+                setting(
                     "Desktop notifications",
                     "For tabs you aren't looking at. Clicking one shows its tab.",
                     notify_switch(
@@ -804,6 +818,95 @@ fn hosts(s: &Workspace) -> El {
     page(sections)
 }
 
+pub(super) const MULTI_SERVER: &str = "Multi-server workspaces";
+
+fn experimental(s: &Workspace) -> El {
+    let banner = row()
+        .key("experimental-banner")
+        .w_full()
+        .px(INSET)
+        .py(10.)
+        .gap(8.)
+        .center_y()
+        .radius(CARD_RADIUS)
+        .continuous_corners()
+        .fill(rgb(warning()).alpha(0.08))
+        .border(1., rgb(warning()).alpha(0.24))
+        .child(glyph(
+            super::settings_shell::section_icon(SettingsSection::Experimental),
+            15.,
+            rgb(warning()),
+        ))
+        .child(
+            text("Early previews that may change")
+                .font(medium(12.))
+                .color(rgb(ink()))
+                .wrap()
+                .shrink(),
+        );
+    let create = if !s.multi_server_enabled() {
+        unavailable(
+            "experimental-new-workspace",
+            "New workspace",
+            "Turn on Multi-server workspaces first.",
+        )
+    } else if s.settings.workspaces.len() >= MAX_WORKSPACES {
+        unavailable(
+            "experimental-new-workspace",
+            "New workspace",
+            super::slots::workspaces::LIMIT_NOTICE,
+        )
+    } else {
+        button(
+            "experimental-new-workspace",
+            "New workspace",
+            Pill::Neutral,
+            Workspace::new_workspace_from_settings,
+        )
+    };
+    page([
+        banner,
+        section(
+            "Workspaces",
+            [
+                card([setting(
+                    MULTI_SERVER,
+                    "Group sessions and tabs from different Rex servers into named workspaces, side by side in one window. Takes effect right away, no restart needed.",
+                    Switch::new(s.multi_server_enabled())
+                        .label(MULTI_SERVER)
+                        .hide_label()
+                        .on_toggle_tx(Workspace::toggle_multi_server_workspaces)
+                        .build(palette().kit())
+                        .key("experimental-multi-server-workspaces"),
+                )]),
+                card([
+                    setting(
+                        "1. Create a workspace",
+                        "In the sidebar, press + beside Workspaces.",
+                        create,
+                    )
+                    .key("experimental-howto-create"),
+                    setting(
+                        "2. Add sessions and tabs",
+                        "Drag a session or tab from the sidebar onto the workspace, or right-click it and choose Open in split. A workspace holds up to four.",
+                        el(),
+                    )
+                    .key("experimental-howto-add"),
+                    setting(
+                        "3. Return to one server",
+                        "Click any server or session in the sidebar. Your workspaces stay in the sidebar until you delete them.",
+                        el(),
+                    )
+                    .key("experimental-howto-back"),
+                ]),
+                footnote(
+                    "Turning this off closes nothing on any server. Saved workspaces and pinned tabs stay on disk and return when you turn it on again. Server splits (rex split) stay inside each slot.",
+                ),
+            ],
+        ),
+    ])
+}
+
 /// The headings of the Shortcuts page, in order. Every action's `category()` is one of them
 /// (a test checks), and an action this client does not know is listed under Server.
 pub(super) const SHORTCUT_CATEGORIES: [&str; 6] = [
@@ -833,6 +936,7 @@ pub(super) fn body(s: &Workspace, page: super::settings_nav::Page) -> El {
         SettingsSection::Shortcuts => super::shortcuts_page::page(s),
         SettingsSection::Updates => super::updates::section(s),
         SettingsSection::About => super::about::section(s),
+        SettingsSection::Experimental => experimental(s),
     }
 }
 
@@ -895,7 +999,7 @@ fn surface(s: &Workspace, viewport: [f32; 2]) -> El {
         .h_full()
         .pointer_buttons([PointerButton::Back, PointerButton::Forward])
         .preserve_focus_on_press(true)
-        .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
+        .on_press(|s: &mut Workspace, tx: &mut Tx| {
             let direction = match tx.button() {
                 PointerButton::Back => -1,
                 PointerButton::Forward => 1,

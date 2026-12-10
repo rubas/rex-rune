@@ -37,9 +37,16 @@ impl Age {
             .saturating_add(now.saturating_duration_since(self.observed))
     }
 
-    /// When the state began, on this client's clock; None before the clock's own start.
-    pub fn since(self) -> Option<Instant> {
-        self.observed.checked_sub(self.initial)
+    /// Orders two ages by when their state began (`observed - initial`), without
+    /// subtracting from the monotonic clock's boot epoch. Newer start times sort greater.
+    pub fn cmp_start(self, other: Self) -> std::cmp::Ordering {
+        if self.observed >= other.observed {
+            let delta = self.observed.duration_since(other.observed);
+            other.initial.saturating_add(delta).cmp(&self.initial)
+        } else {
+            let delta = other.observed.duration_since(self.observed);
+            other.initial.cmp(&self.initial.saturating_add(delta))
+        }
     }
 }
 
@@ -378,5 +385,44 @@ mod tests {
             assert!(Age::read_back(bad, now, wall).is_none(), "{bad}");
         }
         assert!(timestamp("2024-02-29T23:59:59Z").is_some());
+    }
+
+    #[test]
+    fn cmp_start_orders_states_without_the_clock_epoch() {
+        use std::cmp::Ordering;
+        let now = Instant::now();
+        let age = |observed: Instant, seconds: u64| Age {
+            observed,
+            initial: Duration::from_secs(seconds),
+            reported: false,
+        };
+        // The same initial age began later when it was observed later.
+        assert_eq!(
+            age(now, 60).cmp_start(age(now + Duration::from_secs(10), 60)),
+            Ordering::Less
+        );
+        assert_eq!(
+            age(now + Duration::from_secs(10), 60).cmp_start(age(now, 60)),
+            Ordering::Greater
+        );
+        // Equal start times observed at different instants compare equal.
+        assert_eq!(
+            age(now, 60).cmp_start(age(now + Duration::from_secs(10), 70)),
+            Ordering::Equal
+        );
+        // Durations longer than any boot uptime still order without subtracting from the
+        // monotonic clock, where a start instant cannot exist on this machine.
+        assert_eq!(
+            age(now, 300 * 86400).cmp_start(age(now, 360 * 86400)),
+            Ordering::Greater
+        );
+        assert_eq!(
+            age(now, 360 * 86400).cmp_start(age(now, 300 * 86400)),
+            Ordering::Less
+        );
+        assert_eq!(
+            age(now, 300 * 86400).cmp_start(age(now, 300 * 86400)),
+            Ordering::Equal
+        );
     }
 }

@@ -185,7 +185,16 @@ pub fn pane_activity(model: &HostModel, block: &str) -> TabActivity {
 /// progress, so a percentage doesn't depend on record or pane order; then the one whose state
 /// began last, so the newest task's message speaks, not the one whose id sorts last.
 fn deciding<'a>(records: impl Iterator<Item = &'a StatusRecord>) -> Option<&'a StatusRecord> {
-    records.max_by_key(|r| (r.state, r.progress.is_some(), r.age.and_then(|a| a.since())))
+    records.max_by(|a, b| {
+        (a.state, a.progress.is_some())
+            .cmp(&(b.state, b.progress.is_some()))
+            .then_with(|| match (a.age, b.age) {
+                (Some(a), Some(b)) => a.cmp_start(b),
+                (Some(_), None) => std::cmp::Ordering::Greater,
+                (None, Some(_)) => std::cmp::Ordering::Less,
+                (None, None) => std::cmp::Ordering::Equal,
+            })
+    })
 }
 
 fn fold_activity<'a>(
@@ -227,11 +236,24 @@ fn fold_activity<'a>(
 /// The word a pill shows after its label, with its colour: trouble always, then a bell that
 /// rang while the tab was out of sight, then a paused or failed progress report, and Done
 /// until the tab is seen. Idle and Working records show nothing: a program's progress while
-/// it works is a bar ([`tab_progress`]), not a word.
+/// it works is a bar ([`tab_progress`]), not a word. Settings → Notifications' opt-in Working
+/// word is [`tab_word_with_working`].
 pub fn tab_word(
     activity: &TabActivity,
     unseen_done: bool,
     unseen_bell: bool,
+) -> Option<(Cow<'static, str>, u32)> {
+    tab_word_with_working(activity, unseen_done, unseen_bell, false)
+}
+
+/// The same word, plus Settings → Notifications' **Working in tabs**: a working program with
+/// no progress report adds "Working" in `MUTED`, after every other word. A reported progress
+/// is already a bar on the pill, so this never doubles it.
+pub fn tab_word_with_working(
+    activity: &TabActivity,
+    unseen_done: bool,
+    unseen_bell: bool,
+    working: bool,
 ) -> Option<(Cow<'static, str>, u32)> {
     use TerminalProgress::{Error, Paused};
     match activity.state {
@@ -243,6 +265,12 @@ pub fn tab_word(
             Some(Paused(Some(n))) => Some((format!("Paused {n}%").into(), warning())),
             Some(Paused(None)) => Some(("Paused".into(), warning())),
             _ if unseen_done => Some(("Done".into(), accent())),
+            _ if working
+                && activity.state == ProgramState::Working
+                && activity.progress.is_none() =>
+            {
+                Some(("Working".into(), muted()))
+            }
             _ => None,
         },
     }
@@ -301,6 +329,19 @@ fn finished(before: ProgramState, now: ProgramState) -> bool {
 impl Workspace {
     /// The tab this window shows, whether or not the window has focus.
     pub fn tab_in_front(&self, index: usize, session: &str, window: &str) -> bool {
+        if self.slots.in_workspace() {
+            return self
+                .slots
+                .leaves
+                .iter()
+                .filter_map(|s| self.slot_ctx(Some(s.id)))
+                .any(|cx| {
+                    cx.host == index
+                        && cx.model.connected
+                        && cx.session == Some(session)
+                        && cx.window.and_then(|w| w.window_id.as_deref()) == Some(window)
+                });
+        }
         let model = &self.hosts[index].model;
         index == self.active
             && model.selected.as_deref() == Some(session)
@@ -574,8 +615,9 @@ impl Workspace {
 
     /// The word that speaks for a session whose tabs are out of sight: the most pressing of
     /// its tabs' own words (needs you, then error, then a bell or pause, then an unseen
-    /// Done), with the tab it comes from. Tabs that show no word say nothing here either:
-    /// muted ones, and all of them when activity in tabs is switched off.
+    /// Done, then an optional Working), with the tab it comes from. Tabs that show no word
+    /// say nothing here either: muted ones, and all of them when activity in tabs is
+    /// switched off.
     pub fn session_word(
         &self,
         host: usize,
@@ -588,6 +630,7 @@ impl Workspace {
             return None;
         }
         let generated = self.generated_titles();
+        let working = self.settings.notifications.show_working_in_tabs;
         model
             .views
             .get(session)?
@@ -599,12 +642,23 @@ impl Workspace {
                     return None;
                 }
                 let activity = tab_activity(model, window);
-                let (word, tone) =
-                    tab_word(&activity, self.unseen_on(host, id), self.bell_on(host, id))?;
+                let (word, tone) = tab_word_with_working(
+                    &activity,
+                    self.unseen_on(host, id),
+                    self.bell_on(host, id),
+                    working,
+                )
+                // A session row has no progress bar: a working program with a percentage
+                // still says "Working" there, below every other word.
+                .or_else(|| {
+                    (working && activity.state == ProgramState::Working)
+                        .then(|| (Cow::Borrowed("Working"), muted()))
+                })?;
                 let rank = match activity.state {
                     ProgramState::Blocked => 0,
                     _ if tone == danger() => 1,
                     _ if tone == warning() => 2,
+                    _ if word == "Working" => 4,
                     _ => 3,
                 };
                 Some((rank, word, tone, tab_name(model, window, generated)))
@@ -716,6 +770,51 @@ mod tests {
         assert_eq!(
             tab_activity(&model, &window).msg.as_deref(),
             Some("Approve the deploy")
+        );
+    }
+
+    #[test]
+    fn records_older_than_any_boot_uptime_still_order_by_start() {
+        use rex_rune::connection::activity::time::Age;
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let record = |title: &str, days: u64| StatusRecord {
+            state: ProgramState::Working,
+            title: Some(title.into()),
+            age: Some(Age {
+                observed: now,
+                initial: Duration::from_secs(days * 86400),
+                reported: true,
+            }),
+            ..Default::default()
+        };
+        let (mut model, window) = tab("window", None);
+        // Both starts lie before any real boot, so subtracting them from the monotonic
+        // clock would leave nothing to compare; the newer one still speaks, though its id
+        // sorts first.
+        model.activity.insert(
+            "block".into(),
+            [
+                ("task-a".into(), record("Report from ten months ago", 300)),
+                ("task-z".into(), record("Report from last year", 360)),
+            ]
+            .into(),
+        );
+        assert_eq!(
+            tab_activity(&model, &window).msg.as_deref(),
+            Some("Report from ten months ago")
+        );
+        // A record with no clock at all sorts below one that has one.
+        let mut clockless = record("No clock", 1);
+        clockless.age = None;
+        model
+            .activity
+            .get_mut("block")
+            .unwrap()
+            .insert("task-zz".into(), clockless);
+        assert_eq!(
+            tab_activity(&model, &window).msg.as_deref(),
+            Some("Report from ten months ago")
         );
     }
 
@@ -875,5 +974,43 @@ mod tests {
             let (model, window) = tab("window", label);
             assert_eq!(tab_name(&model, &window, false), "dotfiles");
         }
+    }
+
+    #[test]
+    fn the_working_word_is_opt_in_and_ranks_below_every_other_word() {
+        use rex_rune::connection::activity::TerminalProgress::{Paused, Set};
+        let mut activity = TabActivity {
+            state: ProgramState::Working,
+            ..Default::default()
+        };
+        // The default is the old wordless Working.
+        assert_eq!(tab_word(&activity, false, false), None);
+        assert_eq!(
+            tab_word_with_working(&activity, false, false, true)
+                .map(|(word, tone)| (word.into_owned(), tone)),
+            Some(("Working".into(), muted()))
+        );
+        // A report already draws a bar on the pill.
+        activity.progress = Some(Set(Some(25)));
+        assert_eq!(tab_word_with_working(&activity, false, false, true), None);
+        // Done, a pause, trouble and a bell all outrank it.
+        activity.progress = None;
+        assert_eq!(
+            tab_word_with_working(&activity, true, false, true).map(|(word, _)| word.into_owned()),
+            Some("Done".into())
+        );
+        activity.progress = Some(Paused(Some(30)));
+        assert_eq!(
+            tab_word_with_working(&activity, true, false, true).map(|(word, _)| word.into_owned()),
+            Some("Paused 30%".into())
+        );
+        activity.progress = None;
+        activity.state = ProgramState::Blocked;
+        assert_eq!(
+            tab_word_with_working(&activity, true, false, true).map(|(word, _)| word.into_owned()),
+            Some("Needs input".into())
+        );
+        activity.state = ProgramState::Idle;
+        assert_eq!(tab_word_with_working(&activity, false, false, true), None);
     }
 }

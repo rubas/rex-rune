@@ -17,7 +17,13 @@ pub(super) enum Surface<L = Live, B = Backing> {
     /// The native window without a GPU surface.
     Parked { backing: B, announced: bool },
     /// The native window and its GPU surface.
-    Live { live: L, announced: bool },
+    Live {
+        live: L,
+        announced: bool,
+        /// Lazy `COPY_SRC` upgrade state preserving `CAMetalLayer.framebufferOnly` (AFBC).
+        #[cfg(target_os = "macos")]
+        copy_src: crate::window::MetalCopySrc,
+    },
 }
 
 impl<L, B> Default for Surface<L, B> {
@@ -55,7 +61,12 @@ impl<L, B> Surface<L, B> {
         match event {
             SurfaceEvent::Made(live) => {
                 debug_assert!(matches!(self, Surface::None { .. }), "an overlay makes a window only while it holds none");
-                *self = Surface::Live { live, announced };
+                *self = Surface::Live {
+                    live,
+                    announced,
+                    #[cfg(target_os = "macos")]
+                    copy_src: crate::window::MetalCopySrc::FramebufferOnly,
+                };
             }
             SurfaceEvent::Park(backing) => {
                 debug_assert!(matches!(self, Surface::None { .. }), "an overlay parks a window only while it holds none");
@@ -92,6 +103,22 @@ impl<L, B> Surface<L, B> {
     pub(super) fn live_mut(&mut self) -> Option<&mut L> {
         match self {
             Surface::Live { live, .. } => Some(live),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn copy_src(&self) -> Option<crate::window::MetalCopySrc> {
+        match self {
+            Surface::Live { copy_src, .. } => Some(*copy_src),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn live_and_copy_src_mut(&mut self) -> Option<(&mut L, &mut crate::window::MetalCopySrc)> {
+        match self {
+            Surface::Live { live, copy_src, .. } => Some((live, copy_src)),
             _ => None,
         }
     }
@@ -151,6 +178,7 @@ impl OverlayCore {
     #[allow(unsafe_code)]
     pub(super) fn attach(&mut self, app: &mut dyn OverlayApp, backing: Backing, scale: f32) -> Option<Live> {
         if self.poll_terminal_gpu_loss(app) { return None; }
+        app.rt_mut().a11y_deactivate();
         // First, before the surface binds the view (macOS may observe it).
         let wake = crate::sync::lock_unpoisoned(&self.shared.wake).clone();
         let a11y = wake.and_then(|wake| match &backing {
@@ -248,7 +276,7 @@ impl OverlayCore {
             self.gpu_pool.borrow().upgrade()
                 .filter(|gpu| !gpu.is_lost())
                 .or_else(crate::render::live_surface_gpu)
-                .filter(|gpu| gpu.device.features().contains(features & gpu.adapter.features()))
+                .filter(|gpu| gpu.device.features().contains(crate::gpu::experimental::filter(features) & gpu.adapter.features()))
                 .map(|gpu| (gpu, true))
         });
         let reused = pooled.and_then(|(gpu, translucent)| make(&gpu.instance).filter(|s| crate::render::translucency::serves(&gpu, s, features, translucent)).map(|s| (gpu, s)));
@@ -267,8 +295,12 @@ impl OverlayCore {
             srgb_blend,
             frame_callback_paced,
             wide_color: self.wide_color,
+            wide_color_blend: self.wide_color_blend,
             vsync: self.vsync,
-            frame_latency: crate::window::frame_latency(self.frame_latency),
+            frame_latency: backing.window().map_or_else(
+                || crate::window::frame_latency(self.frame_latency),
+                |w| crate::window::window_frame_latency(self.frame_latency, w),
+            ),
             prewarm_effects: self.prewarm_effects,
             top_level: false,
         };
@@ -456,12 +488,12 @@ impl OverlayCore {
         }
         let info = gpu.adapter.get_info();
         *crate::sync::lock_unpoisoned(&self.shared.surface) = Some(format!("{:?} on {} ({:?}), {:?}, {:?}", info.backend, info.name, info.device_type, config.alpha_mode, config.format));
-        let wide_active = crate::window::is_wide_color_config(&config);
-        if wide_active {
-            rt.set_srgb_blend(false);
+        let effective_srgb = crate::window::effective_srgb_blend_for_config(&config, srgb_blend);
+        if effective_srgb != rt.srgb_blend() {
+            rt.set_srgb_blend(effective_srgb);
         }
         #[cfg(target_os = "macos")]
-        crate::platform::macos::pin_contents_top_left(&surface, self.macos_color_space, wide_active);
+        crate::platform::macos::pin_contents_top_left(&surface, self.macos_color_space, crate::window::wide_color_space_of(&config));
         let target_format = crate::window::blend_target(config.format, rt.srgb_blend());
         crate::window::rebuild_renderer_core(&gpu.device, &mut renderer, target_format, rt);
         self.renderer = Some(renderer);
@@ -516,11 +548,17 @@ impl OverlayCore {
             matches!(backing, Backing::Layer(_)),
             crate::window::damage::vulkan_present::presents_rects(&surface),
         );
+        #[cfg(target_os = "macos")]
+        let materials = crate::system_material::macos::Materials::new();
+        #[cfg(target_os = "macos")]
+        let native_views = crate::native_view::macos::NativeViews::new(materials.present_flag());
         Some(Live {
             #[cfg(target_os = "macos")]
             pacing,
             #[cfg(target_os = "macos")]
-            materials: crate::system_material::macos::Materials::new(),
+            materials,
+            #[cfg(target_os = "macos")]
+            native_views,
             #[cfg(target_os = "macos")]
             fn_key,
             #[cfg(target_os = "macos")]
@@ -531,6 +569,8 @@ impl OverlayCore {
             hidden_drawable: crate::window::HiddenDrawable::Full,
             #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
             materials: crate::system_material::windows::Materials::new(),
+            #[cfg(target_os = "windows")]
+            native_views: crate::native_view::windows::NativeViews::default(),
             #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
             handover,
             // A new swap chain holds none of ours, and its waitable object is its own.
@@ -574,6 +614,12 @@ impl OverlayCore {
         #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
         {
             (live.config.width, live.config.height) = overlay_rescale_size(self.at.size, scale, max_dim);
+        }
+        #[cfg(target_os = "macos")]
+        if self.frame_latency.is_none()
+            && let Some(latency) = live.backing.window().and_then(|w| crate::window::window_frame_latency_if_known(w))
+        {
+            live.config.desired_maximum_frame_latency = latency;
         }
         live.settle();
         // DX12 `configure` calls `ResizeBuffers` on the same swap chain, preserving its waitable

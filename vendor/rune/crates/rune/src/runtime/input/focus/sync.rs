@@ -4,7 +4,29 @@ use super::*;
 
 impl RuntimeCore {
     pub(in crate::runtime) fn refresh_modal_index(&mut self) {
-        let scope = ModalScope::build(&self.tree.nodes, |i| self.subtree_exiting(i), |i| self.subtree_unmounted(i));
+        let nodes_gen = self.tree.nodes_gen();
+        let scope = if let Some(indices) = self.tree.fresh_input_indices() {
+            if indices.modal_nodes.is_empty() {
+                None
+            } else {
+                ModalScope::build_from(
+                    &self.tree.nodes,
+                    nodes_gen,
+                    indices.modal_nodes.iter().copied(),
+                    self.paint.layer_paint_order(),
+                    |i| self.subtree_exiting(i),
+                    |i| self.subtree_unmounted(i),
+                )
+            }
+        } else {
+            ModalScope::build(
+                &self.tree.nodes,
+                nodes_gen,
+                self.paint.layer_paint_order(),
+                |i| self.subtree_exiting(i),
+                |i| self.subtree_unmounted(i),
+            )
+        };
         self.kbd.set_modal_scope(scope);
     }
 
@@ -31,7 +53,7 @@ impl RuntimeCore {
         let link_target = |key: &str| {
             (0..nodes.len()).find_map(|j| {
                 if nodes[j].input.is_some() { return None; }
-                let k = nodes[j].text.as_ref()?.cold.links.iter().position(|l| l.id == key)?;
+                let k = nodes[j].text()?.cold.links.iter().position(|l| l.id == key)?;
                 if !self.locally_focusable(&nodes[j]) || !shown(j) || ancestor_disabled(nodes, j) { return None; }
                 Some((j, k))
             })
@@ -44,10 +66,10 @@ impl RuntimeCore {
             let key = old.focus.return_to.as_deref()?;
             if self.subtree_exiting(i) || nodes.iter().any(|n| n.path == old.path) { return None; }
             let focused = self.kbd.focus.now_or_blurred()?;
-            let has_children = self.tree.nodes.iter().any(|m| m.parent == Some(i));
+            let has_children = self.tree.nodes.iter().any(|m| m.parent() == Some(i));
             let scope = if !has_children && !self.takes_focus(old) && old.input.is_none()
                 && old.local.w == 0.0 && old.local.h == 0.0 {
-                let p = self.tree.nodes.get(old.parent?)?;
+                let p = self.tree.nodes.get(old.parent()?)?;
                 if p.is_moved_stub() || p.path.is_empty() {
                     nodes.get(*self.tree.node_index.get(&p.id)?)?.path.as_str()
                 } else {
@@ -57,9 +79,10 @@ impl RuntimeCore {
                 old.path.as_str()
             };
             if !within(focused, scope) { return None; }
-            let by_key = nodes.iter().find(|n| n.key.as_deref() == Some(key)).and_then(|anchor| {
+            let by_key = nodes.iter().enumerate().find(|(_, n)| n.key.as_deref() == Some(key)).and_then(|(anchor_idx, anchor)| {
                 let candidates = (0..nodes.len()).filter(|&j| self.locally_focusable(&nodes[j])
                     && within(&nodes[j].path, &anchor.path)
+                    && node_in_subtree(nodes, j, anchor_idx)
                     && shown(j)
                     && !ancestor_disabled(nodes, j));
                 candidates.clone().find(|&j| nodes[j].focus.selected)
@@ -71,7 +94,7 @@ impl RuntimeCore {
                 restore_suppressed = true;
                 return None;
             }
-            Some((nodes[j].path.clone(), link))
+            Some((nodes[j].path.to_string(), link))
         })).flatten();
         // With `Cx::focus_into_popovers`, a non-modal dialog (a popover) mounting while the
         // keyboard has focus on the trigger it returns focus to takes focus: its `El::autofocus`
@@ -84,13 +107,13 @@ impl RuntimeCore {
             (0..nodes.len()).find_map(|i| {
                 let n = &nodes[i];
                 let key = n.focus.return_to.as_deref()?;
-                if n.role != "dialog" || n.handlers.get().is_some_and(|h| h.modal.is_some()) || !node_visible(nodes, i) { return None; }
+                if n.role() != "dialog" || n.handlers.get().is_some_and(|h| h.modal.is_some()) || !node_visible(nodes, i) { return None; }
                 if self.tree.nodes.iter().any(|old| old.path == n.path) { return None; }
                 let anchor = nodes.iter().find(|a| a.key.as_deref() == Some(key))?;
                 if !within(focused, &anchor.path) { return None; }
-                let inside = (i + 1..nodes.len()).take_while(|&j| within(&nodes[j].path, &n.path))
-                    .filter(|&j| node_visible(nodes, j) && self.can_take_focus_in(nodes, j));
-                inside.clone().find(|&j| nodes[j].focus.autofocus).or_else(|| inside.into_iter().next()).map(|j| nodes[j].path.clone())
+                let inside = (i + 1..nodes.len()).take_while(|&j| node_in_subtree(nodes, j, i))
+                    .filter(|&j| within(&nodes[j].path, &n.path) && node_visible(nodes, j) && self.can_take_focus_in(nodes, j));
+                inside.clone().find(|&j| nodes[j].focus.autofocus).or_else(|| inside.into_iter().next()).map(|j| nodes[j].path.to_string())
             })
         }).flatten();
         // `Tx::focus`: the first shown element with the key, or its first focusable child,
@@ -99,8 +122,8 @@ impl RuntimeCore {
         let asked = asked.and_then(|(key, ring, ask)| {
             let by_key = (0..nodes.len()).find(|&j| nodes[j].key.as_deref() == Some(key.as_str()) && shown(j))
                 .and_then(|anchor| {
-                    (anchor..nodes.len()).take_while(|&j| within(&nodes[j].path, &nodes[anchor].path))
-                        .find(|&j| self.locally_focusable(&nodes[j]) && shown(j) && !ancestor_disabled(nodes, j))
+                    (anchor..nodes.len()).take_while(|&j| node_in_subtree(nodes, j, anchor))
+                        .find(|&j| within(&nodes[j].path, &nodes[anchor].path) && self.locally_focusable(&nodes[j]) && shown(j) && !ancestor_disabled(nodes, j))
                         .map(|j| (j, first_link(j)))
                 });
             let (j, link) = by_key.or_else(|| link_target(key.as_str()).map(|(j, k)| (j, Some(k))))?;
@@ -108,7 +131,7 @@ impl RuntimeCore {
                 return_suppressed = true;
                 return None;
             }
-            Some((nodes[j].path.clone(), link, ring, ask))
+            Some((nodes[j].path.to_string(), link, ring, ask))
         });
         let input_focused = self.kbd.focus.path().is_some_and(|p| {
             nodes.iter().enumerate().any(|(j, n)| n.input.as_ref().is_some_and(|i| i.edit.focused)
@@ -140,20 +163,31 @@ impl RuntimeCore {
         let drop_return = (restore.is_none() && restore_suppressed)
             || (asked.is_none() && return_suppressed);
         let keep_focus = !blurred && !drop_return;
-        let next = requested.clone().find(|&(p, edit)| newly_requested(p, edit))
+        let kbd_active = self.kbd.focus.keyboard();
+        let next_with_select = requested.clone().find(|&(p, edit)| newly_requested(p, edit))
             .or_else(|| virtual_req().filter(|&(p, edit)| newly_requested(p, edit)).min_by_key(|&(p, _)| p))
-            .map(|(p, _)| p.to_owned())
-            .or_else(|| asked.as_ref().map(|(p, ..)| p.clone()))
-            .or_else(|| restore.as_ref().map(|(p, _)| p.clone()))
-            .or_else(|| entered.clone())
+            .map(|(p, _)| (p.to_owned(), true))
+            .or_else(|| asked.as_ref().map(|(p, _, ring, ask)| {
+                let sel = match ask {
+                    crate::el::FocusAsk::Focus | crate::el::FocusAsk::WhenShown => true,
+                    crate::el::FocusAsk::Return => *ring || kbd_active,
+                };
+                (p.clone(), sel)
+            }))
+            .or_else(|| restore.as_ref().map(|(p, _)| (p.clone(), kbd_active)))
+            .or_else(|| entered.clone().map(|p| (p, true)))
             .or_else(|| keep_focus.then(|| self.kbd.focus.owned().filter(|p| nodes.iter().enumerate().any(|(j, n)| &n.path == p
                 && (self.takes_focus(n) || (!n.focus.disabled && !n.focus.opt_out && n.input.as_ref().is_some_and(|i| i.edit.focused)))
                 && (node_sized(nodes, j) || n.input.is_some())
                 && node_visible(nodes, j)
                 && !ancestor_disabled(nodes, j))
-                || self.commit.virtual_inputs.get(p).is_some_and(|i| i.edit.focused))).flatten())
-            .or_else(|| keep_focus.then(|| requested.into_iter().next().or_else(|| virtual_req().min_by_key(|&(p, _)| p)).map(|(p, _)| p.to_owned())).flatten())
-            .or_else(|| (keep_focus && !no_focus_rescue).then(|| self.focus_fallback(nodes)).flatten());
+                || self.commit.virtual_inputs.get(p).is_some_and(|i| i.edit.focused))).flatten().map(|p| (p, false)))
+            .or_else(|| keep_focus.then(|| requested.into_iter().next().or_else(|| virtual_req().min_by_key(|&(p, _)| p)).map(|(p, _)| (p.to_owned(), false))).flatten())
+            .or_else(|| (keep_focus && !no_focus_rescue).then(|| self.focus_fallback(nodes).map(|p| (p, kbd_active))).flatten());
+        let (next, select_all) = match next_with_select {
+            Some((p, sel)) => (Some(p), sel),
+            None => (None, false),
+        };
         // State may have deleted a row. Only the new view's accessors are valid now.
         // Use the same focus path as input events, then restore the old presentation
         // tree so apply can retain its exit visuals.
@@ -170,7 +204,7 @@ impl RuntimeCore {
         let was_built = std::mem::replace(&mut self.tree.built, false);
         std::mem::swap(&mut self.tree.nodes, nodes);
         self.nodes_replaced();
-        let mut changed = self.set_focus_entry(app, next, keyboard, focus_machine::FocusPass::SyncAll { keep_entry });
+        let mut changed = self.set_focus_entry(app, next, keyboard, focus_machine::FocusPass::SyncAll { keep_entry }, select_all);
         if let Some(link) = target_link {
             match link {
                 Some(k) => self.edit.set_link_focus(k),
@@ -220,7 +254,7 @@ impl RuntimeCore {
         let Some(j) = (0..self.tree.nodes.len())
             .find(|&j| self.tree.nodes[j].focus.selected && self.focus_group(j) == Some(g) && self.can_focus(j)) else { return false };
         let path = self.tree.nodes[j].path.clone();
-        self.set_focus_notifying(app, Some(path), self.kbd.focus.keyboard()).1
+        self.set_focus_notifying(app, Some(path.to_string()), self.kbd.focus.keyboard()).1
     }
 }
 

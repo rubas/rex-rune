@@ -178,26 +178,157 @@ pub(super) fn cycle_cull(instances: &[Instance], slots: &[u32], size: (u32, u32)
     Ok(cull_runs(instances, &units, &rects, &[]))
 }
 
-/// The pixels `bounds` draw on, each 2 px wider, merged with those it comes within 8 px of,
-/// `MAX_RECTS` at most (x0, y0, x1, y1).
+/// Whether two `[x0, y0, x1, y1)` rectangles overlap or lie within 8 px of each other.
+/// Uses saturating addition so coordinates near `i32::MAX` never overflow.
+#[inline]
+fn rect_near(a: &[i32; 4], b: &[i32; 4]) -> bool {
+    a[0] <= b[2].saturating_add(8)
+        && b[0] <= a[2].saturating_add(8)
+        && a[1] <= b[3].saturating_add(8)
+        && b[1] <= a[3].saturating_add(8)
+}
+
+#[inline]
+fn rect_contains(outer: &[i32; 4], inner: &[i32; 4]) -> bool {
+    outer[0] <= inner[0] && outer[1] <= inner[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+}
+
+/// Inserts `r` into `rects`, transitively absorbing any existing rectangle within 8 px.
+fn push_near_rect(rects: &mut Vec<[i32; 4]>, mut r: [i32; 4]) {
+    while let Some(k) = rects.iter().position(|q| rect_near(q, &r)) {
+        r = rect_union(r, rects.swap_remove(k));
+    }
+    rects.push(r);
+}
+
+/// Exact pixel area of `[x0, y0, x1, y1)` in `u64` (`0` for empty or inverted rectangles).
+/// Uses `abs_diff` so full-range `[i32::MIN, i32::MAX]` spans never overflow `i32` or `u64`
+/// (`(2^32 - 1)^2 < u64::MAX`).
+#[inline]
+fn rect_area(r: &[i32; 4]) -> u64 {
+    if rect_empty(r) {
+        return 0;
+    }
+    u64::from(r[2].abs_diff(r[0])) * u64::from(r[3].abs_diff(r[1]))
+}
+
+/// Exact merge cost `(waste, union_area)` for replacing `{a, b}` with `union(a, b)`, where
+/// `waste = area(union(a, b)) - area(a) - area(b)` in signed `i128` pixels. Negative `waste`
+/// prefers merging overlapping/duplicate rectangles first and never overflows even when
+/// `area(a) + area(b) > u64::MAX`; ties break toward the smaller union box.
+#[inline]
+fn merge_cost(a: [i32; 4], b: [i32; 4], area_a: u64) -> (i128, u64) {
+    let union_area = rect_area(&rect_union(a, b));
+    let area_b = rect_area(&b);
+    let waste = i128::from(union_area) - i128::from(area_a) - i128::from(area_b);
+    (waste, union_area)
+}
+
+const PREBIN_GRID: usize = 8;
+const PREBIN_CELLS: usize = PREBIN_GRID * PREBIN_GRID;
+
+/// Pre-bins more than `PREBIN_CELLS` (64) non-empty rectangles into an `8 × 8` stack grid over
+/// their overall bounding box by rectangle center, unioning each cell so the subsequent exact
+/// pairwise minimum-waste merge always operates on `<= 64` boxes (`O(N)` pre-pass, zero heap
+/// allocation, 100% input coverage). Uses `abs_diff` + `u128` doubled offsets so negative and
+/// full-range `[i32::MIN, i32::MAX]` coordinates and degenerate zero-span axes never overflow.
+fn prebin_grid(rects: &mut Vec<[i32; 4]>) {
+    let Some(&first) = rects.first() else { return };
+    let mut bounds = first;
+    for &r in &rects[1..] {
+        bounds = [
+            bounds[0].min(r[0]),
+            bounds[1].min(r[1]),
+            bounds[2].max(r[2]),
+            bounds[3].max(r[3]),
+        ];
+    }
+    let span_x2 = u128::from(bounds[2].abs_diff(bounds[0])) * 2;
+    let span_y2 = u128::from(bounds[3].abs_diff(bounds[1])) * 2;
+    let bin = |lo: i32, hi: i32, min: i32, span2: u128| -> usize {
+        if span2 == 0 {
+            return 0;
+        }
+        let offset2 = u128::from(lo.abs_diff(min)) + u128::from(hi.abs_diff(min));
+        ((offset2 * PREBIN_GRID as u128) / span2).min((PREBIN_GRID - 1) as u128) as usize
+    };
+    let mut buckets: [Option<[i32; 4]>; PREBIN_CELLS] = [None; PREBIN_CELLS];
+    for &r in rects.iter() {
+        let bx = bin(r[0], r[2], bounds[0], span_x2);
+        let by = bin(r[1], r[3], bounds[1], span_y2);
+        let slot = &mut buckets[by * PREBIN_GRID + bx];
+        *slot = Some(slot.map_or(r, |b| rect_union(b, r)));
+    }
+    rects.clear();
+    rects.extend(buckets.into_iter().flatten());
+}
+
+/// Coalesces `rects` down to at most `max` non-empty rectangles by repeatedly merging the pair
+/// with the smallest wasted-area delta `area(union(a, b)) - area(a) - area(b)`. When more than
+/// `64` rectangles must be reduced (`rects.len() > 64 && rects.len() > max`), `prebin_grid` first
+/// bounds the pairwise loop to `<= 64` spatial buckets to prevent `O(K^3)` frame stalls. Any
+/// remaining rectangle completely contained inside a newly merged union is absorbed at zero area
+/// cost.
+fn merge_min_waste(rects: &mut Vec<[i32; 4]>, max: usize) {
+    rects.retain(|r| !rect_empty(r));
+    if max == 0 {
+        rects.clear();
+        return;
+    }
+    if rects.len() > PREBIN_CELLS && rects.len() > max {
+        prebin_grid(rects);
+    }
+    while rects.len() > max {
+        let mut best_a = 0usize;
+        let mut best_b = 1usize;
+        let mut best_cost = (i128::MAX, u64::MAX);
+        for a in 0..rects.len() {
+            let ra = rects[a];
+            let area_a = rect_area(&ra);
+            for b in a + 1..rects.len() {
+                let cost = merge_cost(ra, rects[b], area_a);
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_a = a;
+                    best_b = b;
+                }
+            }
+        }
+        // `best_a < best_b`, so swap-removing `best_b` first leaves `best_a` valid.
+        let rb = rects.swap_remove(best_b);
+        let ra = rects.swap_remove(best_a);
+        let merged = rect_union(ra, rb);
+        rects.retain(|q| !rect_contains(&merged, q));
+        rects.push(merged);
+    }
+}
+
+/// The pixels `bounds` draw on, each 2 px wider (clamped to `size`), merged with those it comes
+/// within 8 px of, then coalesced by minimum wasted area down to at most `MAX_RECTS` rectangles
+/// `[x0, y0, x1, y1)`.
 pub(super) fn gather_bounds(bounds: impl Iterator<Item = [i32; 4]>, size: (u32, u32)) -> Vec<[i32; 4]> {
-    let (w, h) = (size.0 as i32, size.1 as i32);
-    let near = |a: &[i32; 4], b: &[i32; 4]| a[0] <= b[2] + 8 && b[0] <= a[2] + 8 && a[1] <= b[3] + 8 && b[1] <= a[3] + 8;
+    let w = size.0.min(i32::MAX as u32) as i32;
+    let h = size.1.min(i32::MAX as u32) as i32;
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
     let mut rects: Vec<[i32; 4]> = Vec::new();
     for b in bounds {
         if rect_empty(&b) {
             continue;
         }
-        let mut b = [(b[0] - 2).max(0), (b[1] - 2).max(0), (b[2] + 2).min(w), (b[3] + 2).min(h)];
-        while let Some(k) = rects.iter().position(|r| near(r, &b)) {
-            b = rect_union(b, rects.swap_remove(k));
+        let padded = [
+            b[0].saturating_sub(2).max(0),
+            b[1].saturating_sub(2).max(0),
+            b[2].saturating_add(2).min(w),
+            b[3].saturating_add(2).min(h),
+        ];
+        if rect_empty(&padded) {
+            continue;
         }
-        rects.push(b);
+        push_near_rect(&mut rects, padded);
     }
-    while rects.len() > MAX_RECTS {
-        let (Some(a), Some(b)) = (rects.pop(), rects.pop()) else { break };
-        rects.push(rect_union(a, b));
-    }
+    merge_min_waste(&mut rects, MAX_RECTS);
     rects
 }
 
@@ -207,24 +338,32 @@ pub(super) fn gather_bounds(bounds: impl Iterator<Item = [i32; 4]>, size: (u32, 
 pub(super) fn units_into(instances: &[Instance], size: (u32, u32), out: &mut Units) -> Result<(), &'static str> {
     out.clear();
     let (w, h) = (size.0 as i32, size.1 as i32);
-    let bounds = |i: &Instance| unit_bounds(i, w, h);
     let mut n = 0;
     while n < instances.len() {
         let start = n;
-        let mut b = bounds(&instances[n]);
-        if instances[n].kind() == Some(Kind::Layer) {
-            let mut depth = 1;
+        let inst = &instances[n];
+        let kind = inst.kind();
+        let mut b = match kind {
+            Some(Kind::Effect | Kind::BackdropBlur) => effect_pixel_bounds(inst, w, h),
+            Some(Kind::LayerEnd) => [0; 4],
+            _ => inst.pixel_bounds(w, h),
+        };
+        if kind == Some(Kind::Layer) {
+            let mut depth = 1u32;
             while depth > 0 {
                 n += 1;
                 let Some(i) = instances.get(n) else {
                     out.clear();
                     return Err("open layer");
                 };
-                b = rect_union(b, bounds(i));
                 match i.kind() {
-                    Some(Kind::Layer) => depth += 1,
+                    Some(Kind::Layer) => {
+                        depth += 1;
+                        b = rect_union(b, i.pixel_bounds(w, h));
+                    }
                     Some(Kind::LayerEnd) => depth -= 1,
-                    _ => {}
+                    Some(Kind::Effect | Kind::BackdropBlur) => b = rect_union(b, effect_pixel_bounds(i, w, h)),
+                    _ => b = rect_union(b, i.pixel_bounds(w, h)),
                 }
             }
         }
@@ -245,9 +384,174 @@ pub(super) fn rect_to_u32(r: &[i32; 4]) -> [u32; 4] {
     [r[0] as u32, r[1] as u32, (r[2] - r[0]) as u32, (r[3] - r[1]) as u32]
 }
 
+/// Converts `[x, y, width, height]` (`u32`) to half-open `[x0, y0, x1, y1)` (`i32`) without overflow.
+#[inline]
+pub(super) fn u32_rect_to_i32([x, y, w, h]: [u32; 4]) -> [i32; 4] {
+    [
+        x.min(i32::MAX as u32) as i32,
+        y.min(i32::MAX as u32) as i32,
+        x.saturating_add(w).min(i32::MAX as u32) as i32,
+        y.saturating_add(h).min(i32::MAX as u32) as i32,
+    ]
+}
+
+const GAP_BRIDGE_MAX: u32 = 16;
+
+const _: () = assert!(MAX_RECTS <= 64);
+
+/// Whether non-empty bounds `b` intersect `r` expanded by 1 device pixel (`b[0] - 1 < r[2]`, etc.),
+/// expressed with `<=` so extreme `i32` coordinates never overflow and each test avoids four adds.
+#[inline(always)]
+fn rect_reaches(b: &[i32; 4], r: &[i32; 4]) -> bool {
+    b[0] <= r[2] && r[0] <= b[2] && b[1] <= r[3] && r[1] <= b[3]
+}
+
+#[inline(always)]
+fn kind_is_gap_barrier(kind: Option<Kind>) -> bool {
+    matches!(kind, Some(Kind::Layer | Kind::BackdropBlur | Kind::Effect))
+}
+
+/// Monotonic `O(1)`-amortized equivalent of
+/// `always.get(always.partition_point(|&a| a < unit.start)).is_some_and(|&a| a < unit.end)`
+/// for ascending `always` and non-decreasing `unit.start`.
+#[inline(always)]
+fn advance_always(always: &[u32], cursor: &mut usize, unit: &std::ops::Range<u32>) -> bool {
+    while let Some(&a) = always.get(*cursor) {
+        if a >= unit.start {
+            return a < unit.end;
+        }
+        *cursor += 1;
+    }
+    false
+}
+
+/// Single-rectangle fast path for `cull_runs_into`.
+fn cull_runs_single(
+    instances: &[Instance],
+    units: &[(std::ops::Range<u32>, [i32; 4])],
+    r: [i32; 4],
+    always: &[u32],
+    rect_runs: &mut Vec<std::ops::Range<u32>>,
+) -> bool {
+    rect_runs.clear();
+    let mut always_idx = 0usize;
+    let mut can_bridge = false;
+    let mut bridge_until = 0u32;
+    let mut has_layer = false;
+    for (unit, b) in units {
+        let in_always = advance_always(always, &mut always_idx, unit);
+        let reaches = !rect_empty(b) && rect_reaches(b, &r);
+        if !reaches && !in_always {
+            if can_bridge
+                && (unit.start > bridge_until || kind_is_gap_barrier(instances[unit.start as usize].kind()))
+            {
+                can_bridge = false;
+            }
+            continue;
+        }
+        if !has_layer && instances[unit.start as usize].kind() == Some(Kind::Layer) {
+            has_layer = true;
+        }
+        // A short gap of plain instances is drawn through: what's in it doesn't reach the
+        // rectangle, and one draw costs less than two. Never bridge across a skipped layer,
+        // backdrop blur, or effect slot (which would force `layers_reached` / pass splits).
+        if can_bridge && unit.start <= bridge_until {
+            if let Some(run) = rect_runs.last_mut() {
+                run.end = unit.end;
+            }
+        } else {
+            rect_runs.push(unit.clone());
+        }
+        can_bridge = true;
+        bridge_until = unit.end.saturating_add(GAP_BRIDGE_MAX);
+    }
+    has_layer
+}
+
+/// Single-pass unit-outer culling for `2..=MAX_RECTS` rectangles: rejects units outside the raw
+/// min/max union AABB in one check, avoids touching the 128-byte `Instance` slice when no open run
+/// is within `GAP_BRIDGE_MAX`, decodes `Instance::kind()` at most once per unit, and tracks
+/// `layers_reached` live (valid because skipped `Kind::Layer` units always set a gap barrier).
+fn cull_runs_chunk(
+    instances: &[Instance],
+    units: &[(std::ops::Range<u32>, [i32; 4])],
+    rects: &[[i32; 4]],
+    always: &[u32],
+    runs: &mut [Vec<std::ops::Range<u32>>],
+) -> bool {
+    debug_assert!(rects.len() >= 2 && rects.len() <= MAX_RECTS && rects.len() == runs.len());
+    // Raw min/max preserves soundness even for empty or inverted `r` under `rect_reaches`.
+    let mut union = rects[0];
+    for r in &rects[1..] {
+        union[0] = union[0].min(r[0]);
+        union[1] = union[1].min(r[1]);
+        union[2] = union[2].max(r[2]);
+        union[3] = union[3].max(r[3]);
+    }
+    for rect_runs in runs.iter_mut() {
+        rect_runs.clear();
+    }
+    let mut bridge_mask = 0u64;
+    let mut bridge_until = [0u32; MAX_RECTS];
+    let mut max_bridge_until = 0u32;
+    let mut always_idx = 0usize;
+    let mut has_layer = false;
+
+    for (unit, b) in units {
+        let in_always = advance_always(always, &mut always_idx, unit);
+        let in_union = !rect_empty(b) && rect_reaches(b, &union);
+        if !in_union && !in_always {
+            if bridge_mask != 0
+                && (unit.start > max_bridge_until || kind_is_gap_barrier(instances[unit.start as usize].kind()))
+            {
+                bridge_mask = 0;
+            }
+            continue;
+        }
+        let mut any_hit = false;
+        let mut kind_cached: Option<Option<Kind>> = None;
+        for (k, (r, rect_runs)) in rects.iter().zip(runs.iter_mut()).enumerate() {
+            let bit = 1u64 << k;
+            if in_always || rect_reaches(b, r) {
+                any_hit = true;
+                if (bridge_mask & bit) != 0 && unit.start <= bridge_until[k] {
+                    if let Some(run) = rect_runs.last_mut() {
+                        run.end = unit.end;
+                    }
+                } else {
+                    rect_runs.push(unit.clone());
+                }
+                bridge_mask |= bit;
+                let until = unit.end.saturating_add(GAP_BRIDGE_MAX);
+                bridge_until[k] = until;
+                if until > max_bridge_until {
+                    max_bridge_until = until;
+                }
+            } else if (bridge_mask & bit) != 0 {
+                if unit.start > bridge_until[k] {
+                    bridge_mask &= !bit;
+                } else {
+                    let kind = *kind_cached.get_or_insert_with(|| instances[unit.start as usize].kind());
+                    if kind_is_gap_barrier(kind) {
+                        bridge_mask &= !bit;
+                    }
+                }
+            }
+        }
+        if any_hit && !has_layer {
+            let kind = kind_cached.unwrap_or_else(|| instances[unit.start as usize].kind());
+            if kind == Some(Kind::Layer) {
+                has_layer = true;
+            }
+        }
+    }
+    has_layer
+}
+
 /// Populates `runs` (one inner `Vec` per rectangle in `rects`, recycling excess inner buffers in
 /// `spare`) with the unit ranges reaching each rectangle, a pixel wider still, plus any unit
 /// holding one of `always` (ascending). Returns whether any emitted run contains a `Kind::Layer`.
+/// `units` must hold non-overlapping ranges in ascending order (as produced by `units_into`).
 pub(super) fn cull_runs_into(
     instances: &[Instance],
     units: &[(std::ops::Range<u32>, [i32; 4])],
@@ -256,7 +560,9 @@ pub(super) fn cull_runs_into(
     runs: &mut Runs,
     spare: &mut Runs,
 ) -> bool {
-    let holds = |u: &std::ops::Range<u32>| always.get(always.partition_point(|&a| a < u.start)).is_some_and(|&a| a < u.end);
+    debug_assert!(units.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+    debug_assert!(units.iter().all(|(u, _)| u.start < u.end));
+    debug_assert!(always.windows(2).all(|w| w[0] <= w[1]));
     while runs.len() > rects.len() && let Some(mut v) = runs.pop() {
         v.clear();
         if spare.len() < MAX_RECTS {
@@ -266,24 +572,21 @@ pub(super) fn cull_runs_into(
     while runs.len() < rects.len() {
         runs.push(spare.pop().unwrap_or_default());
     }
-    for (r, rect_runs) in rects.iter().zip(runs.iter_mut()) {
-        rect_runs.clear();
-        for (unit, b) in units {
-            let reaches = !rect_empty(b) && b[0] - 1 < r[2] && r[0] < b[2] + 1 && b[1] - 1 < r[3] && r[1] < b[3] + 1;
-            if !reaches && !holds(unit) {
-                continue;
+    match rects {
+        [] => false,
+        [only] => cull_runs_single(instances, units, *only, always, &mut runs[0]),
+        _ => {
+            let mut has_layer = false;
+            for (rc, runc) in rects.chunks(MAX_RECTS).zip(runs.chunks_mut(MAX_RECTS)) {
+                has_layer |= if rc.len() == 1 {
+                    cull_runs_single(instances, units, rc[0], always, &mut runc[0])
+                } else {
+                    cull_runs_chunk(instances, units, rc, always, runc)
+                };
             }
-            // A short gap is drawn through: what's in it doesn't reach the rectangle, and one
-            // draw costs less than two.
-            match rect_runs.last_mut() {
-                Some(run) if unit.start - run.end <= 16 => run.end = unit.end,
-                _ => rect_runs.push(unit.clone()),
-            }
+            has_layer
         }
     }
-    units
-        .iter()
-        .any(|(u, _)| instances[u.start as usize].kind() == Some(Kind::Layer) && runs.iter().flatten().any(|r| r.start <= u.start && u.end <= r.end))
 }
 
 /// For each of `rects`, runs of the units that reach it, a pixel wider still, and of any unit

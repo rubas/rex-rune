@@ -648,12 +648,53 @@ impl From<Binding> for ResolvedBinding {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Allocates [`Resolved::id`]. Starts at one so a zero never names a map.
+static RESOLVED_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_resolved_id() -> u64 {
+    RESOLVED_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A resolved keymap: parsed bindings and the diagnostics that came with them.
+///
+/// Two maps that compare equal are still told apart by [`Resolved::id`], which is
+/// fresh for every construction. A consumer that caches anything derived from
+/// `bindings` keys on that id, so a replacement map always invalidates it.
+#[derive(Debug)]
 pub struct Resolved {
     pub bindings: Vec<ResolvedBinding>,
     pub diagnostics: Vec<Diagnostic>,
+    id: u64,
+}
+impl Clone for Resolved {
+    fn clone(&self) -> Self {
+        Self {
+            bindings: self.bindings.clone(),
+            diagnostics: self.diagnostics.clone(),
+            id: next_resolved_id(),
+        }
+    }
+}
+impl Default for Resolved {
+    fn default() -> Self {
+        Self {
+            bindings: Vec::new(),
+            diagnostics: Vec::new(),
+            id: next_resolved_id(),
+        }
+    }
+}
+impl PartialEq for Resolved {
+    /// Comparison is over the content only: the id names one construction, not the value.
+    fn eq(&self, other: &Self) -> bool {
+        self.bindings == other.bindings && self.diagnostics == other.diagnostics
+    }
 }
 impl Resolved {
+    /// The identity of this resolved keymap, distinct from every other construction.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
     /// Do not normalize server keys here: prefixes must echo them verbatim.
     pub fn from_server(reply: &rexrs::api::client::KeymapResponse, overrides: &Overrides) -> Self {
         Self {
@@ -669,6 +710,7 @@ impl Resolved {
                 .chain(&reply.diagnostics)
                 .cloned()
                 .collect(),
+            id: next_resolved_id(),
         }
     }
 }
@@ -812,6 +854,7 @@ fn resolve_layers(
     Resolved {
         bindings: stack.into_iter().map(|(b, _)| b.into()).collect(),
         diagnostics,
+        id: next_resolved_id(),
     }
 }
 

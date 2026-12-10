@@ -776,6 +776,10 @@ fn bar_controls_fit(rt: &Runtime<Workspace>, width: f32, note: &str) {
     ] {
         assert!(has(rt, key), "{note}: {key} is drawn");
     }
+    assert!(
+        rt.state.multi_server_enabled() || !has(rt, "workspace-split"),
+        "{note}: Split workspace is drawn only with multi-server workspaces"
+    );
     let layout = rt.state.window_buttons;
     for button in layout.left.iter().chain(layout.right.iter()) {
         use crate::app::platform::chrome::buttons::Button;
@@ -790,6 +794,7 @@ fn bar_controls_fit(rt: &Runtime<Workspace>, width: f32, note: &str) {
         "toggle-sidebar",
         "identity",
         "title-drag",
+        "workspace-split",
         "commands",
         "new-tab",
         "settings",
@@ -880,17 +885,34 @@ fn with_download(ws: &mut Workspace) {
 #[test]
 fn the_chip_row_keeps_the_controls_and_tab_arrows_at_640() {
     for (layout, reserve) in WINDOW_LAYOUTS {
-        chip_row_at_640(layout, reserve);
+        chip_row_at_640(layout, reserve, false);
     }
 }
 
-fn chip_row_at_640(layout: &str, reserve: f32) {
+#[test]
+fn the_chip_row_keeps_split_workspace_and_every_window_button_at_640() {
+    for (layout, reserve) in WINDOW_LAYOUTS {
+        chip_row_at_640(layout, reserve, true);
+        // With no live chip, Split workspace has its place beside every layout's buttons.
+        let (mut ws, _rx) = tabbed_workspace("split");
+        lay_out(&mut ws, layout);
+        ws.settings.experimental.multi_server_workspaces = true;
+        let mut rt = runtime_at(ws, (640., 480.));
+        settle(&mut rt);
+        assert!(has(&rt, "workspace-split"), "{layout}");
+        bar_controls_fit(&rt, 640., "Split workspace and no chip");
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+}
+
+fn chip_row_at_640(layout: &str, reserve: f32, multi: bool) {
     let (width, height) = (640., 480.);
 
     // A long mode alone: the arrows keep their whole hit areas inside the track.
     {
         let (mut ws, _rx) = tabbed_workspace("split");
         lay_out(&mut ws, layout);
+        ws.settings.experimental.multi_server_workspaces = multi;
         with_modes(&mut ws, false);
         let mut rt = runtime_at(ws, (width, height));
         settle(&mut rt);
@@ -911,6 +933,7 @@ fn chip_row_at_640(layout: &str, reserve: f32) {
     {
         let (mut ws, _rx) = tabbed_workspace("split");
         lay_out(&mut ws, layout);
+        ws.settings.experimental.multi_server_workspaces = multi;
         with_modes(&mut ws, false);
         let (sender, _sent) = flume::unbounded();
         for block in ["block:b", "block:c"] {
@@ -953,6 +976,7 @@ fn chip_row_at_640(layout: &str, reserve: f32) {
     {
         let (mut ws, _rx) = tabbed_workspace("split");
         lay_out(&mut ws, layout);
+        ws.settings.experimental.multi_server_workspaces = multi;
         ws.settings.hosts[0].label = "a-long-host-name-on-the-identity-chip".into();
         with_modes(&mut ws, false);
         let mut rt = runtime_at(ws, (width, height));
@@ -970,7 +994,7 @@ fn chip_row_at_640(layout: &str, reserve: f32) {
         // Its floor, unless window buttons beside Close leave the bar short: then it gives up
         // its words, down to its icon and chevron, before any button leaves the window.
         let identity = rect(&rt, "identity")[2];
-        if reserve == 0. {
+        if reserve == 0. && !multi {
             assert!(identity >= 119.5, "the identity chip keeps its floor");
         } else {
             assert!(
@@ -985,6 +1009,7 @@ fn chip_row_at_640(layout: &str, reserve: f32) {
     {
         let (mut ws, _rx) = tabbed_workspace("split");
         lay_out(&mut ws, layout);
+        ws.settings.experimental.multi_server_workspaces = multi;
         with_modes(&mut ws, false);
         with_download(&mut ws);
         let mut rt = runtime_at(ws, (width, height));
@@ -1002,6 +1027,7 @@ fn chip_row_at_640(layout: &str, reserve: f32) {
     {
         let (mut ws, _rx) = tabbed_workspace("split");
         lay_out(&mut ws, layout);
+        ws.settings.experimental.multi_server_workspaces = multi;
         with_modes(&mut ws, false);
         let mut rt = runtime_at(ws, (width, height));
         settle(&mut rt);

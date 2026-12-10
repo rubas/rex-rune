@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::el::{LayoutReadFn, PickRead, PresentedReadFn};
 use crate::runtime::HighlightReadRequest;
+use crate::states::StateAccess;
 use crate::{HighlightLayoutBatch, HighlightLayoutQuery, Tx};
 
 impl Tx {
@@ -26,14 +27,14 @@ impl Tx {
     /// wait until the next frame.
     ///
     /// ```
-    /// use rune::{Color, Cx, El, Env, Runtime, col, el};
+    /// use rune::{Color, Cx, El, Env, Runtime, Tx, col, el};
     ///
     /// #[derive(Default)]
     /// struct State { rows: Vec<u32>, from: Option<[f32; 4]> }
     ///
     /// fn view(s: &State, _: &mut Cx<State>) -> El {
     ///     col().children(s.rows.iter().map(|&n| {
-    ///         el().key(format!("row-{n}")).size(100.0, 20.0).fill(Color::WHITE).on_press_tx(move |s: &mut State, tx| {
+    ///         el().key(format!("row-{n}")).size(100.0, 20.0).fill(Color::WHITE).on_press(move |s: &mut State, tx: &mut Tx| {
     ///             s.rows.retain(|&r| r != n);
     ///             tx.read_layout(format!("row-{n}"), |s: &mut State, rect, _| s.from = rect);
     ///         })
@@ -56,6 +57,19 @@ impl Tx {
         self.cold_mut().pick_reads.push(PickRead::Layout { key: key.into(), f: Rc::new(Cell::new(Some(f))) });
     }
 
+    /// [`Self::read_layout`] delivering the active state via [`StateAccess`] so non-generic
+    /// handlers can query laid-out geometry without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `f` to skip cleanly if a playground stage was dropped.
+    pub fn read_layout_erased(
+        &mut self,
+        key: impl Into<String>,
+        f: impl FnOnce(StateAccess<'_>, Option<[f32; 4]>, &mut Tx) + 'static,
+    ) {
+        let f: LayoutReadFn = Box::new(move |s, rect, tx| f(StateAccess::new(s), rect, tx));
+        self.cold_mut().pick_reads.push(PickRead::Layout { key: key.into(), f: Rc::new(Cell::new(Some(f))) });
+    }
+
     /// Read the rect `[x, y, w, h]` in window points and the effective opacity (ancestors
     /// included) of the element named `key` (a key or key path) as the last presented frame drew
     /// it, exiting or not: [`Runtime::presented`](crate::Runtime::presented) from a handler.
@@ -68,6 +82,19 @@ impl Tx {
         let f: PresentedReadFn = Box::new(move |s, drawn, tx| {
             if let Some(s) = s.cast::<S>() { f(s, drawn, tx); }
         });
+        self.cold_mut().pick_reads.push(PickRead::Presented { key: key.into(), f: Rc::new(Cell::new(Some(f))) });
+    }
+
+    /// [`Self::read_presented`] delivering the active state via [`StateAccess`] so non-generic
+    /// handlers can query last-presented geometry without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `f` to skip cleanly if a playground stage was dropped.
+    pub fn read_presented_erased(
+        &mut self,
+        key: impl Into<String>,
+        f: impl FnOnce(StateAccess<'_>, Option<([f32; 4], f32)>, &mut Tx) + 'static,
+    ) {
+        let f: PresentedReadFn = Box::new(move |s, drawn, tx| f(StateAccess::new(s), drawn, tx));
         self.cold_mut().pick_reads.push(PickRead::Presented { key: key.into(), f: Rc::new(Cell::new(Some(f))) });
     }
 
@@ -129,6 +156,19 @@ impl Tx {
         self.read_highlights_after_layout_with(HighlightLayoutQuery::new(viewport, keys), f);
     }
 
+    /// [`Self::read_highlights_after_layout`] delivering the active state via [`StateAccess`] so
+    /// non-generic handlers can inspect post-layout highlight batches without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `f` to skip cleanly if a playground stage was dropped.
+    pub fn read_highlights_after_layout_erased<K: Into<String>>(
+        &mut self,
+        viewport: impl Into<String>,
+        keys: impl IntoIterator<Item = K>,
+        f: impl FnOnce(StateAccess<'_>, HighlightLayoutBatch, &mut Tx) + 'static,
+    ) {
+        self.read_highlights_after_layout_with_erased(HighlightLayoutQuery::new(viewport, keys), f);
+    }
+
     /// [`Self::read_highlights_after_layout`] using a [`HighlightLayoutQuery`], allowing an
     /// optional [`HighlightLayoutQuery::previous_key`] anchor captured *before* the current
     /// frame's commit so a surviving highlight at the same mounted text owner
@@ -144,6 +184,21 @@ impl Tx {
                     f(s, batch, tx);
                 }
             });
+        self.cold_mut().highlight_reads.push(HighlightReadRequest::new(query, cb));
+    }
+
+    /// [`Self::read_highlights_after_layout_with`] delivering the active state via
+    /// [`StateAccess`] so non-generic handlers can inspect post-layout highlight batches without
+    /// naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `f` to skip cleanly if a playground stage was dropped.
+    pub fn read_highlights_after_layout_with_erased(
+        &mut self,
+        query: HighlightLayoutQuery,
+        f: impl FnOnce(StateAccess<'_>, HighlightLayoutBatch, &mut Tx) + 'static,
+    ) {
+        let cb: crate::runtime::selection::highlight_reads::HighlightReadFn =
+            Box::new(move |s, batch, tx| f(StateAccess::new(s), batch, tx));
         self.cold_mut().highlight_reads.push(HighlightReadRequest::new(query, cb));
     }
 }

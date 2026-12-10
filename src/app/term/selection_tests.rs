@@ -194,7 +194,7 @@ fn wide_selected_cells_share_fill_and_leave_original_cells_unchanged() {
     assert!(frame.cells[0][1].spacer_tail);
     let range = frame.selection_range(1, SelectionUnit::Cell).unwrap();
     assert_eq!(range, (0, 1), "a wide tail selects the whole glyph");
-    let original = frame.cells[0].clone();
+    let original: Vec<Cell> = frame.cells[0].to_vec();
     for rounded in [false, true] {
         let look = colors(Theme, CellForeground).with_selection(SelectionLook {
             foreground: Theme,

@@ -181,7 +181,7 @@ def main():
             shlibs = run("dpkg-shlibdeps", "--ignore-missing-info", "-O", f"-e{binary}", cwd=deb)
             shutil.rmtree(deb / "debian")
             depends = shlibs.removeprefix("shlibs:Depends=")
-            depends += ", libfontconfig1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon-x11-0, libegl1, libgl1, libvulkan1, fontconfig, ca-certificates, xdg-utils"
+            depends += ", libfontconfig1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libegl1, libgl1, libvulkan1, fontconfig, ca-certificates, xdg-utils"
             (deb / "DEBIAN/control").write_text(
                 f"Package: rex-rune\nVersion: {version}\nArchitecture: {deb_arch}\n"
                 "Maintainer: shuv1337 <shuv@shuv.dev>\nSection: utils\nPriority: optional\n"

@@ -4,9 +4,17 @@ use super::*;
 
 impl RuntimeCore {
     pub(crate) fn cancel_pointer(&mut self) {
+        self.cancel_raw_touches();
+        self.cancel_pointer_keep_raw_touches();
+    }
+
+    /// Cancels single-pointer / gesture capture without disturbing unrelated per-finger
+    /// [`El::on_touch`](crate::El::on_touch) contacts (used by `TouchEffect::CancelPointer`).
+    pub(in crate::runtime) fn cancel_pointer_keep_raw_touches(&mut self) {
         // differs from dev: a cancelled press cannot pair with a click after refocusing.
         self.release_pointer_lock();
         self.cancel_touch_hold();
+        self.cancel_long_press();
         self.host.titlebar.clear();
         self.pointer.autoscroll_cancel();
         self.cancel_drag();
@@ -31,12 +39,22 @@ impl RuntimeCore {
     /// [`Self::cancel_drag`] triggered by Escape: marks any queued cancelled `Phase::Up` with
     /// [`Drag::escaped`] as well as [`Drag::cancelled`].
     pub(in crate::runtime) fn escape_drag(&mut self) -> bool {
-        self.cancel_drag_with(true)
+        let was_left = self.pointer.left() || self.pointer.app_drag.preview.pointer_left();
+        let cancelled = self.cancel_drag_with(true);
+        if cancelled {
+            if was_left || self.pointer.pos.is_some_and(|(x, y)| !self.in_viewport(x, y)) {
+                self.leave_after_release(was_left);
+            } else if let Some((x, y)) = self.pointer.pos {
+                self.refresh_hover(x, y);
+            }
+        }
+        cancelled
     }
 
     fn cancel_drag_with(&mut self, escaped: bool) -> bool {
         if self.cancel_app_drag_with(escaped) { return true; }
         if self.cancel_edge_drag_with(escaped) { return true; }
+        if self.cancel_long_press_drag_with(escaped) { return true; }
         if self.cancel_drag_at_with(self.pointer.pos, escaped) { return true; }
         if !self.edit.selectable.phase.dragging() || !self.pointer.press.is_held() || self.edit.input_click.captured() { return false; }
         self.drop_press();
@@ -49,6 +67,7 @@ impl RuntimeCore {
     pub(in crate::runtime) fn drop_press(&mut self) -> Option<Box<capture::Held>> {
         self.select_step(selectable::phase::Event::Release);
         self.stop_drag_edge_scroll();
+        self.pointer.long_press.disarm_mouse();
         self.pointer.end_press_repeat();
         let held = self.pointer.press.drop_held();
         if held.is_some() {
@@ -78,7 +97,8 @@ impl RuntimeCore {
         let screen = self.screen_at(x, y);
         let Some(held) = self.drop_press() else { return false };
         if held.button == crate::PointerButton::Secondary { self.pointer.clear_secondary(); }
-        let d = Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, cancelled: true, escaped, window: [x, y], screen, ..held.drag };
+        let time = self.sample_drag_time(&held.vel);
+        let d = Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, cancelled: true, escaped, window: [x, y], screen, velocity: [0.0; 2], time, telemetry: self.pointer.drag_telemetry(held.drag.telemetry), ..held.drag };
         self.pointer.push_drag_gone(held.path.clone(), handler);
         self.frame.queue.push_press(Action::Drag(held.path, d, held.button), held.activation);
         self.pointer.end_press_repeat();
@@ -105,7 +125,7 @@ impl RuntimeCore {
         let already_live = self.tree.nodes.iter().enumerate()
             .find(|(_, o)| o.id == next.id)
             .is_some_and(|(oi, _)| !self.subtree_exiting(oi) && !self.subtree_unmounted(oi));
-        (!already_live).then(|| next.path.clone())
+        (!already_live).then(|| next.path.to_string())
     }
 
     /// Whether `path` belongs to a row that is still present in a live, interactive virtual list
@@ -143,7 +163,9 @@ impl RuntimeCore {
     /// virtual row that is still present in a live virtual list); one that stayed live refreshes
     /// its fallback handler from the new view.
     pub(in crate::runtime) fn sync_held_drag(&mut self) {
+        self.sync_held_raw_touches();
         self.sync_held_edge_drag();
+        self.sync_long_press();
         let Some((path, button)) = self.pointer.press.held()
             .filter(|h| h.drag_handler.is_some())
             .map(|h| (h.path.clone(), h.button))
@@ -183,7 +205,7 @@ impl RuntimeCore {
         let Some(item) = f(app.states_ref()).filter(|item| !item.is_empty()) else { return false };
         let n = &self.tree.nodes[i];
         let r = self.paint.drawn.get(i).copied().unwrap_or_else(|| self.target_rect_in_window(i));
-        let clip = self.screen_clip_of_parent(n.parent).map(|v| v / self.env.scale);
+        let clip = self.screen_clip_of_parent(n.parent()).map(|v| v / self.env.scale);
         let (x0, y0) = (r[0].max(clip[0]), r[1].max(clip[1]));
         let rect = [x0, y0, ((r[0] + r[2]).min(clip[2]) - x0).max(0.0), ((r[1] + r[3]).min(clip[3]) - y0).max(0.0)];
         log_event!(self, "drag-out {path}");

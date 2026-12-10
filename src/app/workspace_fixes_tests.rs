@@ -319,21 +319,22 @@ fn focus_moves_through_a_tabs_panes_and_needs_a_second_pane() {
 #[test]
 fn font_size_actions_step_one_point_within_range_and_say_so_once() {
     let mut ws = workspace();
-    assert_eq!(ws.settings.font_size, 15.);
+    let default = Settings::default().font_size;
+    assert_eq!(ws.settings.font_size, default);
     run(&mut ws, font_size::INCREASE, Value::Null);
-    assert_eq!(ws.settings.font_size, 16.);
-    assert_eq!(notices(&ws), ["Terminal font 16 pt"]);
+    assert_eq!(ws.settings.font_size, default + 1.);
+    assert_eq!(notices(&ws), [format!("Terminal font {} pt", default + 1.)]);
     run(&mut ws, font_size::DECREASE, Value::Null);
     run(&mut ws, font_size::DECREASE, Value::Null);
-    assert_eq!(ws.settings.font_size, 14.);
+    assert_eq!(ws.settings.font_size, default - 1.);
     assert_eq!(
         notices(&ws),
-        ["Terminal font 14 pt"],
+        [format!("Terminal font {} pt", default - 1.)],
         "one notice, replaced"
     );
     assert_eq!(
         Settings::load(&ws.settings_path).unwrap().font_size,
-        14.,
+        default - 1.,
         "saved"
     );
 
@@ -349,8 +350,11 @@ fn font_size_actions_step_one_point_within_range_and_say_so_once() {
     assert_eq!(notices(&ws), ["Terminal font 8 pt · minimum"]);
 
     run(&mut ws, font_size::RESET, Value::Null);
-    assert_eq!(ws.settings.font_size, 15.);
-    assert_eq!(notices(&ws), ["Terminal font 15 pt · default"]);
+    assert_eq!(ws.settings.font_size, default);
+    assert_eq!(
+        notices(&ws),
+        [format!("Terminal font {} pt · default", default)]
+    );
     assert_eq!(ws.settings.ui_scale, 1., "interface zoom is untouched");
     std::fs::remove_file(&ws.settings_path).ok();
 }
@@ -358,11 +362,12 @@ fn font_size_actions_step_one_point_within_range_and_say_so_once() {
 #[test]
 fn font_size_keys_are_the_users_to_bind_and_ctrl_keys_still_zoom_the_interface() {
     let mut rt = runtime(workspace());
+    let default = Settings::default().font_size;
     // No default: Ctrl Alt = / + / - / 0 are the terminal program's keys, as they were.
     for name in ['=', '+', '-', '0'] {
         key(&mut rt, Key::Command(name), mods(true, true, false));
     }
-    assert_eq!(rt.state.settings.font_size, 15.);
+    assert_eq!(rt.state.settings.font_size, default);
     assert!(rt.state.notices.is_empty());
 
     // Bound in shortcuts.json they size the font, a point at a time.
@@ -377,16 +382,16 @@ fn font_size_keys_are_the_users_to_bind_and_ctrl_keys_still_zoom_the_interface()
     });
     key(&mut rt, Key::Command('='), mods(true, true, false));
     key(&mut rt, Key::Command('='), mods(true, true, false));
-    assert_eq!(rt.state.settings.font_size, 17.);
+    assert_eq!(rt.state.settings.font_size, default + 2.);
     key(&mut rt, Key::Command('-'), mods(true, true, false));
-    assert_eq!(rt.state.settings.font_size, 16.);
+    assert_eq!(rt.state.settings.font_size, default + 1.);
     key(&mut rt, Key::Command('0'), mods(true, true, false));
-    assert_eq!(rt.state.settings.font_size, 15.);
+    assert_eq!(rt.state.settings.font_size, default);
     assert_eq!(rt.state.settings.ui_scale, 1.);
 
     key(&mut rt, Key::Command('='), mods(true, false, false));
     assert_eq!(rt.state.settings.ui_scale, 1.1, "Ctrl = is interface zoom");
-    assert_eq!(rt.state.settings.font_size, 15.);
+    assert_eq!(rt.state.settings.font_size, default);
     key(&mut rt, Key::Command('0'), mods(true, false, false));
     assert_eq!(rt.state.settings.ui_scale, 1.);
     std::fs::remove_file(&rt.state.settings_path).ok();

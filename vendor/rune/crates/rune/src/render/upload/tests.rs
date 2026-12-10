@@ -364,17 +364,17 @@ fn patched_glyph_rotation_keeps_batches() {
         square(0.0, 0.0),
         Instance { params: [0.0, KIND_GLYPH, 0.0, 1.0], uv: [0.0, 0.0, 18.0, 18.0], ..square(8.0, 8.0) },
     ];
-    renderer.next_instances(1, None);
+    renderer.next_instances(1, None, &instances);
     renderer.prepare(device, queue, &mut text.atlas, &instances, SIZE);
     let runs_before = renderer.uploads.batch_runs;
 
     instances[1].params[0] = 1.25;
-    renderer.next_instances(1, Some(vec![1]));
+    renderer.next_instances(1, Some(vec![1]), &instances);
     renderer.prepare(device, queue, &mut text.atlas, &instances, SIZE);
     assert_eq!(renderer.uploads.batch_runs, runs_before, "rotation angle change must not rebatch");
 
     instances[1].params[2] = 1.0;
-    renderer.next_instances(1, Some(vec![1]));
+    renderer.next_instances(1, Some(vec![1]), &instances);
     renderer.prepare(device, queue, &mut text.atlas, &instances, SIZE);
     assert_eq!(renderer.uploads.batch_runs, runs_before + 1, "glyph atlas page change must rebatch");
 }
@@ -417,7 +417,7 @@ fn arm_loop_replans_rotating_glyph_inside_open_opacity_layer() {
     ];
 
     // Frame 0: establish kept frame and held instances for paint 1.
-    renderer.next_instances(1, None);
+    renderer.next_instances(1, None, &instances);
     renderer.arm_damage(device, queue, &[[0, 0, size.0, size.1]], clear, size, OFFSCREEN_FORMAT, true);
     renderer.prepare(device, queue, &mut text.atlas, &instances, size);
     let mut enc = device.create_command_encoder(&Default::default());
@@ -429,7 +429,7 @@ fn arm_loop_replans_rotating_glyph_inside_open_opacity_layer() {
 
     // Frame 1: rotate glyph to 45 deg inside the open opacity layer via arm_loop.
     instances[2].params[0] = std::f32::consts::FRAC_PI_4;
-    renderer.next_instances(1, Some(vec![2]));
+    renderer.next_instances(1, Some(vec![2]), &instances);
     let rects = renderer
         .arm_loop(device, queue, 1, &instances, &[2], clear, size, OFFSCREEN_FORMAT, true)
         .expect("opacity layer with rotating glyph must arm partial loop draw");
@@ -511,8 +511,8 @@ fn give_back_drops_freed_image_pages_at_rest_and_all_pages_when_hidden_and_wakes
         target.read(&gpu.device)
     };
 
-    // Frame 1: small image on shelf page 0 (1024x128 = 524,288 B) + large standalone page 1 (1025x64 = 262,400 B).
-    let page0_bytes = 1024u64 * 128 * 4;
+    // Frame 1: small image on shelf page 0 (1024xIMAGE_PAGE_START_ROWS) + large standalone page 1 (1025x64 = 262,400 B).
+    let page0_bytes = 1024u64 * u64::from(crate::pixels::IMAGE_PAGE_START_ROWS) * 4;
     let page1_bytes = 1025u64 * 64 * 4;
     rt.frame(0.0);
     let _ = draw_read(&mut rt, &mut renderer);
@@ -619,8 +619,8 @@ fn give_back_truncates_trailing_empty_image_pages_at_rest() {
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
     };
 
-    // Frame 1: shelf page 0 uploaded (1024x128 = 524,288 B).
-    let page0_bytes = 1024u64 * 128 * 4;
+    // Frame 1: shelf page 0 uploaded (1024xIMAGE_PAGE_START_ROWS).
+    let page0_bytes = 1024u64 * u64::from(crate::pixels::IMAGE_PAGE_START_ROWS) * 4;
     rt.frame(0.0);
     draw_once(&mut rt, &mut renderer);
     assert_eq!(renderer.image_texture_count(), 1);
@@ -946,4 +946,46 @@ fn upload_images_reads_shared_pixels_arc_with_zero_cpu_atlas_copy() {
     renderer.upload_images(&gpu.device, &gpu.queue, &mut images);
     assert_eq!(images.cpu_bytes(), 0);
     assert_eq!(std::sync::Arc::strong_count(&next), 2);
+}
+
+#[test]
+fn prepare_matches_expected_ui_slice_and_offscreen_invalidates_baseline() {
+    let Some(gpu) = Gpu::test_headless_or_noop() else { return };
+    let (device, queue) = (&gpu.device, &gpu.queue);
+    let mut renderer = Renderer::new(device, OFFSCREEN_FORMAT);
+    let mut atlas = Atlas::new();
+    use crate::window::damage::{Damage, GlyphAtlas, Plan};
+    let mut damage = Damage::default();
+    let clear = [0.0, 0.0, 0.0, 1.0];
+    let ga = GlyphAtlas::default();
+    let mut ui = vec![square(10.0, 10.0)];
+    assert!(matches!(damage.plan_with(renderer.last_instances(), &ui, SIZE, clear, 1, ga, true, false), Plan::All(_)));
+    renderer.next_instances(1, None, &ui);
+    renderer.prepare(device, queue, &mut atlas, &ui, SIZE);
+    assert!(renderer.last_instances().is_some(), "matching prepare keeps UI baseline for Compositor::partial_frames");
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(renderer.held_instances(1, ui.len()).is_some());
+    ui[0] = square(30.0, 10.0);
+    assert!(matches!(damage.plan_with(renderer.last_instances(), &ui, SIZE, clear, 1, ga, true, false), Plan::Part { .. }));
+    // Second prepare without next_instances (or with a custom slice) invalidates the baseline.
+    renderer.prepare(device, queue, &mut atlas, &ui, SIZE);
+    assert!(renderer.last_instances().is_none());
+    assert_eq!(damage.can_patch_loop_with(renderer.last_instances(), &ui, &[0], SIZE, clear, 1, ga, false), Err("no previous frame"));
+    let other = vec![square(0.0, 0.0)];
+    renderer.next_instances(2, None, &ui);
+    renderer.prepare(device, queue, &mut atlas, &other, SIZE);
+    assert!(renderer.last_instances().is_none(), "mismatched slice must invalidate UI baseline");
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(renderer.held_instances(2, other.len()).is_none());
+    // Offscreen render on the same Renderer must clear the retained window baseline.
+    renderer.next_instances(3, None, &ui);
+    renderer.prepare_ui(device, queue, &mut atlas, &ui, SIZE);
+    assert!(renderer.last_instances().is_some());
+    let mut off_rt = crate::Runtime::new((), |_, _| crate::el().size(32.0, 32.0), (32.0, 32.0), crate::Env::new(true, 1.0));
+    off_rt.frame(0.0);
+    let target = Offscreen::new(device, 32, 32);
+    renderer.render_runtime_to_offscreen(device, queue, &target, &mut off_rt);
+    assert!(renderer.last_instances().is_none(), "offscreen render must invalidate UI baseline");
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(renderer.held_instances(3, ui.len()).is_none());
 }

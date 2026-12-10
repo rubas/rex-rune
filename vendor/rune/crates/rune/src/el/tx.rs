@@ -19,28 +19,40 @@ mod commit;
 mod elements;
 mod focus;
 mod hover;
+mod keymap;
 mod keys;
 mod pick;
 mod press;
 mod rects;
 mod scroll;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
 mod wake;
 mod window;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use appearance::PreparedRequest;
 pub(crate) use capture::{SubtreeCaptureFn, SubtreeCaptureRequest};
 pub(crate) use cold::{SharedWindowRequest, TraceCalls, TxCold};
 pub(crate) use commit::{Commit, MotionSource};
-pub(crate) use focus::{FocusAsk, SelectRequest};
+pub(crate) use focus::{FocusAsk, MenuReturnFocusOp, SelectRequest};
 pub(crate) use hover::{HoverSnapshot, innermost_key as innermost_hover_key};
+pub(crate) use keymap::{KeymapSnapshot, KeymapTxOp};
 pub(crate) use keys::{InputVisualSnapshot, InputVisualSource};
 pub use press::PressActivation;
+pub use scroll::ScrollGlide;
 pub use wake::WakeKey;
 pub(crate) use wake::{KeyedWake, KeyedWakeOp, normalize_wake_deadline};
 pub(crate) use window::FullScreenRequest;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_support::{FocusKind, FocusRequest, KeyedWakeKind, KeyedWakeRequest, Requested, RevealRequest};
 pub use window::Shell;
 
 #[cfg(test)]
 mod cold_tests;
+
+#[cfg(test)]
+mod test_support_tests;
 
 #[cfg(test)]
 #[path = "tx/wake_tests.rs"]
@@ -60,6 +72,10 @@ pub struct Tx {
     pub(crate) key_fallback: Option<crate::KeyFallback>,
     /// `Tx::key_direction`.
     pub(crate) key_rtl: bool,
+    /// `Tx::key_on_focused`: whether the active element key handler sits directly on the focused
+    /// element itself (not an ancestor, not a window-level handler, and not a focused text input
+    /// or inline link).
+    pub(crate) key_on_focused: bool,
     /// `Tx::drag_repeat`.
     pub(crate) drag_repeat: bool,
     /// `Tx::input_time`.
@@ -71,7 +87,7 @@ pub struct Tx {
     pub(crate) focused: Option<Box<str>>,
     /// `Tx::text_focused`.
     pub(crate) text_focused: bool,
-    /// Full tree path of the focused element, for [`Tx::focus_within`].
+    /// Full tree path of the focused element, for [`Tx::focused_path`] and [`Tx::focus_within`].
     pub(crate) focused_path: Option<Box<str>>,
     /// Focused inline link id (when focus sits on a [`Link`](crate::Link)), for [`Tx::focus_within`].
     pub(crate) focused_link: Option<Box<str>>,
@@ -102,7 +118,7 @@ pub struct Tx {
     /// `Tx::drag_id`.
     pub(crate) drag_id: Option<FileDragId>,
     /// `Tx::drop_point`.
-    pub(crate) drop_point: Option<PointerEvent>,
+    pub(crate) drop_point: Option<Box<PointerEvent>>,
     /// `Tx::drag_paths`.
     pub(crate) drag_paths: Option<Rc<[std::path::PathBuf]>>,
     /// `Tx::drag_mods`.
@@ -119,7 +135,7 @@ pub struct Tx {
     /// [`Tx::press_activation`].
     pub(crate) press_activation: Option<PressActivation>,
     /// `Tx::press_point`.
-    pub(crate) press_point: Option<PointerEvent>,
+    pub(crate) press_point: Option<Box<PointerEvent>>,
     /// Modifier keys held as the handler runs.
     pub(crate) mods: crate::Mods,
     /// Extended lock and modifier state as the handler runs (`Tx::key_modifier_state`).
@@ -129,6 +145,8 @@ pub struct Tx {
     pub(crate) focus_visible: bool,
     /// `Tx::keyboard_focus_only`.
     pub(crate) keyboard_focus_only: bool,
+    /// `Tx::keyboard_cues_latched`.
+    pub(crate) keyboard_cues_latched: bool,
     /// `Tx::assistive_technology`.
     pub(crate) assistive: bool,
     /// Not `Tx::window_visible`, so a `Tx` no runtime made reads as visible.
@@ -156,6 +174,8 @@ pub struct Tx {
     pub(crate) local_only: bool,
     /// `Tx::clock`.
     pub(crate) clock: f64,
+    /// `Tx::t`.
+    pub(crate) t: f64,
     /// `Tx::scale` (0 when unset on `Tx::default()`, which reads as 1.0).
     pub(crate) scale: f32,
     /// Requests few handlers make, boxed the first time one is asked for ([`Tx::cold_mut`]).
@@ -188,6 +208,23 @@ impl Tx {
         self.cold_mut().evict_memos.push(prefix.into());
     }
 
+    /// Queues an isolated invalidation of a [`RetainedRegion`](crate::RetainedRegion) in call
+    /// order. Rolls back automatically if this handler panics under panic recovery.
+    pub fn invalidate_region(&mut self, token: crate::memo::retained::RegionToken) {
+        self.cold_mut().retained_invalidations.push(token);
+    }
+
+    /// Marks that this handler mutated state read only by the targeted
+    /// [`RetainedRegion`](crate::RetainedRegion), skipping a full root `view()` rebuild unless
+    /// another handler, environment change, focus/IME constraint, or layout-bounds escape requires
+    /// fallback. Call alongside additional [`invalidate_region`](Self::invalidate_region) calls
+    /// when one handler updates multiple retained regions.
+    pub fn retained_only(&mut self, token: crate::memo::retained::RegionToken) {
+        let cold = self.cold_mut();
+        cold.retained_invalidations.push(token);
+        cold.retained_only = true;
+    }
+
     /// Whether this runtime has an attached motion or tooling trace.
     pub fn tracing(&self) -> bool { self.cold().is_some_and(|cold| cold.trace.is_some()) }
 
@@ -197,7 +234,7 @@ impl Tx {
         self.cold().is_some_and(|cold| {
             cold.scrolls()
                 || !cold.keep_on_screen.is_empty() || !cold.text_flights.is_empty() || !cold.launches.is_empty()
-                || !cold.pick_reads.is_empty() || !cold.highlight_reads.is_empty() || !cold.subtree_captures.is_empty() || !cold.haptics.is_empty() || !cold.frame_captures.is_empty() || !cold.after_presented.is_empty() || cold.select.is_some() || cold.field_menu_resolution.is_some() || cold.popup_menu_resolution.is_some() || !cold.drop_finishes.is_empty() || cold.recover_panic
+                || !cold.pick_reads.is_empty() || !cold.highlight_reads.is_empty() || !cold.subtree_captures.is_empty() || !cold.haptics.is_empty() || !cold.frame_captures.is_empty() || !cold.after_presented.is_empty() || cold.select.is_some() || cold.field_menu_resolution.is_some() || cold.popup_menu_resolution.is_some() || !cold.drop_finishes.is_empty() || cold.recover_panic || !cold.retained_invalidations.is_empty()
         })
     }
 
@@ -344,6 +381,14 @@ impl Tx {
     /// 0 for a `Tx` no runtime made.
     pub fn clock(&self) -> f64 {
         self.clock
+    }
+
+    /// The window's scaled animation time in seconds (`Runtime::t`) as this handler or `poll`
+    /// runs, slowed or paused by [`Cx::time_scale`](crate::Cx::time_scale) and the playground's
+    /// stage time controls. Use this beside [`Self::clock`] for app-stepped motion so it slows,
+    /// pauses and steps with Rune's tracks and loops. `0.0` for a `Tx` no runtime made.
+    pub fn t(&self) -> f64 {
+        self.t
     }
 
     /// The window's display scale in device pixels per view point (matching
@@ -520,6 +565,12 @@ impl Tx {
     /// follow-the-end (opening or returning to a session, guarantee 8).
     pub fn settle(&mut self) {
         self.commit = Commit::Settle;
+    }
+
+    /// Apply this change with no animation and land every running track without re-pinning
+    /// scrolled-up stick-to-bottom viewports to their end (returning to a scrolled-up session).
+    pub fn settle_keep_scroll(&mut self) {
+        self.commit = Commit::SettleKeepScroll;
     }
 
     /// Animate this change's colours with `spring` (a theme change uses `tok::motion::CALM`).

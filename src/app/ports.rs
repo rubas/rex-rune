@@ -442,7 +442,7 @@ pub fn port_row(entry: &Entry, port: &Presentation, index: usize, selected: bool
                 s.select_row(i);
             }
         })
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| s.use_port(&copy, false, tx));
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| s.use_port(&copy, false, tx));
     if selected {
         result = result.child(highlight("sel:ports", 7., false));
     }
@@ -495,7 +495,7 @@ fn port_button(label: &'static str, key: PortKey, alternate: bool) -> El {
         .preserve_focus_on_press(true)
         .tab_index(-1)
         .cursor(Cursor::Pointer)
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| s.use_port(&key, alternate, tx))
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| s.use_port(&key, alternate, tx))
         .child(text(label).font(medium(10.5)).color(rgb(ink())))
 }
 

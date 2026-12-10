@@ -378,7 +378,7 @@ pub fn text_row(
                 p.row = None;
             }
         })
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .child(program_glyph(found.icon, 15., rgb(muted())))
         .child(name)
         .child(line)

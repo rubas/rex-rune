@@ -3,6 +3,19 @@
 use super::*;
 use crate::window::DriverBridge;
 
+/// Whether a live native window in `life` should receive a `flash(on)` OS attention call.
+///
+/// Starting attention (`on == true`) requires `Life::Shown` (including minimized and occluded
+/// windows). Clearing (`on == false`) also runs on `Life::Hidden` while the native window is
+/// still alive so stale OS urgency hints (e.g. X11 `WM_HINTS.urgent`) can be cleared.
+pub(in crate::window) const fn flash_applies_in_life(life: Life, on: bool) -> bool {
+    match life {
+        Life::Shown { .. } => true,
+        Life::Hidden { .. } => !on,
+        Life::Unopened | Life::Finished => false,
+    }
+}
+
 /// Resolves the activation token for an open with precedence:
 /// explicit token > process startup environment token > handed-on single-instance token.
 pub(in crate::window) fn resolve_open_token(
@@ -54,14 +67,26 @@ impl Host {
     /// The window shown, or not, so far: the shown one, and nothing while it's hidden.
     pub(in crate::window) fn shown_win(&self) -> Option<&Win> { self.win.as_ref().filter(|_| self.life.shown()) }
 
+    /// Marks the currently shown window active (clearing `idle` and any cached resting snapshot),
+    /// non-quiet and touched, drops any active frame hold, and requests a redraw.
+    pub(super) fn request_active_redraw(&mut self) {
+        if !self.life.shown() || self.win.is_none() {
+            return;
+        }
+        self.reset_frame_hold();
+        self.idle = false;
+        if let Some(w) = self.win.as_mut() {
+            crate::window::Presented::invalidate(&mut w.presented);
+            w.timer_frame.no_longer_quiet();
+            w.loop_frame.touched();
+            w.request_redraw();
+        }
+    }
+
     /// The window as a reveal finds it.
     fn found(&self) -> Found {
         let Some(w) = &self.win else { return Found::Missing };
-        let minimized = w.is_minimized_native();
-        match self.life {
-            Life::Shown { sight } => Found::Shown { covered: sight.covered(), minimized },
-            _ => Found::Hidden { minimized },
-        }
+        found_for_window(self.life, w.is_minimized_native(), self.wayland)
     }
 
     /// Brings the window on screen (`Reveal`); a window closed for good stays closed.
@@ -117,10 +142,28 @@ impl Host {
                     self.idle = true;
                 }
                 RevealEffect::Shown { live } => {
+                    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+                    let was_shown = self.life.shown();
                     self.life.show();
+                    #[cfg(target_os = "macos")]
+                    self.sync_display_frame_latency();
+                    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+                    if !was_shown {
+                        self.note_wayland_flash_shown();
+                    }
+                    self.sync_recover_wake();
                     self.app.set_live_visible(live);
                     self.placement_watch.mark_dirty();
                     self.sync_keep_awake();
+                    self.sync_window_opacity_on_show();
+                }
+                RevealEffect::KeepSystemCover => {
+                    self.life.show_preserving_system_cover();
+                    self.sync_recover_wake();
+                    self.app.set_live_visible(false);
+                    self.placement_watch.mark_dirty();
+                    self.sync_keep_awake();
+                    self.sync_window_opacity_on_show();
                 }
                 RevealEffect::CancelTimerFrame => self.app.rt_mut().cancel_timer_frame(),
                 RevealEffect::Number => if let Some(w) = &self.win {
@@ -196,6 +239,19 @@ impl Host {
         if let Some(w) = self.shown_win() {
             w.focus();
         }
+    }
+
+    /// Requests (`true`) or clears (`false`) non-focus-stealing user attention without raising,
+    /// unminimizing, requesting focus, or scheduling a redraw.
+    pub(in crate::window) fn flash(&mut self, on: bool) {
+        if !flash_applies_in_life(self.life, on) { return; }
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+        if self.wayland && self.flash_wait.is_some() {
+            self.wayland_flash(on);
+            return;
+        }
+        let Some(w) = self.win.as_ref() else { return };
+        w.flash(on);
     }
 
     /// Wayland: activates this window with an explicit token, or requests an `xdg_activation_v1`
@@ -364,22 +420,161 @@ impl Host {
         if !self.life.shown() || self.life.finished() || self.gpu_loss_failed() {
             self.cancel_wayland_activation();
             self.flush_wayland_external_links(Some(event_loop));
+            self.flush_deferred_wayland_flash_close(event_loop);
             return;
         }
-        let Some(w) = self.win.as_mut() else { return };
+        let Some(w) = self.win.as_mut() else {
+            self.flush_deferred_wayland_flash_close(event_loop);
+            return;
+        };
         if w.native.activator.poll(now) == crate::platform::activation::Outcome::RequestAttention {
             w.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
         }
+        w.native.activator.poll_flash(now);
         let ready = w.native.activator.poll_external_links(now);
         self.launch_external_links(ready, Some(event_loop));
+        self.flush_deferred_wayland_flash_close(event_loop);
     }
 
-    /// Wayland: cancels any in-flight self-activation token request when the window hides, closes,
-    /// or tears down.
+    /// Wayland: cancels any in-flight self-activation and flash requests when the window hides,
+    /// closes, or tears down.
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
     pub(in crate::window) fn cancel_wayland_activation(&mut self) {
         if let Some(w) = self.win.as_mut() {
             w.native.activator.cancel();
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    fn wayland_flash(&mut self, on: bool) {
+        if !on {
+            self.cancel_wayland_flash();
+            if let Some(w) = self.win.as_ref() {
+                w.flash(false);
+            }
+            return;
+        }
+        let Some(wait) = self.flash_wait else { return };
+        if self.gpu_loss_failed()
+            || self.deferred_flash_close.is_pending()
+            || crate::platform::wayland::flash::has_deferred_quit()
+        {
+            return;
+        }
+        let Some(w) = self.win.as_mut() else { return };
+        if w.native.activator.request_flash(&w.window, wait, crate::time::now()) {
+            crate::platform::wayland::flash::set_any_blocking(true);
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    pub(in crate::window) fn wayland_flash_blocks_close(&self) -> bool {
+        self.wayland
+            && self.life.shown()
+            && !self.life.finished()
+            && !self.gpu_loss_failed()
+            && self.win.as_ref().is_some_and(|w| w.native.activator.flash_blocks_close())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    pub(in crate::window) fn cancel_wayland_flash(&mut self) {
+        if let Some(w) = self.win.as_mut() {
+            w.native.activator.cancel_flash();
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    pub(in crate::window) fn note_wayland_flash_shown(&mut self) {
+        if self.wayland && let Some(w) = self.win.as_mut() {
+            w.native.activator.note_flash_shown();
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    pub(in crate::window) fn try_defer_close_for_wayland_flash(&mut self, event_loop: &ActiveEventLoop) -> bool {
+        if !self.wayland_flash_blocks_close() {
+            return false;
+        }
+        let display_error = crate::platform::wayland::flash::has_display_error(event_loop);
+        if display_error {
+            self.cancel_wayland_flash();
+        }
+        let facts = crate::platform::wayland::flash::DeferFacts {
+            wayland: self.wayland,
+            has_blocking_flash: !display_error,
+            shown: self.life.shown(),
+            finished: self.life.finished(),
+            gpu_loss_failed: self.gpu_loss_failed(),
+            loop_exiting: event_loop.exiting(),
+            quitting: crate::quit::quitting(),
+            quit_cleanup_active: crate::quit::cleanup::is_active(),
+            session_end: crate::platform::wayland::flash::is_session_end_reason(),
+            display_error,
+        };
+        if crate::platform::wayland::flash::should_defer_programmatic_close(facts) {
+            self.deferred_flash_close.mark_pending();
+            return true;
+        }
+        false
+    }
+
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    pub(in crate::window) fn try_defer_quit_for_wayland_flash(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        after: crate::quit::After,
+    ) -> bool {
+        if !self.wayland || !crate::platform::wayland::flash::any_blocking() {
+            return false;
+        }
+        let display_error = crate::platform::wayland::flash::has_display_error(event_loop);
+        if display_error {
+            self.cancel_wayland_flash();
+            return false;
+        }
+        crate::platform::wayland::flash::try_defer_quit(
+            self.wayland,
+            self.gpu_loss_failed(),
+            event_loop.exiting(),
+            false,
+            after,
+        )
+    }
+
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    pub(in crate::window) fn flush_deferred_wayland_flash_close(&mut self, event_loop: &ActiveEventLoop) {
+        if self.deferred_flash_close.is_pending() && !self.wayland_flash_blocks_close() {
+            self.deferred_flash_close.clear();
+            if !self.life.finished() && !event_loop.exiting() {
+                self.close(event_loop);
+            }
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    pub(in crate::window) fn reconcile_wayland_flash_in_turn(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        mode: crate::platform::wayland::flash::FlashReconcile,
+    ) -> bool {
+        if !self.wayland {
+            return false;
+        }
+        match mode {
+            crate::platform::wayland::flash::FlashReconcile::Poll => {
+                self.flush_deferred_wayland_flash_close(event_loop);
+                self.wayland_flash_blocks_close()
+            }
+            crate::platform::wayland::flash::FlashReconcile::CancelForDisplayError => {
+                self.cancel_wayland_flash();
+                self.flush_deferred_wayland_flash_close(event_loop);
+                false
+            }
+            crate::platform::wayland::flash::FlashReconcile::CancelForSessionEnd => {
+                self.cancel_wayland_flash();
+                self.deferred_flash_close.clear();
+                false
+            }
         }
     }
 }

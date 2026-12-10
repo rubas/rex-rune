@@ -10,6 +10,14 @@ pub const STAND_INS: &[&str] = &[];
 
 pub const NOT_FOUND: &str = "No installed font family has this name";
 
+/// Logical pixels per point of terminal font size: 4/3 at the 96 dpi reference,
+/// 1 on macOS, where a point already is a logical pixel.
+pub const PT_TO_PX: f32 = if cfg!(target_os = "macos") {
+    1.
+} else {
+    96. / 72.
+};
+
 /// Core Text hides SF Mono's system family. Rune exposes it as `ui-monospace`, but
 /// an installed family actually called SF Mono still takes precedence.
 const SYSTEM_MONO_NAME: Option<&str> = if cfg!(target_os = "macos") {
@@ -61,6 +69,14 @@ pub const USES_FONTCONFIG: bool = cfg!(target_os = "linux");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pt_to_px_is_the_96_dpi_reference_except_on_macos() {
+        #[cfg(target_os = "macos")]
+        assert_eq!(PT_TO_PX, 1.);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(PT_TO_PX, 4. / 3.);
+    }
 
     #[test]
     fn missing_family_is_not_resolved_to_an_unrelated_face() {

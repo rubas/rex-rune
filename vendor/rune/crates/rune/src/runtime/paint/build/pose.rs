@@ -22,7 +22,7 @@ pub(super) fn step_static_scale(
 
 #[inline(always)]
 pub(super) fn update_sticky_frame(sticky_frame: &mut [[f32; 8]], i: usize, n: &Node, raw_edges: [f32; 4]) {
-    let up = n.parent.map_or(sticky::UNBOUNDED, |pr| sticky_frame[pr]);
+    let up = n.parent().map_or(sticky::UNBOUNDED, |pr| sticky_frame[pr]);
     // Content scrolls without end on a viewport's scrolling axes; non-scrolling axes
     // bound sticky children to this node's content box.
     let sc_y = n.scroll.is_some() && n.scroll_axes.y();
@@ -161,7 +161,7 @@ pub(in crate::runtime) fn ancestor_scene_offset(nodes: &[Node], scene: &Scene, p
             off[0] += o.x;
             off[1] += o.y;
         }
-        cur = nodes[pi].parent;
+        cur = nodes[pi].parent();
     }
     off
 }
@@ -300,6 +300,26 @@ pub(super) fn flight_cover(
 
 impl RuntimeCore {
     #[inline(always)]
+    fn exempt_sticky_fade(
+        &self,
+        i: usize,
+        viewport: Option<usize>,
+        slot: usize,
+        pinh: &Inh,
+        pcold_buf: &mut Option<InhCold>,
+    ) {
+        let Some(viewport) = viewport.filter(|&v| self.tree.nodes[v].scroll_edges.fade > 0.0) else { return };
+        let Some(parent) = self.tree.nodes[i].parent() else { return };
+        let (w0, o0) = self.sticky_fade(parent, viewport, slot, false);
+        let (w1, o1) = self.sticky_fade(parent, viewport, slot, true);
+        let pcold = pcold_buf.get_or_insert_with(|| *self.paint.inh_cold_of(pinh));
+        pcold.fade[slot] = w0;
+        pcold.fade_origin[slot] = o0;
+        pcold.paint_fade[slot] = w1;
+        pcold.paint_fade_origin[slot] = o1;
+    }
+
+    #[inline(always)]
     pub(super) fn apply_sticky_inh(
         &mut self,
         i: usize,
@@ -310,40 +330,52 @@ impl RuntimeCore {
     ) -> f32 {
         // `El::stuck_fade`: how much of a stuck header's title shows.
         let mut kids_fade = 1.0f32;
-        if let Some((edge, inset, tail)) = self.sticky_of(i) {
-            let n = &self.tree.nodes[i];
+        let sticky_y = self.sticky_y_of(i);
+        let sticky_x = self.sticky_x_of(i);
+        if sticky_y.is_none() && sticky_x.is_none() {
+            return kids_fade;
+        }
+        let own_off = self.scene.get(self.tree.nodes[i].id, prop::OFFSET).unwrap_or(rune_motion::Vec2::ZERO);
+        let (top, left) = (p.rect.y - own_off.y + pinh.dy, p.rect.x - own_off.x + pinh.dx);
+        let h = if self.paint.row_h[i] >= 0.0 { self.paint.row_h[i] } else { p.rect.h };
+        let rect = [top, top + h, left, left + p.rect.w];
+        let mut stuck_xy = [0.0f32; 2];
+
+        if let Some(&(_, band_top)) = self.scroll.sticky_bands.iter().find(|b| Some(b.0) == node_parent) {
+            pinh.paint_clip[1] = band_top;
+        }
+        if let Some((edge, inset, tail)) = sticky_y {
             let (frame, viewport) = self.sticky_frame_of(i, edge);
-            let own_off = self.scene.get(n.id, prop::OFFSET).unwrap_or(rune_motion::Vec2::ZERO);
-            let (top, left) = (p.rect.y - own_off.y + pinh.dy, p.rect.x - own_off.x + pinh.dx);
-            let h = if self.paint.row_h[i] >= 0.0 { self.paint.row_h[i] } else { p.rect.h };
-            let shift = sticky::shift(edge, if tail { inset - h } else { inset }, [top, top + h, left, left + p.rect.w], frame);
-            self.scroll.stuck[i] = shift;
-            if edge == crate::el::StickyEdge::Top { kids_fade = self.stuck_fade(i, top + shift, pinh.dy); }
-            if let Some(&(_, top)) = self.scroll.sticky_bands.iter().find(|b| Some(b.0) == node_parent) {
-                pinh.paint_clip[1] = top;
+            let dy = sticky::shift(edge, if tail { inset - h } else { inset }, rect, frame);
+            stuck_xy[1] = dy;
+            if edge == crate::el::StickyEdge::Top {
+                kids_fade = self.stuck_fade(i, top + dy, pinh.dy);
             }
-            if edge == crate::el::StickyEdge::Left { pinh.dx += shift } else { pinh.dy += shift }
-            pinh.scroll_rigid((edge != crate::el::StickyEdge::Left) as usize, shift);
+            pinh.dy += dy;
+            pinh.scroll_rigid(1, dy);
             // A header stuck vertically cancels the viewport scroll offset and pins to the
             // viewport edge; drop any inherited content-reflow phase so it stays flush with it.
-            if edge != crate::el::StickyEdge::Left && shift != 0.0 && self.paint.inh_cold_of(pinh).snap_phase != 0.0 {
-                pcold_buf.get_or_insert_with(|| *self.paint.inh_cold_of(pinh)).snap_phase = 0.0;
-            }
-            let slot = match edge {
-                crate::el::StickyEdge::Left => 0,
-                crate::el::StickyEdge::Top => 1,
-                crate::el::StickyEdge::Bottom => 3,
+            let clear_snap = dy != 0.0 && {
+                let c = pcold_buf.as_ref().unwrap_or_else(|| self.paint.inh_cold_of(pinh));
+                c.in_scroll || c.snap_phase != 0.0 || c.snap_phase_err != 0.0 || c.snap_phase_exact != 0.0
             };
-            if let Some(viewport) = viewport.filter(|&v| self.tree.nodes[v].scroll_edges.fade > 0.0) {
-                let (w0, o0) = self.sticky_fade(n.parent.unwrap(), viewport, slot, false);
-                let (w1, o1) = self.sticky_fade(n.parent.unwrap(), viewport, slot, true);
-                let pcold = pcold_buf.get_or_insert_with(|| *self.paint.inh_cold_of(pinh));
-                pcold.fade[slot] = w0;
-                pcold.fade_origin[slot] = o0;
-                pcold.paint_fade[slot] = w1;
-                pcold.paint_fade_origin[slot] = o1;
+            if clear_snap {
+                let pc = pcold_buf.get_or_insert_with(|| *self.paint.inh_cold_of(pinh));
+                pc.clear_scroll_snap();
             }
+            let slot = if edge == crate::el::StickyEdge::Top { 1 } else { 3 };
+            self.exempt_sticky_fade(i, viewport, slot, pinh, pcold_buf);
         }
+        if let Some((edge, inset)) = sticky_x {
+            let (frame, viewport) = self.sticky_frame_of(i, edge);
+            let dx = sticky::shift(edge, inset, rect, frame);
+            stuck_xy[0] = dx;
+            pinh.dx += dx;
+            pinh.scroll_rigid(0, dx);
+            let slot = if edge == crate::el::StickyEdge::Left { 0 } else { 2 };
+            self.exempt_sticky_fade(i, viewport, slot, pinh, pcold_buf);
+        }
+        self.scroll.stuck[i] = stuck_xy;
         kids_fade
     }
 }
@@ -394,6 +426,7 @@ impl crate::runtime::tracks::MotionState {
         pcold.anchor_to = anchor_to;
         pcold.blur = 0.0;
         pcold.brightness = 1.0;
+        pcold.color_matrix = None;
         pcold.cover = [0.0; 2];
         pcold.outer = None;
         pcold.scale_target = scale;
@@ -552,16 +585,35 @@ impl crate::runtime::tracks::MotionState {
         if let Some(track) = self.loop_track(node_id).copied() {
             let node_k = scene.store().node_time_scale(node_id) as f64;
             let wall_clock = matches!(track.spec().kind, rune_motion::LoopKind::OpacityCycle(_));
-            if let Some(dt) = track.frame_interval().filter(|_| track.active(lnow)) {
-                if wall_clock || (time_scale > 0.0 && node_k > 0.0) {
+            let active = track.active(lnow);
+            let running = time_scale > 0.0 && node_k > 0.0;
+            let armed_dwell = if active && running && let Some(rem) = track.dwell_remaining(lnow) {
+                let window_rem = rem / node_k;
+                let window_wake = now + window_rem;
+                let wall_rem = window_rem / f64::from(time_scale);
+                let wake = clock + wall_rem;
+                if wall_rem.is_finite() && wall_rem > 0.0 && window_wake.is_finite() && wake.is_finite() && wake > clock && window_wake > now {
+                    paint.note_cycle_other_deadline();
+                    self.arm_loop_wake(wake, window_wake);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if armed_dwell {
+                // Single timer wake at the end of the flat `Easing::Piecewise` dwell segment.
+            } else if let Some(dt) = track.frame_interval().filter(|_| active) {
+                if wall_clock || running {
                     *ambient = Some(ambient.map_or(dt as f32, |a| a.min(dt as f32)));
                     let wake = clock + dt;
                     self.arm_loop_wake(wake, now + dt * time_scale as f64);
                 }
-            } else if time_scale > 0.0 && node_k > 0.0 {
-                self.mark_loops_active(track.active(lnow));
+            } else if running {
+                self.mark_loops_active(active);
             }
-            if time_scale > 0.0 && node_k > 0.0 && let Some(start) = track.pending_start(lnow) {
+            if running && let Some(start) = track.pending_start(lnow) {
                 let window_start = now + (start - lnow) / node_k;
                 paint.note_cycle_other_deadline();
                 let wake = clock + (window_start - now) / time_scale as f64;
@@ -569,6 +621,50 @@ impl crate::runtime::tracks::MotionState {
             }
         }
     }
+}
+
+/// Product of node `n`'s active element-state scales (`El::press_scale`, `El::hover_scale`, and
+/// `El::group_scale`). Returns `1.0` with zero store lookups when none are set.
+#[inline]
+pub(in crate::runtime) fn interaction_scale(scene: &Scene, n: &Node) -> f32 {
+    let has_press = n.handlers.get().is_some_and(|h| h.press_scale.is_some());
+    let (has_hover, has_group) = n.vis.cold.get().map_or((false, false), |c| {
+        (c.hover_scale.is_some(), c.group_scale.is_some())
+    });
+    if !has_press && !has_hover && !has_group {
+        return 1.0;
+    }
+    let pk = if has_press { scene.get(n.id, P_PRESS_SCALE).unwrap_or(1.0) } else { 1.0 };
+    let hk = if has_hover { scene.get(n.id, P_HOVER_SCALE).unwrap_or(1.0) } else { 1.0 };
+    let gk = if has_group { scene.get(n.id, P_GROUP_SCALE).unwrap_or(1.0) } else { 1.0 };
+    pk * hk * gk
+}
+
+/// Returns `(current, target, animating)` for node `n`'s composed element-state scales
+/// (`press_scale` × `hover_scale` × `group_scale`), skipping all store lookups when none are set.
+#[inline]
+pub(super) fn interaction_scales(scene: &Scene, n: &Node) -> (f32, f32, bool) {
+    let has_press = n.handlers.get().is_some_and(|h| h.press_scale.is_some());
+    let (has_hover, has_group) = n.vis.cold.get().map_or((false, false), |c| {
+        (c.hover_scale.is_some(), c.group_scale.is_some())
+    });
+    if !has_press && !has_hover && !has_group {
+        return (1.0, 1.0, false);
+    }
+    let store = scene.store();
+    let sample = |on: bool, prop: rune_motion::Prop<f32>| -> (f32, f32, bool) {
+        if !on {
+            return (1.0, 1.0, false);
+        }
+        let cur = scene.get(n.id, prop).unwrap_or(1.0);
+        let anim = store.is_animating(n.id, prop);
+        let end = if anim { store.target(n.id, prop).unwrap_or(cur) } else { cur };
+        (cur, end, anim)
+    };
+    let (pk, pe, pa) = sample(has_press, P_PRESS_SCALE);
+    let (hk, he, ha) = sample(has_hover, P_HOVER_SCALE);
+    let (gk, ge, ga) = sample(has_group, P_GROUP_SCALE);
+    (pk * hk * gk, pe * he * ge, pa || ha || ga)
 }
 
 /// Whether this node's composed resting scale lands at `1.0` (excluding looping/settling scales
@@ -581,8 +677,7 @@ pub(super) fn own_scale_lands_at_one(
     phase: rune_motion::Phase,
     own_loop_scaling: bool,
     scale_settling: bool,
-    press_scale_anim: bool,
-    press_k: f32,
+    state_scale_end: f32,
     static_target: f32,
     loop_scale: Option<f32>,
     presence_scales: bool,
@@ -592,7 +687,6 @@ pub(super) fn own_scale_lands_at_one(
     if own_loop_scaling || scale_settling || (presence_scales && matches!(phase, rune_motion::Phase::Exiting { .. })) {
         return false;
     }
-    let press_end = if press_scale_anim { store.target(id, P_PRESS_SCALE).unwrap_or(press_k) } else { press_k };
     let prop_end = if prop_scale_anim {
         store.target(id, prop::SCALE).unwrap_or(presented_scale)
     } else if presence_scales {
@@ -600,6 +694,29 @@ pub(super) fn own_scale_lands_at_one(
     } else {
         presented_scale
     };
-    let rest_k = static_target * press_end * prop_end * loop_scale.unwrap_or(1.0);
+    let rest_k = static_target * state_scale_end * prop_end * loop_scale.unwrap_or(1.0);
     (rest_k - 1.0).abs() <= 1e-5
 }
+
+/// When `screen_units.screen_text` applies to a text element under a positive non-flight scale,
+/// replaces `own_sc` with `1.0 / pinh_scale` so the element's own painted box, fill, border,
+/// insets, glyphs, truncation, culling, and hit rect stay at 1x around its scaled `origin`
+/// (`centre_to`), using `ScaleMotion::Still` so text never steps through live buckets or pops on
+/// settle.
+#[inline]
+pub(super) fn resolve_screen_text_scale(
+    n: &Node,
+    screen_units: crate::el::ScreenScale,
+    is_flight: bool,
+    pinh_scale: f32,
+    own_sc: f32,
+    scale_motion: ScaleMotion,
+) -> (bool, f32, f32, ScaleMotion) {
+    let sc = pinh_scale * own_sc;
+    if screen_units.screen_text && n.text().is_some() && !is_flight && sc > 1e-6 && pinh_scale > 1e-6 {
+        (true, 1.0 / pinh_scale, 1.0, ScaleMotion::Still)
+    } else {
+        (false, own_sc, sc, scale_motion)
+    }
+}
+

@@ -161,7 +161,11 @@ impl AnyHost for OverlayHost {
         }
         #[cfg(target_os = "macos")]
         if matches!(event, WakeEvent::DisplayTick(_)) {
-            if self.core.surface.live().and_then(|l| l.pacing.as_ref()).is_some_and(|p| p.paced()) {
+            let fallback_draw = self.core.surface.live_mut().is_some_and(|live| {
+                let Backing::Window(window) = &live.backing;
+                crate::platform::display_link::DisplayLink::refresh_stale_slot(&mut live.pacing, window)
+            });
+            if fallback_draw || self.core.surface.live().and_then(|l| l.pacing.as_ref()).is_some_and(|p| p.paced()) {
                 self.core.draw(&mut *self.app, Some(event_loop));
             } else if let Some(pacing) = self.core.surface.live_mut().and_then(|l| l.pacing.as_mut()) {
                 pacing.stop_expired();
@@ -204,17 +208,22 @@ impl AnyHost for OverlayHost {
             }
         }
         #[cfg(target_os = "macos")]
-        if matches!(event, WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(_))
-            && let Some(live) = core.surface.live_mut() && let Some(pacing) = &mut live.pacing {
+        if matches!(event, WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(true))
+            && let Some(live) = core.surface.live_mut()
+        {
             let Backing::Window(window) = &live.backing;
-            pacing.update_display(window);
+            crate::platform::display_link::DisplayLink::update_slot(&mut live.pacing, window);
         }
         // The panel's own state, which winit's source window forwards; kept while hidden too.
         #[cfg(target_os = "macos")]
         if let WindowEvent::Occluded(occluded) = event {
             let occluded = core.panel.as_ref().map_or(occluded, |p| p.occluded());
             let occluded = core.occlusion_reading(occluded);
+            let was_occluded = core.presence.occluded();
             core.occluded(app, occluded);
+            if !occluded && !was_occluded && core.presence.drawing() {
+                core.rebuild_pacing();
+            }
             return;
         }
         if let WindowEvent::Focused(focused) = &event {
@@ -243,7 +252,19 @@ impl AnyHost for OverlayHost {
                 Some(crate::el::Shell::Close) => core.hide(app),
                 Some(shell @ (crate::el::Shell::Quit | crate::el::Shell::Relaunch)) => {
                     let after = shell.after().unwrap_or(crate::quit::After::Exit);
-                    if crate::quit::request_programmatic_quit(after) {
+                    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+                    let deferred = crate::window::is_wayland(event_loop)
+                        && crate::platform::wayland::flash::any_blocking()
+                        && crate::platform::wayland::flash::try_defer_quit(
+                            true,
+                            core.gpu_loss_failed(),
+                            event_loop.exiting(),
+                            crate::platform::wayland::flash::has_display_error(event_loop),
+                            after,
+                        );
+                    #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+                    let deferred = false;
+                    if !deferred && crate::quit::request_programmatic_quit(after) {
                         event_loop.exit();
                     }
                 }
@@ -252,8 +273,19 @@ impl AnyHost for OverlayHost {
         }
         // Hidden too, so the retained surface redraws in the new theme before it's revealed.
         if let WindowEvent::ThemeChanged(theme) = event {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let dark = crate::window::resolve_theme_changed_dark(
+                crate::platform::preferences::reread_dark(),
+                theme,
+            );
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let dark = theme == winit::window::Theme::Dark;
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if dark == core.dark {
+                return;
+            }
             core.release_frame_hold();
-            return core.theme_changed(app.rt_mut(), theme == winit::window::Theme::Dark);
+            return core.theme_changed(app.rt_mut(), dark);
         }
         // Hidden too: the queued rects are delivered with the next shown frame.
         if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
@@ -284,6 +316,13 @@ impl AnyHost for OverlayHost {
             }
         }
         let input_enabled = core.options.input.resolved(core.interactive) != OverlayInput::None;
+        if input_enabled
+            && core.options.keys.takes_keys()
+            && matches!(event, WindowEvent::MouseInput { state: winit::event::ElementState::Pressed, .. })
+            && let Some(window) = core.live_window().cloned()
+        {
+            host_events::reset_dead_keys_on_pointer_press(&window, &mut core.ime, app.rt().has_focus());
+        }
         match event {
             WindowEvent::Moved(_) => {
                 core.position_owner.step(input::PositionEvent::WindowMoved);
@@ -324,6 +363,10 @@ impl AnyHost for OverlayHost {
                 core.accent_changed(app.rt_mut(), crate::system_accent());
                 core.scroll_bars_changed(app.rt_mut(), crate::platform::scroll_bars::current());
                 app.rt_mut().set_system_text_scale(crate::platform::text_scale::cached());
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                if let Some(dark) = crate::platform::preferences::dark() && dark != core.dark {
+                    core.theme_changed(app.rt_mut(), dark);
+                }
                 #[cfg(target_os = "windows")]
                 {
                     let rt = app.rt_mut();
@@ -334,6 +377,7 @@ impl AnyHost for OverlayHost {
                 {
                     let rt = app.rt_mut();
                     rt.set_system_reduced_motion(crate::platform::preferences::reduced_motion());
+                    rt.set_system_reduced_transparency(crate::platform::preferences::reduced_transparency());
                     let has_contrast = rt.system_contrast().is_some();
                     rt.set_system_increased_contrast(crate::platform::preferences::increased_contrast_with(has_contrast));
                     rt.double_click_interval = crate::platform::preferences::double_click_interval();
@@ -353,8 +397,10 @@ impl AnyHost for OverlayHost {
                 if let Some(window) = core.live_window() {
                     crate::platform::wayland::pointer::note_window_motion(window, position.x, position.y);
                 }
-                let input_scale = app.rt().input_scale();
-                let (x, y) = (position.x as f32 / input_scale, position.y as f32 / input_scale);
+                let Some((x, y)) = app.map_physical_point(position.x, position.y) else {
+                    core.native_pointer_leave(app);
+                    return;
+                };
                 #[cfg(target_os = "macos")]
                 if let Some(pointer) = core.native_pointer() { return core.native_moved(app, &pointer, x, y); }
                 core.cursor_moved(app, x, y);
@@ -366,13 +412,15 @@ impl AnyHost for OverlayHost {
                 core.native_mouse_wheel(app, delta, phase);
             }
             WindowEvent::PinchGesture { delta, phase, .. } if input_enabled => {
-                if host_events::magnify(app.rt_mut(), delta, host_events::gesture_phase(phase)) {
+                let (phase, cancelled) = host_events::gesture_step(phase);
+                if host_events::magnify(app.rt_mut(), delta, phase, cancelled) {
                     core.dirty = true;
                     core.release_frame_hold();
                 }
             }
             WindowEvent::RotationGesture { delta, phase, .. } if input_enabled => {
-                if host_events::rotate(app.rt_mut(), delta, host_events::gesture_phase(phase)) {
+                let (phase, cancelled) = host_events::gesture_step(phase);
+                if host_events::rotate(app.rt_mut(), delta, phase, cancelled) {
                     core.dirty = true;
                     core.release_frame_hold();
                 }
@@ -398,6 +446,7 @@ impl AnyHost for OverlayHost {
                 );
                 app.touch(&touch);
                 core.take_titlebar_action(app);
+                core.begin_drag_out(app.rt_mut());
                 if matches!(touch.phase, winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled) {
                     core.position_owner.step(input::PositionEvent::LeftReleased);
                 }
@@ -432,8 +481,8 @@ impl AnyHost for OverlayHost {
                     && let Some(window) = core.live_window().cloned()
                     && let Some(text) = crate::platform::ime::take_direct_commit(&window)
                 {
-                    host_events::ime(app.rt_mut(), &window, &mut core.ime, winit::event::Ime::Commit(text));
-                    true
+                    let has_on_ime = app.has_on_ime();
+                    host_events::ime(app.rt_mut(), has_on_ime, &window, &mut core.ime, winit::event::Ime::Commit(text)).redraw
                 } else {
                     let suppress = core.ime.step_dead_key(&event);
                     app.keyboard(&event, core.mods, None, suppress)
@@ -448,10 +497,15 @@ impl AnyHost for OverlayHost {
             WindowEvent::Ime(ime) if core.options.keys.takes_keys() => {
                 let is_commit = matches!(ime, winit::event::Ime::Commit(_));
                 if let Some(window) = core.live_window().cloned() {
-                    host_events::ime(app.rt_mut(), &window, &mut core.ime, ime);
-                    core.dirty = true;
-                    if !(is_commit && core.dispatch_immediate_keyboard(app)) {
-                        core.release_frame_hold();
+                    let has_on_ime = app.has_on_ime();
+                    let outcome = host_events::ime(app.rt_mut(), has_on_ime, &window, &mut core.ime, ime);
+                    if outcome.redraw {
+                        core.dirty = true;
+                        if !(is_commit && core.dispatch_immediate_keyboard(app)) {
+                            core.release_frame_hold();
+                        }
+                    } else if outcome.sync_area && window.has_focus() {
+                        host_events::sync_ime(&window, app.rt_mut(), &mut core.ime, true);
                     }
                 }
             }
@@ -694,6 +748,7 @@ impl PendingOverlay for OverlayHost {
     fn set_gpu_loss_latch(&mut self, latch: Option<Arc<crate::render::loss_latch::GpuLossLatch>>) {
         OverlayHost::set_gpu_loss_latch(self, latch);
     }
+    fn into_overlay_host(self: Box<Self>) -> OverlayHost { *self }
     #[cfg(test)]
     fn font_smoothing(&self) -> crate::FontSmoothing {
         self.app.rt().font_smoothing()

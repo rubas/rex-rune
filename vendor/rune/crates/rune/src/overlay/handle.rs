@@ -2,16 +2,16 @@ use super::*;
 
 /// Non-generic shared state backing [`OverlayHandle<T>`] and [`OverlayCore`].
 #[derive(Default)]
-pub(in crate::overlay) struct SharedCore {
-    pub(in crate::overlay) native: Mutex<(Option<u32>, crate::OverlayCapabilities)>,
-    pub(in crate::overlay) requests: Mutex<Requests>,
-    pub(in crate::overlay) availability: AtomicU8,
+pub(crate) struct SharedCore {
+    pub(crate) native: Mutex<(Option<u32>, crate::OverlayCapabilities)>,
+    pub(crate) requests: Mutex<Requests>,
+    pub(crate) availability: AtomicU8,
     /// Why the platform could not create or show the overlay, while it can't.
     pub(in crate::overlay) failure: Mutex<Option<String>>,
     /// What draws the overlay: backend, adapter and alpha mode, once its surface exists.
     pub(in crate::overlay) surface: Mutex<Option<String>>,
     /// The event loop's wake-up for this overlay; empty until the loop runs.
-    pub(in crate::overlay) wake: Mutex<Option<Waker>>,
+    pub(crate) wake: Mutex<Option<Waker>>,
     /// What the overlay's meter last published.
     pub(in crate::overlay) stats: Arc<Mutex<crate::SurfaceStats>>,
     /// Bounded zero-allocation ring buffer of app-injected `PointerInput` events.
@@ -28,7 +28,7 @@ pub(in crate::overlay) struct SharedCore {
     /// applies it.
     pub(in crate::overlay) inhibit_shortcuts: AtomicBool,
     /// `OverlayHandle::close` was called; further calls on this handle neither queue nor wake.
-    pub(in crate::overlay) closed: AtomicBool,
+    pub(crate) closed: AtomicBool,
 }
 
 impl SharedCore {
@@ -59,7 +59,7 @@ impl SharedCore {
         !self.closed.swap(true, Ordering::AcqRel)
     }
 
-    fn finish_close(&self) {
+    pub(crate) fn finish_close(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let pending = self
@@ -127,6 +127,16 @@ impl SharedCore {
     fn set_wayland_layer(&self, layer: crate::WaylandLayer) { self.request(|q| q.wayland_layer = Some(layer)); }
     fn set_exclusive_zone(&self, zone: crate::ExclusiveZone) { self.request(|q| q.exclusive_zone = Some(zone)); }
     fn set_span_edge(&self, span: bool) { self.request(|q| q.span_edge = Some(span)); }
+    fn set_span_insets(&self, insets: Option<(f32, f32)>) {
+        let next = match insets {
+            Some((start, end)) => match wayland_layer::sanitize_span_insets(start, end) {
+                Some(pair) => Some(pair),
+                None => return,
+            },
+            None => None,
+        };
+        self.request(|q| q.span_insets = Some(next));
+    }
     fn surface_stats(&self) -> crate::SurfaceStats { crate::frame::surface_stats::read(&self.stats) }
     fn show(&self) { self.request(|q| q.visibility = Some(Visibility::Show(Duration::ZERO))); }
     fn hide(&self) { self.request(|q| q.visibility = Some(Visibility::Hide(Duration::ZERO))); }
@@ -167,11 +177,11 @@ impl SharedCore {
     }
 }
 
-pub(in crate::overlay) struct Shared<T> {
-    pub(in crate::overlay) core: Arc<SharedCore>,
-    pub(in crate::overlay) updates: Mutex<requests::UpdateQueue<T>>,
-    pub(in crate::overlay) after_hidden: Mutex<requests::AfterHiddenQueue<T>>,
-    pub(in crate::overlay) after_presented: Mutex<requests::AfterPresentedQueue<T>>,
+pub(crate) struct Shared<T> {
+    pub(crate) core: Arc<SharedCore>,
+    pub(crate) updates: Mutex<requests::UpdateQueue<T>>,
+    pub(crate) after_hidden: Mutex<requests::AfterHiddenQueue<T>>,
+    pub(crate) after_presented: Mutex<requests::AfterPresentedQueue<T>>,
 }
 
 #[cfg(test)]
@@ -193,8 +203,7 @@ impl<T> Clone for OverlayHandle<T> {
 }
 
 impl<T: 'static> OverlayHandle<T> {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(in crate::overlay) fn pending() -> (Arc<Shared<T>>, Self) {
+    pub(crate) fn pending() -> (Arc<Shared<T>>, Self) {
         let shared = Arc::new(Shared {
             core: Arc::default(),
             updates: Mutex::default(),
@@ -384,21 +393,23 @@ impl<T: 'static> OverlayHandle<T> {
     #[inline(always)]
     pub fn inhibits_shortcuts(&self) -> bool { self.shared.core.inhibits_shortcuts() }
     /// Sets or clears the active outside-press catcher area (requires
-    /// [`ConfiguredOverlay::outside`](crate::ConfiguredOverlay::outside)). The area is retained
+    /// [`OverlaySpec::outside`](crate::OverlaySpec::outside)). The area is retained
     /// across hide/show until the next call, and the latest call in one event-loop turn wins.
-    /// On Wayland layer-shell, updating holes or edge bands commits only the catcher surface with
-    /// no overlay redraw and does not affect an in-flight press outside the new exclusions; `None`
-    /// destroys the catcher. Elsewhere this does nothing.
+    /// On Wayland layer-shell, updating holes or edge bands commits only the affected catcher
+    /// surface(s) with no overlay redraw and does not affect an in-flight press outside the new
+    /// exclusions; `None` destroys all catchers. Elsewhere this does nothing.
     #[inline(always)]
     pub fn set_outside(&self, area: Option<crate::OutsideArea>) { self.shared.core.set_outside(area); }
-    /// Changes the Wayland `zwlr_layer_shell_v1` layer (`ConfiguredOverlay::wayland_layer`),
+    /// Changes the Wayland `zwlr_layer_shell_v1` layer (`OverlaySpec::wayland_layer`),
     /// shown or not. On layer-shell v2+ this updates in place via
     /// `zwlr_layer_surface_v1.set_layer` without recreating the surface; on v1 it recreates the
-    /// layer surface cleanly. Ignored on other platforms.
+    /// layer surface cleanly. Any active outside-press catcher follows the new layer unless pinned
+    /// with [`OverlaySpec::outside_layer`](crate::OverlaySpec::outside_layer). Ignored
+    /// on other platforms.
     #[inline(always)]
     pub fn set_wayland_layer(&self, layer: crate::WaylandLayer) { self.shared.core.set_wayland_layer(layer); }
     /// Changes the Wayland `zwlr_layer_surface_v1.set_exclusive_zone` policy
-    /// (`ConfiguredOverlay::exclusive_zone`) in place without recreating the surface (for example
+    /// (`OverlaySpec::exclusive_zone`) in place without recreating the surface (for example
     /// switching between `ExclusiveZone::Reserve(44)` and `ExclusiveZone::None` for auto-hide, or
     /// toggling `ExclusiveZone::Ignore`). Also updates an active outside-press catcher's exclusive
     /// zone (`0` when the overlay resolves to `>= 0`, `-1` when `< 0`) in place. Ignored on other
@@ -406,10 +417,23 @@ impl<T: 'static> OverlayHandle<T> {
     #[inline(always)]
     pub fn set_exclusive_zone(&self, zone: crate::ExclusiveZone) { self.shared.core.set_exclusive_zone(zone); }
     /// Changes whether an edge-placed overlay spans the full length of its anchored
-    /// [`ScreenEdge`] (`ConfiguredOverlay::span_edge`), updating anchors, margins, size, and
+    /// [`ScreenEdge`] (`OverlaySpec::span_edge`), updating anchors, margins, size, and
     /// per-axis content sizing in place.
     #[inline(always)]
     pub fn set_span_edge(&self, span: bool) { self.shared.core.set_span_edge(span); }
+    /// Sets or clears independent perpendicular `(start, end)` margins (signed logical points) for
+    /// a [`OverlaySpec::span_edge`](crate::OverlaySpec::span_edge) overlay, updating
+    /// margins and any [`OutsideHoleFrame::Overlay`](crate::OutsideHoleFrame::Overlay) catcher
+    /// region in place without recreating the layer surface.
+    ///
+    /// On `Top` and `Bottom` edges, `start` is `left` and `end` is `right`; on `Left` and `Right`
+    /// edges, `start` is `top` and `end` is `bottom`. Signed negative values (such as
+    /// `Some((-42.0, 0.0))`) are preserved and rounded to `i32` for
+    /// `zwlr_layer_surface_v1.set_margin`. Pass `None` to reset both ends back to the edge
+    /// placement's scalar `inset`. Calls where either value is non-finite (`NaN` or `±inf`) are
+    /// ignored. Ignored on non-Wayland platforms and when `span_edge` is `false`.
+    #[inline(always)]
+    pub fn set_span_insets(&self, insets: Option<(f32, f32)>) { self.shared.core.set_span_insets(insets); }
 
     /// The overlay's frame counts: redraws, presents, failed drawable acquisitions, loop turns
     /// and pacing: current totals, and per-second rates updated once a second while it draws.
@@ -418,7 +442,7 @@ impl<T: 'static> OverlayHandle<T> {
 
     /// Reveal the overlay. Prewarmed macOS overlays refresh hidden changes before reveal,
     /// preserving motion elapsed since each commit, even when show arrives in a later turn.
-    /// Unretained hosts show settled, unless built with `ConfiguredOverlay::animate_reveal`.
+    /// Unretained hosts show settled, unless built with `OverlaySpec::animate_reveal`.
     #[inline(always)]
     pub fn show(&self) { self.shared.core.show(); }
 
@@ -570,8 +594,8 @@ impl<T: 'static> OverlayHandle<T> {
     pub fn set_align(&self, align: Align, inset: f32) { self.shared.core.set_align(align, inset); }
 
     /// Resizes the overlay (points), keeping its edge and alignment. An overlay that fits its
-    /// content (`ConfiguredOverlay::fit_content_height`) takes only the width. On an axis the
-    /// compositor sizes (`ConfiguredOverlay::span_edge`, `OverlayPlacement::FullScreen`), the
+    /// content (`OverlaySpec::fit_content_height`) takes only the width. On an axis the
+    /// compositor sizes (`OverlaySpec::span_edge`, `OverlayPlacement::FullScreen`), the
     /// value is ignored.
     #[inline(always)]
     pub fn resize(&self, size: (f32, f32)) { self.shared.core.resize(size); }

@@ -45,8 +45,8 @@ SHELL = {"block": {"flavor": "com.superlogical.terminal.shell"}}
 # the left and PANE_PADDING below the toolbar.
 PANE_PADDING = 8
 TOOLBAR_HEIGHT = 52
-# JetBrainsMono at font_size 15: 9 px per column and 20 px per row at scale 1.
-FONT_SIZE = 15
+# At scale 1, JetBrainsMono at 11.25 pt renders at 15 px and gives 9 x 21 px cells.
+FONT_SIZE = 11.25
 CELL = (9, 21)
 
 
@@ -54,7 +54,7 @@ def pin_layout(config, **settings):
     """Write (or update) a private workspace.json with the layout the pointer scripts assume."""
     config = Path(config)
     data = json.loads(config.read_text()) if config.exists() else {}
-    data.update(pane_padding=PANE_PADDING, font_size=FONT_SIZE, pane_header="hidden")
+    data.update(pane_padding=PANE_PADDING, font_size=FONT_SIZE, font_size_unit="pt", pane_header="hidden")
     data.update(settings)
     config.write_text(json.dumps(data))
     return config

@@ -121,7 +121,7 @@ async fn title_events_store_immediately_and_only_wake_when_due() {
         assert_eq!(count(), 0);
         match i {
             0 => apply_visibility(
-                true,
+                Visible::Selected,
                 &endpoint,
                 &shared,
                 &flume::unbounded().0,

@@ -348,6 +348,10 @@ fn the_filter_takes_a_key_or_a_name() {
             "Split down",
             "Split up",
             "Split best fit",
+            "Split workspace right",
+            "Split workspace down",
+            "Close workspace split",
+            "Equalize workspace splits",
             "Balance splits"
         ]
     );

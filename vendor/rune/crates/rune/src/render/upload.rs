@@ -1,4 +1,4 @@
-//! Per-frame uploads: instances, globals, glyph and image atlas rows, and GPU spring nodes.
+//! Per-frame uploads: instances, globals, and glyph and image atlas rows.
 //!
 //! Writes go through the renderer's `Staging`, so a steady frame allocates no buffers. They are
 //! recorded into the frame's encoder where the renderer first uses it (`flush_uploads`, at the
@@ -13,6 +13,10 @@ use rune_staging::Staging;
 
 use super::*;
 
+mod image_fast;
+mod occlude;
+pub(crate) use image_fast::is_unit_aligned_image;
+
 /// Upload state: the staging, and what the instance and globals buffers hold.
 pub(super) struct Uploads {
     /// Made on the first upload, which brings the queue.
@@ -22,6 +26,8 @@ pub(super) struct Uploads {
     frame_writes: Option<Staging>,
     /// The instance buffer's contents, so a frame writes only the span that changed.
     instances: Vec<Instance>,
+    /// Whether `instances` holds the last `prepare_ui` frame (false initially, after `prepare`, or after `forget_instances`).
+    ui_instances_valid: bool,
     /// Whether `image_batches`, `effects` and `has_layers` were made from `instances`: false
     /// once the list's length or an instance's `params` change, which can move a batch.
     batched: bool,
@@ -33,9 +39,8 @@ pub(super) struct Uploads {
     srgb: Option<(bool, bool, [u32; 2])>,
     /// `Staging::lost` as last seen by `prepare` and by `upload_images`.
     lost: (u64, u64),
-    /// The paint the next `prepare`'s instances come from, and which of them alone changed
-    /// since the last `prepare` of that paint (`Renderer::next_instances`).
-    next: Option<(u64, Option<Vec<u32>>)>,
+    /// `(paint, patched, (ptr, len))` of the next live UI frame (`Renderer::next_instances`).
+    next: Option<(u64, Option<Vec<u32>>, (usize, usize))>,
     /// The paint `instances` came from, when the last `prepare` was told it.
     held_paint: Option<u64>,
     /// The last `prepare` wrote only a loop-only frame's slots.
@@ -45,6 +50,11 @@ pub(super) struct Uploads {
     atlas_rect: Vec<u8>,
     /// Concatenated instance scratch for [`Renderer::prepare_lists`].
     lists: Vec<Instance>,
+    /// Reused span scratch when promoting 1:1 `Kind::Image` instances on GPU upload.
+    promoted: Vec<Instance>,
+    /// Conservative front-to-back opaque-occluder map for skipping hidden draw subranges.
+    pub(super) occlusion: occlude::Occlusion,
+    gauge: procwatch::Lease,
     #[cfg(test)]
     pub(super) globals_writes: u64,
     #[cfg(test)]
@@ -53,7 +63,8 @@ pub(super) struct Uploads {
 
 impl Default for Uploads {
     fn default() -> Uploads {
-        Uploads { staging: None, frame_writes: None, instances: Vec::new(), batched: false, has_layers: false, viewport: AtomicU64::new(u64::MAX), srgb: None, lost: (0, 0), next: None, held_paint: None, patched: false, atlas_rect: Vec::new(), lists: Vec::new(),
+        static UPLOADS_GAUGE: procwatch::Gauge = procwatch::Gauge::heap("rune.render.uploads");
+        Uploads { staging: None, frame_writes: None, instances: Vec::new(), ui_instances_valid: false, batched: false, has_layers: false, viewport: AtomicU64::new(u64::MAX), srgb: None, lost: (0, 0), next: None, held_paint: None, patched: false, atlas_rect: Vec::new(), lists: Vec::new(), promoted: Vec::new(), occlusion: occlude::Occlusion::default(), gauge: procwatch::Lease::empty(&UPLOADS_GAUGE),
             #[cfg(test)] globals_writes: 0, #[cfg(test)] batch_runs: 0 }
     }
 }
@@ -62,12 +73,25 @@ impl Uploads {
     /// Forgets what the instance buffer holds, so the next frame writes and batches it all.
     pub(super) fn forget_instances(&mut self) {
         self.instances.clear();
+        self.ui_instances_valid = false;
         self.batched = false;
         self.held_paint = None;
+        self.occlusion.invalidate();
     }
+    pub(super) fn invalidate_ui_baseline(&mut self) { self.ui_instances_valid = false; self.held_paint = None; self.next = None; }
 
     pub(super) fn staging(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Staging {
         self.staging.get_or_insert_with(|| Staging::new(device, queue)).clone()
+    }
+
+    /// Syncs `rune.render.uploads` for `instances`, `lists`, and `promoted` retained CPU scratch
+    /// capacities (`atlas_rect` is excluded).
+    #[inline]
+    fn sync_gauge(&mut self) {
+        if procwatch::gauges_enabled() {
+            let cap = self.instances.capacity() + self.lists.capacity() + self.promoted.capacity();
+            self.gauge.set(cap * std::mem::size_of::<Instance>());
+        }
     }
 
     /// Frees the gathered glyph atlas rectangle and `prepare_lists` scratch (`Renderer::give_back(true)`).
@@ -75,7 +99,22 @@ impl Uploads {
     pub(super) fn give_back_rect(&mut self) {
         self.atlas_rect = Vec::new();
         self.lists = Vec::new();
+        self.promoted = Vec::new();
+        self.occlusion.give_back();
+        self.sync_gauge();
     }
+    /// Shrinks excess instance-shadow capacity and releases `atlas_rect` and empty `lists`/`promoted` scratch at visible rest (`give_back(false)`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn shrink_idle(&mut self) {
+        let target = self.instances.len().max(256);
+        if self.instances.capacity() > target.saturating_mul(2) { self.instances.shrink_to(target); }
+        self.atlas_rect = Vec::new();
+        if self.lists.is_empty() { self.lists = Vec::new(); }
+        if self.promoted.is_empty() { self.promoted = Vec::new(); }
+        self.sync_gauge();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn give_back_instances(&mut self) { self.forget_instances(); self.instances = Vec::new(); self.sync_gauge(); }
 
     /// Frees the staging chunks kept for reuse (`Renderer::give_back`).
     #[cfg(not(target_arch = "wasm32"))]
@@ -136,6 +175,8 @@ impl Renderer {
     pub(super) fn flush_uploads(&self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(s) = &self.uploads.staging { s.flush(encoder); }
         self.encode_fills(encoder);
+        if let Some(s) = &self.surfaces { s.encode_waits(encoder); }
+        if let Some(i) = &self.surface_importer { i.encode_waits(encoder); }
     }
 
     /// Submits pending uploads (and atlas fills) ahead of commands already recorded.
@@ -195,6 +236,33 @@ impl Renderer {
         staging.write_texture_rect(texture, x0, y0, x1 - x0, y1 - y0, scratch);
     }
 
+    /// Uploads pending writes for glyph atlas `page` into `texture`, draining flat `page.data`
+    /// when present (CPU-backed / external callers) or compact sparse entries in GPU-backed mode.
+    fn upload_atlas_page(
+        staging: &Staging,
+        texture: &wgpu::Texture,
+        atlas: &mut Atlas,
+        page: usize,
+        force_full: bool,
+        scratch: &mut Vec<u8>,
+    ) {
+        if atlas.page_data(page).is_some_and(|d| !d.is_empty()) {
+            atlas.merge_sparse_into_cpu_page(page);
+            if let Some(rect) = atlas.take_dirty_rect(page) {
+                atlas.rows_uploaded(page, (rect.1, rect.3));
+                let data = atlas.page_data(page).unwrap_or(&[]);
+                Self::write_rect(staging, texture, data, rect, scratch);
+            }
+        } else {
+            atlas.drain_sparse_uploads(page, force_full, scratch, |x, y, w, h, bytes| {
+                staging.write_texture_rect(texture, x, y, w, h, bytes);
+            });
+        }
+        if scratch.capacity() > RECT_GATHER_MAX {
+            *scratch = Vec::new();
+        }
+    }
+
     /// Uploads changed rectangles of the runtime's image atlas (`El::pixels`), creating its
     /// texture on first use, then releases any retained CPU `ImagePage::data` shadow buffers so
     /// steady GPU frames hold zero full-page CPU copies. Note: `ImageCache` decodes on CPU only;
@@ -221,8 +289,10 @@ impl Renderer {
             self.uploads.lost.1 = staging.lost();
             images.invalidate();
         }
-        let mut changed = self.images.len() != images.pages.len();
+        let mut dropped_or_replaced = self.images.len() > images.pages.len()
+            && self.images[images.pages.len()..].iter().any(Option::is_some);
         self.images.resize_with(images.pages.len(), || None);
+        self.layers.resize_image_versions(images.pages.len());
         for index in 0..images.pages.len() {
             let (active, width, height) = {
                 let page = &images.pages[index];
@@ -231,17 +301,20 @@ impl Renderer {
             // A page past the device's largest texture (placed before this renderer said its limit)
             // draws nothing rather than failing validation.
             if !active || width.max(height) > self.max_texture_dim {
-                changed |= self.images[index].is_some();
-                self.images[index] = None;
+                if self.images[index].take().is_some() {
+                    self.layers.clear_image_version(index);
+                    dropped_or_replaced = true;
+                }
                 images.clear_page_uploads(index);
                 continue;
             }
             let recreated = self.images[index].as_ref().is_none_or(|(t, _)| t.width() != width || t.height() != height);
             if recreated {
+                dropped_or_replaced |= self.images[index].is_some();
                 let texture = Self::image_texture(device, width, height);
                 let bind = Self::bind_group(device, &self.bind_layout, &self.globals, self.uber.outlines(), &self.atlas, &texture, None);
                 self.images[index] = Some((texture, bind));
-                changed = true;
+                self.layers.bump_image_version(index);
             }
             let texture = &self.images[index].as_ref().unwrap().0;
             images.drain_page_uploads(index, recreated, |x, y, w, h, bytes| {
@@ -249,7 +322,7 @@ impl Renderer {
             });
         }
         if !retain_cpu { images.release_cpu_pages(); }
-        if changed { self.images_changed(); }
+        if dropped_or_replaced { self.layers.prune_stale_image_bindings(); }
         self.refresh_layer_bindings(device);
     }
 
@@ -262,16 +335,15 @@ impl Renderer {
         if self.images.is_empty() && !had { return false; }
         self.images.clear();
         self.layers.clear_images();
-        self.images_changed();
         #[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32")))]
         self.report_pools();
         had
     }
 
     /// Drops GPU textures for image pages `ImageAtlas::rest` truncated or emptied (or whose
-    /// dimensions no longer match), keeping live pages resident. Drops layer image bind groups
-    /// when anything changes so no layer target retains a reference to a freed texture. Returns
-    /// whether any GPU image texture was dropped.
+    /// dimensions no longer match), keeping live pages resident. Releases layer image bind groups
+    /// only for the dropped slots so unaffected targets stay bound and no freed texture is held.
+    /// Returns whether any GPU image texture was dropped.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn prune_images(&mut self, images: &ImageAtlas) -> bool {
         let mut dropped = false;
@@ -279,19 +351,20 @@ impl Renderer {
         if changed {
             dropped = self.images[images.pages.len()..].iter().any(Option::is_some);
             self.images.truncate(images.pages.len());
+            self.layers.resize_image_versions(images.pages.len());
         }
-        for (slot, page) in self.images.iter_mut().zip(&images.pages) {
+        for (index, (slot, page)) in self.images.iter_mut().zip(&images.pages).enumerate() {
             if (!page.is_active()
                 || slot.as_ref().is_some_and(|(t, _)| t.width() != page.width || t.height() != page.height))
                 && slot.take().is_some()
             {
+                self.layers.clear_image_version(index);
                 dropped = true;
                 changed = true;
             }
         }
         if changed {
-            self.layers.clear_images();
-            self.images_changed();
+            self.layers.prune_stale_image_bindings();
             #[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32")))]
             self.report_pools();
         }
@@ -335,8 +408,12 @@ impl Renderer {
             all.extend_from_slice(l);
             ranges.push(a..all.len() as u32);
         }
+        self.uploads.next = None;
         self.prepare(device, queue, atlas, &all, viewport);
+        self.uploads.invalidate_ui_baseline();
+        all.clear();
         self.uploads.lists = all;
+        self.uploads.sync_gauge();
         ranges
     }
 
@@ -360,8 +437,10 @@ impl Renderer {
         instances: &[Instance],
         viewport: (u32, u32),
     ) {
-        // A caller may draw these lists into several different formats with draw_range.
-        self.prepare_with_precision(device, queue, atlas, instances, viewport, false);
+        // Preserve UI baseline when a Compositor::partial_frames() passes the exact expected UI slice.
+        let matched = self.prepare_with_precision(device, queue, atlas, instances, viewport, false);
+        self.uploads.ui_instances_valid = matched;
+        if !matched { self.uploads.held_paint = None; }
     }
 
     /// The default UI pass draws the root into one known target. Its float intermediate layers
@@ -369,12 +448,12 @@ impl Renderer {
     pub(crate) fn prepare_ui(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, atlas: &mut Atlas,
         instances: &[Instance], viewport: (u32, u32)) {
         let bytes = self.srgb_blend && matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm);
-        self.prepare_with_precision(device, queue, atlas, instances, viewport, bytes);
+        let _ = self.prepare_with_precision(device, queue, atlas, instances, viewport, bytes);
+        self.uploads.ui_instances_valid = true;
     }
 
     pub(super) fn prepare_with_precision(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, atlas: &mut Atlas,
-        instances: &[Instance], viewport: (u32, u32), byte_source: bool) {
-        if self.springs.is_some() { assert_eq!(instances.len(), self.spring_instances); }
+        instances: &[Instance], viewport: (u32, u32), byte_source: bool) -> bool {
         // The pinned pipelines (`variant::start_pinned`): asked for at the first prepare, taken once their thread has them.
         if self.pinned.is_none() && self.pinned_building.is_none() { self.start_pinned(device); }
         self.take_pinned();
@@ -387,69 +466,80 @@ impl Renderer {
             self.resend_uploads(atlas);
         }
         let atlas_work = crate::frame::stage::active()
-            && (atlas.dirty.is_some()
-                || atlas.pages.iter().any(|p| p.dirty.is_some())
+            && ((0..atlas.page_count()).any(|p| atlas.page_needs_upload(p))
                 || atlas.has_pending_fills()
                 || atlas.page_rows(0) > self.atlas.height()
                 || self.atlas_pages.len() != atlas.pages.len()
+                || self.atlas_pages.iter().enumerate().any(|(i, (t, _))| atlas.page_rows(i + 1) > t.height())
                 || atlas.outlines.has_records());
         let mut glyph_atlas_stage = if atlas_work {
             crate::frame::stage::StageGuard::enter(crate::frame::stage::FrameStage::GlyphAtlas)
         } else {
             crate::frame::stage::StageGuard::default()
         };
+        let bindings_before = self.layers.binding_generation();
         // The Windfoil shader, built the first time text draws from outlines (render/variant.rs),
         // fills atlas pages on the GPU, so the pages are made again as ones it can draw into.
         if atlas.outlines.has_records() && self.select(device, variant::Event::OutlinesWanted) {
-            self.atlas = Self::atlas_texture(device, true, self.atlas.height());
-            for page in &mut self.atlas_pages { page.0 = Self::atlas_texture(device, true, ATLAS_SIZE); }
+            let h0 = atlas.page_rows(0).next_power_of_two().clamp(ATLAS_START_ROWS, ATLAS_SIZE);
+            self.atlas = Self::atlas_texture(device, true, self.atlas.height().max(h0));
+            for (i, page) in self.atlas_pages.iter_mut().enumerate() {
+                let hi = atlas.page_rows(i + 1).next_power_of_two().clamp(ATLAS_START_ROWS, ATLAS_SIZE);
+                page.0 = Self::atlas_texture(device, true, page.0.height().max(hi));
+            }
+            self.layers.bump_all_glyph_versions(self.atlas_pages.len());
             self.rebind_all(device);
             atlas.invalidate();
         }
-        // The first page's texture grows with what its shelves hold (or explicit dirty rows); a
-        // new one starts empty, so every placed row goes up again and every GPU-filled mask is
-        // filled again (rows_uploaded). Only this page's texture changed: pages 1..N keep theirs
-        // and everything they uploaded.
-        let dirty_rows = atlas.dirty;
-        let rows = atlas.page_rows(0).max(dirty_rows.map_or(0, |(_, y1)| y1));
+        // The first page's texture grows with what its shelves hold and its pending explicit rows;
+        // a new one starts empty, so every placed row goes up again with those rows and every
+        // GPU-filled mask is filled again (rows_uploaded). Only this page's texture changed: pages
+        // 1..N keep theirs and everything they uploaded.
+        let rows = atlas.page_rows(0);
         if rows > self.atlas.height() {
             let height = rows.next_power_of_two().clamp(ATLAS_START_ROWS, ATLAS_SIZE);
             self.atlas = Self::atlas_texture(device, self.uber.outlines().is_some(), height);
             self.rebind_all(device);
             atlas.resend_page(0);
-            if let Some((a, b)) = dirty_rows {
-                atlas.dirty = Some(atlas.dirty.map_or((a, b), |(c, d)| (a.min(c), b.max(d))));
-            }
         }
         atlas.outlines.set_support(self.uber.support());
         self.lcd_frame = self.lcd_ready(device, atlas.lcd_wanted) && atlas.lcd;
-        if let Some(rect) = atlas.take_dirty_rect(0) {
-            atlas.rows_uploaded(0, (rect.1, rect.3));
-            Self::write_rect(&staging, &self.atlas, &atlas.data, rect, &mut self.uploads.atlas_rect);
-        }
-        let mut atlas_changed = self.atlas_pages.len() > atlas.pages.len();
+        Self::upload_atlas_page(&staging, &self.atlas, atlas, 0, false, &mut self.uploads.atlas_rect);
+        let mut glyph_dropped_or_replaced = self.atlas_pages.len() > atlas.pages.len();
+        let mut atlas_changed = glyph_dropped_or_replaced;
         self.atlas_pages.truncate(atlas.pages.len());
+        self.layers.truncate_glyph_versions(atlas.pages.len());
         let filled = self.uber.outlines().is_some();
         for index in 0..atlas.pages.len() {
+            let needed = atlas.page_rows(index + 1).next_power_of_two().clamp(ATLAS_START_ROWS, ATLAS_SIZE);
+            let mut created = false;
             if index >= self.atlas_pages.len() {
-                let texture = Self::atlas_texture(device, filled, ATLAS_SIZE);
+                let texture = Self::atlas_texture(device, filled, needed);
                 let bind = Self::bind_group(device, &self.bind_layout, &self.globals, self.uber.outlines(), &texture, &texture, None);
                 self.atlas_pages.push((texture, bind));
+                self.layers.push_glyph_version();
                 atlas_changed = true;
+                created = true;
+            } else if needed > self.atlas_pages[index].0.height() {
+                let texture = Self::atlas_texture(device, filled, needed);
+                let bind = Self::bind_group(device, &self.bind_layout, &self.globals, self.uber.outlines(), &texture, &texture, None);
+                self.atlas_pages[index] = (texture, bind);
+                self.layers.bump_glyph_version(index);
+                atlas_changed = true;
+                glyph_dropped_or_replaced = true;
+                atlas.resend_page(index + 1);
             }
-            if let Some(rect) = atlas.take_dirty_rect(index + 1) {
-                atlas.rows_uploaded(index + 1, (rect.1, rect.3));
-                Self::write_rect(&staging, &self.atlas_pages[index].0, &atlas.pages[index].data, rect, &mut self.uploads.atlas_rect);
-            }
+            Self::upload_atlas_page(&staging, &self.atlas_pages[index].0, atlas, index + 1, created, &mut self.uploads.atlas_rect);
         }
-        if atlas_changed { self.images_changed(); }
+        atlas.release_cpu_pages();
+        if glyph_dropped_or_replaced { self.layers.prune_stale_glyph_bindings(); }
         self.upload_outlines(device, &staging, atlas);
         self.fill_atlas(device, queue, &staging, atlas);
         glyph_atlas_stage.end();
         if self.instances.ensure(device, instances.len()) {
             self.uploads.forget_instances();
         }
-        self.write_instances(&staging, instances);
+        let matched_ui = self.write_instances(&staging, instances);
         // Geometry uploads must preserve a presentation timestamp already latched this frame.
         if self.uploads.viewport.swap(pack(viewport), Ordering::Relaxed) != pack(viewport) {
             staging.write_buffer(&self.globals, std::mem::offset_of!(Globals, viewport) as u64, bytemuck::cast_slice(&[viewport.0 as f32, viewport.1 as f32]));
@@ -468,30 +558,29 @@ impl Renderer {
             // Same batches: only the effects' copies of their instances can be out of date.
             for (at, effect) in &mut self.effects { *effect = instances[*at as usize]; }
         }
+        self.uploads.occlusion.ensure(instances, self.surfaces.as_ref());
         let has_layers = self.uploads.has_layers;
         // A loop-only frame that draws no layer leaves them as the last frame drew them.
         let layers_kept = self.uploads.patched && self.cycle_leaves_layers();
-        if !layers_kept { self.prepare_layers(device, queue, if has_layers { instances } else { &[] }, viewport); }
-        self.sync_resident_caches(&mut atlas.resident_caches);
-        self.backdrop_used = self.effects.iter().any(|(_, i)| i.params[0] != 0.0 || i.kind() == Some(Kind::BackdropBlur));
-        if self.backdrop_used {
-            // Every pooled copy holds the same part of the window, so a backdrop reads the same
-            // texels whichever format its pass draws in.
-            let (origin, size) = self.backdrop_frame(viewport);
-            self.ensure_backdrop(device, self.format, origin, size);
-            for index in 0..self.extra.len() {
-                self.ensure_backdrop(device, self.extra[index].0, origin, size);
-            }
-            if self.layers.targets.iter().any(Option::is_some) {
-                self.ensure_backdrop(device, layers::FORMAT, origin, size);
+        if !layers_kept {
+            self.prepare_layers(device, queue, if has_layers { instances } else { &[] }, viewport);
+        } else {
+            self.layers.tick_retained_age();
+            if atlas_changed || self.layers.binding_generation() != bindings_before {
+                self.refresh_layer_bindings(device);
             }
         }
-        self.prepare_backdrop_blur(device, queue, viewport);
+        self.sync_resident_caches(&mut atlas.resident_caches);
+        self.sync_resident_cache_tiles(&mut atlas.resident_cache_tiles);
+        self.prepare_backdrops(device, viewport);
+        // Requires `prepare_surfaces` to have run before `prepare` so native-surface draw boundaries are current.
+        self.prepare_backdrop_blur(device, queue, instances, viewport);
         if self.first_frame_submitted.load(Ordering::Acquire) {
             self.warm_effects(device);
         }
         #[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32")))]
         self.report_pools();
+        matched_ui
     }
 
     /// A window's or overlay's first native surface: its renderer's pipeline compiles on a thread
@@ -547,13 +636,15 @@ impl Renderer {
             for (format, _) in &self.extra { surfaces.add_format(device, *format); }
             self.surfaces = Some(surfaces);
         }
+        let layer_fmt = self.layer_format();
         if let Some(s) = &mut self.surfaces {
             s.set_srgb_blend(self.srgb_blend);
-            if self.layers.additive.is_some() { s.add_plus_lighter(device, layers::FORMAT); }
+            if self.layers.additive.is_some() { s.add_plus_lighter(device, layer_fmt); }
             s.prepare(device,queue,draws,viewport);
         } else if let Some(importer) = &mut self.surface_importer {
             importer.prune_stale();
         }
+        self.uploads.occlusion.sync_surfaces(self.surfaces.as_ref());
         if self.layers.targets.iter().any(Option::is_some) { self.position_layer_surfaces(queue); }
     }
 
@@ -582,38 +673,12 @@ impl Renderer {
         }
     }
 
-    /// One uniform write per presentation-only frame; use the display's target time.
-    pub fn present_at(&self, queue: &wgpu::Queue, viewport: (u32, u32), time: f64) {
-        const _: () = assert!(std::mem::offset_of!(Globals, viewport) == 0 && std::mem::offset_of!(Globals, pad) == 8);
-        let t = crate::gpu::springs::split_time(time);
-        let data = [viewport.0 as f32, viewport.1 as f32, t[0], t[1]];
-        self.uploads.viewport.store(pack(viewport), Ordering::Relaxed);
-        let offset = std::mem::offset_of!(Globals, viewport) as u64;
-        match &self.uploads.staging {
-            Some(s) => s.write_buffer(&self.globals, offset, bytemuck::cast_slice(&data)),
-            None => queue.write_buffer(&self.globals, offset, bytemuck::cast_slice(&data)),
-        }
-    }
-
-    /// A retarget touches one node record; caller computes inherited position/velocity on CPU.
-    pub fn write_spring_node(&mut self, queue: &wgpu::Queue, id: usize, node: &crate::gpu::springs::Node) {
-        let properties = self.springs.as_mut().expect("renderer has no GPU springs");
-        assert!(id < properties.deadlines.len());
-        properties.deadlines[id] = node.settle_at();
-        properties.settle_at = properties.deadlines.iter().copied().fold(0.0, f64::max);
-        let offset = (id * std::mem::size_of::<crate::gpu::springs::Node>()) as u64;
-        match &self.uploads.staging {
-            Some(s) => s.write_buffer(&properties.nodes, offset, bytemuck::bytes_of(node)),
-            None => queue.write_buffer(&properties.nodes, offset, bytemuck::bytes_of(node)),
-        }
-    }
-
     /// Splits the instances into runs that bind the same atlas pages, and notes their effects
     /// and whether they hold a layer.
     fn batch(&mut self, instances: &[Instance]) {
         self.image_batches.clear();
         self.kinds.clear();
-        self.kinds.extend(instances.iter().map(Instance::kind));
+        self.kinds.extend(instances.iter().map(RunKind::of));
         let (mut start, mut bind) = (0, BatchBind::Image(0));
         let mut has_layers = false;
         self.effects.clear();
@@ -653,17 +718,22 @@ impl Renderer {
     /// at a time. Spans less than a block apart merge, so a scroll writes one span and a frame
     /// where a few instances move writes only those. A span whose `params` changed asks `prepare`
     /// to batch again.
-    fn write_instances(&mut self, staging: &Staging, instances: &[Instance]) {
-        let next = self.uploads.next.take();
+    fn write_instances(&mut self, staging: &Staging, instances: &[Instance]) -> bool {
+        let id = (instances.as_ptr() as usize, instances.len());
+        let next = self.uploads.next.take().filter(|(_, _, expected)| *expected == id);
+        let matched_ui = next.is_some();
         self.uploads.patched = false;
-        if let Some((paint, Some(patched))) = &next && self.uploads.held_paint == Some(*paint) && instances.len() == self.uploads.instances.len() {
+        if let Some((paint, Some(patched), _)) = &next && self.uploads.ui_instances_valid && self.uploads.held_paint == Some(*paint) && instances.len() == self.uploads.instances.len() {
             self.uploads.patched = true;
-            return self.write_patched(staging, instances, patched);
+            self.write_patched(staging, instances, patched);
+            return true;
         }
         self.uploads.held_paint = next.map(|n| n.0);
-        let held = &mut self.uploads.instances;
+        let (held, scratch) = (&mut self.uploads.instances, &mut self.uploads.promoted);
+        let (prev_inst_cap, prev_promoted_cap) = (held.capacity(), scratch.capacity());
         let shared = instances.len().min(held.len());
         let mut rebatch = instances.len() != held.len();
+        let mut changed = rebatch;
         held.resize(instances.len(), Instance::zeroed());
         let mut open: Option<std::ops::Range<usize>> = None;
         for start in (0..shared).step_by(BLOCK) {
@@ -674,11 +744,15 @@ impl Renderer {
                 (start + 1..end).find(differs).unwrap_or(start)
             };
             let last = (first..end).rfind(differs).map_or(end, |i| i + 1);
-            rebatch |= Self::join(self.instances.buffer(), held, staging, instances, &mut open, first..last);
+            changed = true;
+            rebatch |= Self::join(self.instances.buffer(), held, scratch, staging, instances, &mut open, first..last);
         }
-        if instances.len() > shared { rebatch |= Self::join(self.instances.buffer(), held, staging, instances, &mut open, shared..instances.len()); }
-        if let Some(span) = open { rebatch |= Self::write_span(self.instances.buffer(), held, staging, instances, span); }
+        if instances.len() > shared { changed = true; rebatch |= Self::join(self.instances.buffer(), held, scratch, staging, instances, &mut open, shared..instances.len()); }
+        if let Some(span) = open { rebatch |= Self::write_span(self.instances.buffer(), held, scratch, staging, instances, span); }
         self.uploads.batched &= !rebatch;
+        if changed { self.uploads.occlusion.invalidate(); }
+        if self.uploads.instances.capacity() != prev_inst_cap || self.uploads.promoted.capacity() != prev_promoted_cap { self.uploads.sync_gauge(); }
+        matched_ui
     }
 
     /// Writes only `patched` (ascending): the instances a loop-only frame changed (a dot's colour,
@@ -688,10 +762,12 @@ impl Renderer {
     /// change there can move one, so patching a rotating glyph's angle (`params[0]`) keeps existing
     /// batches.
     fn write_patched(&mut self, staging: &Staging, instances: &[Instance], patched: &[u32]) {
-        let held = &mut self.uploads.instances;
+        let (held, scratch) = (&mut self.uploads.instances, &mut self.uploads.promoted);
+        let prev_promoted_cap = scratch.capacity();
         debug_assert!(held.iter().zip(instances).enumerate().all(|(n, (h, i))| patched.binary_search(&(n as u32)).is_ok() || same(std::slice::from_ref(h), std::slice::from_ref(i))),
             "a loop-only frame changed an instance that isn't one of its slots");
         let mut rebatch = false;
+        let mut changed = false;
         let mut k = 0;
         while k < patched.len() {
             let start = patched[k] as usize;
@@ -699,48 +775,49 @@ impl Renderer {
             while k + 1 < patched.len() && patched[k + 1] as usize == end { k += 1; end += 1; }
             k += 1;
             if end > instances.len() || same(&instances[start..end], &held[start..end]) { continue; }
+            changed = true;
             rebatch |= held[start..end].iter().zip(&instances[start..end]).any(|(h, i)| {
                 h.params[1] != i.params[1]
                     || (i.kind() == Some(Kind::Image) && h.params[0] != i.params[0])
-                    || (i.kind() == Some(Kind::Glyph) && h.params[2] != i.params[2])
+                    || (i.kind() == Some(Kind::Glyph) && (h.params[2] != i.params[2] || h.is_lcd_glyph() != i.is_lcd_glyph()))
             });
             held[start..end].copy_from_slice(&instances[start..end]);
-            let offset = (start * std::mem::size_of::<Instance>()) as u64;
-            staging.write_buffer(self.instances.buffer(), offset, bytemuck::cast_slice(&instances[start..end]));
+            image_fast::write_promoted(self.instances.buffer(), staging, scratch, start, &instances[start..end]);
         }
         self.uploads.batched &= !rebatch;
+        if changed { self.uploads.occlusion.invalidate(); }
+        if self.uploads.promoted.capacity() != prev_promoted_cap { self.uploads.sync_gauge(); }
     }
 
-    /// The instances the buffer holds, when they are paint `paint`'s and `len` of them.
+    /// The last `prepare_ui` frame's instances, shared with `Damage` to avoid a duplicate copy.
+    pub(crate) fn last_instances(&self) -> Option<&[Instance]> {
+        self.uploads.ui_instances_valid.then_some(&self.uploads.instances[..])
+    }
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn held_instances(&self, paint: u64, len: usize) -> Option<&[Instance]> {
-        (self.uploads.held_paint == Some(paint) && self.uploads.instances.len() == len).then_some(&self.uploads.instances[..])
+        (self.uploads.ui_instances_valid && self.uploads.held_paint == Some(paint) && self.uploads.instances.len() == len).then_some(&self.uploads.instances[..])
     }
-
-    /// The next `prepare`'s instances are paint `paint`'s (`runtime/paint/cycle.rs`). With
-    /// `patched`, only those instances changed since the last `prepare` of the same paint.
-    pub(crate) fn next_instances(&mut self, paint: u64, patched: Option<Vec<u32>>) {
-        self.uploads.next = Some((paint, patched));
+    /// Tags the next `prepare` matching `instances`'s `(ptr, len)` as live UI `paint` (with optional `patched` slots).
+    pub(crate) fn next_instances(&mut self, paint: u64, patched: Option<Vec<u32>>, instances: &[Instance]) {
+        self.uploads.next = Some((paint, patched, (instances.as_ptr() as usize, instances.len())));
     }
 
     /// Adds `span` to the open span if it is less than a block past it, or writes the open span
     /// and opens `span`. True if it wrote a span whose `params` changed.
-    fn join(buffer: &wgpu::Buffer, held: &mut [Instance], staging: &Staging, instances: &[Instance],
+    fn join(buffer: &wgpu::Buffer, held: &mut [Instance], scratch: &mut Vec<Instance>, staging: &Staging, instances: &[Instance],
         open: &mut Option<std::ops::Range<usize>>, span: std::ops::Range<usize>) -> bool {
         match open {
             Some(o) if span.start <= o.end + BLOCK => { o.end = span.end; false }
-            _ => open.replace(span).is_some_and(|o| Self::write_span(buffer, held, staging, instances, o)),
+            _ => open.replace(span).is_some_and(|o| Self::write_span(buffer, held, scratch, staging, instances, o)),
         }
     }
 
-    /// Writes `span`, and says whether any of its instances' `params`, which pick their batch,
-    /// changed.
-    fn write_span(buffer: &wgpu::Buffer, held: &mut [Instance], staging: &Staging, instances: &[Instance], span: std::ops::Range<usize>) -> bool {
+    /// Writes `span`, and says whether any instance's `params` or glyph LCD mode changed.
+    fn write_span(buffer: &wgpu::Buffer, held: &mut [Instance], scratch: &mut Vec<Instance>, staging: &Staging, instances: &[Instance], span: std::ops::Range<usize>) -> bool {
         let params = |i: &Instance| bytemuck::cast::<[f32; 4], u128>(i.params);
-        let rebatch = held[span.clone()].iter().zip(&instances[span.clone()]).any(|(h, i)| params(h) != params(i));
+        let rebatch = held[span.clone()].iter().zip(&instances[span.clone()]).any(|(h, i)| params(h) != params(i) || h.is_lcd_glyph() != i.is_lcd_glyph());
         held[span.clone()].copy_from_slice(&instances[span.clone()]);
-        let offset = (span.start * std::mem::size_of::<Instance>()) as u64;
-        staging.write_buffer(buffer, offset, bytemuck::cast_slice(&instances[span]));
+        image_fast::write_promoted(buffer, staging, scratch, span.start, &instances[span]);
         rebatch
     }
 
@@ -758,6 +835,10 @@ impl Renderer {
 
 #[cfg(test)]
 mod atlas_tests;
+#[cfg(test)]
+mod image_fast_tests;
+#[cfg(test)]
+mod occlude_tests;
 #[cfg(test)]
 mod pixels_tests;
 #[cfg(test)]

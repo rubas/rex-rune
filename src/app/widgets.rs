@@ -61,10 +61,25 @@ pub fn chrome_button(
     size: f32,
     f: impl Fn(&mut Workspace, &mut Tx) + 'static,
 ) -> El {
+    let label = help.split(" · ").next().unwrap_or(help);
+    chrome_button_in(key, i, label, help, size, rgb(muted()), f)
+}
+
+/// [`chrome_button`] with its own accessible label and glyph colour, for a button whose
+/// help changes with its state while its name does not.
+pub fn chrome_button_in(
+    key: impl Into<String>,
+    i: &'static Icon,
+    label: &str,
+    help: &str,
+    size: f32,
+    ink: Color,
+    f: impl Fn(&mut Workspace, &mut Tx) + 'static,
+) -> El {
     row()
         .key(key.into())
         .role("button")
-        .label(help.split(" · ").next().unwrap_or(help).to_owned())
+        .label(label.to_owned())
         .size(size, size)
         .center()
         .radius(9.)
@@ -75,11 +90,11 @@ pub fn chrome_button(
         .preserve_focus_on_press(true)
         .tab_index(-1)
         .help(help.to_owned())
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             f(s, tx);
             tx.blur();
         })
-        .child(glyph(i, 16., rgb(muted())))
+        .child(glyph(i, 16., ink))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -140,7 +155,7 @@ pub fn pill(
         .cursor(Cursor::Pointer)
         .focusable(true)
         .focus_ring(2., 2., rgb(accent()))
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| on_press(s, tx))
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| on_press(s, tx))
         .child(
             text(label.to_owned())
                 .font(medium(if height < 28. { 11.5 } else { 13. }))
@@ -198,6 +213,9 @@ pub struct Row<'a> {
     pub selected: bool,
     /// Shown at the end in place of the detail, while the row is highlighted.
     pub actions: Option<El>,
+    /// The room `actions` take ([`actions_room`]), kept beside an activity word on the rows
+    /// that are not highlighted so the words line up.
+    pub actions_width: f32,
     /// Columns drawn after the label in place of the detail, with the widest the label may
     /// be. The label then keeps its own width up to that, and the columns give way first.
     pub columns: Option<(El, f32)>,
@@ -208,9 +226,14 @@ pub struct Row<'a> {
 /// The width every list row keeps for its follow-up chevron, drawn or not, so the hints of a
 /// list end on one line.
 pub const CHEVRON_COLUMN: f32 = 14.;
-/// The room a switcher row's two [`row_action`] buttons take: 22 pt each, a 2 pt gap,
-/// and 4 pt given back at the end.
-const ACTIONS: f32 = 42.;
+/// The room `count` [`row_action`] buttons take: 22 pt each, 2 pt gaps, and 4 pt given back
+/// at the end.
+pub fn actions_room(count: usize) -> f32 {
+    match count {
+        0 => 0.,
+        n => n as f32 * 22. + (n - 1) as f32 * 2. - 4.,
+    }
+}
 /// The height a [`separator`] takes in a list, its margins included.
 pub const SEPARATOR: f32 = 9.;
 
@@ -290,7 +313,15 @@ pub fn list_row(
     let detail = if let Some(activity) = r.activity {
         rgb(activity.tone)
     } else if let Some(tone) = r.tone {
-        rgb(tone)
+        rgb(if tone == muted() {
+            if r.selected {
+                muted_on_selected()
+            } else {
+                muted_on_popover()
+            }
+        } else {
+            tone
+        })
     } else if r.selected {
         rgb(ink()).alpha(0.75)
     } else {
@@ -342,7 +373,7 @@ pub fn list_row(
                     p.row = None;
                 }
             })
-            .on_press_tx(on_press);
+            .on_press(on_press);
     }
     if let Some(current) = r.check {
         e = e.child(el().w(14.).center().child(if current {
@@ -440,7 +471,7 @@ pub fn list_row(
                     .center_y()
                     .child(text(r.detail.to_owned()).font(medium(11.)).color(detail))
                     .child(el().w(if has_actions {
-                        ACTIONS - CHEVRON_COLUMN - 8.
+                        r.actions_width - CHEVRON_COLUMN - 8.
                     } else {
                         0.
                     })),
@@ -508,7 +539,7 @@ pub fn row_action(
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
         .tab_index(-1)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .child(glyph(icon, 13., rgb(ink()).alpha(0.75)))
 }
 
