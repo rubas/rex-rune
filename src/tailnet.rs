@@ -295,8 +295,7 @@ pub async fn probe_endpoint(endpoint: &str) -> Result<Probe> {
         match crate::transport::discovery_from_socket(socket, "Rex Rune (discovery)").await {
             Ok(mut control) => {
                 let listeners = listeners(&mut control).await;
-                let _ =
-                    tokio::time::timeout(std::time::Duration::from_secs(1), control.close()).await;
+                let _ = control.close().await;
                 (listeners, None)
             }
             Err(error) => (Vec::new(), Some(format!("{error:#}"))),

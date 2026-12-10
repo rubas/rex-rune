@@ -2548,7 +2548,7 @@ async fn run_host(
                     // Setup may be partially applied. A graceful close ends the identity;
                     // never reuse its token or continue this partially initialized socket.
                     token = None;
-                    let _ = tokio::time::timeout(Duration::from_secs(2), control.close()).await;
+                    let _ = control.close().await;
                     return Err(error);
                 }
             };
