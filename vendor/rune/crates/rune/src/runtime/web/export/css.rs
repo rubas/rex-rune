@@ -25,12 +25,12 @@ fn flex_num(v: f32) -> String {
     if v > 0.0 && v < 0.01 { format!("{v}") } else { num(v) }
 }
 
-fn px(v: f32) -> String {
+pub(super) fn px(v: f32) -> String {
     if v == 0.0 { "0".into() } else { format!("{}px", num(v)) }
 }
 
 /// A length, percentage, `auto` or `fit-content`; `None` for what CSS can't take as is (calc, fr).
-fn len(raw: CompactLength) -> Option<String> {
+pub(super) fn len(raw: CompactLength) -> Option<String> {
     match raw.tag() {
         CompactLength::LENGTH_TAG => Some(px(raw.value())),
         CompactLength::PERCENT_TAG => Some(format!("{}%", num(raw.value() * 100.0))),
@@ -119,9 +119,8 @@ pub(super) fn layout(s: &Style, root: bool) -> Decls {
         Display::None => d.push(("display", "none".into())),
         _ => d.push(("display", "block".into())),
     }
-    if let Some(cols) = grid_tracks(&s.grid_template_columns) {
-        d.push(("grid-template-columns", cols));
-    }
+    if let Some(cols) = grid_tracks(&s.grid_template_columns) { d.push(("grid-template-columns", cols)); }
+    if let Some(rows) = grid_tracks(&s.grid_template_rows) { d.push(("grid-template-rows", rows)); }
     if let Some(v) = place(&s.grid_column) { d.push(("grid-column", v)); }
     if let Some(v) = place(&s.grid_row) { d.push(("grid-row", v)); }
     if s.flex_direction != FlexDirection::Row { d.push(("flex-direction", kebab(format!("{:?}", s.flex_direction)))); }
@@ -241,7 +240,7 @@ pub(super) fn paint(v: &Visual, size: (f32, f32), reduced_transparency: bool, d:
     if wrapped_bg && v.cold.image_filter == crate::ImageFilter::Nearest {
         d.push(("image-rendering", "pixelated".into()));
     }
-    if let Some(clip) = v.cold.clip { mask(clip, d); }
+    if let Some(clip) = v.cold.clip && !v.cold.clip_fade_while_moving { mask(v.cold.clip_axes.mask_fade(clip), if v.cold.clip_radius.is_some() { crate::el::ClipAxes::Both } else { v.cold.clip_axes }, d); }
     let r = v.radii();
     if r.iter().any(|&c| c > 0.0) {
         let value = if r.iter().all(|&c| c == r[0]) { px(r[0]) } else { r.map(px).join(" ") };
@@ -271,10 +270,26 @@ pub(super) fn paint(v: &Visual, size: (f32, f32), reduced_transparency: bool, d:
     if (v.cold.clip.is_some() || v.cold.clip_radius.is_some())
         && !d.iter().any(|(p, _)| p.starts_with("overflow"))
     {
-        d.push(("overflow", "hidden".into()));
+        match if v.cold.clip_radius.is_some() { crate::el::ClipAxes::Both } else { v.cold.clip_axes } {
+            crate::el::ClipAxes::Both => d.push(("overflow", "hidden".into())),
+            crate::el::ClipAxes::X => { d.push(("overflow-x", "clip".into())); d.push(("overflow-y", "visible".into())); }
+            crate::el::ClipAxes::Y => { d.push(("overflow-x", "visible".into())); d.push(("overflow-y", "clip".into())); }
+        }
     }
     if v.cold.backdrop_blur > 0.0 && !reduced_transparency { d.push(("backdrop-filter", format!("blur({})", px(v.cold.backdrop_blur)))); }
     if v.blur > 0.0 { d.push(("filter", format!("blur({})", px(v.blur)))); }
+    if v.cold.slant != 0.0 && size.0 > 0.0 && size.1 > 0.0 {
+        let lean = (v.cold.slant.abs() * size.1).min(size.0);
+        if lean > 0.0 {
+            let l = px(lean);
+            let poly = if v.cold.slant > 0.0 {
+                format!("polygon({l} 0,100% 0,calc(100% - {l}) 100%,0 100%)")
+            } else {
+                format!("polygon(0 0,calc(100% - {l}) 0,100% 100%,{l} 100%)")
+            };
+            d.push(("clip-path", poly));
+        }
+    }
 }
 
 /// A radial gradient's radii as percentages of the box, so it scales with the box between the
@@ -300,7 +315,7 @@ fn gradient(r: &RadialGradient, (w, h): (f32, f32)) -> String {
 
 /// A soft clip as a mask: one ramp per axis, intersected. Rune eases a positive width and ramps a
 /// negative one linearly; CSS ramps both, which meet at the middle of the fade.
-fn mask([l, t, r, b]: [f32; 4], d: &mut Decls) {
+fn mask([l, t, r, b]: [f32; 4], axes: crate::el::ClipAxes, d: &mut Decls) {
     let ramp = |to: &str, a: f32, z: f32| -> Option<String> {
         if a == 0.0 && z == 0.0 { return None; }
         let side = |w: f32, from_end: bool| -> Vec<String> {
@@ -319,6 +334,7 @@ fn mask([l, t, r, b]: [f32; 4], d: &mut Decls) {
     let image = layers.join(",");
     d.push(("-webkit-mask-image", image.clone()));
     d.push(("mask-image", image));
+    if axes != crate::el::ClipAxes::Both { d.push(("mask-clip", "no-clip".into())); }
     if layers.len() == 2 {
         d.push(("-webkit-mask-composite", "source-in".into()));
         d.push(("mask-composite", "intersect".into()));
@@ -350,7 +366,7 @@ pub(super) fn text(spec: &TextSpec, d: &mut Decls) {
     d.push(("line-height", line_height_css));
     if s.tracking != 0.0 { d.push(("letter-spacing", px(s.tracking))); }
     if s.italic { d.push(("font-style", "italic".into())); }
-    if let Some(tt) = crate::runtime::web_a11y::text_transform_name(spec.case) {
+    if let Some(tt) = crate::runtime::web_a11y::text_transform_name(spec.case()) {
         d.push(("text-transform", tt.into()));
     }
     d.push(("color", color(spec.color)));
@@ -404,7 +420,7 @@ pub(super) fn text(spec: &TextSpec, d: &mut Decls) {
         d.push(("text-overflow", "ellipsis".into()));
     } else {
         d.push(("white-space", if spec.wrap { "pre-wrap" } else { "pre" }.into()));
-        if spec.wrap_anywhere { d.push(("overflow-wrap", "anywhere".into())); }
+        if spec.wrap_anywhere() { d.push(("overflow-wrap", "anywhere".into())); }
         if spec.pretty() { d.push(("text-wrap-style", "pretty".into())); }
     }
     if spec.cold.mono_tab_columns != crate::text::DEFAULT_MONO_TAB_COLUMNS
@@ -416,11 +432,11 @@ pub(super) fn text(spec: &TextSpec, d: &mut Decls) {
 }
 
 /// The text with its spans (weight, size, colour, code backgrounds, underlines) and its links.
-pub(super) fn text_html(spec: &TextSpec) -> String {
-    let content = spec.content_str();
-    if content.is_empty() && spec.source.is_some() {
+pub(super) fn text_html(spec: &TextSpec, input: Option<&crate::el::InputSpec>) -> String {
+    let content = spec.display_str(input);
+    if content.is_empty() && spec.cold.source.is_some() {
         return spec
-            .extract_slice(0, 0, crate::el::Extract::EXPORT)
+            .extract_slice_for(content, 0, 0, crate::el::Extract::EXPORT)
             .map(|t| escape(&t))
             .unwrap_or_default();
     }
@@ -431,7 +447,7 @@ pub(super) fn text_html(spec: &TextSpec) -> String {
     for s in &spec.spans { cuts.extend([s.start as usize, s.end as usize]); }
     for &(s, e) in &spec.cold.no_wrap_ranges { cuts.extend([s as usize, e as usize]); }
     for &(s, e, _) in &spec.cold.case_ranges { cuts.extend([s as usize, e as usize]); }
-    for s in &spec.cold.span_styles { cuts.extend([s.start() as usize, s.end() as usize]); }
+    for s in &spec.cold.span_styles { cuts.extend([s.start() as usize, s.end() as usize]); } super::deco::push_cuts(&mut cuts, spec);
     for (k, l) in spec.cold.links.iter().enumerate() {
         if hrefs[k].is_some() { cuts.extend([l.start as usize, l.end as usize]); }
     }
@@ -466,27 +482,27 @@ pub(super) fn text_html(spec: &TextSpec) -> String {
             open_nowrap = nowrap;
         }
         // What a reader of the page sees: no uncopied bytes, an image by its label.
-        let Some(text) = spec.extract_slice(a as u32, b as u32, crate::el::Extract::EXPORT) else { continue };
+        let Some(text) = spec.extract_slice_for(content, a as u32, b as u32, crate::el::Extract::EXPORT) else { continue };
         if text.is_empty() { continue; }
         let piece = escape(&text);
         let mut style = String::new();
         if let Some(&(_, _, range_case)) = spec.cold.case_ranges.iter().rev().find(|&&(s, e, _)| (s as usize) <= a && b <= e as usize)
-            && Some(range_case) != spec.case
+            && Some(range_case) != spec.case()
             && let Some(tt) = crate::runtime::web_a11y::text_transform_name(Some(range_case))
         {
             style.push_str("text-transform:");
             style.push_str(tt);
             style.push(';');
         }
-        if let Some(s) = spec.spans.iter().rev().find(|s| (s.start as usize) <= a && b <= s.end as usize) {
+        let mut span_ul = None; if let Some(s) = spec.spans.iter().rev().find(|s| (s.start as usize) <= a && b <= s.end as usize) {
             if let Some(w) = s.weight { write!(style, "font-weight:{};", num(w)).ok(); }
             if s.mono { style.push_str("font-family:var(--rune-mono);"); }
             if let Some(z) = s.size { write!(style, "font-size:{};", px(z)).ok(); }
             if let Some(c) = s.color { write!(style, "color:{};", color(c)).ok(); }
             if let Some(c) = s.bg { write!(style, "background:{};border-radius:3px;padding:0 {};", color(c), px(s.bg_pad)).ok(); }
-            if let Some(c) = s.underline { write!(style, "text-decoration:underline {};", color(c)).ok(); }
             if s.italic { style.push_str("font-style:italic;"); }
-        }
+            span_ul = s.underline;
+        } super::deco::write_text_decorations(&mut style, spec, a, b, span_ul);
         let mut span_fam: Option<&crate::text::SpanFamily> = None;
         let mut span_feats: Vec<([u8; 4], u16)> = Vec::new();
         let mut span_baseline: Option<f32> = None;
@@ -683,12 +699,49 @@ pub(super) fn svg(shape: &crate::Shape, size: (f32, f32)) -> String {
                     write!(body, "<path fill=\"{}\"{rule_attr}{sr} d=\"{d}\"/>", color(c)).ok();
                 }
             }
+            crate::shape::Op::FillDiagram { spec, offset, color: c, .. } => {
+                flush(&mut body, &mut fill);
+                let mut d = String::new();
+                spec.write_svg_path_data(&mut d, *offset);
+                if !d.is_empty() {
+                    let rule_attr = if spec.fill_rule() == crate::shape::FillRule::EvenOdd { " fill-rule=\"evenodd\"" } else { "" };
+                    let sr = if spec.anti_alias() { "" } else { " shape-rendering=\"crispEdges\"" };
+                    write!(body, "<path fill=\"{}\"{rule_attr}{sr} d=\"{d}\"/>", color(*c)).ok();
+                }
+            }
             crate::shape::Op::Stroke { points: pts, closed, width, cap, color: c } => {
                 flush(&mut body, &mut fill);
                 let el = if *closed { "polygon" } else { "polyline" };
-                let cap = if *cap == crate::shape::LineCap::Round { "round" } else { "butt" };
+                let cap = svg_line_cap(*cap);
                 write!(body, "<{el} fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"{cap}\" stroke-linejoin=\"round\" vector-effect=\"non-scaling-stroke\" points=\"{}\"/>",
                     color(*c), num(*width), points(pts)).ok();
+            }
+            crate::shape::Op::StrokeStyled { points: pts, closed, width, style, color: c } => {
+                flush(&mut body, &mut fill);
+                let el = if *closed { "polygon" } else { "polyline" };
+                let cap = svg_line_cap(style.cap());
+                let join = match style.join() {
+                    crate::shape::LineJoin::Miter => "miter",
+                    crate::shape::LineJoin::Round => "round",
+                    crate::shape::LineJoin::Bevel => "bevel",
+                };
+                write!(body, "<{el} fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"{cap}\" stroke-linejoin=\"{join}\"",
+                    color(*c), num(*width)).ok();
+                if style.join() == crate::shape::LineJoin::Miter {
+                    write!(body, " stroke-miterlimit=\"{}\"", num(style.miter_limit())).ok();
+                }
+                if style.is_dashed() {
+                    body.push_str(" stroke-dasharray=\"");
+                    for (idx, &d) in style.dash_array().iter().enumerate() {
+                        if idx > 0 { body.push(' '); }
+                        body.push_str(&num(d));
+                    }
+                    body.push('"');
+                    if style.dash_offset() != 0.0 {
+                        write!(body, " stroke-dashoffset=\"{}\"", num(style.dash_offset())).ok();
+                    }
+                }
+                write!(body, " vector-effect=\"non-scaling-stroke\" points=\"{}\"/>", points(pts)).ok();
             }
             crate::shape::Op::Rect { rect: [rx, ry, rw, rh], radii, color: c } => {
                 flush(&mut body, &mut fill);
@@ -741,6 +794,14 @@ pub(super) fn svg(shape: &crate::Shape, size: (f32, f32)) -> String {
     out.push_str(&body);
     out.push_str("</svg>");
     out
+}
+
+fn svg_line_cap(cap: crate::shape::LineCap) -> &'static str {
+    match cap {
+        crate::shape::LineCap::Butt => "butt",
+        crate::shape::LineCap::Round => "round",
+        crate::shape::LineCap::Square => "square",
+    }
 }
 
 fn write_svg_rect(out: &mut String, [rx, ry, rw, rh]: [f32; 4], radii: [f32; 4], fill: &str) {

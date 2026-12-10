@@ -4,45 +4,98 @@
 use super::*;
 
 /// Finds new nodes in the last build. Both trees are mostly in the same order, so it walks
-/// them together, and once a node is out of step it walks together no more: it finds every
-/// later one in a map built on that first miss.
-#[derive(Debug)]
-pub(in crate::runtime) enum Finder {
-    /// Both trees agree on every node so far: the next one to compare sits at `next`.
-    InStep { next: usize },
-    /// The first node out of step built `map` of the last build, from `next` on.
-    Mapped { next: usize, map: HashMap<NodeId, usize> },
-}
-
-impl Default for Finder {
-    fn default() -> Self { Finder::InStep { next: 0 } }
+/// them together, and on the first miss populates a reusable `map` of the entire `old` slice.
+/// Call [`Self::rewind`] to start another pass over the same `old` slice without rebuilding `map`,
+/// and [`Self::reset`] between commits when `old` changes (retaining bucket capacity).
+#[derive(Debug, Default)]
+pub(in crate::runtime) struct Finder {
+    next: usize,
+    built: bool,
+    map: HashMap<NodeId, usize>,
+    #[cfg(debug_assertions)]
+    old_ptr: usize,
+    #[cfg(debug_assertions)]
+    old_len: usize,
+    #[cfg(test)]
+    builds: usize,
 }
 
 impl Finder {
+    /// Starts a new in-step pass over the **same** `old` slice, reusing any already-built `map`.
+    #[inline]
+    pub(in crate::runtime) fn rewind(&mut self) {
+        self.next = 0;
+    }
+
+    /// Clears cached entries for a new commit's `old` slice, keeping bucket capacity warm.
+    #[inline]
+    pub(in crate::runtime) fn reset(&mut self) {
+        self.next = 0;
+        if self.built {
+            self.map.clear();
+            self.built = false;
+        }
+    }
+
+    /// Releases sparse map capacity at window rest.
+    pub(in crate::runtime) fn rest(&mut self) {
+        self.reset();
+        crate::runtime::rest::shrink_map(&mut self.map, 64);
+    }
+
+    #[inline]
     pub(in crate::runtime) fn find(&mut self, old: &[Node], id: NodeId) -> Option<usize> {
-        let at = match self {
-            Finder::InStep { next } => match old.get(*next) {
-                Some(n) if n.id == id => *next,
-                _ => {
-                    let (next, map): (usize, HashMap<NodeId, usize>) = (*next, old.iter().enumerate().map(|(i, n)| (n.id, i)).collect());
-                    let at = map.get(&id).copied();
-                    *self = Finder::Mapped { next, map };
-                    at?
+        #[cfg(debug_assertions)]
+        if self.built {
+            debug_assert!(
+                old.len() == self.old_len && (old.is_empty() || old.as_ptr() as usize == self.old_ptr),
+                "Finder reused across distinct old_nodes slices without reset()",
+            );
+        }
+        let at = match old.get(self.next) {
+            Some(n) if n.id == id => self.next,
+            _ => {
+                if !self.built {
+                    self.map.clear();
+                    let sparse = old.len().saturating_mul(4).max(128);
+                    if self.map.capacity() > sparse {
+                        self.map.shrink_to(old.len().max(64));
+                    }
+                    self.map.reserve(old.len());
+                    for (i, n) in old.iter().enumerate() {
+                        self.map.insert(n.id, i);
+                    }
+                    self.built = true;
+                    #[cfg(debug_assertions)]
+                    {
+                        self.old_ptr = old.as_ptr() as usize;
+                        self.old_len = old.len();
+                    }
+                    #[cfg(test)]
+                    {
+                        self.builds += 1;
+                    }
                 }
-            },
-            Finder::Mapped { next, map } => match old.get(*next) {
-                Some(n) if n.id == id => *next,
-                _ => map.get(&id).copied()?,
-            },
+                self.map.get(&id).copied()?
+            }
         };
-        self.advance(at + 1);
+        self.next = at + 1;
         Some(at)
     }
 
+    #[inline]
     pub(in crate::runtime) fn advance(&mut self, next: usize) {
-        match self {
-            Finder::InStep { next: at } | Finder::Mapped { next: at, .. } => *at = next,
-        }
+        self.next = next;
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime) fn map_builds(&self) -> usize {
+        self.builds
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime) fn map_capacity(&self) -> usize {
+        self.map.capacity()
     }
 }
 
@@ -55,7 +108,7 @@ pub(in crate::runtime) fn prev_node<'a>(old_nodes: &'a [Node], nodes: &'a [Node]
 
 /// The colour a node's text or icon draws in.
 pub(in crate::runtime) fn text_color(n: &Node) -> Option<Color> {
-    n.text.as_ref().map(|t| t.color).or(n.vis.icon.map(|(_, c)| c))
+    n.text().map(|t| t.color).or_else(|| n.vis.icon.as_ref().map(|(_, c)| *c))
 }
 
 /// Text or icon colour `c` as it paints while its hover group is `group` hovered (0 to 1):
@@ -140,8 +193,8 @@ impl LiveColors {
         if self.fill { new.vis.fill = old.vis.fill; }
         if self.border { new.vis.set_border_color(old.vis.border()); }
         if self.text && let Some(c) = text_color(old) {
-            if let Some(spec) = &mut new.text { if spec.color != c { spec.color = c; } }
-            else if new.vis.icon.is_some_and(|(_, ic)| ic != c) && let Some((_, ic)) = &mut new.vis.cold_mut().icon { *ic = c; }
+            if let Some(spec) = new.text_mut() { if spec.color != c { spec.color = c; } }
+            else if new.vis.icon.as_ref().is_some_and(|(_, ic)| *ic != c) && let Some((_, ic)) = &mut new.vis.cold_mut().icon { *ic = c; }
         }
         if self.shadow && let Some(c) = old.vis.shadows.first().map(|s| s.color)
             && new.vis.shadows.first().is_some_and(|s| s.color != c)
@@ -309,15 +362,16 @@ pub(in crate::runtime) fn unchanged_node_resting(
                 && c.live.is_empty()
                 && c.transition.is_none()
                 && c.transition_motion.is_none()
+                && c.transition_opacity_motion.is_none()
                 && c.frame_motion.is_none()
                 && c.opacity_motion.is_none()
         })
     };
     n.local == o.local
-        && !o.scale_track
+        && !o.scale_track()
         && n.static_scale == 1.0
-        && !o.group_fade
-        && n.parent.map(|p| nodes[p].id) == o.parent.map(|p| tree.nodes[p].id)
+        && !o.group_fade()
+        && n.parent().map(|p| nodes[p].id) == o.parent().map(|p| tree.nodes[p].id)
         && plain_cold(n)
         && plain_cold(o)
         && (motion.flying.is_empty() || !motion.flying.iter().any(|f| f.0 == n.id))
@@ -325,12 +379,12 @@ pub(in crate::runtime) fn unchanged_node_resting(
         && !parent_virtual.is_some_and(crate::el::virtual_list::VirtualList::replaced_view)
         && memo_reuse::same_visual(&n.vis, &o.vis)
         && text_color(n) == text_color(o)
-        && n.text.as_ref().is_none_or(|t| {
-            t.reveal < 0.0 || motion.reveal_caught_up(n.id, t.content.len())
+        && n.text().is_none_or(|t| {
+            t.reveal < 0.0 || motion.reveal_caught_up(n.id, t.display_str(n.input.as_deref()).len())
         })
         && scene.is_resting_at(n.id, scene_rect)
         && (motion.stacks.is_empty()
-            || n.parent.is_none_or(|p| nodes[p].growth.is_none())
+            || n.parent().is_none_or(|p| nodes[p].growth.is_none())
             || reorder_jump() == 0.0)
 }
 

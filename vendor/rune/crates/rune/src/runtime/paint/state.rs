@@ -33,6 +33,10 @@ pub(crate) struct PaintState {
     pub(super) shader_clocks_active: bool,
     /// Custom `El::shader` passes emitted for this frame's `instances`.
     pub(super) element_shaders: Vec<crate::render::ElementShaderDraw>,
+    /// Linear-gradient alpha masks emitted for this frame's `instances`.
+    pub(super) layer_masks: Vec<crate::render::LayerMaskDraw>,
+    /// Shutter motion-blur draws emitted for this frame's `instances`.
+    pub(super) layer_motion_blurs: Vec<crate::render::LayerMotionBlurDraw>,
     /// A drawn animated SVG icon is advancing right now: keep drawing frames.
     pub(super) animated_icons: bool,
     /// A painted animated SVG icon is active (moving or waiting on a flat hold), even while the
@@ -42,6 +46,8 @@ pub(crate) struct PaintState {
     /// freezing its quad across frames while active, without blocking sibling subtrees.
     pub(super) node_animated_icon: bool,
     pub(super) node_image: paint_keep::NodeImage,
+    /// How `El::shape_with_rev` nodes sample their passive revision cell during this paint pass.
+    pub(crate) passive_shape_mode: crate::el::PassiveShapeMode,
     /// This paint pass observed a blinking-eligible caret; clears `edit.caret_blink` otherwise.
     pub(in crate::runtime) caret_blink_seen: bool,
     /// Last `step_motion` wrote a changed rect to a bound `El::drawn_rect_into` live value.
@@ -50,7 +56,7 @@ pub(crate) struct PaintState {
     pub(super) icon_anim_wake: Option<f64>,
     /// Per-instance playback clock keyed by `(NodeId, scope_id, icon_ptr)` for finite and
     /// application-controlled animated icons.
-    pub(super) icon_anim_clocks: HashMap<(NodeId, u64, usize), crate::PlaybackClock>,
+    pub(super) icon_anim_clocks: HashMap<(NodeId, u64, crate::text::IconCacheKey), crate::PlaybackClock>,
     /// Frame requested by scale settling or pixel snapping in the last paint.
     pub(super) scale_frame: Option<AnotherFrame>,
     /// Per node index this frame: presented row top dy, row height override, and bottom feather mask.
@@ -70,7 +76,7 @@ pub(crate) struct PaintState {
     /// Last scale observation per node that has a scale or had one. See [`ScaleMotion`].
     pub(super) static_scales: HashMap<NodeId, ScaleSettle>,
     /// What the last paint painted, for subtrees that would paint it again (`paint_keep`).
-    pub(super) keep: paint_keep::PaintKeep,
+    pub(in crate::runtime) keep: paint_keep::PaintKeep,
     /// The composed turns `Inh::turn` points into, rebuilt each paint.
     pub(in crate::runtime) turn_scratch: Vec<Turn>,
     /// For nodes inside a turned layer: `(unturned_rect_pt, unturned_clip_px)`. Empty unless a
@@ -130,6 +136,8 @@ pub(crate) struct PaintState {
     pub(super) materials: Vec<crate::system_material::MaterialDraw>,
     /// `El::web_image` / `El::web_image_fit` elements built this frame, in paint order.
     pub(super) web_images: Vec<crate::web_image::WebImageDraw>,
+    /// `El::native_view` elements built this frame, in paint order.
+    pub(super) native_views: Vec<crate::native_view::NativeViewDraw>,
     /// Whether the built tree contains any `El::system_material` element this frame, including
     /// elements that painted nothing (0 opacity, dimmed out, clipped away, or opaque fill).
     pub(super) has_materials: bool,
@@ -156,6 +164,9 @@ pub(crate) struct PaintState {
     /// While `paint_rank` is kept: this frame's icons drawn through their transparent one-texel
     /// apron (`icon_inst` off the pixel grid), by atlas place (`apron_key`), for the gate's raster.
     pub(super) icon_aprons: Vec<[u32; 3]>,
+    /// Retained state for in-place `El::shape_with_rev` splicing and quiet idle-paint skipping.
+    pub(in crate::runtime) fast: super::content::shape_patch::PaintFastState,
+    pub(in crate::runtime) paint_gauge: procwatch::Lease,
     /// Still texts that copied their quads, for tests.
     #[cfg(test)]
     pub(super) quads_copied: u64,
@@ -168,6 +179,7 @@ impl PaintState {
     // codegen unit instead of shifting partitioning and dropping inlining in the paint walk.
     #[inline]
     pub(in crate::runtime) fn new() -> Self {
+        static PAINT_GAUGE: procwatch::Gauge = procwatch::Gauge::heap("rune.runtime.paint");
         Self {
             inh_scratch: Vec::new(),
             inh_cold: Vec::new(),
@@ -180,10 +192,13 @@ impl PaintState {
             videos_active: false,
             shader_clocks_active: false,
             element_shaders: Vec::new(),
+            layer_masks: Vec::new(),
+            layer_motion_blurs: Vec::new(),
             animated_icons: false,
             animated_icons_shown: false,
             node_animated_icon: false,
             node_image: paint_keep::NodeImage::None,
+            passive_shape_mode: crate::el::PassiveShapeMode::Live,
             caret_blink_seen: false,
             drawn_rect_wrote: false,
             icon_anim_wake: None,
@@ -236,6 +251,7 @@ impl PaintState {
             gradient_glyphs: super::content::GradientGlyphCache::new(),
             materials: Vec::new(),
             web_images: Vec::new(),
+            native_views: Vec::new(),
             has_materials: false,
             has_compositor_markers: false,
             wayland_material_blurs: Vec::new(),
@@ -246,88 +262,16 @@ impl PaintState {
             material_fallback_warned: false,
             paint_rank: None,
             icon_aprons: Vec::new(),
+            fast: super::content::shape_patch::PaintFastState::default(),
+            paint_gauge: procwatch::Lease::empty(&PAINT_GAUGE),
             #[cfg(test)]
             quads_copied: 0,
         }
     }
 
     #[inline]
-    pub(in crate::runtime) fn rest(&mut self, live_nodes: usize, live_inst: usize, tree: &types::TreeState) {
-        use crate::runtime::rest::{shrink_clear, shrink_map, shrink_set, shrink_vec};
-        let nf = (live_nodes.saturating_mul(2)).max(64);
-        shrink_vec(&mut self.inh_scratch, nf);
-        shrink_vec(&mut self.inh_cold, 32);
-        shrink_vec(&mut self.drawn, nf);
-        shrink_vec(&mut self.element_shaders, 16);
-        shrink_vec(&mut self.row_dy, nf);
-        shrink_vec(&mut self.row_h, nf);
-        shrink_vec(&mut self.row_mask, nf);
-        self.edge_top.retain(|id, _| tree.node_index.contains_key(id));
-        shrink_map(&mut self.edge_top, 32);
-        shrink_vec(&mut self.drawn_scale, nf);
-        shrink_vec(&mut self.seen, nf);
-        shrink_vec(&mut self.turn_scratch, 16);
-        shrink_vec(&mut self.unturned_drawn, 16);
-        shrink_vec(&mut self.self_origin_delta, 16);
-        shrink_vec(&mut self.offset_snap_now, 16);
-        shrink_vec(&mut self.row_lifts, 16);
-        shrink_vec(&mut self.layer_paint_order, 32);
-        shrink_vec(&mut self.lifted_anchors, 16);
-        shrink_vec(&mut self.dissolve_scratch, 32);
-        shrink_clear(&mut self.glyph_scratch, 64);
-        shrink_clear(&mut self.deco_scratch, 32);
-        shrink_clear(&mut self.pill_icons_scratch, 16);
-        shrink_clear(&mut self.pill_images_scratch, 16);
-        shrink_clear(&mut self.bare_scratch, 16);
-        shrink_clear(&mut self.bare_all_scratch, 16);
-        shrink_clear(&mut self.pages_scratch, 16);
-        shrink_clear(&mut self.quad_inst_scratch, 64);
-        shrink_clear(&mut self.extra_carets_scratch, 8);
-        for v in [&mut self.order_first, &mut self.order_next, &mut self.order_base_rank] { shrink_clear(v, 32); }
-        for v in [&mut self.order_lifted, &mut self.order_above] { shrink_clear(v, 16); }
-        shrink_clear(&mut self.order_ranks, 32);
-        shrink_clear(&mut self.order_lifted_pos, 32);
-        shrink_vec(&mut self.layer_scratch, 32);
-        shrink_vec(&mut self.cache_live_scratch, 32);
-        shrink_vec(&mut self.cache_check_scratch, 32);
-        shrink_vec(&mut self.cache_paint_scratch, 32);
-        shrink_vec(&mut self.cache_inside_scratch, 32);
-        shrink_vec(&mut self.materials, 16);
-        shrink_vec(&mut self.web_images, 16);
-        shrink_vec(&mut self.wayland_material_blurs, 16);
-        #[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]
-        shrink_vec(&mut self.windows_material_draws, 16);
-        shrink_vec(&mut self.material_fallbacks, 16);
-        if let Some(rank) = self.paint_rank.as_mut() {
-            shrink_vec(rank, nf);
-        }
-        shrink_vec(&mut self.icon_aprons, 16);
-        shrink_map(&mut self.node_caches, 16);
-        shrink_map(&mut self.text_rows, 16);
-        shrink_map(&mut self.static_scales, 16);
-        shrink_map(&mut self.icon_anim_clocks, 16);
-        shrink_map(&mut self.last_anchor_targets, 16);
-        self.unresolved_anchor_warnings.retain(|(path, _)| {
-            tree.path_ids.get(path).is_some_and(|id| tree.node_index.contains_key(id))
-        });
-        while self.unresolved_anchor_warnings.len() > MAX_UNRESOLVED_ANCHOR_WARNINGS {
-            let Some(victim) = self.unresolved_anchor_warnings.iter().next().cloned() else { break };
-            self.unresolved_anchor_warnings.remove(&victim);
-        }
-        shrink_set(&mut self.unresolved_anchor_warnings, 16);
-        self.text_quads.rest(|id| tree.node_index.contains_key(&id));
-        self.gradient_glyphs.rest();
-        self.keep.rest(live_nodes, live_inst);
-    }
-
-    pub(in crate::runtime) fn note_unresolved_anchor(&mut self, path: &str, key: &str) -> bool {
-        if self.unresolved_anchor_warnings.iter().any(|(p, k)| p == path && k == key) {
-            return false;
-        }
-        if self.unresolved_anchor_warnings.len() >= MAX_UNRESOLVED_ANCHOR_WARNINGS {
-            return false;
-        }
-        self.unresolved_anchor_warnings.insert((path.to_owned(), key.to_owned()))
+    pub(in crate::runtime) fn rest(&mut self, live_nodes: usize, live_inst: usize, idle_rest: bool, tree: &types::TreeState) {
+        paint_keep::rest_paint_state(self, live_nodes, live_inst, idle_rest, tree);
     }
 
     #[cfg(test)]
@@ -477,6 +421,9 @@ impl PaintState {
     pub(crate) fn element_shaders(&self) -> &[crate::render::ElementShaderDraw] {
         &self.element_shaders
     }
+    #[inline]
+    pub(crate) fn layer_masks(&self) -> &[crate::render::LayerMaskDraw] { &self.layer_masks }
+    pub(crate) fn layer_motion_blurs(&self) -> &[crate::render::LayerMotionBlurDraw] { &self.layer_motion_blurs }
 
     /// Whether the last painted frame emitted any `El::effect` slot or non-zero `El::mark`.
     #[cfg(target_os = "windows")]
@@ -509,18 +456,24 @@ impl PaintState {
     }
 
     #[inline]
-    pub(in crate::runtime) fn icon_playback_clock(&self, id: NodeId, scope_id: u64, icon_ptr: usize) -> crate::PlaybackClock {
-        self.icon_anim_clocks.get(&(id, scope_id, icon_ptr)).copied().unwrap_or_default()
+    pub(in crate::runtime) fn icon_playback_clock(&self, id: NodeId, scope_id: u64, icon_key: crate::text::IconCacheKey) -> crate::PlaybackClock {
+        self.icon_anim_clocks.get(&(id, scope_id, icon_key)).copied().unwrap_or_default()
     }
 
     #[inline]
-    pub(in crate::runtime) fn has_icon_playback_clock(&self, id: NodeId, scope_id: u64, icon_ptr: usize) -> bool {
-        self.icon_anim_clocks.contains_key(&(id, scope_id, icon_ptr))
+    pub(in crate::runtime) fn has_icon_playback_clock(&self, id: NodeId, scope_id: u64, icon_key: crate::text::IconCacheKey) -> bool {
+        self.icon_anim_clocks.contains_key(&(id, scope_id, icon_key))
     }
 
     #[inline]
-    pub(in crate::runtime) fn icon_playback_clock_mut(&mut self, id: NodeId, scope_id: u64, icon_ptr: usize) -> &mut crate::PlaybackClock {
-        self.icon_anim_clocks.entry((id, scope_id, icon_ptr)).or_default()
+    pub(in crate::runtime) fn icon_playback_clock_mut(&mut self, id: NodeId, scope_id: u64, icon_key: crate::text::IconCacheKey) -> &mut crate::PlaybackClock {
+        self.icon_anim_clocks.entry((id, scope_id, icon_key)).or_default()
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(in crate::runtime) fn icon_anim_clock_count(&self) -> usize {
+        self.icon_anim_clocks.len()
     }
 
     #[inline]
@@ -659,13 +612,13 @@ impl PaintState {
         let rank = |i: usize| {
             let nd = &tree.nodes[i];
             let place = if !tree.has_sticky { 0 }
-                else if nd.above.is_some() || nd.handlers.modal.is_some() { 2 }
+                else if nd.above.is_some() || nd.handlers.modal.is_some() || nd.portal_meta().is_some() { 2 }
                 else if sticky_of(i) { 1 }
                 else { 0 };
             (i32::from(nd.vis.paint_order), place)
         };
         let prepend = |first: &mut [usize], next: &mut [usize], i: usize| {
-            let parent = tree.nodes[i].parent.map_or(0, |p| p + 1);
+            let parent = tree.nodes[i].parent().map_or(0, |p| p + 1);
             next[i] = first[parent]; first[parent] = i;
         };
         let mut used_ranked = false;
@@ -700,13 +653,13 @@ impl PaintState {
         self.order_lifted.dedup();
         self.lifted_anchors.clear();
         self.order_lifted_pos.clear();
-        if !self.order_lifted.is_empty() || tree.has_above { self.order_lifted_pos.resize(n, 0); }
+        if !self.order_lifted.is_empty() || tree.has_above || tree.has_portal { self.order_lifted_pos.resize(n, 0); }
         let mut next_pass = 1u32;
         for &r in &self.order_lifted {
             self.order_lifted_pos[r] = next_pass;
             next_pass += 1;
         }
-        if tree.has_above {
+        if tree.has_above || tree.has_portal {
             // An anchored overlay whose anchor paints after it (either mounted later in tree order,
             // such as a select portal built before its dialog, or inside a `.raise()`/flying
             // subtree) must paint after its anchor so `drawn[anchor]` is populated and the overlay
@@ -721,15 +674,15 @@ impl PaintState {
                 if self.order_first[cur + 1] < n { cur = self.order_first[cur + 1]; continue; }
                 loop {
                     if self.order_next[cur] < n { cur = self.order_next[cur]; break; }
-                    match tree.nodes[cur].parent { Some(parent) => cur = parent, None => { cur = n; break; } }
+                    match tree.nodes[cur].parent() { Some(parent) => cur = parent, None => { cur = n; break; } }
                 }
             }
             self.order_above.clear();
-            self.order_above.extend((0..n).filter(|&i| tree.nodes[i].above.is_some()));
+            self.order_above.extend((0..n).filter(|&i| tree.nodes[i].above.is_some() || tree.nodes[i].portal_meta().is_some()));
             let pass_of = |mut k: usize, pos: &[u32]| -> u32 {
                 loop {
                     if pos[k] != 0 { return pos[k]; }
-                    let Some(p) = tree.nodes[k].parent else { return 0 };
+                    let Some(p) = tree.nodes[k].parent() else { return 0 };
                     k = p;
                 }
             };
@@ -746,22 +699,28 @@ impl PaintState {
             for _ in 0..max_rounds {
                 let mut changed = false;
                 for &i in &self.order_above {
-                    let Some(a) = &tree.nodes[i].above else { continue };
-                    let Some(j) = super::anchor_index_live_in(&tree.nodes, key_index, i, a, &exiting) else { continue };
-                    if (pass_of(j, &self.order_lifted_pos), self.order_base_rank[j]) > (pass_of(i, &self.order_lifted_pos), self.order_base_rank[i]) {
-                        if self.order_lifted_pos[i] == 0 {
-                            self.lifted_anchors.push(i);
+                    let anchor_dep = tree.nodes[i].above.as_ref().and_then(|a| {
+                        super::anchor_index_live_in(&tree.nodes, key_index, i, a, &exiting)
+                    });
+                    let owner_dep = tree.nodes[i].portal_owner_path().and_then(|owner| {
+                        tree.index_of_path(owner).filter(|&j| j != i && !exiting(j) && !tree.is_descendant(j, i))
+                    });
+                    for j in anchor_dep.into_iter().chain(owner_dep) {
+                        if (pass_of(j, &self.order_lifted_pos), self.order_base_rank[j]) > (pass_of(i, &self.order_lifted_pos), self.order_base_rank[i]) {
+                            if self.order_lifted_pos[i] == 0 {
+                                self.lifted_anchors.push(i);
+                            }
+                            self.order_lifted_pos[i] = next_pass;
+                            next_pass += 1;
+                            changed = true;
                         }
-                        self.order_lifted_pos[i] = next_pass;
-                        next_pass += 1;
-                        changed = true;
                     }
                 }
                 // Keep any lifted node after every lifted ancestor so `inh_scratch[parent]` is
                 // populated before the lifted child paints.
                 for u in 0..n {
                     if self.order_lifted_pos[u] == 0 { continue; }
-                    let Some(p) = tree.nodes[u].parent else { continue };
+                    let Some(p) = tree.nodes[u].parent() else { continue };
                     if pass_of(p, &self.order_lifted_pos) > self.order_lifted_pos[u] {
                         self.order_lifted_pos[u] = next_pass;
                         next_pass += 1;
@@ -791,7 +750,7 @@ impl PaintState {
                 loop {
                     if top == Some(i) { i = n; break; }
                     if self.order_next[i] < n { i = self.order_next[i]; break; }
-                    match tree.nodes[i].parent { Some(parent) => i = parent, None => { i = n; break; } }
+                    match tree.nodes[i].parent() { Some(parent) => i = parent, None => { i = n; break; } }
                 }
             }
         }
@@ -832,21 +791,6 @@ impl PaintState {
     #[inline]
     pub(crate) fn materials(&self) -> &[crate::system_material::MaterialDraw] {
         &self.materials
-    }
-
-    #[inline]
-    pub(in crate::runtime) fn clear_web_images(&mut self) {
-        self.web_images.clear();
-    }
-
-    #[inline]
-    pub(crate) fn push_web_image(&mut self, draw: crate::web_image::WebImageDraw) {
-        self.web_images.push(draw);
-    }
-
-    #[inline]
-    pub(crate) fn web_images(&self) -> &[crate::web_image::WebImageDraw] {
-        &self.web_images
     }
 
     #[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]

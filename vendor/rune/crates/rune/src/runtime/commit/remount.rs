@@ -56,14 +56,15 @@ impl Measurement<'_> {
                 self.path_ids,
                 self.node_index,
                 self.virtual_items,
+                self.retained,
                 path,
                 v,
             )
             .is_none()
             {
-                ordered_virtuals.push((self.node_index[&self.path_ids[path]], path.clone()));
+                ordered_virtuals.push((self.node_index[&self.path_ids[path.as_str()]], path.clone()));
             } else {
-                if let Some(&idx) = self.path_ids.get(path).and_then(|id| self.node_index.get(id)) {
+                if let Some(&idx) = self.path_ids.get(path.as_str()).and_then(|id| self.node_index.get(id)) {
                     skipped_indices.push(idx);
                 }
                 skipped_virtuals.push(path.clone());
@@ -84,27 +85,27 @@ impl Measurement<'_> {
         let mut plans: Vec<Plan> = Vec::with_capacity(ordered_virtuals.len() + self.virtual_items.keys().count());
         for (old_list_idx, path) in ordered_virtuals {
             let Some(v) = self.virtuals.get_mut(&path) else { continue };
-            let scroll_id = self.path_ids[&v.scroll_path];
+            let scroll_id = self.path_ids[v.scroll_path.as_str()];
             let scroll_idx = self.node_index[&scroll_id];
 
             let mut list_subtree_end = old_list_idx + 1;
             while list_subtree_end < self.nodes.len()
-                && self.nodes[list_subtree_end].parent.is_some_and(|p| p >= old_list_idx)
+                && self.nodes[list_subtree_end].parent().is_some_and(|p| p >= old_list_idx)
             {
                 list_subtree_end += 1;
             }
             let mut mounted_rows = HashMap::default();
             let mut cur = old_list_idx + 1;
             while cur < list_subtree_end {
-                debug_assert_eq!(self.nodes[cur].parent, Some(old_list_idx));
+                debug_assert_eq!(self.nodes[cur].parent(), Some(old_list_idx));
                 let mut row_end = cur + 1;
                 while row_end < list_subtree_end
-                    && self.nodes[row_end].parent.is_some_and(|p| p >= cur)
+                    && self.nodes[row_end].parent().is_some_and(|p| p >= cur)
                 {
                     row_end += 1;
                 }
                 if let Some(k) = &self.nodes[cur].key {
-                    mounted_rows.insert(k.clone(), (cur, row_end));
+                    mounted_rows.insert(k.to_string(), (cur, row_end));
                 }
                 cur = row_end;
             }
@@ -113,7 +114,7 @@ impl Measurement<'_> {
             let sticky = self.nodes[scroll_idx].scroll.unwrap().stick_bottom;
             let old_scroll = self.scrolls.get(&scroll_id);
             let held = !horizontal && sticky && old_scroll.map_or(true, |s| s.pinned());
-            let offset = if horizontal { old_scroll.map_or(0.0, |s| s.x.offset as f32) } else { old_scroll.map_or(0.0, |s| s.offset as f32) };
+            let offset = if horizontal { old_scroll.map_or(0.0, |s| s.x.offset) } else { old_scroll.map_or(0.0, |s| s.offset) };
             v.viewport = if horizontal { self.nodes[scroll_idx].local.w } else { self.nodes[scroll_idx].local.h };
             let (mut offset, pinned) = v.locate(offset, held);
             v.anchor = if pinned || v.passed() || v.no_anchor { None } else { v.first_visible(offset, |_| true) };
@@ -163,7 +164,7 @@ impl Measurement<'_> {
                 .then(|| self.memo.flattened_lists.get(&rows.id.get()))
                 .flatten()
                 .map(|f| (rows.id.get(), f.inherited, f.hover_within.clone()));
-            let pinned_top = v.pinned_header.map_or(0.0, |h| v.pad_top + v.prefix(h));
+            let pinned_top = v.pinned_header.map_or(0.0, |h| v.pad_top + (v.prefix(h) - v.layout_origin) as f32);
             plans.push(Plan::List(ListPlan {
                 path: path.clone(),
                 old_list_idx,
@@ -171,8 +172,8 @@ impl Measurement<'_> {
                 range: v.range.clone(),
                 pinned_header: v.pinned_header,
                 pinned_top,
-                pad_start: v.pad_start() + v.before,
-                pad_end: v.pad_end() + v.after,
+                pad_start: v.pad_start() + v.taffy_before(),
+                pad_end: v.pad_end() + v.taffy_after(),
                 horizontal,
                 mounted_rows,
                 focused,
@@ -196,13 +197,14 @@ impl Measurement<'_> {
                     self.node_index,
                     self.virtuals,
                     self.virtual_items,
+                    self.retained,
                     path,
                 )
                 .is_none()
                 {
                     eligible_items.insert(path.to_owned());
                 } else {
-                    if let Some(&idx) = self.path_ids.get(path).and_then(|id| self.node_index.get(id)) {
+                    if let Some(&idx) = self.path_ids.get(path.as_str()).and_then(|id| self.node_index.get(id)) {
                         skipped_indices.push(idx);
                     }
                     skipped_items.push(path.to_owned());
@@ -259,6 +261,54 @@ impl Measurement<'_> {
             }
         }
 
+        // Scroll-only remount bypasses `relocate_portals`: fall back to a full rebuild whenever
+        // any leaving or rebuilt row/item owns a portal, hosts an `OverlayTarget`, or is referenced
+        // as the logical owner of a mounted portal root.
+        let nodes = &*self.nodes;
+        let mut portal_owners: Option<Vec<&str>> = None;
+        let mut range_has_portal = |rs: usize, re: usize| -> bool {
+            let Some(row_node) = nodes.get(rs) else { return false };
+            if nodes[rs..re].iter().any(Node::has_portal_state) {
+                return true;
+            }
+            let owners = portal_owners.get_or_insert_with(|| {
+                nodes.iter().filter_map(Node::portal_owner_path).collect()
+            });
+            if owners.is_empty() {
+                return false;
+            }
+            let row_path = row_node.path.as_str();
+            owners.iter().any(|&owner| {
+                owner == row_path
+                    || owner.strip_prefix(row_path).is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        for plan in &plans {
+            match plan {
+                Plan::List(plan) => {
+                    let keys = &self.virtuals[&plan.path].keys;
+                    for (key, &(rs, re)) in &plan.mounted_rows {
+                        let stays = plan.mounted_indices().any(|row_i| {
+                            &keys[row_i] == key
+                                && plan.can_reuse_row(self.nodes, self.layout, key, row_i)
+                        });
+                        if !stays && range_has_portal(rs, re) {
+                            self.virtual_items.clear_staged();
+                            return RemountOutcome::Fallback;
+                        }
+                    }
+                }
+                Plan::Items(plan) => {
+                    for (key, &(is, ie)) in &plan.mounted_items {
+                        if !plan.next_mounted.contains(key) && range_has_portal(is, ie) {
+                            self.virtual_items.clear_staged();
+                            return RemountOutcome::Fallback;
+                        }
+                    }
+                }
+            }
+        }
+
         let mut kept_rows = HashSet::default();
         for plan in &plans {
             match plan {
@@ -306,6 +356,7 @@ impl Measurement<'_> {
             crate::theme::blends_srgb(),
             self.memo_chrome_bits(),
             self.window_size,
+            self.viewport_metrics,
             self.caret.clone(),
             self.layout_seen.clone(),
         );
@@ -355,8 +406,14 @@ impl Measurement<'_> {
                         if !plan.can_reuse_row(self.nodes, self.layout, key, row_i) {
                             #[cfg(debug_assertions)]
                             v.check_append_row_key(&plan.path, row_i, self.commits, |i| (plan.rows.key)(state, i));
+                            let p_before = crate::el::portal::portal_gen();
+                            let t_before = crate::el::portal::overlay_target_gen();
                             let mut row = build_indexed_row(&plan.rows, state, &plan.path, key, row_i, self.key_warnings);
-                            if row.flags.has(crate::el::ElFlags::HAS_VIRTUAL) {
+                            if row.flags.has(crate::el::ElFlags::HAS_VIRTUAL)
+                                || ((crate::el::portal::portal_gen() != p_before
+                                    || crate::el::portal::overlay_target_gen() != t_before)
+                                    && crate::el::portal::scan_portal_flags(&row) != (false, false))
+                            {
                                 nested_virtual = true;
                                 break;
                             }
@@ -372,8 +429,14 @@ impl Measurement<'_> {
                 Plan::Items(plan) => {
                     for (pos, key) in plan.next_mounted.iter().enumerate() {
                         if !plan.mounted_items.contains_key(key) {
+                            let p_before = crate::el::portal::portal_gen();
+                            let t_before = crate::el::portal::overlay_target_gen();
                             let item = virtual_items::build_item_el(&*plan.source, &plan.path, key, self.key_warnings);
-                            if item.flags.has(crate::el::ElFlags::HAS_VIRTUAL) {
+                            if item.flags.has(crate::el::ElFlags::HAS_VIRTUAL)
+                                || ((crate::el::portal::portal_gen() != p_before
+                                    || crate::el::portal::overlay_target_gen() != t_before)
+                                    && crate::el::portal::scan_portal_flags(&item) != (false, false))
+                            {
                                 nested_virtual = true;
                                 break;
                             }
@@ -397,12 +460,13 @@ impl Measurement<'_> {
         let (memo, replayed) = memo.finish();
         drop(view_time);
         *self.memo = memo;
-        if nested_virtual {
+        if nested_virtual || replayed.retained_seen {
             self.virtual_items.clear_staged();
             return RemountOutcome::Fallback;
         }
         self.caret_read |= replayed.caret;
         self.window_size_read |= replayed.window_size;
+        self.edr_headroom_read |= replayed.edr_headroom;
         for read in replayed.layout {
             layout_read::note_read_at(&mut self.layout_reads, &read.key, read.same, read.at);
         }
@@ -426,13 +490,13 @@ impl Measurement<'_> {
         for plan in &plans {
             let idx = plan.old_idx();
             on_spine[idx] = true;
-            let mut cur = self.nodes[idx].parent;
+            let mut cur = self.nodes[idx].parent();
             while let Some(p) = cur {
                 if on_spine[p] {
                     break;
                 }
                 on_spine[p] = true;
-                cur = self.nodes[p].parent;
+                cur = self.nodes[p].parent();
             }
         }
 
@@ -486,7 +550,7 @@ impl Measurement<'_> {
         let root_id = nodes[0].taffy;
         let (layout, mut nodes, above_fit_styles) = self.solve(text, taffy, root_id, nodes, &reused);
         if self.measure_virtuals(&nodes, false, None) {
-            memo_reuse::restore_moved_nodes(self.nodes, &mut nodes, &reused, &[]);
+            memo_reuse::restore_moved_nodes(self.nodes, &mut nodes, &reused);
             nodes.clear();
             *self.spare_nodes = nodes;
             pending.clear();
@@ -510,13 +574,16 @@ impl Measurement<'_> {
             window_size_read: Some(self.window_size_read),
             wm_state_read: None,
             primary_pointer_read: None,
+            edr_headroom_read: Some(self.edr_headroom_read),
             app_drag_read: None,
             layout_reads: self.layout_reads,
             memo_flattened: Some(pending),
             memo_reused: reused,
-            taken_paths: Vec::new(),
             selection: Vec::new(),
             above_fit_styles,
+            retained_rebuilt: 0,
+            #[cfg(debug_assertions)]
+            retained_snapshots: Vec::new(),
         })
     }
 }

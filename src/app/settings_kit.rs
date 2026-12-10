@@ -300,7 +300,7 @@ pub fn stepper(
         .child(on_return(
             IconButton::new(&MINUS)
                 .label("Smaller")
-                .on_press_tx({
+                .on_press({
                     let down = down.clone();
                     move |s: &mut Workspace, tx: &mut Tx| down(s, tx)
                 })
@@ -317,7 +317,7 @@ pub fn stepper(
         .child(on_return(
             IconButton::new(&PLUS)
                 .label("Larger")
-                .on_press_tx({
+                .on_press({
                     let up = up.clone();
                     move |s: &mut Workspace, tx: &mut Tx| up(s, tx)
                 })
@@ -430,7 +430,7 @@ pub fn segmented_fixed(
             .center()
             .radius(k.radius.sm)
             .hover_group()
-            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| pick(s, index, tx))
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| pick(s, index, tx))
             .children(picture)
             .child(label);
         if !on {
@@ -493,7 +493,7 @@ fn popup_button(
             .press(tint(0.11))
             .focusable(true)
             .focus_ring(2., 2., rgb(accent()))
-            .on_press_tx(press.clone())
+            .on_press(press.clone())
             .children(leading)
             .child(
                 text(value.to_owned())
@@ -583,7 +583,7 @@ pub fn disclosure(
         .press(tint(0.07))
         .focusable(true)
         .focus_ring(2., -2., rgb(accent()))
-        .on_press_tx(open.clone())
+        .on_press(open.clone())
         .child(words);
     if !current.is_empty() {
         e = e.child(

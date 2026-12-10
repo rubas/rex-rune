@@ -122,10 +122,8 @@ fn webgpu_device_id(device: &wgpu::Device) -> u64 {
 /// Which built-in uber shader variant a renderer uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum UberKey {
-    /// Classic `shader.wgsl` (`vs`, 4 bind-group entries, no springs).
+    /// Classic `shader.wgsl` (`vs`, 4 bind-group entries).
     Classic { precompiled: bool },
-    /// Classic `shader.wgsl` + `springs.wgsl` (`vs_springs`, group 0 + group 1 springs).
-    ClassicSprings,
     /// Windfoil `shader.wgsl` + `outline.wgsl` (`vs`, 5 bind-group entries).
     Windfoil { precompiled: bool },
 }
@@ -178,9 +176,10 @@ fn is_bypassed() -> bool {
     { false }
 }
 
-/// Runs `f` with the per-device pipeline cache bypassed on the current thread so throwaway or
-/// diverted renderers (such as web WebGPU async pipeline warming in `platform::web::pipelines`)
-/// neither read from nor populate the shared device cache.
+/// Runs `f` with the per-device pipeline cache bypassed on the current thread so throwaway,
+/// diverted, or link-deferred renderers (such as WebGPU async pipeline warming and WebGL2
+/// deferred `KHR_parallel_shader_compile` linking in `platform::web::pipelines`) neither read
+/// from nor populate the shared device cache.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn without_cache<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(usize);
@@ -203,8 +202,7 @@ pub(crate) fn without_cache<R>(f: impl FnOnce() -> R) -> R {
 pub(crate) struct CachedUber {
     pub bind_layout: wgpu::BindGroupLayout,
     pub layout: wgpu::PipelineLayout,
-    pub spring_layout: Option<wgpu::BindGroupLayout>,
-    pub shader: dxbc::Shaders,
+    pub shader: Option<dxbc::Shaders>,
     pub source: variant::Source,
 }
 
@@ -241,8 +239,20 @@ pub(crate) struct BackdropBlurBase {
 #[derive(Clone)]
 pub(crate) struct BackdropCompositeBase {
     pub composite_layout: wgpu::PipelineLayout,
-    pub composite: dxbc::Shaders,
+    pub composite: Option<dxbc::Shaders>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub composite_precompiled: bool,
+}
+
+/// Composite render pipelines for [`super::super::backdrop_blur`] on one target format.
+#[derive(Clone)]
+pub(crate) struct BackdropCompositePipelines {
+    /// Single-pass `SourceOver` composite for targets whose pixels are guaranteed opaque (`a == 1`).
+    pub source_over: wgpu::RenderPipeline,
+    /// Pass 1 for translucent targets: scales destination RGBA by `1 - cov` using a 1x1 white mask.
+    pub erase: wgpu::RenderPipeline,
+    /// Pass 2 for translucent targets: adds premultiplied `col * cov` onto the attenuated target.
+    pub add: wgpu::RenderPipeline,
 }
 
 /// Immutable bind-group layout, pipeline layout, and shader for `damaged::Blit`.
@@ -250,14 +260,22 @@ pub(crate) struct BackdropCompositeBase {
 pub(crate) struct DamageBlitBase {
     pub layout: wgpu::BindGroupLayout,
     pub pipeline_layout: wgpu::PipelineLayout,
-    pub module: wgpu::ShaderModule,
+    pub module: Option<wgpu::ShaderModule>,
+}
+
+/// Immutable bind-group layout, pipeline layout, and shader for `pass::blit::BackdropBlit`.
+#[derive(Clone)]
+pub(crate) struct BackdropBlitBase {
+    pub layout: wgpu::BindGroupLayout,
+    pub pipeline_layout: wgpu::PipelineLayout,
+    pub module: Option<wgpu::ShaderModule>,
 }
 
 /// Immutable pipeline layout and shader for `damaged::Clear`.
 #[derive(Clone)]
 pub(crate) struct DamageClearBase {
     pub pipeline_layout: wgpu::PipelineLayout,
-    pub module: wgpu::ShaderModule,
+    pub module: Option<wgpu::ShaderModule>,
 }
 
 /// Immutable bind-group layout, pipeline layout, and shaders for `surface_alpha::AlphaSurface`.
@@ -282,15 +300,13 @@ impl<K: PartialEq, V: Clone> BoundedList<K, V> {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
     }
 
-    fn insert(&mut self, key: K, value: V) {
+    fn insert(&mut self, key: K, value: V) -> Option<V> {
         if let Some(slot) = self.entries.iter_mut().find(|(k, _)| *k == key) {
-            slot.1 = value;
-            return;
+            return Some(std::mem::replace(&mut slot.1, value));
         }
-        if self.entries.len() >= MAX_PIPELINES_PER_FAMILY {
-            self.entries.remove(0);
-        }
+        let evicted = (self.entries.len() >= MAX_PIPELINES_PER_FAMILY).then(|| self.entries.remove(0).1);
         self.entries.push((key, value));
+        evicted
     }
 
     #[cfg(test)]
@@ -307,9 +323,11 @@ struct Store {
     #[cfg(target_os = "windows")]
     pinned: BoundedList<(wgpu::TextureFormat, bool), Vec<Option<wgpu::RenderPipeline>>>,
     layer_blur: BoundedList<(wgpu::TextureFormat, bool), layer_blur::Pipeline>,
-    backdrop_blur_base: BoundedList<bool, BackdropBlurBase>,
+    backdrop_blur_base: BoundedList<(wgpu::TextureFormat, bool), BackdropBlurBase>,
     backdrop_composite_base: BoundedList<(UberKey, bool), BackdropCompositeBase>,
-    backdrop_composite_pipelines: BoundedList<(UberKey, wgpu::TextureFormat, bool), wgpu::RenderPipeline>,
+    backdrop_composite_pipelines: BoundedList<(UberKey, wgpu::TextureFormat, bool), BackdropCompositePipelines>,
+    backdrop_blit_base: Option<BackdropBlitBase>,
+    backdrop_blit: BoundedList<wgpu::TextureFormat, wgpu::RenderPipeline>,
     #[cfg(not(target_arch = "wasm32"))]
     csd_corners_shader: Option<wgpu::ShaderModule>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -320,6 +338,8 @@ struct Store {
     damage_clear: BoundedList<wgpu::TextureFormat, wgpu::RenderPipeline>,
     surface_alpha_base: BoundedList<bool, SurfaceAlphaBase>,
     surface_alpha: BoundedList<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>,
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    disk_cache: Option<super::vulkan_cache::DeviceDiskCache>,
 }
 
 /// Declares the per-device pipeline cache's typed `get_*`/`put_*` accessors and keeps
@@ -348,7 +368,8 @@ macro_rules! cached_pipelines {
                 }
                 $(#[$list_meta])*
                 pub(crate) fn $put(&self, $($arg: $ty),*, value: $value) {
-                    self.write(|s| s.$field.insert(($($arg),*), value));
+                    let displaced = self.write(|s| s.$field.insert(($($arg),*), value));
+                    drop(displaced);
                 }
             )*
             $(
@@ -358,7 +379,8 @@ macro_rules! cached_pipelines {
                 }
                 $(#[$one_meta])*
                 pub(crate) fn $sput(&self, value: $svalue) {
-                    self.write(|s| s.$single = Some(value));
+                    let displaced = self.write(|s| s.$single.replace(value));
+                    drop(displaced);
                 }
             )*
         }
@@ -395,9 +417,10 @@ cached_pipelines! {
     #[cfg(target_os = "windows")]
     pinned: get_pinned / put_pinned (format: wgpu::TextureFormat, precompiled: bool) -> Vec<Option<wgpu::RenderPipeline>>;
     layer_blur: get_layer_blur / put_layer_blur (format: wgpu::TextureFormat, precompiled: bool) -> layer_blur::Pipeline;
-    backdrop_blur_base: get_backdrop_blur_base / put_backdrop_blur_base (precompiled: bool) -> BackdropBlurBase;
+    backdrop_blur_base: get_backdrop_blur_base / put_backdrop_blur_base (format: wgpu::TextureFormat, precompiled: bool) -> BackdropBlurBase;
     backdrop_composite_base: get_backdrop_composite_base / put_backdrop_composite_base (uber: UberKey, precompiled: bool) -> BackdropCompositeBase;
-    backdrop_composite_pipelines: get_backdrop_composite_pipeline / put_backdrop_composite_pipeline (uber: UberKey, format: wgpu::TextureFormat, precompiled: bool) -> wgpu::RenderPipeline;
+    backdrop_composite_pipelines: get_backdrop_composite_pipeline / put_backdrop_composite_pipeline (uber: UberKey, format: wgpu::TextureFormat, precompiled: bool) -> BackdropCompositePipelines;
+    backdrop_blit: get_backdrop_blit / put_backdrop_blit (format: wgpu::TextureFormat) -> wgpu::RenderPipeline;
     #[cfg(not(target_arch = "wasm32"))]
     csd_corners: get_csd_corners / put_csd_corners (format: wgpu::TextureFormat) -> wgpu::RenderPipeline;
     damage_blit: get_damage_blit / put_damage_blit (format: wgpu::TextureFormat) -> wgpu::RenderPipeline;
@@ -407,6 +430,7 @@ cached_pipelines! {
     =>
     #[cfg(not(target_arch = "wasm32"))]
     csd_corners_shader: get_csd_corners_shader / put_csd_corners_shader -> wgpu::ShaderModule;
+    backdrop_blit_base: get_backdrop_blit_base / put_backdrop_blit_base -> BackdropBlitBase;
     damage_blit_base: get_damage_blit_base / put_damage_blit_base -> DamageBlitBase;
     damage_clear_base: get_damage_clear_base / put_damage_clear_base -> DamageClearBase;
 }
@@ -530,6 +554,36 @@ impl DevicePipelineCache {
         drop(dropped);
     }
 
+    /// Refills the cached uber shader on an existing `CachedUber` entry, dropping any displaced
+    /// or uninserted handle outside `store`'s lock.
+    pub(crate) fn set_uber_shader(&self, key: UberKey, shader: dxbc::Shaders) {
+        let mut shader = Some(shader);
+        let displaced = self.write(|s| {
+            let (_, u) = s.ubers.entries.iter_mut().find(|(k, _)| *k == key)?;
+            u.shader.replace(shader.take()?)
+        });
+        drop((displaced, shader));
+    }
+
+    /// Releases retained `wgpu::ShaderModule` handles while keeping compiled `RenderPipeline`s and layouts.
+    /// Drops happen outside `store`'s lock so wgpu drop paths cannot invert lock order.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drop_shader_modules(&self) {
+        let mut dropped = Vec::new();
+        self.write(|s| {
+            let push = |out: &mut Vec<wgpu::ShaderModule>, sh: dxbc::Shaders| { out.push(sh.vertex); out.push(sh.fragment); };
+            for (_, u) in &mut s.ubers.entries { if let Some(sh) = u.shader.take() { push(&mut dropped, sh); } }
+            for (_, sh) in s.lcd_shaders.entries.drain(..) { push(&mut dropped, sh); }
+            for (_, b) in &mut s.backdrop_composite_base.entries { if let Some(sh) = b.composite.take() { push(&mut dropped, sh); } }
+            for (_, b) in &mut s.surface_alpha_base.entries { if let Some(sh) = b.shaders.take() { push(&mut dropped, sh); } }
+            if let Some(b) = &mut s.backdrop_blit_base && let Some(m) = b.module.take() { dropped.push(m); }
+            if let Some(b) = &mut s.damage_blit_base && let Some(m) = b.module.take() { dropped.push(m); }
+            if let Some(b) = &mut s.damage_clear_base && let Some(m) = b.module.take() { dropped.push(m); }
+            if let Some(m) = s.csd_corners_shader.take() { dropped.push(m); }
+        });
+        drop(dropped);
+    }
+
     fn read<R>(&self, f: impl FnOnce(&Store) -> R) -> Option<R> {
         if self.is_evicted() { return None; }
         #[cfg(not(target_arch = "wasm32"))]
@@ -540,14 +594,14 @@ impl DevicePipelineCache {
         Some(f(&guard))
     }
 
-    fn write(&self, f: impl FnOnce(&mut Store)) {
-        if self.is_evicted() { return; }
+    fn write<R>(&self, f: impl FnOnce(&mut Store) -> R) -> Option<R> {
+        if self.is_evicted() { return None; }
         #[cfg(not(target_arch = "wasm32"))]
         let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(target_arch = "wasm32")]
         let mut guard = self.store.borrow_mut();
-        if self.is_evicted() { return; }
-        f(&mut guard);
+        if self.is_evicted() { return None; }
+        Some(f(&mut guard))
     }
 
     #[cfg(test)]
@@ -575,10 +629,27 @@ pub(crate) struct DevicePipelineGuard {
 }
 
 impl DevicePipelineGuard {
-    pub(crate) fn register(device: &wgpu::Device) -> Self {
+    pub(crate) fn register(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Self {
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
+        let _ = adapter;
         let Some(id) = DeviceId::of(device) else {
             return Self { cache: CacheHandle::new(DevicePipelineCache::new(None)) };
         };
+        let existing = with_registry(|reg| {
+            reg.retain(|(_, w)| w.strong_count() > 0);
+            reg.iter()
+                .find(|(k, _)| *k == id)
+                .and_then(|(_, weak)| weak.upgrade())
+                .filter(|c| !c.is_evicted())
+                .inspect(|c| c.add_owner())
+        });
+        if let Some(cache) = existing {
+            return Self { cache };
+        }
+        // Open the persisted Vulkan `wgpu::PipelineCache` outside `REGISTRY` so disk I/O and
+        // `vkCreatePipelineCache` never contend with the global device-cache lock.
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        let mut disk_cache = super::vulkan_cache::DeviceDiskCache::open(adapter, device);
         let cache = with_registry(|reg| {
             reg.retain(|(_, w)| w.strong_count() > 0);
             if let Some((_, weak)) = reg.iter().find(|(k, _)| *k == id)
@@ -589,9 +660,16 @@ impl DevicePipelineGuard {
                 return existing;
             }
             let fresh = CacheHandle::new(DevicePipelineCache::new(Some(id)));
+            #[cfg(any(target_os = "android", target_os = "linux"))]
+            if let Some(dc) = disk_cache.take() {
+                let prev = fresh.write(|s| s.disk_cache.replace(dc));
+                drop(prev);
+            }
             reg.push((id, CacheHandle::downgrade(&fresh)));
             fresh
         });
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        drop(disk_cache);
         Self { cache }
     }
 
@@ -644,6 +722,66 @@ pub(crate) fn for_device(device: &wgpu::Device) -> Option<CacheHandle> {
             .and_then(|(_, weak)| weak.upgrade())
             .filter(|cache| !cache.is_evicted())
     })
+}
+
+/// Returns the device's Vulkan `wgpu::PipelineCache` handle on Android and Linux desktop (or
+/// `None` elsewhere or when `PIPELINE_CACHE` is unavailable).
+pub(crate) fn wgpu_pipeline_cache(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        for_device(device)?.read(|s| s.disk_cache.as_ref().map(|dc| dc.pipeline_cache())).flatten()
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    {
+        let _ = device;
+        None
+    }
+}
+
+/// Marks that a new render pipeline was created against `device`'s Vulkan `PipelineCache`.
+pub(crate) fn note_pipeline_compiled(device: &wgpu::Device) {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    if let Some(cache) = for_device(device) {
+        cache.read(|s| {
+            if let Some(dc) = &s.disk_cache {
+                dc.mark_dirty();
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    let _ = device;
+}
+
+/// Schedules a single-flight asynchronous save of `device`'s Vulkan `PipelineCache` when new
+/// pipelines have been compiled since the last save.
+pub(crate) fn flush_pipeline_cache_async(device: &wgpu::Device) {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    if let Some(cache) = for_device(device)
+        && let Some((key, coordinator)) = cache
+            .read(|s| {
+                s.disk_cache
+                    .as_ref()
+                    .filter(|dc| dc.has_pending())
+                    .map(|dc| dc.save_handle())
+            })
+            .flatten()
+    {
+        let weak = CacheHandle::downgrade(&cache);
+        drop(cache);
+        super::vulkan_cache::DeviceDiskCache::flush_async(key, coordinator, move || {
+            let strong = weak.upgrade()?;
+            if strong.is_evicted() {
+                return None;
+            }
+            let pc = strong
+                .read(|store| store.disk_cache.as_ref().map(|d| d.pipeline_cache()))
+                .flatten()?;
+            drop(strong);
+            pc.get_data()
+        });
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    let _ = device;
 }
 
 /// Test-only: whether `device` currently has an active entry in the global registry.

@@ -132,6 +132,7 @@ fn shipped_shaders_translate_to_valid_webgl2_glsl_es_300() {
         ("backdrop_composite.wgsl".into(), composite, Vec::new()),
         ("surface_alpha.wgsl".into(), surface_alpha::WGSL.into(), Vec::new()),
         ("damaged_blit.wgsl".into(), damaged::BLIT_WGSL.into(), Vec::new()),
+        ("backdrop_blit.wgsl".into(), pass::BACKDROP_BLIT_WGSL.into(), Vec::new()),
         ("video.wgsl".into(), video.into(), Vec::new()),
     ];
     for &kind in &variant::PINNED {
@@ -182,7 +183,6 @@ fn minified_wgsl_preserves_anchors_shrinks_sources_and_validates_for_webgl2() {
     let comp = minify(uber_wgsl::BACKDROP_COMPOSITE);
     let lblur = minify(uber_wgsl::LAYER_BLUR);
     let salpha = minify(uber_wgsl::SURFACE_ALPHA);
-    let springs = minify(crate::gpu::springs::SHADER);
 
     let raw_total = uber_wgsl::CLIP.len()
         + uber_wgsl::SHADER.len()
@@ -190,9 +190,8 @@ fn minified_wgsl_preserves_anchors_shrinks_sources_and_validates_for_webgl2() {
         + uber_wgsl::BACKDROP_BLUR.len()
         + uber_wgsl::BACKDROP_COMPOSITE.len()
         + uber_wgsl::LAYER_BLUR.len()
-        + uber_wgsl::SURFACE_ALPHA.len()
-        + crate::gpu::springs::SHADER.len();
-    let min_total = clip.len() + shader.len() + outline.len() + blur.len() + comp.len() + lblur.len() + salpha.len() + springs.len();
+        + uber_wgsl::SURFACE_ALPHA.len();
+    let min_total = clip.len() + shader.len() + outline.len() + blur.len() + comp.len() + lblur.len() + salpha.len();
     assert!(
         min_total < raw_total * 65 / 100,
         "minified WGSL ({min_total} B) must be at least 35% smaller than raw ({raw_total} B)"
@@ -205,7 +204,6 @@ fn minified_wgsl_preserves_anchors_shrinks_sources_and_validates_for_webgl2() {
         ("backdrop_composite", &comp),
         ("layer_blur", &lblur),
         ("surface_alpha", &salpha),
-        ("springs", &springs),
     ] {
         assert!(!src.contains("//"), "{name} must have no line comments left after minify");
         assert!(!src.contains("/*"), "{name} must have no block comments left after minify");
@@ -220,14 +218,6 @@ fn minified_wgsl_preserves_anchors_shrinks_sources_and_validates_for_webgl2() {
     assert_eq!(windfoil.matches(super::instance::shader_consts::PINNED_KIND_OFF_DECL).count(), 1);
     assert_eq!(windfoil.matches(super::instance::shader_consts::FS_ENTRY_DECL).count(), 1);
     assert_eq!(windfoil.matches(super::instance::shader_consts::OUTLINE_SUBPIXEL_OFF_DECL).count(), 1);
-
-    // Classic + GPU springs uses storage buffers (WebGPU/native, not WebGL2), so validate
-    // it with Naga's WGSL front-end and full validator.
-    let springs_src = format!("{classic}\n{springs}");
-    let springs_mod = naga::front::wgsl::parse_str(&springs_src).expect("parse minified classic+springs");
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-        .validate(&springs_mod)
-        .expect("validate minified classic+springs");
 
     #[allow(clippy::type_complexity)]
     let mut cases: Vec<(String, String, Vec<(&str, f64)>)> = vec![

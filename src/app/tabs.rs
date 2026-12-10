@@ -41,6 +41,10 @@ pub enum TabAction {
     Rename,
     /// Mute, or unmute a muted tab.
     Mute,
+    Pin,
+    /// A new workspace slot beside the focused one, showing this tab.
+    OpenInSplitRight,
+    OpenInSplitDown,
     /// One place toward the start of the session's tab order.
     MoveLeft,
     /// One place toward its end.
@@ -98,7 +102,7 @@ pub fn target_ring(window: &str, radius: f32) -> El {
 }
 
 impl Workspace {
-    fn tab_window(&self, target: &TabTarget) -> Option<&session::Window> {
+    pub(super) fn tab_window(&self, target: &TabTarget) -> Option<&session::Window> {
         let view = self
             .hosts
             .get(target.host)?
@@ -164,20 +168,26 @@ impl Workspace {
         self.current_tab(self.model().window()?.window_id.as_deref()?)
     }
 
-    /// The tab on screen and its place in the order, so the toolbar reveals it again after
-    /// it moves.
+    /// The toolbar element of the tab on screen (its pill or its pin) and its place in the
+    /// order, so the toolbar reveals it again after it moves.
     pub fn active_tab_place(&self) -> Option<(String, usize)> {
         let model = self.model();
         let view = model.view()?;
-        let id = model
-            .active_window_id(model.selected.as_deref()?)?
-            .to_owned();
+        let session = model.selected.as_deref()?;
+        let id = if self.slots.in_workspace() {
+            model.window()?.window_id.clone()?
+        } else {
+            model.active_window_id(session)?.to_owned()
+        };
+        if let Some(position) = self.shown_pin_index(self.active, session, &id) {
+            return Some((format!("pinned-tab:{position}"), position));
+        }
         let place = view
             .windows
             .iter()
             .position(|w| w.window_id.as_ref() == Some(&id))
             .unwrap_or(0);
-        Some((id, place))
+        Some((format!("tab:{id}"), place))
     }
 
     /// Next tab (`direction` 1) or previous tab (-1) in the session on screen, stopping at the
@@ -375,10 +385,11 @@ impl Workspace {
         }
     }
 
-    /// A tab's menu: Rename and Mute; Move left and right within its session, disabled at the
-    /// ends, and where the sidebar lists terminals by state, Move to Background or Move back;
-    /// New tab; then Close other tabs and Close, last. Mute is local, so it stays available on
-    /// an offline host.
+    /// A tab's menu: Rename and Mute; with multi-server workspaces on, Pin and Open in split
+    /// right or down; Move left and right within its session, disabled at the ends, and where
+    /// the sidebar lists terminals by state, Move to Background or Move back; New tab; then
+    /// Close other tabs and Close, last. Mute is local, so it stays available on an offline
+    /// host.
     pub fn tab_entries(&self, target: &TabTarget) -> Vec<Entry> {
         let connected = self.hosts[target.host].model.connected;
         let (place, count) = self
@@ -391,41 +402,65 @@ impl Workspace {
             ("Move left", "Move right")
         };
         let mut entries = Vec::new();
-        // Groups, safest first: the tab itself, its place, a new one, then what ends tabs.
+        // Groups, safest first: the tab itself, where else it can show, its place, a new
+        // one, then what ends tabs.
         let mut rows = vec![
             ("Rename tab…", TabAction::Rename, connected, 0),
             (self.mute_label(target), TabAction::Mute, count > 0, 0),
-            (left, TabAction::MoveLeft, connected && place > 0, 1),
+        ];
+        let multi = self.multi_server_enabled();
+        if multi {
+            let open = connected && self.slots.can_split();
+            rows.extend([
+                (self.pin_label(target), TabAction::Pin, count > 0, 0),
+                ("Open in split right", TabAction::OpenInSplitRight, open, 1),
+                ("Open in split down", TabAction::OpenInSplitDown, open, 1),
+            ]);
+        }
+        let after = u8::from(multi);
+        rows.extend([
+            (left, TabAction::MoveLeft, connected && place > 0, 1 + after),
             (
                 right,
                 TabAction::MoveRight,
                 connected && place + 1 < count,
-                1,
+                1 + after,
             ),
-            ("New tab", TabAction::New, connected, 2),
-            (
-                "Close other tabs…",
-                TabAction::CloseOthers,
-                connected && count > 1,
-                3,
-            ),
-            ("Close tab…", TabAction::Close, connected, 3),
-        ];
+        ]);
+        // After the moves within its session.
         if self.terminal_list() {
             let model = &self.hosts[target.host].model;
             let transfer = connected
                 && model
                     .protocol
                     .api_revision_at_least(TRANSFER_WINDOW_MIN_API_REVISION);
-            let row = if in_background(model, &target.session) {
+            rows.push(if in_background(model, &target.session) {
                 let back = self.return_session(target.host).is_some();
-                ("Move back", TabAction::MoveBack, transfer && back, 1)
+                (
+                    "Move back",
+                    TabAction::MoveBack,
+                    transfer && back,
+                    1 + after,
+                )
             } else {
-                ("Move to Background", TabAction::ToBackground, transfer, 1)
-            };
-            // After the moves within its session.
-            rows.insert(4, row);
+                (
+                    "Move to Background",
+                    TabAction::ToBackground,
+                    transfer,
+                    1 + after,
+                )
+            });
         }
+        rows.extend([
+            ("New tab", TabAction::New, connected, 2 + after),
+            (
+                "Close other tabs…",
+                TabAction::CloseOthers,
+                connected && count > 1,
+                3 + after,
+            ),
+            ("Close tab…", TabAction::Close, connected, 3 + after),
+        ]);
         for (label, action, enabled, section) in rows {
             // On screen, New tab is the toolbar's: it starts in the focused pane's directory.
             let intent = if action == TabAction::New && self.tab_on_screen(target) {
@@ -437,6 +472,22 @@ impl Workspace {
             entry.enabled = enabled && count > 0;
             entry.danger = matches!(action, TabAction::CloseOthers | TabAction::Close);
             entries.push(entry);
+            if multi && action == TabAction::OpenInSplitDown {
+                let visit = super::navigation::Visit {
+                    host: self.hosts[target.host].id,
+                    session: target.session.clone(),
+                    window: Some(target.window.clone()),
+                };
+                let mut add = Entry::new(
+                    "Add to workspace…",
+                    "",
+                    "",
+                    Intent::AddToWorkspaceMenu(visit),
+                )
+                .in_section(1);
+                add.enabled = connected && count > 0;
+                entries.push(add);
+            }
         }
         entries
     }
@@ -569,12 +620,14 @@ impl Workspace {
                 label: BACKGROUND.into(),
             }
         };
-        if self.tab_in_front(target.host, &target.session, &target.window)
-            && let Some(next) = self.row_after(&super::terminal_list::Row {
-                host: self.hosts[target.host].id,
-                session: target.session.clone(),
-                window: target.window.clone(),
-            })
+        let row = super::terminal_list::Row {
+            host: self.hosts[target.host].id,
+            session: target.session.clone(),
+            window: target.window.clone(),
+        };
+        // Only the terminal on screen hands the screen on; another workspace slot's stays.
+        if self.row_on_screen().as_ref() == Some(&row)
+            && let Some(next) = self.row_after(&row)
             && let Some(index) = self.host_index(next.host)
         {
             self.select_window(index, next.session, next.window, tx);
@@ -645,6 +698,20 @@ impl Workspace {
             TabAction::Mute => {
                 let muted = !self.tab_muted(target.host, &target.window);
                 self.set_tab_muted(&target, muted);
+            }
+            TabAction::Pin => self.toggle_pin(&target),
+            TabAction::OpenInSplitRight | TabAction::OpenInSplitDown => {
+                let axis = if action == TabAction::OpenInSplitRight {
+                    rex_rune::slots::SplitAxis::Horizontal
+                } else {
+                    rex_rune::slots::SplitAxis::Vertical
+                };
+                let visit = super::navigation::Visit {
+                    host: self.hosts[target.host].id,
+                    session: target.session.clone(),
+                    window: Some(target.window.clone()),
+                };
+                self.open_in_split(visit, axis, tx);
             }
             TabAction::MoveLeft | TabAction::MoveRight => {
                 let before = match action {

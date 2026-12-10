@@ -526,7 +526,10 @@ fn line_height_and_character_spacing_change_the_rows_and_columns_a_server_is_tol
         )
     };
     let plain = *resizes(&sent).last().expect("the pane's size");
-    assert_eq!(plain.3, 21);
+    // The natural row height at the saved size in points, converted to pixels.
+    let natural =
+        (rt.state.settings.font_size * crate::app::platform::fonts::PT_TO_PX * 1.4).ceil();
+    assert_eq!(plain.3, natural as u16);
     assert_eq!(plain, expected_resize(rt.state.metrics().cell));
 
     // +20%: four steps of the stepper.
@@ -534,16 +537,20 @@ fn line_height_and_character_spacing_change_the_rows_and_columns_a_server_is_tol
         tap(&mut rt, "line-height-larger");
     }
     assert_eq!(rt.state.settings.terminal.font.line_height, 20);
-    assert_eq!(rt.state.metrics().cell.1, 26.);
+    let tall_height = (natural * 1.2).ceil();
+    assert_eq!(rt.state.metrics().cell.1, tall_height);
     let told = resizes(&sent);
     assert_eq!(told.len(), 4, "one size for each step: {told:?}");
     let tall = told[3];
-    assert_eq!(tall.3, 26, "the cell's new height in points");
+    assert_eq!(
+        tall.3, tall_height as u16,
+        "the cell's new height in points"
+    );
     assert_eq!(tall, expected_resize(rt.state.metrics().cell));
     assert!(tall.1 < plain.1, "fewer rows: {plain:?} then {tall:?}");
     // The preview's three lines are three of the new rows.
     let sample = rect(&rt, "advanced-font-preview-sample");
-    assert!((sample[3] - 3. * 26.).abs() < 0.5, "{sample:?}");
+    assert!((sample[3] - 3. * tall_height).abs() < 0.5, "{sample:?}");
 
     // Two points of character spacing: wider cells, so fewer columns, and the same rows.
     tap(&mut rt, "char-spacing-larger");
@@ -555,9 +562,10 @@ fn line_height_and_character_spacing_change_the_rows_and_columns_a_server_is_tol
     assert_eq!((wide.1, wide.3), (tall.1, tall.3), "the same rows");
     let font = rt.state.settings.terminal.font.clone();
     assert_eq!(font.spacing, 2);
-    let before = term::metrics_for(15., &Typography::default()).cell.0;
-    let after = term::metrics_for(15., &font).cell.0;
-    assert!((after - before - 2.).abs() < 1e-3);
+    let size = rt.state.settings.font_size * crate::app::platform::fonts::PT_TO_PX;
+    let before = term::metrics_for(size, &Typography::default()).cell.0;
+    let after = term::metrics_for(size, &font).cell.0;
+    assert!((after - before - 2. * crate::app::platform::fonts::PT_TO_PX).abs() < 1e-3);
     assert!((pane[2] / after).floor() < (pane[2] / before).floor());
 
     // A step at the end of the range changes nothing and tells the server nothing.
@@ -592,9 +600,13 @@ fn a_pane_this_client_does_not_size_is_never_told_a_size() {
     settle(&mut rt);
     assert!(resizes(&sent).is_empty(), "another client owns its size");
     // It is drawn on the new grid all the same: its cursor is one of the new cells.
-    assert_eq!(rt.state.metrics().cell.1, 30.);
+    // +40% over the natural height at the saved size in points, in pixels.
+    let natural =
+        (rt.state.settings.font_size * crate::app::platform::fonts::PT_TO_PX * 1.4).ceil();
+    let height = (natural * 1.4).ceil();
+    assert_eq!(rt.state.metrics().cell.1, height);
     let cursor = rect(&rt, "gblock:a/cursor");
-    assert_eq!(cursor[3], 30., "{cursor:?} is a cell tall");
+    assert_eq!(cursor[3], height, "{cursor:?} is a cell tall");
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

@@ -314,6 +314,7 @@ async fn trust_with(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::ssh::fake_tool;
     use std::{fs, os::unix::fs::PermissionsExt};
 
     struct Fixture {
@@ -328,14 +329,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let home = dir.path();
             let script = |name: &str, body: &str| {
-                let path = home.join(name);
-                fs::write(
-                    &path,
-                    format!("#!/bin/sh\ncd '{}'\n{body}\n", home.display()),
+                fake_tool::write(
+                    &home.join(name),
+                    &format!("#!/bin/sh\ncd '{}'\n{body}\n", home.display()),
                 )
-                .unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-                path
             };
             let ssh = script(
                 "ssh",
@@ -536,18 +533,15 @@ esac"#,
         fs::write(f.dir.path().join("recognized"), "").unwrap();
         let sock_log = f.dir.path().join("sock.log");
         let args_log = f.dir.path().join("args.log");
-        let wrapped = f.dir.path().join("ssh-wrapped");
-        fs::write(
-            &wrapped,
-            format!(
+        let wrapped = fake_tool::write(
+            &f.dir.path().join("ssh-wrapped"),
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"${{SSH_AUTH_SOCK-UNSET}}\" >> '{}'\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
                 sock_log.display(),
                 args_log.display(),
                 f.ssh.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&wrapped, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let tools = Tools {
             ssh: wrapped.as_os_str(),
             keyscan: f.scan.as_os_str(),

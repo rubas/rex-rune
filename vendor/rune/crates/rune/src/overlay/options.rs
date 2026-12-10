@@ -1,6 +1,6 @@
 //! Placement and input policy for native overlays. Coordinates inside a display are points.
 
-use crate::{Align, OverlaySpec, ScreenEdge};
+use crate::{Align, Cx, El, ScreenEdge};
 
 #[path = "configured.rs"]
 mod configured;
@@ -73,7 +73,7 @@ pub enum OverlayPlacement {
     ///
     /// On Windows, `Rect` stays in full display coordinates for both placement and
     /// [`ContentSizing`](crate::ContentSizing) (unlike `Edge`, it does not clamp to
-    /// [`crate::Display::work_area`]); pass [`ConfiguredOverlay::max_size`] if a
+    /// [`crate::Display::work_area`]); pass [`OverlaySpec::max_size`] if a
     /// content-sized `Rect` overlay should stay within the work area.
     Rect { x: f32, y: f32, width: f32, height: f32 },
     /// Covers the entire selected display (including taskbar/menu-bar areas).
@@ -140,7 +140,6 @@ pub enum OverlayInput {
     All,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl OverlayInput {
     pub(crate) fn resolved(self, interactive: bool) -> Self {
         match self { Self::Legacy => if interactive { Self::All } else { Self::None }, other => other }
@@ -169,7 +168,7 @@ pub struct OverlayOptions {
     pub input: OverlayInput,
     /// Create and warm a hidden native host on the event thread at startup. Desktop hosts
     /// retain their window and GPU surface across hide/show (unless
-    /// `ConfiguredOverlay::release_gpu_when_hidden`); Wayland must recreate on hide.
+    /// `OverlaySpec::release_gpu_when_hidden`); Wayland must recreate on hide.
     /// macOS orders the panel in at alpha zero only for a scoped prewarm, then orders it out.
     /// Initial preparation settles the view, and a prewarmed overlay keeps its CPU glyph and icon
     /// masks across hides even with `release_gpu_when_hidden` or `release_gpu_after`. Later
@@ -218,7 +217,7 @@ impl Default for OverlayOptions {
     }
 }
 
-/// Wayland surface role requested by an overlay (`ConfiguredOverlay::wayland`).
+/// Wayland surface role requested by an overlay (`OverlaySpec::wayland`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WaylandSurface {
@@ -232,9 +231,26 @@ pub enum WaylandSurface {
     SessionLock,
 }
 
-/// Keeps existing exhaustive `OverlaySpec` literals source compatible.
-pub struct ConfiguredOverlay<T: 'static> {
-    pub spec: OverlaySpec<T>,
+/// Description and configuration for a standalone transparent overlay surface.
+///
+/// Construct with [`OverlaySpec::new`] and customize with chainable builder methods.
+#[non_exhaustive]
+pub struct OverlaySpec<T: 'static> {
+    /// The window title, or the layer-shell namespace on Wayland.
+    pub name: &'static str,
+    /// In points.
+    pub size: (f32, f32),
+    pub edge: ScreenEdge,
+    /// Distance from the edge, in points.
+    pub margin: f32,
+    /// Along the edge: centred, or at the start (left) or end (right) `inset` points in.
+    pub align: Align,
+    pub inset: f32,
+    /// Clicks reach the view (meeting capsule buttons); otherwise they pass through.
+    pub interactive: bool,
+    /// The overlay's view. Its root should have no fill: whatever it leaves clear stays
+    /// transparent.
+    pub view: fn(&T, &mut Cx<T>) -> El,
     pub options: OverlayOptions,
     pub on_key: Option<fn(&mut T, &crate::KeyEvent, &mut crate::Tx) -> bool>,
     pub on_created: Option<Box<dyn FnMut(OverlayCreated)>>,
@@ -254,6 +270,7 @@ pub struct ConfiguredOverlay<T: 'static> {
     pub(crate) window_backdrop: crate::WindowBackdrop,
     pub(crate) frame_latency: Option<u32>,
     pub(crate) wide_color: bool,
+    pub(crate) wide_color_blend: crate::WideColorBlend,
     pub(crate) vsync: bool,
     pub(crate) keyboard_dispatch: crate::KeyboardDispatch,
     pub(crate) pointer_dispatch: crate::PointerDispatch,
@@ -265,17 +282,52 @@ pub struct ConfiguredOverlay<T: 'static> {
     pub(crate) min_size: Option<(f32, f32)>,
     pub(crate) max_size: Option<(f32, f32)>,
     pub(crate) outside_namespace: Option<String>,
+    pub(crate) outside_all_outputs: bool,
+    pub(crate) outside_layer: Option<crate::WaylandLayer>,
+    pub(crate) outside_hole_frame: OutsideHoleFrame,
     pub(crate) on_outside_press: Option<fn(&mut T, crate::PointerButton, &mut crate::Tx)>,
     pub(crate) wayland_layer: crate::overlay::wayland_layer::WaylandLayerConfig,
     pub(crate) wayland_surface: WaylandSurface,
+    pub(crate) scenes: &'static [(&'static str, fn(&mut T))],
+}
+
+/// Coordinate frame for [`OutsideArea::holes`] on a Wayland layer-shell outside-press catcher.
+///
+/// Set via [`OverlaySpec::outside_hole_frame`] (default [`Self::Catcher`]).
+/// [`OutsideArea::bands`] always stay in the catcher surface's own frame either way, and
+/// [`OutsideArea::holes`] still apply only to the overlay's own output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OutsideHoleFrame {
+    /// Holes are measured from the catcher surface's top-left corner in compositor logical
+    /// output/window points (the default).
+    #[default]
+    Catcher,
+    /// Holes are measured from the overlay surface's own top-left corner in compositor logical
+    /// points and translated into the catcher's frame whenever both share the same layout box
+    /// (`exclusive_zone` `0` or `-1`: [`ExclusiveZone::Auto`](crate::ExclusiveZone::Auto),
+    /// [`ExclusiveZone::None`](crate::ExclusiveZone::None),
+    /// [`ExclusiveZone::Ignore`](crate::ExclusiveZone::Ignore), or
+    /// [`OverlayPlacement::FullScreen`]).
+    ///
+    /// Translated holes are clipped only to the catcher's bounds (not the overlay's own box), so
+    /// negative or extended rectangles can exclude adjacent controls beside a bottom- or
+    /// right-anchored card. Holes recompute automatically when the catcher resizes or the
+    /// overlay's placement, anchors, margins, or size change.
+    ///
+    /// Under [`ExclusiveZone::Reserve`](crate::ExclusiveZone::Reserve) (positive exclusive zone),
+    /// overlay-local holes are ignored while [`OutsideArea::bands`] still apply (logging once in
+    /// debug builds when non-empty holes are supplied).
+    Overlay,
 }
 
 /// Click-through areas left out of a Wayland layer-shell overlay's outside-press catcher.
 ///
-/// Both [`Self::holes`] and [`Self::bands`] are expressed in the **catcher surface's own frame**
-/// in compositor logical (output/window) points — not view points scaled by
-/// [`Cx::zoom`](crate::Cx::zoom). If you derive a hole or band from layout inside a zoomed view,
-/// multiply by that view's zoom factor first.
+/// By default both [`Self::holes`] and [`Self::bands`] are expressed in the **catcher surface's
+/// own frame** in compositor logical (output/window) points — not view points scaled by
+/// [`Cx::zoom`](crate::Cx::zoom). Use [`OverlaySpec::outside_hole_frame`] with
+/// [`OutsideHoleFrame::Overlay`] to supply [`Self::holes`] relative to the overlay surface's own
+/// top-left corner instead; [`Self::bands`] always stay in the catcher's frame. If you derive a
+/// hole or band from layout inside a zoomed view, multiply by that view's zoom factor first.
 ///
 /// The catcher's exclusive zone follows the owning overlay's resolved
 /// [`ExclusiveZone`](crate::ExclusiveZone):
@@ -294,16 +346,21 @@ pub struct ConfiguredOverlay<T: 'static> {
 /// place without recreating the surface.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OutsideArea {
-    /// Rectangles (`[x, y, width, height]` in catcher-local logical output/window points) left
-    /// click-through on the catcher surface (for example the overlay card). Each positive-area
-    /// rectangle is grown outward to whole points; non-finite or non-positive ones are ignored.
+    /// Rectangles (`[x, y, width, height]` in logical output/window points, relative to the
+    /// catcher surface by default or the overlay surface under [`OutsideHoleFrame::Overlay`]) left
+    /// click-through on the overlay's own output catcher (for example the overlay card). When
+    /// [`OverlaySpec::outside_all_outputs`] is `true`, holes apply only to the overlay's own
+    /// output. Each positive-area rectangle is grown outward to whole points and clipped to the
+    /// catcher's bounds; non-finite or non-positive ones are ignored.
     pub holes: Vec<[f32; 4]>,
     /// Edge strips in CSS `[top, right, bottom, left]` order (matching
     /// [`Cx::safe_area`](crate::Cx::safe_area) and [`El::border_sides`](crate::El::border_sides)),
     /// measured inward from each edge of the catcher's configured size in logical output/window
     /// points (for example an auto-hiding bar's reveal strip along the bottom or right edge of the
-    /// clear area). Each positive finite band is grown inward to whole points via `ceil` and
-    /// clamped to the catcher's configured size; non-finite or non-positive values are ignored.
+    /// clear area). When [`OverlaySpec::outside_all_outputs`] is `true`, bands apply to
+    /// every output's catcher. Each positive finite band is grown inward to whole points via
+    /// `ceil` and clamped to the catcher's configured size; non-finite or non-positive values are
+    /// ignored.
     pub bands: [f32; 4],
 }
 
@@ -351,7 +408,7 @@ pub struct OverlayCapabilities {
     /// [`KeyPolicy`]). `Unknown` until a surface exists; reading it binds nothing.
     pub shortcuts_inhibit: OverlaySupport,
     /// Whether this overlay can host a Wayland layer-shell outside-press catcher
-    /// (`ConfiguredOverlay::outside` + `OverlayHandle::set_outside`). `Supported` only for a
+    /// (`OverlaySpec::outside` + `OverlayHandle::set_outside`). `Supported` only for a
     /// Wayland layer-shell overlay built with `outside` when the compositor advertises
     /// `wp_viewporter` and either `wp_single_pixel_buffer_manager_v1` or `wl_shm` (probed on
     /// connect without binding); `Unsupported` elsewhere.

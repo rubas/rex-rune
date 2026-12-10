@@ -16,6 +16,9 @@ pub struct LocalTab {
     pub window_id: String,
     /// Last known position in `view.windows`, used for deterministic close fallback.
     pub index: usize,
+    /// Monotonic counter bumped only by [`HostModel::choose_tab`] (this client's own tab
+    /// request), never by [`HostModel::settle_tabs`] (initial pin or close recovery).
+    pub choice_seq: u64,
 }
 
 /// The tabs of `view` that have an id, in the server's order.
@@ -53,14 +56,25 @@ impl HostModel {
             .or(view.windows.first())
     }
 
-    /// The tab this client shows in the selected session.
+    /// The tab this client shows in the selected session: the foreground workspace slot's
+    /// own tab while one is set, else this client's tab there.
     pub fn window(&self) -> Option<&session::Window> {
-        self.window_of(self.selected.as_deref()?)
+        let session = self.selected.as_deref()?;
+        self.foreground_window
+            .as_deref()
+            .and_then(|id| self.window_in(session, Some(id)))
+            .or_else(|| self.window_of(session))
     }
 
     /// Whether `window` is the tab this client shows in `session`.
     pub fn is_active_window(&self, session: &str, window: &str) -> bool {
         self.active_window_id(session) == Some(window)
+    }
+
+    /// Monotonic sequence of explicit tab choices made by this client in `session`. Stays
+    /// unchanged across initial pinning and close-recovery fallbacks in [`Self::settle_tabs`].
+    pub fn active_tab_choice_seq(&self, session: &str) -> Option<u64> {
+        self.local_tabs.get(session).map(|tab| tab.choice_seq)
     }
 
     /// The session's active tab as the server last reported it, which another client may have
@@ -120,6 +134,7 @@ impl HostModel {
                 let tab = LocalTab {
                     window_id: id.to_owned(),
                     index,
+                    choice_seq: 0,
                 };
                 self.local_tabs.insert(selected.to_owned(), tab);
             }
@@ -132,11 +147,16 @@ impl HostModel {
         let Some(index) = self.views.get(session).and_then(|v| position(v, window)) else {
             return false;
         };
+        let choice_seq = self
+            .local_tabs
+            .get(session)
+            .map_or(1, |tab| tab.choice_seq.saturating_add(1));
         self.local_tabs.insert(
             session.to_owned(),
             LocalTab {
                 window_id: window.to_owned(),
                 index,
+                choice_seq,
             },
         );
         true

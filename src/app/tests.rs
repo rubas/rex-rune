@@ -20,6 +20,8 @@ mod compatibility_tests;
 mod copy_mode_tests;
 #[path = "directory_tests.rs"]
 mod directory_tests;
+#[path = "hot_path_bench_tests.rs"]
+mod hot_path_bench_tests;
 #[path = "ports_tests.rs"]
 mod ports_tests;
 #[path = "program_resume_tests.rs"]
@@ -38,6 +40,8 @@ mod focus_history_tests;
 mod font_settings_tests;
 #[path = "header_fading_tests.rs"]
 mod header_fading_tests;
+#[path = "host_filter_tests.rs"]
+mod host_filter_tests;
 #[path = "ime_tests.rs"]
 mod ime_tests;
 #[path = "independent_tab_tests.rs"]
@@ -84,8 +88,12 @@ mod settings_nav_tests;
 mod settings_tests;
 #[path = "shared_hosts_tests.rs"]
 mod shared_hosts_tests;
+#[path = "shortcut_cache_tests.rs"]
+mod shortcut_cache_tests;
 #[path = "shortcuts_page_tests.rs"]
 mod shortcuts_page_tests;
+#[path = "slots_tests.rs"]
+mod slots_tests;
 #[path = "sound_tests.rs"]
 mod sound_tests;
 #[path = "ssh_agent_tests.rs"]
@@ -100,6 +108,8 @@ mod tab_icon_tests;
 mod tab_number_tests;
 #[path = "tab_tests.rs"]
 mod tab_tests;
+#[path = "term_image_tests.rs"]
+mod term_image_tests;
 #[path = "terminal_settings_tests.rs"]
 mod terminal_settings_tests;
 #[path = "terminals_tests.rs"]
@@ -112,12 +122,18 @@ mod titles_tests;
 mod toolbar_reveal_tests;
 #[path = "updates_tests.rs"]
 mod updates_tests;
+#[path = "wheel_commit_tests.rs"]
+mod wheel_commit_tests;
 #[path = "window_controls_tests.rs"]
 mod window_controls_tests;
 #[path = "wiring_tests.rs"]
 mod wiring_tests;
+#[path = "working_word_tests.rs"]
+mod working_word_tests;
 #[path = "workspace_fixes_tests.rs"]
 mod workspace_fixes_tests;
+#[path = "workspaces_tests.rs"]
+mod workspaces_tests;
 use super::{
     panel::{Form, Intent, PanelKind, SessionAction},
     placeholder, view,
@@ -237,6 +253,7 @@ fn offline_launch(
             startup.push(ws.startup_session(index, explicit));
             ws.hosts.push(HostState {
                 id: HostId(index as u64),
+                worker_selected: None,
                 connection: HostConnection {
                     model: Default::default(),
                     commands: flume::unbounded().0,
@@ -4377,7 +4394,7 @@ fn files_dropped_on_a_pane_upload_there_and_focus_it() {
     let path = std::path::PathBuf::from("/tmp/a b.png");
     rt.drag_files(vec![path.clone()], Some(at));
     rt.frame(1. / 60.);
-    assert_eq!(rt.state.drop_hover.as_deref(), Some("block:c"));
+    assert_eq!(rt.state.drop_hover, Some(rt.state.term_key("block:c")));
     rt.drop_files(vec![path], Some(at));
     rt.frame(1. / 60.);
     assert_eq!(rt.state.drop_hover, None);

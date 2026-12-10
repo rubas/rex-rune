@@ -223,7 +223,10 @@ fn asymmetric_grid_mouse_wheel_cursor_links_selection_and_find_agree() {
     let grid = rect(&rt, "grid:block:a");
     assert_eq!(grid, [24., 84., 976., 614.], "under the lone pane's header");
     let cell = rt.state.metrics().cell;
-    assert_eq!(cell.1, 26.);
+    // The natural height at the saved size in points, converted to pixels, at +20%.
+    let natural =
+        (rt.state.settings.font_size * crate::app::platform::fonts::PT_TO_PX * 1.4).ceil();
+    assert_eq!(cell.1, (natural * 1.2).ceil());
     let key = rt.state.term_key("block:a");
     let t = &rt.state.terminals[&key];
     assert_eq!(t.index(2.5 * cell.0, 2.5 * cell.1, cell), 82);
@@ -404,7 +407,7 @@ fn compact_outline_overlays_foreign_background_without_changing_content() {
     ] {
         rt.update(|s, _| {
             s.settings.interface.highlight_active_pane = outline;
-            s.drop_hover = drop_hover.then(|| "block:b".into());
+            s.drop_hover = drop_hover.then(|| s.term_key("block:b"));
         });
         settle(&mut rt);
         let elements = rt.elements();

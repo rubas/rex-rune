@@ -4,8 +4,217 @@ use std::cell::RefCell;
 
 use super::*;
 
+type RestCallback = std::rc::Rc<dyn Fn(&dyn std::any::Any, u64)>;
+
+struct CompanionSlot {
+    value: std::rc::Rc<dyn std::any::Any>,
+    rest: Option<RestCallback>,
+}
+
+#[derive(Default)]
+struct CompanionInner {
+    slots: std::collections::HashMap<std::any::TypeId, CompanionSlot>,
+    commit_gen: std::cell::Cell<u64>,
+}
+
+#[derive(Default)]
+struct ThreadRuntimes {
+    /// Live runtime IDs on this thread that have committed since their last `rest()`.
+    active: std::collections::HashSet<u64>,
+    /// Most recent global `commit_generation()` recorded by each live committed runtime.
+    last_commit: std::collections::HashMap<u64, u64>,
+}
+
 thread_local! {
+    /// Thread-shared font-independent rest callbacks; fired only once every live runtime rests.
     static REST_HOOKS: RefCell<Vec<fn()>> = const { RefCell::new(Vec::new()) };
+    /// Scoped handle to the currently building runtime's per-runtime companion store.
+    static ACTIVE_COMPANION: RefCell<Option<std::rc::Rc<RefCell<CompanionInner>>>> = const { RefCell::new(None) };
+    /// Detached fallback store for standalone helper/unit-test calls outside any `Runtime` build.
+    static DETACHED_COMPANION: std::rc::Rc<RefCell<CompanionInner>> =
+        std::rc::Rc::new(RefCell::new(CompanionInner::default()));
+    /// Active/resting runtime membership and last commit stamps for thread-shared cache rest gating.
+    static THREAD_RUNTIMES: RefCell<ThreadRuntimes> = RefCell::new(ThreadRuntimes::default());
+}
+
+/// Restores the outer `ACTIVE_COMPANION` scope when a view build finishes or unwinds.
+#[must_use]
+pub(in crate::runtime) struct CompanionScope(Option<std::rc::Rc<RefCell<CompanionInner>>>);
+
+impl Drop for CompanionScope {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        ACTIVE_COMPANION
+            .try_with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    *slot = prev;
+                }
+            })
+            .ok();
+    }
+}
+
+/// Per-runtime type-indexed storage for companion crates (`rune-kit`, `rune-mermaid`).
+///
+/// Owned by `HostState` so normal field drop glue releases every slot when its `Runtime<S>`
+/// drops without implementing `Drop` on `RuntimeCore`.
+pub(in crate::runtime) struct CompanionStore {
+    runtime_id: u64,
+    inner: std::rc::Rc<RefCell<CompanionInner>>,
+}
+
+impl CompanionStore {
+    pub(in crate::runtime) fn new(runtime_id: u64) -> Self {
+        Self {
+            runtime_id,
+            inner: std::rc::Rc::new(RefCell::new(CompanionInner::default())),
+        }
+    }
+
+    pub(in crate::runtime) fn note_commit(&self, global_commit: u64) {
+        THREAD_RUNTIMES
+            .try_with(|tr| {
+                if let Ok(mut tr) = tr.try_borrow_mut() {
+                    tr.active.insert(self.runtime_id);
+                    tr.last_commit.insert(self.runtime_id, global_commit);
+                }
+            })
+            .ok();
+    }
+
+    pub(in crate::runtime) fn scope(&self, runtime_commit_gen: u64) -> CompanionScope {
+        self.inner.borrow().commit_gen.set(runtime_commit_gen);
+        let prev = ACTIVE_COMPANION
+            .try_with(|cell| cell.borrow_mut().replace(std::rc::Rc::clone(&self.inner)))
+            .ok()
+            .flatten();
+        CompanionScope(prev)
+    }
+
+    pub(in crate::runtime) fn rest(&mut self, runtime_commit_gen: u64) {
+        let callbacks: Vec<(std::rc::Rc<dyn std::any::Any>, RestCallback)> = {
+            let inner = self.inner.borrow();
+            inner.commit_gen.set(runtime_commit_gen);
+            inner
+                .slots
+                .values()
+                .filter_map(|s| {
+                    s.rest
+                        .as_ref()
+                        .map(|cb| (std::rc::Rc::clone(&s.value), std::rc::Rc::clone(cb)))
+                })
+                .collect()
+        };
+        for (value, cb) in callbacks {
+            cb(value.as_ref(), runtime_commit_gen);
+        }
+    }
+
+    pub(in crate::runtime) fn mark_at_rest(&self) -> bool {
+        THREAD_RUNTIMES
+            .try_with(|tr| {
+                if let Ok(mut tr) = tr.try_borrow_mut() {
+                    tr.active.remove(&self.runtime_id);
+                    tr.active.is_empty()
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false)
+    }
+}
+
+impl Drop for CompanionStore {
+    fn drop(&mut self) {
+        THREAD_RUNTIMES
+            .try_with(|tr| {
+                if let Ok(mut tr) = tr.try_borrow_mut() {
+                    tr.active.remove(&self.runtime_id);
+                    tr.last_commit.remove(&self.runtime_id);
+                }
+            })
+            .ok();
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.slots.clear();
+        }
+    }
+}
+
+fn current_companion() -> std::rc::Rc<RefCell<CompanionInner>> {
+    ACTIVE_COMPANION
+        .try_with(|cell| cell.borrow().clone())
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| DETACHED_COMPANION.with(std::rc::Rc::clone))
+}
+
+/// Returns the active runtime's per-runtime slot of type `T`, creating it with `init` on first
+/// access and registering an optional per-runtime `rest(slot, runtime_commit_gen)` callback.
+/// Outside a `Runtime` view build, uses a detached thread-local store so standalone builders and
+/// unit tests never touch any live `Runtime`.
+#[doc(hidden)]
+pub fn runtime_slot<T: 'static>(
+    init: impl FnOnce() -> T,
+    rest: Option<fn(&mut T, u64)>,
+) -> std::rc::Rc<RefCell<T>> {
+    let store = current_companion();
+    let tid = std::any::TypeId::of::<T>();
+    if let Some(existing) = store.borrow().slots.get(&tid).map(|s| std::rc::Rc::clone(&s.value))
+        && let Ok(typed) = existing.downcast::<RefCell<T>>()
+    {
+        return typed;
+    }
+    let created = std::rc::Rc::new(RefCell::new(init()));
+    let rest_cb: Option<RestCallback> = rest.map(|f| {
+        std::rc::Rc::new(move |any: &dyn std::any::Any, commit_gen: u64| {
+            if let Some(cell) = any.downcast_ref::<RefCell<T>>()
+                && let Ok(mut guard) = cell.try_borrow_mut()
+            {
+                f(&mut guard, commit_gen);
+            }
+        }) as RestCallback
+    });
+    let mut guard = store.borrow_mut();
+    let entry = guard.slots.entry(tid).or_insert_with(|| CompanionSlot {
+        value: std::rc::Rc::clone(&created) as std::rc::Rc<dyn std::any::Any>,
+        rest: rest_cb,
+    });
+    std::rc::Rc::clone(&entry.value)
+        .downcast::<RefCell<T>>()
+        .unwrap_or(created)
+}
+
+/// Returns the active building runtime's own 1-based commit generation, or
+/// [`commit_generation`] when called outside a `Runtime` view build.
+#[doc(hidden)]
+pub fn runtime_commit_generation() -> u64 {
+    ACTIVE_COMPANION
+        .try_with(|cell| cell.borrow().as_ref().map(|s| s.borrow().commit_gen.get()))
+        .ok()
+        .flatten()
+        .unwrap_or_else(commit_generation)
+}
+
+/// Whether global `commit` matches the most recent commit of any live runtime on this thread
+/// (falling back to `commit == commit_generation()` when no committed runtime is live).
+#[doc(hidden)]
+pub fn is_live_commit(commit: u64) -> bool {
+    if commit == 0 {
+        return false;
+    }
+    THREAD_RUNTIMES
+        .try_with(|tr| {
+            tr.try_borrow().ok().map(|tr| {
+                if tr.last_commit.is_empty() {
+                    commit == commit_generation()
+                } else {
+                    tr.last_commit.values().any(|&c| c == commit)
+                }
+            })
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| commit == commit_generation())
 }
 
 /// Registers a thread-local cache rest callback (for companion crates such as `rune-kit`).
@@ -62,23 +271,49 @@ pub(in crate::runtime) fn shrink_set<K: Eq + std::hash::Hash, S: std::hash::Buil
     }
 }
 
+impl paint_state::PaintState {
+    /// Syncs `rune.runtime.paint` (`RuntimeCore.instances`/`marks` + `PaintKeep` swap arenas).
+    #[inline]
+    pub(in crate::runtime) fn sync_paint_gauge(&mut self, inst_cap: usize, marks_cap: usize) {
+        if procwatch::gauges_enabled() {
+            let bytes = inst_cap * size_of::<Instance>()
+                + marks_cap * size_of::<u32>()
+                + self.keep.retained_bytes();
+            self.paint_gauge.set(bytes);
+        }
+    }
+}
+
 impl types::TreeState {
-    pub(super) fn rest(&mut self) {
+    pub(super) fn rest(&mut self, idle_rest: bool) {
         let live = self.nodes.len();
+        let input_fresh = self.fresh_input_indices().is_some();
         shrink_vec(&mut self.nodes, 64);
-        // Keep spare_nodes large enough to ping-pong the current tree without reallocating on
-        // the next commit, while releasing excess capacity from an earlier large view.
-        self.spare_nodes.clear();
-        let spare_cap = live.max(64);
-        if self.spare_nodes.capacity() > spare_cap.saturating_mul(2) {
-            self.spare_nodes.shrink_to(spare_cap);
+        // On periodic active trims keep spare_nodes large enough to ping-pong the current tree
+        // without reallocating on the next commit; on true idle rest release it completely.
+        if idle_rest {
+            self.spare_nodes = Vec::new();
+        } else {
+            self.spare_nodes.clear();
+            let spare_cap = live.max(64);
+            if self.spare_nodes.capacity() > spare_cap.saturating_mul(2) {
+                self.spare_nodes.shrink_to(spare_cap);
+            }
         }
         self.node_index.rest(&self.nodes);
         shrink_vec(&mut self.built_ids, 64);
         shrink_map(&mut self.path_ids, 64);
         shrink_vec(&mut self.aspect_snap, 16);
+        self.exit_mask.rest(live);
+        shrink_vec(&mut self.versioned_shape_nodes, 16);
+        self.input_indices.rest();
+        if input_fresh {
+            let nodes_gen = self.nodes_gen();
+            self.input_indices.mark_fresh(nodes_gen, &self.nodes);
+        }
         self.key_index.rest();
         self.lists.rest();
+        self.sync_nodes_gauge();
     }
 }
 
@@ -90,6 +325,8 @@ impl hit::HitState {
         shrink_vec(&mut self.overlay_hits, 32);
         shrink_vec(&mut self.help_hits, 32);
         shrink_vec(&mut self.drop_hits, 32);
+        self.clear_disabled_cursor_cache();
+        self.clear_grids();
     }
 }
 
@@ -98,13 +335,15 @@ impl requests::ScrollTables {
         shrink_vec(&mut self.stuck, 32);
         shrink_vec(&mut self.sticky_frame, 32);
         shrink_vec(&mut self.sticky_bands, 32);
+        shrink_map(&mut self.fold_sections, 16);
         shrink_map(&mut self.scrolls, 16);
+        self.requests.rest();
     }
 }
 
 fn node_has_pixels(n: &Node) -> bool {
     n.vis.cold.get().is_some_and(|v| v.pixels.is_some() || v.image_menu.is_some())
-        || n.text.as_ref().is_some_and(|t| t.cold.pills.iter().any(crate::text::PillChip::has_image))
+        || n.text().is_some_and(|t| t.cold.pills.iter().any(crate::text::PillChip::has_image))
         || n.input.as_ref().is_some_and(|i| i.has_pixel_closures())
 }
 
@@ -143,8 +382,8 @@ impl RuntimeCore {
                     vis.pixels = None;
                     vis.image_menu = None;
                 }
-                if node.text.as_ref().is_some_and(|t| t.cold.pills.iter().any(crate::text::PillChip::has_image))
-                    && let Some(text) = node.text.as_mut()
+                if node.text().is_some_and(|t| t.cold.pills.iter().any(crate::text::PillChip::has_image))
+                    && let Some(text) = node.text_mut()
                     && let Some(cold) = text.cold.get_mut_if_some()
                 {
                     for pill in &mut cold.pills {
@@ -154,7 +393,7 @@ impl RuntimeCore {
                         }
                     }
                 }
-                if let Some(input) = node.input.as_mut() {
+                if let Some(input) = node.input_mut() {
                     input.clear_pixel_closures();
                 }
             }
@@ -173,6 +412,7 @@ impl RuntimeCore {
             dropped = true;
         }
         if dropped || has_memo_pixels {
+            self.paint.fast.invalidate_idle();
             self.commit.dirty = true;
         }
     }
@@ -182,10 +422,56 @@ impl RuntimeCore {
     /// The next visible frame places what it draws again.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn drop_hidden_masks(&mut self) {
+        self.paint.fast.invalidate_idle();
         self.motion.clear_flights();
         self.text.release_masks();
         self.paint.text_quads.clear();
         self.paint.gradient_glyphs.clear();
+    }
+
+    fn shrink_frame_tables(&mut self, idle_rest: bool) {
+        let live_nodes = self.tree.nodes.len();
+        let live_inst = self.instances.len();
+        shrink_vec(&mut self.instances, live_inst.max(128));
+        shrink_vec(&mut self.marks, live_inst.max(128));
+        shrink_vec(&mut self.surfaces, 16);
+        self.hit.rest(live_nodes);
+        if let Some(scope) = self.kbd.modal_scope.as_mut() {
+            scope.rest();
+        }
+        self.scroll.rest();
+        self.paint.rest(live_nodes, live_inst, idle_rest, &self.tree);
+        self.paint.sync_paint_gauge(self.instances.capacity(), self.marks.capacity());
+        self.pointer.rest();
+        self.edit.rest();
+        self.frame.rest();
+        shrink_vec(&mut self.events, 32);
+        self.scene.shrink_to_live();
+        if let Some(a11y) = self.host.a11y_mut() {
+            a11y.rest();
+        }
+    }
+
+    /// Periodic soft trim during sustained continuous drawing (`RestEffect::TrimUnused`): releases
+    /// stale text layouts (keeping the last commit and every layout or elision still held by a
+    /// live node), unshown image atlas slots and empty pages (preserving `shown` slots, deferred
+    /// rects, live shelf row heights, and shared animated decoders), orphaned path IDs, oversized
+    /// node/commit/paint/motion/a11y scratch capacity (with 2x live headroom), and dormant scene
+    /// slots (when no spring, exit, or travel is running). Keeps in-grace cold memos and parked
+    /// virtual lists warm, skips companion thread-local rest hooks (which clear caches globally
+    /// across windows/overlays), rewind-tape compaction, and `App::on_rest`, never disturbs
+    /// active loops or springs, and never marks the view dirty.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn trim_unused(&mut self) {
+        // Release `spare_nodes` before trimming text/images so stale `Rc<Layout>` references from
+        // prior commits drop their strong counts on this pass.
+        self.prune_path_ids();
+        self.tree.rest(false);
+        self.commit.trim_unused();
+        self.text.trim_unused();
+        self.images.trim_unused();
+        self.motion.rest(&self.tree.node_index);
+        self.shrink_frame_tables(false);
     }
 
     /// Releases cached layouts, dormant scene slots, spare node/paint/memo capacity and companion
@@ -193,29 +479,21 @@ impl RuntimeCore {
     /// overlay rests (`window::rest`). Callers resting an unseen/hidden surface call
     /// [`Self::drop_images`] first so retained `Pixels` references and CPU image atlas pages go too.
     pub(crate) fn rest(&mut self) {
+        self.prune_path_ids();
+        self.tree.rest(true);
+        self.commit.rest();
         self.text.rest();
         self.images.rest();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(rewind) = self.motion.rewind() {
             rewind.rest();
         }
-        self.prune_path_ids();
-        self.tree.rest();
-        self.commit.rest();
         self.motion.rest(&self.tree.node_index);
-        let live_nodes = self.tree.nodes.len();
-        let live_inst = self.instances.len();
-        shrink_vec(&mut self.instances, live_inst.max(128));
-        shrink_vec(&mut self.marks, live_inst.max(128));
-        shrink_vec(&mut self.surfaces, 16);
-        self.hit.rest(live_nodes);
-        self.scroll.rest();
-        self.paint.rest(live_nodes, live_inst, &self.tree);
-        self.scene.shrink_to_live();
-        if let Some(a11y) = self.host.a11y_mut() {
-            a11y.rest();
+        self.shrink_frame_tables(true);
+        self.host.companion.rest(self.commit.commits);
+        if self.host.companion.mark_at_rest() {
+            run_thread_rest_hooks();
         }
-        run_thread_rest_hooks();
     }
 }
 

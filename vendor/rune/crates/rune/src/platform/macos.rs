@@ -12,8 +12,10 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 pub mod appearance;
 pub(crate) mod aspect_ratio;
 pub(crate) mod cursor;
+pub(crate) mod display_link_recovery;
 pub(crate) mod document;
 pub(crate) mod drop;
+pub(crate) mod edr;
 mod geometry;
 pub(crate) mod haptics;
 mod hold;
@@ -26,17 +28,19 @@ mod pointer;
 pub(crate) mod presence;
 mod presentation;
 pub(crate) mod restorable_state;
+pub(crate) mod services;
 mod surface;
+pub(crate) mod tabbing;
 pub(crate) mod traffic_lights;
 pub(crate) mod window_shape;
 
-pub(crate) use geometry::{backing_scale, content_origin, current_outer_size, display_bounds, display_wide_color, display_work_area, outer_size, overlay_rect, overlay_screen_area, place_window, pointer_display, screen_bounds, set_outer_frame, set_window_frame, window_geometry};
+pub(crate) use geometry::{backing_scale, content_origin, content_rect_for_outer, current_outer_size, display_bounds, display_wide_color, display_work_area, outer_rect_for_content, outer_size, overlay_rect, overlay_screen_area, place_window, pointer_display, screen_bounds, set_outer_frame, set_window_frame, visible_area_for_rect, window_geometry};
 pub(crate) use aspect_ratio::AspectRatio;
 pub(crate) use pointer::PointerState;
 pub(crate) use presentation::Prewarm;
 #[cfg(test)]
 pub(crate) use surface::layer_occluded;
-pub(crate) use surface::{PresumeShown, disable_layer_actions, flush_while_launching, has_metal_device, launching, pin_contents, pin_contents_top_left, present_with_transaction, set_contents_gravity, set_drawable_size, set_layer_contents_gravity, surface_occluded, sync_contents_scale, window_occluded};
+pub(crate) use surface::{PresumeShown, apply_wide_color_layer, disable_layer_actions, flush_while_launching, has_metal_device, launching, pin_contents, pin_contents_top_left, present_with_transaction, set_contents_gravity, set_drawable_size, set_layer_contents_gravity, surface_occluded, sync_contents_scale, window_occluded};
 use geometry::{overlay_rect_on, overlay_rect_on_sized, screen_id};
 use pointer::MouseMonitors;
 use presence::Presence;
@@ -274,6 +278,7 @@ fn configure_native(window: &NSWindow, options: &crate::MacWindowOptions, wide_c
     if options.document_edited {
         document::apply_document_edited(window, true);
     }
+    tabbing::apply_options(window, options);
 }
 
 /// `sharingType` none keeps the window out of captures; read-only lets recorders see it.
@@ -316,6 +321,7 @@ pub(crate) fn is_visible(window: &winit::window::Window) -> bool {
 /// Sets `NSWindow.alphaValue` on `window` (or its adopting `NSPanel`). Returns `false` when
 /// `window` has no native `NSWindow`.
 pub(crate) fn set_alpha(window: &winit::window::Window, alpha: f64) -> bool {
+    let Some(_mtm) = MainThreadMarker::new() else { return false };
     let Some(w) = ns_window(window) else { return false };
     w.setAlphaValue(alpha);
     true

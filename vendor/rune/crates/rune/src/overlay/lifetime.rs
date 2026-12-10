@@ -63,7 +63,7 @@ pub(super) fn resolve_wayland_output(
 }
 
 impl OverlayCore {
-    /// An overlay that fits its content (`ConfiguredOverlay::fit_content_height`) about to
+    /// An overlay that fits its content (`OverlaySpec::fit_content_height`) about to
     /// show: when its state, input or width changed since its last commit, or it has none,
     /// measures its content at its width and takes that height, so the first frame shown
     /// draws at it. It measures without committing: the first visible frame builds as any
@@ -78,7 +78,9 @@ impl OverlayCore {
     /// hidden (or had no native handle yet) and so missed redraws or `WM_SETTINGCHANGE` broadcasts.
     pub(super) fn refresh_preferences_for_show(&mut self, rt: &mut RuntimeCore) {
         let was_dirty = rt.stale();
-        rt.set_system_dark(crate::platform::preferences::dark().unwrap_or(self.dark));
+        let dark = crate::platform::preferences::reread_dark().unwrap_or(self.dark);
+        self.dark = dark;
+        rt.set_system_dark(dark);
         crate::input::host_events::refresh_accessibility_preferences(rt);
         if !was_dirty && rt.stale() {
             self.dirty = true;
@@ -265,7 +267,7 @@ impl OverlayCore {
         }
     }
 
-    /// Updates availability via atomic swap and invokes `ConfiguredOverlay::on_availability`
+    /// Updates availability via atomic swap and invokes `OverlaySpec::on_availability`
     /// only when the value actually changed.
     pub(super) fn set_availability_notify(&mut self, app: &mut dyn OverlayApp, a: Availability) -> bool {
         let next = Self::availability_code(a);
@@ -282,7 +284,7 @@ impl OverlayCore {
     }
 
     /// Marks the overlay `Unavailable` and keeps why, for `OverlayHandle::failure`, then fires
-    /// `ConfiguredOverlay::on_availability` when availability changed.
+    /// `OverlaySpec::on_availability` when availability changed.
     pub(super) fn fail(&mut self, app: &mut dyn OverlayApp, reason: String) {
         self.reset_frame_hold();
         eprintln!("rune: overlay {} can't show: {reason}", self.name);
@@ -471,16 +473,17 @@ impl OverlayCore {
     pub(super) fn rest_step(&mut self, app: &mut dyn OverlayApp, event: crate::window::RestEvent, now: Instant) {
         for effect in crate::window::rest::step(&mut self.rest, event) {
             match effect {
-                crate::window::RestEffect::TrimUnused => self.trim_unused(app, now),
+                crate::window::RestEffect::TrimUnused => self.trim_unused(app),
                 crate::window::RestEffect::GiveBackUnused => self.give_back(app, false, now),
                 crate::window::RestEffect::GiveBackAll => self.give_back(app, true, now),
             }
         }
     }
 
-    fn trim_unused(&mut self, app: &mut dyn OverlayApp, now: Instant) {
+    fn trim_unused(&mut self, app: &mut dyn OverlayApp) {
+        app.rt_mut().trim_unused();
         if let (Some(gpu), Some(renderer)) = (&self.gpu, &mut self.renderer) {
-            self.retire.give_back(gpu, renderer, app.rt_mut(), false, now);
+            self.retire.trim_unused(gpu, renderer, app.rt_mut());
         }
         crate::window::rest::maybe_trim_heap();
     }

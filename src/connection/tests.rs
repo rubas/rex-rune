@@ -52,6 +52,8 @@ mod title_wake_tests;
 mod undo_close_tests;
 #[path = "verb_tests.rs"]
 mod verb_tests;
+#[path = "visible_windows_tests.rs"]
+mod visible_windows_tests;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
@@ -3622,8 +3624,7 @@ async fn event_dropped_recovers_session_list_keymap_and_hosts() {
         )
         .await;
 
-        // 1. Session-scoped event_dropped -> refreshes view, downgrades live status records,
-        //    and re-reads b1 metadata.
+        // 1. Session-scoped event_dropped -> refreshes view and re-reads b1 status and metadata.
         send(
             &mut ws,
             json!({
@@ -4607,4 +4608,45 @@ async fn list_syncs_cached_view_label_when_buffered_label_drop_is_suppressed_by_
         .await
         .unwrap()
         .unwrap();
+}
+
+#[test]
+fn a_finished_synchronized_update_publishes_at_once_within_a_floor() {
+    let floor = super::SYNC_END_PUBLISH_MIN;
+    assert_eq!(floor, Duration::from_millis(4));
+    // A finished update with nothing queued and a stale last frame draws now.
+    assert!(sync_end_due(true, true, true, floor));
+    assert!(sync_end_due(true, true, true, Duration::from_millis(16)));
+    assert!(
+        !sync_end_due(true, true, true, floor - Duration::from_millis(1)),
+        "a program spamming finished updates is bounded by the floor"
+    );
+    // An update that has not ended keeps the last frame, whatever the clock says.
+    assert!(!sync_end_due(false, true, true, Duration::from_secs(1)));
+    // Locally queued input and a clean terminal both wait for the tick.
+    assert!(!sync_end_due(true, false, true, Duration::from_secs(1)));
+    assert!(!sync_end_due(true, true, false, Duration::from_secs(1)));
+}
+
+#[test]
+fn sync_hold_tracker_stops_drain_when_first_or_burst_chunk_ends_update() {
+    // Already held before the first chunk: `?2026l` in chunk 1 ends the hold at once,
+    // so the worker stops before draining a queued `?2026h` for the next frame.
+    let mut held = true;
+    assert!(super::advance_sync_hold(&mut held, false));
+    assert!(!held);
+
+    // Unheld before the burst: chunk 1 starts `?2026h`, chunk 2 ends `?2026l`.
+    // The tracker observes the transition mid-burst instead of missing it.
+    let mut held = false;
+    assert!(!super::advance_sync_hold(&mut held, true));
+    assert!(held);
+    assert!(!super::advance_sync_hold(&mut held, true));
+    assert!(held);
+    assert!(super::advance_sync_hold(&mut held, false));
+    assert!(!held);
+
+    // Steady unheld chunks never report a finished synchronized update.
+    assert!(!super::advance_sync_hold(&mut held, false));
+    assert!(!held);
 }

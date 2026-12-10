@@ -84,14 +84,11 @@ fn header_fading_matrix_changes_only_names_and_enabled_icons() {
                 }
                 if header == PaneHeader::OnHover {
                     // The existing delayed-hover path is covered by pane_header_tests.
-                    ws.header_reveal.hover = Some(
-                        if tab == "single" {
-                            "block:a"
-                        } else {
-                            "block:b"
-                        }
-                        .into(),
-                    );
+                    ws.header_reveal.hover = Some(ws.term_key(if tab == "single" {
+                        "block:a"
+                    } else {
+                        "block:b"
+                    }));
                 }
                 let blocks: &[&str] = if tab == "single" {
                     &["block:a"]

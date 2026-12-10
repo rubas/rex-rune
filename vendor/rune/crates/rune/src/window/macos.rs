@@ -70,7 +70,6 @@ mod live {
     use crate::window::chrome::{mac, sync_platform_core};
     use crate::window::handle::native_window_number;
     use crate::window::host::Host;
-    use crate::window::host::stepping::FrameMove;
     use crate::window::state::{FirstFrame, RestEvent, rest};
     use crate::window::surface::{
         Backoff, BackoffEvent, FRAME_LATENCY, HiddenDrawable, HiddenPace, LaunchDrawables,
@@ -245,6 +244,13 @@ mod live {
             } else {
                 native::Prime::Steady
             };
+            let materials = crate::system_material::macos::Materials::new();
+            let native_views = {
+                let nv = crate::native_view::macos::NativeViews::new(materials.present_flag());
+                let handle = self.native_handle.clone();
+                nv.set_wake(std::rc::Rc::new(move || handle.send(WakeEvent::App)));
+                nv
+            };
             let native = Native {
                 // CPU windows pace animations with timer backoff rather than CVDisplayLink.
                 pacing: None,
@@ -253,15 +259,19 @@ mod live {
                 shadow: None,
                 aspect_ratio: crate::platform::macos::AspectRatio::new(&window, self.aspect_ratio),
                 panel,
-                materials: crate::system_material::macos::Materials::new(),
+                materials,
+                native_views,
                 help: Default::default(),
+                cursor_sync: Default::default(),
                 full_screen,
+                edr_observer: None,
                 fn_key,
                 media_keys,
                 prime,
                 launch_display: crate::window::surface::LaunchDisplay::Settled,
                 launch_drawables: LaunchDrawables::Steady,
                 hidden_drawable: HiddenDrawable::Full,
+                copy_src: crate::window::MetalCopySrc::FramebufferOnly,
                 mode: SurfaceMode::Cpu(cpu),
                 _spot: crate::platform::macos::traffic_lights::Spot::new(&window),
                 _drop: drop_target,
@@ -293,6 +303,7 @@ mod live {
             });
             self.sync_window_backdrop(false);
             self.sync_keep_awake();
+            self.sync_window_opacity_on_create();
             self.apply_placement(event_loop);
             if visible
                 && let Some(w) = &mut self.win
@@ -412,7 +423,9 @@ mod live {
             self.host.frame_reports.latch_input();
             let now = crate::time::now();
             self.now = Some(now);
+            let _ = self.host.flush_edr_for_frame();
             let (animating, dt) = self.host.app.clock_advance(&mut self.host.clock, now, self.hidden);
+            self.host.ensure_edr_observer();
             let _ = self.host.app.rt_mut().take_hold_frame();
             crate::marks::mark_once(&FIRST_LAYOUT, "frame.first.layout");
             StepInfo {
@@ -449,6 +462,7 @@ mod live {
             let Some(l) = self.host.win.as_mut() else { return RenderPrep::Abort };
             let (width, height) = (l.config.width, l.config.height);
             let scale = l.window.scale_factor();
+            let first_frame = !l.first_frame.ready();
             let rt = self.host.app.rt_mut();
             let Some(cpu) = l.native.mode.cpu() else { return RenderPrep::Abort };
             cpu.frames.set_scale(scale);
@@ -507,31 +521,51 @@ mod live {
                     RenderPrep::Ready(Some(painted.rects))
                 }
                 Err(why) => {
-                    if CpuFirst::macos_degraded_paint(why)
-                        && let Ok(painted) = painter.paint(
-                            &scene.degraded(true),
+                    let mut report_why = why;
+                    let mut cause_idx = scene.needs_gpu_cause().and_then(|(_, idx)| idx);
+                    if CpuFirst::macos_degraded_paint(why) {
+                        let degraded_scene = scene.degraded(true);
+                        match painter.paint(
+                            &degraded_scene,
                             &mut Target::with_stride(&mut *canvas.bytes, width, height, stride),
-                        )
-                    {
-                        crate::marks::mark_once(&DEGRADED_PAINT, "cpu_first.degraded_paint");
-                        let captures = rt.take_frame_captures();
-                        if !captures.is_empty() {
-                            crate::frame::capture::capture_cpu_buffer(
-                                canvas.bytes,
-                                (width, height),
-                                stride,
-                                rt.env.scale,
-                                captures,
-                                &mut |id, res| self.host.frame_capture.send(id, res),
-                            );
+                        ) {
+                            Ok(painted) => {
+                                drop(degraded_scene);
+                                crate::marks::mark_once(&DEGRADED_PAINT, "cpu_first.degraded_paint");
+                                let captures = rt.take_frame_captures();
+                                if !captures.is_empty() {
+                                    crate::frame::capture::capture_cpu_buffer(
+                                        canvas.bytes,
+                                        (width, height),
+                                        stride,
+                                        rt.env.scale,
+                                        captures,
+                                        &mut |id, res| self.host.frame_capture.send(id, res),
+                                    );
+                                }
+                                crate::marks::mark_once(&FIRST_PAINT, "frame.first.painted");
+                                if !kept {
+                                    self.owed = true;
+                                }
+                                return RenderPrep::Ready(Some(painted.rects));
+                            }
+                            Err(non_degradable) => {
+                                report_why = non_degradable;
+                                cause_idx = degraded_scene
+                                    .blocking_needs_gpu_cause()
+                                    .and_then(|(_, idx)| idx);
+                            }
                         }
-                        crate::marks::mark_once(&FIRST_PAINT, "frame.first.painted");
-                        if !kept {
-                            self.owed = true;
-                        }
-                        return RenderPrep::Ready(Some(painted.rects));
                     }
-                    crate::marks::mark_once(&NEEDS_GPU, "cpu_first.needs_gpu");
+                    if !NEEDS_GPU.swap(true, Ordering::Relaxed) {
+                        let element = rt.needs_gpu_element_label(report_why, cause_idx);
+                        crate::window::cpu_first::record_needs_gpu(
+                            report_why,
+                            element.as_deref(),
+                            first_frame,
+                            false,
+                        );
+                    }
                     l.backoff_step(BackoffEvent::At(crate::time::now() + TIMER_FRAME));
                     RenderPrep::Abort
                 }
@@ -540,12 +574,15 @@ mod live {
 
         fn render(&mut self, prepared: &mut Option<Vec<[u32; 4]>>, _info: &StepInfo) -> bool {
             let Some(rects) = prepared.as_deref() else { return false };
+            let (nv_draws, nv_scale) = crate::native_view::present_draws(self.host.app.rt());
             let Some(l) = self.host.win.as_mut() else { return false };
-            let Some(cpu) = l.native.mode.cpu() else { return false };
+            let win_ref = &l.window;
+            let native = &mut l.native;
+            let Some(cpu) = native.mode.cpu() else { return false };
             let put = if self.owed { Put::All } else { Put::Rects(rects) };
             let _present =
                 crate::frame::stage::StageGuard::enter(crate::frame::stage::FrameStage::Present);
-            let sent = cpu.frames.present(put);
+            let sent = native.native_views.present_cpu(win_ref, nv_draws, nv_scale, || cpu.frames.present(put));
             if sent
                 && self.owed
                 && self.host.options.transparent
@@ -564,6 +601,9 @@ mod live {
         ) -> Instant {
             self.encoded = self.host.frame_reports.stamp();
             crate::window::frame_presented();
+            if let Some(rects) = prepared.as_deref() {
+                self.host.app.rt_mut().record_presented_damage_u32(rects);
+            }
             if prepared.is_some()
                 && let Some(l) = self.host.win.as_mut()
             {
@@ -615,6 +655,7 @@ mod live {
                 self.hidden,
             );
             self.host.app.inspect_frame();
+            let window_moving = self.host.window_motion_moving();
             let Some(l) = self.host.win.as_mut() else { return };
             let next_tick = l.next_tick(now).filter(|_| !self.hidden);
             let trace_frames = self.host.trace.is_some() && self.host.args.frames.is_some();
@@ -623,7 +664,7 @@ mod live {
                 &mut l.presented,
                 self.host.app.rt(),
                 &l.config,
-                info.animating || FrameMove::moving(&self.host.frame_move),
+                info.animating || window_moving,
                 next_tick,
                 rests,
                 false,
@@ -645,17 +686,8 @@ mod live {
                 }
             }
             self.host.meter.set_pacing(l.pacing_state(pacing == MacCpuPacing::Backoff));
-            if !self.hidden
-                && !self.resizing
-                && self.host.app.rt().host.window_frame.is_some()
-            {
-                let shown = if self.host.app.rt_mut().host.fit.take_held() {
-                    0.0
-                } else {
-                    crate::frame::clock::RESUME_STEP
-                };
-                let start = self.host.frame_secs(now) - shown;
-                self.host.take_frame_request(start, true);
+            if !self.hidden && !self.resizing {
+                self.host.latch_post_frame_requests(now);
             }
         }
     }

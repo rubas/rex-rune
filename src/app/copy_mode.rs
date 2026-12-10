@@ -394,6 +394,7 @@ impl Workspace {
         let Some(key) = self.copy_mode.as_ref().map(|s| s.key.clone()) else {
             return;
         };
+        self.cancel_slot_drag();
         if let Some(session) = self.copy_mode.as_mut() {
             session.count = None;
             session.prefix = None;
@@ -411,12 +412,7 @@ impl Workspace {
     /// Dispatch a key press while copy mode is active (and neither a panel nor the find bar
     /// holds keyboard focus). Always returns `true` so nothing ever leaks to the PTY.
     pub fn copy_mode_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        let input = Input {
-            event: ev,
-            code: tx.physical_key(),
-            base: tx.key_base(),
-            repeat: tx.key_repeat(),
-        };
+        let input = Input::from_tx(ev, tx);
         let identity = input.identity();
         self.forwarded.remove(&identity);
 

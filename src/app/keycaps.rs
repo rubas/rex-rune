@@ -1,9 +1,11 @@
 //! One spelling for every shortcut hint: menu rows, Commands, the switcher, the sidebar's search
 //! chip and tooltips. Hints are read from the effective keymap, never written out by hand, so a
 //! rebind shows everywhere at once and an unbound action has no hint.
-use super::{theme::*, workspace::Workspace};
+use super::{actions, compatibility, theme::*, workspace::Workspace};
+use rex_rune::{connection::keymap::Snapshot, keymap::Resolved};
 use rune::{El, el, row, text};
 use serde_json::Value;
+use std::{collections::HashMap, sync::Arc};
 
 /// A binding's chords in order, each as its keycaps: `[["Ctrl", "B"], ["C"]]` for `ctrl+b>c`.
 pub type Chords = Vec<Vec<String>>;
@@ -11,50 +13,153 @@ pub type Chords = Vec<Vec<String>>;
 /// A keycap's height in a 28 pt row.
 const CAP: f32 = 17.;
 
+/// Whether these arguments are what a row asks for when a command is run without them.
+/// `client.focus_history.reverse` names its own scope, and that scope is the default.
+fn empty_args(action: &str, args: &Value) -> bool {
+    args.is_null()
+        || args.as_object().is_some_and(|a| {
+            a.is_empty()
+                || (action == actions::FOCUS_HISTORY_REVERSE
+                    && a.len() == 1
+                    && a.get("scope").and_then(Value::as_str) == Some("any"))
+        })
+}
+
+/// Everything a hint depends on besides the action asked for. Any change rebuilds.
+#[derive(Clone, PartialEq)]
+pub(super) struct Key {
+    pub host: super::workspace::HostId,
+    pub connected: bool,
+    pub generation: u64,
+    pub revision: u64,
+    pub resolved: u64,
+    pub snapshot: usize,
+}
+
+/// One effective binding as a hint: its keycaps, spelled once, and the arguments it
+/// was bound with. `alias` marks a spelling this client recognizes for another name.
+struct Hint {
+    chords: Chords,
+    spelled: String,
+    args: Value,
+    alias: bool,
+}
+
+/// Every effective binding's hints, keyed by the action name they answer to, plus the
+/// order `actions::effective` chose them in. Built once per keymap identity so a
+/// frame's hint lookups are map reads instead of a scan and a format.
+pub(super) struct Cache {
+    key: Key,
+    /// Indices into the cached keymap's `bindings`, highest first, as effective chose.
+    /// Only tests read the order itself; hints come from `by_action`.
+    #[cfg(test)]
+    effective: Vec<usize>,
+    by_action: HashMap<String, Vec<Hint>>,
+    /// Keeps the pointer in `key.snapshot` live, so a new snapshot cannot reuse it.
+    _snapshot: Option<Arc<Snapshot>>,
+}
+
+impl Cache {
+    pub(super) fn new(
+        key: Key,
+        map: &Resolved,
+        server: &[rexrs::api::client::InspectResponseAction],
+        snapshot: Option<Arc<Snapshot>>,
+    ) -> Self {
+        let effective = actions::effective_indices(map, server);
+        let mut by_action: HashMap<String, Vec<Hint>> = HashMap::new();
+        // Direct spellings outrank a compatibility alias, as `shortcut_chords` always did:
+        // build every direct hint first, then every alias hint.
+        for alias in [false, true] {
+            for &index in &effective {
+                let row = &map.bindings[index];
+                if row.binding.mode.is_some() {
+                    continue;
+                }
+                let Some(chords) = row.chords.as_ref() else {
+                    continue;
+                };
+                let (name, args) = if alias {
+                    let Some((name, args)) = compatibility::alias(&row.binding.action) else {
+                        continue;
+                    };
+                    (name.to_owned(), args)
+                } else {
+                    (
+                        row.binding.action.clone(),
+                        row.binding.args.clone().unwrap_or(Value::Null),
+                    )
+                };
+                let chords: Chords = chords.iter().map(|chord| chord.keycaps()).collect();
+                by_action.entry(name).or_default().push(Hint {
+                    spelled: spell(&chords),
+                    chords,
+                    args,
+                    alias,
+                });
+            }
+        }
+        Self {
+            key,
+            #[cfg(test)]
+            effective,
+            by_action,
+            _snapshot: snapshot,
+        }
+    }
+
+    pub(super) fn key(&self) -> &Key {
+        &self.key
+    }
+
+    /// [`actions::effective`]'s choices as indices into this keymap's bindings.
+    #[cfg(test)]
+    pub(super) fn effective(&self) -> &[usize] {
+        &self.effective
+    }
+
+    fn find(&self, action: &str, args: &Value) -> Option<&Hint> {
+        let hints = self.by_action.get(action)?;
+        let empty = empty_args(action, args);
+        for alias in [false, true] {
+            for hint in hints.iter().filter(|hint| hint.alias == alias) {
+                if &hint.args == args || (empty && empty_args(action, &hint.args)) {
+                    return Some(hint);
+                }
+            }
+        }
+        None
+    }
+
+    fn chords(&self, action: &str, args: &Value) -> Chords {
+        self.find(action, args)
+            .map(|hint| hint.chords.clone())
+            .unwrap_or_default()
+    }
+
+    fn detail(&self, action: &str, args: &Value) -> String {
+        self.find(action, args)
+            .map(|hint| hint.spelled.clone())
+            .unwrap_or_default()
+    }
+}
+
 impl Workspace {
     /// The highest effective binding of `action` with `args`, or nothing when it is unbound
     /// (or bound only to a key this client cannot read).
     pub fn shortcut_chords(&self, action: &str, args: &Value) -> Chords {
-        let empty = |args: &Value| {
-            args.is_null()
-                || args.as_object().is_some_and(|a| {
-                    a.is_empty()
-                        || (action == super::actions::FOCUS_HISTORY_REVERSE
-                            && a.len() == 1
-                            && a.get("scope").and_then(Value::as_str) == Some("any"))
-                })
-        };
-        let effective = self.effective_bindings();
-        effective
-            .iter()
-            .find(|b| {
-                let bound = b.binding.args.as_ref().unwrap_or(&Value::Null);
-                b.binding.mode.is_none()
-                    && b.binding.action == action
-                    && (bound == args || (empty(bound) && empty(args)))
-            })
-            .or_else(|| {
-                effective.iter().find(|b| {
-                    if b.binding.mode.is_some() {
-                        return false;
-                    }
-                    super::compatibility::alias(&b.binding.action).is_some_and(
-                        |(name, alias_args)| {
-                            name == action
-                                && (alias_args == *args || empty(&alias_args) && empty(args))
-                        },
-                    )
-                })
-            })
-            .and_then(|b| b.chords.as_ref())
-            .map(|chords| chords.iter().map(|c| c.keycaps()).collect())
-            .unwrap_or_default()
+        self.shortcut_hints().chords(action, args)
+    }
+
+    /// [`Workspace::shortcut_chords`] spelled for a control: `Ctrl Shift D`.
+    pub fn shortcut_detail(&self, action: &str, args: &Value) -> String {
+        self.shortcut_hints().detail(action, args)
     }
 
     /// A tooltip for a control that runs `action`: its label, then the action's shortcut while
     /// it has one (`New tab · Ctrl Shift T`).
     pub fn shortcut_help(&self, label: &str, action: &str) -> String {
-        let keys = spell(&self.shortcut_chords(action, &Value::Null));
+        let keys = self.shortcut_detail(action, &Value::Null);
         if keys.is_empty() {
             label.to_owned()
         } else {
@@ -88,6 +193,25 @@ pub fn keycap(label: &str, lit: bool) -> El {
         } else {
             keycap_ink()
         })))
+}
+
+/// How wide [`keycaps`] draws `chords`, for a caller that has to decide whether the hint
+/// fits. Measured with the same fonts and padding the chips use.
+pub fn width(chords: &[Vec<String>]) -> f32 {
+    let mut total = 0.;
+    for (i, chord) in chords.iter().enumerate() {
+        if i > 0 {
+            // `then` has mx(2) (+4) plus the row's gap(2) on both sides (+4).
+            total += rune::text::measure("then", &[], ui(10.5), None).0 + 8.;
+        }
+        for (j, cap) in chord.iter().enumerate() {
+            if j > 0 {
+                total += 2.;
+            }
+            total += rune::text::measure(cap, &[], medium(10.5), None).0.max(CAP) + 8.;
+        }
+    }
+    total
 }
 
 /// The hint as keycaps, a chip a key; the chords of a sequence are joined by a quiet "then".

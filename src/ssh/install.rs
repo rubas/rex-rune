@@ -303,16 +303,13 @@ mod tests {
 
     #[test]
     fn install_spawn_propagates_ssh_auth_sock() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let rex = dir.path().join("fake-rex");
         let agent = dir.path().join("install-agent.sock");
-        std::fs::write(
+        crate::ssh::fake_tool::write(
             &rex,
             "#!/bin/sh\nprintf 'sock=%s\\n' \"${SSH_AUTH_SOCK-UNSET}\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&rex, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let target = Target::parse("ssh://tester@box").unwrap().unwrap();
         let (send, recv) = mpsc::channel();
         let _run = Run::spawn(&target, rex.as_os_str(), Some(&agent), move |ev| {

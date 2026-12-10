@@ -429,6 +429,7 @@ fn font_row(s: &Workspace, index: usize) -> El {
             actions: None,
             columns: None,
             hover_select: None,
+            actions_width: 0.,
         },
         index,
         move |s: &mut Workspace, tx: &mut Tx| s.perform(Intent::Font(name.clone()), tx),

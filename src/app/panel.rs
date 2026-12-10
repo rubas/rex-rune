@@ -17,6 +17,21 @@ pub enum Intent {
     InspectProgramResume,
     Select(usize, String),
     Tab(String),
+    SlotPicker(rex_rune::slots::SlotId),
+    SlotTarget(rex_rune::slots::SlotId, super::navigation::Visit),
+    CloseSlot(rex_rune::slots::SlotId),
+    /// A new workspace slot beside the focused one, showing this session or tab.
+    OpenInSplit(super::navigation::Visit, rex_rune::slots::SplitAxis),
+    GoPinned(usize, rex_rune::settings::PinnedTab),
+    Unpin(rex_rune::settings::PinnedTab),
+    /// Go to workspace `n` (from 1), the one with this ID when the row was listed.
+    GotoWorkspace(usize, String),
+    WorkspaceRow(String, super::slots::WorkspaceAction),
+    NewWorkspaceFromView,
+    /// `None`: a new workspace with just this tab.
+    AddToWorkspace(super::navigation::Visit, Option<String>),
+    /// Add to workspace…: the list of workspaces it can go to.
+    AddToWorkspaceMenu(super::navigation::Visit),
     ActivityTab(super::notify::NoteTarget),
     /// A line Find a terminal found in what a terminal shows.
     TerminalText(super::terminal_search::TextTarget),
@@ -29,6 +44,16 @@ pub enum Intent {
     SwitchHost(usize),
     MovePaneTo(String),
     RetryHost(usize),
+    /// Open the sidebar host filter list.
+    OpenHostFilter,
+    /// Show every saved host in the sidebar, and close the filter list.
+    HostFilterAll,
+    /// Show only connected hosts in the sidebar, and close the filter list.
+    HostFilterOnline,
+    /// Show only this saved host in the sidebar (besides the active one), and close the list.
+    HostFilterSolo(usize),
+    /// Check or uncheck this saved host without closing the filter list.
+    HostFilterToggle(usize),
     /// Review an opt-in, one-time personal server start.
     StartSsh(usize),
     InstallSsh(usize),
@@ -109,6 +134,11 @@ impl Intent {
         use serde_json::json;
         Some(match self {
             Self::ClientAction(name, args) => (*name, args.clone()),
+            Self::GoPinned(index, _) => (super::pinned_tabs::GOTO, json!({"index":index})),
+            Self::GotoWorkspace(index, _) => (
+                super::slots::workspaces::GOTO,
+                super::slots::workspaces::goto_args(*index),
+            ),
             Self::AddHost => ("client.host.add", Value::Null),
             Self::RemoveHost(_) => ("client.host.remove", Value::Null),
             Self::NewSession => ("session.new", Value::Null),
@@ -119,6 +149,9 @@ impl Intent {
             Self::Window(_, tab) => match tab {
                 TabAction::Rename => ("client.tab.rename", Value::Null),
                 TabAction::Mute => ("client.tab.mute", Value::Null),
+                TabAction::Pin => (super::pinned_tabs::PIN, Value::Null),
+                // The target's tab, which the focused slot's may not be.
+                TabAction::OpenInSplitRight | TabAction::OpenInSplitDown => return None,
                 TabAction::MoveLeft => ("client.tab.move", json!({"direction":"left"})),
                 TabAction::MoveRight => ("client.tab.move", json!({"direction":"right"})),
                 // A new tab in the target's session, which the shortcut's may not be.
@@ -177,6 +210,7 @@ impl Intent {
                 )
                 | Intent::MovePaneTo(_)
                 | Intent::LayerMenu(_)
+                | Intent::AddToWorkspaceMenu(_)
                 | Intent::ChooseHost(_)
                 | Intent::HostShell(_)
                 | Intent::DownloadFolder
@@ -354,6 +388,8 @@ pub enum Form {
     AddSsh(usize),
     /// A host's name, endpoint and default shell, from Settings.
     EditHost(usize),
+    /// A saved workspace's name, by ID.
+    RenameWorkspace(String),
 }
 
 /// The options a Settings `select_row` lists in its popup, and what choosing one does.
@@ -380,9 +416,10 @@ pub enum SettingsSection {
     Shortcuts,
     Updates,
     About,
+    Experimental,
 }
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 9] = [
+    pub const ALL: [SettingsSection; 10] = [
         SettingsSection::Server,
         SettingsSection::Interface,
         SettingsSection::Terminal,
@@ -392,6 +429,7 @@ impl SettingsSection {
         SettingsSection::Hosts,
         SettingsSection::Updates,
         SettingsSection::About,
+        SettingsSection::Experimental,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -404,6 +442,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => "Shortcuts",
             SettingsSection::Updates => "Updates",
             SettingsSection::About => "About",
+            SettingsSection::Experimental => "Experimental",
         }
     }
     pub fn key(self) -> &'static str {
@@ -417,6 +456,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => "shortcuts",
             SettingsSection::Updates => "updates",
             SettingsSection::About => "about",
+            SettingsSection::Experimental => "experimental",
         }
     }
 }
@@ -425,12 +465,25 @@ impl SettingsSection {
 pub enum PanelKind {
     /// `true`: the session switcher; `false`: Commands.
     Picker(bool),
+    SlotTarget(rex_rune::slots::SlotId),
+    Pinned(rex_rune::settings::PinnedTab),
+    /// The toolbar's workspace menu, under its button: the workspaces in one server's view,
+    /// the layout in a workspace.
+    WorkspaceSplitMenu,
+    /// A sidebar workspace row's menu, by ID.
+    WorkspaceRow(String),
+    /// Confirm deleting a workspace with slots; its sessions and tabs keep running.
+    DeleteWorkspace(String),
+    /// Add to workspace…: a new one or a saved one for this session or tab.
+    AddToWorkspace(super::navigation::Visit),
     Activity,
     /// The list by state's find field: its terminals, filtered by the search field.
     Terminals,
     Ports(super::ports::Target),
     ProgramResume(super::program_resume::Target),
     Hosts(String),
+    /// The sidebar's host filter: All Hosts, Online Hosts, then a checkbox for each host.
+    HostFilter,
     SwitchHost,
     MovePane,
     Pane,
@@ -575,11 +628,17 @@ impl Panel {
             PanelKind::SwitchHost
                 | PanelKind::MovePane
                 | PanelKind::Picker(_)
+                | PanelKind::SlotTarget(_)
+                | PanelKind::Pinned(_)
+                | PanelKind::WorkspaceSplitMenu
+                | PanelKind::WorkspaceRow(_)
+                | PanelKind::AddToWorkspace(_)
                 | PanelKind::Activity
                 | PanelKind::Terminals
                 | PanelKind::Ports(_)
                 | PanelKind::ProgramResume(_)
                 | PanelKind::Hosts(_)
+                | PanelKind::HostFilter
                 | PanelKind::Pane
                 | PanelKind::Layer
                 | PanelKind::Session
@@ -696,7 +755,10 @@ impl Workspace {
     /// Retry and Edit host… before Close, with the rest unavailable.
     fn session_entries(&self, target: &SessionTarget) -> Vec<Entry> {
         let host = &self.hosts[target.host].model;
-        let current = self.active == target.host && host.selected.as_ref() == Some(&target.session);
+        // In a workspace, Switch to session goes back to one server's view.
+        let current = !self.slots.in_workspace()
+            && self.active == target.host
+            && host.selected.as_ref() == Some(&target.session);
         let position = host
             .sessions
             .iter()
@@ -709,6 +771,46 @@ impl Workspace {
                 "",
                 Intent::Select(target.host, target.session.clone()),
             ));
+        }
+        // With multi-server workspaces on: where else it can show.
+        let multi = u8::from(self.multi_server_enabled());
+        if multi > 0 {
+            let visit = super::navigation::Visit {
+                host: self.hosts[target.host].id,
+                session: target.session.clone(),
+                window: None,
+            };
+            let full = self.slots.in_workspace()
+                && !self.slots.can_split()
+                && !self.slots.is_empty_canvas();
+            for (label, intent, blocked) in [
+                (
+                    "Open in split right",
+                    Intent::OpenInSplit(visit.clone(), rex_rune::slots::SplitAxis::Horizontal),
+                    full,
+                ),
+                (
+                    "Open in split down",
+                    Intent::OpenInSplit(visit.clone(), rex_rune::slots::SplitAxis::Vertical),
+                    full,
+                ),
+                (
+                    "Add to workspace…",
+                    Intent::AddToWorkspaceMenu(visit),
+                    false,
+                ),
+            ] {
+                let detail = if !host.connected {
+                    "Offline"
+                } else if blocked {
+                    "Workspace is full"
+                } else {
+                    ""
+                };
+                let mut entry = Entry::new(label, detail, "", intent).in_section(1);
+                entry.enabled = detail.is_empty();
+                entries.push(entry);
+            }
         }
         for (label, action, enabled) in [
             ("Rename session…", SessionAction::Rename, true),
@@ -723,15 +825,15 @@ impl Workspace {
                 position.is_some_and(|p| p + 1 < host.sessions.len()),
             ),
         ] {
-            let mut entry =
-                Entry::new(label, "", "", Intent::Session(target.clone(), action)).in_section(1);
+            let mut entry = Entry::new(label, "", "", Intent::Session(target.clone(), action))
+                .in_section(1 + multi);
             entry.enabled = enabled && host.connected;
             entries.push(entry);
         }
         if !host.connected {
             entries.push(
                 Entry::new("Retry connection", "", "", Intent::RetryHost(target.host))
-                    .in_section(2),
+                    .in_section(2 + multi),
             );
             let blocked = self.shared_write_blocked(target.host);
             let mut edit = Entry::new(
@@ -740,7 +842,7 @@ impl Workspace {
                 "",
                 Intent::EditHost(target.host),
             )
-            .in_section(2);
+            .in_section(2 + multi);
             edit.enabled = blocked.is_none();
             entries.push(edit);
         }
@@ -750,10 +852,61 @@ impl Workspace {
             "",
             Intent::Session(target.clone(), SessionAction::Close),
         )
-        .in_section(3)
+        .in_section(3 + multi)
         .destructive();
         close.enabled = host.connected;
         entries.push(close);
+        entries
+    }
+
+    /// The sidebar's host filter list: whether every host, only online hosts, or chosen hosts
+    /// are listed, then one checkbox row per saved host. A host row's body selects that host
+    /// alone; its checkbox toggles the host without closing the list.
+    fn host_filter_entries(&self) -> Vec<Entry> {
+        use rex_rune::settings::HostFilter;
+        let filter = &self.settings.sidebar_host_filter;
+        let online = self
+            .hosts
+            .iter()
+            .filter(|host| host.model.connected)
+            .count();
+        let mut all = Entry::new("All Hosts", "", "", Intent::HostFilterAll);
+        all.current = matches!(filter, HostFilter::All);
+        all.id = Some("host-filter:all".into());
+        let mut online_row = Entry::new(
+            "Online Hosts",
+            format!("{online} online"),
+            "",
+            Intent::HostFilterOnline,
+        );
+        online_row.current = matches!(filter, HostFilter::Online);
+        online_row.tone = Some(super::theme::muted());
+        online_row.id = Some("host-filter:online".into());
+        let mut entries = vec![all, online_row];
+        for (index, host) in self.settings.hosts.iter().enumerate() {
+            let connected = self.hosts[index].model.connected;
+            let checked =
+                matches!(filter, HostFilter::Selected(_)) && filter.includes(&host.endpoint);
+            let mut entry = Entry::new(
+                host.label.clone(),
+                if connected {
+                    String::new()
+                } else {
+                    "Offline".into()
+                },
+                "",
+                Intent::HostFilterSolo(index),
+            )
+            .in_section(1);
+            entry.current = checked;
+            // The saved host's identity, so a wake that removes or reorders hosts never
+            // toggles a different one.
+            entry.id = Some(format!("host-filter:{}", self.hosts[index].id.0).into());
+            if !connected {
+                entry.tone = Some(super::theme::muted());
+            }
+            entries.push(entry);
+        }
         entries
     }
 
@@ -899,11 +1052,29 @@ impl Workspace {
         }
         let query = self.query();
         let lower = query.to_lowercase();
+        if let PanelKind::SlotTarget(id) = panel.kind {
+            return self.slot_entries(id, &lower);
+        }
+        if let PanelKind::Pinned(pin) = &panel.kind {
+            return self.pin_menu_entries(pin);
+        }
+        if matches!(panel.kind, PanelKind::WorkspaceSplitMenu) {
+            return self.workspace_split_menu_entries();
+        }
+        if let PanelKind::WorkspaceRow(id) = &panel.kind {
+            return self.workspace_row_entries(id);
+        }
+        if let PanelKind::AddToWorkspace(visit) = &panel.kind {
+            return self.add_to_workspace_entries(visit);
+        }
         if let PanelKind::Ports(target) = &panel.kind {
             return self.ports_entries(target, &lower);
         }
         if let PanelKind::ProgramResume(target) = &panel.kind {
             return self.program_resume_entries(target, &lower);
+        }
+        if matches!(panel.kind, PanelKind::HostFilter) {
+            return self.host_filter_entries();
         }
         if let PanelKind::Fonts(pick) = panel.kind {
             return self.font_entries(pick);

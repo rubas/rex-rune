@@ -460,12 +460,14 @@ fn tree_json_emits_backdrop_blur_stuck_and_shadows_matching_presented_state() {
     assert_eq!(plain["blur"], serde_json::json!(0.0));
     assert_eq!(plain["backdropBlur"], serde_json::json!(0.0));
     assert!(plain.get("stuck").is_none());
+    assert!(plain.get("stuckXy").is_none());
     assert!(plain.get("shadows").is_none());
 
     let bar_rest = find_in(&tree, "bar");
     assert_eq!(bar_rest["blur"], serde_json::json!(0.0));
     assert_eq!(bar_rest["backdropBlur"], serde_json::json!(24.0));
     assert!(bar_rest.get("stuck").is_none());
+    assert!(bar_rest.get("stuckXy").is_none());
     assert!(bar_rest.get("shadows").is_none());
 
     let ringed = find_in(&tree, "ringed");
@@ -479,6 +481,7 @@ fn tree_json_emits_backdrop_blur_stuck_and_shadows_matching_presented_state() {
     let tree_half = tree_json(&rt, 0.01);
     let bar_half = find_in(&tree_half, "bar");
     assert_eq!(bar_half["stuck"], serde_json::json!(4.0));
+    assert_eq!(bar_half["stuckXy"], serde_json::json!([0.0, 4.0]));
     assert_eq!(bar_half["backdropBlur"], serde_json::json!(24.0));
     assert_eq!(bar_half["shadows"], serde_json::json!([{
         "x": 0.0, "y": 4.0, "blur": 12.0, "spread": 0.0,
@@ -491,6 +494,7 @@ fn tree_json_emits_backdrop_blur_stuck_and_shadows_matching_presented_state() {
     let tree_full = tree_json(&rt, 0.05);
     let bar_full = find_in(&tree_full, "bar");
     assert_eq!(bar_full["stuck"], serde_json::json!(60.0));
+    assert_eq!(bar_full["stuckXy"], serde_json::json!([0.0, 60.0]));
     assert_eq!(bar_full["backdropBlur"], serde_json::json!(24.0));
     assert_eq!(bar_full["shadows"], serde_json::json!([{
         "x": 0.0, "y": 4.0, "blur": 12.0, "spread": 0.0,
@@ -504,7 +508,46 @@ fn tree_json_emits_backdrop_blur_stuck_and_shadows_matching_presented_state() {
     let bar_rt = find_in(&tree_rt, "bar");
     assert_eq!(bar_rt["backdropBlur"], serde_json::json!(0.0));
     assert_eq!(bar_rt["stuck"], serde_json::json!(60.0));
+    assert_eq!(bar_rt["stuckXy"], serde_json::json!([0.0, 60.0]));
     assert_eq!(bar_rt["shadows"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn tree_json_emits_stuck_xy_for_two_axis_and_sticky_right() {
+    let view = |_: &(), _: &mut Cx<()>| {
+        crate::col().key("scroll").size(200.0, 120.0)
+            .scroll(crate::ScrollSpec { stick_bottom: false }).scroll_xy()
+            .child(
+                crate::col().size(500.0, 400.0)
+                    .child(crate::el().key("corner").absolute(440.0, 0.0).size(60.0, 24.0).sticky_top(0.0).sticky_right(0.0)),
+            )
+    };
+    let mut rt = Runtime::new((), view, (200.0, 120.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let find_in = |tree: &serde_json::Value, key: &str| {
+        tree["elements"].as_array().unwrap().iter().find(|e| e["key"].as_str() == Some(key)).unwrap().clone()
+    };
+
+    // Horizontal-only stuck at scroll (150, 0): corner shifts -150 horizontally, 0 vertically.
+    rt.update(|_, tx| tx.scroll_to_instant("scroll", 150.0, 0.0));
+    rt.frame(0.0);
+    let h_only = find_in(&tree_json(&rt, 0.01), "corner");
+    assert_eq!(h_only["stuck"], serde_json::json!(-150.0));
+    assert_eq!(h_only["stuckXy"], serde_json::json!([-150.0, 0.0]));
+
+    // Both axes stuck at scroll (150, 40): stuck reports dy (40), stuckXy reports [-150, 40].
+    rt.update(|_, tx| tx.scroll_to_instant("scroll", 150.0, 40.0));
+    rt.frame(0.0);
+    let both = find_in(&tree_json(&rt, 0.02), "corner");
+    assert_eq!(both["stuck"], serde_json::json!(40.0));
+    assert_eq!(both["stuckXy"], serde_json::json!([-150.0, 40.0]));
+
+    // At rest (scroll 300, 0): both stuck and stuckXy are omitted.
+    rt.update(|_, tx| tx.scroll_to_instant("scroll", 300.0, 0.0));
+    rt.frame(0.0);
+    let rest = find_in(&tree_json(&rt, 0.03), "corner");
+    assert!(rest.get("stuck").is_none());
+    assert!(rest.get("stuckXy").is_none());
 }
 
 #[test]
@@ -754,4 +797,40 @@ fn tree_json_emits_text_size_truncation_and_clips_matching_element_info() {
             assert!(node.get("textCut").is_none(), "scale={scale} {key}: {node}");
         }
     }
+}
+#[test]
+fn tree_json_emits_busy_only_when_true() {
+    fn find_a11y<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v["key"] == key { return Some(v); }
+        v["children"].as_array()?.iter().find_map(|c| find_a11y(c, key))
+    }
+
+    let view = |busy: &bool, _: &mut Cx<bool>| {
+        crate::col().key("root").size(240.0, 120.0)
+            .child(crate::el().key("plain").role("list").label("Plain").size(40.0, 20.0).child(crate::text("a")))
+            .child(crate::el().key("not-busy").role("list").label("Idle").busy(false).size(40.0, 20.0).child(crate::text("b")))
+            .child(crate::el().key("busy-list").role("list").label("Items").busy(*busy).size(40.0, 20.0).child(crate::text("c")))
+    };
+
+    let mut rt = Runtime::new(true, view, (240.0, 120.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let tree = tree_json(&rt, 0.0);
+    let tree_els = tree["elements"].as_array().unwrap();
+    let find_el = |key: &str| tree_els.iter().find(|e| e["key"].as_str() == Some(key)).unwrap();
+
+    assert!(find_el("plain").get("busy").is_none());
+    assert!(find_el("not-busy").get("busy").is_none());
+    assert_eq!(find_el("busy-list")["busy"], serde_json::json!(true));
+
+    assert!(find_a11y(&tree["accessibility"], "plain").unwrap().get("states").is_none());
+    assert!(find_a11y(&tree["accessibility"], "not-busy").unwrap().get("states").is_none());
+    assert_eq!(find_a11y(&tree["accessibility"], "busy-list").unwrap()["states"], serde_json::json!(["busy"]));
+
+    rt.update(|busy, _| *busy = false);
+    rt.frame(1.0 / 60.0);
+    let tree = tree_json(&rt, 1.0 / 60.0);
+    let tree_els = tree["elements"].as_array().unwrap();
+    let cleared = tree_els.iter().find(|e| e["key"].as_str() == Some("busy-list")).unwrap();
+    assert!(cleared.get("busy").is_none(), "cleared busy must omit busy in --tree elements: {cleared}");
+    assert!(find_a11y(&tree["accessibility"], "busy-list").unwrap().get("states").is_none());
 }

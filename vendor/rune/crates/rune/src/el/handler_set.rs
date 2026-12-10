@@ -3,7 +3,7 @@
 use crate::cold::Empty;
 use crate::el::{
     A11yActionFn, AnyPressFn, AtBottomFn, Cursor, DragEndFn, DragFn, DragOutFn, DropSpec, InputKeyFn, LanguagesFn,
-    LayoutFn, LayoutTxFn, ModalSpec, PasteFn, PointerFn, PointerMotionFn, PressFn, ScrollOffsetFn, SelectionChangeFn,
+    LayoutTxFn, ModalSpec, PasteFn, PointerFn, PointerMotionFn, PressFn, ScrollOffsetFn, ScrollSnapFn, SelectionChangeFn,
     SelectionCopy, VirtualDocumentCopy, VisibleRowsFn, WindowFocusFn,
 };
 
@@ -13,6 +13,29 @@ pub(crate) struct CustomA11yAction {
     pub id: String,
     pub label: String,
     pub handler: PressFn,
+}
+
+/// Normalized configuration and callback for [`crate::El::on_intersection`], stored behind
+/// `Option<Box<_>>` inside `Cold<Handlers>` so elements without one pay one pointer.
+#[derive(Clone)]
+pub(crate) struct IntersectionObserver {
+    pub root: Option<std::rc::Rc<str>>,
+    pub root_margin: [f32; 4],
+    pub thresholds: std::rc::Rc<[f32]>,
+    pub handler: crate::el::layout_watch::IntersectionFn,
+}
+
+impl IntersectionObserver {
+    pub(crate) fn same_spec(&self, other: &Self) -> bool {
+        self.root == other.root
+            && self.root_margin.iter().zip(other.root_margin.iter()).all(|(a, b)| a.to_bits() == b.to_bits())
+            && self.thresholds.len() == other.thresholds.len()
+            && self.thresholds.iter().zip(other.thresholds.iter()).all(|(a, b)| a.to_bits() == b.to_bits())
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.same_spec(other) && std::rc::Rc::ptr_eq(&self.handler, &other.handler)
+    }
 }
 
 /// How [`crate::El::on_far_from_bottom_if`] and [`crate::El::on_scroll_tail_gap_if`] resolve their
@@ -48,6 +71,8 @@ pub(crate) struct Handlers {
     pub key_layer: Option<InputKeyFn>,
     /// `El::key_layer_up`: key-up counterpart to `El::key_layer`.
     pub key_layer_up: Option<InputKeyFn>,
+    /// `El::on_menu_bar_key`: lone-Alt tap, plain `F10`, and `Alt+<char>` mnemonic activator.
+    pub menu_bar_key: Option<InputKeyFn>,
     pub on_press: Option<PressFn>,
     pub on_double_press: Option<PressFn>,
     pub on_secondary_press: Option<PointerFn>,
@@ -65,6 +90,8 @@ pub(crate) struct Handlers {
     pub hover_delay: [f32; 2],
     /// `El::hover_tracks_bounds`.
     pub hover_tracks_bounds: bool,
+    /// `El::wheel_passes_below`.
+    pub wheel_passes_below: bool,
     pub on_pointer_move: Option<PointerFn>,
     /// `El::pointer_lock`: declarative relative mouse-look capture.
     pub pointer_lock: Option<PointerMotionFn>,
@@ -73,6 +100,8 @@ pub(crate) struct Handlers {
     pub on_drag: Option<DragFn>,
     pub drag_out: Option<DragOutFn>,
     pub drag_threshold: Option<f32>,
+    /// `El::click_slop`: per-axis mouse/pen click drift slop in points (`None` keeps `CLICK_SLOP`).
+    pub click_slop: Option<f32>,
     /// `El::touch_drags_at_once`.
     pub touch_at_once: bool,
     /// `El::touch_drag_axis`: `Some(true)` drags horizontally on touch, `Some(false)` vertically.
@@ -81,6 +110,10 @@ pub(crate) struct Handlers {
     pub claims_drag_axis: Option<bool>,
     /// `El::on_edge_drag`: per-edge registrations (boxed so elements without one pay 8 bytes).
     pub edge_drags: Option<Box<EdgeDrags>>,
+    /// `El::on_long_press` / `El::on_long_press_drag` / `El::long_press_delay` (boxed so elements without one pay 8 bytes).
+    pub long_press: Option<Box<LongPressSpec>>,
+    /// `El::key_context*` / `El::on_action*` (boxed so elements without keymap data pay 8 bytes).
+    pub keymap: Option<Box<crate::el::handlers::keymap::KeymapElSpec>>,
     /// `El::press_on_down`.
     pub press_on_down: bool,
     /// `El::control_click_presses`: on macOS, keep Ctrl + primary click a primary press.
@@ -91,16 +124,19 @@ pub(crate) struct Handlers {
     pub app_drag: Option<Box<crate::app_drag::AppDragSourceSpec>>,
     pub app_drop: Option<Box<crate::app_drag::AppDropSpec>>,
     pub on_at_bottom: Option<AtBottomFn>,
+    pub on_scroll_snap: Option<ScrollSnapFn>,
     pub on_growth_settled: Option<PressFn>,
     /// `on_far_from_bottom` / `on_scroll_tail_gap`: its distance threshold in points, whether it
     /// clamps against the viewport/frame height or stays fixed, and its handler.
     pub on_far_from_bottom: Option<(f32, FarFromBottomBasis, AtBottomFn)>,
     pub on_visible_rows: Option<VisibleRowsFn>,
     pub on_layout: Option<LayoutTxFn>,
-    pub on_screen_layout: Option<LayoutFn>,
+    pub on_screen_layout: Option<LayoutTxFn>,
     pub on_drawn_layout: Option<LayoutTxFn>,
     /// `El::on_visible`: the element came on screen (`true`) or left it.
     pub on_visible: Option<WindowFocusFn>,
+    /// `El::on_intersection`: configurable intersection observer (boxed so unused elements pay 8 bytes).
+    pub on_intersection: Option<Box<IntersectionObserver>>,
     /// `El::on_mount`: runs once when this element mounts, in the same frame before drawing.
     pub on_mount: Option<PressFn>,
     /// `El::drawn_rect_into`: where each frame draws the element.
@@ -162,7 +198,49 @@ impl EdgeDrags {
     }
 }
 
+/// First-class long-press configuration and callbacks (`El::on_long_press`,
+/// `El::on_long_press_drag`, `El::long_press_delay`), boxed inside `Cold<Handlers>`.
+#[derive(Clone, Default)]
+pub(crate) struct LongPressSpec {
+    pub on_press: Option<PointerFn>,
+    pub on_drag: Option<DragFn>,
+    /// Positive finite hold duration override in seconds; `None` uses `Runtime::touch_long_press()`.
+    pub delay: Option<f64>,
+}
+
+impl LongPressSpec {
+    #[inline]
+    pub(crate) fn has_handler(&self) -> bool {
+        self.on_press.is_some() || self.on_drag.is_some()
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        let same_press = match (&self.on_press, &other.on_press) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::rc::Rc::ptr_eq(a, b),
+            _ => false,
+        };
+        let same_drag = match (&self.on_drag, &other.on_drag) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::rc::Rc::ptr_eq(a, b),
+            _ => false,
+        };
+        same_press && same_drag && self.delay.map(f64::to_bits) == other.delay.map(f64::to_bits)
+    }
+
+    pub(crate) fn same_shape(&self, other: &Self) -> bool {
+        self.on_press.is_some() == other.on_press.is_some()
+            && self.on_drag.is_some() == other.on_drag.is_some()
+            && self.delay.map(f64::to_bits) == other.delay.map(f64::to_bits)
+    }
+}
+
 impl Handlers {
+    #[inline]
+    pub(crate) fn has_long_press(&self) -> bool {
+        self.long_press.as_deref().is_some_and(LongPressSpec::has_handler)
+    }
+
     #[inline]
     pub(crate) fn has_primary(&self) -> bool {
         self.on_press.is_some()
@@ -172,6 +250,7 @@ impl Handlers {
             || self.drag_out.is_some()
             || self.app_drag.is_some()
             || self.pointer_lock.is_some()
+            || self.has_long_press()
     }
 
     #[inline]
@@ -187,6 +266,7 @@ impl Handlers {
             || self.on_drag.is_some()
             || self.drag_out.is_some()
             || self.app_drag.is_some()
+            || self.has_long_press()
             || self.modal.is_some()
             || self.control_click_presses
             || self.gestures.as_ref().is_some_and(|g| g.takes_gestures())
@@ -205,6 +285,7 @@ impl Empty for Handlers {
         on_escape: None,
         key_layer: None,
         key_layer_up: None,
+        menu_bar_key: None,
         on_press: None,
         on_double_press: None,
         on_secondary_press: None,
@@ -216,16 +297,20 @@ impl Empty for Handlers {
         on_focus_within_change: None,
         hover_delay: [0.0; 2],
         hover_tracks_bounds: false,
+        wheel_passes_below: false,
         on_pointer_move: None,
         pointer_lock: None,
         gestures: None,
         on_drag: None,
         drag_out: None,
         drag_threshold: None,
+        click_slop: None,
         touch_at_once: false,
         touch_drag_axis: None,
         claims_drag_axis: None,
         edge_drags: None,
+        long_press: None,
+        keymap: None,
         press_on_down: false,
         control_click_presses: false,
         on_drag_start: None,
@@ -234,6 +319,7 @@ impl Empty for Handlers {
         app_drag: None,
         app_drop: None,
         on_at_bottom: None,
+        on_scroll_snap: None,
         on_growth_settled: None,
         on_far_from_bottom: None,
         on_visible_rows: None,
@@ -241,6 +327,7 @@ impl Empty for Handlers {
         on_screen_layout: None,
         on_drawn_layout: None,
         on_visible: None,
+        on_intersection: None,
         on_mount: None,
         drawn_rect: None,
         on_scroll_offset: None,

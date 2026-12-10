@@ -54,12 +54,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) ->
     if keyboard_state_key(&ev.key) {
         return false;
     }
-    let input = Input {
-        event: ev,
-        code: tx.physical_key(),
-        base: tx.key_base(),
-        repeat: tx.key_repeat(),
-    };
+    let input = Input::from_tx(ev, tx);
     let identity = input.identity();
     // A modal may have taken the previous release; a fresh press starts a new hold.
     if !input.repeat {
@@ -235,11 +230,13 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) ->
                     if request.session_id.is_some() {
                         request.block_id = s.focused_block();
                     }
+                    let window = s.focused_action_window();
                     s.send(
                         s.active,
                         rex_rune::connection::HostCommand::Action {
                             generation: s.keymap_generation,
                             request: Box::new(request),
+                            window,
                         },
                     );
                     true
@@ -272,6 +269,38 @@ pub fn list_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     .is_some_and(|p| matches!(p.kind, PanelKind::Picker(false))) =>
         {
             s.edit_selected_shortcut(tx)
+        }
+        // The switcher: the highlighted session in a new workspace slot, to the right or,
+        // with Shift, below.
+        Key::Enter
+            if ctrl(ev)
+                && s.multi_server_enabled()
+                && s.panel
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.kind, PanelKind::Picker(true))) =>
+        {
+            let entries = s.entries();
+            let Some(index) = s.highlighted_row(&entries) else {
+                s.inform("That row is no longer in the list. Nothing was changed.");
+                return true;
+            };
+            if let Some(Intent::Select(host, session)) = entries
+                .get(index)
+                .filter(|e| e.enabled)
+                .map(|e| e.action.clone())
+            {
+                let axis = if ev.mods.shift {
+                    rex_rune::slots::SplitAxis::Vertical
+                } else {
+                    rex_rune::slots::SplitAxis::Horizontal
+                };
+                let visit = super::navigation::Visit {
+                    host: s.hosts[host].id,
+                    session,
+                    window: None,
+                };
+                s.perform(Intent::OpenInSplit(visit, axis), tx);
+            }
         }
         Key::Enter => s.submit(tx),
         Key::Escape => s.cancel_panel(tx),
@@ -312,6 +341,35 @@ pub fn list_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         {
             s.close_panel(tx)
         }
+        // A host filter row toggles on plain Space, like a checkbox, and keeps the list open.
+        _ if space(ev, tx) => {
+            let filter = s
+                .panel
+                .as_ref()
+                .is_some_and(|p| matches!(p.kind, PanelKind::HostFilter));
+            if !filter || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.logo {
+                return false;
+            }
+            if tx.key_repeat() {
+                return true;
+            }
+            let target = s.panel.as_ref().map(|p| (p.selected, p.row.clone()));
+            if let Some((selected, row)) = target {
+                let entries = s.entries();
+                let index = match &row {
+                    Some((index, row)) if *index == selected => entries
+                        .iter()
+                        .position(|entry| entry.id.as_deref() == Some(row.as_str())),
+                    _ => Some(selected),
+                };
+                if let Some(Intent::HostFilterSolo(host)) =
+                    index.and_then(|i| entries.get(i)).map(|e| e.action.clone())
+                {
+                    s.perform(Intent::HostFilterToggle(host), tx);
+                    tx.instant();
+                }
+            }
+        }
         _ => return false,
     }
     true
@@ -329,10 +387,8 @@ pub fn search_key(s: &mut Workspace, key: &(HostId, String), ev: &KeyEvent, tx: 
         Key::Escape => {
             if s.copy_mode_on(key) {
                 let identity = Input {
-                    event: ev,
-                    code: tx.physical_key(),
-                    base: tx.key_base(),
                     repeat: false,
+                    ..Input::from_tx(ev, tx)
                 }
                 .identity();
                 s.bindings.consumed.insert(identity, true);
@@ -344,10 +400,8 @@ pub fn search_key(s: &mut Workspace, key: &(HostId, String), ev: &KeyEvent, tx: 
         Key::Enter => {
             if s.copy_mode_on(key) {
                 let identity = Input {
-                    event: ev,
-                    code: tx.physical_key(),
-                    base: tx.key_base(),
                     repeat: false,
+                    ..Input::from_tx(ev, tx)
                 }
                 .identity();
                 s.bindings.consumed.insert(identity, true);
@@ -411,11 +465,18 @@ pub fn on_physical_input(s: &mut Workspace, event: &rune::PhysicalInput, _: &mut
     false
 }
 
-pub(super) fn cancel_rearrange_escape(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key != Key::Escape || s.rearrange.gesture.is_none() {
+pub(super) fn cancel_drag_escape(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key != Key::Escape {
         return false;
     }
-    s.cancel_rearrange();
+    if s.slot_drag.is_some() {
+        s.cancel_slot_drag();
+        tx.instant();
+    } else if s.rearrange.gesture.is_some() {
+        s.cancel_rearrange();
+    } else {
+        return false;
+    }
     tx.cancel_pointer();
     true
 }
@@ -463,6 +524,7 @@ fn lock_key_reaches_terminal(s: &Workspace, tx: &Tx) -> bool {
         && s.panel.is_none()
         && s.drag.is_none()
         && s.layer_drag.is_none()
+        && s.slot_drag.is_none()
         && s.rearrange.gesture.is_none()
         && !unnamed_chord(tx)
         && s.bindings.sequence.depth == 0
@@ -489,10 +551,8 @@ fn forward_lock_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
     let base = tx.key_base();
     let repeat = tx.key_repeat();
     let identity = Input {
-        event: ev,
-        code,
-        base,
         repeat: false,
+        ..Input::from_tx(ev, tx)
     }
     .identity();
     let Some(target) = s.focused_block().map(|block| s.term_key(&block)) else {
@@ -550,10 +610,8 @@ pub(super) fn unnamed_chord(tx: &Tx) -> bool {
 fn take_unnamed_chord(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
     if !tx.key_repeat() {
         let identity = Input {
-            event: ev,
-            code: tx.physical_key(),
-            base: tx.key_base(),
             repeat: false,
+            ..Input::from_tx(ev, tx)
         }
         .identity();
         s.bindings.consumed.insert(identity, true);
@@ -568,7 +626,7 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if lock_key(&ev.key) {
         return forward_lock_key(s, ev, tx);
     }
-    if cancel_rearrange_escape(s, ev, tx) {
+    if cancel_drag_escape(s, ev, tx) {
         return true;
     }
     if s.recording().is_some() {
@@ -635,10 +693,8 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
     let repeat = tx.key_repeat();
     let base = tx.key_base();
     let identity = Input {
-        event: ev,
-        code,
-        base,
         repeat: false,
+        ..Input::from_tx(ev, tx)
     }
     .identity();
     // A repeat reaches the PTY only when its press did: a key held across an automatic
@@ -706,10 +762,8 @@ pub fn on_key_up(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let code = tx.physical_key();
     let base = tx.key_base();
     let identity = Input {
-        event: ev,
-        code,
-        base,
         repeat: false,
+        ..Input::from_tx(ev, tx)
     }
     .identity();
     // A recorded lock hold outranks the logical key: under XKB `grp:caps_toggle`, releasing

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::render::{Gpu, OFFSCREEN_FORMAT, OFFSCREEN_FORMAT_LINEAR, Offscreen, Renderer};
+use crate::render::{Gpu, Renderer};
 use crate::time::Instant;
 
 use super::*;
@@ -17,6 +17,9 @@ mod clip;
 mod chrome;
 #[path = "headless/frame.rs"]
 mod frame;
+#[path = "headless/gpu_sink.rs"] mod gpu_sink;
+#[cfg(not(target_arch = "wasm32"))] #[path = "headless/overlay.rs"] mod overlay;
+#[path = "headless/plan.rs"] mod plan;
 #[path = "headless/shared.rs"]
 mod shared;
 #[path = "headless/timeline.rs"]
@@ -25,13 +28,14 @@ mod timeline;
 mod windows;
 #[cfg(test)]
 use app::HeadlessApp;
-use capture::{OutputSink, rebind_capture_target, report_run_summary};
+use capture::{OutputSink, rebind_capture_target, report_run_summary, resize_capture_target};
 pub(super) use chrome::paint_traffic_lights;
 #[cfg(test)]
 pub(super) use chrome::traffic_light_overlaps;
 use chrome::report_traffic_light_overlaps;
 use frame::{HeadlessFrame, HeadlessLoop};
 pub(crate) use timeline::Timeline;
+#[cfg(not(target_arch = "wasm32"))] pub(crate) use overlay::headless_overlay_standalone;
 pub(crate) use windows::{HostedWindow, OpenedGuard};
 use windows::{WindowPool, await_key_in_pool, fire_in_pool};
 
@@ -102,7 +106,7 @@ pub fn headless<S: 'static>(app: crate::app::App<S>, args: Args) {
 pub(crate) fn try_headless<S: 'static>(mut app: crate::app::App<S>, args: Args) -> Result<(), StartError> {
     crate::render::discard_prewarm();
     let _opened = OpenedGuard::new();
-    if app.windows.is_empty() && args.desktop.is_none() {
+    if app.windows.is_empty() && !app.has_pending_headless_overlays() && args.desktop.is_none() {
         let scale = args.scale.unwrap_or(2.0);
         let script = try_read_script(&args).map_err(StartError::Headless)?;
         let displays = try_desktop(&args, script.as_ref()).map_err(StartError::Headless)?.displays();
@@ -144,11 +148,12 @@ pub(crate) fn headless_window_spec_keyed<S: 'static>(
             return crate::tooling::html::export(app, &key, &args);
         }
         if super::discovery::list(&mut app, &args).map_err(StartError::Headless)? { return Ok(()); }
+        if args.plan.is_some() { return plan::run(key, app, options, handle, secondary, args, scale); }
         #[cfg(feature = "hot")]
         if args.snap_on_patch.is_some() {
             return crate::hot::snap_window(app, args).map_err(StartError::Headless);
         }
-    } else if args.html.is_some() || args.list_scenes || args.list_stories.is_some() {
+    } else if args.html.is_some() || args.list_scenes || args.list_stories.is_some() || args.plan.is_some() {
         return Err(StartError::Headless(format!("no window {:?}; use --list-windows", args.window.as_deref().unwrap_or(""))));
     }
     let initial_size = args.size.unwrap_or(app.spec.size);
@@ -161,7 +166,7 @@ pub(crate) fn headless_window_spec_keyed<S: 'static>(
 /// a window opened dynamically via `rune::open_window`.
 pub(crate) fn run_headless_windows(windows: Vec<crate::AnyWindowSpec>, args: Args, scale: f32) -> Result<(), StartError> {
     let _opened = OpenedGuard::new();
-    if args.html.is_some() || args.list_scenes || args.list_stories.is_some() {
+    if args.html.is_some() || args.list_scenes || args.list_stories.is_some() || args.plan.is_some() {
         return Err(StartError::Headless(format!("no window {:?}; use --list-windows", args.window.as_deref().unwrap_or(""))));
     }
     let initial_size = args.size.unwrap_or((800.0, 600.0));
@@ -283,10 +288,15 @@ fn run_headless_pool(
     let Timeline { fps, dt, start_frame, frames, snap_frame, ref tree_frames, last_frame } = timeline;
     let t0 = crate::time::now();
     let features = pool.compositor_features();
+    let gpu_sink = pool.take_gpu_frame_sink()
+        .map(|s| gpu_sink::GpuSinkDriver::try_new(s, crate::tooling::record::DEPTH))
+        .transpose().map_err(StartError::Headless)?;
     let cap_win = pool.capture.map(|i| &pool.windows[i]);
-    let srgb_blend = cap_win.is_none_or(|w| w.app.rt().srgb_blend());
     let transparent = cap_win.is_some_and(|w| w.transparent);
-    let target_format = if srgb_blend { OFFSCREEN_FORMAT } else { OFFSCREEN_FORMAT_LINEAR };
+    let (target_format, srgb_blend) = gpu_sink::resolve_capture_format(
+        gpu_sink.as_ref().and_then(gpu_sink::GpuSinkDriver::requested_format),
+        cap_win.is_none_or(|w| w.app.rt().srgb_blend()),
+    );
     let (gpu, mut renderer) = match pool.take_initial_gpu() {
         Some(gpu) => {
             if gpu.is_lost() {
@@ -306,10 +316,13 @@ fn run_headless_pool(
     renderer.attach_gpu(&gpu);
     renderer.set_srgb_blend(srgb_blend);
     if let Some(cap) = pool.capture {
-        renderer.attach_text(&mut pool.windows[cap].app.rt_mut().text.atlas);
+        let rt = pool.windows[cap].app.rt_mut();
+        rt.set_srgb_blend(srgb_blend);
+        renderer.attach_text(&mut rt.text.atlas);
     }
-    let target = Offscreen::with_format(&gpu.device, wp, hp, target_format);
-    let readback = crate::tooling::record::Readback::new(&gpu.device, &target, crate::tooling::record::DEPTH);
+    let wants_snap = args.snap.is_some();
+    let copy_dst = wants_snap && args.until_idle.is_some() && args.at.is_none() && args.at_mark.is_none();
+    let target = gpu_sink::make_headless_target(&gpu.device, wp, hp, target_format, copy_dst, wants_snap);
     let alpha = transparent.then(|| crate::render::surface_alpha::AlphaSurface::new(&gpu.device, target_format, (wp, hp)));
     let overlay = if args.keys.is_some() || args.pointer {
         let mut ov = crate::input::keycaps::Overlay::try_new(size, scale, args.keys, args.keys_theme, args.pointer)
@@ -355,6 +368,8 @@ fn run_headless_pool(
     let wall = crate::time::now();
     let mut next_ev = 0;
     let has_video = args.video.is_some();
+    let pending_sink = pool.take_frame_sink();
+    let has_sink = pending_sink.is_some();
     let clip_crop = std::cell::Cell::new(None::<[u32; 4]>);
     let snap_crop = std::cell::Cell::new(None::<[u32; 4]>);
     let cpu_boot = std::cell::RefCell::new(args.cpu_boot.clone().map(|dir| {
@@ -366,7 +381,10 @@ fn run_headless_pool(
         start_frame,
         gap,
         writer,
+        pending_sink,
         strip: Vec::new(),
+        strip_size: None,
+        video_size: None,
         crops_px,
         frames_written: 0,
         snap_crop: &snap_crop,
@@ -388,6 +406,7 @@ fn run_headless_pool(
         limits,
         has_comp,
         has_video,
+        has_sink,
         start_frame,
         frames,
         snap_frame,
@@ -398,7 +417,9 @@ fn run_headless_pool(
         target_format,
         renderer,
         target,
-        readback,
+        readback: None,
+        gpu_sink,
+        gpu_only_frames: 0,
         in_flight: crate::tooling::record::InFlight::new(crate::tooling::record::DEPTH),
         alpha,
         overlay,
@@ -412,6 +433,7 @@ fn run_headless_pool(
         placed: None,
         wake,
         settle_outcome: None,
+        settle_summary: frame::SettleSummary::default(),
         snap_crop: &snap_crop,
         clip_crop: &clip_crop,
         cpu_boot: &cpu_boot,
@@ -430,33 +452,23 @@ fn run_headless_pool(
             state.early_place = Some(p);
         }
         for w in &mut pool.windows {
-            w.app.frame(0.0);
-            w.app.open_popup_headless();
+            if !w.finished() {
+                w.app.frame(0.0);
+                w.app.open_popup_headless();
+            }
         }
-        pool.drain_opened(&args, &desktop, None, false)?;
+        pool.drain_opened(&args, &desktop, Some(0), false)?;
     }
 
     let mut stop = clip::IdleStop::default();
     let mut last_rendered = 0;
     for k in 0..=last_frame {
-        last_rendered = k;
+        if pool.exited() { break; }
         let real_t = k as f64 * dt;
         #[cfg(not(target_arch = "wasm32"))]
         if args.realtime {
-            let deadline = std::time::Duration::try_from_secs_f64(real_t)
-                .ok()
-                .and_then(|wait| wall.checked_add(wait))
-                .ok_or_else(|| StartError::Headless(format!("--realtime frame {k}: {real_t} s is beyond the clock")))?;
-            let mut wake_err = None;
-            wait_realtime_tick(&state.wake, deadline, || {
-                if wake_err.is_some() { return; }
-                match pool.drain_all(&args, &desktop, real_t, Some(k)) {
-                    Ok(Some(place)) => state.early_place = Some(place),
-                    Ok(None) => {}
-                    Err(err) => wake_err = Some(err),
-                }
-            });
-            if let Some(err) = wake_err { return Err(err); }
+            pool.wait_realtime_frame(&args, &desktop, wall, real_t, k, &mut state.early_place)?;
+            if pool.exited() { break; }
         }
         let mut frame_start = crate::time::now();
         let script_before = next_ev;
@@ -474,6 +486,7 @@ fn run_headless_pool(
             }
             if let Kind::AwaitKey { key, wait_s } = &e.kind {
                 let waited = await_key_in_pool(&mut pool, &state.wake, &args, &desktop, real_t, k, key, *wait_s)?;
+                if pool.exited() { break; }
                 if waited {
                     frame_start = crate::time::now();
                 }
@@ -488,27 +501,25 @@ fn run_headless_pool(
                     std::io::stdout().flush().ok();
                 }
                 Kind::Mark(_) | Kind::SelectWindow(_) | Kind::AwaitKey { .. } => {}
-                Kind::Reopen => {
+                Kind::Reopen if !pool.quitting() => {
                     for w in &mut pool.windows {
                         if !w.finished() { w.app.run_reopen(); }
                     }
                 }
-                Kind::Power(event) => {
-                    for w in &mut pool.windows {
-                        if !w.finished() { w.app.run_power(*event); }
-                    }
-                }
-                Kind::CloseRequest => { pool.windows[target_idx].close_requested(); }
+                Kind::Reopen => {}
+                Kind::Power(event) => for w in &mut pool.windows { if !w.finished() { w.app.run_power(*event); } },
+                Kind::ClipboardChange => for w in &mut pool.windows { if !w.finished() { w.app.run_clipboard_change(); } },
+                Kind::CloseRequest if !pool.quitting() => { pool.windows[target_idx].close_requested(); }
+                Kind::CloseRequest => {}
                 Kind::QuitRequest(reason) => {
-                    let reason = reason.unwrap_or(crate::QuitReason::User);
-                    for w in &mut pool.windows {
-                        if !w.finished() && w.app.run_quit_request(reason) == crate::QuitResponse::Defer {
-                            break;
-                        }
-                    }
+                    pool.handle_quit_request(reason.unwrap_or(crate::QuitReason::User), real_t);
+                    if pool.exited() { break; }
                 }
                 Kind::OpenUrl(url) => pool.windows[target_idx].app.run_open_url(url),
                 Kind::OpenFiles(paths) => pool.windows[target_idx].app.run_open_files(paths),
+                Kind::Service { message, input } => pool.windows[target_idx].app.run_service(message, input),
+                Kind::Prefer(p) => pool.apply_prefs(LivePrefs::from_prefer(*p)),
+                Kind::TextScale(s) => pool.apply_prefs(LivePrefs::from_text_scale(*s)),
                 Kind::Shortcut(shortcut) => fire_in_pool(&pool, |w| w.shortcuts_core.fire(shortcut))
                     .map_err(|e| StartError::Headless(format!("script shortcut: {e}")))?,
                 Kind::Menu(item) => fire_in_pool(&pool, |w| w.menus.fire(item))
@@ -528,12 +539,18 @@ fn run_headless_pool(
                     pool.windows[i].app.rt_mut().resolve_file_dialog_files(Some(paths.clone()))
                         .map_err(|e| StartError::Headless(format!("script file dialog: {e}")))?;
                 }
+                Kind::UserPresence(res) => {
+                    let i = pool.probe_order().into_iter().find(|&i| pool.windows[i].app.rt().user_presence().is_some()).unwrap_or(target_idx);
+                    pool.windows[i].app.rt_mut().resolve_user_presence(res.clone())
+                        .map_err(|e| StartError::Headless(format!("script user presence: {e}")))?;
+                }
                 &Kind::Resize(dw, dh) => {
                     let w = &mut pool.windows[target_idx];
                     eased_input::step_resize(w.app.rt_mut(), &mut w.resize_from, (dw, dh), scale);
+                    w.size = w.app.rt().window_viewport();
                 }
                 kind => {
-                    pool.windows[target_idx].app.script_input(kind, (x, y));
+                    pool.windows[target_idx].app.script_input_at(kind, (x, y), e.t);
                 }
             }
             if let Some((ov, _)) = state.overlay.as_mut() {
@@ -559,26 +576,33 @@ fn run_headless_pool(
         }
 
         let mut requested_place = pool.drain_all(&args, &desktop, real_t, Some(k))?;
+        if pool.exited() { break; }
         let mut bg = 0;
         while bg < pool.windows.len() {
             if pool.capture != Some(bg) {
                 let step = if k == 0 || pool.windows[bg].opened_on_frame == Some(k) { 0.0 } else { dt };
-                pool.windows[bg].step_background(step, real_t, scale, &desktop);
+                let quitting = pool.quitting();
+                pool.windows[bg].step_background(step, real_t, scale, &desktop, quitting);
             }
             bg += 1;
         }
         if let Some(p) = pool.drain_all(&args, &desktop, real_t, Some(k))? {
             requested_place = Some(p);
         }
+        if pool.exited() { break; }
 
-        if bound_capture != pool.capture
-            && let Some(cap) = pool.capture
-        {
-            rebind_capture_target(&mut state, &mut sink, &mut pool.windows[cap], &args, &script, &timeline, scale, fps, gate_out.as_ref())
-                .map_err(StartError::Headless)?;
-            bound_capture = Some(cap);
+        if let Some(cap) = pool.capture {
+            if bound_capture != Some(cap) {
+                rebind_capture_target(&mut state, &mut sink, &mut pool.windows[cap], &args, &script, &timeline, scale, fps, gate_out.as_ref())
+                    .map_err(StartError::Headless)?;
+                bound_capture = Some(cap);
+            } else if pool.windows[cap].size != state.size {
+                resize_capture_target(&mut state, &mut sink, &pool.windows[cap], scale)
+                    .map_err(StartError::Headless)?;
+            }
         }
 
+        last_rendered = k;
         if let Some(cap) = pool.capture {
             let win = &mut pool.windows[cap];
             #[cfg(feature = "frame-profile")]
@@ -623,12 +647,13 @@ fn run_headless_pool(
             win.frame_anim = state.frame_anim;
             win.idle = state.idle;
             win.placed = state.placed.clone();
-            if win.app.rt_mut().take_user_close_request() {
-                win.close_requested();
+            if pool.windows[cap].app.rt_mut().take_user_close_request() && !pool.quitting() {
+                pool.windows[cap].close_requested();
             }
             if let Some(p) = pool.drain_all(&args, &desktop, real_t, Some(k))? {
                 state.early_place = Some(p);
             }
+            if pool.exited() { break; }
             // Catch up any visible non-capture window dirtied by the capture window mutating shared `S`.
             for _ in 0..4 {
                 let mut stepped = false;
@@ -639,7 +664,8 @@ fn run_headless_pool(
                         && pool.windows[bg].visible()
                         && pool.windows[bg].app.rt().needs_commit()
                     {
-                        pool.windows[bg].step_background(0.0, real_t, scale, &desktop);
+                        let quitting = pool.quitting();
+                        pool.windows[bg].step_background(0.0, real_t, scale, &desktop, quitting);
                         stepped = true;
                     }
                     bg += 1;
@@ -650,14 +676,16 @@ fn run_headless_pool(
                 if let Some(p) = pool.drain_all(&args, &desktop, real_t, Some(k))? {
                     state.early_place = Some(p);
                 }
+                if pool.exited() { break; }
             }
+            if pool.exited() { break; }
         } else if (k == snap_frame && (args.snap.is_some() || args.tree.is_some()))
             || tree_frames.iter().any(|&(f, _)| f == k)
         {
             return Err(StartError::Headless(pool.missing_window_error()));
         }
-        let idle = pool.capture.is_some() && pool.windows.iter().filter(|w| !w.finished())
-            .all(clip::window_idle);
+        let idle = !pool.cleanup_waiting() && pool.capture.is_some()
+            && pool.windows.iter().filter(|w| !w.finished()).all(clip::window_idle);
         let can_stop = stop.frame(k, dt, idle, next_ev == script.len(), args.until_idle);
         // Explicit snapshots/tree checkpoints are obligations even if motion already stopped.
         let checkpoints_done = (args.at.is_none() && args.at_mark.is_none() || k >= snap_frame)
@@ -670,11 +698,16 @@ fn run_headless_pool(
     }
 
     clip::finish_snapshot(&mut state, &mut pool, last_rendered).map_err(StartError::Headless)?;
-    for (shot, px) in state.readback.try_finish(&gpu.device).map_err(StartError::Headless)? {
-        sink.deliver(shot, px).map_err(StartError::Headless)?;
+    if let Some(rb) = state.readback.as_mut() {
+        for (shot, px) in rb.try_finish(&gpu.device).map_err(StartError::Headless)? {
+            sink.deliver(shot, px).map_err(StartError::Headless)?;
+        }
+    }
+    if let Some(driver) = state.gpu_sink.take() {
+        driver.finish_all(&gpu.device).map_err(StartError::Headless)?;
     }
     for w in &mut pool.windows { w.app.rt_mut().interaction_flush(); }
-    let written = sink.frames_written;
+    let written = sink.frames_written + state.gpu_only_frames;
     let video_started = sink.writer.has_video();
     if let Some(video) = sink.writer.finish().map_err(StartError::Headless)? {
         eprintln!("rune: wrote {} ({written} frames at {fps} fps)", video.display());
@@ -684,9 +717,9 @@ fn run_headless_pool(
     }
     rune_gpu::health::poll(&gpu.device, wgpu::PollType::wait_indefinitely()).ok();
 
-    let pixel_size = clip_crop.get().map_or((state.wp, state.hp), |r| (r[2], r[3]));
+    let pixel_size = clip_crop.get().map(|r| (r[2], r[3])).or(sink.video_size).or(sink.strip_size).unwrap_or((state.wp, state.hp));
     if let Some(p) = &args.strip {
-        write_strip(p, &sink.strip, pixel_size, &sink.crops_px, gap, args.cols).map_err(StartError::Headless)?;
+        write_strip(p, &sink.strip, sink.strip_size.unwrap_or(pixel_size), &sink.crops_px, gap, args.cols).map_err(StartError::Headless)?;
     }
     clip::write(&args, &state, &script[..next_ev], pixel_size, written, stop.idle_at()).map_err(StartError::Headless)?;
     if let (Some(g), Some(p)) = (state.gate.take(), &gate_out) {
@@ -704,6 +737,7 @@ pub(crate) struct Shot {
     pub k: usize,
     pub dump: bool,
     pub video: bool,
+    pub sink: bool,
     pub snap: bool,
 }
 
@@ -743,7 +777,7 @@ fn await_key(
 /// Waits until `deadline` on the wall clock for a `--realtime` frame tick, waking early on
 /// `wake` notifications to run `on_wake` (draining queued updates and requests) before waiting
 /// out whatever time remains until `deadline`.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn wait_realtime_tick(
     wake: &HeadlessWake,
     deadline: Instant,
@@ -778,3 +812,9 @@ mod shared_window_local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "headless/scene_window_tests.rs"]
 mod scene_window_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "headless/gpu_sink_tests.rs"]
+mod gpu_sink_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "headless/overlay_tests.rs"]
+mod overlay_tests;

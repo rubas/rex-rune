@@ -58,7 +58,7 @@ impl RuntimeCore {
             }
             let path = n.path.clone();
             self.frame.queue.retain(|a| !matches!(a, Action::DrawnLayout(p, ..) if *p == path));
-            self.frame.queue.push(Action::DrawnLayout(path, drawn, external));
+            self.frame.queue.push(Action::DrawnLayout(path.to_string(), drawn, external));
             fired.insert(id, (drawn, laid, scale));
             queued = true;
         }
@@ -87,8 +87,8 @@ impl RuntimeCore {
             || anchor_ancestors(&self.tree.nodes, i).any(|p| {
                 let id = self.tree.nodes[p].id;
                 store.is_animating(id, prop::FRAME) || store.is_animating(id, prop::TRAVEL) || store.is_animating(id, prop::PRESENCE)
-                    || store.is_animating(id, prop::OFFSET) || store.is_animating(id, prop::SCALE) || store.is_animating(id, P_PRESS_SCALE) || store.is_animating(id, P_PRESS_OX) || store.is_animating(id, P_PRESS_OY)
-                    || store.is_animating(id, P_SCALE) || store.is_animating(id, P_W_FRAC) || store.is_animating(id, P_H_FRAC) || store.is_animating(id, prop::ROTATION)
+                    || store.is_animating(id, prop::OFFSET) || store.is_animating(id, prop::SCALE) || store.is_animating(id, P_PRESS_SCALE) || store.is_animating(id, P_HOVER_SCALE) || store.is_animating(id, P_GROUP_SCALE) || store.is_animating(id, P_PRESS_OX) || store.is_animating(id, P_PRESS_OY)
+                    || store.is_animating(id, P_SCALE) || store.is_animating(id, P_W_FRAC) || store.is_animating(id, P_H_FRAC) || store.is_animating(id, P_LIVE_W) || store.is_animating(id, P_LIVE_H) || store.is_animating(id, prop::ROTATION) || store.is_animating(id, P_ROTATE_Y)
                     || self.motion.grows.get(&id).is_some_and(|g| g.moving())
                     || self.motion.stacks.get(&id).is_some_and(|s| s.moving)
                     || self.scroll.scrolls.get(&id).is_some_and(|s| s.slack.height() != 0.0 || s.glide().is_some())
@@ -120,10 +120,10 @@ impl RuntimeCore {
                 if screen {
                     // Several moves between frames (a window drag) deliver only the latest.
                     self.frame.queue.retain(|a| !matches!(a, Action::ScreenLayout(p, _) if *p == path));
-                    self.frame.queue.push(Action::ScreenLayout(path, r));
+                    self.frame.queue.push(Action::ScreenLayout(path.to_string(), r));
                 } else {
                     self.frame.queue.retain(|a| !matches!(a, Action::Layout(p, _) if *p == path));
-                    self.frame.queue.push(Action::Layout(path, r));
+                    self.frame.queue.push(Action::Layout(path.to_string(), r));
                 }
             } else if let Some(old) = old.filter(|_| !quiet) {
                 // Unchanged: keep the rect last reported, so drift below the threshold adds up.

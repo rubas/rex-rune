@@ -1814,11 +1814,12 @@ fn ctrl_k_finds_the_terminals_of_the_list_by_state() {
     assert_eq!(switch_row(&rt.state), "Find a terminal…");
     assert_eq!(rt.state.switch_session_help(), "Switch session");
     rt.update(|s, tx| s.close_panel(tx));
-    // Sidebar keeps the session switcher and its shortcut.
+    // Sidebar keeps the session switcher and its shortcut, which its chip drops beside the
+    // host filter at this width.
     rt.update(|s, _| s.set_tab_position(TabPosition::Sidebar));
     settle(&mut rt);
     assert_eq!(element_text(&rt, "session-search")[0], "Find a session");
-    assert!(has(&rt, "session-search-keys") && !has(&rt, "terminal-search"));
+    assert!(has(&rt, "sidebar-host-filter") && !has(&rt, "terminal-search"));
     rt.key(ctrl_k);
     settle(&mut rt);
     assert!(open(&rt, false));
@@ -2316,11 +2317,17 @@ fn deliver(ws: &mut Workspace, h: usize, delivery: Delivery, refused: bool, tx: 
                 });
                 if let Some(index) = at {
                     m.selected = Some(session.clone());
+                    // As the worker's own tab choice counts it.
+                    let choice_seq = m
+                        .local_tabs
+                        .get(&session)
+                        .map_or(1, |tab| tab.choice_seq.saturating_add(1));
                     m.local_tabs.insert(
                         session,
                         rex_rune::connection::LocalTab {
                             window_id: window,
                             index,
+                            choice_seq,
                         },
                     );
                 }

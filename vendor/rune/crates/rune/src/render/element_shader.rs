@@ -198,6 +198,23 @@ impl ElementShaderDraw {
         }
     }
 
+    /// Translates the element rect in device pixels (used by isolated subtree captures and
+    /// origin-translated scaled paints) so `layer_offset` and `state_hash` stay aligned with
+    /// translated layer instances.
+    pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
+        self.element_rect[0] += dx;
+        self.element_rect[1] += dy;
+        self.state_hash = hash_draw_state(
+            self.spec.content_hash(),
+            self.logical_size,
+            self.element_rect,
+            self.scale,
+            self.time,
+            &self.params,
+            self.param_count,
+        );
+    }
+
     pub(crate) fn uniform_block(&self, layer_rect: [f32; 4], srgb_blend: bool) -> UniformBlock {
         UniformBlock {
             size: self.logical_size,
@@ -260,6 +277,7 @@ struct CacheEntry {
 
 /// Bounded LRU pipeline cache for custom per-element WGSL fragment shaders.
 pub(super) struct Cache {
+    format: wgpu::TextureFormat,
     bind_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
@@ -268,7 +286,7 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("element shader inputs"),
             entries: &[
@@ -315,6 +333,7 @@ impl Cache {
             ..Default::default()
         });
         Self {
+            format,
             bind_layout,
             pipeline_layout,
             sampler,
@@ -351,6 +370,7 @@ impl Cache {
         let state = compile_pipeline(
             device,
             &self.pipeline_layout,
+            self.format,
             spec,
             #[cfg(target_arch = "wasm32")]
             wake,
@@ -415,7 +435,7 @@ impl Cache {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: super::layers::FORMAT,
+            format: self.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
@@ -525,7 +545,9 @@ impl Scratch {
 
     #[inline]
     pub(super) fn bytes(&self) -> u64 {
-        u64::from(self.texture.width()) * u64::from(self.texture.height()) * 8
+        u64::from(self.texture.width())
+            * u64::from(self.texture.height())
+            * u64::from(self.texture.format().block_copy_size(None).unwrap())
     }
 
     pub(super) fn forget_uniforms(&mut self) {
@@ -555,6 +577,7 @@ impl Scratch {
 fn build_pipeline(
     device: &wgpu::Device,
     pipeline_layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
     spec: &ShaderSpec,
 ) -> wgpu::RenderPipeline {
     let mut full = String::with_capacity(ELEMENT_SHADER_PRELUDE_WGSL.len() + spec.source().len() + 2);
@@ -565,7 +588,8 @@ fn build_pipeline(
         label: Some("element shader"),
         source: wgpu::ShaderSource::Wgsl(full.into()),
     });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let pipeline_cache = super::pipelines::cache::wgpu_pipeline_cache(device);
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("element shader"),
         layout: Some(pipeline_layout),
         vertex: wgpu::VertexState {
@@ -582,30 +606,33 @@ fn build_pipeline(
             entry_point: Some(spec.entry_point()),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
-                format: super::layers::FORMAT,
+                format,
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
         multiview_mask: None,
-        cache: None,
-    })
+        cache: pipeline_cache.as_ref(),
+    });
+    super::pipelines::cache::note_pipeline_compiled(device);
+    pipeline
 }
 
 fn compile_pipeline(
     device: &wgpu::Device,
     pipeline_layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
     spec: &ShaderSpec,
     #[cfg(target_arch = "wasm32")] wake: &super::shader_check::WakeSlot,
 ) -> CompileState {
     #[cfg(target_arch = "wasm32")]
     if let Some(scopes) = crate::platform::web::health::Scopes::push(device) {
-        let pipeline = build_pipeline(device, pipeline_layout, spec);
+        let pipeline = build_pipeline(device, pipeline_layout, format, spec);
         let answer = super::shader_check::pop_scope_answer(scopes, wake);
         return CompileState::Checking { pipeline, answer };
     }
     let (pipeline, errors) = rune_gpu::health::with_error_scopes(device, || {
-        build_pipeline(device, pipeline_layout, spec)
+        build_pipeline(device, pipeline_layout, format, spec)
     });
     if let Some(err) = errors.internal.or(errors.memory).or(errors.validation) {
         report_compile_error(&err.to_string());

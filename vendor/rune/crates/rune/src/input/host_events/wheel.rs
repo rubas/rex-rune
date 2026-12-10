@@ -13,6 +13,7 @@ pub(crate) fn wheel_core(rt: &mut RuntimeCore, input: WheelInput) -> WheelOutcom
                     .at(x, y)
                     .mods(input.mods)
                     .phase(input.phase)
+                    .cancelled(input.cancelled)
                     .precise(input.precise)
                     .notch(input.notch)
                     .ticks(input.ticks)
@@ -26,7 +27,7 @@ pub(crate) fn wheel_core(rt: &mut RuntimeCore, input: WheelInput) -> WheelOutcom
             WheelOutcome::Scrolled
         }
         None if input.phase == crate::GesturePhase::Ended => {
-            rt.wheel_ended();
+            if input.cancelled { rt.wheel_cancelled(); } else { rt.wheel_ended(); }
             WheelOutcome::Scrolled
         }
         None => WheelOutcome::Ignored,
@@ -49,7 +50,7 @@ struct DeltaConfig {
     pinch: bool,
 }
 
-fn wheel_input_from_delta(delta: MouseScrollDelta, phase: crate::GesturePhase, cfg: DeltaConfig) -> WheelInput {
+fn wheel_input_from_delta(delta: MouseScrollDelta, phase: crate::GesturePhase, cancelled: bool, cfg: DeltaConfig) -> WheelInput {
     let precise = matches!(delta, MouseScrollDelta::PixelDelta(_));
     let (dx, dy, shifted_dy) = crate::runtime::wheel_delta_routed(delta, cfg.scale, cfg.shift, cfg.points);
     let unrouted_dy = shifted_dy.and_then(|d| {
@@ -72,6 +73,7 @@ fn wheel_input_from_delta(delta: MouseScrollDelta, phase: crate::GesturePhase, c
         page: cfg.page,
         mods: cfg.mods,
         phase,
+        cancelled,
         precise,
         notch,
         pinch: cfg.pinch,
@@ -119,6 +121,7 @@ pub(crate) fn wheel_page_input(
         page: true,
         mods,
         phase: crate::GesturePhase::Moved,
+        cancelled: false,
         precise: false,
         notch,
         pinch: false,
@@ -129,10 +132,23 @@ pub(crate) fn wheel_page_input(
 /// `DOM_DELTA_PIXEL`). On macOS AppKit swaps Shift+mouse-wheel before the browser sees it while
 /// leaving Shift+trackpad vertical; elsewhere browsers that keep `deltaX == 0` rely on
 /// `wheel_delta_routed` to swap vertical into horizontal without double-swapping when `dx != 0`.
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn web_mouse_wheel_input(
     delta: MouseScrollDelta,
     phase: crate::GesturePhase,
+    scale: f32,
+    mods: crate::Mods,
+    is_mac: bool,
+    points: f32,
+) -> WheelInput {
+    web_mouse_wheel_input_with_cancel(delta, phase, false, scale, mods, is_mac, points)
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+pub(crate) fn web_mouse_wheel_input_with_cancel(
+    delta: MouseScrollDelta,
+    phase: crate::GesturePhase,
+    cancelled: bool,
     scale: f32,
     mods: crate::Mods,
     is_mac: bool,
@@ -142,6 +158,7 @@ pub(crate) fn web_mouse_wheel_input(
     wheel_input_from_delta(
         delta,
         phase,
+        cancelled,
         DeltaConfig {
             scale,
             mods,
@@ -225,6 +242,18 @@ pub(crate) fn wheel_from_delta(
     scale: f32,
     mods: crate::Mods,
 ) -> WheelOutcome {
+    wheel_from_delta_with_cancel(rt, delta, phase, false, scale, mods)
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn wheel_from_delta_with_cancel(
+    rt: &mut RuntimeCore,
+    delta: MouseScrollDelta,
+    phase: crate::GesturePhase,
+    cancelled: bool,
+    scale: f32,
+    mods: crate::Mods,
+) -> WheelOutcome {
     let precise = matches!(delta, MouseScrollDelta::PixelDelta(_));
     // Shift turns mouse-wheel line deltas horizontal; pixel-precise touchpad deltas keep their
     // axes in `on_wheel` (matching macOS and Wayland layer-shell), while unhandled deltas still
@@ -245,6 +274,7 @@ pub(crate) fn wheel_from_delta(
     let input = wheel_input_from_delta(
         delta,
         phase,
+        cancelled,
         DeltaConfig {
             scale,
             mods,
@@ -284,6 +314,7 @@ pub(crate) fn windows_wheel_from_delta_with_count(
     let input = wheel_input_from_delta(
         delta,
         phase,
+        false,
         DeltaConfig {
             scale,
             mods,
@@ -301,7 +332,7 @@ pub(crate) fn windows_wheel_from_delta_with_count(
 
 /// Translates a winit `MouseWheel` event into runtime pinch-wheel, `WheelEvent`, or
 /// pointer-less phase begin/end notifications, scaled into view points.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn wheel(
     rt: &mut RuntimeCore,
     delta: MouseScrollDelta,
@@ -312,19 +343,91 @@ pub(crate) fn wheel(
     let _ = wheel_from_delta(rt, delta, phase, scale, map_mods(mods));
 }
 
+/// Translates a winit `MouseWheel` event preserving `cancelled` from `TouchPhase::Cancelled`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn wheel_step(
+    rt: &mut RuntimeCore,
+    delta: MouseScrollDelta,
+    phase: crate::GesturePhase,
+    cancelled: bool,
+    scale: f32,
+    mods: ModifiersState,
+) {
+    let _ = wheel_from_delta_with_cancel(rt, delta, phase, cancelled, scale, map_mods(mods));
+}
+
+/// Translates a phased, pixel-precise OS touchpad scroll delta (physical pixels) with an
+/// explicit `momentum` flag (Windows `IDirectManipulation` inertia) into runtime pinch-wheel,
+/// `WheelEvent`, or pointer-less phase begin/end notifications, scaled by `scale` and `rt.zoom()`.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wheel_precise_step(
+    rt: &mut RuntimeCore,
+    dx_px: f64,
+    dy_px: f64,
+    phase: crate::GesturePhase,
+    momentum: bool,
+    cancelled: bool,
+    scale: f32,
+    mods: crate::Mods,
+) -> WheelOutcome {
+    if !scale.is_finite() || scale <= 0.0 || !dx_px.is_finite() || !dy_px.is_finite() {
+        return WheelOutcome::Ignored;
+    }
+    let dx = clean_zero((dx_px as f32) / scale);
+    let dy = clean_zero((dy_px as f32) / scale);
+    if !dx.is_finite() || !dy.is_finite() {
+        return WheelOutcome::Ignored;
+    }
+    match rt.pointer() {
+        Some((x, y)) if mods.ctrl && !momentum && rt.pinch_wheel(x, y, dy, None) => WheelOutcome::Pinched,
+        Some((x, y)) => {
+            let zoom = rt.zoom();
+            if !zoom.is_finite() || zoom <= 0.0 {
+                return WheelOutcome::Ignored;
+            }
+            let zdx = clean_zero(dx / zoom);
+            let zdy = clean_zero(dy / zoom);
+            if !zdx.is_finite() || !zdy.is_finite() {
+                return WheelOutcome::Ignored;
+            }
+            rt.wheel_event(
+                crate::WheelEvent::new(zdx, zdy)
+                    .at(x, y)
+                    .mods(mods)
+                    .phase(phase)
+                    .momentum(momentum)
+                    .cancelled(cancelled)
+                    .precise(true)
+                    .notch(false),
+            );
+            WheelOutcome::Scrolled
+        }
+        None if phase == crate::GesturePhase::Began => {
+            rt.wheel_began();
+            WheelOutcome::Scrolled
+        }
+        None if phase == crate::GesturePhase::Ended => {
+            if cancelled { rt.wheel_cancelled(); } else { rt.wheel_ended(); }
+            WheelOutcome::Scrolled
+        }
+        None => WheelOutcome::Ignored,
+    }
+}
+
 /// Translates a winit `PinchGesture` at the current pointer; returns true when delivered.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) fn magnify(rt: &mut RuntimeCore, delta: f64, phase: crate::GesturePhase) -> bool {
+pub(crate) fn magnify(rt: &mut RuntimeCore, delta: f64, phase: crate::GesturePhase, cancelled: bool) -> bool {
     let Some((x, y)) = rt.pointer() else { return false };
-    rt.magnify_event(crate::MagnifyEvent::new(delta as f32).at(x, y).phase(phase));
+    rt.magnify_event(crate::MagnifyEvent::new(delta as f32).at(x, y).phase(phase).cancelled(cancelled));
     true
 }
 
 /// Translates a winit `RotationGesture` at the current pointer; returns true when delivered.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) fn rotate(rt: &mut RuntimeCore, delta: f32, phase: crate::GesturePhase) -> bool {
+pub(crate) fn rotate(rt: &mut RuntimeCore, delta: f32, phase: crate::GesturePhase, cancelled: bool) -> bool {
     let Some((x, y)) = rt.pointer() else { return false };
-    rt.rotate_event(crate::RotateEvent::new(delta).at(x, y).phase(phase));
+    rt.rotate_event(crate::RotateEvent::new(delta).at(x, y).phase(phase).cancelled(cancelled));
     true
 }
 

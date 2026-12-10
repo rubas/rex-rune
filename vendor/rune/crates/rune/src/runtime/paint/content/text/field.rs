@@ -11,7 +11,7 @@ impl RuntimeCore {
         } = *leaf;
         let read_only = self.is_node_read_only(i);
         let n = &self.tree.nodes[i];
-        let (Some(spec), Some(laid), Some(inp)) = (&n.text, &n.text_layout, &n.input) else {
+        let (Some(spec), Some(laid), Some(inp)) = (&n.text(), &n.text_layout(), &n.input) else {
             return;
         };
         let flow = laid.view();
@@ -23,55 +23,29 @@ impl RuntimeCore {
         } else {
             (f32::NEG_INFINITY, f32::INFINITY)
         };
-        let shown_bytes = flow.pieces_in(top, bottom).fold(None, |acc: Option<(usize, usize)>, p| {
-            let end = p.end.saturating_add(1);
-            Some(match acc {
-                Some((lo, hi)) => (lo.min(p.start), hi.max(end)),
-                None => (p.start, end),
-            })
-        });
+        let shown_bytes = match flow {
+            crate::text::TextFlow::Custom(c) => c.visible_byte_range(top, bottom),
+            _ => flow.pieces_in(top, bottom).fold(None, |acc: Option<(usize, usize)>, p| {
+                let end = p.end.saturating_add(1);
+                Some(match acc {
+                    Some((lo, hi)) => (lo.min(p.start), hi.max(end)),
+                    None => (p.start, end),
+                })
+            }),
+        };
         let departing = self.motion.flights().iter().any(|f| {
             f.departs(&n.path, n.key.as_deref()) && f.alphas(f.destination, now, self.reduced_motion).0 > 0.0
         });
         let pl_alpha = self.motion.launches().placeholder_alpha(n.id, self.t, self.reduced_motion);
-        if e.text.is_empty() && e.preedit().is_none() && !inp.placeholder.is_empty() && !departing && pl_alpha > 0.001 {
-            let ti = if spec.cold.text_indent == 0.0 {
-                0.0
-            } else {
-                (spec.cold.text_indent * s).clamp(-1e7, 1e7).round() * tk
-            };
-            let code_layout = spec.cold.code_block_style.layout();
-            let pl_code = spec.cold.blocks.first() == Some(&crate::edit::Block::Code);
-            let pl_indent = if pl_code {
-                let digits = if code_layout.line_numbers { crate::text::code_run_digits(&spec.cold.blocks, 0) } else { 0 };
-                code_layout.line_geometry(spec.style.size, s, digits).text_x * tk + ti
-            } else {
-                spec.cold.blocks.first().map_or(0.0, |b| (b.indent_pt(spec.style.size) * s).round() * tk) + ti
-            };
+        if !matches!(flow, crate::text::TextFlow::Custom(_)) && e.text.is_empty() && e.preedit().is_none() && !inp.placeholder.is_empty() && !departing && pl_alpha > 0.001 {
+            let pl_indent = crate::runtime::commit::text_layout::placeholder_indent(spec, s) * tk;
             // A one-line or unwrapped field's placeholder stays on its line, cut by the field's
             // clip, as its text does; a wrapped multi-line field's wraps at its width with the
             // same line alignment as entered text.
-            let wraps = spec.wrap && !inp.single_line;
+            let wraps = crate::runtime::commit::text_layout::placeholder_wraps(spec, inp);
             let wrap = wraps.then(|| (x1 - x0 - pl_indent).max(0.0) / tk.max(1e-4) + FIT_SLACK);
-            let pl_align = if wraps {
-                crate::runtime::commit::text_layout::line_alignment(spec)
-            } else {
-                parley::Alignment::Start
-            };
-            // A by-paragraph field's placeholder is a `dir="auto"` text of its own, as
-            // Desktop's composer draws it: in its own direction, its field's padding with it.
-            let own = spec.by_paragraph(true);
-            let options = match spec.dir {
-                crate::el::TextDir::ByteOrder => crate::text::RichLayoutOptions::new().byte_order(true),
-                crate::el::TextDir::Fixed(f) if !own => crate::text::RichLayoutOptions::new().flow(Some(f)),
-                crate::el::TextDir::Plaintext(Some(f)) if crate::Direction::of(&inp.placeholder).is_none() => {
-                    crate::text::RichLayoutOptions::new().flow(Some(f))
-                }
-                _ => crate::text::RichLayoutOptions::new(),
-            }
-            .align(pl_align)
-            .mono_tab_columns(spec.cold.mono_tab_columns)
-            .line_height_mode(spec.cold.line_height_mode);
+            let own = spec.by_paragraph_for(spec.display_str(Some(inp)), true);
+            let options = crate::runtime::commit::text_layout::placeholder_options(spec, inp, wraps);
             let pl_style = inp.placeholder_style.unwrap_or(spec.style);
             let pl = self.text.layout_rich_with(&inp.placeholder, &[], pl_style, s, wrap, options);
             let pl_flow = crate::el::Flow::of_layout(&pl);
@@ -102,7 +76,7 @@ impl RuntimeCore {
                 clip
             };
             let pl_h = crate::text::spec_height_with_mode(&pl, pl_style, s, spec.exact_lines, spec.cold.line_height_mode) * tk;
-            let pl_vgap = if pl_code { (code_layout.margin_y_px(s) + code_layout.layout_pad_y_px(s)) * tk } else { 0.0 };
+            let pl_vgap = crate::runtime::commit::text_layout::placeholder_vgap(spec, s) * tk;
             let pl_origin = [pl_x, text_y(spec, y0 - off[1], y1 - off[1], pl_h) + pl_vgap];
             let pl_r_origin = match (scale_motion, leaf.still_origin) {
                 (ScaleMotion::Still, _) => pl_origin,
@@ -190,16 +164,14 @@ impl RuntimeCore {
                             }
                         }
                     } else if input_caret.is_some() {
-                        let bb = flow.caret(e.display_index(sf).min(spec.content.len()), aff, 1.5 * s);
-                        let (cx, cy) = (origin[0] + bb.x0 as f32 * tk, origin[1] + bb.y0 as f32 * tk);
-                        let ch = (if bb.y1 > bb.y0 { (bb.y1 - bb.y0) as f32 } else { spec.style.line_px() * s }) * tk;
-                        let (caret_x, caret_w) = if (tk - 1.0).abs() <= 1e-5 {
-                            let gx = if gliding { pixel_snap::text_glide(r[0]) } else { 0.0 };
-                            ((cx - gx).round() + gx, (1.5 * s).round().max(1.0))
-                        } else {
-                            (cx, (1.5 * s * tk).max(1.0))
-                        };
-                        self.paint.extra_carets_scratch.push([caret_x, cy + ch * 0.1, caret_w, ch * 0.8]);
+                        let style = inp.caret_style;
+                        let width_pt = style.map_or(crate::CaretStyle::DEFAULT_WIDTH, |st| st.width);
+                        let bb = flow.caret(e.display_index(sf).min(spec.display_str(Some(inp)).len()), aff, width_pt * s);
+                        let line_h = if bb.y1 > bb.y0 { (bb.y1 - bb.y0) as f32 } else { spec.style.line_px() * s };
+                        let glide_x = gliding.then(|| pixel_snap::text_glide(r[0]));
+                        self.paint.extra_carets_scratch.push(helpers::caret_pixel_rect(
+                            origin[0], origin[1], bb.x0 as f32, bb.y0 as f32, line_h, tk, s, glide_x, style,
+                        ));
                     }
                 }
             }
@@ -290,7 +262,7 @@ impl RuntimeCore {
         let TextLeaf { i, text_start, s, srgb, r, o, tk, gliding, origin: base_origin, clip, fade, text_fades, .. } = *leaf;
         let browse = if sel_ranges.is_empty() { self.caret_browse_collapsed_on(i) } else { None };
         let n = &self.tree.nodes[i];
-        let (Some(spec), Some(laid)) = (&n.text, &n.text_layout) else { return };
+        let (Some(spec), Some(laid)) = (&n.text(), &n.text_layout()) else { return };
         if !spec.selectable || n.input.is_some() {
             return;
         }
@@ -301,7 +273,7 @@ impl RuntimeCore {
         let fill = premul(highlight, o, srgb);
         for &(_, a, b) in mark_ranges.iter().filter(|m| m.0 == i) {
             let map = |a, b| n.elided.map_or((a, b), |e| e.range(a, b));
-            text_marks::push_mark(&mut self.instances, flow, &spec.content, (a, b), map, base_origin, tk, fill, clip, fade);
+            text_marks::push_mark(&mut self.instances, flow, spec.display_str(n.input.as_deref()), (a, b), map, base_origin, tk, fill, clip, fade);
         }
         if let Some((a, b)) = selectable::range_in(sel_ranges, i) {
             let (a, b) = n.elided.map_or((a, b), |e| e.range(a, b));
@@ -327,22 +299,20 @@ impl RuntimeCore {
                 leaf.selected_ink = Some((a, b, premul(c, o, srgb)));
             }
         } else if let Some((byte, affinity)) = browse {
+            let style = spec.cold.caret_style;
+            let width_pt = style.map_or(crate::CaretStyle::DEFAULT_WIDTH, |st| st.width);
             let drawn_byte = n.elided.map_or(byte, |e| e.range(byte, byte).0);
-            let bb = flow.caret(drawn_byte, affinity, 1.5 * s);
-            let (cx, cy) = (base_origin[0] + bb.x0 as f32 * tk, base_origin[1] + bb.y0 as f32 * tk);
-            let ch = (if bb.y1 > bb.y0 { (bb.y1 - bb.y0) as f32 } else { spec.style.line_px() * s }) * tk;
-            let (caret_x, caret_w) = if (tk - 1.0).abs() <= 1e-5 {
-                let gx = if gliding { pixel_snap::text_glide(r[0]) } else { 0.0 };
-                ((cx - gx).round() + gx, (1.5 * s).round().max(1.0))
-            } else {
-                (cx, (1.5 * s * tk).max(1.0))
-            };
-            leaf.caret = Some([caret_x, cy + ch * 0.1, caret_w, ch * 0.8]);
+            let bb = flow.caret(drawn_byte, affinity, width_pt * s);
+            let line_h = if bb.y1 > bb.y0 { (bb.y1 - bb.y0) as f32 } else { spec.style.line_px() * s };
+            let glide_x = gliding.then(|| pixel_snap::text_glide(r[0]));
+            leaf.caret = Some(helpers::caret_pixel_rect(
+                base_origin[0], base_origin[1], bb.x0 as f32, bb.y0 as f32, line_h, tk, s, glide_x, style,
+            ));
         }
     }
 
     pub(super) fn paint_text_carets(&mut self, leaf: &TextLeaf) {
-        let &TextLeaf { i, o, srgb, color, clip, fade, caret, .. } = leaf;
+        let &TextLeaf { i, s, tk, o, srgb, color, clip, fade, caret, .. } = leaf;
         if caret.is_none() && self.paint.extra_carets_scratch.is_empty() {
             return;
         }
@@ -357,9 +327,9 @@ impl RuntimeCore {
             self.paint.extra_carets_scratch.clear();
             return;
         }
-        let (c, target, allow_blink) = {
+        let (c, target, allow_blink, style) = {
             let n = &self.tree.nodes[i];
-            let Some(spec) = &n.text else {
+            let Some(spec) = &n.text() else {
                 self.paint.extra_carets_scratch.clear();
                 return;
             };
@@ -368,6 +338,7 @@ impl RuntimeCore {
                     if inp.caret_inked { inp.caret } else { color },
                     crate::runtime::selection::blink::CaretFingerprint::for_input(n.id, &inp.edit),
                     inp.caret_blink && !inp.edit.is_composing(),
+                    inp.caret_style,
                 ),
                 None => {
                     let (byte, aff) = self.caret_browse_collapsed_on(i).unwrap_or((0, parley::Affinity::Downstream));
@@ -375,18 +346,21 @@ impl RuntimeCore {
                         spec.cold.caret.unwrap_or(color),
                         crate::runtime::selection::blink::CaretFingerprint::for_browse(n.id, byte, aff),
                         !spec.flags.has(crate::el::TextFlags::NO_CARET_BLINK),
+                        spec.cold.caret_style,
                     )
                 }
             }
         };
-        if !self.caret_blink_visible(target, allow_blink) {
+        let blink_alpha = self.caret_blink_alpha(target, allow_blink, style.and_then(|st| st.pulse));
+        if blink_alpha <= 0.0 {
             self.paint.extra_carets_scratch.clear();
             return;
         }
-        let cc = premul(c, o, srgb);
+        let cc = premul(c, o * blink_alpha, srgb);
         let push = |instances: &mut Vec<Instance>, rect: [f32; 4]| {
             if in_clip(rect) {
-                instances.push(rect_inst(rect, cc, 0.0, clip, fade));
+                let radius = helpers::caret_radius_px(rect, tk, s, style);
+                instances.push(rect_inst(rect, cc, radius, clip, fade));
             }
         };
         if let Some(rect) = caret {

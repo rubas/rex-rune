@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use parley::Layout;
+#[cfg(test)]
 use parley::editing::Cursor;
 use parley::layout::Affinity;
 use rune_motion::{
@@ -59,16 +60,16 @@ pub(crate) fn handler_state_ref<S: 'static>(state: &S) -> &dyn Any {
 }
 
 pub(crate) mod driver;
-pub(crate) use driver::{AppDriver, AppRef, AppRefMut, RuntimeHooks, ViewDriver};
+pub(crate) use driver::{AppDriver, AppRef, AppRefMut, PointerMap, RuntimeHooks, ViewDriver};
 
 pub(crate) mod anchor;
 mod api;
 mod commit;
 mod cx;
-pub(crate) use cx::PrimaryPointer;
+pub(crate) use cx::{PrimaryPointer, viewport::ViewportMetrics};
 mod drag_out_host;
 mod edge_pump;
-mod elements;
+pub(crate) mod elements;
 pub(crate) mod event_log;
 mod font_families;
 mod frame;
@@ -76,6 +77,7 @@ mod frame;
 mod hot_state;
 mod init;
 mod input;
+pub use input::arena as gesture_arena;
 #[cfg(any(target_os = "ios", test))]
 pub(crate) use input::app_ime::{KeyboardEdit, KeyboardTarget};
 #[cfg(any(target_os = "ios", test))]
@@ -91,16 +93,18 @@ mod node_lists;
 use node_index::NodeIndex;
 mod paint;
 pub(crate) use paint::build::drag_preview::PreparedDragPreview;
-pub(crate) use paint::SubtreeCapture;
+pub use paint::ScaledPaint;
+pub use paint::{FrameSnapshot, PaintCluster, PaintCommand, PaintTextRun, RoundedBox, SnapshotFrame, UnsupportedPaint};
 mod paint_probe;
 pub(crate) mod panic_recovery;
 mod pick;
 mod playground;
 mod rect;
 mod rest;
-pub use rest::register_thread_rest_hook;
+pub use rest::{is_live_commit, register_thread_rest_hook, runtime_commit_generation, runtime_slot};
 mod scroll;
 pub(crate) mod selection;
+pub(crate) mod semantic;
 pub(crate) mod shared_state;
 pub(crate) use shared_state::{HeadlessLifecycle, HostRuntime, SharedState, SharedWindowDefaults, shared_runtime_for_spec};
 pub(crate) mod subtree_capture;
@@ -165,7 +169,7 @@ use motion::live_check;
 use motion::{content_slide, flights, growth_runs, timer_wake, tracks};
 use motion::props::*;
 use motion::reveal_phase::{Arrival, RevealChain, RevealEffect, RevealEvent, RevealPhase};
-use motion::tracks::{SCROLL_DECAY, mark_ancestors, scroll_offsets};
+use motion::tracks::{SCROLL_DECAY, any_virtual_extent_correction, mark_ancestors, scrolled_delta_f64, virtual_layout_origin_between_in, virtual_omitted_under_in};
 
 pub(crate) use paint::blend::{apron_key, glyph, icon_inst, icon_inst_filtered, premul};
 use paint::{
@@ -178,7 +182,7 @@ use paint::helpers::*;
 use paint::shape::push_shape;
 use paint::soft_edges::{in_fade, inherit_fade};
 
-pub(crate) use scroll::offset::{ScrollAnchor, ScrollRequest};
+pub(crate) use scroll::offset::{ScrollKeyAnchor, ScrollRequest};
 pub use scroll::wheel::WheelCurve;
 pub(crate) use scroll::reveal::ScrollReveal;
 #[doc(hidden)]
@@ -208,6 +212,18 @@ pub(crate) use selection::selectable;
 pub use selection::selectable::{
     SelectedText, SelectionChange, TextSelection, VirtualDocumentCopyRange, VirtualDocumentEndpoint,
 };
+pub use selection::selectable::virtual_selection::incremental_copy::{
+    SelectionCopyBudget, SelectionCopyInvalidated, SelectionCopyJob, SelectionCopyProgress,
+    SelectionCopyResult, SelectionCopyStep,
+};
+pub use selection::host::{
+    VirtualEdgeScrollStatus, VirtualEndpointGeometry, VirtualEndpointState, VirtualRangeGeometry,
+    VirtualSelectionAffinity, VirtualSelectionEndpoint, VirtualSelectionHit, VirtualSelectionQuery,
+    VirtualSelectionRange, VirtualSelectionRect,
+};
+pub use selection::touch_ui::{
+    TouchHandleAnchor, TouchSelectionHandle, TouchSelectionKind, TouchSelectionSnapshot,
+};
 pub use selection::field_lines::TextLine;
 pub(crate) use selection::highlight_reads::HighlightReadRequest;
 pub use selection::highlight_reads::{HighlightAnchor, HighlightLayout, HighlightLayoutBatch, HighlightLayoutQuery};
@@ -223,21 +239,29 @@ pub(crate) use web::runtime as web_runtime;
 
 pub(crate) use anchor::anchor_position;
 use anchor::{anchor_ancestors, anchor_index, anchor_index_live, anchor_index_live_in, step_up};
+pub(crate) use cx::CxCore;
 pub use cx::{Cx, Env, Waker, commit_generation};
+pub use cx::display_features::{DISPLAY_FEATURES_ENV, DisplayFeature, DisplayFeatureKind, DisplayFeatureOcclusion, DisplayFeatureOrientation, DisplayFeatureState};
+pub use cx::edr_headroom::EdrHeadroom;
+pub use cx::provided::{Provided, provided};
+pub(crate) use cx::provided::{ScopeNode, capture_provided, with_provided};
 pub(crate) use cx::caret_of;
 use cx::COMMITS;
 pub use frame::scene_setup::{SceneClock, scene_clock, scene_focus, scene_hover, scene_window};
+pub use input::focus::access_keys::keyboard_cues_visible;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use frame::scene_setup::downcast_scene_windows;
 pub(crate) use frame::scene_setup::{SceneSetup, with_scene_clock, with_scene_setup, with_scene_setup_windows};
-pub use elements::{ClickError, ElementInfo, MatchedHandover, Pose, ResolvedTextStyle};
+pub use elements::{ClickError, ElementInfo, FlexAlign, FlexInfo, FlexJustify, FrameDamage, MatchedHandover, Occluder, Pose, PresentedDamage, ResolvedTextStyle};
 pub use panic_recovery::{PanicPhase, PanicReport};
 pub use pick::{Pick, Picked};
 #[cfg(debug_assertions)]
 pub(crate) use layout_read::{anchor_read_key, split_scoped_key, window_read_key};
 pub(crate) use rect::intersect;
-use turn::{Turn, compose_turn, open_turned_layer, screen_clip_of};
+use turn::{Turn, compose_turn, is_rotate_y_culled, open_turned_layer, presented_rotate_y, resolve_own_turn, screen_clip_of};
 pub(crate) use types::{AnimSource, Node};
+#[cfg(test)]
+pub(crate) use commit::memo_reuse::same_visual;
 pub use types::{FrameStats, TitlebarAction};
 use paint::inh::{Inh, InhCold, ScaleMotion};
 use types::{AxisScroll, GlideTo, NodeCold, RowLayout, ScrollState, Stack, WidthHold, XMotion};
@@ -257,6 +281,8 @@ mod grid_tests;
 mod grid_tracks_tests;
 #[cfg(test)]
 mod truncate_tests;
+#[cfg(test)]
+mod clip_x_tests;
 #[cfg(test)]
 mod truncate_fade_tests;
 #[cfg(test)]
@@ -509,21 +535,30 @@ macro_rules! runtime_core_fields {
 // per node or per frame during paint, commit and idle walks, so they are kept together and first
 // ahead of colder input, text and host state.
 runtime_core_fields! {
+    /// View environment. Prefer [`Runtime::env`] / [`Runtime::set_system_dark`] / [`Runtime::set_viewport`]
+    /// (kept `pub` temporarily for additive migration; planned `pub(crate)` in `#4055`).
     pub env: Env,
-    /// Viewport in points: the view's, the window's over the zoom.
+    /// Viewport in points: the view's, the window's over the zoom. Prefer [`Runtime::viewport`] /
+    /// [`Runtime::set_viewport`] (planned `pub(crate)` in `#4055`).
     pub viewport: (f32, f32),
     /// Animation time (seconds, scaled by the time scale).
     pub t: f64,
     /// Seconds since the first frame, unscaled (virtual when headless).
     pub clock: f64,
     pub ime_area: Option<[f32; 4]>,
+    /// Effective animation clock scale. Prefer [`Runtime::time_scale`] and [`Cx::time_scale`]
+    /// (planned `pub(crate)` in `#4055`).
     pub time_scale: f32,
+    /// Effective reduced-motion flag from the last commit. Prefer [`Runtime::reduced_motion`],
+    /// [`Runtime::set_system_reduced_motion`], and [`Cx::reduced_motion`] (planned `pub(crate)` in `#4055`).
     pub reduced_motion: bool,
     pub track_marks: bool,
     pub animating: bool,
     /// This frame's commit landed every track (`Tx::settle`): a deliberate cut.
     pub settled: bool,
-    /// Transparent native surfaces/headless exports clear to transparent black.
+    /// Transparent native surfaces/headless exports clear to transparent black. Prefer
+    /// [`Runtime::transparent`] / [`Runtime::set_transparent`] (copy before borrowing `&mut rt.state`;
+    /// planned `pub(crate)` in `#4055`).
     pub transparent: bool,
 
     /// Retained node tree, id/key lookup tables and per-commit capability flags.
@@ -547,9 +582,10 @@ runtime_core_fields! {
     /// Paint scratch buffers, reuse record, layer caches, text quads and paint outputs.
     pub(crate) paint: paint_state::PaintState,
     /// Render-side growth stacks, reveals, flights, loops and rewind capture.
-    pub(crate) motion: tracks::MotionState,
+    motion: tracks::MotionState,
     /// Scroll viewports, wheel axis locking, scroll requests and sticky headers.
-    pub(crate) scroll: requests::ScrollTables,
+    scroll: requests::ScrollTables,
+    /// Retained animation scene (internal; planned `pub(crate)` in `#4055`).
     pub scene: Scene,
     /// Action queue, pending `Tx`, wake deadlines, live latch, tracing and hot reload.
     pub(crate) frame: timer_wake::FrameState,
@@ -558,7 +594,7 @@ runtime_core_fields! {
     /// Pointer position, capture, hover/tooltip tracking, touch, autoscroll and file/OS drags.
     pointer: capture::PointerState,
     /// Keyboard focus, modal focus/scope, type-select, held keys and modifier tracking.
-    pub(crate) kbd: focus_machine::KeyboardState,
+    kbd: focus_machine::KeyboardState,
 
     pub surfaces: Vec<crate::native_surface::SurfaceDraw>,
     /// RGBA images elements show (`El::pixels`), uploaded by the renderer.
@@ -574,7 +610,7 @@ runtime_core_fields! {
     pub copy_request: Option<crate::ClipboardWrite>,
     /// A handler or `update` asked to close the window or quit (the shell takes it).
     pub shell_request: Option<Shell>,
-    /// Windowed runs read the clock from the wall instead of summing frame steps.
+    /// Windowed runs read the clock from the wall instead of summing frame steps (internal; planned `pub(crate)` in `#4055`).
     pub wall_start: Option<crate::time::Instant>,
     /// Input markers for traces and headless tests, at most `event_log::CAP` of them unread.
     pub events: Vec<String>,

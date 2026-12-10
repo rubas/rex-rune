@@ -151,6 +151,27 @@ impl El {
         self
     }
 
+    /// Wheel, trackpad scroll, and canvas pinch/rotate hit-testing skips this element and falls
+    /// through to whatever lies beneath it (mirroring [`El::hover_passes_below`]), while hover,
+    /// secondary/extra mouse buttons, middle-click autoscroll, and edge drags remain blocked for
+    /// hit elements (e.g. via [`El::hit`]), and primary clicks remain blocked when this element
+    /// takes primary input (e.g. via [`El::on_press`] or [`El::on_hover`]).
+    ///
+    /// Useful for floating toolbars, HUDs, inspector overlays, and non-dismissing backdrops that
+    /// should stop clicks and hover without swallowing scrolling over whichever scroll viewport or
+    /// canvas sits underneath (including stacked `wheel_passes_below` overlays). Unlike
+    /// [`El::wheel_dismiss_below`], the element stays mounted; unlike [`El::wheel_scrolls`], no
+    /// target viewport key needs to be hardcoded.
+    ///
+    /// This setting applies to the element itself: decorative non-hit children already pass wheels
+    /// through, while interactive, raised, anchored, or sticky descendants that register their own
+    /// wheel hit target block scrolling unless they also call `wheel_passes_below()`. Does not
+    /// bypass active [`El::modal`] isolation.
+    pub fn wheel_passes_below(mut self) -> Self {
+        self.handlers.wheel_passes_below = true;
+        self
+    }
+
     /// Observe the pointer moving over this element, in window points, without making a native
     /// overlay input region. [`El::on_pointer_move_local`] gives the element's own points.
     #[track_caller]
@@ -193,6 +214,12 @@ impl El {
     }
 
     /// Called once when the pointer enters this hit target, not on animation frames.
+    ///
+    /// Registers the element as a pointer hit target. While another element holds pointer capture
+    /// (for example during an active `on_drag` or held press), unrelated `on_hover` targets do not
+    /// fire until capture releases (pure [`El::press_on_down`] triggers without drag handlers, such
+    /// as menubar triggers, keep hover open for press-and-slide). For press-and-scrub gestures
+    /// across segments (such as a chart scrubber), drive motion via [`El::on_drag`].
     #[track_caller]
     pub fn on_hover<S: 'static>(mut self, f: impl Fn(&mut S) + 'static) -> Self {
         self.handlers.on_hover = Some(Rc::new(move |s, _| f(downcast::<S>(s))));

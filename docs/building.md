@@ -402,12 +402,14 @@ Three dependencies are vendored with small, documented patches and wired in
 through `[patch]` in [`Cargo.toml`](../Cargo.toml):
 
 - [`vendor/rune/`](../vendor/rune/README.md): just the `rune` crate from
-  `anomalyco/rune` at `bb2342cda0d0faa8460d80d8beca6ba72fbebdee` (MIT).
+  `anomalyco/rune` at `4d37ba9ddc9264b548f79e6526b1d5c26d79b8d0` (MIT).
   Upstream chooses Mailbox for frame-callback-paced Wayland surfaces. Rex keeps
   its top-level presentation override, `Tx::system_dark`, GSettings bus handling,
-  3 pt native titlebar drag threshold and a read-only `Runtime::ime_purpose` for
-  its tests. The other Rune crates and nine
-  upstream registry patches use the same revision.
+  3 pt native titlebar drag threshold, a read-only `Runtime::ime_purpose` for
+  its tests, and a guard that keeps live text that cannot reflow from reading a
+  stale layout slot. The other Rune crates and eight of the nine upstream registry
+  patches use the same revision; `sctk-adwaita` is left out because Rex keeps
+  Rune's `wayland-csd-frame` feature off.
 - [`vendor/rexrs/`](../vendor/rexrs/REX-RUNE.md): `a10y/rexrs` at `780be3f` (MIT
   OR Apache-2.0), plus revision-37 generated types, explicit API-revision range
   negotiation and preservation of an empty `attach_session_ids`.

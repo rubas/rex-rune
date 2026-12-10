@@ -6,9 +6,10 @@ use super::{
     keycaps::keycap,
     panel::{Intent, PaneAction, PanelKind},
     theme::*,
-    widgets::{Row, SEPARATOR, glyph, list_row, row_action, separator},
+    widgets::{Row, SEPARATOR, actions_room, glyph, list_row, row_action, separator},
     workspace::Workspace,
 };
+use rex_rune::slots::SplitAxis;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::TextInput;
 
@@ -102,7 +103,7 @@ pub(super) fn dismiss_layer() -> El {
     el().key("popup-dismiss")
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .preserve_focus_on_press(true)
-        .on_press_tx(|s: &mut Workspace, tx: &mut Tx| dismiss(s, tx))
+        .on_press(|s: &mut Workspace, tx: &mut Tx| dismiss(s, tx))
         .on_secondary_press(|s: &mut Workspace, _, tx| dismiss(s, tx))
 }
 
@@ -202,7 +203,7 @@ fn activity_view(s: &Workspace) -> El {
             .hover_group()
             .preserve_focus_on_press(true)
             .tab_index(-1)
-            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| {
                 s.set_activity_view(target);
                 tx.instant();
             });
@@ -248,8 +249,13 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             | PanelKind::Session
             | PanelKind::Host(_)
             | PanelKind::Window
+            | PanelKind::Pinned(_)
+            | PanelKind::WorkspaceSplitMenu
+            | PanelKind::WorkspaceRow(_)
+            | PanelKind::AddToWorkspace(_)
     );
     let commands = matches!(panel.kind, PanelKind::Picker(false));
+    let host_filter = matches!(panel.kind, PanelKind::HostFilter);
     let activity = matches!(panel.kind, PanelKind::Activity);
     // The list by state's find field draws its terminals as Activity rows.
     let terminals = matches!(panel.kind, PanelKind::Terminals);
@@ -295,8 +301,13 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             .fold(0., f32::max);
         let max_width = if choice.notes.is_empty() { 340. } else { 380. };
         (widest.ceil() + LIST_ROW_CHROME + LIST_LABEL_ROOM).clamp(220., max_width)
+    } else if host_filter {
+        260.
     } else if pane || matches!(panel.kind, PanelKind::ShortcutMenu) {
         280.
+    } else if sessions && s.multi_server_enabled() {
+        // Room for the two Open in split buttons beside Rename and Close.
+        380.
     } else if sessions || matches!(panel.kind, PanelKind::SshAgents) {
         340.
     } else if discover {
@@ -405,7 +416,13 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         PanelKind::Discover => "discover",
         PanelKind::Session => "session-menu",
         PanelKind::Host(_) => "host-menu",
+        PanelKind::HostFilter => "host-filter",
         PanelKind::Window => "tab-menu",
+        PanelKind::Pinned(_) => "pinned-tab-menu",
+        PanelKind::SlotTarget(_) => "slot-target",
+        PanelKind::WorkspaceSplitMenu => "workspace-split-menu",
+        PanelKind::WorkspaceRow(_) => "workspace-row-menu",
+        PanelKind::AddToWorkspace(_) => "add-to-workspace",
         PanelKind::ShortcutMenu => "shortcut-menu",
         _ => "pane-menu",
     };
@@ -467,7 +484,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                                 .cursor(rune::Cursor::Pointer)
                                 .preserve_focus_on_press(true)
                                 .tab_index(-1)
-                                .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                                .on_press(move |s: &mut Workspace, tx: &mut Tx| {
                                     s.perform(action.clone(), tx)
                                 })
                                 .child(glyph(&PLUS, 13., rgb(muted())))
@@ -521,11 +538,46 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         } else if let Some((_, edit)) = renaming {
             rename_row(edit, row_height, entry.current, surface_id)
         } else {
+            let splits = s.multi_server_enabled() && s.slots.can_split();
+            let split_actions = |host: usize| splits && s.hosts[host].model.connected;
+            let actions_width = actions_room(match &switcher_session {
+                Some((host, _)) if split_actions(*host) => 4,
+                Some(_) => 2,
+                None => 0,
+            });
             let actions = switcher_session.clone().map(|(host, session)| {
                 let close = session.clone();
+                let visit = super::navigation::Visit {
+                    host: s.hosts[host].id,
+                    session: session.clone(),
+                    window: None,
+                };
+                let primary = super::platform::keys::primary_name();
                 row()
                     .gap(2.)
                     .mr(-4.)
+                    .children(
+                        split_actions(host)
+                            .then(|| {
+                                [
+                                    (SplitAxis::Horizontal, "right", &SPLIT_RIGHT, ""),
+                                    (SplitAxis::Vertical, "down", &SPLIT_DOWN, " Shift"),
+                                ]
+                                .map(|(axis, way, icon, shift)| {
+                                    let visit = visit.clone();
+                                    row_action(
+                                        format!("split-{way}:{i}"),
+                                        icon,
+                                        &format!("Open in split {way} · {primary}{shift} Enter"),
+                                        move |s: &mut Workspace, tx: &mut Tx| {
+                                            s.perform(Intent::OpenInSplit(visit.clone(), axis), tx)
+                                        },
+                                    )
+                                })
+                            })
+                            .into_iter()
+                            .flatten(),
+                    )
                     .child(row_action(
                         format!("rename:{i}"),
                         &PENCIL,
@@ -541,6 +593,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                         },
                     ))
             });
+            let selected_row = i == panel.selected && enabled;
             let mut r = list_row(
                 Row {
                     key: format!("entry:{i}"),
@@ -551,6 +604,40 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                     leading: match &entry.action {
                         Intent::Chrome(chrome) => {
                             Some(swatch(&s.chrome.library.resolve(chrome).1.palette))
+                        }
+                        Intent::HostFilterSolo(host) if host_filter => {
+                            let selected_count = match &s.settings.sidebar_host_filter {
+                                rex_rune::settings::HostFilter::Selected(set) => Some(set.len()),
+                                _ => None,
+                            };
+                            Some(host_filter_checkbox(
+                                *host,
+                                entry.current,
+                                selected_count,
+                                &entry.label,
+                                selected_row,
+                            ))
+                        }
+                        Intent::Select(..) | Intent::SlotTarget(..)
+                            if s.multi_server_enabled()
+                                && matches!(
+                                    panel.kind,
+                                    PanelKind::Picker(true) | PanelKind::SlotTarget(_)
+                                ) =>
+                        {
+                            match &entry.action {
+                                Intent::Select(host, _) => Some(*host),
+                                Intent::SlotTarget(_, visit) => s.host_index(visit.host),
+                                _ => None,
+                            }
+                            .map(|host| {
+                                host_dot_on(
+                                    format!("switcher-dot:{i}"),
+                                    &s.settings.hosts[host].endpoint,
+                                    &list_row_surfaces(),
+                                    7.,
+                                )
+                            })
                         }
                         _ => None,
                     },
@@ -568,14 +655,25 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                     tone: entry.tone,
                     keys: &entry.keys,
                     height,
-                    // The Add host list marks an added machine with its chip instead.
-                    check: (sessions || checks || (entry.current && !discover))
-                        .then_some(entry.current),
+                    // The Add host list marks an added machine with its chip instead. The host
+                    // filter's two choices keep the check column; its host rows use a
+                    // checkbox of their own, so their column would only shift them.
+                    check: if host_filter {
+                        matches!(
+                            entry.action,
+                            Intent::HostFilterAll | Intent::HostFilterOnline
+                        )
+                        .then_some(entry.current)
+                    } else {
+                        (sessions || checks || (entry.current && !discover))
+                            .then_some(entry.current)
+                    },
                     followup: entry.followup,
                     enabled,
                     danger: entry.danger,
-                    selected: i == panel.selected && enabled,
+                    selected: selected_row,
                     actions,
+                    actions_width,
                     columns: discover
                         .then(|| {
                             s.machine_columns(
@@ -942,6 +1040,58 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     } else {
         surface.absolute(x, cy + ch + CONTROL_GAP)
     })
+}
+
+/// A saved host's checkbox in the sidebar's filter list: pressed on its own, it toggles the
+/// host and leaves the list open; the row around it selects the host alone.
+fn host_filter_checkbox(
+    host: usize,
+    checked: bool,
+    selected_count: Option<usize>,
+    label: &str,
+    selected: bool,
+) -> El {
+    let help = match (checked, selected_count) {
+        (true, Some(1)) => format!("Clear {label} filter to show all hosts"),
+        (true, _) => format!("Remove {label} from host filter"),
+        (false, Some(_)) => format!("Add {label} to host filter"),
+        (false, None) => format!("Filter sidebar to {label}"),
+    };
+    let mut check = el()
+        .key(format!("host-filter-check:{host}"))
+        .role("checkbox")
+        .label(help.clone())
+        .help(help)
+        .focus_selected(checked)
+        .size(20., 20.)
+        .center()
+        .radius(5.)
+        .continuous_corners()
+        .cursor(rune::Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .tab_index(-1)
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+            s.perform(Intent::HostFilterToggle(host), tx);
+            tx.instant();
+        });
+    if checked {
+        check = check
+            .fill(rgb(accent()))
+            .border(1., rgb(accent()))
+            .child(glyph(&CHECK, 13., rgb(on_accent())));
+    } else {
+        // The box reads on a resting row and on the keyboard's selection alike.
+        let edge = if selected {
+            muted_on_selected()
+        } else {
+            muted_on_popover()
+        };
+        check = check
+            .fill(tint(0.05))
+            .border(1.5, rgb(edge))
+            .child(el().size(10., 10.));
+    }
+    check
 }
 
 /// A switcher row renamed in place: its name becomes a field, Enter saves and Esc goes back to

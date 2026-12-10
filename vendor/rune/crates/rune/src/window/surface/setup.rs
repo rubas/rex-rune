@@ -4,7 +4,10 @@
 
 use crate::render::{Gpu, Renderer, SurfaceSetupError};
 
-use super::{blend_target, configure_checked, is_wide_color_config, surface_config_scoped};
+use super::{
+    WideColorBlend, blend_target, configure_checked, effective_srgb_blend_for_config,
+    surface_config_scoped,
+};
 
 /// What a host asks of every surface it configures and the renderer that draws into it.
 #[derive(Clone, Copy)]
@@ -13,6 +16,7 @@ pub(crate) struct SurfaceParams {
     /// The host gates each present on a compositor frame callback (Wayland).
     pub(crate) frame_callback_paced: bool,
     pub(crate) wide_color: bool,
+    pub(crate) wide_color_blend: WideColorBlend,
     pub(crate) vsync: bool,
     /// `desired_maximum_frame_latency` (`window::frame_latency`).
     pub(crate) frame_latency: u32,
@@ -35,8 +39,8 @@ pub(crate) fn configure_surface<T>(
     refused: impl FnOnce() -> String,
 ) -> Result<(wgpu::SurfaceConfiguration, T), SurfaceSetupError> {
     let (mut config, translucent) = surface_config_scoped(
-        surface, &gpu.adapter, size, params.srgb_blend, params.frame_callback_paced, params.wide_color, params.vsync,
-        params.top_level,
+        surface, &gpu.adapter, size, params.srgb_blend, params.frame_callback_paced,
+        params.wide_color, params.wide_color_blend, params.vsync, params.top_level,
     )
     .ok_or_else(|| SurfaceSetupError::unsupported(unsupported))?;
     config.desired_maximum_frame_latency = params.frame_latency;
@@ -59,7 +63,7 @@ pub(crate) fn build_renderer(
     marks: bool,
 ) -> Result<Renderer, SurfaceSetupError> {
     if marks { crate::marks::mark("gpu.surface"); }
-    let effective_srgb_blend = if is_wide_color_config(config) { false } else { params.srgb_blend };
+    let effective_srgb_blend = effective_srgb_blend_for_config(config, params.srgb_blend);
     let target_format = blend_target(config.format, effective_srgb_blend);
     if marks { crate::marks::mark("renderer.begin"); }
     let mut renderer = match existing {

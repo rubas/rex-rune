@@ -13,7 +13,7 @@ use crate::runtime::paint::cache_layer::AnotherFrame;
 /// guard borrows the core for the whole pass and derefs to it, so every write the nested walk makes
 /// goes through the same `&mut RuntimeCore`; it also turns the native-material modes off for the
 /// duration so an isolated pass never asks the shell to show material views.
-pub(in crate::runtime) struct PaintCarry<'a> {
+pub(crate) struct PaintCarry<'a> {
     core: &'a mut RuntimeCore,
     native_materials: bool,
     wayland_blur_materials: bool,
@@ -25,7 +25,10 @@ pub(in crate::runtime) struct PaintCarry<'a> {
     #[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]
     windows_material_draws_len: usize,
     web_images_len: usize,
+    native_views_len: usize,
     element_shaders_len: usize,
+    layer_masks_len: usize,
+    layer_motion_blurs_len: usize,
     shader_clocks_active: bool,
     icon_aprons_len: usize,
     scale_frame: Option<AnotherFrame>,
@@ -77,6 +80,7 @@ impl Drop for PaintCarry<'_> {
         paint.material_fallbacks.truncate(self.material_fallbacks_len);
         paint.wayland_material_blurs.truncate(self.wayland_material_blurs_len);
         paint.web_images.truncate(self.web_images_len);
+        paint.native_views.truncate(self.native_views_len);
         // A drag preview's layers stay in `instances`, so its element shaders, shader-clock wake,
         // icon aprons and compositor markers stay paired with them, and a preview still settling a
         // scale keeps the frame it asked for. An isolated capture's instances are gone, so the
@@ -85,6 +89,8 @@ impl Drop for PaintCarry<'_> {
         // and no offscreen icon or scale settle keeps a wake or an apron.
         if !self.keep_live_instances {
             paint.element_shaders.truncate(self.element_shaders_len);
+            paint.layer_masks.truncate(self.layer_masks_len);
+            paint.layer_motion_blurs.truncate(self.layer_motion_blurs_len);
             paint.shader_clocks_active = self.shader_clocks_active;
             paint.icon_aprons.truncate(self.icon_aprons_len);
             paint.scale_frame = self.scale_frame;
@@ -113,7 +119,7 @@ impl RuntimeCore {
     /// compositor markers they justify stay too; an isolated subtree capture's are swapped out
     /// (`false`), so all of that comes back with the live frame's own.
     #[inline]
-    pub(in crate::runtime) fn carry_paint(&mut self, keep_live_instances: bool) -> PaintCarry<'_> {
+    pub(crate) fn carry_paint(&mut self, keep_live_instances: bool) -> PaintCarry<'_> {
         PaintCarry {
             native_materials: std::mem::replace(&mut self.paint.native_materials, false),
             wayland_blur_materials: std::mem::replace(&mut self.paint.wayland_blur_materials, false),
@@ -125,7 +131,10 @@ impl RuntimeCore {
             #[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]
             windows_material_draws_len: self.paint.windows_material_draws.len(),
             web_images_len: self.paint.web_images.len(),
+            native_views_len: self.paint.native_views.len(),
             element_shaders_len: self.paint.element_shaders.len(),
+            layer_masks_len: self.paint.layer_masks.len(),
+            layer_motion_blurs_len: self.paint.layer_motion_blurs.len(),
             shader_clocks_active: self.paint.shader_clocks_active,
             icon_aprons_len: self.paint.icon_aprons.len(),
             scale_frame: self.paint.scale_frame,

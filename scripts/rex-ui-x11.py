@@ -374,7 +374,8 @@ try:
         json.dumps(
             {
                 "font_family": "IBM Plex Mono",
-                "font_size": 15,
+                "font_size": 11.25,
+                "font_size_unit": "pt",
                 "pane_padding": 8,
                 "pane_header": "hidden",
                 "sidebar_open": False,

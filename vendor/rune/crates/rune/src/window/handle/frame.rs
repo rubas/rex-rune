@@ -139,8 +139,30 @@ impl WindowHandle {
     /// let _ = spec;
     /// ```
     pub fn outer_size(&self) -> Option<(f32, f32)> {
-        let window = self.window().ok()?;
-        native_outer_size(&window)
+        if let Ok(window) = self.window() {
+            return native_outer_size(&window);
+        }
+        crate::sync::lock_unpoisoned(&self.native.non_winit_placement).as_ref().map(|(_, s)| *s)
+    }
+
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    pub(crate) fn set_non_winit_placement(
+        &self,
+        placement: Option<crate::windows::WindowPlacement>,
+        outer_size: Option<(f32, f32)>,
+    ) {
+        *crate::sync::lock_unpoisoned(&self.native.non_winit_placement) =
+            placement.zip(outer_size);
+    }
+
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    pub(crate) fn seed_click_through_flag(&self, click_through: bool) {
+        self.native.click_through.store(click_through, Ordering::Release);
+    }
+
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    pub(crate) fn is_click_through_flag(&self) -> bool {
+        self.native.click_through.load(Ordering::Acquire)
     }
 
     /// Moves and resizes the window's outer frame atomically to top-left `position` and outer
@@ -171,6 +193,35 @@ impl WindowHandle {
     pub fn set_outer_frame(&self, position: (f64, f64), size: (f32, f32)) {
         let Some((position, size)) = sanitize_outer_frame(position, size) else { return };
         self.send(move |slot| WakeEvent::OuterFrame(slot, position, size));
+    }
+
+    /// [`Tx::set_window_frame`](crate::Tx::set_window_frame) from outside a handler: moves and
+    /// resizes the window's content frame to `frame` (`[x, y, width, height]` in top-down
+    /// logical desktop points) on `spring`, or jumps immediately when `spring` is `None`,
+    /// [`Spring::NONE`](crate::Spring::NONE), or Reduce Motion is enabled.
+    ///
+    /// Negative `x`/`y` coordinates are valid; non-finite coordinates and non-finite or
+    /// non-positive dimensions are ignored. Retargets any in-flight move preserving velocity and
+    /// notifies `on_frame_landed` once settled (or `superseded: true` if replaced mid-flight).
+    /// Safe to call from any thread.
+    ///
+    /// ```no_run
+    /// use rune::{AppSpec, WindowSpec, el, tok};
+    ///
+    /// let spec = WindowSpec::new("inspector", AppSpec::new("Inspector", (400.0, 300.0), || (), |_, _| el()))
+    ///     .on_created(|handle| handle.set_frame([700.0, 400.0, 800.0, 600.0], Some(tok::motion::DEFAULT)));
+    /// let _ = spec;
+    /// ```
+    pub fn set_frame(&self, frame: [f32; 4], spring: Option<crate::Spring>) {
+        let Some([x, y, w, h]) = crate::window::frame::sanitize_frame(frame) else { return };
+        let spring = spring.and_then(crate::window::frame::sanitize_spring);
+        self.frame(crate::window::frame::FrameRequest {
+            origin: Some((x, y)),
+            size: Some((w, h)),
+            animate: spring.is_some(),
+            spring,
+            ..Default::default()
+        });
     }
 
     /// Triggers standard macOS window zoom (`NSWindow::performZoom:`), or toggles maximized state

@@ -87,7 +87,8 @@ try:
     desk = accept.Desktop()
     config = work / "workspace.json"
     # No header row on the single pane: the sizes and the grid origin below are the terminal's.
-    config.write_text(json.dumps({"sidebar_open": False, "font_family": "IBM Plex Mono",
+    # Pin 11.25 pt to keep the 15 logical px font used by the grid checks below.
+    config.write_text(json.dumps({"sidebar_open": False, "font_family": "IBM Plex Mono", "font_size": 11.25, "font_size_unit": "pt",
                                  "pane_header": "hidden", "pane_padding": 24, "interface": {"pane_padding_vertical": 2},
                                  "terminal": {"font": {"line_height": 20, "spacing": 20,
                                                           "spacing_unit": "percent"}}}))

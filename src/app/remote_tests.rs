@@ -476,6 +476,7 @@ fn remote_actions_cannot_take_focus_from_a_search_field() {
     for (action, args) in [
         ("client.tab.next", Value::Null),
         ("client.sidebar.toggle", Value::Null),
+        ("session.select", json!({"session_id": "s"})),
         ("pane.scroll", json!({"lines": 1})),
     ] {
         rt.update(|s, tx| s.remote_perform(0, pending(action, args), tx));

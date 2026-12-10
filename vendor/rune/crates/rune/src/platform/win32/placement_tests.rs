@@ -166,3 +166,148 @@ fn plan_win32_restore_preserves_maximized_and_normal_placements() {
     // Already zoomed after OrderIn -> no redundant ShowWindow.
     assert_eq!(plan_win32_restore(false, true, true), Win32RestoreAction::None);
 }
+
+#[allow(unsafe_code)]
+fn create_hidden_test_hwnd(
+    style: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    owner: windows_sys::Win32::Foundation::HWND,
+) -> windows_sys::Win32::Foundation::HWND {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, IsWindowVisible};
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    // SAFETY: system STATIC class with no WS_VISIBLE; never shown and destroyed by the test on
+    // the same thread.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            style,
+            x,
+            y,
+            width,
+            height,
+            owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    assert!(!hwnd.is_null(), "CreateWindowExW failed");
+    // SAFETY: `hwnd` is a live window just created on this thread.
+    assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0, "test window must remain hidden");
+    hwnd
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn destroyed_and_null_hwnd_placement_rects_return_none_without_panicking() {
+    use super::hwnd_placement_rects;
+    use super::super::is_live_hwnd;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyWindow, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    };
+
+    // Null handle is neither live nor queryable.
+    let null = std::ptr::null_mut();
+    assert!(!is_live_hwnd(null));
+    assert_eq!(hwnd_placement_rects(null), None);
+
+    // Borderless hidden popup: live returns exact origin and client size; destroyed returns None.
+    let popup = create_hidden_test_hwnd(WS_POPUP, 120, 140, 200, 150, null);
+    assert!(is_live_hwnd(popup));
+    assert_eq!(hwnd_placement_rects(popup), Some(((120, 140), (120, 140), (200, 150))));
+    // SAFETY: destroys the test window owned by this thread.
+    assert_ne!(unsafe { DestroyWindow(popup) }, 0, "DestroyWindow(popup) failed");
+    assert!(!is_live_hwnd(popup));
+    assert_eq!(hwnd_placement_rects(popup), None);
+
+    // Decorated hidden overlapped window: client origin sits inside/at outer origin while live,
+    // and returns None cleanly after destruction.
+    let framed = create_hidden_test_hwnd(WS_OVERLAPPEDWINDOW, 80, 90, 320, 240, null);
+    assert!(is_live_hwnd(framed));
+    let (outer, inner, size) = hwnd_placement_rects(framed).expect("live framed HWND has rects");
+    assert_eq!(outer, (80, 90));
+    assert!(inner.0 >= outer.0 && inner.1 >= outer.1, "client origin {inner:?} inside outer {outer:?}");
+    assert!(size.0 > 0 && size.1 > 0 && size.0 <= 320 && size.1 <= 240, "unexpected client size {size:?}");
+    // SAFETY: destroys the test window owned by this thread.
+    assert_ne!(unsafe { DestroyWindow(framed) }, 0, "DestroyWindow(framed) failed");
+    assert!(!is_live_hwnd(framed));
+    assert_eq!(hwnd_placement_rects(framed), None);
+
+    // Owner-cascade destruction: destroying an owner HWND invalidates owned popup HWNDs even
+    // while another handle still holds the old HWND value.
+    let owner = create_hidden_test_hwnd(WS_POPUP, 40, 50, 100, 100, null);
+    let owned = create_hidden_test_hwnd(WS_POPUP, 60, 70, 90, 80, owner);
+    assert!(is_live_hwnd(owner) && is_live_hwnd(owned));
+    assert_eq!(hwnd_placement_rects(owned), Some(((60, 70), (60, 70), (90, 80))));
+    // SAFETY: destroys the owner test window, cascading to `owned` on this thread.
+    assert_ne!(unsafe { DestroyWindow(owner) }, 0, "DestroyWindow(owner) failed");
+    assert!(!is_live_hwnd(owner));
+    assert!(!is_live_hwnd(owned));
+    assert_eq!(hwnd_placement_rects(owned), None);
+}
+
+#[test]
+fn plan_window_pos_with_origin_moves_and_resizes_atomically_and_clamps_to_work_area() {
+    use super::plan_window_pos_with_origin;
+
+    let current = [100, 100, 400, 300];
+    let plan = plan_window_pos_with_origin(
+        current,
+        Some((700, 400)),
+        Some((800, 600)),
+        NO_MIN,
+        false,
+        WORK_AREA,
+        ResizeAnchor::BottomRight,
+        None,
+    );
+    assert_eq!((plan.x, plan.y, plan.cx, plan.cy), (700, 400, 800, 600));
+    assert!(plan.moved && plan.resized);
+    assert_eq!(plan.flags, BASE_FLAGS, "neither SWP_NOMOVE nor SWP_NOSIZE when both change");
+
+    // Overflow clamps inside 1920x1040 work area.
+    let clamped = plan_window_pos_with_origin(
+        current,
+        Some((1600, 800)),
+        Some((800, 600)),
+        NO_MIN,
+        false,
+        WORK_AREA,
+        ResizeAnchor::TopLeft,
+        None,
+    );
+    assert_eq!((clamped.x, clamped.y, clamped.cx, clamped.cy), (1120, 440, 800, 600));
+
+    // Negative secondary monitor coordinates are preserved.
+    let left_work = [-1920, 0, 1920, 1040];
+    let secondary = plan_window_pos_with_origin(
+        current,
+        Some((-1200, 120)),
+        Some((600, 400)),
+        NO_MIN,
+        false,
+        left_work,
+        ResizeAnchor::TopLeft,
+        None,
+    );
+    assert_eq!((secondary.x, secondary.y, secondary.cx, secondary.cy), (-1200, 120, 600, 400));
+
+    // No-op move+resize to current frame sets both SWP_NOMOVE and SWP_NOSIZE.
+    let noop = plan_window_pos_with_origin(
+        current,
+        Some((100, 100)),
+        Some((400, 300)),
+        NO_MIN,
+        false,
+        WORK_AREA,
+        ResizeAnchor::TopLeft,
+        None,
+    );
+    assert!(!noop.moved && !noop.resized);
+    assert_eq!(noop.flags, BASE_FLAGS | SWP_NOMOVE | SWP_NOSIZE);
+}

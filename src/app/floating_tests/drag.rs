@@ -1039,7 +1039,7 @@ fn on_hover_floating_header_stays_mounted_while_grabbed() {
     );
     rt.update(|s, _| {
         s.settings.pane_header = PaneHeader::OnHover;
-        s.header_reveal.hover = Some("block:f".into());
+        s.header_reveal.hover = Some(s.term_key("block:f"));
     });
     draw(&mut rt);
     let hdr = rect_of(&rt, "pane-header:block:f");
@@ -1068,7 +1068,7 @@ fn on_hover_floating_header_stays_mounted_while_grabbed() {
     rt.update(|s, _| {
         let host_tx = s.hosts[0].connection.commands.clone();
         super::pane_verb_tests::framed_terminal(s, "block:f", &host_tx, b"ready\r\n");
-        s.header_reveal.hover = Some("block:f".into());
+        s.header_reveal.hover = Some(s.term_key("block:f"));
     });
     draw(&mut rt);
     let _ = intended.try_iter().count();

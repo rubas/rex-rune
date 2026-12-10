@@ -55,7 +55,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "rex-rune";
-  version = "0.16.4";
+  version = "0.17.0";
   src = lib.cleanSourceWith {
     src = lib.cleanSource ../.;
     # Keep local build trees out of `path:` builds.
@@ -73,7 +73,7 @@ rustPlatform.buildRustPackage {
     lockFile = ../Cargo.lock;
     outputHashes = {
       # All Rune git packages, including the registry patches, share this checkout.
-      "rune-kit-0.0.1" = "sha256-9xoHCjamQGCISwbJxu+N2z/JcrhT5OqEoKAPgdpnCHw=";
+      "rune-kit-0.0.1" = "sha256-oXvP3q+OfjkJDd29Nv1ZQlIAPGFnK8/DX+gw9n5+f60=";
     };
   };
   nativeBuildInputs = [
@@ -108,6 +108,18 @@ rustPlatform.buildRustPackage {
   postCheck = ''
     REX_PROBE="target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/rex-probe" \
       python3 scripts/connection-only-smoke.py
+  '';
+
+  # rune-paint's build script reads six WGSL shaders from its sibling `rune` crate, which the flat
+  # vendor tree lacks. Stage the vendored copies (no Rex patch touches them) where its published
+  # layout keeps them, as upstream's scripts/publish-crates.sh does. The writable vendor copy is
+  # named only until cargoSetupPostPatchHook, which runs after this.
+  postPatch = ''
+    paint="''${cargoDepsCopy:?}/rune-paint-0.0.1"
+    mkdir -p "$paint/shaders"
+    for shader in clip shader outline layer_blur backdrop_blur backdrop_composite; do
+      cp "vendor/rune/crates/rune/src/shaders/$shader.wgsl" "$paint/shaders/"
+    done
   '';
 
   # Cargo's Ghostty build must not fetch sources or Zig packages in the sandbox.

@@ -346,6 +346,7 @@ fn headless_core(
     sleep: std::sync::mpsc::Receiver<()>,
 ) {
     if let Some(bars) = args.scroll_bars { core.set_system_scroll_bars(bars); }
+    args.apply_accessibility_preferences(core);
     let srgb_blend = core.srgb_blend();
     let target_format = if srgb_blend { OFFSCREEN_FORMAT } else { OFFSCREEN_FORMAT_LINEAR };
     let (gpu, mut renderer) = Gpu::for_headless_setup(wgpu::Features::empty(), |gpu| {
@@ -404,6 +405,8 @@ fn headless_core(
             renderer.prepare_surfaces(&gpu.device, &gpu.queue, &core.surfaces, (w, h));
             renderer.set_fade_stops(core.fade_stops());
             renderer.set_element_shaders(core.element_shaders());
+            renderer.set_layer_masks(core.layer_masks());
+            renderer.set_layer_motion_blurs(core.layer_motion_blurs());
             renderer.prepare_ui(&gpu.device, &gpu.queue, &mut core.text.atlas, &core.instances, (w, h));
             let mut enc = gpu.device.create_command_encoder(&Default::default());
             renderer.draw(&mut enc, &target.view, core.clear_color());
@@ -412,7 +415,7 @@ fn headless_core(
             let pixels = target.read(&gpu.device);
             let pixels_ns = crate::time::system_now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
             let mut tree = tree_json_core(core, core.clock);
-            tree["hot"] = json!({"generation": generation, "pid": std::process::id(), "state": state_addr, "request": command["id"], "pixels_ns": pixels_ns, "scrolls": core.hot_scrolls(), "motion": core.tree.hot_motion(&core.scene)});
+            tree["hot"] = json!({"generation": generation, "pid": std::process::id(), "state": state_addr, "request": command["id"], "pixels_ns": pixels_ns, "scrolls": core.hot_scrolls(), "motion": core.hot_motion()});
             crate::tooling::apply_tree_hook(&mut tree);
             match publish_snapshot(png, &pixels, &tree, (w, h)) {
                 Ok(()) => {

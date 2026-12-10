@@ -46,6 +46,8 @@ impl AnyHost for Host {
         false
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    fn reconcile_wayland_flash(&mut self, el: &ActiveEventLoop, mode: crate::platform::wayland::flash::FlashReconcile) -> bool { self.in_turn(|h| h.reconcile_wayland_flash_in_turn(el, mode)) }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
     fn primary_selection_lost(&mut self) {
         #[cfg(target_os = "linux")]
         self.app.rt_mut().primary_selection_lost();
@@ -68,21 +70,15 @@ impl AnyHost for Host {
     #[cfg(all(debug_assertions, not(target_os = "android")))]
     fn has_dev_state(&self) -> bool { self.app.has_dev_state() }
     #[cfg(all(debug_assertions, not(target_os = "android")))]
-    fn save_dev_state(&mut self) -> Option<Vec<u8>> {
-        self.in_turn(|h| h.app.save_dev_state())
-    }
+    fn save_dev_state(&mut self) -> Option<Vec<u8>> { self.in_turn(|h| h.app.save_dev_state()) }
+    fn as_inspect_host(&mut self) -> Option<&mut Host> { Some(self) }
+    fn as_inspect_host_ref(&self) -> Option<&Host> { Some(self) }
     fn has_pending_overlays(&self) -> bool { self.shared.has_overlays() }
     fn take_pending_overlays(&mut self) -> Vec<Box<dyn crate::overlay::PendingOverlay>> {
-        self.shared
-            .take_overlays()
-            .into_iter()
-            .filter_map(|build| build(&self.overlay_defaults))
-            .collect()
+        self.shared.take_overlays().into_iter().filter_map(|build| build(&self.overlay_defaults)).collect()
     }
     fn has_pending_shared_windows(&self) -> bool { self.app.has_pending_shared_windows() }
-    fn take_pending_shared_windows(&mut self) -> Vec<crate::AnyWindowSpec> {
-        self.app.take_pending_shared_windows()
-    }
+    fn take_pending_shared_windows(&mut self) -> Vec<crate::AnyWindowSpec> { self.app.take_pending_shared_windows() }
     fn has_pending_focus_window(&self) -> bool { self.app.rt().host.pending_focus_window.is_some() }
     fn take_pending_focus_window(&mut self) -> Option<(std::num::NonZeroU64, String)> {
         self.app.rt_mut().host.pending_focus_window.take()
@@ -148,6 +144,7 @@ impl AnyHost for Host {
             .chain(win.and_then(|w| w.first_frame.deadline().map(|(retry, _)| retry)))
             .chain(win.and_then(|w| w.first_frame.ready_deadline()))
             .chain(win.and_then(Win::cloak_deadline))
+            .chain(self.frame_cap_deadline(now))
             .chain(win.and_then(|w| w.backoff.deadline()))
             .chain(win.filter(|_| shown.is_none()).and_then(|w| w.hidden_pace.deadline()))
             .chain(look_deadline(win, self.life))
@@ -203,21 +200,19 @@ impl AnyHost for Host {
         self.in_turn(|h| h.reopen_hook_in_turn(event_loop, has_visible_windows))
     }
     fn has_power_hook(&self) -> bool { !self.life.finished() && self.app.has_power() }
-    fn power_hook(&mut self, event_loop: &ActiveEventLoop, event: crate::PowerEvent) {
-        self.in_turn(|h| h.power_hook_in_turn(event_loop, event))
-    }
+    fn power_hook(&mut self, event_loop: &ActiveEventLoop, event: crate::PowerEvent) { self.in_turn(|h| h.run_app_hook_in_turn(event_loop, |a| a.queue_on_power(event))) }
+    fn has_clipboard_change_hook(&self) -> bool { !self.life.finished() && self.app.has_clipboard_change() }
+    fn clipboard_change_hook(&mut self, event_loop: &ActiveEventLoop) { self.in_turn(|h| h.run_app_hook_in_turn(event_loop, |a| a.queue_on_clipboard_change())) }
     fn apply_pending(&mut self, event_loop: &ActiveEventLoop) { self.in_turn(|h| h.apply_pending_in_turn(event_loop)) }
     fn reopen(&mut self, event_loop: &ActiveEventLoop) { self.in_turn(|h| h.reopen_in_turn(event_loop)) }
-    fn apply_app_color_scheme(&mut self) { self.apply_window_color_scheme(); }
+    fn apply_app_color_scheme(&mut self) { self.sync_app_color_scheme(); }
     #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
     fn on_material_policy_changed(&mut self) { self.in_turn(Self::on_material_policy_changed_in_turn) }
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) { self.in_turn(|h| h.new_events_in_turn(event_loop, cause)) }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) -> bool { self.in_turn(|h| h.about_to_wait_in_turn(event_loop)) }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) { self.in_turn(|h| h.resumed_in_turn(event_loop)) }
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: WakeEvent) { self.in_turn(|h| h.user_event_in_turn(event_loop, event)) }
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        self.in_turn(|h| h.window_event_in_turn(event_loop, id, event))
-    }
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) { self.in_turn(|h| h.window_event_in_turn(event_loop, id, event)) }
     fn pointer_motion(&mut self, dx: f64, dy: f64) {
         if !self.app.rt().wants_raw_pointer_motion() { return; }
         self.in_turn(|h| h.pointer_motion_in_turn(dx, dy));
@@ -228,6 +223,8 @@ impl AnyHost for Host {
     fn deliver_cross_window_app_drag(&mut self, sx: i32, sy: i32, release: bool) -> bool { self.in_turn(|h| h.host_deliver_cross_window_app_drag(sx, sy, release)) }
     fn clear_cross_window_app_drag_hover(&mut self) { self.host_clear_cross_window_app_drag_hover() }
     fn track_covered_app_drag_move(&mut self, pos: winit::dpi::PhysicalPosition<f64>) { self.host_track_covered_app_drag_move(pos) }
+    fn handoff_app_drag_to_os(&mut self, pos: winit::dpi::PhysicalPosition<f64>) -> bool { self.in_turn(|h| h.host_handoff_app_drag_to_os(pos)) }
+    fn note_app_drag_in_app(&mut self) { self.host_note_app_drag_in_app() }
     fn finish_covered_app_drag_release(&mut self, outside: bool, screen: Option<(i32, i32)>) -> bool { self.host_finish_covered_app_drag_release(outside, screen) }
     fn wake_if_app_drag_pending(&mut self) { self.host_wake_if_app_drag_pending() }
     #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
@@ -318,9 +315,10 @@ impl Host {
     /// window whose paint the system keeps putting off behind another's paints now (`Redraw`).
     fn turn_ends_in_turn(&mut self, event_loop: &ActiveEventLoop, now: Instant) {
         if self.poll_gpu_loss() { return; }
+        self.paint_wayland_recovery_if_due(event_loop, now);
         let Some(w) = &self.win else { return };
         let paints = cfg!(target_os = "windows") && self.life.uncovered() && !w.minimized();
-        let (next, effect) = w.redraw.get().step(RedrawEvent::TurnEnds { now, paints });
+        let (next, effect) = w.advance_redraw(RedrawEvent::TurnEnds { now, paints });
         w.redraw.set(next);
         match effect {
             RedrawEffect::None => {}
@@ -329,6 +327,7 @@ impl Host {
                 #[cfg(target_os = "windows")]
                 crate::platform::win32::drop_paint(&w.window);
                 self.paint(event_loop);
+                self.a11y_turn();
             }
         }
         // Guard: never let the event loop rest with user input still queued for a drawable
@@ -341,7 +340,7 @@ impl Host {
                 w.redraw.get(),
             )
         {
-            w.request_redraw();
+            self.request_queued_input_redraw();
         }
         #[cfg(any(
             target_os = "windows",
@@ -397,7 +396,7 @@ impl Host {
             all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")),
         ))]
         if let Some(w) = &self.win {
-            return w.native.poll_pace.deadline_for(self.app.rt(), self.poll_pace_active());
+            return w.paced_poll_deadline(self.app.rt(), self.poll_pace_active(), crate::time::now());
         }
         timer_deadline_core(self.app.rt())
     }
@@ -417,10 +416,11 @@ impl Host {
     fn terminate_in_turn(&mut self) {
         self.idle_inhibit.release();
         self.reset_frame_hold();
-        self.shared.close_overlays();
-        self.app.close_shared_windows();
+        self.native_handle.mark_closed(None);
+        self.app.close_shared();
         // Once: a window that already closed ran its hook then.
         if !self.closes() { return; }
+        self.recover_wake.disconnect();
         self.life.finish();
         if !self.closed_for_quit_cleanup {
             self.closed_for_quit_cleanup = true;
@@ -429,6 +429,7 @@ impl Host {
         self.app.popup_cancel(&mut self.popup);
         self.app.file_dialog_cancel(&mut self.file_dialog);
         self.app.share_cancel();
+        self.app.user_presence_cancel();
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         {
             self.cancel_wayland_activation();
@@ -450,6 +451,7 @@ impl Host {
         self.app.popup_cancel(&mut self.popup);
         self.app.file_dialog_cancel(&mut self.file_dialog);
         self.app.share_cancel();
+        self.app.user_presence_cancel();
     }
 
     fn reopen_hook_in_turn(&mut self, event_loop: &ActiveEventLoop, has_visible_windows: bool) -> bool {
@@ -461,10 +463,10 @@ impl Host {
         handled.load(Ordering::Relaxed)
     }
 
-    fn power_hook_in_turn(&mut self, event_loop: &ActiveEventLoop, event: crate::PowerEvent) {
+    fn run_app_hook_in_turn(&mut self, event_loop: &ActiveEventLoop, queue: impl FnOnce(&mut dyn WindowApp) -> bool) {
         if !self.started || self.life.finished() || self.poll_gpu_loss() { return; }
         // As an update, so state changes, Tx wakes/requests, and redraws run in the same turn.
-        if !self.app.queue_on_power(event) { return; }
+        if !queue(&mut *self.app) { return; }
         self.drain(event_loop, false);
         self.publish();
     }
@@ -494,12 +496,9 @@ impl Host {
         #[cfg(target_os = "macos")]
         self.poll_macos_launch_display(event_loop);
         self.meter.turn(matches!(cause, StartCause::ResumeTimeReached { .. } | StartCause::Poll), crate::frame::surface_stats::slept(cause));
-        if matches!(cause, StartCause::ResumeTimeReached { .. }) && let Some(w) = &self.win { w.cursor.reassert(); }
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) && let Some(w) = &mut self.win { w.reassert_cursor_core(); }
         if self.window_script.is_some() { self.replay_window_script(crate::time::now()); }
-        #[cfg(target_os = "windows")]
-        if let Some(w) = &self.win { w.native.cloak.lift_if_due(&w.window, crate::time::now(), self.native_handle.is_concealed()); }
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
-        self.watch_handover(crate::time::now());
+        self.watch_turn_cloaks_and_handover(event_loop, crate::time::now());
         #[cfg(target_os = "windows")]
         self.watch_resize_sync(crate::time::now());
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
@@ -550,16 +549,17 @@ impl Host {
         }
         self.tick_frame_hold(crate::time::now());
         let now = crate::time::now();
-        self.rest_step(RestEvent::Woke { now });
+        if self.rest_step_and_flush(event_loop, RestEvent::Woke { now }) { return; }
         self.retire_due(now);
+        self.flush_due_frame_cap(now);
         if let Some(w) = &mut self.win && !self.life.shown() && w.hidden_pace.take_due(crate::time::now()) {
             w.request_redraw();
         }
         // A covered window with motion on screen looks again whether it's still covered (`look`),
         // without a frame: asked for while covered, one would draw (`CoveredDraw`) for no one.
         #[cfg(target_os = "windows")]
-        if look_deadline(self.win.as_ref(), self.life).is_some_and(|at| at <= crate::time::now()) {
-            self.look();
+        if look_deadline(self.win.as_ref(), self.life).is_some_and(|at| at <= crate::time::now()) && self.look_and_flush_rest(event_loop) {
+            return;
         }
         if matches!(cause, StartCause::ResumeTimeReached { .. } | StartCause::Poll)
             && self.poll_deadline().is_some_and(|deadline| deadline <= crate::time::now())
@@ -624,8 +624,8 @@ impl Host {
         if self.idle_placement(event_loop) { return false; }
         #[cfg(target_os = "macos")]
         {
-            self.fn_key(Some(event_loop));
-            self.media_keys(Some(event_loop));
+            self.fn_key(Some(event_loop)); self.media_keys(Some(event_loop));
+            if self.life.shown() && !self.gpu_loss_failed() && let Some(w) = self.win.as_mut() { w.flush_deferred_cursor_core(event_loop, self.app.rt()); }
         }
         self.flush_files(event_loop);
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
@@ -646,6 +646,7 @@ impl Host {
         if !self.win.as_ref().is_some_and(|w| self.life.shown() || w.first_frame.revealing()) {
             self.app.rt_mut().refuse_file_dialog("cannot open a file dialog while the window is hidden");
             self.app.rt_mut().refuse_share("cannot open a share sheet while the window is hidden");
+            self.app.rt_mut().refuse_user_presence();
         }
         self.hidden_input(event_loop);
         self.a11y_turn();
@@ -757,7 +758,12 @@ fn dxgi_present_deadline(win: Option<&Win>, has_pending: bool) -> Option<Instant
 
 impl Host {
     /// Drains any landed presentation timestamps on the active platform without blocking.
-    pub(in crate::window) fn drain_frame_presented(&mut self) {
+    pub(in crate::window) fn drain_frame_presented(&mut self) { self.drain_frame_presented_with(true); }
+
+    /// Drains landed presentation timestamps, optionally suppressing Wayland discard retries
+    /// during close, hide, surface replacement, or GPU device loss.
+    #[cfg_attr(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))), allow(unused_variables))]
+    pub(in crate::window) fn drain_frame_presented_with(&mut self, allow_wayland_retry: bool) {
         #[cfg(target_os = "macos")]
         {
             let mut comps = Vec::new();
@@ -772,7 +778,7 @@ impl Host {
         #[cfg(target_os = "windows")]
         self.poll_dxgi_present();
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
-        self.poll_wayland_present();
+        self.poll_wayland_present_with(allow_wayland_retry);
         self.poll_window_after_presented_next_turn();
     }
 
@@ -780,7 +786,7 @@ impl Host {
     /// surface replacement, hide, release, or device loss.
     pub(in crate::window) fn reset_frame_presented(&mut self) {
         self.frame_reports.clear_input();
-        self.drain_frame_presented();
+        self.drain_frame_presented_with(false);
         self.frame_presented.reset();
         #[cfg(target_os = "windows")]
         if let Some(w) = self.win.as_mut() {
@@ -789,34 +795,6 @@ impl Host {
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         if let Some(wp) = self.win.as_mut().and_then(|w| w.native.wayland_present.as_mut()) {
             wp.reset();
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    pub(in crate::window) fn poll_dxgi_present(&mut self) {
-        if !self.frame_presented.has_pending() && !self.after_presented.has_pending_drawable() {
-            if let Some(w) = self.win.as_mut() { w.native.dxgi_present.clear_waiting(); }
-            return;
-        }
-        let Some(w) = self.win.as_mut() else { return };
-        let Some(surface) = w.surface.as_ref() else { return };
-        let hz = super::draw::display_hz(w);
-        let mut after_comps = Vec::new();
-        let stopped = w.native.dxgi_present.poll_surface(surface, &mut self.frame_presented, &self.after_presented, crate::time::now(), hz, &mut after_comps);
-        let outcomes: Vec<_> = after_comps.into_iter().map(|(seq, at)| (seq, crate::PresentedOutcome::Presented(at))).collect();
-        self.apply_drawable_after_presented(&outcomes);
-        if stopped { self.resolve_dxgi_after_presented_without_clock(); }
-    }
-
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
-    pub(in crate::window) fn poll_wayland_present(&mut self) {
-        let waiting = self.frame_presented.wanted() || self.after_presented.has_in_flight_wayland_presentation();
-        let Some(wp) = self.win.as_mut().filter(|_| self.wayland).and_then(|w| w.native.wayland_present.as_mut()).filter(|wp| waiting || wp.needs_wake_on_read()) else { return };
-        let mut outcomes = Vec::new();
-        wp.poll_outcomes(&mut outcomes);
-        if !outcomes.is_empty() {
-            self.frame_presented.apply_completions(outcomes.iter().map(|&(seq, o)| (seq, o.presented_at())));
-            self.apply_wayland_after_presented(&outcomes);
         }
     }
 }

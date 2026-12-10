@@ -6,7 +6,7 @@ use bytemuck::Zeroable;
 use super::{Effect, Event, PrewarmEffects, State, pace, step};
 use crate::render::{
     Blend, Gpu, Instance, KIND_BACKDROP_BLUR, KIND_EFFECT, KIND_RECT, LayerSpec, NO_CLIP,
-    OFFSCREEN_FORMAT, Offscreen, Renderer, breaker, layers, variant,
+    OFFSCREEN_FORMAT, Offscreen, Renderer, breaker, variant,
 };
 
 fn rect(bounds: [f32; 4], fill: [f32; 4]) -> Instance {
@@ -288,7 +288,7 @@ fn first_frame_starts_no_effect_compilation_before_completion() {
     let plain = [rect([0.0, 0.0, 32.0, 16.0], [0.2, 0.4, 0.8, 1.0])];
     renderer.prepare(&gpu.device, &gpu.queue, &mut atlas, &plain, (32, 16));
     assert!(renderer.effect_warm.is_idle(), "first frame prepare must not start effect warming");
-    assert!(!renderer.extra.iter().any(|(f, _)| *f == layers::FORMAT));
+    assert!(!renderer.extra.iter().any(|(f, _)| *f == renderer.layer_format()));
     assert!(renderer.backdrop_blur.is_none());
     assert!(renderer.layers.additive.is_none());
     assert!(renderer.layers.blur.is_none());
@@ -555,8 +555,7 @@ fn first_effect_frames_reuse_warmed_pipelines_without_synchronous_compilation() 
         "first backdrop blur frame must reuse warmed pipelines without compiling"
     );
     assert!(renderer.backdrop_blur.is_some());
-    assert!(!renderer.extra.iter().any(|(f, _)| *f == layers::FORMAT), "glass-only frame must not add Rgba16Float to extra");
-    assert!(!renderer.backdrops.iter().any(|b| b.format == layers::FORMAT), "glass-only frame must not allocate an Rgba16Float backdrop");
+    assert!(renderer.extra.is_empty(), "glass-only frame must not add layer format to extra");
     assert_eq!(renderer.backdrops.len(), 1);
     assert_eq!(renderer.backdrops[0].format, OFFSCREEN_FORMAT);
     // Seam at x=32 inside the blurred bottom bar should blend red and blue.
@@ -616,8 +615,7 @@ fn glass_only_effect_backdrop_frame_allocates_zero_rgba16float_backdrops() {
     let mut glass_slot = rect([0.0, 0.0, 16.0, 16.0], [0.0, 0.0, 0.0, 1.0]);
     glass_slot.params = [1.0, KIND_EFFECT, 0.0, 1.0];
     renderer.prepare(&gpu.device, &gpu.queue, &mut atlas, &[glass_slot], (32, 32));
-    assert!(!renderer.extra.iter().any(|(f, _)| *f == layers::FORMAT));
-    assert!(!renderer.backdrops.iter().any(|b| b.format == layers::FORMAT));
+    assert!(renderer.extra.is_empty());
     assert_eq!(renderer.backdrops.len(), 1);
     assert_eq!(renderer.backdrops[0].format, OFFSCREEN_FORMAT);
 }
@@ -632,15 +630,15 @@ fn add_layer_format_and_plus_lighter_clone_when_vertex_entry_is_vs() {
     renderer.prepare(&gpu.device, &gpu.queue, &mut atlas, &[], (32, 16));
     renderer.wait_pinned();
     assert!(renderer.effect_warm.is_idle());
-    // Frame 1 (no warming yet): synchronous isolation should create only 1 pipeline (Rgba16Float
-    // target) and clone both the main-format and Rgba16Float layer composites.
+    // Frame 1 (no warming yet): synchronous isolation on OFFSCREEN_FORMAT shares the main
+    // Rgba8Unorm uber pipeline and clones composites (0 new pipelines).
     let before_iso = live_render_pipelines(&gpu.device);
     let iso = group([4.0, 4.0, 24.0, 8.0], LayerSpec { opacity: 0.5, ..Default::default() }, [1.0; 4]);
     renderer.prepare(&gpu.device, &gpu.queue, &mut atlas, &iso, (32, 16));
     assert_eq!(
         live_render_pipelines(&gpu.device) - before_iso,
-        1,
-        "isolation with vs entry compiles only Rgba16Float uber pipeline and clones composites"
+        0,
+        "isolation with vs entry on OFFSCREEN_FORMAT reuses Rgba8Unorm uber pipeline and clones composites"
     );
     // Synchronous PlusLighter should create only 1 pipeline and clone its composite.
     let before_add = live_render_pipelines(&gpu.device);
@@ -740,7 +738,7 @@ fn breaker_refusal_on_background_worker_drops_invalid_pipelines() {
         }
         assert!(matches!(renderer.breakers.health(feature), breaker::Health::Broken));
         match feature {
-            breaker::Feature::Isolation => assert!(!renderer.extra.iter().any(|(f, _)| *f == layers::FORMAT)),
+            breaker::Feature::Isolation => assert!(!renderer.extra.iter().any(|(f, _)| *f == renderer.layer_format())),
             breaker::Feature::PlusLighter => assert!(renderer.layers.additive.is_none()),
             breaker::Feature::LayerBlur => assert!(renderer.layers.blur.is_none()),
         }
@@ -838,34 +836,3 @@ fn renderer_drop_cancels_and_drains_worker_cleanly() {
     assert_eq!(steps.load(Ordering::SeqCst), 1, "cancelled worker must stop before building remaining steps");
 }
 
-#[test]
-fn springs_renderer_warms_distinct_vs_layer_composites() {
-    let Some(gpu) = Gpu::test_headless() else { return };
-    let node = crate::gpu::springs::Node {
-        x: crate::gpu::springs::Track::constant(0.0),
-        y: crate::gpu::springs::Track::constant(0.0),
-        opacity: crate::gpu::springs::Track::constant(1.0),
-    };
-    let mut renderer = Renderer::with_springs(&gpu.device, OFFSCREEN_FORMAT, &[node], &[0, 0, 0]);
-    renderer.set_prewarm_effects(true);
-    let target = Offscreen::new(&gpu.device, 32, 16);
-    let mut atlas = crate::text::TextSystem::default().atlas;
-
-    let plain = [rect([0.0, 0.0, 32.0, 16.0], [0.0; 4]); 3];
-    let _ = render_offscreen(&gpu, &mut renderer, &target, &mut atlas, &plain);
-    renderer.warm_effects(&gpu.device);
-    renderer.wait_effect_warm();
-
-    #[cfg(feature = "test-gpu-counters")]
-    let before = live_render_pipelines(&gpu.device);
-    let iso = group([4.0, 4.0, 24.0, 8.0], LayerSpec { opacity: 0.5, ..Default::default() }, [1.0; 4]);
-    let pixels = render_offscreen(&gpu, &mut renderer, &target, &mut atlas, &iso);
-    #[cfg(feature = "test-gpu-counters")]
-    assert_eq!(
-        live_render_pipelines(&gpu.device) - before,
-        0,
-        "springs renderer reuses warmed vs composites with zero synchronous compiles"
-    );
-    let mid = ((8 * 32 + 16) * 4) as usize;
-    assert!((pixels[mid + 3] as i16 - 128).abs() <= 2, "springs isolated layer pixel: {:?}", &pixels[mid..mid + 4]);
-}

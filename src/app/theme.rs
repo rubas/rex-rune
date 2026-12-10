@@ -71,6 +71,21 @@ pub struct Palette {
     pub match_danger_selected: u32,
     /// The list by state's colours ([`ListInks`]).
     pub list: ListInks,
+    /// `MUTED` for a sidebar row's second line: nudged toward `INK` where it misses 4.5:1 on
+    /// the sidebar, on a hovered row or on the selected row's fill.
+    pub muted_on_rail: u32,
+    /// `MUTED` for a word on a toolbar pill: nudged toward `INK` where it misses 4.5:1 on the
+    /// docked or floating toolbar's track, hovered pill or active pill fill.
+    pub muted_on_pill: u32,
+    /// `MUTED` for a word on a resting popover row: nudged toward `INK` where it misses 4.5:1
+    /// on `POPOVER`.
+    pub muted_on_popover: u32,
+    /// `MUTED` for a word on a keyboard-selected popover row: nudged toward `INK` where it
+    /// misses 4.5:1 on the `SELECTION` fill.
+    pub muted_on_selected: u32,
+    /// `ACCENT` for the sidebar's active host filter: nudged toward `INK` where it misses
+    /// 3:1 as an icon on the filter button's resting or hovered neutral tint.
+    pub filter_ink: u32,
 }
 
 /// The list by state's colours, each derived from the palette: the neutrals from `INK`'s and
@@ -219,15 +234,48 @@ impl Palette {
             spec.popover,
             SELECTION_FILL * selection_strength,
         );
+        let overlay = rail_tint(&spec);
         // The sidebar's own fill, or a classic palette's faint tint over the ground.
         let rail = if spec.sidebar == spec.ground {
-            over(rail_tint(&spec), spec.ground, 0.025)
+            over(overlay, spec.ground, 0.025)
         } else {
             spec.sidebar
         };
+        // The selected row's fill is the weakest ground in light and dark palettes alike.
+        let muted_on_rail = readable(spec.muted, over(overlay, rail, 0.11), spec.ink, 4.5);
+        // A toolbar pill sits inside `chip()`'s track, docked over `ground` or floating over
+        // `popover`, at rest, hovered (`0.05`) or active (`0.11`).
+        let docked_track = spec
+            .surface_raised
+            .unwrap_or_else(|| over(overlay, spec.ground, 0.055));
+        let float_track = spec
+            .surface_raised
+            .unwrap_or_else(|| over(overlay, spec.popover, 0.055));
+        let pill_surfaces = [
+            spec.ground,
+            docked_track,
+            over(overlay, docked_track, 0.05),
+            over(overlay, docked_track, 0.11),
+            spec.popover,
+            float_track,
+            over(overlay, float_track, 0.05),
+            over(overlay, float_track, 0.11),
+        ];
+        let muted_on_pill = readable_on_all(spec.muted, &pill_surfaces, spec.ink, overlay, 4.5);
+        let muted_on_popover = readable(spec.muted, spec.popover, spec.ink, 4.5);
+        let muted_on_selected = readable(spec.muted, selected, spec.ink, 4.5);
+        // The filter button's active neutral tint sits on the rail (resting 10%, hover 11%);
+        // an icon needs 3:1 on both.
+        let filter_surfaces = [over(overlay, rail, 0.10), over(overlay, rail, 0.11)];
+        let filter_ink = readable_on_all(spec.accent, &filter_surfaces, spec.ink, overlay, 3.);
         Self {
             selection_strength,
             list: ListInks::new(&spec, rail),
+            muted_on_rail,
+            muted_on_pill,
+            muted_on_popover,
+            muted_on_selected,
+            filter_ink,
             match_ink: readable(spec.accent, spec.popover, spec.ink, 4.55),
             match_ink_selected: readable(spec.accent, selected, spec.ink, 4.55),
             match_danger: readable(spec.danger, spec.popover, spec.ink, 4.55),
@@ -278,6 +326,38 @@ pub fn muted() -> u32 {
 }
 pub fn list_inks() -> ListInks {
     palette().list
+}
+pub fn muted_on_rail() -> u32 {
+    palette().muted_on_rail
+}
+pub fn muted_on_pill() -> u32 {
+    palette().muted_on_pill
+}
+pub fn muted_on_popover() -> u32 {
+    palette().muted_on_popover
+}
+pub fn muted_on_selected() -> u32 {
+    palette().muted_on_selected
+}
+pub fn filter_ink() -> u32 {
+    palette().filter_ink
+}
+
+fn readable_on_all(ink: u32, surfaces: &[u32], toward: u32, extreme: u32, floor: f32) -> u32 {
+    let meets = |c: u32| {
+        surfaces
+            .iter()
+            .all(|&bg| rex_rune::color::contrast(c, bg) >= floor)
+    };
+    (0..=32)
+        .map(|i| rex_rune::color::blend(ink, toward, i as f32 / 32.))
+        .find(|&c| meets(c))
+        .or_else(|| {
+            (1..=32)
+                .map(|i| rex_rune::color::blend(toward, extreme, i as f32 / 32.))
+                .find(|&c| meets(c))
+        })
+        .unwrap_or(extreme)
 }
 pub fn accent() -> u32 {
     palette().accent
@@ -490,6 +570,81 @@ pub fn chip(e: El) -> El {
         .continuous_corners()
 }
 
+/// A saved host's colour, legible on each of `surfaces` (a control's resting and hovered
+/// fills) in this palette.
+pub fn host_dot_color_on(endpoint: &str, surfaces: &[u32]) -> u32 {
+    rex_rune::color::host_dot_on(endpoint, surfaces, palette().dark)
+}
+
+/// The dot that tells hosts apart in multi-server chrome, legible on every fill its control
+/// takes under the pointer or the highlight. It is decoration: the host's name always sits
+/// beside it.
+pub fn host_dot_on(key: impl Into<String>, endpoint: &str, surfaces: &[u32], size: f32) -> El {
+    rune::el()
+        .key(key.into())
+        .size(size, size)
+        .radius(size / 2.)
+        .fill(rgb(host_dot_color_on(endpoint, surfaces)))
+        .inert()
+}
+
+/// What a host dot sits on in a workspace slot's picker, as Rune paints it: the picker's fill
+/// over the card, then its hover overlay over that fill. The focused slot's picker is
+/// `ACCENT` at 14% with 20% more under the pointer; the others a quiet overlay at 5% and 9%.
+pub fn slot_picker_surfaces(focused: bool) -> [u32; 2] {
+    let p = palette();
+    let (tone, rest, hover) = if focused {
+        (p.accent, 0.14, 0.20)
+    } else {
+        (if p.dark { 0xffffff } else { p.ink }, 0.05, 0.09)
+    };
+    let resting = mix(tone, p.card, rest);
+    [resting, mix(tone, resting, hover)]
+}
+
+/// What a host dot sits on in a pinned toolbar pill, as Rune paints it. The pill sits in the
+/// tab track's chip, over the ground in the toolbar's row or the popover when it floats; for
+/// each, the track, the hovered pill, the active pill and the active pill hovered (its 9%
+/// hover overlay over its own 11% fill).
+pub fn pinned_pill_surfaces() -> [u32; 8] {
+    let p = palette();
+    let overlay = if p.dark { 0xffffff } else { p.ink };
+    let mut surfaces = [0; 8];
+    for (i, under) in [p.ground, p.popover].into_iter().enumerate() {
+        let track = p
+            .surface_raised
+            .unwrap_or_else(|| mix(overlay, under, 0.055));
+        let active = mix(overlay, track, 0.11);
+        surfaces[i * 4..i * 4 + 4].copy_from_slice(&[
+            track,
+            mix(overlay, track, 0.09),
+            active,
+            mix(overlay, active, 0.09),
+        ]);
+    }
+    surfaces
+}
+
+/// The outline of a workspace drop zone: the accent where it keeps 3:1 on everything the
+/// zone is drawn over (a slot's card, its own 12% accent fill, the window's ground), ink
+/// where it does not.
+pub fn drop_cue_border() -> u32 {
+    use rex_rune::color::{contrast, over};
+    let p = palette();
+    let surfaces = [p.card, over(p.accent, p.card, 0.12), p.ground];
+    if surfaces.iter().all(|&s| contrast(p.accent, s) >= 3.) {
+        p.accent
+    } else {
+        p.ink
+    }
+}
+
+/// What a host dot sits on in a popup list row: the popover, and the selection's tint.
+pub fn list_row_surfaces() -> [u32; 2] {
+    let p = palette();
+    [p.popover, mix(p.accent, p.popover, selection(false).0.a)]
+}
+
 /// The canvas and accent preview shared by the picker and its Settings control.
 pub fn swatch(p: &PaletteSpec) -> El {
     rune::row()
@@ -579,6 +734,14 @@ icon!(
     r#"circle cx="9" cy="9" r="5""#,
     r#"path d="m13 13 3.5 3.5""#
 );
+// A funnel: the sidebar's host filter, narrowing the list.
+icon!(
+    FILTER,
+    "rex-filter",
+    r#"path d="M4 6h12""#,
+    r#"path d="M6.5 10h7""#,
+    r#"path d="M8.5 14h3""#
+);
 // Insert path's field: a path on the terminal's machine, not a search.
 icon!(
     FOLDER,
@@ -663,6 +826,15 @@ icon!(
     r#"path d="m11.5 8.5 4-4""#,
     r#"path d="M8.5 15.5v-4h-4""#,
     r#"path d="m8.5 11.5-4 4""#
+);
+// Two workspace slots trading places: an arrow each way.
+icon!(
+    SWAP_SLOTS,
+    "rex-swap-slots",
+    r#"path d="M4.5 7.5h11""#,
+    r#"path d="m12.5 4.5 3 3-3 3""#,
+    r#"path d="M15.5 12.5h-11""#,
+    r#"path d="m7.5 9.5-3 3 3 3""#
 );
 icon!(MINUS, "rex-minus", r#"path d="M6 10h8""#);
 // A popup button's badge: the value opens a list.
@@ -942,6 +1114,68 @@ ansi = ["#eff1f5", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#1792
                 p.sidebar
             };
             list_holds_its_floors(name, &p.list, rail, p.ink);
+            // A sidebar row's second line still reads on the rail, under the pointer and on
+            // the selected row's fill; `MUTED` itself stays where it already reads.
+            let (hover, selected) = (over(overlay, rail, 0.05), over(overlay, rail, 0.11));
+            for under in [rail, hover, selected] {
+                assert!(contrast(p.muted_on_rail, under) >= 4.5, "{name}: line 2");
+            }
+            assert!(
+                contrast(p.muted, selected) < 4.5 || p.muted_on_rail == p.muted,
+                "{name}: MUTED itself where it reads"
+            );
+            // The active host filter is an icon, not a word: 3:1 on both its resting
+            // (10%) and hovered (11%) neutral tints.
+            for alpha in [0.10, 0.11] {
+                assert!(
+                    contrast(p.filter_ink, over(overlay, rail, alpha)) >= 3.,
+                    "{name}: host filter icon at {alpha}"
+                );
+            }
+            // A word on a toolbar pill reads on every docked and floating pill surface:
+            // resting, hovered and active inside `chip()`'s track.
+            let docked_track = p
+                .surface_raised
+                .unwrap_or_else(|| over(overlay, p.ground, 0.055));
+            let float_track = p
+                .surface_raised
+                .unwrap_or_else(|| over(overlay, p.popover, 0.055));
+            let pill_surfaces = [
+                p.ground,
+                docked_track,
+                over(overlay, docked_track, 0.05),
+                over(overlay, docked_track, 0.11),
+                p.popover,
+                float_track,
+                over(overlay, float_track, 0.05),
+                over(overlay, float_track, 0.11),
+            ];
+            for under in pill_surfaces {
+                assert!(contrast(p.muted_on_pill, under) >= 4.5, "{name}: pill word");
+            }
+            assert!(
+                pill_surfaces.iter().any(|&s| contrast(p.muted, s) < 4.5)
+                    || p.muted_on_pill == p.muted,
+                "{name}: pill MUTED itself where it reads"
+            );
+            // A muted activity word on a popover row reads at rest and on `SELECTION`.
+            let popover_selected = over(p.accent, p.popover, selection(false).0.a);
+            assert!(
+                contrast(p.muted_on_popover, p.popover) >= 4.5,
+                "{name}: popover muted word"
+            );
+            assert!(
+                contrast(p.muted, p.popover) < 4.5 || p.muted_on_popover == p.muted,
+                "{name}: popover MUTED itself where it reads"
+            );
+            assert!(
+                contrast(p.muted_on_selected, popover_selected) >= 4.5,
+                "{name}: selected popover muted word"
+            );
+            assert!(
+                contrast(p.muted, popover_selected) < 4.5 || p.muted_on_selected == p.muted,
+                "{name}: selected popover MUTED itself where it reads"
+            );
             let field = p
                 .surface_raised
                 .unwrap_or_else(|| over(overlay, rail, 0.055));
@@ -983,6 +1217,74 @@ ansi = ["#eff1f5", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#1792
             for (word, color) in [("warning", p.warning), ("danger", p.danger)] {
                 for surface in [p.card, p.popover] {
                     assert!(contrast(color, surface) >= 3., "{name}: {word}");
+                }
+            }
+            // A workspace drop zone's outline stands clear of the slot card under it and of
+            // its own 12% accent fill.
+            for surface in [p.card, over(p.accent, p.card, 0.12), p.ground] {
+                assert!(
+                    contrast(drop_cue_border(), surface) >= 3.,
+                    "{name}: drop cue border on {surface:06x}"
+                );
+            }
+            let raised = p.surface_raised.unwrap_or(p.ground);
+            // Rune paints a hover overlay over the element's own fill (`.hover`), so the
+            // focused picker under the pointer is 20% accent over 14% accent over the card.
+            let resting = mix(p.accent, p.card, 0.14);
+            let focused = [resting, mix(p.accent, resting, 0.20)];
+            assert_eq!(
+                slot_picker_surfaces(true),
+                focused,
+                "{name}: focused picker"
+            );
+            let tone = if p.dark { 0xffffff } else { p.ink };
+            let track = p
+                .surface_raised
+                .unwrap_or_else(|| mix(tone, p.ground, 0.055));
+            let active = mix(tone, track, 0.11);
+            assert_eq!(
+                pinned_pill_surfaces()[..4],
+                [
+                    track,
+                    mix(tone, track, 0.09),
+                    active,
+                    mix(tone, active, 0.09)
+                ],
+                "{name}: pinned pill in the toolbar's row"
+            );
+            let groups: [(&str, Vec<u32>); 6] = [
+                ("base", vec![p.card, p.popover, raised]),
+                ("focused slot picker", focused.to_vec()),
+                ("slot picker", slot_picker_surfaces(false).to_vec()),
+                ("pinned pill", pinned_pill_surfaces().to_vec()),
+                ("list row", list_row_surfaces().to_vec()),
+                (
+                    "every surface",
+                    [p.card, p.popover, raised]
+                        .into_iter()
+                        .chain(focused)
+                        .chain(slot_picker_surfaces(false))
+                        .chain(pinned_pill_surfaces())
+                        .chain(list_row_surfaces())
+                        .collect(),
+                ),
+            ];
+            for i in 0..64 {
+                let endpoint = format!("ssh://host-{i}");
+                for surface in [p.card, p.popover, raised] {
+                    assert!(
+                        contrast(host_dot_color_on(&endpoint, &[surface]), surface) >= 3.,
+                        "{name}: host dot for {endpoint}"
+                    );
+                }
+                for (group, surfaces) in &groups {
+                    let dot = host_dot_color_on(&endpoint, surfaces);
+                    for &surface in surfaces {
+                        assert!(
+                            contrast(dot, surface) >= 3.,
+                            "{name}: host dot for {endpoint} on the {group} ({surface:06x})"
+                        );
+                    }
                 }
             }
             let gap = (hue(p.warning) - hue(p.danger)).abs();

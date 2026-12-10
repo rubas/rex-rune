@@ -255,14 +255,14 @@ fn filtered_video_and_image_page_match_primitive_source() {
     let surface = NativeSurface::new();
     surface.push_bytes(ByteFrame { width: 1, height: 1, format: Format::Bgra, color: ColorInfo::default(),
         planes: [vec![255; 4], vec![]] }, 1).unwrap();
-    renderer.prepare_surfaces(&gpu.device, &gpu.queue, &[SurfaceDraw { surface: surface.clone(), fit: SurfaceFit::Fill,
-        before_instance: 1, rect: bounds, radii: [0.0; 4], clip: NO_CLIP, fade: [0; 4], opacity: 1.0 }], (64, 48));
+    renderer.prepare_surfaces(&gpu.device, &gpu.queue, &[SurfaceDraw { fit: SurfaceFit::Fill, before_instance: 1,
+        ..SurfaceDraw::new(surface.clone(), bounds) }], (64, 48));
     let vid_px = pixels(&gpu, &renderer, &target);
     assert!(vid_px.iter().zip(&reference).all(|(a, b)| a.abs_diff(*b) <= 1), "filtered video matches primitive source within 1 LSB");
     surface.push_bytes(ByteFrame { width: 1, height: 1, format: Format::Bgra, color: ColorInfo::default(),
         planes: [vec![0, 0, 0, 255], vec![]] }, 2).unwrap();
-    renderer.prepare_surfaces(&gpu.device, &gpu.queue, &[SurfaceDraw { surface, fit: SurfaceFit::Fill,
-        before_instance: 1, rect: bounds, radii: [0.0; 4], clip: NO_CLIP, fade: [0; 4], opacity: 1.0 }], (64, 48));
+    renderer.prepare_surfaces(&gpu.device, &gpu.queue, &[SurfaceDraw { fit: SurfaceFit::Fill, before_instance: 1,
+        ..SurfaceDraw::new(surface, bounds) }], (64, 48));
     let black = pixels(&gpu, &renderer, &target);
     assert_eq!(black[(18 * 64 + 22) * 4], 0, "new video frame is never cached");
     assert_eq!(black[(18 * 64 + 22) * 4 + 3], reference[(18 * 64 + 22) * 4 + 3]);
@@ -341,7 +341,10 @@ fn reduced_gaussian_accuracy_and_resolution_boundary_continuity() {
         assert!(worst <= 3, "sigma={sigma} error={worst}");
         if sigma == 3.001 {
             let before = previous.as_ref().unwrap();
-            assert!(out.iter().zip(before).all(|(a,b)| a.abs_diff(*b) <= 1), "resolution boundary must be continuous");
+            // Both 2-pass Direct (2.999) and 4-pass Reduced (3.001) stay within 1/255 of the
+            // exact Gaussian on 8-bit SDR Rgba8Unorm intermediates; opposite-direction rounding
+            // can differ by up to 2/255 across the boundary.
+            assert!(out.iter().zip(before).all(|(a,b)| a.abs_diff(*b) <= 2), "resolution boundary must be continuous");
         }
         previous = Some(out);
     }
@@ -448,4 +451,62 @@ fn interleaved_gpu_times(gpu: &Gpu, renderers: &[Renderer], target: &Offscreen) 
         samples[index % renderers.len()].push((z - a) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6);
     }
     samples
+}
+
+#[test]
+fn work_target_size_buckets_tightly_grows_geometrically_and_shrinks() {
+    use super::layer_blur::work_target_size;
+    let cap = [2816, 1472];
+    // Static wide blur (sigma = 24, 1/8 scale -> 348x180): tight 64-px bucket, not full 2816x1472.
+    assert_eq!(work_target_size(None, [348.0, 180.0], cap), [384, 192]);
+    // Static sigma = 16 (522x270): tight 64-px bucket.
+    assert_eq!(work_target_size(None, [522.0, 270.0], cap), [576, 320]);
+    // Within 4× area and fitting: reuse existing allocation.
+    assert_eq!(work_target_size(Some([576, 320]), [400.0, 220.0], cap), [576, 320]);
+    // Growing during downward sigma animation: double overflowing axis, clamped to cap.
+    assert_eq!(work_target_size(Some([384, 192]), [420.0, 210.0], cap), [768, 384]);
+    assert_eq!(work_target_size(Some([1536, 768]), [2000.0, 1000.0], cap), [2816, 1472]);
+    // Shrinking past 4× area reclaims back to tight bucket.
+    assert_eq!(work_target_size(Some([2816, 1472]), [348.0, 180.0], cap), [384, 192]);
+    // Orientation flip whose grown union exceeds 4× area switches directly to `need`.
+    assert_eq!(work_target_size(Some([64, 512]), [256.0, 64.0], cap), [256, 64]);
+}
+
+#[test]
+fn reduced_layer_blur_sizes_scratch_to_reduced_bucket_and_drops_work_in_direct() {
+    let Some(gpu) = Gpu::test_headless_or_noop() else { return };
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let mut atlas = crate::text::TextSystem::default().atlas;
+    let viewport = (1024, 512);
+    let bounds = [0.0, 0.0, 1024.0, 512.0];
+
+    // Sigma 24 -> 1/8 reduced resolution (plus 3*sigma=72 px filter halo on each side -> 1168x656,
+    // primary bucket 1216x704; reduced 146x82 -> bucket 192x128): both scratch textures use 192x128
+    // instead of two extra 1216x704 full-layer textures.
+    renderer.prepare(&gpu.device, &gpu.queue, &mut atlas, &filtered(bounds, 24.0), viewport);
+    let bpp = u64::from(renderer.layer_format().block_copy_size(None).unwrap());
+    assert_eq!(bpp, 4, "SDR OFFSCREEN_FORMAT uses 4 B/px layers");
+    let t0 = renderer.layers.targets[0].as_ref().unwrap();
+    let reduced_primary = u64::from(t0.texture.width()) * u64::from(t0.texture.height()) * bpp;
+    let reduced_total = renderer.layer_stats().bytes;
+    let expected_scratch = 2 * (192u64 * 128 * bpp);
+    assert_eq!(
+        reduced_total,
+        reduced_primary + expected_scratch,
+        "reduced blur keeps both scratch textures at reduced 192x128 bucket",
+    );
+
+    // Returning to Direct mode (sigma = 2.0) drops `work` and keeps only one primary-sized scratch.
+    renderer.prepare(&gpu.device, &gpu.queue, &mut atlas, &filtered(bounds, 2.0), viewport);
+    let t1 = renderer.layers.targets[0].as_ref().unwrap();
+    let direct_primary = u64::from(t1.texture.width()) * u64::from(t1.texture.height()) * bpp;
+    let direct_rect = renderer.layers.planner.dispositions[0].rect();
+    let direct_scratch_w = (direct_rect[2].ceil() as u32).next_multiple_of(64);
+    let direct_scratch_h = (direct_rect[3].ceil() as u32).next_multiple_of(64);
+    let direct_total = renderer.layer_stats().bytes;
+    assert_eq!(
+        direct_total,
+        direct_primary + u64::from(direct_scratch_w) * u64::from(direct_scratch_h) * bpp,
+        "direct blur drops reduced work texture",
+    );
 }

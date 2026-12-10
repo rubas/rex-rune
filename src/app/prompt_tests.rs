@@ -688,6 +688,171 @@ fn single_pick_multiple_pick_with_filter_and_allow_other_work_exact_ids_and_orde
     assert!(matches!(&replies[0].2, PromptAnswer::Ids(ids) if ids.is_empty()));
 }
 
+/// Queue a server reply and a remote request for the host's next `sync`, as one wake
+/// would deliver them: the prompt is dismissed before `remote_perform` inspects focus.
+fn dismiss_and_request(
+    rt: &mut Runtime<Workspace>,
+    call_id: &str,
+    action: &str,
+    args: serde_json::Value,
+) {
+    let mut model = rt.state.hosts[0]
+        .connection
+        .model
+        .lock()
+        .expect("host model");
+    let epoch = model.connection_epoch;
+    model.prompt_events.push_back(PromptEvent {
+        epoch,
+        kind: PromptEventKind::ReplyOutcome {
+            call_id: call_id.into(),
+            outcome: ReplyOutcome::Accepted,
+        },
+    });
+    let mut request = super::remote_tests::pending(action, args);
+    request.epoch = epoch;
+    model.performs.push(request);
+}
+
+fn navigated(rx: &flume::Receiver<HostCommand>) -> bool {
+    rx.try_iter()
+        .any(|command| matches!(command, HostCommand::Navigate { session, .. } if session == "s"))
+}
+
+#[test]
+fn session_select_can_follow_picker_dismissal_in_the_same_update() {
+    let (mut ws, rxs) = connected_ws(1);
+    ws.settings.hosts[0].remote_control = true;
+    ws.hosts[0].connection.model.lock().unwrap().selected = None;
+    push_prompt_event(
+        &mut ws,
+        0,
+        PromptEventKind::Requested(pick_prompt(
+            "picker",
+            "Pick project",
+            false,
+            false,
+            vec![pick_item("project", "Project", None, None, None, false)],
+        )),
+    );
+    let mut rt = runtime(ws);
+    click(&mut rt, "prompt-filter");
+    dismiss_and_request(
+        &mut rt,
+        "picker",
+        "session.select",
+        serde_json::json!({"session_id": "s"}),
+    );
+
+    rt.update(|s, tx| {
+        assert!(tx.focus_within("prompt-modal"));
+        assert!(tx.focus_within("prompt-filter"));
+        s.sync(0, tx);
+    });
+    assert!(
+        navigated(&rxs[0]),
+        "session.select must run after the reply"
+    );
+}
+
+#[test]
+fn session_select_can_follow_input_prompt_dismissal_in_the_same_update() {
+    let (mut ws, rxs) = connected_ws(1);
+    ws.settings.hosts[0].remote_control = true;
+    ws.hosts[0].connection.model.lock().unwrap().selected = None;
+    push_prompt_event(
+        &mut ws,
+        0,
+        PromptEventKind::Requested(input_prompt("deploy", "Deploy where?")),
+    );
+    let mut rt = runtime(ws);
+    click(&mut rt, "prompt-input");
+    dismiss_and_request(
+        &mut rt,
+        "deploy",
+        "session.select",
+        serde_json::json!({"session_id": "s"}),
+    );
+
+    rt.update(|s, tx| {
+        assert!(tx.focus_within("prompt-modal"));
+        assert!(tx.focus_within("prompt-input"));
+        s.sync(0, tx);
+    });
+    assert!(
+        navigated(&rxs[0]),
+        "session.select must run after the reply"
+    );
+}
+
+#[test]
+fn any_view_action_can_follow_prompt_dismissal_in_the_same_update() {
+    let (mut ws, rxs) = connected_ws(1);
+    ws.settings.hosts[0].remote_control = true;
+    push_prompt_event(
+        &mut ws,
+        0,
+        PromptEventKind::Requested(pick_prompt(
+            "picker",
+            "Pick project",
+            false,
+            false,
+            vec![pick_item("project", "Project", None, None, None, false)],
+        )),
+    );
+    let mut rt = runtime(ws);
+    click(&mut rt, "prompt-filter");
+    let before = rt.state.sidebar.is_open();
+    dismiss_and_request(
+        &mut rt,
+        "picker",
+        "client.sidebar.toggle",
+        serde_json::Value::Null,
+    );
+
+    rt.update(|s, tx| {
+        assert!(tx.focus_within("prompt-filter"));
+        s.sync(0, tx);
+    });
+    assert_eq!(rt.state.sidebar.is_open(), !before);
+    assert!(
+        matches!(
+            super::remote_tests::reply(&rxs[0]),
+            PerformOutcome::Performed
+        ),
+        "the answered script's other view action must run too"
+    );
+}
+
+#[test]
+fn an_open_prompt_still_blocks_remote_view_actions() {
+    let (mut ws, rxs) = connected_ws(1);
+    ws.settings.hosts[0].remote_control = true;
+    push_prompt_event(
+        &mut ws,
+        0,
+        PromptEventKind::Requested(pick_prompt(
+            "picker",
+            "Pick project",
+            false,
+            false,
+            vec![pick_item("project", "Project", None, None, None, false)],
+        )),
+    );
+    let mut rt = runtime(ws);
+    click(&mut rt, "prompt-filter");
+    let mut request =
+        super::remote_tests::pending("session.select", serde_json::json!({"session_id": "s"}));
+    request.epoch = rt.state.hosts[0].model.connection_epoch;
+    rt.update(|s, tx| {
+        assert!(tx.focus_within("prompt-modal"));
+        assert!(tx.focus_within("prompt-filter"));
+        s.remote_perform(0, request, tx);
+    });
+    super::remote_tests::code(super::remote_tests::reply(&rxs[0]), "refused");
+    assert!(!navigated(&rxs[0]));
+}
+
 #[test]
 fn zero_pty_leaks_and_remote_performs_refused_while_prompt_is_open() {
     let (mut ws, _host_rx) = tabbed_workspace("single");

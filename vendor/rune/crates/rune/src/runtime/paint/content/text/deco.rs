@@ -27,7 +27,7 @@ impl RuntimeCore {
         let &TextLeaf {
             i, s, srgb, o, color, tk, raster, scale_motion, x0, x1, rest_origin, still_origin, glide, clip, fade, ..
         } = leaf;
-        let (Some(spec), Some(laid)) = (&self.tree.nodes[i].text, &self.tree.nodes[i].text_layout) else { return };
+        let (Some(spec), Some(laid)) = (&self.tree.nodes[i].text(), &self.tree.nodes[i].text_layout()) else { return };
         let flow = laid.view();
         let blocks = spec.cold.blocks.iter().any(|&b| b != crate::edit::Block::Paragraph);
         let line_fills = !spec.cold.line_fills.is_empty();
@@ -52,7 +52,7 @@ impl RuntimeCore {
             i, s, srgb, now, o, color, tk, raster, scale_motion, resting_image, rest_origin: base_rest, glide, clip, fade, shown, shown_x, ..
         } = *leaf;
         let n = &self.tree.nodes[i];
-        let (Some(spec), Some(laid)) = (&n.text, &n.text_layout) else { return };
+        let (Some(spec), Some(laid)) = (&n.text(), &n.text_layout()) else { return };
         let flow = laid.view();
         // Decorations at `raster != 1.0` (inside a still zoomed ancestor) scale from `[0, 0]`
         // as before; at `raster == 1.0`, `still_origin` matches `Still && tk == 1.0` on landing.
@@ -64,7 +64,8 @@ impl RuntimeCore {
             [0.0, 0.0]
         };
         let reveal = if spec.cold.advance_in.is_none() { self.motion.reveal_fade(n.id) } else { None };
-        let drawn_len = n.elided.map_or(spec.content.len(), |e| e.drawn_len(spec.content.len()));
+        let clen = spec.display_str(n.input.as_deref()).len();
+        let drawn_len = n.elided.map_or(clen, |e| e.drawn_len(clen));
         self.paint.deco_scratch.clear();
         self.paint.pill_icons_scratch.clear();
         self.paint.pill_images_scratch.clear();
@@ -170,6 +171,7 @@ impl RuntimeCore {
             let double_strikes = piece.double_strikes(&spec.cold.double_strikes);
             let double_underlines = piece.double_underlines(&spec.cold.double_underlines);
             let overlines = piece.overlines(&spec.cold.overlines);
+            let styled_decos = piece.text_decorations(&spec.cold.text_decorations);
             let from = self.paint.deco_scratch.len();
             // Run link hover/focus/press updates before range line decorations so a hovered link
             // only recolors resting `Span::underline` rects and never one half of a double line.
@@ -178,6 +180,7 @@ impl RuntimeCore {
                 || !double_strikes.is_empty()
                 || !double_underlines.is_empty()
                 || !overlines.is_empty()
+                || !styled_decos.is_empty()
             {
                 let spans_here = piece.spans(&spec.spans);
                 let drawn_spans = n.elided.map(|e| e.spans(&spans_here));
@@ -197,6 +200,10 @@ impl RuntimeCore {
                 if !overlines.is_empty() {
                     let drawn = n.elided.map(|e| e.overlines(&overlines));
                     self.text.overline_decorations_in_lines(piece.layout, lines.clone(), spans, drawn.as_deref().unwrap_or(&overlines), color, s, d_origin, &mut self.paint.deco_scratch);
+                }
+                if !styled_decos.is_empty() {
+                    let drawn = n.elided.map(|e| e.text_decorations(&styled_decos));
+                    self.text.styled_decorations_in_lines(piece.layout, lines.clone(), spans, drawn.as_deref().unwrap_or(&styled_decos), color, s, d_origin, &mut self.paint.deco_scratch);
                 }
             }
             if !piece.is_whole() {
@@ -223,6 +230,12 @@ impl RuntimeCore {
                 d.radius *= tk;
                 if let Some(corners) = &mut d.corners { *corners = corners.map(|r| r * tk); }
                 if let Some((_, rw)) = &mut d.ring { *rw *= tk; }
+                if let Some(pat) = &mut d.pattern {
+                    pat.thickness *= tk;
+                    pat.period *= tk;
+                    pat.aux *= tk;
+                    pat.phase *= tk;
+                }
             }
         }
         if glide != [0.0; 2] {
@@ -238,6 +251,10 @@ impl RuntimeCore {
                 1.0
             };
             let c = premul(d.color, o * alpha, srgb);
+            if let Some(pat) = d.pattern {
+                self.instances.push(deco_line_inst(d.rect, c, pat, clip, fade));
+                continue;
+            }
             let mut inst = rect_inst(d.rect, c, d.radius, clip, fade);
             if let Some(corners) = d.corners {
                 let half = d.rect[2].min(d.rect[3]) * 0.5;
@@ -298,6 +315,7 @@ impl RuntimeCore {
                 && rect[1] + rect[3] > shown[0] && rect[1] < shown[1];
             if visible && let Some((image, next)) = self.images.place_at(&pixels, [rect[2], rect[3]], Some(now)) {
                 if let Some(at) = next {
+                    self.paint.fast.had_unkeepable_image = true;
                     inline_image_wake = Some(inline_image_wake.map_or(at, |prev| prev.min(at)));
                 }
                 self.instances.push(Instance {
@@ -315,7 +333,7 @@ impl RuntimeCore {
         self.paint.pill_images_scratch = pill_images;
         for idx in 0..self.paint.bare_all_scratch.len() {
             let (pill_idx, at, px) = self.paint.bare_all_scratch[idx];
-            let Some(pill) = self.tree.nodes[i].text.as_ref().and_then(|sp| sp.cold.pills.get(pill_idx)) else { continue };
+            let Some(pill) = self.tree.nodes[i].text().and_then(|sp| sp.cold.pills.get(pill_idx)) else { continue };
             let Some(b) = pill.bare.as_deref() else { continue };
             let mut at = [
                 base_rest[0] + (at[0] - base_d_origin[0]) * tk + glide[0],
@@ -341,6 +359,7 @@ impl RuntimeCore {
                     && rect[1] + rect[3] > shown[0] && rect[1] < shown[1];
                 if visible && let Some((image, next)) = self.images.place_at(pixels, [rect[2], rect[3]], Some(now)) {
                     if let Some(at) = next {
+                        self.paint.fast.had_unkeepable_image = true;
                         inline_image_wake = Some(inline_image_wake.map_or(at, |prev| prev.min(at)));
                     }
                     self.instances.push(Instance {

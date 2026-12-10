@@ -25,7 +25,7 @@ use rex_rune::{
         HostCommand, UNDO_CLOSE_DISCONNECTED, UNDO_CLOSE_MIN_API_REVISION, UNDO_CLOSE_REQUIRES_API,
     },
     fuzzy, layers,
-    settings::{PaneDensity, TabPosition},
+    settings::{PaneDensity, TabPosition, workspaces::MAX_WORKSPACES},
 };
 use rune::Tx;
 use serde_json::{Value, json};
@@ -43,7 +43,7 @@ pub const REPORT_ISSUE: &str = "client.issue.report";
 /// Registered actions with no row: each needs an argument Commands cannot ask for, or is
 /// the list itself.
 #[cfg(test)]
-pub const NOT_LISTED: [(&str, &str); 30] = [
+pub const NOT_LISTED: [(&str, &str); 32] = [
     (
         "pane.prompt_previous",
         "compatibility alias of an existing Commands row",
@@ -146,6 +146,14 @@ pub const NOT_LISTED: [(&str, &str); 30] = [
         "client.terminal.goto",
         "needs a terminal number; a search lists terminals",
     ),
+    (
+        super::pinned_tabs::GOTO,
+        "needs a pin number; Commands lists existing pins",
+    ),
+    (
+        super::slots::workspaces::GOTO,
+        "needs a workspace number; Commands lists saved workspaces",
+    ),
     ("pane.scroll", "needs a line count"),
     ("pane.send_key", "needs a key"),
     ("pane.actions", "opens the pane menu, whose rows are here"),
@@ -215,11 +223,13 @@ impl Run {
                 if request.session_id.is_some() {
                     request.block_id = s.focused_block();
                 }
+                let window = s.focused_action_window();
                 s.send(
                     s.active,
                     HostCommand::Action {
                         generation: s.keymap_generation,
                         request: Box::new(request),
+                        window,
                     },
                 );
             }
@@ -500,11 +510,9 @@ impl Workspace {
 
     /// Another host's sessions are listed in the sidebar and could be folded away.
     fn other_hosts_expanded(&self) -> bool {
-        self.settings
-            .hosts
-            .iter()
-            .enumerate()
-            .any(|(index, host)| index != self.active && !host.collapsed)
+        self.settings.hosts.iter().enumerate().any(|(index, host)| {
+            index != self.active && !host.collapsed && self.host_visible_in_sidebar(index)
+        })
     }
 
     /// Fold every host in the sidebar but the one on screen. Each opens again from its
@@ -655,7 +663,26 @@ impl Workspace {
                 "Rename tab…",
                 Intent::RenameWindow(id.clone()),
             ));
+            if self.multi_server_enabled() {
+                rows.push(Command::action(
+                    "tab.pin",
+                    G,
+                    "Pin or unpin tab",
+                    super::pinned_tabs::PIN,
+                ));
+            }
         }
+        rows.extend(self.shown_pins().iter().enumerate().map(|(i, pin)| {
+            let n = i + 1;
+            let (label, state, _) = self.pin_presentation(pin);
+            Command::new(
+                format!("pinned.goto.{n}"),
+                G,
+                format!("Go to pinned tab {n}: {label}"),
+                Intent::GoPinned(n, pin.clone()),
+            )
+            .detail(state.unwrap_or_default())
+        }));
         rows.extend([
             Command::action("tab.next", G, "Next tab", "client.tab.next").enabled(several),
             Command::action("tab.previous", G, "Previous tab", "client.tab.previous")
@@ -1080,6 +1107,15 @@ impl Workspace {
             );
         }
         rows.extend([
+            Command::new(
+                "host.filter",
+                G,
+                "Filter sidebar hosts…",
+                Intent::OpenHostFilter,
+            )
+            // The list by state lists every host: there is nothing to filter.
+            .enabled(self.hosts.len() > 1 && !self.terminal_list())
+            .keywords("online hosts hide show sidebar"),
             Command::action(
                 "host.collapse_others",
                 G,
@@ -1190,6 +1226,79 @@ impl Workspace {
             )
             .enabled(super::toolbar_reveal::can_reveal(self))
             .keywords("show hidden hover window"),
+        ];
+        if self.multi_server_enabled() {
+            rows.extend([
+                Command::action(
+                    "view.workspace.split_right",
+                    G,
+                    "Split workspace right",
+                    super::slots::SPLIT_RIGHT,
+                )
+                .enabled(self.slots.can_split()),
+                Command::action(
+                    "view.workspace.split_down",
+                    G,
+                    "Split workspace down",
+                    super::slots::SPLIT_DOWN,
+                )
+                .enabled(self.slots.can_split()),
+                Command::action(
+                    "view.workspace.swap_slots",
+                    G,
+                    "Swap workspace slots",
+                    super::slots::SWAP_SLOTS,
+                )
+                .enabled(self.slots.has_siblings()),
+                Command::action(
+                    "view.workspace.equalize_splits",
+                    G,
+                    "Equalize workspace splits",
+                    super::slots::EQUALIZE_SPLITS,
+                )
+                .enabled(self.slots.has_siblings())
+                .keywords("balance even 50"),
+                Command::action(
+                    "view.workspace.close_split",
+                    G,
+                    "Close workspace split",
+                    super::slots::CLOSE_SPLIT,
+                )
+                .enabled(self.slots.in_workspace() && !self.slots.is_empty_canvas()),
+            ]);
+            use super::slots::workspaces as ws;
+            let open = self.slots.in_workspace();
+            rows.extend([
+                Command::action("view.workspace.new", G, "New workspace", ws::NEW)
+                    .enabled(self.settings.workspaces.len() < MAX_WORKSPACES)
+                    .keywords("named multi server"),
+                Command::action("view.workspace.rename", G, "Rename workspace…", ws::RENAME)
+                    .enabled(open),
+                Command::action("view.workspace.leave", G, "Leave workspace", ws::LEAVE)
+                    .enabled(open)
+                    .keywords("exit close single server"),
+                Command::action("view.workspace.delete", G, "Delete workspace…", ws::DELETE)
+                    .enabled(open),
+                Command::new(
+                    "view.workspace.choose_slot",
+                    G,
+                    "Choose session for this slot…",
+                    Intent::SlotPicker(self.slots.focused),
+                )
+                .enabled(open),
+            ]);
+            rows.extend(self.workspace_goto_rows().into_iter().map(|(n, name, id)| {
+                let here = self.slots.workspace_id() == Some(id.as_str());
+                Command::new(
+                    format!("view.workspace.goto.{n}"),
+                    G,
+                    format!("Go to workspace {n}: {name}"),
+                    Intent::GotoWorkspace(n, id),
+                )
+                .detail(if here { "Open" } else { "" })
+            }));
+        }
+        rows.extend([
             Command::action(
                 "view.full_screen",
                 G,
@@ -1251,7 +1360,7 @@ impl Workspace {
             )
             .enabled(zoom != 100)
             .keywords("scale size"),
-        ];
+        ]);
         rows.extend(
             [
                 "view.font.increase",

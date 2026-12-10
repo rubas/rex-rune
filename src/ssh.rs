@@ -33,6 +33,38 @@ pub(crate) fn apply_agent_std(cmd: &mut std::process::Command, agent: Option<&Pa
     }
 }
 
+/// Test-only stand-ins for `ssh` and the programs beside it.
+///
+/// Each program is a symlink to a checked-in shell script that runs a body with
+/// `sh`, so tests execute a file that is never opened for writing. Another test
+/// forking while a body is written therefore cannot leave a write descriptor on
+/// the executed inode, which Linux refuses to run with `ETXTBSY`.
+#[cfg(all(test, unix))]
+pub(crate) mod fake_tool {
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    const SHELL_TOOL: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/ssh-fixture/shell-tool"
+    );
+
+    /// Makes `path` a stand-in program that runs `body` with `sh`.
+    pub(crate) fn write(path: &Path, body: &str) -> PathBuf {
+        let name = path.file_name().expect("a fixture program has a name");
+        let mut body_name = OsString::from(name);
+        body_name.push(".body");
+        std::fs::write(path.with_file_name(body_name), body).unwrap();
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("could not replace {}: {error}", path.display()),
+        }
+        std::os::unix::fs::symlink(SHELL_TOOL, path).unwrap();
+        path.to_path_buf()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyProblem {
     Unknown,
@@ -979,21 +1011,18 @@ mod tests {
 
     #[tokio::test]
     async fn lookup_propagates_ssh_auth_sock_only_when_configured_without_identity_agent_flag() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let ssh = dir.path().join("fake-ssh");
         let env_log = dir.path().join("env.log");
         let args_log = dir.path().join("args.log");
-        std::fs::write(
+        fake_tool::write(
             &ssh,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s' \"${{SSH_AUTH_SOCK-UNSET}}\" > '{}'\nprintf '%s\\n' \"$@\" > '{}'\nprintf 'sock /run/rex/server.sock\\n'\n",
                 env_log.display(),
                 args_log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
 
         let target = Target::parse("ssh://me@box").unwrap().unwrap();
         let custom = dir.path().join("custom-agent.sock");
@@ -1024,12 +1053,10 @@ mod tests {
 
         // Auth failure from lookup maps to Problem::AuthFailed.
         let deny = dir.path().join("deny-ssh");
-        std::fs::write(
+        fake_tool::write(
             &deny,
             "#!/bin/sh\necho 'me@box: Permission denied (publickey).' >&2\nexit 255\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&deny, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let err = resolve_with(&target, deny.as_os_str(), Some(&custom))
             .await
             .unwrap_err();

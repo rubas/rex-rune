@@ -238,13 +238,15 @@ impl timer_wake::FrameState {
         // values they leave nothing to sample on a later visible frame.
         let mut sampled = false;
         let mut visit = |node: &Node| {
-            let tc = node.text.as_ref().and_then(|t| t.cold.get());
+            let tc = node.text().and_then(|t| t.cold.get());
             let text = tc.and_then(|c| c.live.as_ref()).map(|t| &t.source);
-            let pixels = node.vis.cold.get().and_then(|v| v.pixels.as_ref()).map(|p| &p.source);
-            let has_shader_live = node.vis.cold.get().and_then(|v| v.shader.as_ref()).is_some_and(|s| s.has_live());
+            let vc = node.vis.cold.get();
+            let pixels = vc.and_then(|v| v.pixels.as_ref()).map(|p| &p.source);
+            let shape_live = vc.and_then(|v| v.shape_builder.as_ref()).and_then(|sb| sb.live_source());
+            let has_shader_live = vc.and_then(|v| v.shader.as_ref()).is_some_and(|s| s.has_live());
             let has_live = node.cold.get().is_some_and(|c| !c.live.is_empty());
             let has_pill_pixels = tc.is_some_and(|c| c.pills.iter().any(crate::text::PillChip::has_image));
-            if !has_live && !has_shader_live && text.is_none() && pixels.is_none() && !has_pill_pixels {
+            if !has_live && !has_shader_live && text.is_none() && pixels.is_none() && shape_live.is_none() && !has_pill_pixels {
                 return;
             }
             // An element removed outright leaves the scene now but `nodes` only at the next
@@ -256,14 +258,11 @@ impl timer_wake::FrameState {
                 .into_iter()
                 .flat_map(|c| c.pills.iter())
                 .filter_map(|p| p.image.as_ref().or_else(|| p.bare.as_deref().and_then(|b| b.image.as_ref())).map(|px| &px.source));
-            let shader_live = node
-                .vis
-                .cold
-                .get()
+            let shader_live = vc
                 .and_then(|v| v.shader.as_ref())
                 .into_iter()
                 .flat_map(|s| s.live_sources());
-            for source in node.live.iter().map(|b| &b.source).chain(text).chain(pixels).chain(pill_pixels).chain(shader_live) {
+            for source in node.live.iter().map(|b| &b.source).chain(text).chain(pixels).chain(shape_live).chain(pill_pixels).chain(shader_live) {
                 self.live_subscriptions
                     .entry(SourceKey(source.id()))
                     .and_modify(|sub| sub.active.store(true, Ordering::Release))
@@ -297,56 +296,113 @@ impl timer_wake::FrameState {
         if !self.live.latch_begin(pending, !self.live_subscriptions.is_empty()) { return false; }
         let mut active = false;
         let mut text_changed = false;
+        let exiting_any = !scene.exiting().is_empty();
         for &i in live {
             let mut layout_text_in_place = false;
+            let mut deferred_reflow = false;
             let mut node_text_changed = false;
             let mut has_inline_boxes = false;
+            // Only a node that may reflow reads its layout slot: a plain live text node's slot can
+            // be one the layout store has since compacted away.
+            let may_reflow = nodes[i].text_node.as_deref().is_some_and(|tn| tn.spec.cold.live_reflow)
+                && scene.contains(nodes[i].id)
+                && !(exiting_any && matches!(scene.phase(nodes[i].id), Some(PresencePhase::Exiting { .. })));
+            let is_fixed_box = may_reflow && fixed_taffy_box(taffy, nodes, i);
             {
                 let node = &mut nodes[i];
-                if let Some(spec) = &mut node.text
-                    && let Some(live) = &spec.cold.live
+                if let Some(tn) = node.text_node.as_deref_mut()
+                    && let Some(live) = tn.spec.cold.live.clone()
                 {
+                    let spec = &mut tn.spec;
                     let cold = &mut *node.cold;
                     let seen = &mut cold.live_text_seen;
-                    if let Some(live_text) = live.read(seen) && spec.source_text() != &*live_text {
-                        if cold.live_placeholder.is_none() {
-                            let single_line_size = (!spec.wrap && node.elided.is_none())
-                                .then(|| {
-                                    let TextLayout::Single(l) = node.text_layout.as_ref()? else { return None };
-                                    Some((
-                                        scale.to_bits(),
-                                        node.text_epoch,
-                                        super::super::commit::text_layout::text_width(l.full_width()) / scale,
-                                        super::super::commit::text_layout::clamped_height(l, spec, scale) / scale,
-                                    ))
-                                })
+                    if let Some((live_text, instant)) = live.read_mode(seen) {
+                        let can_reflow = spec.cold.live_reflow
+                            && scene.contains(node.id)
+                            && !(exiting_any && matches!(scene.phase(node.id), Some(PresencePhase::Exiting { .. })));
+                        if spec.source_text() != &*live_text {
+                            if !spec.cold.live_reflow && cold.live_placeholder.is_none() {
+                                let (single_line_size, single_line_baseline) = (!spec.wrap && cold.elided.is_none())
+                                    .then(|| {
+                                        let TextLayout::Single(l) = tn.layout.as_ref()? else { return None };
+                                        Some((
+                                            Some((
+                                                scale.to_bits(),
+                                                tn.epoch,
+                                                super::super::commit::text_layout::text_width(l.full_width()) / scale,
+                                                super::super::commit::text_layout::clamped_height(l, spec, scale) / scale,
+                                            )),
+                                            l.get(0).map(|line| line.metrics().baseline / scale).filter(|b| b.is_finite()),
+                                        ))
+                                    })
+                                    .flatten()
+                                    .unwrap_or((None, None));
+                                cold.live_placeholder = Some(Box::new(crate::runtime::types::LivePlaceholder {
+                                    content: spec.content.clone(),
+                                    shape: spec.shape(),
+                                    inline_boxes: spec.cold.inline_boxes.clone(),
+                                    single_line_size,
+                                    single_line_baseline,
+                                }));
+                            }
+                            let cur_epoch = text.text_epoch();
+                            let old_metrics = (can_reflow && !is_fixed_box && tn.epoch == cur_epoch && cold.elided.is_none())
+                                .then(|| single_line_metrics(tn.layout.as_ref(), spec, scale))
                                 .flatten();
-                            cold.live_placeholder = Some(Box::new(crate::runtime::types::LivePlaceholder {
-                                content: spec.content.clone(),
-                                shape: spec.shape,
-                                inline_boxes: spec.cold.inline_boxes.clone(),
-                                single_line_size,
-                            }));
-                        }
-                        spec.replace_content(live_text.to_string());
-                        spec.remap_inline_boxes_for_live();
-                        spec.apply_case();
-                        node_text_changed = true;
-                        has_inline_boxes = !spec.cold.inline_boxes.is_empty();
-                        if !spec.wrap && !spec.truncate && spec.max_lines == 0 && !has_inline_boxes && spec.cold.font_features.is_empty() && spec.cold.mono_tab_columns == crate::text::DEFAULT_MONO_TAB_COLUMNS && spec.cold.line_height_mode == crate::text::LineHeightMode::Relative {
-                            let tabular_ok = spec.cold.text_indent == 0.0 && spec.cold.hanging_indent.is_none()
-                                && spec.dir != crate::text::TextDir::Fixed(crate::el::Flow::Rtl);
-                            if tabular_ok {
-                                let layout = text.layout_live_tabular_into(&spec.content, spec.style, scale, &mut cold.tabular_layout);
-                                node.text_layout = Some(TextLayout::Single(layout));
+                            spec.replace_content(live_text.to_string());
+                            spec.remap_inline_boxes_for_live();
+                            spec.apply_case();
+                            node_text_changed = true;
+                            has_inline_boxes = !spec.cold.inline_boxes.is_empty();
+                            let plain_single = !spec.wrap && !spec.truncate && spec.max_lines == 0 && !has_inline_boxes && spec.cold.font_features.is_empty() && spec.cold.mono_tab_columns == crate::text::DEFAULT_MONO_TAB_COLUMNS && spec.cold.line_height_mode == crate::text::LineHeightMode::Relative;
+                            if plain_single {
+                                let tabular_ok = spec.cold.text_indent == 0.0 && spec.cold.hanging_indent.is_none() && spec.cold.line_layouts.is_empty()
+                                    && spec.dir() != crate::text::TextDir::Fixed(crate::el::Flow::Rtl);
+                                if tabular_ok {
+                                    let layout = text.layout_live_tabular_into(&spec.content, spec.style, scale, &mut cold.tabular_layout);
+                                    tn.layout = Some(TextLayout::Single(layout));
+                                } else {
+                                    cold.tabular_layout = None;
+                                    tn.layout = Some(TextLayout::Single(text.layout_live(&spec.content, spec.style, scale)));
+                                }
+                                tn.epoch = text.text_epoch();
+                                if can_reflow && !is_fixed_box {
+                                    let new_metrics = single_line_metrics(tn.layout.as_ref(), spec, scale);
+                                    if old_metrics.is_none() || old_metrics != new_metrics {
+                                        self.live_text_reflows.push(super::super::commit::live_size::LiveTextReflow {
+                                            id: node.id,
+                                            instant,
+                                            snap_only: false,
+                                        });
+                                    } else if instant && scene.store().running() {
+                                        self.live_text_reflows.push(super::super::commit::live_size::LiveTextReflow {
+                                            id: node.id,
+                                            instant: true,
+                                            snap_only: true,
+                                        });
+                                    }
+                                }
+                            } else if can_reflow && !is_fixed_box {
+                                // Defer re-wrapping/elision until after Taffy assigns the new box width.
+                                cold.tabular_layout = None;
+                                cold.elided = None;
+                                node.set_text_layout(None);
+                                deferred_reflow = true;
+                                self.live_text_reflows.push(super::super::commit::live_size::LiveTextReflow {
+                                    id: node.id,
+                                    instant,
+                                    snap_only: false,
+                                });
                             } else {
                                 cold.tabular_layout = None;
-                                node.text_layout = Some(TextLayout::Single(text.layout_live(&spec.content, spec.style, scale)));
+                                layout_text_in_place = true;
                             }
-                            node.text_epoch = text.text_epoch();
-                        } else {
-                            cold.tabular_layout = None;
-                            layout_text_in_place = true;
+                        } else if can_reflow && instant && scene.store().running() {
+                            self.live_text_reflows.push(super::super::commit::live_size::LiveTextReflow {
+                                id: node.id,
+                                instant: true,
+                                snap_only: true,
+                            });
                         }
                     }
                 }
@@ -360,7 +416,7 @@ impl timer_wake::FrameState {
                     super::super::commit::relayout::lay_out_live_text_in_place(text, node, scale);
                 }
             }
-            if node_text_changed && has_inline_boxes {
+            if node_text_changed && has_inline_boxes && !deferred_reflow {
                 super::super::commit::inline::place_inline_children_live(taffy, text, nodes, scene, i, scale);
             }
             let node = &mut nodes[i];
@@ -425,6 +481,16 @@ impl timer_wake::FrameState {
                         |b| f32::decode(b).max(0.0), op,
                         |cur, to| cur.is_some_and(|c| to < c),
                     ),
+                    Property::MotionBlur => apply(
+                        scene, node.id, P_MOTION_BLUR, enter, leave,
+                        |b| { let [x, y] = <[f32; 2]>::decode(b); rune_motion::Vec2::new(x, y) }, op,
+                        |_, _| false,
+                    ),
+                    Property::MotionBlurAffine => apply(
+                        scene, node.id, P_MOTION_BLUR_AFFINE, enter, leave,
+                        |b| rune_motion::Corners(<[f32; 4]>::decode(b)), op,
+                        |_, _| false,
+                    ),
                     Property::Scale => apply(
                         scene, node.id, prop::SCALE, enter, leave,
                         |b| f32::decode(b).max(0.0), op,
@@ -443,6 +509,11 @@ impl timer_wake::FrameState {
                     Property::Rotation => apply(
                         scene, node.id, prop::ROTATION, enter, leave,
                         f32::decode, op,
+                        |_, _| false,
+                    ),
+                    Property::RotateY => apply(
+                        scene, node.id, P_ROTATE_Y, enter, leave,
+                        |b| { let v = f32::decode(b); if v.is_finite() { v } else { 0.0 } }, op,
                         |_, _| false,
                     ),
                     Property::Offset => apply(
@@ -469,8 +540,8 @@ impl timer_wake::FrameState {
                         let p = match bound.property {
                             Property::Fill => { node.vis.fill = c; P_FILL }
                             Property::TextColor => {
-                                if let Some(spec) = &mut node.text { if spec.color != c { spec.color = c; } }
-                                else if node.vis.icon.is_some_and(|(_, ic)| ic != c) && let Some((_, ic)) = &mut node.vis.cold_mut().icon { *ic = c; }
+                                if let Some(tn) = node.text_node.as_deref_mut() { if tn.spec.color != c { tn.spec.color = c; } }
+                                else if node.vis.icon.as_ref().is_some_and(|(_, ic)| *ic != c) && let Some((_, ic)) = &mut node.vis.cold_mut().icon { *ic = c; }
                                 P_TEXT
                             }
                             Property::Border => { node.vis.set_border_color(c); P_BORDER }
@@ -500,6 +571,36 @@ impl timer_wake::FrameState {
                             text_changed |= scene.contains(node.id);
                         }
                     }
+                    Property::Width | Property::Height => {
+                        let is_height = bound.property == Property::Height;
+                        let sanitize = super::super::commit::live_size::sanitize_live_size;
+                        if enter.is_none() {
+                            let bits = match op {
+                                LatchOp::Snap(b) | LatchOp::Set(b) | LatchOp::Moving { to: b, .. } | LatchOp::Pulse { rest: b, .. } => b,
+                            };
+                            if let Some(v) = sanitize(f32::decode(bits)) {
+                                self.live_size_patches.push(super::super::commit::live_size::LiveSizePatch { id: node.id, is_height, value: v });
+                            }
+                        } else {
+                            let prop = if is_height { P_LIVE_H } else { P_LIVE_W };
+                            let fallback = scene.get(node.id, prop).unwrap_or(if is_height { node.local.h } else { node.local.w });
+                            let valid = match op {
+                                LatchOp::Snap(b) | LatchOp::Set(b) | LatchOp::Moving { to: b, .. } => sanitize(f32::decode(b)).is_some(),
+                                LatchOp::Pulse { active: a, rest: r, .. } => sanitize(f32::decode(a)).is_some() && sanitize(f32::decode(r)).is_some(),
+                            };
+                            if valid {
+                                apply(
+                                    scene, node.id, prop, enter, leave,
+                                    |b| sanitize(f32::decode(b)).unwrap_or(fallback), op,
+                                    |cur, to| cur.is_some_and(|c| to < c),
+                                );
+                                self.live_size_springs = true;
+                                if let Some(v) = scene.get(node.id, prop).and_then(sanitize) {
+                                    self.live_size_patches.push(super::super::commit::live_size::LiveSizePatch { id: node.id, is_height, value: v });
+                                }
+                            }
+                        }
+                    }
                     Property::Rect => {
                         let frame_of = |b| {
                             let [x, y, w, h] = <[f32; 4]>::decode(b);
@@ -524,6 +625,39 @@ impl timer_wake::FrameState {
     }
 }
 
+/// Unwrapped `(width_bits, height_bits, baseline_bits)` for comparing single-line `live_text_reflow`
+/// updates so same-box ticks stay on the zero-layout fast path.
+#[inline]
+fn single_line_metrics(
+    layout: Option<&TextLayout>,
+    spec: &TextSpec,
+    scale: f32,
+) -> Option<(u32, u32, Option<u32>)> {
+    let TextLayout::Single(l) = layout? else { return None };
+    let w = super::super::commit::text_layout::text_width(l.full_width()) / scale;
+    let h = super::super::commit::text_layout::clamped_height(l, spec, scale) / scale;
+    let b = l.get(0).map(|line| line.metrics().baseline / scale).filter(|b| b.is_finite());
+    Some((w.to_bits(), h.to_bits(), b.map(f32::to_bits)))
+}
+
+/// True when `nodes[i]` has definite pixel width and height and sits outside baseline alignment,
+/// so changing its text cannot alter Taffy geometry or sibling positions.
+#[inline]
+fn fixed_taffy_box(taffy: &LayoutEngine, nodes: &[Node], i: usize) -> bool {
+    let st = taffy.style(nodes[i].taffy);
+    let sz = st.size();
+    if !super::super::commit::live_size::is_fixed_length(sz.width)
+        || !super::super::commit::live_size::is_fixed_length(sz.height)
+        || st.aspect_ratio().is_some()
+        || st.align_self() == Some(taffy::style::AlignSelf::BASELINE)
+    {
+        return false;
+    }
+    nodes[i]
+        .parent()
+        .is_none_or(|p| taffy::style::FlexboxContainerStyle::align_items(taffy.style(nodes[p].taffy)) != taffy::style::AlignItems::BASELINE)
+}
+
 impl RuntimeCore {
     /// The window's live wake: another thread tells it to get the window's next frame drawn.
     #[inline]
@@ -534,6 +668,7 @@ impl RuntimeCore {
         for sub in self.frame.live_subscriptions.values() { sub.active.store(false, Ordering::Release); }
         self.frame.live_subscriptions.clear();
         self.frame.live.replace_waker(waker);
+        self.commit.retained.refresh_waker(self.frame.live.waker());
         if self.text.async_fallbacks_enabled() {
             self.enable_async_system_fallbacks();
         }

@@ -124,7 +124,7 @@ def main():
         config = WORK / "workspace.json"
         config.write_text(json.dumps({
             "hosts": [{"label": "workstation", "endpoint": endpoint}],
-            "last_host": endpoint, "sessions": {endpoint: main_sid}, "font_size": 14}))
+            "last_host": endpoint, "sessions": {endpoint: main_sid}, "font_size": 10.5, "font_size_unit": "pt"}))
         stub = WORK / "bin"
         stub.mkdir()
         (stub / "tailscale").write_text("#!/bin/sh\nexit 1\n")

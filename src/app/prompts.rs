@@ -1079,7 +1079,7 @@ pub fn chip(s: &Workspace, narrow: bool) -> Option<El> {
             .fill(rgb(warning()).alpha(0.12))
             .border(1., rgb(warning()).alpha(0.42))
             .hover(rgb(warning()).alpha(0.20))
-            .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
+            .on_press(|s: &mut Workspace, tx: &mut Tx| {
                 s.open_oldest_waiting_prompt();
                 tx.instant();
             })
@@ -1156,7 +1156,7 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
         .tab_index(-1)
-        .on_press_tx(|s: &mut Workspace, tx: &mut Tx| s.cancel_open_prompt(Some(tx)))
+        .on_press(|s: &mut Workspace, tx: &mut Tx| s.cancel_open_prompt(Some(tx)))
         .child(glyph(&CLOSE, 13., rgb(muted())));
     if active.sending {
         close_x = close_x.inert().opacity(0.45);
@@ -1211,7 +1211,6 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
         .child(source_el);
 
     let mut body = col()
-        .key("prompt-modal")
         .w(width)
         .max_h(max_h)
         .padding(22.)
@@ -1389,6 +1388,7 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
                                     actions: None,
                                     columns: None,
                                     hover_select: Some(Workspace::select_prompt_row),
+                                    actions_width: 0.,
                                 },
                                 row_index,
                                 move |s: &mut Workspace, tx: &mut Tx| {
@@ -1427,6 +1427,7 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
                                     actions: None,
                                     columns: None,
                                     hover_select: Some(Workspace::select_prompt_row),
+                                    actions_width: 0.,
                                 },
                                 row_index,
                                 move |s: &mut Workspace, tx: &mut Tx| {
@@ -1539,5 +1540,8 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
             .child(submit_btn),
     );
 
-    dialogs::modal_frame_persistent(s, body)
+    // `modal_frame_persistent` gives the element it is handed the `dialog` key, so the
+    // prompt's own stable ancestor key lives on a wrapper inside it.
+    let modal = el().key("prompt-modal").child(body);
+    dialogs::modal_frame_persistent(s, el().child(modal))
 }

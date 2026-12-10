@@ -8,7 +8,6 @@ use super::render::{
     FrameProfile, PreparedWindowFrame, open_trace_if_needed, prepare_window_render,
     record_trace_frame, render_window_frame, submit_and_present_window,
 };
-use super::stepping::FrameMove;
 use crate::window::DriverBridge;
 use crate::frame::clock::FrameClock;
 use crate::frame::host_step::{
@@ -25,7 +24,10 @@ use crate::window::surface::{
     reblend_core,
 };
 #[cfg(target_os = "macos")]
-use crate::window::surface::{RedrawEvent, TIMER_FRAME, configure};
+use crate::window::surface::{
+    RedrawEvent, TIMER_FRAME, configure, frame_needs_drawable_copy_src,
+    sync_metal_copy_src_before_acquire, upgrade_metal_copy_src,
+};
 #[cfg(target_os = "windows")]
 use crate::window::win32::{covered_draw::CoveredDrawEvent, slot};
 #[cfg(target_os = "windows")]
@@ -69,7 +71,7 @@ fn apply_missed_core(
     if !stepped { state.app.covered_wake(); }
     state.clipboard.flush_core(state.app.rt_mut());
     crate::haptics::flush_live(state.app.rt_mut(), false);
-    state.reports.skipped();
+    state.reports.skipped(crate::FrameSkip::from_missed(missed));
     effects
 }
 
@@ -85,7 +87,7 @@ enum LostPresent {
 /// and either arms a bounded backoff retry or reports `GiveUp` once `SurfaceRetries` is exhausted.
 #[allow(clippy::too_many_arguments)]
 fn apply_lost_present_core(
-    surface_retries: &SurfaceRetries,
+    surface_retries: &mut SurfaceRetries,
     policy: crate::gpu::fallback::Policy,
     software_available: bool,
     surface_ok: &mut bool,
@@ -95,10 +97,11 @@ fn apply_lost_present_core(
     idle: &mut bool,
     now: Instant,
 ) -> LostPresent {
+    surface_retries.note_lost();
     *surface_ok = false;
     *presented = None;
     *idle = true;
-    reports.skipped();
+    reports.skipped(crate::FrameSkip::Surface);
     match surface_retries.loss_retry(now, policy, software_available) {
         Some(at) => {
             let _ = backoff.step(BackoffEvent::At(at));
@@ -171,12 +174,13 @@ impl Host {
         #[cfg(target_os = "windows")]
         if shown && self.life.covered() && !l.minimized() { l.covered_draw = l.covered_draw.step(CoveredDrawEvent::Asked(crate::time::now())); }
         self.land_frame();
+        self.land_opacity_if_occluded();
         if shown {
             self.app.set_live_visible(false);
             self.app.covered_wake();
             let _ = self.app.rt_mut().take_hold_frame();
             self.clipboard.flush_core(self.app.rt_mut());
-            self.frame_reports.skipped();
+            self.frame_reports.skipped(crate::FrameSkip::Covered);
         }
         crate::haptics::flush_live(self.app.rt_mut(), false);
     }
@@ -238,6 +242,10 @@ struct FrameState {
     materials_checked: bool,
     #[cfg(target_os = "macos")]
     frame_time: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    transactional: bool,
+    #[cfg(target_os = "macos")]
+    used_copy_src: bool,
     only_loops: bool,
     ran_loop_step: bool,
     looped: Option<Vec<u32>>,
@@ -259,16 +267,232 @@ struct WindowFrame<'a> {
 }
 
 impl WindowFrame<'_> {
+    /// Checks minimized / zero-size state and reconfigures a stale swap chain (including
+    /// coalesced X11 resizes staged in `Host::on_resized`) right before acquiring the drawable.
+    /// On X11, reconciles the runtime viewport with the live swap-chain extent whenever geometry
+    /// advanced past or reverted from a staged resize so presented content remains 1:1 unscaled.
+    fn prepare_surface_for_acquire(&mut self) -> Result<(), Missed> {
+        let (Some(l), Some((gpu, _))) = (self.host.win.as_mut(), self.host.gpu.as_ref()) else {
+            return Err(Missed::Unconfigured);
+        };
+        let inner = l.window.inner_size();
+        #[cfg(x11)]
+        let mut sync_viewport = false;
+        match prepare_window_acquire(
+            l.minimized(),
+            (inner.width, inner.height),
+            (l.config.width, l.config.height),
+            l.surface_ok,
+            crate::window::surface::max_surface_dim(Some(gpu)),
+        ) {
+            AcquirePrep::SkipOccluded => {
+                self.host.meter.skipped();
+                return Err(Missed::Occluded);
+            }
+            AcquirePrep::Reconfigure(width, height) => {
+                let _resized = l.resize_surface(
+                    Some(gpu),
+                    winit::dpi::PhysicalSize::new(width, height),
+                    &mut self.host.meter,
+                );
+                if !l.surface_ok {
+                    self.host.meter.failed(Missed::Unconfigured);
+                    return Err(Missed::Unconfigured);
+                }
+                #[cfg(x11)]
+                { sync_viewport = !self.host.wayland; }
+            }
+            AcquirePrep::Ready => {
+                #[cfg(x11)]
+                if !self.host.wayland && l.surface_ok && l.take_pending_surface_resize().is_some() {
+                    sync_viewport = true;
+                }
+            }
+        }
+        #[cfg(x11)]
+        if sync_viewport {
+            let scale = l.window.scale_factor() as f32;
+            let viewport = (l.config.width as f32 / scale, l.config.height as f32 / scale);
+            let rt = self.host.app.rt_mut();
+            if viewport != rt.window_viewport() || (scale - rt.window_scale()).abs() > f32::EPSILON {
+                rt.set_viewport(viewport, scale);
+            }
+        }
+        Ok(())
+    }
+
     fn reblend_surface(&mut self) -> bool {
         let (Some(l), Some((gpu, renderer))) = (self.host.win.as_mut(), self.host.gpu.as_mut()) else { return false };
         let Some(surface) = l.surface.as_ref() else { return false };
         let ok = reblend_core(surface, gpu, &mut l.config, renderer, &mut l.alpha, self.host.app.rt_mut(), Some(&mut self.host.meter));
+        if ok && crate::window::is_wide_color_config(&l.config) {
+            self.host.wide_color_blend = if self.host.app.rt().srgb_blend() { crate::WideColorBlend::Srgb } else { crate::WideColorBlend::Linear };
+        }
         l.damage.reset();
         #[cfg(target_os = "windows")]
         l.native.slot.reconfigured(ok);
         #[cfg(target_os = "macos")]
         if ok { l.note_surface_configured(); }
         ok
+    }
+
+    #[cfg(target_os = "macos")]
+    fn frame_needs_copy_src(&self) -> bool {
+        let Some(l) = self.host.win.as_ref() else { return false };
+        let rt = self.host.app.rt();
+        frame_needs_drawable_copy_src(
+            &rt.instances,
+            (l.config.width, l.config.height),
+            self.host.app.has_compositor(),
+            rt.has_pending_frame_captures(),
+            l.alpha.is_some(),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn prepare_macos_acquire(&mut self) -> bool {
+        if let Some(l) = self.host.win.as_mut() {
+            l.restore_hidden_drawable();
+            if !self.state.hidden && self.host.app.rt().has_pending_after_presented() {
+                l.ensure_after_presented_hook();
+            }
+        }
+        let (Some(l), Some((gpu, _))) = (self.host.win.as_mut(), self.host.gpu.as_ref()) else {
+            return true;
+        };
+        if !l.surface_ok {
+            return true;
+        }
+        let Some(surface) = l.surface.as_ref() else { return true };
+        let rt = self.host.app.rt();
+        let has_compositor = self.host.app.has_compositor();
+        let size = (l.config.width, l.config.height);
+        let has_alpha = l.alpha.is_some();
+        match sync_metal_copy_src_before_acquire(
+            surface,
+            gpu,
+            &mut l.config,
+            &mut l.native.copy_src,
+            || frame_needs_drawable_copy_src(&rt.instances, size, has_compositor, rt.has_pending_frame_captures(), has_alpha),
+            Some(&mut self.host.meter),
+        ) {
+            Ok(true) => {
+                l.damage.reset();
+                l.note_surface_configured();
+                true
+            }
+            Ok(false) => true,
+            Err(error) => {
+                eprintln!("rune: could not reconfigure a Metal surface for COPY_SRC: {error}");
+                l.surface_ok = false;
+                self.host.meter.failed(Missed::Unconfigured);
+                false
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn needs_copy_src_upgrade(&self) -> bool {
+        self.host.gpu.as_ref().is_some_and(|(gpu, _)| gpu.backend() == wgpu::Backend::Metal)
+            && self.host.win.as_ref().is_some_and(|l| l.native.copy_src.needs_post_step_check())
+            && self.frame_needs_copy_src()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn upgrade_copy_src(&mut self) -> bool {
+        let (Some(l), Some((gpu, _))) = (self.host.win.as_mut(), self.host.gpu.as_ref()) else {
+            return false;
+        };
+        let Some(surface) = l.surface.as_ref() else { return false };
+        match upgrade_metal_copy_src(surface, gpu, &mut l.config, &mut l.native.copy_src, Some(&mut self.host.meter)) {
+            Ok(true) => {
+                l.damage.reset();
+                l.note_surface_configured();
+                true
+            }
+            Ok(false) => true,
+            Err(error) => {
+                eprintln!("rune: could not upgrade a Metal surface for COPY_SRC: {error}");
+                l.surface_ok = false;
+                false
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn record_copy_src_usage(&mut self) {
+        self.state.used_copy_src = self.host.win.as_ref().is_some_and(|l| l.native.copy_src.tracks_presented())
+            && self.frame_needs_copy_src();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn settle_launch_drawables(&mut self, now: Instant) {
+        let Some(l) = self.host.win.as_mut() else { return };
+        if self.state.hidden || !l.native.launch_drawables.is_capped() { return; }
+        let Some(steady) = l.native.launch_drawables.settle(self.host.idle, now) else { return };
+        // Re-resolve auto latency when leaving the launch cap: a window created while hidden may
+        // have had no NSScreen during surface setup and fallen back to steady latency 2.
+        let latency = if self.host.frame_latency.is_none() {
+            crate::window::window_frame_latency(None, &l.window)
+        } else {
+            steady
+        };
+        if latency != l.config.desired_maximum_frame_latency {
+            self.host.apply_frame_latency(latency);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Host {
+    /// Reconciles `desired_maximum_frame_latency` against the current macOS display without
+    /// calling `configure`, returning `Some(next)` when the caller must configure the surface
+    /// (unless an upcoming `resize_surface` already does). Skips hidden, shrunk (`1×1`),
+    /// minimized, zero-sized, or unconfigured surfaces so hidden drawables are never expanded.
+    pub(in crate::window) fn stage_display_frame_latency(&mut self) -> Option<u32> {
+        if self.frame_latency.is_some() || !self.life.shown() { return None; }
+        let l = self.win.as_mut()?;
+        if !l.surface_ok
+            || l.surface.is_none()
+            || self.gpu.is_none()
+            || l.minimized()
+            || l.native.hidden_drawable == crate::window::surface::HiddenDrawable::Shrunk
+            || l.config.width == 0
+            || l.config.height == 0
+        {
+            return None;
+        }
+        let target = crate::window::window_frame_latency_if_known(&l.window)?;
+        let next = l.native.launch_drawables.sync_target(target, l.config.desired_maximum_frame_latency)?;
+        l.config.desired_maximum_frame_latency = next;
+        Some(next)
+    }
+
+    pub(in crate::window) fn apply_frame_latency(&mut self, latency: u32) {
+        let Some(l) = self.win.as_mut() else { return };
+        l.config.desired_maximum_frame_latency = latency;
+        if !l.surface_ok || l.native.hidden_drawable == crate::window::surface::HiddenDrawable::Shrunk || l.config.width == 0 || l.config.height == 0 { return; }
+        let (Some(surface), Some((gpu, _))) = (l.surface.as_ref(), self.gpu.as_ref()) else { return };
+        match configure(surface, gpu, &l.config) {
+            Ok(()) => {
+                l.note_surface_configured();
+                self.meter.configured();
+            }
+            Err(error) => {
+                eprintln!("rune: a window's surface refused its frame latency: {error}");
+                l.surface_ok = false;
+            }
+        }
+    }
+
+    /// Updates `desired_maximum_frame_latency` when an auto-latency window moves between
+    /// standard (`<= 65 Hz`, 2 drawables) and high-refresh (`> 65 Hz`, 3 drawables) displays.
+    /// No-ops while hidden/shrunk/minimized/zero-sized, when an explicit `.frame_latency(...)` is
+    /// set, when no display refresh rate is reported, or when the resolved latency is unchanged.
+    pub(in crate::window) fn sync_display_frame_latency(&mut self) {
+        if let Some(next) = self.stage_display_frame_latency() {
+            self.apply_frame_latency(next);
+        }
     }
 }
 
@@ -334,6 +558,22 @@ pub(in crate::window) fn display_hz(l: &Win) -> Option<f64> {
     l.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map(|hz| hz as f64 / 1000.0)
 }
 
+/// Whether macOS native window presentation state currently blocks `only_loops` and
+/// `Gate::QuietTimer` (`PresumeShown` launch priming or unsettled/transactional native materials).
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[inline]
+pub(super) fn macos_native_blocking(presumed_shown: bool, materials_require_sync: bool) -> bool {
+    presumed_shown || materials_require_sync
+}
+
 #[cfg(test)]
 #[path = "draw_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "draw/material_gate_tests.rs"]
+mod material_gate_tests;
+
+#[cfg(test)]
+#[path = "draw/skip_tests.rs"]
+mod skip_tests;

@@ -292,6 +292,57 @@ impl El {
         self.cold_mut().scroll_edges.resize_proportion = enabled;
         self
     }
+    /// On a vertical [`ScrollSpec::stick_bottom`] viewport, detaches bottom-following before a
+    /// layout or growth update would push the descendant keyed `key` above
+    /// `viewport.top + top_offset`, clamping the scroll offset to place `key`'s top edge at
+    /// `top_offset` in the same frame before paint.
+    ///
+    /// Fires at most once per active `key` (disarming once triggered or overridden by manual
+    /// scroll or [`Tx::scroll_to_bottom`](crate::Tx::scroll_to_bottom) while `key` is already
+    /// past `top_offset`), and re-arms automatically when `key` changes or this guard is omitted
+    /// and re-applied. Same-frame manual wheel, touch, or keyboard scroll supersedes it, and
+    /// scrolling back to the bottom re-attaches `stick_bottom` follow cleanly. Empty, missing,
+    /// exiting, or unmounted keys are quiet no-ops; non-finite `top_offset` normalizes to `0.0`.
+    ///
+    /// Observe detachment with [`Self::on_at_bottom_if`], [`Self::on_scroll_tail_gap_if`], or
+    /// [`Self::on_scroll_offset`] (`ScrollSource::Programmatic`).
+    #[inline]
+    pub fn stick_bottom_stop_at(mut self, key: impl Into<Rc<str>>, top_offset: f32) -> Self {
+        self.set_stick_bottom_stop_at(key, top_offset);
+        self
+    }
+    /// [`El::stick_bottom_stop_at`] in place. Passing an empty `key` clears any prior guard.
+    pub fn set_stick_bottom_stop_at(&mut self, key: impl Into<Rc<str>>, top_offset: f32) -> &mut Self {
+        let key: Rc<str> = key.into();
+        if key.is_empty() {
+            if self.cold.stick_bottom_stop.is_some() {
+                self.cold_mut().stick_bottom_stop = None;
+            }
+            return self;
+        }
+        let top_offset = if top_offset.is_finite() && top_offset != 0.0 { top_offset } else { 0.0 };
+        self.cold_mut().stick_bottom_stop = Some((key, top_offset));
+        self
+    }
+    /// Opts a horizontal-only scroll viewport ([`El::scroll_x`]) into scrolling horizontally on an
+    /// unconsumed, non-precise, purely vertical mouse wheel (`dx == 0`, `dy != 0`, `!precise`,
+    /// without `Ctrl` or `Shift`). Defaults to `false` for Chromium parity.
+    ///
+    /// Wheel-down advances logically toward the end (later items) in both `Flow::Ltr` and
+    /// `Flow::Rtl`, using the normal wheel glide and curve. When the viewport does not overflow or
+    /// is already at its end in the wheel direction, the wheel chains to any enclosing vertical
+    /// scroller. Trackpad/precise gestures, `Shift`+wheel, `Ctrl`+wheel, and two-axis
+    /// ([`El::scroll_xy`]) viewports are unaffected.
+    #[inline]
+    pub fn scroll_x_wheel(mut self, enabled: bool) -> Self {
+        self.set_scroll_x_wheel(enabled);
+        self
+    }
+    /// [`El::scroll_x_wheel`] in place.
+    pub fn set_scroll_x_wheel(&mut self, enabled: bool) -> &mut Self {
+        self.cold_mut().scroll_edges.x_wheel = enabled;
+        self
+    }
     /// A wheel over this element turns the scroll viewport keyed `key` (or the nearest one
     /// containing it) instead of starting on what is drawn here: an overlay scroll bar's track,
     /// which draws over its viewport's edge but sits beside it in the tree, so a wheel there
@@ -704,6 +755,9 @@ pub(crate) struct ScrollEdges {
     /// Preserves vertical scroll proportion (`offset / max`) across viewport resizes for
     /// non-sticky, non-anchored viewports backed by `El::virtual_rows` + `El::virtual_row_heights`.
     pub(crate) resize_proportion: bool,
+    /// Opts a horizontal-only viewport (`El::scroll_x`) into scrolling sideways on plain vertical
+    /// non-precise mouse wheels (`El::scroll_x_wheel`).
+    pub(crate) x_wheel: bool,
     /// Explicit drag edge auto-scroll configuration (`None` = default for active payload drags).
     pub(crate) drag_auto_scroll: Option<DragAutoScroll>,
 }
@@ -723,6 +777,9 @@ impl ScrollAxes {
     /// Whether it moves on the horizontal axis (`true`) or the vertical one.
     pub(crate) fn has(self, horizontal: bool) -> bool { if horizontal { self.x() } else { self.y() } }
 }
+
+mod snap;
+pub use snap::*;
 
 pub(crate) type AtBottomFn = Rc<dyn Fn(crate::states::States<'_>, bool) -> bool>;
 pub(crate) type VisibleRowsFn = Rc<dyn Fn(crate::states::States<'_>, std::ops::Range<usize>) -> bool>;

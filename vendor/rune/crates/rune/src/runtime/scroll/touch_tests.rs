@@ -538,3 +538,407 @@ fn touch_fling_velocity_filters_single_sample_jitter_and_axis_switch() {
         "horizontal pan velocity must use dx history only (~1400 pt/s), got {coast_x}"
     );
 }
+
+#[test]
+fn touch_append_rebases_pan_origin_from_bottom_overscroll() {
+    use crate::{GrowthSpec, ScrollSpec, TouchPhase, col, el};
+
+    const ROW_HEIGHT: f32 = 40.0;
+    const FRAME: f64 = 1.0 / 120.0;
+
+    fn row_top(rt: &Runtime<usize>, key: &str) -> f32 {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key) && !element.exiting)
+            .map_or(f32::INFINITY, |element| element.rect[1])
+    }
+
+    fn view(rows: &usize, _: &mut Cx<usize>) -> El {
+        col()
+            .key("scroll")
+            .size(300.0, 200.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(col().w_full().growth(GrowthSpec::default()).virtual_rows(
+                *rows,
+                ROW_HEIGHT,
+                |_: &usize, index| format!("row-{index}").into(),
+                |_: &usize, _| el().w_full().h(ROW_HEIGHT),
+            ))
+    }
+
+    let mut rt = Runtime::new(20, view, (300.0, 200.0), Env::new(true, 1.0));
+    rt.set_touch_controls(true);
+    rt.frame(0.0);
+    let scroll_id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("scroll")).unwrap().id;
+
+    rt.update(|_, tx| tx.scroll_to_instant("scroll", 0.0, 15.0 * ROW_HEIGHT));
+    rt.frame(FRAME);
+    let baseline = row_top(&rt, "row-17");
+
+    rt.touch(1, TouchPhase::Started, 150.0, 130.0, 1.0);
+    rt.touch(1, TouchPhase::Moved, 150.0, 100.0, 1.02);
+    rt.frame(FRAME);
+    let before = row_top(&rt, "row-17");
+    let offset_before = rt.scroll.scrolls[&scroll_id].offset;
+    assert!((baseline - 20.0..baseline - 10.0).contains(&before), "finger rubber-banded at the bottom: {before} vs {baseline}");
+
+    // Append a new page below while finger stays held in bottom overscroll.
+    rt.update(|rows, _| *rows += 10);
+    rt.frame(0.0);
+    assert!(
+        (row_top(&rt, "row-17") - before).abs() <= 1.0,
+        "append frame must hold anchor: expected {before}, got {}",
+        row_top(&rt, "row-17")
+    );
+
+    // Next 2 pt move shifts content by 2 pt (no ~16 pt jump from uncompressed overscroll).
+    rt.touch(1, TouchPhase::Moved, 150.0, 98.0, 1.04);
+    rt.frame(FRAME);
+    let after = row_top(&rt, "row-17");
+    assert!((after - (before - 2.0)).abs() <= 0.1, "next touch move: expected {}, got {after}", before - 2.0);
+    assert!((rt.scroll.scrolls[&scroll_id].offset - (offset_before + 2.0)).abs() < 1e-3);
+
+    // Releasing after holding must stay in bounds rather than springing back to stale old_max (600).
+    let settled_target = rt.scroll.scrolls[&scroll_id].offset;
+    rt.touch(1, TouchPhase::Ended, 150.0, 98.0, 1.30);
+    for _ in 0..60 { rt.frame(FRAME); }
+    assert!(
+        (rt.scroll.scrolls[&scroll_id].offset - settled_target).abs() < 1e-3,
+        "release after append must not rebound to stale old_max: expected {settled_target}, got {}",
+        rt.scroll.scrolls[&scroll_id].offset
+    );
+}
+
+#[test]
+fn touch_hold_bounds_changes_rebase_partial_grow_shrink_trim_horizontal_and_reduced_motion() {
+    use crate::{GrowthSpec, ScrollSpec, TouchPhase, col, el, row};
+    use std::borrow::Cow;
+
+    const FRAME: f64 = 1.0 / 60.0;
+    let id_of = |nodes: &[Node], key: &str| nodes.iter().find(|n| n.key.as_deref() == Some(key)).unwrap().id;
+
+    // 1. Partial growth (still in bottom overscroll) + shrink from in-bounds and overscroll.
+    fn box_view(h: &f32, _: &mut Cx<f32>) -> El {
+        col().key("list").size(300.0, 200.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(el().w_full().h(*h))
+    }
+    let mut rt = Runtime::new(800.0f32, box_view, (300.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let list = id_of(&rt.tree.nodes, "list");
+    rt.update(|_, tx| tx.scroll_to_instant("list", 0.0, 600.0));
+    rt.frame(FRAME);
+
+    rt.touch(1, TouchPhase::Started, 150.0, 130.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 150.0, 100.0, 0.02); // toward = +30 -> offset ~ 615.64
+    rt.frame(FRAME);
+    let pulled = rt.scroll.scrolls[&list].offset;
+    assert!(pulled > 612.0 && pulled < 618.0, "pulled={pulled}");
+
+    // Partial grow: new_max = 610 (< pulled, still in bottom overscroll).
+    rt.update(|h, _| *h = 810.0);
+    rt.frame(0.0);
+    assert!((rt.scroll.scrolls[&list].offset - pulled).abs() < 1e-6);
+    rt.touch(1, TouchPhase::Moved, 150.0, 100.0, 0.04);
+    assert!((rt.scroll.scrolls[&list].offset - pulled).abs() < 1e-4, "same y must not jump on partial grow");
+    rt.touch(1, TouchPhase::Moved, 150.0, 98.0, 0.06);
+    let expected_partial = rubber_band(inv_rubber_band(pulled, 610.0) + 2.0, 610.0);
+    assert!((rt.scroll.scrolls[&list].offset - expected_partial).abs() < 1e-4);
+
+    // Shrink while already in bottom overscroll: new_max = 580.
+    let before_shrink = rt.scroll.scrolls[&list].offset;
+    rt.update(|h, _| *h = 780.0);
+    rt.frame(0.0);
+    rt.touch(1, TouchPhase::Moved, 150.0, 98.0, 0.08);
+    assert!((rt.scroll.scrolls[&list].offset - before_shrink).abs() < 1e-4, "same y must not jump on overscroll shrink");
+    rt.touch(1, TouchPhase::Moved, 150.0, 100.0, 0.10);
+    let expected_shrink = rubber_band(inv_rubber_band(before_shrink, 580.0) - 2.0, 580.0);
+    assert!((rt.scroll.scrolls[&list].offset - expected_shrink).abs() < 1e-4);
+    // Release rebounds to new_max (580), not stale 600.
+    rt.touch(1, TouchPhase::Ended, 150.0, 100.0, 0.40);
+    for _ in 0..90 { rt.frame(FRAME); }
+    assert!((rt.scroll.scrolls[&list].offset - 580.0).abs() < 0.2);
+
+    // Shrink below a finger that was previously strictly in-bounds (500 -> new_max 450).
+    rt.update(|h, tx| { *h = 800.0; tx.scroll_to_instant("list", 0.0, 470.0); });
+    rt.frame(FRAME);
+    rt.touch(2, TouchPhase::Started, 150.0, 130.0, 1.0);
+    rt.touch(2, TouchPhase::Moved, 150.0, 100.0, 1.02); // offset = 500
+    rt.frame(FRAME);
+    rt.update(|h, _| *h = 650.0); // new_max = 450
+    rt.frame(0.0);
+    rt.touch(2, TouchPhase::Moved, 150.0, 100.0, 1.04);
+    assert!((rt.scroll.scrolls[&list].offset - 500.0).abs() < 1e-4, "same y must not jump when max shrinks below held offset");
+    rt.touch(2, TouchPhase::Moved, 150.0, 102.0, 1.06);
+    let expected_in_shrink = rubber_band(inv_rubber_band(500.0, 450.0) - 2.0, 450.0);
+    assert!((rt.scroll.scrolls[&list].offset - expected_in_shrink).abs() < 1e-4);
+    rt.touch(2, TouchPhase::Ended, 150.0, 102.0, 1.40);
+    for _ in 0..90 { rt.frame(FRAME); }
+    assert!((rt.scroll.scrolls[&list].offset - 450.0).abs() < 0.2);
+
+    // 2. Append below + trim front in the same commit on virtual_rows.
+    struct Window { start: usize, len: usize, version: u64 }
+    fn win_view(w: &Window, _: &mut Cx<Window>) -> El {
+        col().key("win").size(300.0, 200.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(col().w_full().growth(GrowthSpec::default()).virtual_rows_version(w.version).virtual_rows(
+                w.len,
+                40.0,
+                |w: &Window, i| Cow::Owned(format!("row-{}", w.start + i)),
+                |_: &Window, _| el().w_full().h(40.0),
+            ))
+    }
+    let mut rt_w = Runtime::new(Window { start: 0, len: 20, version: 0 }, win_view, (300.0, 200.0), Env::new(true, 1.0));
+    rt_w.set_touch_controls(true);
+    rt_w.frame(0.0);
+    rt_w.update(|_, tx| tx.scroll_to_instant("win", 0.0, 600.0));
+    rt_w.frame(FRAME);
+    rt_w.touch(1, TouchPhase::Started, 150.0, 130.0, 0.0);
+    rt_w.touch(1, TouchPhase::Moved, 150.0, 100.0, 0.02);
+    rt_w.frame(FRAME);
+    let top_of = |r: &Runtime<Window>, k: &str| {
+        r.elements().into_iter().find(|e| e.key.as_deref() == Some(k) && !e.exiting).unwrap().rect[1]
+    };
+    let y_before = top_of(&rt_w, "row-17");
+    // Drop 5 rows from front (-200 pt) and append 10 rows at bottom (+400 pt).
+    rt_w.update(|w, tx| { w.start = 5; w.len = 25; w.version += 1; tx.instant(); });
+    rt_w.frame(0.0);
+    assert!((top_of(&rt_w, "row-17") - y_before).abs() <= 0.1, "trim+append holds anchor");
+    rt_w.touch(1, TouchPhase::Moved, 150.0, 98.0, 0.04);
+    rt_w.frame(FRAME);
+    assert!((top_of(&rt_w, "row-17") - (y_before - 2.0)).abs() <= 0.1, "trim+append next move shifts by 2 pt");
+
+    // 3. Horizontal scroll_x right overscroll growth (LTR and RTL) + release.
+    for rtl in [false, true] {
+        fn strip_view(s: &(usize, bool), _: &mut Cx<(usize, bool)>) -> El {
+            let tiles = (0..s.0).fold(row(), |r, i| r.child(el().key(format!("t{i}")).w(100.0).h(100.0)));
+            let mut vp = col().key("strip").size(300.0, 100.0).scroll_x().child(tiles);
+            if s.1 { vp = vp.dir(crate::Direction::Rtl); }
+            vp
+        }
+        let mut rt_x = Runtime::new((10usize, rtl), strip_view, (300.0, 100.0), Env::new(true, 1.0));
+        rt_x.frame(0.0);
+        let strip = id_of(&rt_x.tree.nodes, "strip");
+        rt_x.scroll.scrolls.get_mut(&strip).unwrap().x.offset = 700.0;
+        let v = rt_x.touch_scroll_start(150.0, 50.0);
+        assert_eq!(rt_x.touch_scroll_pan(150.0, 50.0, true, v), (Some(strip), true));
+        let sign = if rtl { 1.0f32 } else { -1.0f32 };
+        rt_x.touch_scroll_move(strip, sign * 30.0);
+        rt_x.frame(FRAME);
+        let x_before = rt_x.scroll.scrolls[&strip].x.offset;
+        assert!(x_before > 712.0 && x_before < 718.0, "rtl={rtl} x_before={x_before}");
+
+        rt_x.update(|s, _| s.0 = 15); // new x.max = 1200
+        rt_x.frame(0.0);
+        assert!((rt_x.scroll.scrolls[&strip].x.offset - x_before).abs() < 1e-6);
+        rt_x.touch_scroll_move(strip, sign * 32.0);
+        assert!(
+            (rt_x.scroll.scrolls[&strip].x.offset - (x_before + 2.0)).abs() < 1e-4,
+            "rtl={rtl}: expected {}, got {}",
+            x_before + 2.0,
+            rt_x.scroll.scrolls[&strip].x.offset
+        );
+        rt_x.touch_scroll_end(Some(strip), 0.0);
+        for _ in 0..30 { rt_x.frame(FRAME); }
+        assert!((rt_x.scroll.scrolls[&strip].x.offset - (x_before + 2.0)).abs() < 1e-4);
+    }
+
+    // 4. Reduced motion keeps direct finger overscroll across Hold frames (so pull-to-refresh
+    //    works), while a deliberate settle cut still clamps and rebases origin with no dead zone.
+    let mut rt_rm = Runtime::new(800.0f32, box_view, (300.0, 200.0), Env::new(true, 1.0));
+    rt_rm.set_system_reduced_motion(true);
+    rt_rm.frame(0.0);
+    let rm_list = id_of(&rt_rm.tree.nodes, "list");
+    rt_rm.update(|_, tx| tx.scroll_to_instant("list", 0.0, 600.0));
+    rt_rm.frame(FRAME);
+    rt_rm.touch(1, TouchPhase::Started, 150.0, 130.0, 0.0);
+    rt_rm.touch(1, TouchPhase::Moved, 150.0, 100.0, 0.02);
+    rt_rm.frame(0.0);
+    assert!((rt_rm.scroll.scrolls[&rm_list].offset - rubber_band(630.0, 600.0)).abs() < 1e-4);
+    rt_rm.touch(1, TouchPhase::Moved, 150.0, 105.0, 0.04);
+    assert!((rt_rm.scroll.scrolls[&rm_list].offset - rubber_band(625.0, 600.0)).abs() < 1e-4);
+    rt_rm.settle_all();
+    rt_rm.frame(0.0);
+    assert_eq!(rt_rm.scroll.scrolls[&rm_list].offset, 600.0);
+    rt_rm.touch(1, TouchPhase::Moved, 150.0, 110.0, 0.06);
+    assert!((rt_rm.scroll.scrolls[&rm_list].offset - 595.0).abs() < 1e-4);
+}
+
+#[test]
+fn reduced_motion_keeps_a_pull_past_the_top_for_pull_to_refresh() {
+    use crate::{ScrollPos, ScrollSource, ScrollSpec, TouchPhase, col, el};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const FRAME: f64 = 1.0 / 60.0;
+    type Log = Rc<RefCell<Vec<(f32, ScrollSource)>>>;
+
+    let make = |reduced: bool| -> (Runtime<Log>, Log, NodeId) {
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+        let view = |log: &Log, _: &mut Cx<Log>| {
+            let log = log.clone();
+            col()
+                .key("list")
+                .size(300.0, 400.0)
+                .scroll(ScrollSpec::default())
+                .on_scroll_offset(move |pos: ScrollPos| {
+                    log.borrow_mut().push((pos.offset[1], pos.source));
+                })
+                .child(el().w_full().h(1200.0))
+        };
+        let mut rt = Runtime::new(log.clone(), view, (300.0, 400.0), Env::new(true, 1.0));
+        rt.set_system_reduced_motion(reduced);
+        rt.frame(0.0);
+        let id = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("list")).unwrap().id;
+        log.borrow_mut().clear();
+        (rt, log, id)
+    };
+
+    let (mut rt_rm, log_rm, list_rm) = make(true);
+    let (mut rt_norm, log_norm, list_norm) = make(false);
+
+    // 1. Direct finger pull past top matches normal rubber-band and emits negative Direct offsets.
+    rt_rm.touch(1, TouchPhase::Started, 150.0, 50.0, 0.0);
+    rt_norm.touch(1, TouchPhase::Started, 150.0, 50.0, 0.0);
+    for i in 1..=15 {
+        let y = 50.0 + 10.0 * i as f32;
+        let t = 0.02 * i as f64;
+        rt_rm.touch(1, TouchPhase::Moved, 150.0, y, t);
+        rt_rm.frame(FRAME);
+        rt_norm.touch(1, TouchPhase::Moved, 150.0, y, t);
+        rt_norm.frame(FRAME);
+    }
+    let expected_top = rubber_band(-150.0, 800.0);
+    let pulled_rm = rt_rm.scroll.scrolls[&list_rm].offset;
+    let pulled_norm = rt_norm.scroll.scrolls[&list_norm].offset;
+    assert!((pulled_rm - expected_top).abs() < 1e-4, "expected {expected_top}, got {pulled_rm}");
+    assert!((pulled_rm - pulled_norm).abs() < 1e-6, "reduced={pulled_rm} vs normal={pulled_norm}");
+    {
+        let events = log_rm.borrow();
+        assert_eq!(events.len(), 15, "every drag frame reports on_scroll_offset: {events:?}");
+        assert!(
+            events.iter().all(|&(y, src)| y < 0.0 && src == ScrollSource::Direct),
+            "reduced-motion pull frames must be negative Direct: {events:?}"
+        );
+        assert!((f64::from(events.last().unwrap().0) - expected_top).abs() < 1e-3);
+    }
+
+    // 2. Release snaps back to 0.0 in one EdgeReturn frame under reduced motion (no spring),
+    //    while normal motion still rebounds across multiple EdgeReturn frames.
+    log_rm.borrow_mut().clear();
+    log_norm.borrow_mut().clear();
+    rt_rm.touch(1, TouchPhase::Ended, 150.0, 200.0, 0.32);
+    assert!(!rt_rm.frame(FRAME), "reduced-motion release must land in one frame without spring");
+    assert_eq!(rt_rm.scroll.scrolls[&list_rm].offset, 0.0);
+    assert_eq!(log_rm.borrow().as_slice(), &[(0.0, ScrollSource::EdgeReturn)]);
+    assert!(rt_rm.pointer.touch_scroll().is_none(), "touch scroll cleared after reduced-motion snap");
+    log_rm.borrow_mut().clear();
+    for _ in 0..5 {
+        assert!(!rt_rm.frame(FRAME), "no oscillating follow-up frames after reduced-motion snap");
+    }
+    assert!(log_rm.borrow().is_empty(), "idle frames after snap must not fire on_scroll_offset");
+
+    rt_norm.touch(1, TouchPhase::Ended, 150.0, 200.0, 0.32);
+    assert!(rt_norm.frame(FRAME), "normal release must keep animating elastic rebound");
+    assert!(rt_norm.scroll.scrolls[&list_norm].offset < -10.0, "normal release rebounds gradually");
+    for _ in 0..120 {
+        rt_norm.frame(FRAME);
+    }
+    assert_eq!(rt_norm.scroll.scrolls[&list_norm].offset, 0.0);
+    assert!(log_norm.borrow().len() > 2, "normal rebound spans multiple frames");
+    assert!(log_norm.borrow().iter().all(|&(_, src)| src == ScrollSource::EdgeReturn));
+
+    // 3. Pulling past the bottom edge yields > max Direct offset and snaps to max in one frame.
+    rt_rm.update(|_, tx| tx.scroll_to_instant("list", 0.0, 800.0));
+    rt_rm.frame(FRAME);
+    log_rm.borrow_mut().clear();
+    rt_rm.touch(2, TouchPhase::Started, 150.0, 300.0, 1.0);
+    rt_rm.touch(2, TouchPhase::Moved, 150.0, 180.0, 1.02);
+    rt_rm.frame(FRAME);
+    let expected_bottom = rubber_band(920.0, 800.0);
+    assert!((rt_rm.scroll.scrolls[&list_rm].offset - expected_bottom).abs() < 1e-4);
+    {
+        let events = log_rm.borrow();
+        assert_eq!(events.len(), 1, "bottom pull reports one Direct event: {events:?}");
+        assert!(events[0].0 > 800.0 && events[0].1 == ScrollSource::Direct, "{events:?}");
+        assert!((f64::from(events[0].0) - expected_bottom).abs() < 1e-3);
+    }
+    log_rm.borrow_mut().clear();
+    rt_rm.touch(2, TouchPhase::Ended, 150.0, 180.0, 1.04);
+    assert!(!rt_rm.frame(FRAME), "bottom overscroll release snaps in one frame");
+    assert_eq!(rt_rm.scroll.scrolls[&list_rm].offset, 800.0);
+    assert_eq!(log_rm.borrow().as_slice(), &[(800.0, ScrollSource::EdgeReturn)]);
+
+    // 4. Fling/momentum aiming past an edge clamps/stops without bouncing under reduced motion,
+    //    including when reduced motion turns on mid-coast.
+    rt_rm.update(|_, tx| tx.scroll_to_instant("list", 0.0, 60.0));
+    rt_rm.frame(FRAME);
+    rt_rm.touch(3, TouchPhase::Started, 150.0, 100.0, 2.0);
+    rt_rm.touch(3, TouchPhase::Moved, 150.0, 120.0, 2.01);
+    rt_rm.touch(3, TouchPhase::Moved, 150.0, 140.0, 2.02);
+    rt_rm.touch(3, TouchPhase::Ended, 150.0, 140.0, 2.025);
+    assert!(!rt_rm.frame(FRAME), "reduced-motion fling must not coast or bounce past the edge");
+    assert_eq!(rt_rm.scroll.scrolls[&list_rm].offset, 20.0);
+    assert_eq!(rt_rm.scroll.scrolls[&list_rm].coast(), 0.0);
+
+    rt_norm.update(|_, tx| tx.scroll_to_instant("list", 0.0, 60.0));
+    rt_norm.frame(FRAME);
+    rt_norm.touch(3, TouchPhase::Started, 150.0, 100.0, 2.0);
+    rt_norm.touch(3, TouchPhase::Moved, 150.0, 120.0, 2.01);
+    rt_norm.touch(3, TouchPhase::Moved, 150.0, 140.0, 2.02);
+    rt_norm.touch(3, TouchPhase::Ended, 150.0, 140.0, 2.025);
+    assert!(rt_norm.scroll.scrolls[&list_norm].coast() < -1000.0, "fast fling armed");
+    rt_norm.set_system_reduced_motion(true);
+    assert!(!rt_norm.frame(FRAME), "enabling reduced motion mid-fling stops coast without bouncing");
+    assert_eq!(rt_norm.scroll.scrolls[&list_norm].offset, 20.0);
+    assert_eq!(rt_norm.scroll.scrolls[&list_norm].coast(), 0.0);
+
+    // 5. Horizontal scroll_x keeps direct finger overscroll and snaps back in one frame.
+    let mut rt_x = Runtime::new(
+        (),
+        |_: &(), _: &mut Cx<()>| {
+            let tiles = (0..10).fold(crate::row(), |r, i| r.child(el().key(format!("t{i}")).w(100.0).h(100.0)));
+            col().key("strip").size(300.0, 100.0).scroll_x().child(tiles)
+        },
+        (300.0, 100.0),
+        Env::new(true, 1.0),
+    );
+    rt_x.set_system_reduced_motion(true);
+    rt_x.frame(0.0);
+    let strip = rt_x.tree.nodes.iter().find(|n| n.key.as_deref() == Some("strip")).unwrap().id;
+    rt_x.touch(1, TouchPhase::Started, 100.0, 50.0, 0.0);
+    rt_x.touch(1, TouchPhase::Moved, 220.0, 50.0, 0.02);
+    rt_x.frame(FRAME);
+    assert!((rt_x.scroll.scrolls[&strip].x.offset - rubber_band(-120.0, 700.0)).abs() < 1e-4);
+    rt_x.touch(1, TouchPhase::Ended, 220.0, 50.0, 0.04);
+    assert!(!rt_x.frame(FRAME));
+    assert_eq!(rt_x.scroll.scrolls[&strip].x.offset, 0.0);
+
+    // 6. A non-overflowing viewport (max == 0) stays clamped at 0 under reduced motion.
+    let fit_log: Log = Rc::new(RefCell::new(Vec::new()));
+    let mut rt_fit = Runtime::new(
+        fit_log.clone(),
+        |log: &Log, _: &mut Cx<Log>| {
+            let log = log.clone();
+            col()
+                .key("fit")
+                .size(300.0, 400.0)
+                .scroll(ScrollSpec::default())
+                .on_scroll_offset(move |pos: ScrollPos| {
+                    log.borrow_mut().push((pos.offset[1], pos.source));
+                })
+                .child(el().w_full().h(200.0))
+        },
+        (300.0, 400.0),
+        Env::new(true, 1.0),
+    );
+    rt_fit.set_system_reduced_motion(true);
+    rt_fit.frame(0.0);
+    let fit = rt_fit.tree.nodes.iter().find(|n| n.key.as_deref() == Some("fit")).unwrap().id;
+    fit_log.borrow_mut().clear();
+    rt_fit.touch(1, TouchPhase::Started, 150.0, 50.0, 0.0);
+    rt_fit.touch(1, TouchPhase::Moved, 150.0, 200.0, 0.02);
+    rt_fit.frame(FRAME);
+    assert_eq!(rt_fit.scroll.scrolls[&fit].offset, 0.0);
+    assert!(fit_log.borrow().is_empty(), "non-overflowing viewport must stay at 0: {:?}", fit_log.borrow());
+}

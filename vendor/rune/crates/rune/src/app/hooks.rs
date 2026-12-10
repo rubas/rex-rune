@@ -89,6 +89,15 @@ impl<S: 'static> App<S> {
         self
     }
 
+    /// Window-wide key-release hook: hears every non-IME key coming up before elements do,
+    /// regardless of active modal scope, mirroring [`App::on_key_capture`]. Return `true` to
+    /// consume the release (use [`Tx::live_only`] when the view need not rebuild); return `false`
+    /// to observe and let normal element `El::on_key_up` dispatch continue.
+    pub fn on_key_up_capture(mut self, f: fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool) -> Self {
+        self.runtime.on_key_up_capture = Some(f);
+        self
+    }
+
     /// Hears the modifier keys held down (Shift, Control, Alt or Option, the logo key) each time
     /// they change, wherever focus is and whether or not anything takes the key, as a web page's
     /// window-level `keydown`/`keyup` for `Alt` hear it; and none held once the window loses
@@ -175,7 +184,8 @@ impl<S: 'static> App<S> {
     /// Typing reaches the editor once: a plain character arrives as a key, `Key::Text` in
     /// `on_key`, and `Ime::Commit` carries only what an input method composed (⌥E E's `é`, a
     /// CJK conversion, the emoji picker, dictation), as for `text_input`. While a composition
-    /// is open, Return and Escape go to the input method, not `on_key`. Native windows only.
+    /// is open, Return and Escape go to the input method, not `on_key`. Supported on native
+    /// windows, mobile, and Web (through the hidden textarea proxy while `El::ime_cursor` is drawn).
     pub fn on_ime(mut self, f: fn(&mut S, &crate::Ime, &mut Tx) -> bool) -> Self {
         self.runtime.on_ime = Some(f);
         self
@@ -245,8 +255,17 @@ impl<S: 'static> App<S> {
         self
     }
 
+    /// Runs once with the failure reason when initial native creation fails and the host finishes,
+    /// immediately before [`Self::on_close`]. [`Self::on_ready`] never runs, and the window's
+    /// [`WindowHandle`](crate::WindowHandle) is already closed with its `failure()` set.
+    pub fn on_open_failed(mut self, f: fn(&mut S, &str, &mut Tx)) -> Self {
+        self.on_open_failed = Some(f);
+        self
+    }
+
     /// Runs whenever the window closes (close button, `Tx::close_window`, `AppHandle::close`,
-    /// macOS Quit from the menu, Cmd-Q or the Dock), before it goes: flush drafts, stop previews.
+    /// macOS Quit from the menu, Cmd-Q or the Dock), and once after [`Self::on_open_failed`] when
+    /// initial native creation fails and the host finishes: flush drafts, stop previews.
     /// Its `Tx::quit` quits.
     pub fn on_close(mut self, f: fn(&mut S, &mut Tx)) -> Self {
         self.on_close = Some(f);
@@ -396,6 +415,16 @@ impl<S: 'static> App<S> {
         self
     }
 
+    /// Runs on the UI thread when the OS clipboard changes. Strictly opt-in: no listener or
+    /// background watcher runs unless registered (Windows `WM_CLIPBOARDUPDATE`, macOS 250 ms
+    /// `NSPasteboard.changeCount` poll, Linux Wayland data-control / focused `wl_data_device`
+    /// / X11 `XFixes`, iOS `UIPasteboardChangedNotification`, Android listener; no-op on web).
+    /// Headless scripts deliver it with `{"clipboard_change": true}`.
+    pub fn on_clipboard_change(mut self, f: fn(&mut S, &mut Tx)) -> Self {
+        self.on_clipboard_change = Some(f);
+        self
+    }
+
     /// macOS: runs on the main thread with each link the system opens with this app
     /// (`myapp://...`, from `open`, a browser or another app), including the one that launched
     /// it, which runs before the window's first frame. Each runs in arrival order as an
@@ -414,8 +443,12 @@ impl<S: 'static> App<S> {
     /// URL value (`--server http://localhost:4096`) is one too. Linux: the same (never a `file:`
     /// URI), and `org.freedesktop.Application.Open`'s links; see the README. iOS: custom URL
     /// schemes and universal links delivered to `RuneIosAppDelegate`, `RuneIosSceneDelegate`,
-    /// embedded `RuneView`, or `rune::ios::handle_open_url` / `rune_ios_open_url`. Never called
-    /// on other platforms.
+    /// embedded `RuneView`, or `rune::ios::handle_open_url` / `rune_ios_open_url`. Android:
+    /// `Intent.ACTION_VIEW` data URIs forwarded by `RuneActivity` (the launch intent from
+    /// `onCreate` when `savedInstanceState == null` and warm-launch intents from `onNewIntent`,
+    /// skipping `Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`) or by `RuneView.handleViewIntent` /
+    /// `RuneView.handleOpenUrl`; declare an `intent-filter` in `AndroidManifest.xml` (see
+    /// `ANDROID.md`). Never called on other platforms.
     pub fn on_open_url(mut self, f: fn(&mut S, &str, &mut Tx)) -> Self {
         self.on_open_url = Some(f);
         self
@@ -504,6 +537,64 @@ impl<S: 'static> App<S> {
         self
     }
 
+    /// iOS: runs on the UI thread with the result of registering for remote (APNs) notifications
+    /// via [`Tx::register_remote_notifications`] or `rune::ios::register_remote_notifications`.
+    ///
+    /// Wired to `UIApplicationDelegate`'s `application:didRegisterForRemoteNotificationsWithDeviceToken:`
+    /// (`Ok(raw_token_bytes)`) and `application:didFailToRegisterForRemoteNotificationsWithError:`
+    /// (`Err(localized_description)`). Callbacks arriving before the first frame are buffered in
+    /// arrival order and delivered before the first frame; callbacks arriving while running
+    /// (including while backgrounded) wake the app and run in a normal update transaction.
+    /// `UNUserNotificationCenter.delegate` is left untouched for the app to own. Never called on
+    /// non-iOS platforms.
+    ///
+    /// ```no_run
+    /// use rune::{App, AppSpec, el};
+    ///
+    /// let spec = AppSpec::new("Push", (390.0, 844.0), Vec::<Result<Vec<u8>, String>>::new, |_, _| el());
+    /// let _app = App::new(spec).on_remote_notification_token(|seen, result, _| {
+    ///     seen.push(result);
+    /// });
+    /// ```
+    pub fn on_remote_notification_token(
+        mut self,
+        f: impl Fn(&mut S, Result<Vec<u8>, String>, &mut Tx) + 'static,
+    ) -> Self {
+        self.on_remote_notification_token = Some(Box::new(f));
+        self
+    }
+
+    /// iOS: runs on the UI thread when UIKit delivers a background or silent remote notification
+    /// (`application:didReceiveRemoteNotification:fetchCompletionHandler:`).
+    ///
+    /// Receives the `userInfo` dictionary serialized as a JSON string alongside a `Send + Sync`
+    /// [`crate::RemoteNotificationCompletion`] token. Call
+    /// [`crate::RemoteNotificationCompletion::finish`] with a
+    /// [`crate::RemoteNotificationFetchResult`] (on the UI thread or from a background worker)
+    /// once refresh work finishes. Dropping the token without calling `finish` (including on early
+    /// return or panic unwind), or leaving this hook unregistered, completes automatically with
+    /// [`crate::RemoteNotificationFetchResult::NoData`] so UIKit's completion block always runs
+    /// once. Deliveries arriving while backgrounded run on CPU without touching Metal or starting
+    /// `CADisplayLink`. `UNUserNotificationCenter.delegate` is left untouched. Never called on
+    /// non-iOS platforms.
+    ///
+    /// ```no_run
+    /// use rune::{App, AppSpec, RemoteNotificationFetchResult, el};
+    ///
+    /// let spec = AppSpec::new("Push", (390.0, 844.0), Vec::<String>::new, |_, _| el());
+    /// let _app = App::new(spec).on_remote_notification(|payloads, user_info_json, done, _| {
+    ///     payloads.push(user_info_json);
+    ///     done.finish(RemoteNotificationFetchResult::NewData);
+    /// });
+    /// ```
+    pub fn on_remote_notification(
+        mut self,
+        f: impl Fn(&mut S, String, crate::RemoteNotificationCompletion, &mut Tx) + 'static,
+    ) -> Self {
+        self.on_remote_notification = Some(Box::new(f));
+        self
+    }
+
     /// Runs on the UI thread each time the native window is created (again after a Wayland
     /// close or a GPU release): set its icon or native styles through
     /// `WindowHandle::with_raw_handle`.
@@ -553,7 +644,9 @@ impl<S: 'static> App<S> {
     /// frame. A window that isn't on screen (covered, occluded, hidden or on another Space)
     /// doesn't wait to draw: this runs at its first frame skipped for that, or a second after it
     /// opens with no frame at all. Headless tooling skips this unless `--realtime` is passed,
-    /// which runs it after the first frame. May queue a show through the supplied handle.
+    /// which runs it after the first frame; [`App::headless_runtime`] likewise skips it unless
+    /// opted in with [`App::headless_runtime_with_on_ready`]. May queue a show through the
+    /// supplied handle.
     pub fn on_ready(mut self, f: impl FnMut(&crate::WindowHandle) + 'static) -> Self {
         self.on_ready = Some(Box::new(f));
         self
@@ -634,13 +727,13 @@ impl<S: 'static> App<S> {
     /// `panic = "unwind"`; under `panic = "abort"` this setting is a safe no-op.
     ///
     /// ```no_run
-    /// use rune::{App, AppSpec, col, el, text};
+    /// use rune::{App, AppSpec, TxHandler, col, el, text};
     ///
     /// App::new(AppSpec::new("Editor", (800.0, 600.0), || (), |_, _| el()))
     ///     .recover_panics_with(|_, report, _| {
     ///         col()
     ///             .child(text(report.details()))
-    ///             .child(el().on_press_tx_any(|tx| tx.recover_panic()).child(text("Reload")))
+    ///             .child(el().on_press(TxHandler::any(|tx| tx.recover_panic())).child(text("Reload")))
     ///     })
     ///     .run();
     /// ```
@@ -676,6 +769,32 @@ impl<S: 'static> App<S> {
     pub fn on_panic(mut self, f: impl Fn(&mut S, &crate::PanicReport, &mut Tx) + 'static) -> Self {
         self.runtime.recover_panics = true;
         self.runtime.on_panic = Some(std::rc::Rc::new(f));
+        self
+    }
+
+    /// Maps pointer, wheel, and touch coordinates from logical window points (physical pixels
+    /// divided by `window_scale`, independent of `Cx::zoom`) to logical view points before hit
+    /// testing, returning `None` when the pointer is off the UI or occluded (for example, a UI
+    /// textured onto a tilted 3D plane in a compositor scene).
+    ///
+    /// Moving off-plane leaves hover when idle without redundant redraws; active presses, drags,
+    /// and touches release cleanly when released off-plane without sticking capture or firing
+    /// spurious clicks. Non-finite inputs and outputs are rejected as `None`. `to_window` (IME
+    /// rects, popups, menus, share anchors, hit regions), wheel deltas, and file drops continue
+    /// to use `Zoom`.
+    ///
+    /// ```no_run
+    /// use rune::{App, AppSpec, el};
+    ///
+    /// App::new(AppSpec::new("3D UI", (800.0, 600.0), || (), |_, _| el()))
+    ///     .map_pointer(|_state, (x, y)| (x >= 100.0).then_some((x - 100.0, y)))
+    ///     .run();
+    /// ```
+    pub fn map_pointer(
+        mut self,
+        f: impl Fn(&S, (f32, f32)) -> Option<(f32, f32)> + 'static,
+    ) -> Self {
+        self.runtime.map_pointer = Some(std::rc::Rc::new(f));
         self
     }
 }

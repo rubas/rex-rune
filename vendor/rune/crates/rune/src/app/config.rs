@@ -1,4 +1,4 @@
-//! Runtime-level settings and hooks shared across every `App` and `ConfiguredOverlay`
+//! Runtime-level settings and hooks shared across every `App` and `OverlaySpec`
 //! bootstrap site (native window, overlay, web, headless, virtual desktop, playground tests,
 //! hot reload and HTML export).
 
@@ -34,18 +34,22 @@ pub(crate) fn normalize_wheel_line(points: f32) -> Option<f32> {
     (points.is_finite() && points > 0.0).then_some(points)
 }
 
-/// Settings and callbacks copied from an `App` or `ConfiguredOverlay` into its `Runtime`.
+/// Settings and callbacks copied from an `App` or `OverlaySpec` into its `Runtime`.
 ///
 /// Exhaustively destructured in [`Runtime::configure`] so adding a field updates every host
 /// together instead of drifting across bootstrap sites.
 pub(crate) type OnFileDrag<S> = std::rc::Rc<dyn Fn(&mut S, bool, &mut Tx)>;
+pub(crate) type OnFrameLanded<S> = std::rc::Rc<dyn Fn(&mut S, crate::FrameLanded, &mut Tx)>;
 
 pub(crate) struct RuntimeConfig<S: 'static> {
+    pub(crate) map_pointer: Option<crate::runtime::PointerMap<S>>,
     pub(crate) on_focus: Option<fn(&mut S, bool, &mut Tx)>,
     pub(crate) on_key_capture: Option<fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool>,
+    pub(crate) on_key_up_capture: Option<fn(&mut S, &crate::KeyEvent, &mut Tx) -> bool>,
     pub(crate) on_mods: Option<fn(&mut S, crate::Mods, &mut Tx)>,
     pub(crate) on_visibility: Option<fn(&mut S, bool, &mut Tx)>,
     pub(crate) on_file_drag: Option<OnFileDrag<S>>,
+    pub(crate) on_frame_landed: Option<OnFrameLanded<S>>,
     pub(crate) on_ime: Option<fn(&mut S, &crate::Ime, &mut Tx) -> bool>,
     pub(crate) on_field_menu: Option<fn(&mut S, crate::FieldMenuRequest, &mut Tx)>,
     pub(crate) on_popup_menu: Option<fn(&mut S, crate::PopupMenuRequest, &mut Tx)>,
@@ -53,6 +57,7 @@ pub(crate) struct RuntimeConfig<S: 'static> {
     pub(crate) in_window_popup_menus: bool,
     pub(crate) modifier_keys: bool,
     pub(crate) media_keys: bool,
+    pub(crate) keymap: Option<crate::Keymap>,
     pub(crate) tab_visits_controls: bool,
     pub(crate) srgb_blend: bool,
     pub(crate) font_smoothing: crate::FontSmoothing,
@@ -92,11 +97,14 @@ impl<S: 'static> RuntimeConfig<S> {
 impl<S: 'static> Clone for RuntimeConfig<S> {
     fn clone(&self) -> Self {
         Self {
+            map_pointer: self.map_pointer.clone(),
             on_focus: self.on_focus,
             on_key_capture: self.on_key_capture,
+            on_key_up_capture: self.on_key_up_capture,
             on_mods: self.on_mods,
             on_visibility: self.on_visibility,
             on_file_drag: self.on_file_drag.clone(),
+            on_frame_landed: self.on_frame_landed.clone(),
             on_ime: self.on_ime,
             on_field_menu: self.on_field_menu,
             on_popup_menu: self.on_popup_menu,
@@ -104,6 +112,7 @@ impl<S: 'static> Clone for RuntimeConfig<S> {
             in_window_popup_menus: self.in_window_popup_menus,
             modifier_keys: self.modifier_keys,
             media_keys: self.media_keys,
+            keymap: self.keymap.clone(),
             tab_visits_controls: self.tab_visits_controls,
             srgb_blend: self.srgb_blend,
             font_smoothing: self.font_smoothing,
@@ -129,11 +138,14 @@ impl<S: 'static> Clone for RuntimeConfig<S> {
 impl<S: 'static> Default for RuntimeConfig<S> {
     fn default() -> Self {
         Self {
+            map_pointer: None,
             on_focus: None,
             on_key_capture: None,
+            on_key_up_capture: None,
             on_mods: None,
             on_visibility: None,
             on_file_drag: None,
+            on_frame_landed: None,
             on_ime: None,
             on_field_menu: None,
             on_popup_menu: None,
@@ -141,6 +153,7 @@ impl<S: 'static> Default for RuntimeConfig<S> {
             in_window_popup_menus: false,
             modifier_keys: false,
             media_keys: false,
+            keymap: None,
             tab_visits_controls: false,
             srgb_blend: true,
             font_smoothing: crate::FontSmoothing::default(),
@@ -167,6 +180,7 @@ pub(crate) struct CoreConfig {
     pub(crate) in_window_popup_menus: bool,
     pub(crate) modifier_keys: bool,
     pub(crate) media_keys: bool,
+    pub(crate) keymap: Option<crate::Keymap>,
     pub(crate) tab_visits_controls: bool,
     pub(crate) srgb_blend: bool,
     pub(crate) font_smoothing: crate::FontSmoothing,
@@ -184,72 +198,19 @@ pub(crate) struct CoreConfig {
     pub(crate) recover_panics: bool,
 }
 
-impl crate::runtime::RuntimeCore {
-    pub(crate) fn configure_core(&mut self, core: CoreConfig) {
-        let CoreConfig {
-            in_window_popup_menus,
-            modifier_keys,
-            media_keys,
-            tab_visits_controls,
-            srgb_blend,
-            font_smoothing,
-            respect_user_font_smoothing,
-            emoji_family,
-            script_fallbacks,
-            max_native_materials,
-            wheel_glide,
-            wheel_curve,
-            wheel_line,
-            trackpad_momentum,
-            test_id_attribute,
-            dev_stats,
-            scene_setup,
-            recover_panics,
-        } = core;
-        self.commit.panic.set_enabled(recover_panics);
-        self.set_in_window_popup_menus(in_window_popup_menus);
-        self.set_modifier_keys(modifier_keys);
-        self.set_media_keys(media_keys);
-        self.set_tab_visits_controls(tab_visits_controls);
-        self.set_srgb_blend(srgb_blend);
-        self.set_respect_user_font_smoothing(respect_user_font_smoothing);
-        self.set_font_smoothing(font_smoothing);
-        if let Some(emoji) = emoji_family {
-            self.set_emoji_family(Some(&emoji));
-        }
-        if !script_fallbacks.is_empty() {
-            self.set_script_fallback_map(script_fallbacks);
-        }
-        self.set_max_native_materials(max_native_materials);
-        self.set_wheel_glide(wheel_glide);
-        self.set_wheel_curve(wheel_curve);
-        self.set_wheel_line(wheel_line);
-        if let Some(on) = trackpad_momentum {
-            self.set_trackpad_momentum(on);
-        }
-        self.host.test_id_attribute = test_id_attribute;
-        self.host.set_app_stats(dev_stats);
-        if let Some(setup) = scene_setup {
-            self.frame.merge_scene_setup(setup);
-        }
-    }
-
-    /// Effective HTML attribute name for `El::test_id` (`App::test_id_attribute`, default `"data-testid"`).
-    #[inline]
-    pub(crate) fn test_id_attribute(&self) -> &str {
-        self.host.test_id_attribute.as_deref().unwrap_or(crate::app::DEFAULT_TEST_ID_ATTRIBUTE)
-    }
-}
 
 impl<S: 'static> Runtime<S> {
-    /// Applies every runtime-level setting and callback collected by `App` or `ConfiguredOverlay`.
+    /// Applies every runtime-level setting and callback collected by `App` or `OverlaySpec`.
     pub(crate) fn configure(&mut self, config: RuntimeConfig<S>) {
         let RuntimeConfig {
+            map_pointer,
             on_focus,
             on_key_capture,
+            on_key_up_capture,
             on_mods,
             on_visibility,
             on_file_drag,
+            on_frame_landed,
             on_ime,
             on_field_menu,
             on_popup_menu,
@@ -257,6 +218,7 @@ impl<S: 'static> Runtime<S> {
             in_window_popup_menus,
             modifier_keys,
             media_keys,
+            keymap,
             tab_visits_controls,
             srgb_blend,
             font_smoothing,
@@ -277,14 +239,21 @@ impl<S: 'static> Runtime<S> {
             on_panic,
         } = config;
         self.core_mut().set_reveal_fps(reveal_fps);
+        self.hooks.map_pointer = map_pointer;
         self.hooks.on_focus = on_focus;
         self.hooks.on_key_capture = on_key_capture;
+        let has_on_key_up_capture = on_key_up_capture.is_some();
+        self.hooks.on_key_up_capture = on_key_up_capture;
+        self.core_mut().set_has_on_key_up_capture(has_on_key_up_capture);
         self.hooks.on_mods = on_mods;
         let has_on_file_drag = on_file_drag.is_some();
+        let has_on_frame_landed = on_frame_landed.is_some();
         self.hooks.on_visibility = on_visibility;
         self.hooks.on_file_drag = on_file_drag;
+        self.hooks.on_frame_landed = on_frame_landed;
         self.hooks.on_ime = on_ime;
         self.core_mut().set_has_on_file_drag(has_on_file_drag);
+        self.core_mut().host.has_on_frame_landed = has_on_frame_landed;
         self.hooks.on_field_menu = on_field_menu;
         self.hooks.on_popup_menu = on_popup_menu;
         self.hooks.turn_scope = turn_scope;
@@ -294,6 +263,7 @@ impl<S: 'static> Runtime<S> {
             in_window_popup_menus,
             modifier_keys,
             media_keys,
+            keymap,
             tab_visits_controls,
             srgb_blend,
             font_smoothing,
@@ -350,7 +320,7 @@ impl<S: 'static> crate::App<S> {
     /// when also registered). If neither hook is registered, native menus still open as before.
     /// Overlays added with [`Self::overlay`] (before or after this call) inherit this setting
     /// unless overridden with
-    /// [`ConfiguredOverlay::in_window_popup_menus`](crate::ConfiguredOverlay::in_window_popup_menus).
+    /// [`OverlaySpec::in_window_popup_menus`](crate::OverlaySpec::in_window_popup_menus).
     ///
     /// Web (`wasm32`) keeps rendering `bridge.js` DOM menus, Android keeps yielding text menus
     /// to its native `ActionMode` toolbar, and [`crate::popup_menu_supported`] is unchanged.
@@ -374,8 +344,9 @@ impl<S: 'static> crate::App<S> {
         self
     }
 
-    /// Controls whether Rune calls glibc's `malloc_trim(0)` once off the UI thread after a
-    /// window or overlay finishes resting on Linux (`target_env = "gnu"`).
+    /// Controls whether Rune calls glibc's `malloc_trim(0)` off the UI thread on Linux
+    /// (`target_env = "gnu"`) — both once after initial startup GPU pipeline compilation and once
+    /// after a window or overlay finishes resting.
     ///
     /// Enabled by default (`true`). At rest, Rune releases unused text layouts, glyph runs,
     /// images, dormant scene slots, and GPU caches; on Linux with glibc, fragmented free arena
@@ -408,9 +379,9 @@ impl<S: 'static> crate::App<S> {
         self
     }
 
-    /// Opts in to trimming glibc's C-library arenas at rest on Linux (`target_env = "gnu"`)
-    /// even when the binary uses a custom Rust `#[global_allocator]` (such as mimalloc or
-    /// jemalloc).
+    /// Opts in to trimming glibc's C-library arenas on Linux (`target_env = "gnu"`) — both
+    /// after initial startup GPU pipeline compilation and at rest — even when the binary uses a
+    /// custom Rust `#[global_allocator]` (such as mimalloc or jemalloc).
     ///
     /// By default (`false`), Rune's rest trim skips when its allocator probe detects a custom
     /// global allocator. Apps that link heavy glibc-allocating C libraries (Mesa/Vulkan,
@@ -439,7 +410,7 @@ impl<S: 'static> crate::App<S> {
     /// for this app's window and overlays (default `true`; reduced motion still jumps).
     ///
     /// Overlays added with [`Self::overlay`] (before or after this call) inherit this setting
-    /// unless overridden with [`ConfiguredOverlay::wheel_glide`](crate::ConfiguredOverlay::wheel_glide).
+    /// unless overridden with [`OverlaySpec::wheel_glide`](crate::OverlaySpec::wheel_glide).
     /// Touchpad scrolling is unaffected.
     ///
     /// ```no_run
@@ -470,7 +441,7 @@ impl<S: 'static> crate::App<S> {
     ///
     /// Overlays added with [`Self::overlay`] (before or after this call) inherit this setting
     /// unless overridden with
-    /// [`ConfiguredOverlay::trackpad_momentum`](crate::ConfiguredOverlay::trackpad_momentum).
+    /// [`OverlaySpec::trackpad_momentum`](crate::OverlaySpec::trackpad_momentum).
     /// [`Tx::set_trackpad_momentum`](crate::Tx::set_trackpad_momentum) switches it while running.
     ///
     /// ```no_run
@@ -493,7 +464,7 @@ impl<S: 'static> crate::App<S> {
     /// for this app's window and overlays (default [`crate::WheelCurve::Chromium`]).
     ///
     /// Overlays added with [`Self::overlay`] (before or after this call) inherit this setting
-    /// unless overridden with [`ConfiguredOverlay::wheel_curve`](crate::ConfiguredOverlay::wheel_curve).
+    /// unless overridden with [`OverlaySpec::wheel_curve`](crate::OverlaySpec::wheel_curve).
     /// [`Tx::set_wheel_curve`](crate::Tx::set_wheel_curve) switches it while running.
     ///
     /// ```no_run
@@ -519,7 +490,7 @@ impl<S: 'static> crate::App<S> {
     /// Positive finite values override the platform default; zero, negative, or non-finite values
     /// restore the platform default. Overlays added with [`Self::overlay`] (before or after this
     /// call) inherit this setting unless overridden with
-    /// [`ConfiguredOverlay::wheel_line`](crate::ConfiguredOverlay::wheel_line). Touchpad point
+    /// [`OverlaySpec::wheel_line`](crate::OverlaySpec::wheel_line). Touchpad point
     /// deltas and Ctrl+wheel pinch-zoom (`on_magnify`) are unaffected.
     ///
     /// ```no_run
@@ -589,10 +560,12 @@ mod tests {
             el().key("btn").size(40.0, 20.0).focusable(true)
         });
         App::new(spec)
+            .map_pointer(|_, pt| Some(pt))
             .on_focus(|s, f, _| s.focus.push(f))
             .on_modifiers(|s, m, _| s.mods.push(m))
             .on_visibility(|s, v, _| s.visibility.push(v))
             .on_file_drag(|_, _, _| {})
+            .on_frame_landed(|_, _, _| {})
             .on_ime(|s, _: &Ime, _| { s.ime += 1; true })
             .on_field_menu(|_, _, _| {})
             .on_popup_menu(|_, _, _| {})
@@ -617,10 +590,13 @@ mod tests {
     fn headless_runtime_applies_every_runtime_config_field() {
         let _guard = crate::text::with_families("Inter", "ui-monospace");
         let mut rt = configured_app().headless_runtime((200.0, 120.0), Env::default());
+        assert!(rt.has_pointer_map());
         assert!(rt.hooks.on_focus.is_some());
         assert!(rt.hooks.on_mods.is_some());
         assert!(rt.hooks.on_visibility.is_some());
         assert!(rt.hooks.on_file_drag.is_some());
+        assert!(rt.hooks.on_frame_landed.is_some());
+        assert!(rt.core().host.has_on_frame_landed);
         assert!(rt.hooks.on_ime.is_some());
         assert!(rt.hooks.on_field_menu.is_some());
         assert!(rt.hooks.on_popup_menu.is_some());
@@ -682,7 +658,8 @@ mod tests {
         assert_eq!(cfg.wheel_line, None);
         assert_eq!(cfg.trackpad_momentum, None);
         assert_eq!(cfg.test_id_attribute, None);
+        assert!(cfg.map_pointer.is_none());
         assert!(!cfg.recover_panics && cfg.panic_fallback.is_none() && cfg.on_panic.is_none());
-        assert!(cfg.on_focus.is_none() && cfg.on_mods.is_none() && cfg.on_visibility.is_none() && cfg.on_file_drag.is_none() && cfg.on_ime.is_none() && cfg.on_field_menu.is_none() && cfg.on_popup_menu.is_none() && cfg.dev_stats.is_none());
+        assert!(cfg.on_focus.is_none() && cfg.on_mods.is_none() && cfg.on_visibility.is_none() && cfg.on_file_drag.is_none() && cfg.on_frame_landed.is_none() && cfg.on_ime.is_none() && cfg.on_field_menu.is_none() && cfg.on_popup_menu.is_none() && cfg.dev_stats.is_none());
     }
 }

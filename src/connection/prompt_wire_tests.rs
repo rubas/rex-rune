@@ -176,6 +176,7 @@ fn action(host: &HostConnection, name: &str) {
                     .session_id(SESSION)
                     .block_id("pane"),
             ),
+            window: ActionWindow::Session,
         },
     );
 }

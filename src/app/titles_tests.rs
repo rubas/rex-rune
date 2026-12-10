@@ -136,7 +136,7 @@ fn generated_names_agree_and_the_setting_saves_without_server_requests() {
         s.close_panel(tx);
         s.perform(Intent::Settings, tx);
         s.open_section(SettingsSection::Terminal);
-        tx.scroll_to_instant("settings-scroll:terminal", 0., 1000.);
+        tx.scroll_center("generated-titles");
     });
     for _ in 0..90 {
         rt.frame(1. / 60.);

@@ -168,10 +168,16 @@ impl Pane {
 
 /// Whether `block`'s exception strip floats in its top-right corner: a terminal that is not
 /// live, in a pane with no header row, or title row, to hold the strip.
-pub fn lowered(s: &Workspace, window: &Window, block: &str, t: &Term) -> bool {
+pub fn lowered_in(
+    s: &Workspace,
+    cx: super::slots::SlotCtx<'_>,
+    window: &Window,
+    block: &str,
+    t: &Term,
+) -> bool {
     !t.status().live
         && !matches!(
-            pane_header::placement(s, window, block),
+            pane_header::placement_in(s, cx, window, block),
             Placement::Row | Placement::Title
         )
 }
@@ -222,6 +228,7 @@ impl Workspace {
             Some(_) => term.send(Command::SearchStep(older)),
             None if term.find.last.is_empty() => self.open_search(),
             None => {
+                self.cancel_slot_drag();
                 self.cancel_layer_drag();
                 self.cancel_rearrange();
                 let Some(term) = self.active_terminal_mut() else {
@@ -246,11 +253,19 @@ impl Workspace {
         }
         let cell = self.metrics().cell;
         // Only a pane of the tab on screen has a strip to stay under.
-        let lowered = *key == self.term_key(&key.1)
-            && self.model().window().is_some_and(|window| {
-                self.terminals
-                    .get(key)
-                    .is_some_and(|t| lowered(self, window, &key.1, t))
+        let lowered = self
+            .slot_ctx(if self.slots.in_workspace() {
+                Some(self.slots.focused)
+            } else {
+                None
+            })
+            .filter(|cx| cx.host_id == key.0)
+            .is_some_and(|cx| {
+                cx.window.is_some_and(|window| {
+                    self.terminals
+                        .get(key)
+                        .is_some_and(|t| lowered_in(self, cx, window, &key.1, t))
+                })
             });
         if let Some(term) = self.terminals.get_mut(key) {
             term.settle_find(cell, lowered);
@@ -282,7 +297,7 @@ fn button(key: String, icon: &'static Icon, label: &str, help: String, run: Opti
     b.cursor(Cursor::Pointer)
         .hover(tint(0.09))
         .press(tint(0.13))
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| run(s, tx))
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| run(s, tx))
         .child(glyph(icon, ICON, rgb(muted())).group_color(rgb(ink())))
 }
 

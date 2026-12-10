@@ -1,8 +1,12 @@
 //! View environment (`Env`), background wake handle (`Waker`) and view context (`Cx`).
 use super::*;
 
+pub(super) mod display_features;
+pub(super) mod edr_headroom;
+mod keymap;
+pub(super) mod provided;
+pub(crate) mod viewport;
 mod window;
-
 #[derive(Clone, Copy, Debug)]
 pub struct Env {
     pub system_dark: bool,
@@ -95,6 +99,8 @@ impl PrimaryPointer {
 pub(crate) struct CxCore {
     pub(super) env: Env,
     pub(super) window_key: Option<Rc<str>>,
+    pub(super) a11y_active: bool,
+    pub(super) a11y_read: std::cell::Cell<bool>,
     pub(super) titlebar_inset: f32,
     pub(super) chrome: crate::ChromeInsets,
     pub(super) maximized: bool,
@@ -120,10 +126,11 @@ pub(crate) struct CxCore {
     pub(super) pointer_locked: bool,
     pub(super) pointer_mode: crate::PointerMode,
     pub(super) reduced_motion: bool,
-    pub(super) time_scale: f32,
+    pub(crate) time_scale: f32,
     /// [`Cx::zoom`], read once the view returns.
     pub(super) zoom: f32,
     pub(super) window_size: (f32, f32),
+    pub(super) viewport_metrics: viewport::ViewportMetrics,
     pub(super) window_size_read: std::cell::Cell<bool>,
     pub(super) caret: Option<(String, [f32; 4])>,
     pub(super) caret_read: std::cell::Cell<bool>,
@@ -136,8 +143,14 @@ pub(crate) struct CxCore {
     pub(super) app_drag_read: std::cell::Cell<u8>,
     pub(super) safe_area: [f32; 4],
     pub(super) keyboard_inset: f32,
+    pub(super) popup_fallback_open: Rc<std::cell::Cell<bool>>,
+    pub(super) keymap: Rc<input::keymap::KeymapCxCell>,
+    pub(super) edr_headroom: Rc<std::cell::Cell<crate::EdrHeadroom>>,
+    pub(super) edr_headroom_read: std::cell::Cell<bool>,
+    pub(super) display_features: Option<Rc<[display_features::DisplayFeature]>>,
     pub(super) layout: layout_read::LayoutRects,
     pub(super) layout_reads: std::cell::RefCell<layout_read::LayoutReads>,
+    pub(super) provided: Option<Rc<provided::ScopeNode>>,
 }
 
 /// The host's safe-area insets in points, top/right/bottom/left: the browser's on the web,
@@ -156,9 +169,11 @@ impl CxCore {
         self.zoom = other.zoom;
         self.defaults = other.defaults;
         self.window_size_read.set(self.window_size_read.get() || other.window_size_read.get());
+        self.a11y_read.set(self.a11y_read.get() || other.a11y_read.get());
         self.caret_read.set(self.caret_read.get() || other.caret_read.get());
         self.wm_state_read.set(self.wm_state_read.get() || other.wm_state_read.get());
         self.primary_pointer_read.set(self.primary_pointer_read.get() || other.primary_pointer_read.get());
+        self.edr_headroom_read.set(self.edr_headroom_read.get() || other.edr_headroom_read.get());
         self.app_drag_read.set(self.app_drag_read.get() | other.app_drag_read.get());
         let mut reads = self.layout_reads.borrow_mut();
         for read in other.layout_reads.into_inner() {
@@ -166,13 +181,8 @@ impl CxCore {
         }
     }
 
-    pub(crate) fn set_env(&mut self, env: Env) {
-        self.env = env;
-    }
-
-    pub(crate) fn set_window_size(&mut self, size: (f32, f32)) {
-        self.window_size = size;
-    }
+    pub(crate) fn set_env(&mut self, env: Env) { self.env = env; }
+    pub(crate) fn set_window_size(&mut self, size: (f32, f32)) { self.window_size = size; self.viewport_metrics = viewport::ViewportMetrics::from_window_size(size); }
 
     pub(crate) fn window_size(&self) -> (f32, f32) {
         self.window_size_read.set(true);
@@ -226,8 +236,12 @@ impl CxCore {
     pub(crate) fn set_titlebar(&mut self, titlebar: crate::Titlebar) { self.titlebar.titlebar = Some(titlebar); }
     pub(crate) fn accent(&self) -> Color { self.system_accent.accent(self.env.system_dark) }
     pub(crate) fn focus_color(&self) -> Color { self.system_accent.focus(self.env.system_dark) }
+    pub(crate) fn selection_color(&self) -> Color { self.system_accent.selection(self.env.system_dark) }
     pub(crate) fn safe_area(&self) -> [f32; 4] { self.safe_area }
     pub(crate) fn keyboard_inset(&self) -> f32 { self.keyboard_inset }
+    pub(crate) fn display_features(&self) -> &[display_features::DisplayFeature] {
+        self.display_features.as_deref().unwrap_or_else(|| display_features::default_display_features())
+    }
     pub(crate) fn hover_none(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
         { crate::platform::web::hover_none() }
@@ -266,7 +280,7 @@ impl CxCore {
     pub(crate) fn overlay_scroll_bars(&self) -> bool { self.system_scroll_bars.is_overlay() }
     pub(crate) fn is_reduced_motion(&self) -> bool { self.reduced_motion }
     pub(crate) fn reduced_motion(&mut self, on: bool) { self.reduced_motion = on; }
-    pub(crate) fn time_scale(&mut self, scale: f32) { self.time_scale = scale.clamp(0.0, 8.0); }
+    pub(crate) fn time_scale(&mut self, scale: f32) { self.time_scale = if scale.is_nan() { 1.0 } else { scale.clamp(0.0, 8.0) }; }
     pub(crate) fn zoom(&mut self, k: f32) { self.zoom = super::zoom::clamp(k); }
     pub(crate) fn caret(&self, key: &str) -> Option<[f32; 4]> {
         self.caret_read.set(true);
@@ -295,6 +309,11 @@ pub struct Cx<S> {
 }
 
 impl<S> Cx<S> {
+    #[inline(always)]
+    pub(crate) fn from_core(core: CxCore) -> Self {
+        Self { core, _s: PhantomData }
+    }
+
     /// A copy of this context for a sub-view over another state type, or a scratch run of
     /// the same view: environment, settings and the reads made so far. Pass it back with
     /// [`Self::absorb`] to keep what the sub-view did, or drop it to discard that, as a host
@@ -330,6 +349,14 @@ impl<S> Cx<S> {
 
     #[inline(always)]
     pub fn env(&self) -> Env { self.core.env() }
+    /// Whether the native AccessKit adapter has activated this surface's accessibility tree.
+    /// Check before building accessibility-only proxy elements, and include it in the version
+    /// of any memo that depends on it. The view rebuilds when the active state changes.
+    #[inline(always)]
+    pub fn a11y_active(&self) -> bool {
+        self.core.a11y_read.set(true);
+        self.core.a11y_active
+    }
     #[inline(always)]
     pub fn system_dark(&self) -> bool { self.core.system_dark() }
     /// The theme's text colour, as CSS `color` on the page: text, icons and text fields that
@@ -547,13 +574,13 @@ impl<S> Cx<S> {
     /// can extend to the screen edges.
     #[inline(always)]
     pub fn safe_area(&self) -> [f32; 4] { self.core.safe_area() }
-    /// Bottom overlap of an on-screen software keyboard in logical points (`0.0` when closed
-    /// or on desktop/headless), set by [`Runtime::set_keyboard_inset`](crate::Runtime::set_keyboard_inset).
-    ///
-    /// Kept separate from [`Self::safe_area`] (hardware system bars and display cutouts) so
-    /// [`El::on_edge_drag`](crate::El::on_edge_drag) bands do not grow with the keyboard. Views
-    /// that lift a bottom composer or pad a scroll container above the keyboard combine both with
-    /// `cx.safe_area()[2].max(cx.keyboard_inset())`. A change re-runs the view and its memos.
+    /// Overlay bottom overlap of an on-screen software keyboard in logical points (`0.0` when
+    /// closed, on desktop/headless, or when the host already shrank [`Self::window_size`] under
+    /// `resizes-content` — see [`Self::keyboard_resizes_viewport`]). Populated on Android, iOS,
+    /// and Web (from unzoomed `visualViewport`, ignoring pinch-zoom `scale > 1.01`), or via
+    /// [`Runtime::set_keyboard_inset`](crate::Runtime::set_keyboard_inset). Kept separate from
+    /// [`Self::safe_area`] so [`El::on_edge_drag`](crate::El::on_edge_drag) bands stay fixed;
+    /// combine with `cx.safe_area()[2].max(cx.keyboard_inset())`. Changes re-run the view/memos.
     #[inline(always)]
     pub fn keyboard_inset(&self) -> f32 { self.core.keyboard_inset() }
     /// The primary pointer can't hover: on the web, the browser's `(hover: none)` media query;

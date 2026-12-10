@@ -2,14 +2,33 @@
 //! mask, per node index, from its stack's tracks.
 use super::*;
 
+/// Split-borrow variant of [`RuntimeCore::virtual_growth_origin`] for callers holding `&mut rt.paint`.
+#[inline]
+pub(in crate::runtime) fn virtual_growth_origin_in(
+    nodes: &[Node],
+    motion: &tracks::MotionState,
+    virtuals: &HashMap<String, crate::el::virtual_list::VirtualList>,
+    i: usize,
+) -> f64 {
+    let n = &nodes[i];
+    if n.virtual_list() && n.growth.is_some() && motion.stacks.contains_key(&n.id) {
+        virtuals
+            .get(n.path.as_str())
+            .filter(|v| v.uses_growth_rows())
+            .map_or(0.0, |v| v.before_f64)
+    } else {
+        0.0
+    }
+}
+
 impl RuntimeCore {
     /// Top inset (in row `i`'s layout points) where a lifted fold row's top clip starts:
     /// at its held header's top when `fold_headers` names one inside row `i`, else `0.0`.
     /// Keeps lifted steps from peeking into the row's own top padding above the header.
     pub(in crate::runtime) fn fold_lift_clip_top(&self, i: usize) -> f32 {
         let Some(path) = self.motion.fold_headers.get(&self.tree.nodes[i].id) else { return 0.0 };
-        let Some(&h) = self.tree.path_ids.get(path).and_then(|id| self.tree.node_index.get(id)) else { return 0.0 };
-        let inside = std::iter::successors(self.tree.nodes[h].parent, |&p| self.tree.nodes[p].parent).any(|p| p == i);
+        let Some(&h) = self.tree.path_ids.get(path.as_str()).and_then(|id| self.tree.node_index.get(id)) else { return 0.0 };
+        let inside = std::iter::successors(self.tree.nodes[h].parent(), |&p| self.tree.nodes[p].parent()).any(|p| p == i);
         if !inside { return 0.0; }
         (self.tree.nodes[h].target[1] - self.tree.nodes[i].target[1]).max(0.0)
     }
@@ -19,9 +38,37 @@ impl RuntimeCore {
         if self.motion.grows.get(&self.tree.nodes[i].id).is_some_and(|g| g.linear_edge) { -width } else { width }
     }
 
+    /// Exact wide `f64` virtual prefix `v.before_f64` restored on growth-row virtual list `i`
+    /// (rebased against the viewport's wide `f64` scroll offset in `scroll_pose`).
+    #[inline]
+    pub(in crate::runtime) fn virtual_growth_origin(&self, i: usize) -> f64 {
+        virtual_growth_origin_in(&self.tree.nodes, &self.motion, &self.commit.virtuals, i)
+    }
+
+    /// Exact `f64` rounding residual lost by `scene_rect.y = local.y - v.taffy_before()` in `f32`
+    /// for a direct child `i` of a growth-row virtual list (`0.0` when rebased or exact).
+    #[inline]
+    pub(in crate::runtime) fn virtual_child_sub_err(&self, i: usize) -> f64 {
+        let n = &self.tree.nodes[i];
+        let Some(p) = n.parent() else { return 0.0 };
+        let pn = &self.tree.nodes[p];
+        if !pn.virtual_list() || pn.growth.is_none() || self.is_exiting(n.id) || !self.motion.stacks.contains_key(&pn.id) {
+            return 0.0;
+        }
+        let origin = self.commit.virtuals
+            .get(pn.path.as_str())
+            .filter(|v| v.uses_growth_rows())
+            .map_or(0.0, crate::el::virtual_list::VirtualList::taffy_before);
+        if origin == 0.0 {
+            return 0.0;
+        }
+        let ly = n.local.y;
+        (f64::from(ly) - f64::from(origin)) - f64::from(ly - origin)
+    }
+
     /// Fills `row_dy`, `row_h` and `row_mask` for this frame's nodes.
     pub(in crate::runtime) fn place_growth_rows(&mut self) {
-        let (s, n_nodes) = (self.env.scale, self.tree.nodes.len());
+        let n_nodes = self.tree.nodes.len();
         self.paint.row_dy.clear();
         self.paint.row_dy.resize(n_nodes, 0.0);
         self.paint.row_h.clear();
@@ -34,20 +81,30 @@ impl RuntimeCore {
         for (cid, stack) in &self.motion.stacks {
             let Some(&ci) = self.tree.node_index.get(cid) else { continue };
             let Some(spec) = self.tree.nodes[ci].growth.as_deref().copied() else { continue };
-            let origin = self.commit.virtuals.get(&self.tree.nodes[ci].path).map_or(0.0, |v| v.before);
-            self.paint.row_dy[ci] = grid(origin, s);
-            let mut y = stack.pad_top - origin;
+            let (origin, taffy_before) = self.commit.virtuals
+                .get(self.tree.nodes[ci].path.as_str())
+                .filter(|v| v.uses_growth_rows())
+                .map_or((0.0, 0.0), |v| (v.before_f64, v.taffy_before()));
+            // `v.before_f64` stays out of `f32` `row_dy[ci]` so small animated row shifts are not
+            // swallowed at large offsets; `scroll_pose::apply_row_dy` adds `virtual_origin` in `f64`.
+            let mut y = f64::from(stack.pad_top) - f64::from(taffy_before);
             let mut first_row = true;
+            let mut settled_prefix = true;
             for id in &stack.order {
                 let Some(g) = self.motion.grows.get(id) else { continue };
-                if !first_row { y += stack.gap; }
+                if !first_row { y += f64::from(stack.gap); }
                 first_row = false;
-                let top_rel = stack.tops.get(id).copied().unwrap_or(0.0) - origin;
+                let top_rel = f64::from(stack.tops.get(id).copied().unwrap_or(0.0)) - f64::from(taffy_before);
                 let cur = y;
                 if let Some(&ri) = self.tree.node_index.get(id) {
                     let target = self.tree.nodes[ri].target;
-                    any_row_unsettled |= (g.h - (target[3] - target[1])).abs() > 1e-4;
-                    self.paint.row_dy[ri] = cur - top_rel;
+                    let row_unsettled = (g.h - (target[3] - target[1])).abs() > 1e-4;
+                    any_row_unsettled |= row_unsettled;
+                    let diff = (cur - top_rel) as f32;
+                    if !(settled_prefix && origin != 0.0 && diff.abs() <= 1e-3) {
+                        self.paint.row_dy[ri] += diff;
+                    }
+                    settled_prefix &= !row_unsettled;
                     self.paint.row_h[ri] = g.h;
                     let withheld = if g.streaming { (self.tree.nodes[ri].local.h - g.target).max(0.0) } else { 0.0 };
                     let rewrap = stack.pending_heights.contains_key(id) && self.tree.nodes[ri].local.h > g.h + 0.01;
@@ -78,11 +135,13 @@ impl RuntimeCore {
                     if lift > 0.0 {
                         self.paint.push_row_lift(ri, lift);
                     }
+                } else if g.h > 1e-4 {
+                    settled_prefix = false;
                 }
-                y = cur + g.h;
+                y = cur + f64::from(g.h);
             }
             // The stack itself presents the rows' heights, which scrolling follows.
-            self.paint.row_h[ci] = y + stack.pad_bottom;
+            self.paint.row_h[ci] = (y + f64::from(stack.pad_bottom)) as f32;
             for (id, dy) in stack.slides.shifts() {
                 if let Some(&i) = self.tree.node_index.get(&id) { self.paint.row_dy[i] += dy; }
             }
@@ -99,11 +158,11 @@ impl RuntimeCore {
         for idx in 0..self.paint.row_lifts().len() {
             let (ri, lift) = self.paint.row_lifts()[idx];
             let mut k = ri + 1;
-            while k < n_nodes && self.tree.nodes[k].parent.is_some_and(|p| p >= ri) {
-                if self.tree.nodes[k].parent == Some(ri) { self.paint.row_dy[k] -= lift; }
+            while k < n_nodes && self.tree.nodes[k].parent().is_some_and(|p| p >= ri) {
+                if self.tree.nodes[k].parent() == Some(ri) { self.paint.row_dy[k] -= lift; }
                 k += 1;
             }
-            let header = self.motion.fold_headers.get(&self.tree.nodes[ri].id).and_then(|p| self.tree.path_ids.get(p)).and_then(|id| self.tree.node_index.get(id));
+            let header = self.motion.fold_headers.get(&self.tree.nodes[ri].id).and_then(|p| self.tree.path_ids.get(p.as_str())).and_then(|id| self.tree.node_index.get(id));
             if let Some(&h) = header.filter(|&&h| h > ri && h < k) { self.paint.row_dy[h] += lift; }
         }
         // `El::ride_bottom`: an element rides its growth row's presented bottom, never above
@@ -111,7 +170,7 @@ impl RuntimeCore {
         if any_row_unsettled {
             for i in 0..n_nodes {
                 let Some(min_top) = self.tree.nodes[i].cold.get().and_then(|c| c.ride_bottom) else { continue };
-                let mut cur = self.tree.nodes[i].parent;
+                let mut cur = self.tree.nodes[i].parent();
                 while let Some(anc) = cur {
                     if self.tree.nodes[anc].scroll.is_some() { break; }
                     if self.paint.row_h[anc] >= 0.0 && self.tree.nodes[anc].growth.is_none() {
@@ -123,7 +182,7 @@ impl RuntimeCore {
                         }
                         break;
                     }
-                    cur = self.tree.nodes[anc].parent;
+                    cur = self.tree.nodes[anc].parent();
                 }
             }
         }
@@ -131,7 +190,10 @@ impl RuntimeCore {
         self.place_joined_rows();
         if !self.motion.fold_headers.is_empty() {
             let lifted: Vec<NodeId> = self.paint.row_lifts().iter().map(|&(ri, _)| self.tree.nodes[ri].id).collect();
-            self.motion.fold_headers.retain(|id, _| lifted.contains(id));
+            self.motion.fold_headers.retain(|id, _| {
+                self.tree.node_index.contains_key(id)
+                    && (lifted.contains(id) || self.motion.grows.get(id).is_some_and(GrowTrack::has_lift))
+            });
         }
     }
 
@@ -139,7 +201,7 @@ impl RuntimeCore {
     /// needn't sit in one run after it.
     fn holds_exiting(&self, ri: usize) -> bool {
         let inside = |mut i: usize| loop {
-            match self.tree.nodes[i].parent {
+            match self.tree.nodes[i].parent() {
                 Some(p) if p == ri => return true,
                 Some(p) if p > ri => i = p,
                 _ => return false,
