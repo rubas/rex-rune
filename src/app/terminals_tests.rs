@@ -1446,6 +1446,340 @@ fn selecting_a_row_moves_no_row() {
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
+/// What each element paints, frame by frame, as Rune's motion gate records it.
+struct Painted(rune::motion_gate::Sampler);
+
+impl Painted {
+    fn new(rt: &mut Runtime<Workspace>) -> Self {
+        Painted(rune::motion_gate::Sampler::new(rt, 60.))
+    }
+
+    fn frame(&mut self, rt: &mut Runtime<Workspace>) {
+        self.0.before(rt);
+        let awake = rt.frame(1. / 60.);
+        self.0.frame(rt, awake);
+    }
+
+    /// The fill and the text colour `key` painted on the last frame.
+    fn of(&self, rt: &Runtime<Workspace>, key: &str) -> (rune::Color, rune::Color) {
+        use rune::motion_gate::check::paint::{C_FILL, C_TEXT};
+        let path = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .path;
+        let rec = &self.0.rec;
+        let paint = rec
+            .tracks
+            .iter()
+            .find(|t| t.path == path)
+            .and_then(|t| t.paint_at(rec.frames - 1))
+            .unwrap_or_else(|| panic!("{key} painted nothing"));
+        (paint.colors[C_FILL], paint.colors[C_TEXT])
+    }
+}
+
+/// The rows with the fill of the terminal on screen, hover aside.
+fn lit(rt: &Runtime<Workspace>) -> Vec<String> {
+    let mut rows: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.fill.a > 0.)
+        .filter_map(|e| e.key.filter(|k| k.starts_with("terminal:")))
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// 40 frames, each after `before` its index, with each host answering a navigation 3 frames
+/// after the client asked for it: on each, `row`'s fill alpha and its title's colour.
+fn lift(
+    rt: &mut Runtime<Workspace>,
+    painted: &mut Painted,
+    rx: &[flume::Receiver<HostCommand>],
+    (row, title): (&str, &str),
+    mut before: impl FnMut(usize, &mut Runtime<Workspace>),
+) -> Vec<(f32, [f32; 3])> {
+    let mut queues = vec![std::collections::VecDeque::new(); rx.len()];
+    let mut asked = Vec::new();
+    let mut trace = Vec::new();
+    for k in 0..40 {
+        before(k, rt);
+        let (due, later): (Vec<_>, Vec<_>) = asked.into_iter().partition(|(at, _)| k >= at + 3);
+        asked = later;
+        for (_, (h, arrived)) in due {
+            rt.update(|ws, tx| deliver(ws, h, arrived, false, tx));
+        }
+        painted.frame(rt);
+        asked.extend(take_requests(rx, &mut queues).into_iter().map(|n| (k, n)));
+        let (fill, _) = painted.of(rt, row);
+        let (_, text) = painted.of(rt, title);
+        trace.push((fill.a, [text.r, text.g, text.b]));
+    }
+    trace
+}
+
+/// A hovered row the person presses keeps its lift: while its host is asked the terminal on
+/// screen stays the one lit and the row keeps the hovered fill, and when the host answers the
+/// fill rises to the fill of the row on screen without dropping on any frame, while a quiet
+/// row's title stays in the ink the pointer lifted it to. With the pointer leaving the frame
+/// after the answer, its fill never drops below the hovered one. Leaving the screen under the
+/// pointer it keeps the hovered fill and ink, and away from the pointer it eases back to rest.
+/// On a dark palette and on a light one.
+#[test]
+fn a_hovered_row_comes_on_screen_and_leaves_it_without_a_dip() {
+    use crate::app::theme::{self, MIDNIGHT, list_inks, rgb};
+    let light = rex_rune::chrome_theme::BUILTINS
+        .iter()
+        .find(|b| !b.palette.dark)
+        .unwrap();
+    for chrome in [
+        rex_rune::settings::ChromeTheme::Midnight,
+        light.chrome.clone(),
+    ] {
+        let (mut ws, rx, _base) = by_state();
+        ws.settings.running_unfolded = true;
+        ws.settings.chrome_theme = chrome;
+        ws.sync_chrome(&mut rune::Tx::default());
+        for host in &mut ws.hosts {
+            *host.connection.model.lock().unwrap() = host.model.clone();
+        }
+        let mut rt = runtime_at(ws, (1024., 1000.));
+        settle(&mut rt);
+        let l = list_inks();
+        let mut painted = Painted::new(&mut rt);
+        // Running's quiet row: its title muted at rest, in ink hovered or on screen.
+        let window = window_id("third", 1);
+        let keys = (
+            &*format!("terminal:0:third:{window}"),
+            &*format!("terminal-name:0:{window}"),
+        );
+        let r = super::pane_verb_tests::rect(&rt, keys.0);
+        let (x, y) = (r[0] + 2., r[1] + r[3] / 2.);
+        let [ink, muted] = [l.ink, l.muted].map(|c| {
+            let c = rgb(c);
+            [c.r, c.g, c.b]
+        });
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-3);
+        let off = |a: [f32; 3]| a.iter().zip(muted).map(|(a, b)| (a - b).abs()).sum::<f32>();
+        let press = |rt: &mut Runtime<Workspace>| {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+        };
+        let away = |rt: &mut Runtime<Workspace>| {
+            rt.update(|s, tx| s.select_window(0, "s".into(), window_id("s", 0), tx))
+        };
+        let dark = theme::palette().dark;
+        rt.pointer_move(x, y);
+        for _ in 0..20 {
+            painted.frame(&mut rt);
+        }
+        let origin = format!("terminal:0:s:{}", window_id("s", 0));
+        let hovered = painted.of(&rt, keys.0).0.a;
+        assert!((hovered - l.hover).abs() < 1e-3, "{hovered}");
+
+        // Pressed under the pointer: it keeps the hover until the host answers on frame 3, the
+        // terminal on screen lit meanwhile, then lights without dropping below the hover.
+        let pressed = lift(&mut rt, &mut painted, &rx, keys, |k, rt| match k {
+            0 => press(rt),
+            1..=3 => assert_eq!(lit(rt), [origin.as_str()], "frame {k}"),
+            _ => {}
+        });
+        assert!(rt.state.tab_in_front(0, "third", &window));
+        assert!(
+            pressed[..3].iter().all(|t| (t.0 - l.hover).abs() < 1e-3),
+            "{pressed:?}"
+        );
+        for w in pressed.windows(2) {
+            assert!(w[1].0 >= w[0].0 - 1e-4, "dark={dark}: {pressed:?}");
+        }
+        assert!((pressed.last().unwrap().0 - l.on_screen).abs() < 1e-3);
+        assert!(pressed.iter().all(|t| near(t.1, ink)), "dark={dark}");
+
+        // Another tab comes on screen while the pointer stays on the row.
+        let left_hovered = lift(&mut rt, &mut painted, &rx, keys, |k, rt| {
+            if k == 0 {
+                away(rt)
+            }
+        });
+        assert!(left_hovered.iter().all(|t| t.0 >= l.hover - 1e-3));
+        assert!((left_hovered.last().unwrap().0 - l.hover).abs() < 1e-3);
+        assert!(left_hovered.iter().all(|t| near(t.1, ink)), "dark={dark}");
+
+        // Pressed, and the pointer leaves the frame after the host answers.
+        let pressed_leaving = lift(&mut rt, &mut painted, &rx, keys, |k, rt| match k {
+            0 => press(rt),
+            4 => rt.pointer_move(900., 500.),
+            _ => {}
+        });
+        assert!(pressed_leaving.iter().all(|t| t.0 >= l.hover - 1e-3));
+        assert!((pressed_leaving.last().unwrap().0 - l.on_screen).abs() < 1e-3);
+
+        // Another tab comes on screen, the pointer away: the row eases back to rest.
+        let left = lift(&mut rt, &mut painted, &rx, keys, |k, rt| {
+            if k == 0 {
+                away(rt)
+            }
+        });
+        for w in left.windows(2) {
+            assert!(w[1].0 <= w[0].0 + 1e-4, "{left:?}");
+            assert!(off(w[1].1) <= off(w[0].1) + 1e-4, "{left:?}");
+        }
+        assert!(left.last().unwrap().0 < 1e-3);
+        assert!(near(left.last().unwrap().1, muted));
+    }
+    theme::set_palette(MIDNIGHT.clone());
+}
+
+/// `by_state`, with host 1's agent `other-1` holding the delegate `s-1` it opened, folded under
+/// it, as the tab host 1 showed last.
+fn delegate_shown_last() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
+    let (mut ws, rx, _base) = by_state();
+    for (block, name, value) in [
+        ("other-1-0", "repo", "atlas"),
+        ("s-1-0", "opener", "other-1-0"),
+    ] {
+        report(&mut ws, 1, block, fact(name, value, 7));
+    }
+    let m = &mut ws.hosts[1].model;
+    m.selected = Some("s".into());
+    m.views.get_mut("s").unwrap().active_window_id = Some(window_id("s", 1));
+    m.local_tabs.clear();
+    m.settle_tabs();
+    for host in &mut ws.hosts {
+        *host.connection.model.lock().unwrap() = host.model.clone();
+    }
+    (ws, rx)
+}
+
+/// Host 1 last showed the delegate its agent opened, folded under it. Going there from host
+/// 0, with the list scrolled and its ends pinned, the list never lists or lights that
+/// delegate and moves no row on any frame: while the host is asked, when it answers, refuses
+/// or never does, and when the person presses another of its terminals meanwhile. Host 0's
+/// terminal stays the one lit until the host answers; answered, the terminal pressed last is
+/// the one lit, otherwise host 0's still is.
+#[test]
+fn going_to_another_host_never_shows_the_tab_it_showed_last() {
+    use super::pane_verb_tests::rect;
+    let stale = format!("terminal:1:s:{}", window_id("s", 1));
+    let target = format!("terminal:1:third:{}", window_id("third", 0));
+    let chained = format!("terminal:1:other:{}", window_id("other", 0));
+    let origin = format!("terminal:0:s:{}", window_id("s", 0));
+    let boxes = |rt: &Runtime<Workspace>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| {
+                let key = e.key?;
+                [
+                    "terminal:",
+                    "terminal-section-header:",
+                    "sidebar-content",
+                    "machine:",
+                ]
+                .iter()
+                .any(|p| key.starts_with(p))
+                .then_some((key, e.rect))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let press = |rt: &mut Runtime<Workspace>, key: &str| {
+        let r = rect(rt, key);
+        rt.pointer_down(r[0] + 2., r[1] + r[3] / 2.);
+        rt.pointer_up(r[0] + 2., r[1] + r[3] / 2.);
+    };
+    for end in ["times out", "is refused", "answers", "answers the second"] {
+        let (ws, rx) = delegate_shown_last();
+        let mut rt = runtime_at(ws, (1024., 500.));
+        settle(&mut rt);
+        scroll_list(&mut rt, -20.);
+        assert!(
+            rect(&rt, "sidebar-content")[1] < rect(&rt, "sidebar-list")[1],
+            "scrolled"
+        );
+        assert_eq!(keys(&rt, "cover").len(), 2, "Needs you and Running pinned");
+        let before = boxes(&rt);
+        assert!(!has(&rt, &stale));
+        assert_eq!(lit(&rt), [origin.as_str()]);
+        press(&mut rt, &target);
+        let mut queues = vec![std::collections::VecDeque::new(); 2];
+        let mut asked = Vec::new();
+        for k in 0..40 {
+            if k == 2 && end == "answers the second" {
+                press(&mut rt, &chained);
+            }
+            if k == 5 {
+                if end == "times out" {
+                    rt.update(|s, tx| {
+                        s.poll_navigation(Instant::now() + Duration::from_secs(31), tx);
+                    });
+                } else {
+                    for (h, arrived) in asked.drain(..) {
+                        rt.update(|s, tx| deliver(s, h, arrived, end == "is refused", tx));
+                    }
+                }
+            }
+            rt.frame(1. / 60.);
+            asked.extend(take_requests(&rx, &mut queues));
+            assert!(!has(&rt, &stale), "{end}, frame {k}");
+            assert_eq!(boxes(&rt), before, "{end}, frame {k}");
+            let rows = lit(&rt);
+            if k < 5 {
+                assert_eq!(rows, [origin.as_str()], "{end}, frame {k}");
+            }
+            assert!(
+                rows.iter()
+                    .all(|r| [&target, &chained, &origin].contains(&r)),
+                "{end}, frame {k}: {rows:?}"
+            );
+        }
+        assert!(rt.state.navigation.pending.is_none(), "{end}");
+        let (on, active) = match end {
+            "answers" => (&target, 1),
+            "answers the second" => (&chained, 1),
+            _ => (&origin, 0),
+        };
+        assert_eq!(rt.state.active, active, "{end}");
+        assert_eq!(lit(&rt), [on.as_str()], "{end}");
+    }
+}
+
+/// In a workspace the list lights the tab of every slot, as before: a server's navigation
+/// within the focused slot's host lights nothing else while it is on its way.
+#[test]
+fn a_workspace_lights_its_slots_tabs_while_a_navigation_is_on_its_way() {
+    use crate::app::navigation::Visit;
+    use rex_rune::slots::SplitAxis;
+    let (mut ws, _rx) = super::workspaces_tests::two_hosts((1024., 700.));
+    ws.set_tab_position(TabPosition::ByState);
+    ws.hosts[1].model.views.insert(
+        "s1".into(),
+        super::workspaces_tests::view_of(&["w", "second"], 1),
+    );
+    let tx = &mut rune::Tx::default();
+    let to = |window: &str| Visit {
+        host: ws.hosts[1].id,
+        session: "s1".into(),
+        window: Some(window.into()),
+    };
+    let (w, second) = (to("w"), to("second"));
+    ws.open_in_split(w, SplitAxis::Horizontal, tx);
+    ws.remote_dispatch = Some(ws.hosts[1].id);
+    ws.navigate_remote(second, tx);
+    ws.remote_dispatch = None;
+    assert!(ws.slots.in_workspace());
+    assert!(
+        ws.navigation
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.remote && p.dispatch_at.is_none())
+    );
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    assert_eq!(lit(&rt), ["terminal:0:s0:w", "terminal:1:s1:w"]);
+}
+
 /// Text keeps to three left edges, 12, 24 and 36 from the sidebar's edge: the outer level, a
 /// repository's terminals, and a delegate in a repository. Each row's fill starts 6 left of
 /// its text and ends 6 in from the right edge, so it stays clear of the 1 pt guide it hangs

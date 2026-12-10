@@ -243,7 +243,7 @@ fn section(
         for (k, entry) in group.entries.iter().enumerate() {
             let listed = &a.rows[entry.index];
             let t = &listed.terminal;
-            let on_screen = s.tab_in_front(listed.host, &t.session, &t.window);
+            let on_screen = s.lights(listed.host, &t.session, &t.window);
             let number = numbered.then(|| numbers.next()).flatten();
             let place = Place {
                 section: a.section,
@@ -680,11 +680,18 @@ fn terminal_row(
                 .mt(SAID_TOP),
         );
     }
-    row = if place.on_screen {
-        row.fill(ink_fill(l.on_screen))
+    // The row on screen keeps its fill under the pointer. Every row stays a hover group, so a
+    // row that comes on screen or leaves it under the pointer keeps the pointer's lift while
+    // its fill and inks spring, instead of dropping to rest for a frame.
+    let lift = ink_fill(if place.on_screen {
+        l.on_screen
     } else {
-        row.hover(ink_fill(l.hover)).hover_group_pointer()
-    };
+        l.hover
+    });
+    if place.on_screen {
+        row = row.fill(lift);
+    }
+    row = row.hover_fill(lift).hover_group_pointer();
     if entry.delegate {
         // A delegate hangs on a guide 12 left of its text, outside its fill: from under its
         // agent's last line to its own last baseline.
@@ -924,7 +931,7 @@ impl Workspace {
             Intent::ActivityTab(t) => self.host_index(t.host).is_some_and(|host| {
                 t.window
                     .as_deref()
-                    .is_some_and(|window| self.tab_in_front(host, &t.session, window))
+                    .is_some_and(|window| self.lights(host, &t.session, window))
             }),
             _ => false,
         });
@@ -1042,11 +1049,24 @@ impl ScreenTerminal {
 }
 
 impl Workspace {
+    /// Whether the list lights `host`'s tab `window` in `session` as the terminal on screen.
+    /// Outside a workspace, while a navigation is on its way, that is the terminal in front
+    /// when it set off: one to another host makes that host active before it answers, still
+    /// on the tab it showed last, and the list never lights or lists that tab meanwhile.
+    fn lights(&self, host: usize, session: &str, window: &str) -> bool {
+        match &self.navigation.pending {
+            Some(p) if !self.slots.in_workspace() => p.from.as_ref().is_some_and(|from| {
+                from.host == self.hosts[host].id && from.session == session && from.window == window
+            }),
+            _ => self.tab_in_front(host, session, window),
+        }
+    }
+
     /// Whether the list shows `listed` under `section`: every row, except that a folded
-    /// section shows only the terminal on screen, so the list never loses it.
+    /// section shows only the terminal it lights, so the list never loses it.
     fn row_shown(&self, section: Section, listed: &Listed) -> bool {
         unfolded(self, section) != Some(false)
-            || self.tab_in_front(
+            || self.lights(
                 listed.host,
                 &listed.terminal.session,
                 &listed.terminal.window,
@@ -1092,7 +1112,7 @@ impl Workspace {
                 let groups = arrange(
                     &rows,
                     section != Section::NeedsYou,
-                    |l| self.tab_in_front(l.host, &l.terminal.session, &l.terminal.window),
+                    |l| self.lights(l.host, &l.terminal.session, &l.terminal.window),
                     |l| {
                         self.helpers_open
                             .contains(&(self.hosts[l.host].id, l.terminal.window.clone()))

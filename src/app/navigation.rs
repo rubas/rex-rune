@@ -1,6 +1,9 @@
 //! Window-local visit history and sidebar-order navigation, adapted from joegoldin.
 //! Stable host ids keep removed hosts from retargeting a visit to another server.
-use super::workspace::{HostId, Workspace};
+use super::{
+    terminal_list::Row,
+    workspace::{HostId, Workspace},
+};
 use rex_rune::connection::HostCommand;
 use rune::Tx;
 use std::time::{Duration, Instant};
@@ -23,6 +26,10 @@ pub struct Pending {
     /// True when started from a remote or returned server action: cannot focus a sibling slot
     /// on completion or cross hosts inside a workspace.
     pub remote: bool,
+    /// The terminal in front when the person set off, kept across a navigation that
+    /// replaces this one: one sent to another host makes that host active before it
+    /// answers, while the screen still shows where they were.
+    pub(super) from: Option<Row>,
     /// The exact history occurrence to restore, remapped together with the cursor.
     origin: usize,
 }
@@ -240,11 +247,16 @@ impl Workspace {
         self.clear_focus_history_walk();
         self.exit_copy_mode();
         self.cancel_rearrange();
-        let aim = super::terminal_list::Row::aimed(&visit);
+        let aim = Row::aimed(&visit);
+        let from = match self.navigation.pending.take() {
+            Some(p) => p.from,
+            None => self.row_on_screen(),
+        };
         self.navigation.serial += 1;
         let now = Instant::now();
         self.navigation.pending = Some(Pending {
             visit,
+            from,
             id: self.navigation.serial,
             deadline: now + timeout,
             dispatch_at: defer.then_some(now + SETTLE),
@@ -578,6 +590,7 @@ mod tests {
             deadline: Instant::now() + TIMEOUT,
             dispatch_at: None,
             remote: false,
+            from: None,
             origin: 2,
         });
         h.observe(visit("c"));
@@ -622,6 +635,7 @@ mod tests {
                     deadline: Instant::now() + TIMEOUT,
                     dispatch_at: None,
                     remote: false,
+                    from: None,
                     origin,
                 });
                 h.retain(|v| v.window.as_deref() != Some("gone"));
