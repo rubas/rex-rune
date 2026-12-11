@@ -15,15 +15,93 @@ use rex_rune::{
     connection::{
         DEFAULT_TAB_LABEL, HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION,
     },
-    settings::MutedTab,
+    settings::MarkedTab,
 };
 use rexrs::api::session;
 use rune::{El, Tx, el, row, text};
 use serde_json::{Value, json};
 
-/// Muted tabs are remembered until they close; a server that is never visited again can't
-/// grow the list without end.
-const MUTED_LIMIT: usize = 256;
+/// Muted and highlighted tabs are remembered until they close; a server that is never visited
+/// again can't grow either list without end.
+const MARKED_LIMIT: usize = 256;
+
+/// Why a tab can't be highlighted: only the list by state shows it.
+pub const HIGHLIGHT_ELSEWHERE: &str = "Only with tabs by state";
+
+/// Whether `marks` holds `window` on the host at `endpoint`.
+fn marked(marks: &[MarkedTab], endpoint: &str, window: &str) -> bool {
+    marks
+        .iter()
+        .any(|m| m.window == window && m.endpoint == endpoint)
+}
+
+/// Add `target` to `marks` or take it out, keeping each host's newest [`MARKED_LIMIT`].
+fn set_mark(marks: &mut Vec<MarkedTab>, endpoint: &str, target: &TabTarget, on: bool) {
+    marks.retain(|m| !(m.endpoint == endpoint && m.window == target.window));
+    if !on {
+        return;
+    }
+    marks.push(MarkedTab {
+        endpoint: endpoint.to_owned(),
+        session: target.session.clone(),
+        window: target.window.clone(),
+    });
+    let mut extra = marks
+        .iter()
+        .filter(|m| m.endpoint == endpoint)
+        .count()
+        .saturating_sub(MARKED_LIMIT);
+    marks.retain(|m| {
+        if extra > 0 && m.endpoint == endpoint {
+            extra -= 1;
+            false
+        } else {
+            true
+        }
+    });
+}
+
+/// Forget the marks of host `endpoint`'s tabs that closed, and of hosts that were removed.
+/// A tab closed when no loaded layout lists it and its session's layout is loaded, or the
+/// connected host no longer lists its session; offline, the host's list says nothing about
+/// what ended. A tab that moved to another session keeps its mark there, and one in
+/// `moving` keeps it until the destination's layout lists it. Returns whether `marks` changed.
+fn forget_closed(
+    marks: &mut Vec<MarkedTab>,
+    hosts: &[rex_rune::settings::Host],
+    endpoint: &str,
+    model: &rex_rune::connection::HostModel,
+    moving: impl Fn(&str) -> bool,
+) -> bool {
+    let mut changed = false;
+    marks.retain_mut(|m| {
+        if !hosts.iter().any(|h| h.endpoint == m.endpoint) {
+            changed = true;
+            return false;
+        }
+        if m.endpoint != endpoint || moving(&m.window) {
+            return true;
+        }
+        let listed = model.views.iter().find_map(|(session, view)| {
+            view.windows
+                .iter()
+                .any(|w| w.window_id.as_ref() == Some(&m.window))
+                .then_some(session)
+        });
+        if let Some(session) = listed {
+            if *session != m.session {
+                m.session = session.clone();
+                changed = true;
+            }
+            return true;
+        }
+        let closed = model.views.contains_key(&m.session);
+        let ended = model.connected && !model.sessions.iter().any(|s| s.session_id == m.session);
+        changed |= closed || ended;
+        !closed && !ended
+    });
+    changed
+}
 
 /// The tab a tab menu, its rename form or its close confirmations act on: any host's and any
 /// session's, not only the one on screen, so every request names it explicitly.
@@ -283,11 +361,31 @@ impl Workspace {
 
     /// Whether this client keeps `window` on host `host` quiet.
     pub fn tab_muted(&self, host: usize, window: &str) -> bool {
-        let endpoint = &self.settings.hosts[host].endpoint;
-        self.settings
-            .muted_tabs
-            .iter()
-            .any(|m| m.window == window && m.endpoint == *endpoint)
+        marked(
+            &self.settings.muted_tabs,
+            &self.settings.hosts[host].endpoint,
+            window,
+        )
+    }
+
+    /// Whether this client highlights `window` on host `host` in the list by state.
+    pub fn tab_highlighted(&self, host: usize, window: &str) -> bool {
+        marked(
+            &self.settings.highlighted_tabs,
+            &self.settings.hosts[host].endpoint,
+            window,
+        )
+    }
+
+    /// Highlight a tab on this client or stop, and remember it. Returns whether it changed.
+    pub fn set_tab_highlighted(&mut self, target: &TabTarget, on: bool) -> bool {
+        if self.tab_highlighted(target.host, &target.window) == on {
+            return false;
+        }
+        let endpoint = self.settings.hosts[target.host].endpoint.clone();
+        set_mark(&mut self.settings.highlighted_tabs, &endpoint, target, on);
+        self.save();
+        true
     }
 
     /// Whether `window` shows its activity word and progress bar: Show activity in tabs is
@@ -304,33 +402,7 @@ impl Workspace {
             return false;
         }
         let endpoint = self.settings.hosts[target.host].endpoint.clone();
-        self.settings
-            .muted_tabs
-            .retain(|m| !(m.endpoint == endpoint && m.window == target.window));
-        if muted {
-            self.settings.muted_tabs.push(MutedTab {
-                endpoint: endpoint.clone(),
-                session: target.session.clone(),
-                window: target.window.clone(),
-            });
-            let mut extra = self
-                .settings
-                .muted_tabs
-                .iter()
-                .filter(|m| m.endpoint == endpoint)
-                .count()
-                .saturating_sub(MUTED_LIMIT);
-            if extra > 0 {
-                self.settings.muted_tabs.retain(|m| {
-                    if extra > 0 && m.endpoint == endpoint {
-                        extra -= 1;
-                        false
-                    } else {
-                        true
-                    }
-                });
-            }
-        }
+        set_mark(&mut self.settings.muted_tabs, &endpoint, target, muted);
         let host_id = self.hosts[target.host].id;
         let key = (host_id, target.window.clone());
         self.unseen_done.remove(&key);
@@ -346,33 +418,41 @@ impl Workspace {
         true
     }
 
-    /// After host `index` changed: forget muted tabs that closed (their session's view is
-    /// loaded and no longer lists them), whose session ended (the host is connected and no
-    /// longer lists it) or whose host was removed, and leave a panel whose tab closed.
+    /// After host `index` changed: forget the muted and highlighted tabs that closed
+    /// ([`forget_closed`]), and leave a panel whose tab closed.
     pub(super) fn sync_tabs(&mut self, index: usize, tx: &mut Tx) {
-        if !self.settings.muted_tabs.is_empty() {
-            let hosts = &self.settings.hosts;
-            let endpoint = &hosts[index].endpoint;
-            let model = &self.hosts[index].model;
-            // A host is connected only once it has listed its sessions; offline, its list
-            // says nothing about what ended.
-            let listed = model.connected;
-            let before = self.settings.muted_tabs.len();
-            self.settings.muted_tabs.retain(|m| {
-                let here = m.endpoint == *endpoint;
-                let closed = here
-                    && model.views.get(&m.session).is_some_and(|v| {
-                        !v.windows
-                            .iter()
-                            .any(|w| w.window_id.as_ref() == Some(&m.window))
-                    });
-                let ended =
-                    here && listed && !model.sessions.iter().any(|s| s.session_id == m.session);
-                !closed && !ended && hosts.iter().any(|h| h.endpoint == m.endpoint)
-            });
-            if self.settings.muted_tabs.len() != before {
-                self.save();
-            }
+        let id = self.hosts[index].id;
+        let model = &self.hosts[index].model;
+        // Arrived: another session than the one it left lists it.
+        let arrived = |window: &str, from: &str| {
+            model.views.iter().any(|(session, v)| {
+                session != from
+                    && v.windows
+                        .iter()
+                        .any(|w| w.window_id.as_deref() == Some(window))
+            })
+        };
+        self.moving_tabs
+            .retain(|(host, window), from| *host != id || !arrived(window, from));
+        let moving = |window: &str| self.moving_tabs.contains_key(&(id, window.to_owned()));
+        let hosts = &self.settings.hosts;
+        let endpoint = &hosts[index].endpoint;
+        let muted = forget_closed(
+            &mut self.settings.muted_tabs,
+            hosts,
+            endpoint,
+            model,
+            moving,
+        );
+        let highlighted = forget_closed(
+            &mut self.settings.highlighted_tabs,
+            hosts,
+            endpoint,
+            model,
+            moving,
+        );
+        if muted || highlighted {
+            self.save();
         }
         if self
             .panel
@@ -620,6 +700,10 @@ impl Workspace {
                 label: BACKGROUND.into(),
             }
         };
+        self.moving_tabs.insert(
+            (self.hosts[target.host].id, target.window.clone()),
+            target.session.clone(),
+        );
         let row = super::terminal_list::Row {
             host: self.hosts[target.host].id,
             session: target.session.clone(),
@@ -690,9 +774,12 @@ impl Workspace {
                 );
                 // The name the tab has now is what a person renames, so it starts selected:
                 // typing replaces it, and clicking into the field still places a caret.
+                let highlight = self.tab_highlighted(target.host, &target.window);
                 let panel = self.panel.as_mut().unwrap();
                 let end = panel.inputs[0].text.len();
                 panel.inputs[0].set_selection(0, end);
+                panel.highlight = highlight;
+                panel.tab_name = name;
                 panel.tab = Some(target);
             }
             TabAction::Mute => {

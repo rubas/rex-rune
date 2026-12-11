@@ -66,10 +66,10 @@ impl Host {
     }
 }
 
-/// A tab this client keeps quiet: no activity word or progress bar on it and no desktop
-/// notification from it. Local to this client; the server and other clients never see it.
+/// A tab this client marks: muted, so it stays quiet, or highlighted, so it stands out in the
+/// list by state. Local to this client; the server and other clients never see it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MutedTab {
+pub struct MarkedTab {
     /// The saved host's endpoint.
     pub endpoint: String,
     pub session: String,
@@ -461,7 +461,10 @@ pub struct Settings {
     pub prompt_cancel_cooldown: bool,
     /// Tabs muted from their menu, until unmuted or closed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub muted_tabs: Vec<MutedTab>,
+    pub muted_tabs: Vec<MarkedTab>,
+    /// Tabs highlighted from their rename form, until unhighlighted or closed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub highlighted_tabs: Vec<MarkedTab>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_tabs: Vec<PinnedTab>,
     #[serde(skip_serializing_if = "experimental::ExperimentalConfig::is_default")]
@@ -606,6 +609,7 @@ impl Default for Settings {
             generated_titles: false,
             prompt_cancel_cooldown: true,
             muted_tabs: Vec::new(),
+            highlighted_tabs: Vec::new(),
             pinned_tabs: Vec::new(),
             experimental: experimental::ExperimentalConfig::default(),
             workspaces: Vec::new(),
@@ -876,18 +880,22 @@ fn read_object(path: &Path) -> Result<Option<Map<String, Value>>> {
 type Identity = fn(&Value) -> Option<Value>;
 
 /// Lists merged item by item: `hosts` by endpoint, so another window's consent changes stay,
-/// `muted_tabs` by endpoint and window, and `pinned_tabs` by their full target.
-const KEYED_LISTS: [(&str, Identity); 4] = [
+/// `muted_tabs` and `highlighted_tabs` by endpoint and window, and `pinned_tabs` by their
+/// full target.
+const KEYED_LISTS: [(&str, Identity); 5] = [
     ("hosts", |host| {
         host.get("endpoint").filter(|e| e.is_string()).cloned()
     }),
-    ("muted_tabs", |tab| {
-        let field = |name| tab.get(name).filter(|v| v.is_string()).cloned();
-        Some(Value::Array(vec![field("endpoint")?, field("window")?]))
-    }),
+    ("muted_tabs", marked_identity),
+    ("highlighted_tabs", marked_identity),
     ("pinned_tabs", pin_identity),
     ("workspaces", workspaces::identity),
 ];
+
+fn marked_identity(tab: &Value) -> Option<Value> {
+    let field = |name| tab.get(name).filter(|v| v.is_string()).cloned();
+    Some(Value::Array(vec![field("endpoint")?, field("window")?]))
+}
 
 fn pin_identity(tab: &Value) -> Option<Value> {
     let field = |name| {
@@ -2597,10 +2605,35 @@ mod tests {
     }
 
     #[test]
+    fn highlighted_tabs_merge_as_a_set_and_load_without_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let tab = |window: &str| MarkedTab {
+            endpoint: E1.into(),
+            session: "work".into(),
+            window: window.into(),
+        };
+        two_hosts().save(&path).unwrap();
+        assert!(on_disk(&path).get("highlighted_tabs").is_none());
+        let mut a = Settings::load(&path).unwrap();
+        let mut b = Settings::load(&path).unwrap();
+        a.highlighted_tabs.push(tab("x"));
+        a.save_merged(&path).unwrap();
+        b.highlighted_tabs.push(tab("y"));
+        b.save_merged(&path).unwrap();
+        let mut both = Settings::load(&path).unwrap().highlighted_tabs;
+        both.sort_by(|p, q| p.window.cmp(&q.window));
+        assert_eq!(both, [tab("x"), tab("y")], "a set: order is not kept");
+        a.highlighted_tabs.clear();
+        a.save_merged(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().highlighted_tabs, [tab("y")]);
+    }
+
+    #[test]
     fn muted_tabs_merge_as_a_set() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workspace.json");
-        let tab = |window: &str| MutedTab {
+        let tab = |window: &str| MarkedTab {
             endpoint: E1.into(),
             session: "work".into(),
             window: window.into(),

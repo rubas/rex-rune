@@ -126,6 +126,23 @@ pub struct ListInks {
     pub line: u32,
     /// The scroll thumb: the sidebar mixed toward `INK` until 3:1.
     pub thumb: u32,
+    /// A highlighted row's fills and inks.
+    pub highlighted: HighlightInks,
+}
+
+/// A highlighted row: `ACCENT` laid over the sidebar at rest, a step stronger under the pointer
+/// and on screen, and the inks of the row on screen, each moved on where it would miss its
+/// floor on those fills. The other rows' inks stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HighlightInks {
+    pub fill: u32,
+    pub hover: u32,
+    pub on: u32,
+    pub ink: u32,
+    pub ask: u32,
+    /// What it says, its jump number and its icons.
+    pub grey: u32,
+    pub amber: u32,
 }
 
 impl ListInks {
@@ -146,6 +163,13 @@ impl ListInks {
         };
         let on = over(ink, rail, on_screen);
         let hovered = over(ink, rail, hover);
+        // A highlighted row's `ACCENT` fill: a step stronger under the pointer and on screen.
+        let [highlight, highlight_hover, highlight_on] = if dark {
+            [0.16, 0.21, 0.27]
+        } else {
+            [0.14, 0.19, 0.25]
+        }
+        .map(|a| over(spec.accent, rail, a));
         // Each step of contrast on the sidebar, then moved away from every fill it meets until
         // it holds 4.5:1 there too: the one that went furthest holds them all. Where none does,
         // on a mid-grey sidebar, black or white, as far from it as a colour goes.
@@ -167,27 +191,66 @@ impl ListInks {
                 .unwrap_or(ink)
         };
         let muted = step(muted);
+        let fills = [highlight, highlight_hover, highlight_on];
+        // A highlighted row's text only meets its fills, so where nothing holds there, black
+        // or white, whichever stands furthest from all of them.
+        let held_lit = |color: u32| {
+            let worst = |c: u32| {
+                fills
+                    .map(|f| contrast(c, f))
+                    .into_iter()
+                    .fold(f32::MAX, f32::min)
+            };
+            fills
+                .iter()
+                .map(|&g| deepen(color, None, g, 4.5))
+                .chain([color])
+                .max_by(|&a, &b| contrast(a, rail).total_cmp(&contrast(b, rail)))
+                .filter(|&c| worst(c) >= 4.5)
+                .unwrap_or_else(|| {
+                    if worst(0xffffff) >= worst(0) {
+                        0xffffff
+                    } else {
+                        0
+                    }
+                })
+        };
+        let ink_lit = held(lift(ink, None, rail, ink_step), &rows);
+        let ask_lit = held(lift(ink, None, rail, ask), &rows);
+        let grey_lit = held(step(grey), &rows);
         let amber = held(
             lift(spec.own_warning, Some(AMBER_CHROMA), rail, amber),
             &[hovered],
         );
+        let amber_on = deepen(amber, None, on, AMBER_ON);
         Self {
             rail,
             on_screen,
             hover,
-            ink: held(lift(ink, None, rail, ink_step), &rows),
-            ask: held(lift(ink, None, rail, ask), &rows),
-            grey: held(step(grey), &rows),
+            ink: ink_lit,
+            ask: ask_lit,
+            grey: grey_lit,
             sec: held(step(sec), &[hovered]),
             label: held(step(label), &[]),
             muted,
             count: held(muted, &[hovered]),
             amber,
             // On the row on screen a step further, as the rest of what waits stands there.
-            amber_on: deepen(amber, None, on, AMBER_ON),
+            amber_on,
             guide: over(ink, rail, guide),
             line: over(ink, rail, line),
             thumb: toward(3.),
+            highlighted: HighlightInks {
+                fill: highlight,
+                hover: highlight_hover,
+                on: highlight_on,
+                ink: held_lit(ink_lit),
+                ask: held_lit(ask_lit),
+                grey: held_lit(grey_lit),
+                amber: fills
+                    .into_iter()
+                    .fold(amber_on, |amber, fill| deepen(amber, None, fill, AMBER_ON)),
+            },
         }
     }
 }
@@ -940,7 +1003,13 @@ mod tests {
         let hover = over(ink, rail, l.hover);
         assert_eq!(l.rail, rail, "{name}: the list's sidebar");
         let every = [rail, on, hover];
+        let h = l.highlighted;
+        let lit = [h.fill, h.hover, h.on];
         for (what, color, floor, grounds) in [
+            ("highlighted ink", h.ink, 4.5, &lit[..]),
+            ("the highlighted grey", h.grey, 4.5, &lit[..]),
+            ("a highlighted question", h.ask, 4.5, &lit[..]),
+            ("highlighted amber", h.amber, 4.5, &lit[..]),
             ("ink", l.ink, 4.5, &every[..]),
             ("the grey", l.grey, 4.5, &every[..]),
             ("a question", l.ask, 4.5, &every[..]),
@@ -972,6 +1041,12 @@ mod tests {
             (1.04..=1.45).contains(&c),
             "{name}: the row on screen at {c}:1"
         );
+        // A highlight stands apart from the sidebar at rest, and a step further on screen.
+        let fills = lit.map(|f| contrast(f, rail));
+        assert!(
+            fills.is_sorted() && fills[0] >= 1.04,
+            "{name}: the highlights {fills:?}"
+        );
         // The guide a step over the lines, both quieter than any text.
         let lines = [l.line, l.guide].map(|c| contrast(c, rail));
         assert!(
@@ -985,16 +1060,47 @@ mod tests {
     #[test]
     fn the_list_holds_its_floors_on_custom_themes() {
         use rex_rune::chrome_theme::derive::{Appearance, ChromeOverrides, derive_from_seed};
-        for (name, appearance, ground, sidebar, ink) in [
-            ("mid grey", Appearance::Dark, 0x717171, 0x707070, 0xffffff),
-            ("pale", Appearance::Light, 0xfafafa, 0xf0f0f0, 0x111111),
-            ("deep blue", Appearance::Dark, 0x0b1020, 0x141a2e, 0xc8d0e0),
+        for (name, appearance, ground, sidebar, ink, accent) in [
+            (
+                "mid grey",
+                Appearance::Dark,
+                0x717171,
+                0x707070,
+                0xffffff,
+                None,
+            ),
+            // Its highlights turn dark text to hold.
+            (
+                "mid grey, white accent",
+                Appearance::Dark,
+                0x717171,
+                0x707070,
+                0xffffff,
+                Some(0xffffff),
+            ),
+            (
+                "pale",
+                Appearance::Light,
+                0xfafafa,
+                0xf0f0f0,
+                0x111111,
+                None,
+            ),
+            (
+                "deep blue",
+                Appearance::Dark,
+                0x0b1020,
+                0x141a2e,
+                0xc8d0e0,
+                None,
+            ),
         ] {
             let spec = derive_from_seed(&ChromeOverrides {
                 appearance: Some(appearance),
                 ground: Some(ground),
                 sidebar: Some(sidebar),
                 ink: Some(ink),
+                accent,
                 ..ChromeOverrides::default()
             });
             let p = Palette::new(spec);

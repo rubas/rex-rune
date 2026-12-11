@@ -735,6 +735,8 @@ impl Workspace {
                 LayoutDrop::MoveWindow(p)
             }
             (Item::Tab(_, _, session, id), Cue::Transfer { session: to, .. }) => {
+                self.moving_tabs
+                    .insert((self.hosts[host].id, id.clone()), session.clone());
                 LayoutDrop::TransferWindow(session::TransferWindow::new(session, id, to))
             }
             (Item::Session(_, id) | Item::Switcher(_, id), Cue::Insert { before, .. }) => {

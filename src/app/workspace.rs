@@ -232,6 +232,10 @@ pub struct Workspace {
     pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
     /// The agents whose helpers the person listed under them in the list by state.
     pub helpers_open: std::collections::HashSet<(HostId, String)>,
+    /// Tabs this client moved to another session, with the session they left, until another
+    /// session's layout lists them: the source's layout arrives before the destination's, and a
+    /// mark must not take that gap for a close.
+    pub moving_tabs: HashMap<(HostId, String), String>,
     pub activity_epochs: HashMap<HostId, u64>,
     pub notifier: Option<Notifier>,
     pub sounds: super::sounds::Sounds,
@@ -485,6 +489,7 @@ impl Workspace {
             running_hold_ends: None,
             screen_terminal: None,
             helpers_open: Default::default(),
+            moving_tabs: HashMap::new(),
             activity_epochs: HashMap::new(),
             notifier: None,
             sounds: Default::default(),
@@ -3364,6 +3369,15 @@ impl Workspace {
                         .first()
                         .is_none_or(|s| s.trim().is_empty())
                         .then(|| super::slots::workspaces::BLANK_NAME.to_owned())
+                } else if matches!(form, Form::RenameWindow(_))
+                    && self
+                        .panel
+                        .as_ref()
+                        .is_some_and(|p| values.first() == Some(&p.tab_name))
+                {
+                    // Untouched, even empty for a tab that follows its program's title: Save
+                    // keeps the name and only sets the highlight.
+                    None
                 } else if values.first().is_none_or(|s| s.is_empty()) {
                     Some("Enter a name".to_owned())
                 } else if let Form::AddSsh(index) = form {
@@ -3466,6 +3480,8 @@ impl Workspace {
                     return;
                 }
                 let save_shared = self.panel.as_ref().is_some_and(|p| p.save_shared);
+                let highlight = self.panel.as_ref().is_some_and(|p| p.highlight);
+                let opened_name = self.panel.as_ref().map(|p| p.tab_name.clone());
                 let target = self.panel.as_ref().and_then(|p| p.target.clone());
                 let tab = self.panel.as_ref().and_then(|p| p.tab.clone());
                 let back = self.settings_back();
@@ -3503,7 +3519,14 @@ impl Workspace {
                         self.rename_workspace(&id, &values[0]);
                     }
                     Form::RenameWindow(id) => match tab {
-                        Some(tab) => self.set_tab_label(&tab, &values[0]),
+                        Some(tab) => {
+                            if opened_name.as_ref() != Some(&values[0]) {
+                                self.set_tab_label(&tab, &values[0]);
+                            }
+                            if self.terminal_list() {
+                                self.set_tab_highlighted(&tab, highlight);
+                            }
+                        }
                         None => self.request(
                             "session.set_window_label",
                             json!({"window_id":id,"label":values[0]}),

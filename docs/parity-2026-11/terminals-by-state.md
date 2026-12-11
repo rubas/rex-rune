@@ -270,9 +270,16 @@ In every palette a soft title sits between its details and an `INK` title.
   rows; `layout_drop_tests.rs`: the session made once with
   only its label for two queued moves, then both transfers, only on the captured epoch and
   API 22. The event-order property test runs with a background session on one host.
+- Highlights: `a_highlighted_terminal_stands_out_where_it_is` (a double-click opens the rename
+  form, its switch highlights on Save, nothing moves, numbers stay, what waits stays in Needs
+  you, only highlighted rows and the row on screen have a fill, a relaunch keeps them,
+  `client.tab.highlight` toggles the terminal on screen, unbound and local) and
+  `a_highlight_lasts_until_its_terminal_closes` (closes, ended sessions, offline hosts and a
+  move this client made); `list_holds_its_floors` holds the inks on the highlight's fills.
 - Captures `terminal_list_draw` (the list, Background unfolded, a tab's menu, Find a
-  terminal open and filtered, and the Sidebar position) and `tab_position_settings_draw`, run individually with
-  `REX_TEST_SNAP_DIR`.
+  terminal open and filtered, and the Sidebar position), `highlighted_terminals_draw` (dark,
+  light, 200 pt, overflowing and the rename form) and `tab_position_settings_draw`, run
+  individually with `REX_TEST_SNAP_DIR`.
 - An aarch64 release build against scratch Rex servers, one per machine, whose made-up
   programs report their state and their `rex-rune/` facts as OSC 7501, captured at 2x in six
   scenes (a normal day, a busy day that scrolls, Running open, a 200 pt sidebar, a helper on
@@ -286,9 +293,10 @@ In every palette a soft title sits between its details and an `INK` title.
 ## Gaps
 
 - A machine's + creates a session, since Rex has no terminal outside a session.
-- A move, like a drop, forgets on this client what it knew only for the tab's old place: its
-  mute (`sync_tabs` reads the tab gone from its session as closed) and its panes' progress
-  bars, which only a new report brings back.
+- A move forgets on this client what it knew only for the tab's old place: its panes' progress
+  bars, which only a new report brings back. A mute or a highlight follows the tab, except
+  when another client moves it and this client reads the source's layout before the
+  destination's, which it then takes for a close.
 - Machines doesn't scroll on its own: a dozen hosts in a window near its 480 pt minimum leave
   the list little room above them. Ctrl K still reaches every terminal.
 - A progress report that a program made before Rex Rune connected isn't read back, so a

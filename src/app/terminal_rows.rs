@@ -210,6 +210,7 @@ mod tests {
                 bell: false,
                 shown: true,
                 muted: false,
+                highlighted: false,
                 background: false,
                 word: None,
                 section: Section::Done,

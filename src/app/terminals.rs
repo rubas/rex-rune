@@ -187,6 +187,8 @@ pub struct Terminal {
     /// It shows its activity: Activity in tabs is on and it isn't muted.
     pub shown: bool,
     pub muted: bool,
+    /// The person highlighted it: it stays in its section and place, and stands out there.
+    pub highlighted: bool,
     /// Its session is labelled [`BACKGROUND`].
     pub background: bool,
     /// The word its tab shows after its name, and its colour ([`tab_word`]).
@@ -315,6 +317,7 @@ impl Workspace {
                     bell,
                     shown,
                     muted: self.tab_muted(index, id),
+                    highlighted: self.tab_highlighted(index, id),
                     background: session.label == BACKGROUND,
                     section: Section::Idle,
                 };

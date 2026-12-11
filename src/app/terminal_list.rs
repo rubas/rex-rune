@@ -469,16 +469,24 @@ struct Inks {
     jump_weight: f32,
 }
 
-fn inks(section: Section, on_screen: bool) -> Inks {
+fn inks(section: Section, on_screen: bool, highlighted: bool) -> Inks {
     let l = list_inks();
+    let h = l.highlighted;
+    // A highlighted row stands lifted, in the inks of the row on screen held on its fills.
+    let (ink, ask, grey, amber_on) = if highlighted {
+        (h.ink, h.ask, h.grey, h.amber)
+    } else {
+        (l.ink, l.ask, l.grey, l.amber_on)
+    };
+    let on_screen = on_screen || highlighted;
     let lift = |rest: u32, lit: u32| if on_screen { (lit, lit) } else { (rest, lit) };
-    let count = if on_screen { l.grey } else { l.count };
+    let count = if on_screen { grey } else { l.count };
     match section {
         Section::NeedsYou => {
-            let amber = if on_screen { l.amber_on } else { l.amber };
+            let amber = if on_screen { amber_on } else { l.amber };
             Inks {
                 title: (amber, amber),
-                said: (l.ask, l.ask),
+                said: (ask, ask),
                 count,
                 jump: (amber, amber),
                 weight: SEMIBOLD,
@@ -486,18 +494,18 @@ fn inks(section: Section, on_screen: bool) -> Inks {
             }
         }
         Section::Done | Section::Idle => Inks {
-            title: (l.ink, l.ink),
-            said: (l.grey, l.grey),
+            title: (ink, ink),
+            said: (grey, grey),
             count,
-            jump: lift(l.muted, l.grey),
+            jump: lift(l.muted, grey),
             weight: MEDIUM,
             jump_weight: REGULAR,
         },
         Section::Paused | Section::Running | Section::Background => Inks {
-            title: lift(l.muted, l.ink),
-            said: lift(l.muted, l.grey),
+            title: lift(l.muted, ink),
+            said: lift(l.muted, grey),
             count,
-            jump: lift(l.muted, l.grey),
+            jump: lift(l.muted, grey),
             weight: REGULAR,
             jump_weight: REGULAR,
         },
@@ -522,7 +530,14 @@ fn terminal_row(
     let config = &s.settings.hosts[host];
     let machine = config.label.as_str();
     let said = says(t);
-    let c = inks(place.section, place.on_screen);
+    // A highlighted row stands in the inks of the row on screen, on its own fill, where its
+    // icons take the grey.
+    let c = inks(place.section, place.on_screen, t.highlighted);
+    let icon = if t.highlighted {
+        l.highlighted.grey
+    } else {
+        l.muted
+    };
     let title_style = title_style(c.weight);
     // The text's room: the box less its padding and its step in.
     let step = STEP * f32::from(place.level);
@@ -598,7 +613,7 @@ fn terminal_row(
                 .help("Muted: no activity word or notifications from this tab")
                 .pl(MUTED_GAP)
                 .center_y()
-                .child(glyph(&BELL_OFF, ICON, rgb(l.muted))),
+                .child(glyph(&BELL_OFF, ICON, rgb(icon))),
         );
     }
     // The title keeps its even lines; the icon and the number stay on the right edge, the
@@ -619,7 +634,7 @@ fn terminal_row(
         .items_start()
         .child(col().grow(1.).shrink().min_w(0.).child(name))
         .child(
-            glyph(lucide::machine(config.icon.as_deref()), ICON, rgb(l.muted))
+            glyph(lucide::machine(config.icon.as_deref()), ICON, rgb(icon))
                 .key(format!("terminal-machine:{id}"))
                 .help(machine.to_owned())
                 .ml(ICON_BEFORE)
@@ -635,10 +650,11 @@ fn terminal_row(
         .key(format!("terminal:{host}:{}:{}", t.session, t.window))
         .role("tab")
         .focus_selected(place.on_screen)
-        .label(if t.muted {
-            format!("{label} · Muted")
-        } else {
-            label
+        .label(match (t.highlighted, t.muted) {
+            (true, true) => format!("{label} · Highlighted · Muted"),
+            (true, false) => format!("{label} · Highlighted"),
+            (false, true) => format!("{label} · Muted"),
+            (false, false) => label,
         })
         .h(height)
         .ml(BOX - INSET + step)
@@ -682,14 +698,16 @@ fn terminal_row(
     }
     // The row on screen keeps its fill under the pointer. Every row stays a hover group, so a
     // row that comes on screen or leaves it under the pointer keeps the pointer's lift while
-    // its fill and inks spring, instead of dropping to rest for a frame.
-    let lift = ink_fill(if place.on_screen {
-        l.on_screen
-    } else {
-        l.hover
-    });
-    if place.on_screen {
-        row = row.fill(lift);
+    // its fill and inks spring, instead of dropping to rest for a frame. A highlighted row
+    // keeps `ACCENT`'s fill, a step stronger under the pointer and on screen.
+    let (rest, lift) = match (t.highlighted, place.on_screen) {
+        (true, true) => (Some(rgb(l.highlighted.on)), rgb(l.highlighted.on)),
+        (true, false) => (Some(rgb(l.highlighted.fill)), rgb(l.highlighted.hover)),
+        (false, true) => (Some(ink_fill(l.on_screen)), ink_fill(l.on_screen)),
+        (false, false) => (None, ink_fill(l.hover)),
+    };
+    if let Some(rest) = rest {
+        row = row.fill(rest);
     }
     row = row.hover_fill(lift).hover_group_pointer();
     if entry.delegate {

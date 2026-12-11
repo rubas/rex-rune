@@ -10,6 +10,9 @@ use rex_rune::settings::NoticePosition;
 use rune::{Cursor, El, Tx, col, el, row, text};
 use rune_kit::{Switch, TextField};
 
+/// The rename form's switch, which marks a tab in the list by state.
+const HIGHLIGHT: &str = "Highlight in the sidebar";
+
 fn modal(s: &Workspace, viewport: [f32; 2], body: El) -> El {
     let panel = col()
         .w(520f32.min(viewport[0] * 0.9))
@@ -212,6 +215,29 @@ fn form(s: &Workspace, form: &Form) -> El {
             .font(ui(12.))
             .color(rgb(muted()))
             .wrap(),
+        );
+    }
+    // In the list by state, the tab can stand out where it is.
+    if matches!(form, Form::RenameWindow(_)) && s.terminal_list() {
+        body = body.child(
+            row()
+                .key("highlight-tab-row")
+                .w_full()
+                .center_y()
+                .gap(12.)
+                .child(text(HIGHLIGHT).font(ui(13.)).color(rgb(ink())).grow(1.))
+                .child(
+                    Switch::new(panel.highlight)
+                        .label(HIGHLIGHT)
+                        .hide_label()
+                        .on_toggle(|s: &mut Workspace| {
+                            if let Some(panel) = &mut s.panel {
+                                panel.highlight = !panel.highlight;
+                            }
+                        })
+                        .build(k)
+                        .key("highlight-tab"),
+                ),
         );
     }
     let primary = if matches!(form, Form::AddHost | Form::Discovered(_) | Form::AddSsh(_)) {

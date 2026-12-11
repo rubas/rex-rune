@@ -145,7 +145,7 @@ fn inventory_states_priority_words_and_host_session_identity() {
     }
     ws.hosts[1].model.connected = false;
     assert_eq!(label(&ws).as_deref(), Some("1 needs you"));
-    ws.settings.muted_tabs.push(rex_rune::settings::MutedTab {
+    ws.settings.muted_tabs.push(rex_rune::settings::MarkedTab {
         endpoint: ws.settings.hosts[0].endpoint.clone(),
         session: "s".into(),
         window: "blocked".into(),

@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 pub const SEARCH: &str = "client.search";
 pub const SELECT_SESSION: &str = "session.select";
 pub const MUTE_TAB: &str = "client.tab.mute";
+/// Highlights the tab on screen in the list by state, or stops.
+pub const HIGHLIGHT_TAB: &str = "client.tab.highlight";
 pub const OPEN_URL: &str = "client.url.open";
 pub const NEXT_GLOBAL: &str = "client.tab.next_global";
 pub const PREVIOUS_GLOBAL: &str = "client.tab.previous_global";
@@ -99,6 +101,7 @@ enum Handler {
     FindPrevious,
     MoveTab,
     MuteTab,
+    HighlightTab,
     CloseOtherTabs,
     FocusNextPane,
     FocusPreviousPane,
@@ -205,6 +208,7 @@ specs! {
     super::find::PREVIOUS => FindPrevious,
     "client.tab.move" => MoveTab,
     MUTE_TAB => MuteTab,
+    HIGHLIGHT_TAB => HighlightTab,
     "client.tab.close_others" => CloseOtherTabs,
     super::splits::FOCUS_NEXT => FocusNextPane,
     super::splits::FOCUS_PREVIOUS => FocusPreviousPane,
@@ -340,6 +344,7 @@ impl Spec {
             CloseTab | CloseOtherTabs => Remote::Never("Use rex window close instead."),
             MoveTab => Remote::Never("Use rex window move instead."),
             MuteTab => Remote::TabState,
+            HighlightTab => Remote::Never("Only the person at this computer highlights tabs."),
             RenameTab => Remote::Never("Use rex window rename instead."),
             RenameSession => Remote::Never("Use rex session rename instead."),
             InsertPath | GoToDirectory => Remote::Never(
@@ -587,6 +592,7 @@ impl Spec {
             Handler::FindPrevious => "Find previous",
             Handler::MoveTab => "Move tab",
             Handler::MuteTab => "Mute or unmute tab",
+            Handler::HighlightTab => "Highlight or unhighlight tab",
             Handler::CloseOtherTabs => "Close other tabs",
             Handler::FocusNextPane => "Focus next pane",
             Handler::FocusPreviousPane => "Focus previous pane",
@@ -668,6 +674,7 @@ impl Spec {
             | Handler::UndoClose
             | Handler::MoveTab
             | Handler::MuteTab
+            | Handler::HighlightTab
             | Handler::CloseOtherTabs
             | Handler::CloseSession => "Create and close",
             Handler::Split
@@ -1111,6 +1118,15 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                     .as_bool()
                     .unwrap_or_else(|| !s.tab_muted(target.host, &target.window));
                 s.set_tab_muted(&target, muted);
+            }
+        }
+        Handler::HighlightTab if !s.terminal_list() => {
+            s.inform(super::tabs::HIGHLIGHT_ELSEWHERE);
+        }
+        Handler::HighlightTab => {
+            if let Some(target) = s.active_tab() {
+                let on = !s.tab_highlighted(target.host, &target.window);
+                s.set_tab_highlighted(&target, on);
             }
         }
         Handler::MoveTab | Handler::CloseOtherTabs => {
