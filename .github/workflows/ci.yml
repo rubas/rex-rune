@@ -1,14 +1,18 @@
 name: CI
 
-# Every pull request and every push to master, on the three platforms the client builds
-# for plus the x86_64-linux and aarch64-linux Nix flake checks. Linux is the released
-# platform and runs everything. macOS builds the app and runs the tests. Windows builds the
-# probes and app and runs the full unit/headless suite. Native Windows UI and server
-# attachment are not tested (docs/plans/cross-platform.md). Pushes to master of
+# Every pull request into master or terminal-sidebar and every push to master. A pull request
+# runs Linux, the released platform, which runs everything, and the x86_64-linux Nix package
+# build. Pushes and manual runs also run the Nix flake checks on x86_64-linux and
+# aarch64-linux, macOS, which builds the app and runs the tests, and Windows, which builds the
+# probes and app and runs the full unit/headless suite. A pull request between other branches
+# gets no run: its head is a branch that is tested when it is pushed or merged, or a manual run
+# on its branch tests it. Native Windows UI and server attachment are not tested
+# (docs/plans/cross-platform.md). Pushes to master of
 # shuv1337/rex-rune also push the final ./result Nix outputs to the rex-rune Cachix cache
 # (docs/nix.md); a fork has no token for that cache.
 on:
   pull_request:
+    branches: [master, terminal-sidebar]
   push:
     branches: [master]
   workflow_dispatch:
@@ -136,12 +140,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            system: x86_64-linux
-          - runner: ubuntu-24.04-arm
-            system: aarch64-linux
-    runs-on: ${{ matrix.runner }}
+        system: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64-linux"]' || '["x86_64-linux", "aarch64-linux"]') }}
+    runs-on: ${{ matrix.system == 'aarch64-linux' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,7 +163,18 @@ jobs:
           test -x "$cachix_bin"
           "$cachix_bin" --version
       - name: Build and check the package
+        if: github.event_name != 'pull_request'
         run: nix build --print-build-logs .#checks.${{ matrix.system }}.rex-rune
+      # The package's check phase rebuilds everything in release mode for Clippy and the tests,
+      # which the Linux job already runs on a pull request, so a pull request builds the package
+      # without it. Pushes and manual runs keep the full check.
+      - name: Build the package
+        if: github.event_name == 'pull_request'
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          nix build --print-build-logs --impure --expr \
+            "(builtins.getFlake \"git+file://$PWD\").packages.$SYSTEM.rex-rune.overrideAttrs { doCheck = false; }"
       - name: Check packaged binaries
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
@@ -238,6 +249,7 @@ jobs:
 
   macos:
     name: macOS
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -287,6 +299,7 @@ jobs:
 
   windows:
     name: Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:

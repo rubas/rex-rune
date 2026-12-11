@@ -1,6 +1,6 @@
 # Linux Nix packaging
 
-The flake exposes `packages.<system>.rex-rune` (also `default`), a development shell, a formatter and a package check for `x86_64-linux` and `aarch64-linux`. CI builds both the `x86_64-linux` and `aarch64-linux` flake checks on pull requests and pushes to `master`, publishes the final package outputs to the `rex-rune` [binary cache](#binary-cache-cachix) on `master`, and pins tagged releases there.
+The flake exposes `packages.<system>.rex-rune` (also `default`), a development shell, a formatter and a package check for `x86_64-linux` and `aarch64-linux`. CI builds the `x86_64-linux` package without its check phase on pull requests, runs both the `x86_64-linux` and `aarch64-linux` flake checks on pushes, publishes the final package outputs to the `rex-rune` [binary cache](#binary-cache-cachix) on `master`, and pins tagged releases there.
 
 From a checkout:
 
