@@ -161,6 +161,24 @@ impl Workspace {
         self.activity_times.extend(next);
     }
 
+    /// How long tab `window` has been in `state`: its own clock while that is the state it
+    /// follows, else the oldest age its records in that state know ([`tab_age`]).
+    pub(super) fn tab_clock(
+        &self,
+        index: usize,
+        session: &str,
+        window: &str,
+        state: ProgramState,
+        now: Instant,
+    ) -> Option<Age> {
+        let host = &self.hosts[index];
+        self.activity_times
+            .get(&(host.id, window.to_owned()))
+            .filter(|t| t.epoch == host.model.activity_epoch && t.state == state)
+            .map(|t| t.age)
+            .unwrap_or_else(|| tab_age(&host.model, session, window, state, now))
+    }
+
     /// Returns a redraw and its next wake delay. No activity tracking, selection reveal,
     /// host command or scroll command belongs on this path.
     pub(super) fn refresh_activity_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
@@ -340,15 +358,7 @@ impl Workspace {
                     } else {
                         activity.state
                     };
-                    self.activity_times
-                        .get(&(self.hosts[index].id, id.to_owned()))
-                        .filter(|t| {
-                            t.epoch == self.hosts[index].model.activity_epoch && t.state == state
-                        })
-                        .map(|t| t.age)
-                        .unwrap_or_else(|| {
-                            tab_age(&self.hosts[index].model, session, id, state, now)
-                        })
+                    self.tab_clock(index, session, id, state, now)
                         .map(|age| elapsed(age, state, now))
                 },
             });

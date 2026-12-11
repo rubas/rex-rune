@@ -1,13 +1,39 @@
-//! One pass of old program status, after selected-session restoration. Layout reads use
-//! Prefetch's detached slot; the host loop shares its pace and never runs both slots at once.
+//! One pass, after selected-session restoration, over what a new connection has not been
+//! told about each terminal: its program status for every session first, since that is what
+//! can need the person, then its title and foreground process, which name it and say what
+//! runs in which folder. Afterwards live `block_event`s keep all of it current for every
+//! session, attached or not. Layout reads use Prefetch's detached slot; the host loop shares
+//! its pace and never runs both slots at once.
 use super::{Client, ControlState, Shared, activity, view_blocks};
+use rexrs::api::{BlockMethod, terminal};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 pub(super) enum Work {
     View(String),
-    Status(String, String),
+    Read(String, String, Kind),
+}
+
+/// A read of one terminal. The selected session's reads ask for the same three, and a
+/// connection asks each of a pane's reads once, whichever of the two asks first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Kind {
+    Status,
+    Title,
+    Process,
+}
+
+impl Kind {
+    pub(super) const ALL: [Self; 3] = [Self::Status, Self::Title, Self::Process];
+
+    pub(super) fn method(self) -> &'static str {
+        match self {
+            Self::Status => terminal::ProgramStatus::NAME,
+            Self::Title => terminal::Title::NAME,
+            Self::Process => terminal::Process::NAME,
+        }
+    }
 }
 
 /// Scan the current inventory, not a frozen startup queue: new sessions and panes join in
@@ -22,20 +48,37 @@ pub(super) fn next(shared: &Shared, state: &ControlState) -> Option<Work> {
     }) {
         return Some(Work::View(id.clone()));
     }
+    // Names wait until every session's status has been asked for.
+    let mut name = None;
     for session in &model.sessions {
         let id = &session.session_id;
         if let Some(view) = model.views.get(id) {
-            if let Some(block) = view_blocks(view).find(|b| !state.status_queried.contains(b)) {
-                return Some(Work::Status(id.clone(), block));
+            for block in view_blocks(view) {
+                if !state.asked(Kind::Status, &block) {
+                    return Some(Work::Read(id.clone(), block, Kind::Status));
+                }
+                if name.is_none()
+                    && let Some(kind) = [Kind::Title, Kind::Process]
+                        .into_iter()
+                        .find(|kind| !state.asked(*kind, &block))
+                {
+                    name = Some(Work::Read(id.clone(), block, kind));
+                }
             }
         } else if !state.viewed.contains(id) {
             return Some(Work::View(id.clone()));
         }
     }
-    None
+    name
 }
 
-pub(super) fn coverage(shared: &Shared, state: &ControlState, reading: bool) {
+/// Whether `work` reads activity, which the Activity list says it is doing until every
+/// layout and status is in. Names are not activity.
+pub(super) fn reads_activity(work: &Work) -> bool {
+    matches!(work, Work::View(_) | Work::Read(_, _, Kind::Status))
+}
+
+pub(super) fn coverage(shared: &Shared, state: &ControlState, reading: bool, naming: bool) {
     let incomplete = {
         let m = shared.model.lock().expect("host model");
         m.sessions.iter().any(|s| match m.views.get(&s.session_id) {
@@ -45,19 +88,66 @@ pub(super) fn coverage(shared: &Shared, state: &ControlState, reading: bool) {
     };
     let changed = {
         let m = shared.model.lock().expect("host model");
-        m.activity_reading != reading || m.activity_incomplete != incomplete
+        m.activity_reading != reading
+            || m.activity_incomplete != incomplete
+            || m.names_reading != naming
     };
     if changed {
         shared.update(|m| {
             m.activity_reading = reading;
             m.activity_incomplete = incomplete;
+            m.names_reading = naming;
         });
     }
 }
 
-/// Take a status read in Rex's order ([`super::report_seq`]): reports newer than the
-/// read stay, and a reply that arrives behind them never brings back what they removed.
+/// Take a read of `kind` in Rex's order ([`super::report_seq`]): reports newer than the
+/// read stay, and a reply that arrives behind them never takes back what they changed. A
+/// failed title or process read leaves the pane as live reports describe it: a name is not
+/// worth a warning or a retry.
 pub(super) fn record(
+    shared: &Shared,
+    state: &mut ControlState,
+    session: &str,
+    block: &str,
+    kind: Kind,
+    reply: Option<rexrs::Reply<Value>>,
+) {
+    let parse = match kind {
+        Kind::Status => return record_status(shared, state, session, block, reply),
+        Kind::Title => activity::parse_title,
+        Kind::Process => activity::parse_process,
+    };
+    let Some(reply) = reply else {
+        return;
+    };
+    let seqs = state.report_seqs.entry(block.into()).or_default();
+    if kind == Kind::Title {
+        if seqs.title(reply.seq) {
+            shared.block_event(session, block.into(), parse(&reply.value));
+        }
+        return;
+    }
+    if !seqs.process(reply.seq) {
+        return;
+    }
+    shared.update(|m| {
+        // A first read of the pane's process learns what was already running: a program
+        // there keeps the progress it reported, and the shell there means it ended.
+        let kept = (!m.foreground.contains_key(block)
+            && !m.programs.contains_key(block)
+            && !activity::shell_in_foreground(&reply.value))
+        .then(|| m.progress.get(block).copied())
+        .flatten();
+        m.apply_block_event(session, block.into(), parse(&reply.value));
+        if let Some(progress) = kept {
+            m.progress.insert(block.into(), progress);
+        }
+    });
+}
+
+/// Take a status read, or its failure (`None`).
+fn record_status(
     shared: &Shared,
     state: &mut ControlState,
     session: &str,
@@ -107,6 +197,16 @@ pub(super) fn record(
 /// starts stay paced, and the host loop's other work still comes first.
 pub(super) const IN_FLIGHT: usize = 3;
 
+/// What a read brought back.
+#[derive(Debug, PartialEq)]
+pub(super) struct Answer {
+    pub session: String,
+    pub block: String,
+    pub kind: Kind,
+    /// The reply; none for an error, a timeout or a lost connection.
+    pub reply: Option<rexrs::Reply<Value>>,
+}
+
 #[derive(Default)]
 pub(super) struct Reader {
     reads: Vec<Read>,
@@ -115,12 +215,23 @@ pub(super) struct Reader {
 struct Read {
     session: String,
     block: String,
+    kind: Kind,
     reply: oneshot::Receiver<String>,
     deadline: std::pin::Pin<Box<tokio::time::Sleep>>,
 }
 impl Reader {
     pub fn in_flight(&self) -> usize {
         self.reads.len()
+    }
+
+    /// Status reads out: activity is still being read while any is.
+    pub fn statuses_in_flight(&self) -> bool {
+        self.reads.iter().any(|read| read.kind == Kind::Status)
+    }
+
+    /// Title or process reads out.
+    pub fn names_in_flight(&self) -> bool {
+        self.reads.iter().any(|read| read.kind != Kind::Status)
     }
 
     pub(super) fn cancel_block(&mut self, block: &str) {
@@ -136,29 +247,42 @@ impl Reader {
         control: &mut Client,
         session: String,
         block: String,
+        kind: Kind,
     ) -> rexrs::Result<()> {
         let reply = control
             .transport()
             .detach(
-                &format!("{}.program_status", activity::TERMINAL),
+                kind.method(),
                 json!({"session_id":session,"block_id":block,"args":{}}),
             )
             .await?;
+        self.track(session, block, kind, reply);
+        Ok(())
+    }
+
+    /// Follow a read that was sent, until it answers or runs out of time.
+    pub(super) fn track(
+        &mut self,
+        session: String,
+        block: String,
+        kind: Kind,
+        reply: oneshot::Receiver<String>,
+    ) {
         self.reads.push(Read {
             session,
             block,
+            kind,
             reply,
             deadline: Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(
                 Instant::now() + Duration::from_secs(8),
             ))),
         });
-        Ok(())
     }
 
     /// The first read to answer or to run out of time. Cancel-safe: a read is taken out
     /// only in the poll that returns it. The control socket keeps receiving in the host
     /// loop meanwhile.
-    pub async fn finished(&mut self) -> (String, String, Option<rexrs::Reply<Value>>) {
+    pub async fn finished(&mut self) -> Answer {
         use std::{future::Future, pin::Pin, task::Poll};
         if self.reads.is_empty() {
             return std::future::pending().await;
@@ -184,7 +308,12 @@ impl Reader {
                 seq: v["seq"].as_u64().unwrap_or_default(),
                 value: v["payload"].take(),
             });
-        (read.session, read.block, reply)
+        Answer {
+            session: read.session,
+            block: read.block,
+            kind: read.kind,
+            reply,
+        }
     }
 }
 
@@ -192,40 +321,57 @@ impl Reader {
 mod tests {
     use super::*;
 
+    fn far() -> std::pin::Pin<Box<tokio::time::Sleep>> {
+        Box::pin(tokio::time::sleep_until(
+            tokio::time::Instant::now() + Duration::from_secs(60),
+        ))
+    }
+
+    fn read(session: &str, block: &str, kind: Kind, reply: oneshot::Receiver<String>) -> Read {
+        Read {
+            session: session.into(),
+            block: block.into(),
+            kind,
+            reply,
+            deadline: far(),
+        }
+    }
+
+    fn of(answer: &Answer) -> (&str, &str, Kind, bool) {
+        (
+            answer.session.as_str(),
+            answer.block.as_str(),
+            answer.kind,
+            answer.reply.is_some(),
+        )
+    }
+
     #[tokio::test]
     async fn a_silent_read_expires_and_a_late_reply_has_no_receiver() {
         let (sender, reply) = oneshot::channel();
         let mut reader = Reader {
             reads: vec![Read {
-                session: "s".into(),
-                block: "b".into(),
-                reply,
                 deadline: Box::pin(tokio::time::sleep_until(tokio::time::Instant::now())),
+                ..read("s", "b", Kind::Title, reply)
             }],
         };
-        assert_eq!(reader.finished().await, ("s".into(), "b".into(), None));
+        assert_eq!(of(&reader.finished().await), ("s", "b", Kind::Title, false));
         assert_eq!(reader.in_flight(), 0);
         assert!(sender.send("late".into()).is_err());
     }
 
     #[tokio::test]
     async fn reads_finish_in_the_order_they_answer_and_each_once() {
-        let far = || {
-            Box::pin(tokio::time::sleep_until(
-                tokio::time::Instant::now() + Duration::from_secs(60),
-            ))
-        };
         let mut senders = Vec::new();
         let mut reader = Reader::default();
-        for block in ["a", "b", "c"] {
+        for (block, kind) in [
+            ("a", Kind::Status),
+            ("b", Kind::Title),
+            ("c", Kind::Process),
+        ] {
             let (sender, reply) = oneshot::channel();
             senders.push(sender);
-            reader.reads.push(Read {
-                session: "s".into(),
-                block: block.into(),
-                reply,
-                deadline: far(),
-            });
+            reader.reads.push(read("s", block, kind, reply));
         }
         // Nothing answered: waiting is cancel-safe and takes nothing out.
         assert!(
@@ -241,48 +387,29 @@ mod tests {
         // The last one sent answers first, then the first; the middle one never does.
         let c = senders.pop().unwrap();
         c.send(answer("c")).unwrap();
-        let (_, block, reply) = reader.finished().await;
-        assert_eq!(block, "c");
-        assert_eq!(reply.unwrap().value["records"][0]["id"], "c");
+        let done = reader.finished().await;
+        assert_eq!(of(&done), ("s", "c", Kind::Process, true));
+        assert_eq!(done.reply.unwrap().value["records"][0]["id"], "c");
         senders.remove(0).send(answer("a")).unwrap();
-        assert_eq!(reader.finished().await.1, "a");
+        assert_eq!(reader.finished().await.block, "a");
         assert_eq!(reader.in_flight(), 1);
+        assert!(!reader.statuses_in_flight());
         drop(senders);
         // Its sender gone (the connection's transport dropped it): a failed read.
-        assert_eq!(reader.finished().await, ("s".into(), "b".into(), None));
+        assert_eq!(of(&reader.finished().await), ("s", "b", Kind::Title, false));
         assert_eq!(reader.in_flight(), 0);
     }
 
     #[tokio::test]
     async fn cancel_block_and_session_drop_receivers_and_free_slots() {
-        let far = || {
-            Box::pin(tokio::time::sleep_until(
-                tokio::time::Instant::now() + Duration::from_secs(60),
-            ))
-        };
         let (tx_a, rx_a) = oneshot::channel();
         let (tx_b, rx_b) = oneshot::channel();
         let (tx_c, rx_c) = oneshot::channel();
         let mut reader = Reader {
             reads: vec![
-                Read {
-                    session: "s1".into(),
-                    block: "b1".into(),
-                    reply: rx_a,
-                    deadline: far(),
-                },
-                Read {
-                    session: "s1".into(),
-                    block: "b2".into(),
-                    reply: rx_b,
-                    deadline: far(),
-                },
-                Read {
-                    session: "s2".into(),
-                    block: "b3".into(),
-                    reply: rx_c,
-                    deadline: far(),
-                },
+                read("s1", "b1", Kind::Status, rx_a),
+                read("s1", "b2", Kind::Title, rx_b),
+                read("s2", "b3", Kind::Status, rx_c),
             ],
         };
         assert_eq!(reader.in_flight(), 3);
@@ -299,9 +426,9 @@ mod tests {
                 .to_string(),
         )
         .unwrap();
-        let (session, block, reply) = reader.finished().await;
-        assert_eq!((session.as_str(), block.as_str()), ("s2", "b3"));
-        assert_eq!(reply.unwrap().value["records"][0]["id"], "ok");
+        let done = reader.finished().await;
+        assert_eq!(of(&done), ("s2", "b3", Kind::Status, true));
+        assert_eq!(done.reply.unwrap().value["records"][0]["id"], "ok");
         assert_eq!(reader.in_flight(), 0);
     }
 }
