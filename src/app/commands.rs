@@ -716,9 +716,9 @@ impl Workspace {
             },
         ]);
         if id.is_some() {
-            let label = if self
-                .active_tab()
-                .is_some_and(|t| self.tab_highlighted(t.host, &t.window))
+            let label = if id
+                .as_deref()
+                .is_some_and(|w| self.tab_highlighted(self.active, w))
             {
                 "Unhighlight tab"
             } else {

@@ -192,6 +192,29 @@ impl ListInks {
         };
         let muted = step(muted);
         let fills = [highlight, highlight_hover, highlight_on];
+        // A highlighted row's text only meets its fills, so where nothing holds there, black
+        // or white, whichever stands furthest from all of them.
+        let held_lit = |color: u32| {
+            let worst = |c: u32| {
+                fills
+                    .map(|f| contrast(c, f))
+                    .into_iter()
+                    .fold(f32::MAX, f32::min)
+            };
+            fills
+                .iter()
+                .map(|&g| deepen(color, None, g, 4.5))
+                .chain([color])
+                .max_by(|&a, &b| contrast(a, rail).total_cmp(&contrast(b, rail)))
+                .filter(|&c| worst(c) >= 4.5)
+                .unwrap_or_else(|| {
+                    if worst(0xffffff) >= worst(0) {
+                        0xffffff
+                    } else {
+                        0
+                    }
+                })
+        };
         let ink_lit = held(lift(ink, None, rail, ink_step), &rows);
         let ask_lit = held(lift(ink, None, rail, ask), &rows);
         let grey_lit = held(step(grey), &rows);
@@ -221,9 +244,9 @@ impl ListInks {
                 fill: highlight,
                 hover: highlight_hover,
                 on: highlight_on,
-                ink: held(ink_lit, &fills),
-                ask: held(ask_lit, &fills),
-                grey: held(grey_lit, &fills),
+                ink: held_lit(ink_lit),
+                ask: held_lit(ask_lit),
+                grey: held_lit(grey_lit),
                 amber: fills
                     .into_iter()
                     .fold(amber_on, |amber, fill| deepen(amber, None, fill, AMBER_ON)),
@@ -1037,16 +1060,47 @@ mod tests {
     #[test]
     fn the_list_holds_its_floors_on_custom_themes() {
         use rex_rune::chrome_theme::derive::{Appearance, ChromeOverrides, derive_from_seed};
-        for (name, appearance, ground, sidebar, ink) in [
-            ("mid grey", Appearance::Dark, 0x717171, 0x707070, 0xffffff),
-            ("pale", Appearance::Light, 0xfafafa, 0xf0f0f0, 0x111111),
-            ("deep blue", Appearance::Dark, 0x0b1020, 0x141a2e, 0xc8d0e0),
+        for (name, appearance, ground, sidebar, ink, accent) in [
+            (
+                "mid grey",
+                Appearance::Dark,
+                0x717171,
+                0x707070,
+                0xffffff,
+                None,
+            ),
+            // Its highlights turn dark text to hold.
+            (
+                "mid grey, white accent",
+                Appearance::Dark,
+                0x717171,
+                0x707070,
+                0xffffff,
+                Some(0xffffff),
+            ),
+            (
+                "pale",
+                Appearance::Light,
+                0xfafafa,
+                0xf0f0f0,
+                0x111111,
+                None,
+            ),
+            (
+                "deep blue",
+                Appearance::Dark,
+                0x0b1020,
+                0x141a2e,
+                0xc8d0e0,
+                None,
+            ),
         ] {
             let spec = derive_from_seed(&ChromeOverrides {
                 appearance: Some(appearance),
                 ground: Some(ground),
                 sidebar: Some(sidebar),
                 ink: Some(ink),
+                accent,
                 ..ChromeOverrides::default()
             });
             let p = Palette::new(spec);

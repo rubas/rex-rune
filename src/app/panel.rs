@@ -580,6 +580,9 @@ pub struct Panel {
     /// For `Form::RenameWindow` while the sidebar lists terminals by state: whether Save
     /// highlights the tab there.
     pub highlight: bool,
+    /// For `Form::RenameWindow`: the name it opened with. Saved unchanged, it isn't sent, so a
+    /// Save that only highlights leaves a rename made elsewhere meanwhile alone.
+    pub tab_name: String,
     /// For `Form::EditHost` / `PanelKind::RemoveHost`: the host's `shared.id` when the panel
     /// opened, so a stale dialog cannot mutate a host whose shared link changed meanwhile.
     pub opened_shared_id: Option<String>,
@@ -622,6 +625,7 @@ impl Panel {
             rename: None,
             save_shared: false,
             highlight: false,
+            tab_name: String::new(),
             opened_shared_id: None,
             text_reads: None,
         }

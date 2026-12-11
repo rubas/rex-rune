@@ -423,16 +423,18 @@ impl Workspace {
     pub(super) fn sync_tabs(&mut self, index: usize, tx: &mut Tx) {
         let id = self.hosts[index].id;
         let model = &self.hosts[index].model;
-        let listed = |window: &str| {
-            model.views.values().any(|v| {
-                v.windows
-                    .iter()
-                    .any(|w| w.window_id.as_deref() == Some(window))
+        // Arrived: another session than the one it left lists it.
+        let arrived = |window: &str, from: &str| {
+            model.views.iter().any(|(session, v)| {
+                session != from
+                    && v.windows
+                        .iter()
+                        .any(|w| w.window_id.as_deref() == Some(window))
             })
         };
         self.moving_tabs
-            .retain(|(host, window)| *host != id || !listed(window));
-        let moving = |window: &str| self.moving_tabs.contains(&(id, window.to_owned()));
+            .retain(|(host, window), from| *host != id || !arrived(window, from));
+        let moving = |window: &str| self.moving_tabs.contains_key(&(id, window.to_owned()));
         let hosts = &self.settings.hosts;
         let endpoint = &hosts[index].endpoint;
         let muted = forget_closed(
@@ -698,8 +700,10 @@ impl Workspace {
                 label: BACKGROUND.into(),
             }
         };
-        self.moving_tabs
-            .insert((self.hosts[target.host].id, target.window.clone()));
+        self.moving_tabs.insert(
+            (self.hosts[target.host].id, target.window.clone()),
+            target.session.clone(),
+        );
         let row = super::terminal_list::Row {
             host: self.hosts[target.host].id,
             session: target.session.clone(),
@@ -775,6 +779,7 @@ impl Workspace {
                 let end = panel.inputs[0].text.len();
                 panel.inputs[0].set_selection(0, end);
                 panel.highlight = highlight;
+                panel.tab_name = name;
                 panel.tab = Some(target);
             }
             TabAction::Mute => {

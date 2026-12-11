@@ -3645,9 +3645,23 @@ fn listed_rows(ws: &Workspace) -> Vec<(Section, Vec<(usize, String)>)> {
 #[test]
 fn a_highlighted_terminal_stands_out_where_it_is() {
     use crate::app::theme::{list_inks, rgb};
-    let (ws, _rx, _base) = by_state();
+    let (ws, rx, _base) = by_state();
     let before = listed_rows(&ws);
     let mut rt = runtime_at(ws, (1024., 1200.));
+    // The one that waits follows its program's title: its form opens empty, and Save still
+    // highlights it.
+    let waiting_window = window_id("third", 0);
+    for w in &mut rt.state.hosts[0]
+        .model
+        .views
+        .get_mut("third")
+        .unwrap()
+        .windows
+    {
+        if w.window_id.as_deref() == Some(&waiting_window) {
+            w.label = None;
+        }
+    }
     settle(&mut rt);
     let jumps = |rt: &Runtime<Workspace>| {
         keys(rt, "terminal-jump:")
@@ -3673,10 +3687,19 @@ fn a_highlighted_terminal_stands_out_where_it_is() {
             "{row}"
         );
         assert!(!panel.highlight && has(&rt, "highlight-tab"));
+        assert_eq!(panel.inputs[0].text.is_empty(), *window == waiting_window);
         click(&mut rt, "highlight-tab");
         click(&mut rt, "save-form");
         settle(&mut rt);
         assert!(rt.state.tab_highlighted(*host, window), "{row}");
+        // The name stayed as it was, so Save asks nothing of the host: a rename made
+        // elsewhere meanwhile stands.
+        let sent = super::requests(&rx[*host]);
+        assert!(
+            sent.iter()
+                .all(|(method, ..)| method != "session.set_window_label"),
+            "{row}: {sent:?}"
+        );
     }
     assert_eq!(listed_rows(&rt.state), before, "no row moved");
     assert_eq!(jumps(&rt), numbers, "every number stayed");
@@ -3810,7 +3833,10 @@ fn a_highlight_lasts_until_its_terminal_closes() {
     // Moved by this client: the source's layout comes first, the destination's after it.
     let moved = window_id("s", 1);
     let id = ws.hosts[0].id;
-    ws.moving_tabs.insert((id, moved.clone()));
+    ws.moving_tabs.insert((id, moved.clone()), "s".into());
+    // The host may answer something else first, its source's layout still listing the tab.
+    ws.sync_tabs(0, &mut tx);
+    assert!(ws.moving_tabs.contains_key(&(id, moved.clone())));
     let tab = take(&mut ws, "s", &moved);
     ws.sync_tabs(0, &mut tx);
     assert!(ws.tab_highlighted(0, &moved), "a move is not a close");
