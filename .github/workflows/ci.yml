@@ -1,15 +1,18 @@
 name: CI
 
-# Every pull request and every push to master or terminal-sidebar, the branch this fork ships
-# from. A pull request runs Linux, the released platform, which runs everything, and the
-# x86_64-linux Nix flake check. Pushes and manual runs also run the aarch64-linux Nix flake
-# check, macOS, which builds the app and runs the tests, and Windows, which builds the probes
-# and app and runs the full unit/headless suite.
+# Every pull request into and every push to master or terminal-sidebar, the branch this fork
+# ships from. A pull request runs Linux, the released platform, which runs everything, and the
+# x86_64-linux Nix package build. Pushes and manual runs also run the Nix flake checks on
+# x86_64-linux and aarch64-linux, macOS, which builds the app and runs the tests, and Windows,
+# which builds the probes and app and runs the full unit/headless suite. A pull request between
+# other branches gets no run: its head is a branch that is tested when it is pushed or merged,
+# or a manual run on its branch tests it.
 # Native Windows UI and server attachment are not tested (docs/plans/cross-platform.md).
 # Pushes to master also push the final ./result Nix outputs to the rex-rune Cachix cache
 # (docs/nix.md).
 on:
   pull_request:
+    branches: [master, terminal-sidebar]
   push:
     branches: [master, terminal-sidebar]
   workflow_dispatch:
