@@ -577,6 +577,9 @@ pub struct Panel {
     pub rename: Option<(SessionTarget, TextEdit)>,
     /// For `Form::AddHost`: whether to save the new host to Rex's shared host list (`hosts.put`).
     pub save_shared: bool,
+    /// For `Form::RenameWindow` while the sidebar lists terminals by state: whether Save
+    /// highlights the tab there.
+    pub highlight: bool,
     /// For `Form::EditHost` / `PanelKind::RemoveHost`: the host's `shared.id` when the panel
     /// opened, so a stale dialog cannot mutate a host whose shared link changed meanwhile.
     pub opened_shared_id: Option<String>,
@@ -618,6 +621,7 @@ impl Panel {
             anchor_to: None,
             rename: None,
             save_shared: false,
+            highlight: false,
             opened_shared_id: None,
             text_reads: None,
         }

@@ -99,7 +99,7 @@ fn sound_uses_existing_visibility_mute_and_kind_rules_but_never_readback_or_work
         match case {
             "working" => state = Working,
             "readback" => live = false,
-            "muted" => ws.settings.muted_tabs.push(rex_rune::settings::MutedTab {
+            "muted" => ws.settings.muted_tabs.push(rex_rune::settings::MarkedTab {
                 endpoint: ws.settings.hosts[0].endpoint.clone(),
                 session: "s".into(),
                 window: "split".into(),

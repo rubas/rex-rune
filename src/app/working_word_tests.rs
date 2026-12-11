@@ -3,7 +3,7 @@
 //! below needs you, Error, Bell or Paused and Done.
 use super::*;
 use rex_rune::connection::activity::{ProgramState, StatusRecord, TerminalProgress};
-use rex_rune::settings::MutedTab;
+use rex_rune::settings::MarkedTab;
 
 /// Session `s` (the one on screen) has tabs `single` and `split`; session `other` has tabs
 /// `build` and `agent`, both out of sight.
@@ -49,7 +49,7 @@ fn working(ws: &mut Workspace, block: &str) {
 }
 
 fn muted_tab(ws: &mut Workspace, session: &str, window: &str) {
-    ws.settings.muted_tabs.push(MutedTab {
+    ws.settings.muted_tabs.push(MarkedTab {
         endpoint: ws.settings.hosts[0].endpoint.clone(),
         session: session.into(),
         window: window.into(),

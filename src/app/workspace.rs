@@ -232,6 +232,9 @@ pub struct Workspace {
     pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
     /// The agents whose helpers the person listed under them in the list by state.
     pub helpers_open: std::collections::HashSet<(HostId, String)>,
+    /// Tabs this client moved to another session, until a layout lists them again: the source's
+    /// layout arrives before the destination's, and a mark must not take that gap for a close.
+    pub moving_tabs: HashSet<(HostId, String)>,
     pub activity_epochs: HashMap<HostId, u64>,
     pub notifier: Option<Notifier>,
     pub sounds: super::sounds::Sounds,
@@ -485,6 +488,7 @@ impl Workspace {
             running_hold_ends: None,
             screen_terminal: None,
             helpers_open: Default::default(),
+            moving_tabs: HashSet::new(),
             activity_epochs: HashMap::new(),
             notifier: None,
             sounds: Default::default(),
@@ -3466,6 +3470,7 @@ impl Workspace {
                     return;
                 }
                 let save_shared = self.panel.as_ref().is_some_and(|p| p.save_shared);
+                let highlight = self.panel.as_ref().is_some_and(|p| p.highlight);
                 let target = self.panel.as_ref().and_then(|p| p.target.clone());
                 let tab = self.panel.as_ref().and_then(|p| p.tab.clone());
                 let back = self.settings_back();
@@ -3503,7 +3508,12 @@ impl Workspace {
                         self.rename_workspace(&id, &values[0]);
                     }
                     Form::RenameWindow(id) => match tab {
-                        Some(tab) => self.set_tab_label(&tab, &values[0]),
+                        Some(tab) => {
+                            self.set_tab_label(&tab, &values[0]);
+                            if self.terminal_list() {
+                                self.set_tab_highlighted(&tab, highlight);
+                            }
+                        }
                         None => self.request(
                             "session.set_window_label",
                             json!({"window_id":id,"label":values[0]}),

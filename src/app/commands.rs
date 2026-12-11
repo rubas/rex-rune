@@ -715,6 +715,23 @@ impl Workspace {
                 }
             },
         ]);
+        if id.is_some() {
+            let label = if self
+                .active_tab()
+                .is_some_and(|t| self.tab_highlighted(t.host, &t.window))
+            {
+                "Unhighlight tab"
+            } else {
+                "Highlight tab"
+            };
+            rows.push(
+                Command::action("tab.highlight", G, label, actions::HIGHLIGHT_TAB)
+                    .keywords("mark stand out")
+                    .blocked_by(
+                        (!self.terminal_list()).then_some(super::tabs::HIGHLIGHT_ELSEWHERE),
+                    ),
+            );
+        }
         if let Some(entries) = self.tab_commands() {
             rows.extend(
                 [

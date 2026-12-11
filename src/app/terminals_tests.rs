@@ -2444,16 +2444,10 @@ fn move_back_remembers_the_last_session_in_front_that_isnt_background() {
     std::fs::remove_file(&ws.settings_path).ok();
 }
 
-/// The list by state with made-up terminals, at 1024x1180 and twice the scale.
-/// Run individually with REX_TEST_SNAP_DIR; real fonts must not leak into parallel tests.
-#[test]
-fn terminal_list_draw() {
-    let Some(mut camera) = super::pane_verb_tests::Camera::new() else {
-        return;
-    };
-    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
-    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
-    let (mut ws, _rx, _base) = by_state();
+/// The made-up terminals the list's pictures show: two machines, each running its third
+/// session's work in the background, their programs' titles and folders.
+fn drawn_terminals() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
+    let (mut ws, rx, _base) = by_state();
     ws.settings.hosts[0].label = "laptop".into();
     ws.settings.hosts[1].label = "build-server".into();
     // Each host runs its third session's work in the background.
@@ -2527,6 +2521,19 @@ fn terminal_list_draw() {
         .insert("third-1-0".into(), TerminalProgress::Paused(Some(40)));
     ws.unseen_done
         .insert((ws.hosts[1].id, window_id("other", 1)));
+    (ws, rx)
+}
+
+/// The list by state with made-up terminals, at 1024x1180 and twice the scale.
+/// Run individually with REX_TEST_SNAP_DIR; real fonts must not leak into parallel tests.
+#[test]
+fn terminal_list_draw() {
+    let Some(mut camera) = super::pane_verb_tests::Camera::new() else {
+        return;
+    };
+    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let (mut ws, _rx) = drawn_terminals();
     let size = (1024., 1180.);
     ws.viewport = [size.0, size.1];
     let mut rt = Runtime::with_text(
@@ -3614,4 +3621,300 @@ fn a_matching_line_opens_no_find_bar_once_the_person_went_elsewhere() {
     assert!(!ws.poll_pending_find(Instant::now(), &mut tx));
     assert!(ws.pending_find.is_none());
     assert_eq!(focus_requests(&rx), Vec::<Value>::new());
+}
+
+/// The list's rows as it shows them: each section, then its rows' hosts and windows.
+fn listed_rows(ws: &Workspace) -> Vec<(Section, Vec<(usize, String)>)> {
+    ws.terminals_by_state(Instant::now())
+        .into_iter()
+        .map(|(section, rows)| {
+            let rows = rows
+                .into_iter()
+                .map(|l| (l.host, l.terminal.window))
+                .collect();
+            (section, rows)
+        })
+        .collect()
+}
+
+/// A double-click on a row opens its rename form, whose switch highlights the terminal on
+/// Save. A highlighted terminal keeps its section, its place and its jump number, one that
+/// waits stays in Needs you, and only the highlighted rows and the row on screen have a fill.
+/// The highlight outlives a relaunch, and Highlight tab in Commands, unbound and only for the
+/// person at this computer, turns it off for the terminal on screen.
+#[test]
+fn a_highlighted_terminal_stands_out_where_it_is() {
+    use crate::app::theme::{list_inks, rgb};
+    let (ws, _rx, _base) = by_state();
+    let before = listed_rows(&ws);
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    let jumps = |rt: &Runtime<Workspace>| {
+        keys(rt, "terminal-jump:")
+            .into_iter()
+            .map(|k| (element_text(rt, &k), k))
+            .collect::<Vec<_>>()
+    };
+    let numbers = jumps(&rt);
+    let waiting = (0, "third", window_id("third", 0));
+    let done = (1, "other", window_id("other", 1));
+    for (host, session, window) in [&waiting, &done] {
+        let row = format!("terminal:{host}:{session}:{window}");
+        let r = super::pane_verb_tests::rect(&rt, &row);
+        let (x, y) = (r[0] + 2., r[1] + r[3] / 2.);
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+        }
+        settle(&mut rt);
+        let panel = rt.state.panel.as_ref().expect("the rename form");
+        assert!(
+            matches!(&panel.kind, PanelKind::Form(Form::RenameWindow(id)) if id == window),
+            "{row}"
+        );
+        assert!(!panel.highlight && has(&rt, "highlight-tab"));
+        click(&mut rt, "highlight-tab");
+        click(&mut rt, "save-form");
+        settle(&mut rt);
+        assert!(rt.state.tab_highlighted(*host, window), "{row}");
+    }
+    assert_eq!(listed_rows(&rt.state), before, "no row moved");
+    assert_eq!(jumps(&rt), numbers, "every number stayed");
+    let waits = rt
+        .state
+        .terminals_by_state(Instant::now())
+        .into_iter()
+        .find(|(section, _)| *section == Section::NeedsYou)
+        .unwrap()
+        .1;
+    assert!(
+        waits
+            .iter()
+            .any(|l| l.terminal.window == waiting.2 && l.terminal.highlighted),
+        "what waits stays in Needs you, highlighted there"
+    );
+    let l = list_inks();
+    let drawn = |rt: &Runtime<Workspace>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    };
+    for (host, session, window) in [&waiting, &done] {
+        let row = format!("terminal:{host}:{session}:{window}");
+        let row = drawn(&rt, &row).unwrap();
+        assert!(
+            [l.highlighted.fill, l.highlighted.on]
+                .map(rgb)
+                .contains(&row.fill),
+            "{:?}: {:?}",
+            row.key,
+            row.fill
+        );
+        // Its amber bar sits inside the fill, clear of the rounded corners.
+        let bar = drawn(&rt, &format!("terminal-highlight:{host}:{window}")).unwrap();
+        assert_eq!(bar.fill, rgb(l.highlighted.amber));
+        let [x, y, w, h] = bar.rect;
+        let [rx, ry, rw, rh] = row.rect;
+        assert!(
+            x > rx && x + w < rx + rw && y > ry && y + h < ry + rh && h > 0.,
+            "{:?}: the bar {:?} in {:?}",
+            row.key,
+            bar.rect,
+            row.rect
+        );
+    }
+    let bars = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("terminal-highlight:"))
+        })
+        .count();
+    assert_eq!(
+        bars, 2,
+        "only the highlights have a bar, not the row on screen"
+    );
+    let lit_rows = lit(&rt);
+    assert_eq!(
+        lit_rows.len(),
+        3,
+        "two highlights and the row on screen: {lit_rows:?}"
+    );
+
+    // A second launch remembers them.
+    let again = super::relaunch(&rt.state);
+    assert!(again.tab_highlighted(0, &waiting.2) && again.tab_highlighted(1, &done.2));
+
+    // Commands offers it for the terminal on screen, without a key, while the sidebar lists
+    // terminals by state.
+    let action = crate::app::actions::HIGHLIGHT_TAB;
+    let spec = crate::app::actions::find(action).unwrap();
+    assert!(matches!(
+        spec.remote(),
+        crate::app::actions::Remote::Never(_)
+    ));
+    assert!(rt.state.shortcut_chords(action, &Value::Null).is_empty());
+    let row = |ws: &Workspace| {
+        ws.commands()
+            .into_iter()
+            .find(|row| row.id == "tab.highlight")
+            .map(|row| row.entry.label)
+    };
+    std::fs::remove_file(&rt.state.settings_path).ok();
+    let (mut ws, _rx, _base) = by_state();
+    let on_screen = ws.active_tab().unwrap();
+    assert_eq!(row(&ws).as_deref(), Some("Highlight tab"));
+    let mut tx = rune::Tx::default();
+    crate::app::actions::run(&mut ws, action, &Value::Null, &mut tx);
+    assert!(ws.tab_highlighted(on_screen.host, &on_screen.window));
+    assert_eq!(row(&ws).as_deref(), Some("Unhighlight tab"));
+    crate::app::actions::run(&mut ws, action, &Value::Null, &mut tx);
+    assert!(!ws.tab_highlighted(on_screen.host, &on_screen.window));
+    // The toolbar's tabs show no highlight, so there the row waits, and the key says why.
+    ws.set_tab_position(TabPosition::Top);
+    let waits = ws
+        .commands()
+        .into_iter()
+        .find(|row| row.id == "tab.highlight")
+        .unwrap();
+    assert!(!waits.entry.enabled);
+    crate::app::actions::run(&mut ws, action, &Value::Null, &mut tx);
+    assert!(!ws.tab_highlighted(on_screen.host, &on_screen.window));
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+/// A highlight lasts until its terminal closes: a layout that no longer lists it, or a session
+/// the connected host no longer lists. Offline, the host's list says nothing. A terminal that
+/// moves to another session keeps it, also in the gap between the source's layout and the
+/// destination's when this client moved it.
+#[test]
+fn a_highlight_lasts_until_its_terminal_closes() {
+    let (mut ws, _rx, _base) = by_state();
+    let mut tx = rune::Tx::default();
+    for (session, i) in [("s", 1), ("other", 1), ("third", 1)] {
+        let target = ws.tab_target(0, session, &window_id(session, i)).unwrap();
+        assert!(ws.set_tab_highlighted(&target, true));
+    }
+    let take = |ws: &mut Workspace, session: &str, window: &str| {
+        let view = ws.hosts[0].model.views.get_mut(session).unwrap();
+        let at = view
+            .windows
+            .iter()
+            .position(|w| w.window_id.as_deref() == Some(window))
+            .unwrap();
+        view.windows.remove(at)
+    };
+    // Moved by this client: the source's layout comes first, the destination's after it.
+    let moved = window_id("s", 1);
+    let id = ws.hosts[0].id;
+    ws.moving_tabs.insert((id, moved.clone()));
+    let tab = take(&mut ws, "s", &moved);
+    ws.sync_tabs(0, &mut tx);
+    assert!(ws.tab_highlighted(0, &moved), "a move is not a close");
+    ws.hosts[0]
+        .model
+        .views
+        .get_mut("other")
+        .unwrap()
+        .windows
+        .push(tab);
+    ws.sync_tabs(0, &mut tx);
+    assert!(ws.tab_highlighted(0, &moved) && ws.moving_tabs.is_empty());
+    // Closed: no layout lists it any more.
+    take(&mut ws, "other", &moved);
+    ws.sync_tabs(0, &mut tx);
+    assert!(!ws.tab_highlighted(0, &moved));
+    assert!(ws.tab_highlighted(0, &window_id("other", 1)));
+    // Offline, nothing ended; connected without its session, the session ended.
+    let third = window_id("third", 1);
+    ws.hosts[0].model.connected = false;
+    ws.hosts[0].model.views.remove("third");
+    ws.hosts[0]
+        .model
+        .sessions
+        .retain(|s| s.session_id != "third");
+    ws.sync_tabs(0, &mut tx);
+    assert!(ws.tab_highlighted(0, &third));
+    ws.hosts[0].model.connected = true;
+    ws.sync_tabs(0, &mut tx);
+    assert!(!ws.tab_highlighted(0, &third));
+    // Host 1's tabs share the windows' IDs; their marks were never these.
+    assert!(!ws.tab_highlighted(1, &window_id("other", 1)));
+    let saved = rex_rune::settings::Settings::load(&ws.settings_path).unwrap();
+    let windows: Vec<_> = saved
+        .highlighted_tabs
+        .iter()
+        .map(|m| m.window.as_str())
+        .collect();
+    assert_eq!(windows, [window_id("other", 1)]);
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+/// The list by state with two terminals highlighted, one of them waiting for you: on the dark
+/// palette and on a light one, 200 pt wide, overflowing with Running and Background open, and
+/// the rename form with its switch. Run individually with REX_TEST_SNAP_DIR.
+#[test]
+fn highlighted_terminals_draw() {
+    let Some(mut camera) = super::pane_verb_tests::Camera::new() else {
+        return;
+    };
+    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let light = rex_rune::chrome_theme::BUILTINS
+        .iter()
+        .find(|b| !b.palette.dark)
+        .unwrap()
+        .chrome
+        .clone();
+    let dark = rex_rune::settings::ChromeTheme::default();
+    for (name, chrome, width, height, open) in [
+        ("dark", dark.clone(), 256., 1180., false),
+        ("light", light, 256., 1180., false),
+        ("narrow", dark.clone(), 200., 1180., false),
+        ("busy", dark, 256., 560., true),
+    ] {
+        let (mut ws, _rx) = drawn_terminals();
+        ws.settings.chrome_theme = chrome;
+        ws.sync_chrome(&mut rune::Tx::default());
+        ws.sidebar = rune_kit::PaneState::new(236.)
+            .range(200., 360.)
+            .with_width(width);
+        ws.settings.running_unfolded = open;
+        ws.settings.background_unfolded = open;
+        // Busy also highlights the terminal on screen.
+        let on_screen = (name == "busy").then_some((0, "s", 0));
+        for (host, session, i) in [(0, "third", 0), (1, "other", 1)]
+            .into_iter()
+            .chain(on_screen)
+        {
+            let target = ws
+                .tab_target(host, session, &window_id(session, i))
+                .unwrap();
+            ws.set_tab_highlighted(&target, true);
+        }
+        let size = (1024., height);
+        ws.viewport = [size.0, size.1];
+        let mut rt = Runtime::with_text(
+            ws,
+            crate::app::view,
+            size,
+            Env::new(true, 2.),
+            rune::text::TextSystem::new(fonts.files, fonts.families),
+        );
+        settle(&mut rt);
+        camera.snap(&mut rt, &format!("highlight-{name}"));
+        if name == "dark" {
+            let target = rt
+                .state
+                .tab_target(1, "other", &window_id("other", 1))
+                .unwrap();
+            rt.update(|s, tx| s.perform(Intent::Window(target, TabAction::Rename), tx));
+            settle(&mut rt);
+            camera.snap(&mut rt, "highlight-rename");
+        }
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
 }
