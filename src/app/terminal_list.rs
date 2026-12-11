@@ -107,11 +107,6 @@ const MACHINE_NAME: f32 = 4.;
 const MACHINE_GAP: f32 = 10.;
 pub const MACHINES_PAD: f32 = 6.;
 const RADIUS: f32 = 6.;
-/// A highlighted row's amber bar, inside its fill: in from the fill's edge, clear of its text,
-/// its rounded corners and the top and bottom of its padding.
-const BAR: f32 = 2.5;
-const BAR_AT: f32 = 1.;
-const BAR_END: f32 = RADIUS;
 
 /// The list's two sizes: the title at 13/17 and the small style at 11/15.
 fn title_style(weight: f32) -> TextStyle {
@@ -715,17 +710,6 @@ fn terminal_row(
         row = row.fill(rest);
     }
     row = row.hover_fill(lift).hover_group_pointer();
-    // The amber bar tells a highlight from the row on screen at a glance.
-    if t.highlighted {
-        row = row.child(
-            el().key(format!("terminal-highlight:{id}"))
-                .pin(Some(BAR_AT), Some(BAR_END), None, Some(BAR_END))
-                .w(BAR)
-                .radius(BAR / 2.)
-                .fill(rgb(l.highlighted.amber))
-                .inert(),
-        );
-    }
     if entry.delegate {
         // A delegate hangs on a guide 12 left of its text, outside its fill: from under its
         // agent's last line to its own last baseline.

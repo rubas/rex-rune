@@ -272,7 +272,7 @@ In every palette a soft title sits between its details and an `INK` title.
   API 22. The event-order property test runs with a background session on one host.
 - Highlights: `a_highlighted_terminal_stands_out_where_it_is` (a double-click opens the rename
   form, its switch highlights on Save, nothing moves, numbers stay, what waits stays in Needs
-  you, only highlighted rows and the row on screen have a fill, only highlights have the amber bar, inside their fill, a relaunch keeps them,
+  you, only highlighted rows and the row on screen have a fill, a relaunch keeps them,
   `client.tab.highlight` toggles the terminal on screen, unbound and local) and
   `a_highlight_lasts_until_its_terminal_closes` (closes, ended sessions, offline hosts and a
   move this client made); `list_holds_its_floors` holds the inks on the highlight's fills.

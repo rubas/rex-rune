@@ -3733,33 +3733,7 @@ fn a_highlighted_terminal_stands_out_where_it_is() {
             row.key,
             row.fill
         );
-        // Its amber bar sits inside the fill, clear of the rounded corners.
-        let bar = drawn(&rt, &format!("terminal-highlight:{host}:{window}")).unwrap();
-        assert_eq!(bar.fill, rgb(l.highlighted.amber));
-        let [x, y, w, h] = bar.rect;
-        let [rx, ry, rw, rh] = row.rect;
-        assert!(
-            x > rx && x + w < rx + rw && y > ry && y + h < ry + rh && h > 0.,
-            "{:?}: the bar {:?} in {:?}",
-            row.key,
-            bar.rect,
-            row.rect
-        );
     }
-    let bars = rt
-        .elements()
-        .into_iter()
-        .filter(|e| {
-            !e.exiting
-                && e.key
-                    .as_deref()
-                    .is_some_and(|k| k.starts_with("terminal-highlight:"))
-        })
-        .count();
-    assert_eq!(
-        bars, 2,
-        "only the highlights have a bar, not the row on screen"
-    );
     let lit_rows = lit(&rt);
     assert_eq!(
         lit_rows.len(),
