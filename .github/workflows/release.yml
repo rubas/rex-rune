@@ -49,8 +49,6 @@ jobs:
       REX_RUNE_CHANNEL: official
     permissions:
       contents: read
-      # To find CI's runs for this commit.
-      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -62,9 +60,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The parents too, for the CI check below.
-          fetch-depth: 2
       - name: Native build and runtime dependencies
         run: |
           sudo apt-get update
@@ -116,41 +111,14 @@ jobs:
             ${{ runner.temp }}/zig-global-cache/p
             ${{ runner.temp }}/ghostty-prefetch/*.tar.gz
           key: ${{ steps.zig-cache.outputs.cache-primary-key }}
-      # CI runs these checks on every pull request and push. When a CI run passed on a commit
-      # with exactly these files, this one or the head of the pull request that a merge
-      # commit brought in, the release does not run them again. A pull request's run tests
-      # the head merged into its base, which holds the same files as the head only once the
-      # head is merged, so such a run counts only for a release of a branch it merges into.
-      # CI runs the vendored SDK's tests on x86_64 alone, so ARM64 still runs them here.
-      - name: Did CI pass on these files
-        id: ci
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          MERGED: ${{ github.ref == 'refs/heads/terminal-sidebar' || github.ref == 'refs/heads/master' }}
-        run: |
-          tree=$(git rev-parse 'HEAD^{tree}')
-          passed=false
-          for commit in $(git rev-parse HEAD 'HEAD^@'); do
-            [ "$(git rev-parse "$commit^{tree}")" = "$tree" ] || continue
-            runs=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$commit&status=success&per_page=100" \
-              --jq '[.workflow_runs[] | select(.event != "pull_request" or env.MERGED == "true")] | length')
-            if [ "$runs" -gt 0 ]; then
-              echo "CI passed on $commit, which has the same files."
-              passed=true
-              break
-            fi
-          done
-          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+      # Every release runs these itself, on both architectures, so it can start right after a
+      # merge without waiting for CI's push run.
       - name: Formatting, lint, and tests
-        if: steps.ci.outputs.passed != 'true'
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-features
-      - name: Vendored SDK tests
-        if: steps.ci.outputs.passed != 'true' || matrix.arch == 'aarch64'
-        run: cargo test --manifest-path vendor/rexrs/Cargo.toml --all-features
+          cargo test --manifest-path vendor/rexrs/Cargo.toml --all-features
       - name: Build
         run: cargo build --locked --release --bin rex-rune
       - name: Package
@@ -215,7 +183,7 @@ jobs:
           dpkg-deb --info dist/*.deb
           sudo apt-get install -y ./dist/*.deb
           test "$(dpkg-query -W -f='${db:Status-Abbrev}' rex-rune)" = 'ii '
-          if dpkg-query -W -f='${db:Status-Abbrev}' rex-linux 2>/dev/null | grep -q '^i'; then echo 'rex-linux is still installed'; exit 1; fi
+          case "$(dpkg-query -W -f='${db:Status-Abbrev}' rex-linux 2>/dev/null)" in i*) echo 'rex-linux is still installed'; exit 1 ;; esac
           test "$(/usr/bin/rex-rune --version)" = "rex-rune $version"
           test "$(readlink /usr/bin/rex-linux)" = rex-rune
           test "$(/usr/bin/rex-linux --version)" = "rex-linux $version"

@@ -1,6 +1,6 @@
 # Publishing a binary release
 
-`.github/workflows/release.yml` builds natively on Ubuntu 24.04 for x86-64 and ARM64. Both architectures must pass formatting, Clippy, application tests, SDK tests, packaging and install/uninstall checks before publication. A build skips formatting, Clippy and the tests when a successful CI run tested a commit with the same files: the commit itself, or the pull request head that a merge commit brought in. The toolchains come from `mise.toml`. A tag's build restores no Actions cache; a manual run restores the toolchains, the Cargo build and the Zig packages, and runs on `terminal-sidebar` save them. No client auto-update code is included in the signed-release pipeline.
+`.github/workflows/release.yml` builds natively on Ubuntu 24.04 for x86-64 and ARM64. Both architectures must pass formatting, Clippy, application tests, SDK tests, packaging and install/uninstall checks before publication. Every build runs these checks itself, so a release can start right after a merge without waiting for CI. The toolchains come from `mise.toml`. A tag's build restores no Actions cache; a manual run restores the toolchains, the Cargo build and the Zig packages, and runs on `terminal-sidebar` save them. No client auto-update code is included in the signed-release pipeline.
 
 ## Release sequence
 
