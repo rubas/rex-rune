@@ -10,6 +10,9 @@ use rex_rune::settings::NoticePosition;
 use rune::{Cursor, El, Tx, col, el, row, text};
 use rune_kit::{Switch, TextField};
 
+/// The rename form's switch, which marks a tab in the list by state.
+const HIGHLIGHT: &str = "Highlight in the sidebar";
+
 fn modal(s: &Workspace, viewport: [f32; 2], body: El) -> El {
     let panel = col()
         .w(520f32.min(viewport[0] * 0.9))
@@ -71,7 +74,7 @@ fn modal_layer_with(s: &Workspace, surface: El, under: bool, top: f32, scrim_dis
         // frame while terminals stream behind it.
         .fill(scrim());
     scrim = if scrim_dismiss {
-        scrim.on_press_tx(|s: &mut Workspace, tx: &mut Tx| s.cancel_panel(tx))
+        scrim.on_press(|s: &mut Workspace, tx: &mut Tx| s.cancel_panel(tx))
     } else {
         scrim
             .preserve_focus_on_press(true)
@@ -214,6 +217,29 @@ fn form(s: &Workspace, form: &Form) -> El {
             .wrap(),
         );
     }
+    // In the list by state, the tab can stand out where it is.
+    if matches!(form, Form::RenameWindow(_)) && s.terminal_list() {
+        body = body.child(
+            row()
+                .key("highlight-tab-row")
+                .w_full()
+                .center_y()
+                .gap(12.)
+                .child(text(HIGHLIGHT).font(ui(13.)).color(rgb(ink())).grow(1.))
+                .child(
+                    Switch::new(panel.highlight)
+                        .label(HIGHLIGHT)
+                        .hide_label()
+                        .on_toggle(|s: &mut Workspace| {
+                            if let Some(panel) = &mut s.panel {
+                                panel.highlight = !panel.highlight;
+                            }
+                        })
+                        .build(k)
+                        .key("highlight-tab"),
+                ),
+        );
+    }
     let primary = if matches!(form, Form::AddHost | Form::Discovered(_) | Form::AddSsh(_)) {
         "Connect"
     } else {
@@ -351,6 +377,12 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
                 )
             }
         }
+        PanelKind::DeleteWorkspace(_) => confirm_with(
+            &panel.title,
+            "Its sessions and tabs keep running on their servers.",
+            "Cancel",
+            "Delete",
+        ),
         PanelKind::ResetShortcuts => confirm_with(
             &panel.title,
             &s.reset_shortcuts_words(),
@@ -423,12 +455,16 @@ pub fn toasts(s: &Workspace) -> Option<El> {
     }
     let region = col().key("toasts").role("status").w(340.).gap(8.);
     let mut region = match s.settings.notice_position {
-        NoticePosition::TopRight => region.pin(
-            None,
-            Some((super::toolbar_reveal::shown_height(s) + 4.).max(MARGIN)),
-            Some(MARGIN + 6.),
-            None,
-        ),
+        NoticePosition::TopRight => {
+            let top = (super::toolbar_reveal::shown_height(s) + 4.).max(MARGIN);
+            // Below a workspace's slot headers, so Swap and Close slot stay reachable.
+            let top = if s.slots.in_workspace() && !s.slots.is_empty_canvas() {
+                top + super::slots::SLOT_HEADER + 6.
+            } else {
+                top
+            };
+            region.pin(None, Some(top), Some(MARGIN + 6.), None)
+        }
         NoticePosition::BottomRight => region.pin(None, None, Some(MARGIN + 6.), Some(MARGIN + 6.)),
     };
     if let Some(card) = update {

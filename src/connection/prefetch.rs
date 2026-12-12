@@ -65,7 +65,11 @@ impl Prefetch {
             .sessions
             .iter()
             .map(|s| s.session_id.as_str())
-            .filter(|id| self.eligible.contains(*id) && !model.views.contains_key(*id))
+            .filter(|id| {
+                self.eligible.contains(*id)
+                    && !model.views.contains_key(*id)
+                    && !model.visible_windows.iter().any(|w| w.session == *id)
+            })
     }
 
     fn ready_at(&self, id: &str, now: Instant) -> Instant {

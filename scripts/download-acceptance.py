@@ -449,7 +449,7 @@ def run_app(name, steps, at, *, server, endpoint=None, session=None, label="devb
     DOWNLOAD_DIRS.append(downloads)
     (rdir / "workspace.json").write_text(json.dumps({
         "hosts": [{"label": label, "endpoint": endpoint}], "last_host": endpoint, "sessions": {endpoint: session},
-        "font_size": 14, "downloads": {"directory": str(downloads)}, "updates": {"check": False},
+        "font_size": 10.5, "font_size_unit": "pt", "downloads": {"directory": str(downloads)}, "updates": {"check": False},
         "notifications": {"system_notifications": False}}))
     (rdir / "script.json").write_text(json.dumps(steps))
     env = {"HOME": str(rdir / "home"), "XDG_CONFIG_HOME": str(rdir / "config"), "XDG_STATE_HOME": str(rdir / "state"),
@@ -530,7 +530,7 @@ class Desktop:
             DOWNLOAD_DIRS.append(downloads)
         (rdir / "workspace.json").write_text(json.dumps({
             "hosts": [{"label": label, "endpoint": endpoint}], "last_host": endpoint, "sessions": {endpoint: session},
-            "font_size": 14, "downloads": {"directory": str(downloads)}, "updates": {"check": False},
+            "font_size": 10.5, "font_size_unit": "pt", "downloads": {"directory": str(downloads)}, "updates": {"check": False},
             "notifications": {"system_notifications": False}}))
         env = {"HOME": str(rdir / "home"), "XDG_CONFIG_HOME": str(rdir / "config"), "XDG_STATE_HOME": str(rdir / "state"),
                "XDG_CACHE_HOME": str(rdir / "cache"), "XDG_DATA_HOME": str(rdir / "data"),

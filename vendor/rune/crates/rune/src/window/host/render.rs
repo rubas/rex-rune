@@ -23,14 +23,7 @@ pub(super) struct PreparedWindowFrame {
     pub(super) target_format: wgpu::TextureFormat,
     pub(super) size: (u32, u32),
     pub(super) part: Option<Vec<[i32; 4]>>,
-    #[cfg_attr(
-        not(any(
-            target_os = "windows",
-            all(unix, not(target_vendor = "apple"), not(target_os = "android")),
-            feature = "frame-profile",
-        )),
-        allow(dead_code)
-    )]
+    pub(super) whole_why: Option<&'static str>,
     pub(super) present_rect: Option<Vec<[i32; 4]>>,
     pub(super) capture: Option<crate::frame::capture::GpuCaptureBatch>,
 }
@@ -171,11 +164,11 @@ impl FrameProfile {
                     start, acquired, built, uploaded, encoded, submitted,
                     presented: crate::frame::live_log::Stamp::now(),
                     phases: crate::frame::profile::take(),
-                    nodes: rt.tree.nodes.len(),
+                    nodes: rt.semantic_view().nodes().len(),
                     shaped: rt.stats.shaped,
                     instances: rt.instances.len(),
                     animating,
-                    why: rt.commit.take_commit_why(),
+                    why: rt.take_commit_why(),
                     next: 0,
                     poll_due: None,
                     loop_due: None,
@@ -282,16 +275,16 @@ pub(super) fn prepare_window_render(
         #[cfg(not(target_os = "windows"))]
         let _ = info;
         // The paint the instances come from, and on a loop-only frame the only ones it changed.
-        renderer.next_instances(rt.paint_count(), looped.cloned());
+        renderer.next_instances(rt.paint_count(), looped.cloned(), &rt.instances);
     }
     profile.mark_uploaded();
     let encoder = create_frame_encoder(gpu);
     // Only what changed is redrawn (and on Windows, presented) (`damage`): the renderer's `draw`
     // takes the armed rectangles when nothing but the instances draws there, a compositor's
     // `Frame::draw_ui` included. A loop-only frame knows what changed.
-    let part = {
+    let (part, whole_why) = {
         let rt = host.app.rt();
-        let copy_dst = l.config.usage.contains(wgpu::TextureUsages::COPY_DST);
+        let copy_dst = crate::render::damage_restore_via_copy(l.config.usage, gpu.backend());
         let whole = if l.alpha.is_some() {
             Some("alpha")
         } else if images_changed {
@@ -299,7 +292,7 @@ pub(super) fn prepare_window_render(
         } else if host.app.compositor_draws_own() && !host.app.compositor_partial_frames() {
             Some("compositor")
         } else {
-            None
+            gpu.whole_frames_reason()
         };
         // A compositor that opted in to partial frames: its `draw_with` takes what's armed, and
         // its effect slots, unchanged (`Frame::effects_unchanged`), don't stop the arming.
@@ -309,25 +302,24 @@ pub(super) fn prepare_window_render(
         // `plan`, even when only a loop asked for it (the step has run; the frame draws it whole).
         let swap = l.surface.as_ref().map_or(0, crate::window::surface::configure::generation);
         let atlas = damage::GlyphAtlas::of(&rt.text.atlas);
-        let loop_ok = looped.is_none_or(|p| match l.damage.can_patch_loop(&rt.instances, p, size, rt.clear_color(), swap, atlas) {
+        let loop_ok = looped.is_none_or(|p| match l.damage.can_patch_loop(renderer.last_instances(), &rt.instances, p, size, rt.clear_color(), swap, atlas) {
             Ok(()) => true,
             Err(why) => { profile.set_loop_why(why); false }
         });
         let armed = looped.map(Vec::as_slice).filter(|_| whole.is_none() && loop_ok).and_then(|p| {
             match renderer.arm_loop(&gpu.device, &gpu.queue, rt.paint_count(), &rt.instances, p, rt.clear_color(), size, l.config.format, copy_dst) {
-                Ok(rects) => Some((p, rects)),
+                Ok(rects) => Some(rects),
                 Err(why) => { profile.set_loop_why(why); None }
             }
         });
-        if let Some((p, present)) = armed {
-            l.damage.patched(&rt.instances, p);
-            Some(present)
+        if let Some(present) = armed {
+            (Some(present), None)
         } else {
-            match l.damage.plan(&rt.instances, size, rt.clear_color(), swap, atlas, whole.is_none()) {
-                damage::Plan::All(why) => { profile.set_whole_why(whole.unwrap_or(why)); None }
+            match l.damage.plan(renderer.last_instances(), &rt.instances, size, rt.clear_color(), swap, atlas, whole.is_none()) {
+                damage::Plan::All(why) => { let r = whole.unwrap_or(why); profile.set_whole_why(r); (None, Some(r)) }
                 damage::Plan::Part { draw, present } => {
                     renderer.arm_damage_culled(&gpu.device, &gpu.queue, &rt.instances, &draw, rt.clear_color(), size, l.config.format, copy_dst);
-                    Some(present)
+                    (Some(present), None)
                 }
             }
         }
@@ -339,6 +331,7 @@ pub(super) fn prepare_window_render(
         target_format,
         size,
         part,
+        whole_why,
         present_rect: None,
         capture: None,
     })
@@ -378,9 +371,9 @@ pub(super) fn render_window_frame(
     let preserve_present = prepared.part.as_deref().is_some_and(|part| renderer.can_present_whole_as_partial(part, prepared.size));
     match (renderer.damage_drawn(), prepared.part.take()) {
         (Ok(crate::render::KeptDraw::Partial), part) => prepared.present_rect = part,
-        (Ok(crate::render::KeptDraw::Whole), Some(_)) => profile.set_whole_why("kept behind"),
-        (Err(why), Some(part)) if preserve_present => { prepared.present_rect = Some(part); profile.set_whole_why(why); }
-        (Err(why), Some(_)) => profile.set_whole_why(why),
+        (Ok(crate::render::KeptDraw::Whole), Some(_)) => { prepared.whole_why = Some("kept behind"); profile.set_whole_why("kept behind"); }
+        (Err(why), Some(part)) if preserve_present => { prepared.present_rect = Some(part); prepared.whole_why = Some(why); profile.set_whole_why(why); }
+        (Err(why), Some(_)) => { prepared.whole_why = Some(why); profile.set_whole_why(why); }
         (Ok(crate::render::KeptDraw::Whole) | Err(_), None) => {}
     }
     // A client-side frame's rounded bottom corners: faded off the premultiplied composition,
@@ -398,7 +391,7 @@ pub(super) fn render_window_frame(
             &mut prepared.encoder,
             src_texture,
             can_copy,
-            prepared.target_format,
+            prepared.target_format, host.app.rt().srgb_blend(),
             prepared.size,
             scale,
             captures,
@@ -438,11 +431,7 @@ pub(super) fn submit_and_present_window(
         view,
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         mut encoder,
-        #[cfg(any(
-            target_os = "windows",
-            all(unix, not(target_vendor = "apple"), not(target_os = "android")),
-            feature = "frame-profile",
-        ))]
+        whole_why,
         present_rect,
         mut capture,
         ..
@@ -512,10 +501,13 @@ pub(super) fn submit_and_present_window(
     #[cfg(target_os = "macos")]
     {
         let (draws, scale) = crate::system_material::present_draws(host.app.rt());
-        l.native.materials.present(draws, scale, || gpu.queue.present(frame));
+        let (nv_draws, _) = crate::native_view::present_draws(host.app.rt());
+        let native = &mut l.native;
+        native.native_views.present(nv_draws, scale, || native.materials.present(draws, scale, || gpu.queue.present(frame)));
     }
     #[cfg(target_os = "windows")]
-    if let (Some(rects), Some(surface)) = (&present_rect, l.surface.as_ref())
+    if !gpu.forces_whole_frames()
+        && let (Some(rects), Some(surface)) = (&present_rect, l.surface.as_ref())
         // SAFETY: only names the rectangles the next present changed.
         && let Some(hal) = unsafe { surface.as_hal::<wgpu::hal::api::Dx12>() } {
         let mut buf = [windows::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 }; crate::render::MAX_RECTS];
@@ -553,6 +545,11 @@ pub(super) fn submit_and_present_window(
     }
     #[cfg(not(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))))]
     let _ = drawable;
+    #[cfg(target_os = "windows")]
+    if let Some(hwnd) = crate::platform::win32::hwnd(&l.window) {
+        let (nv_draws, _) = crate::native_view::present_draws(host.app.rt());
+        l.native.native_views.sync(hwnd, nv_draws);
+    }
     #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
     let materials_ok = {
         let rt = host.app.rt();
@@ -656,14 +653,15 @@ pub(super) fn submit_and_present_window(
     if finalize_present_retries(gpu.is_lost(), &mut l.surface_retries) {
         #[cfg(target_os = "windows")]
         l.native.video_layers.drawn(l.native.mode.handover(), |key| renderer.surface_drew_isolated(key));
-        crate::window::frame_presented();
-        crate::render::gpu_events::presented();
+        l.note_gpu_frame_presented();
         #[cfg(target_os = "macos")]
         if let Some(shadow) = &l.native.shadow { shadow.presented(); }
         renderer.warm_effects(&gpu.device);
+        #[cfg(target_os = "linux")] crate::render::flush_pipeline_cache_async(&gpu.device);
         submit_gpu_subtree_captures(host);
+        host.app.rt_mut().record_gpu_present_damage(present_rect.as_deref(), whole_why);
     } else {
-        host.subtree_readbacks.fail_all(host.app.rt_mut(), "GPU device lost");
+        host.app.rt_mut().fail_gpu_subtree_captures(&mut host.subtree_readbacks, "GPU device lost");
     }
     #[cfg(feature = "frame-profile")]
     profile.build_frame(
@@ -715,7 +713,8 @@ pub(in crate::window) fn poll_subtree_captures(host: &mut Host) -> bool {
     }
     let device = host.gpu.as_ref().map(|(g, _)| &g.device);
     let lost = host.gpu.as_ref().is_none_or(|(g, _)| g.is_lost());
-    let done = host.subtree_readbacks.poll(device, lost, host.app.rt_mut());
+    let completed = host.subtree_readbacks.poll(device, lost);
+    let done = host.app.rt_mut().resolve_subtree_captures(completed);
     if done && let Some(w) = host.win.as_ref() {
         w.request_redraw();
     }
@@ -731,22 +730,23 @@ pub(in crate::window) fn submit_gpu_subtree_captures(host: &mut Host) {
     }
     let Some((gpu, renderer)) = host.gpu.as_mut() else { return };
     let handle = host.native_handle.clone();
-    let resolved_now = host.subtree_readbacks.submit(gpu, renderer, host.app.rt_mut(), move || {
-        handle.send(crate::window::WakeEvent::App);
-    });
+    let resolved_now = host.app.rt_mut().submit_gpu_subtree_captures(
+        &mut host.subtree_readbacks, gpu, renderer, move || { handle.send(crate::window::WakeEvent::App); },
+    );
     if resolved_now && let Some(w) = host.win.as_ref() {
         w.request_redraw();
     }
 }
 
 /// Finalizes post-present status after submission, presentation, and any synchronous GPU wait.
-/// Returns `true` when the device stayed alive; returns `false` when the device was lost.
-/// Following Chromium's `GpuProcessHost::IncrementCrashCount`, a single healthy frame never resets
-/// `surface_retries` — earlier losses decay only through `FORGIVE_LOSS` (1 per 5 minutes).
+/// Clears any owed Wayland recovery present on success (`note_presented`) or marks one owed on
+/// loss (`note_lost`). A single healthy frame never resets `surface_retries` — earlier losses
+/// decay only through `FORGIVE_LOSS` (1 per 5 minutes).
 pub(super) fn finalize_present_retries(
     lost: bool,
-    _surface_retries: &mut crate::window::surface::SurfaceRetries,
+    surface_retries: &mut crate::window::surface::SurfaceRetries,
 ) -> bool {
+    if lost { surface_retries.note_lost(); } else { surface_retries.note_presented(); }
     !lost
 }
 
@@ -791,7 +791,7 @@ pub(in crate::window) fn record_trace_frame(
         // While the window still shows its last frames.
         trace.settle_presents(crate::frame::present_time::SETTLE);
         host.idle_inhibit.release();
-        host.life.finish();
+        host.finish_host();
         return true;
     }
     false

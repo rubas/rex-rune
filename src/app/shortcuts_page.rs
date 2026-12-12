@@ -747,6 +747,13 @@ impl Workspace {
     /// Every row of Settings → Shortcuts for the host on screen.
     pub fn shortcut_rows(&self) -> Vec<Row> {
         let mut rows = self.keymap_rows();
+        if !self.multi_server_enabled() {
+            // A key someone bound still shows, so it can be found and removed.
+            rows.retain(|row| {
+                !row.held.is_empty()
+                    || !actions::find(&row.action).is_some_and(|spec| spec.is_experimental())
+            });
+        }
         note_removals(
             &mut rows,
             &self.settings.shortcut_file.overrides.layer.removals,

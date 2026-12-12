@@ -4,26 +4,99 @@ use super::*;
 #[cfg(test)]
 use bytemuck::Zeroable;
 
+pub(crate) mod affine;
+mod bindings;
 mod encode;
+pub(crate) mod mask;
+pub(crate) mod motion_blur;
 mod plan;
+mod rest;
+mod tiles;
+use bindings::PageBindings;
+pub(crate) use tiles::{can_tile_cache_bounds, tiled_cache_resident};
 pub(super) use plan::is_scissor_clip;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) use plan::isolated_surfaces;
 use plan::{Describe, Disposition, Held, Kept, Layer, Move, Planned, Planner, Pools, hide_unclosed};
 
-// Linear premultiplied intermediates preserve HDR colours and avoid accumulating 8-bit
-// quantization through nested layers. The destination format is applied only at composition.
-pub(super) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// Default offscreen texture budget for [`El::cache`](crate::El::cache) subtrees (64 MiB).
-pub const DEFAULT_CACHE_BUDGET: u64 = 64 * 1024 * 1024;
-/// What spare layer targets may hold (Layers::spare): a full-window layer at 2880x1800 or two menus' worth.
-const SPARE_BYTES: u64 = 32 * 1024 * 1024;
+/// True for the 8-bit SDR render formats that use 4 B/px isolated layers; HDR, wide-color, and
+/// 10-bit (`Rgb10a2Unorm`) formats stay on `Rgba16Float` (8 B/px).
+#[inline]
+pub(super) const fn is_sdr_8bit(f: wgpu::TextureFormat) -> bool {
+    use wgpu::TextureFormat as F;
+    matches!(f, F::Rgba8Unorm | F::Bgra8Unorm | F::Rgba8UnormSrgb | F::Bgra8UnormSrgb)
+}
+/// Aligned 8-bit SDR reuses `surface_format` (no extra uber PSO); mismatched SDR uses `Rgba8Unorm*`; HDR/10-bit uses `Rgba16Float`.
+#[inline]
+pub(super) const fn format_for(surface_format: wgpu::TextureFormat, srgb_blend: bool) -> wgpu::TextureFormat {
+    use wgpu::TextureFormat as F;
+    match (surface_format, srgb_blend) {
+        (F::Bgra8Unorm | F::Rgba8Unorm, true) | (F::Bgra8UnormSrgb | F::Rgba8UnormSrgb, false) => surface_format,
+        (F::Bgra8UnormSrgb | F::Rgba8UnormSrgb, true) => F::Rgba8Unorm,
+        (F::Bgra8Unorm | F::Rgba8Unorm, false) => F::Rgba8UnormSrgb,
+        _ => F::Rgba16Float,
+    }
+}
+/// Reference pixel stride (`Rgba16Float`, 8 B/px) for [`DEFAULT_CACHE_BUDGET`] and [`SPARE_BYTES`].
+const BUDGET_REF_BPP: u64 = 8;
+/// Default offscreen texture budget for [`El::cache`](crate::El::cache) subtrees at 8 B/px (32 MiB);
+/// SDR 4 B/px formats scale to 16 MiB via [`default_cache_budget_for_bpp`] for identical pixel capacity.
+pub const DEFAULT_CACHE_BUDGET: u64 = 32 * 1024 * 1024;
+/// Spare layer target pool ceiling at 8 B/px (`Layers::spare`, 16 MiB); SDR 4 B/px formats scale to
+/// 8 MiB via [`spare_bytes_for_bpp`], alongside `MAX_SPARE_TARGETS`.
+const SPARE_BYTES: u64 = 16 * 1024 * 1024;
+/// Target count caps preserving pre-4B/px descriptor ceilings (D3D12 `MAX_VIEWS = 16,384`).
+const MAX_RETAINED_TARGETS: usize = 1024;
+const MAX_SPARE_TARGETS: usize = 512;
 /// Maximum width or height of a cached subtree's offscreen texture in device pixels.
 pub(crate) const MAX_CACHE_DIM: u32 = 4096;
+
+/// Scales [`DEFAULT_CACHE_BUDGET`] proportionally to `bpp` (16 MiB at 4 B/px SDR, 32 MiB at 8 B/px HDR).
+#[inline]
+pub(super) const fn default_cache_budget_for_bpp(bpp: u64) -> u64 {
+    (DEFAULT_CACHE_BUDGET / BUDGET_REF_BPP).saturating_mul(bpp)
+}
+
+/// Scales [`SPARE_BYTES`] proportionally to `bpp` (8 MiB at 4 B/px SDR, 16 MiB at 8 B/px HDR).
+#[inline]
+pub(super) const fn spare_bytes_for_bpp(bpp: u64) -> u64 {
+    (SPARE_BYTES / BUDGET_REF_BPP).saturating_mul(bpp)
+}
+
+/// Whether `Layers::cache_budget` tracks the format-scaled default or a caller override.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BudgetSync {
+    /// Tracks `default_cache_budget_for_bpp(bpp)`; stores the last default written to `cache_budget`.
+    Default(u64),
+    /// Caller set an explicit byte budget; preserve it across SDR <-> HDR format switches.
+    Explicit,
+}
+
+/// Pure transition syncing `cache_budget` with the active layer format's `bpp`.
+pub(super) fn step_budget_sync(state: &mut BudgetSync, observed_budget: u64, bpp: u64) -> Option<u64> {
+    match *state {
+        BudgetSync::Default(applied) if observed_budget != applied => {
+            *state = BudgetSync::Explicit;
+            None
+        }
+        BudgetSync::Default(_) => {
+            let next = default_cache_budget_for_bpp(bpp);
+            *state = BudgetSync::Default(next);
+            Some(next)
+        }
+        BudgetSync::Explicit => None,
+    }
+}
 
 #[cfg(test)]
 #[path = "layers/plan_frame_tests.rs"]
 mod plan_frame_tests;
+#[cfg(test)]
+#[path = "layers/mask_tests.rs"]
+mod mask_tests;
+#[cfg(test)]
+#[path = "layers/motion_blur_tests.rs"]
+mod motion_blur_tests;
 #[cfg(test)]
 #[path = "../runtime/layer_tests.rs"]
 mod tests;
@@ -52,49 +125,87 @@ pub(super) struct Layers {
     planner: Planner,
     pub targets: Vec<Option<Target>>,
     retained: Vec<Target>,
+    pub(super) tiled: tiles::TiledLayers,
     /// Targets no layer drew into this frame (a menu closed, a layer's place in the plan moved),
     /// kept for the next layer of their size: opening a menu or a popover again makes no texture.
     spare: Vec<Target>,
     stack: Vec<usize>,
-    pub(super) pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    pub(super) pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>, pub(super) blend_pipelines: Vec<(wgpu::TextureFormat, BlendMode, wgpu::RenderPipeline)>,
+    pub(in crate::render) affine: Option<affine::AffinePipelines>, pub(in crate::render) mask: Option<mask::MaskPipelines>,
+    pub(in crate::render) motion_blur: Option<motion_blur::MotionBlurPipelines>,
     pub additive: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     pub blur: Option<layer_blur::Pipeline>,
     pub(super) element_shaders: Option<element_shader::Cache>,
-    pub(super) pending_shaders: Vec<element_shader::ElementShaderDraw>,
-    viewport: (u32, u32),
-    image_generation: u64,
+    pub(super) pending_shaders: Vec<element_shader::ElementShaderDraw>, pub(super) pending_masks: Vec<mask::LayerMaskDraw>,
+    pub(super) pending_motion_blurs: Vec<motion_blur::LayerMotionBlurDraw>,
+    pub(super) viewport: (u32, u32),
+    page_bindings: PageBindings,
     allocations: u64,
     /// The atlas and outline texture generation: every target's base bind group names the
     /// generation it was made against, and a parked target is bound again only when a layer takes
     /// it in a later one.
     bindings: u64,
     cache_budget: u64,
+    budget_sync: BudgetSync,
     frame_stamp: u64,
     /// Set by `prepare_layers` when any isolated layer has `Disposition::Render { cache: Some(_), .. }`
     /// and cleared once `encode_layers_timed` populates it.
     cache_render_pending: std::sync::atomic::AtomicBool,
+    /// Formats explicitly registered via `add_format` / `set_format` (separate from internal layers).
+    pub(super) explicit_formats: Vec<wgpu::TextureFormat>,
+    /// True once a non-8-bit (HDR / 10-bit) secondary format was registered via `add_format`.
+    pub(super) secondary_hdr: bool,
+    /// Prepared non-in-place layer hazards for spatial GPU partial-damage checks.
+    pub(super) hazards: super::damaged::LayerHazards,
     /// Test-only: the most bytes of live targets and their blur scratches a frame has held at once.
     #[cfg(test)]
     peak: u64,
     /// Test-only: how many times a target's base bind group has been made again.
     #[cfg(test)]
     pub(super) binds: u64,
+    /// Test-only: how many per-target image or secondary glyph page bind groups were created.
+    #[cfg(test)]
+    pub(super) page_binds: u64,
 }
 
 impl Layers {
     #[inline]
     pub(super) fn has_targets(&self) -> bool {
-        !self.retained.is_empty() || self.targets.iter().any(Option::is_some)
+        !self.retained.is_empty() || self.targets.iter().any(Option::is_some) || self.tiled.has_targets()
+    }
+
+    #[inline]
+    pub(super) fn binding_generation(&self) -> u64 {
+        self.bindings
+    }
+
+    pub(super) fn note_explicit_format(&mut self, f: wgpu::TextureFormat) { if !self.explicit_formats.contains(&f) { self.explicit_formats.push(f); } }
+    #[inline]
+    pub(super) fn is_explicit_format(&self, f: wgpu::TextureFormat) -> bool { self.explicit_formats.contains(&f) }
+
+    /// Advances `frame_stamp` on loop-only frames that skip `prepare_layers`, so unshown
+    /// `El::cache` targets in `retained` still age out during sustained animation while live
+    /// targets keep a fresh stamp and receive their full grace if hidden later.
+    #[inline]
+    pub(super) fn tick_retained_age(&mut self) {
+        if !self.retained.is_empty() || !self.tiled.retained.is_empty() {
+            self.frame_stamp += 1;
+            for t in self.targets.iter_mut().flatten().chain(self.tiled.active_targets_mut()) {
+                t.last_used = self.frame_stamp;
+            }
+        }
     }
 
     /// Whether every group of the frame lands where its instances say: drawn straight into its
-    /// parent's pass, or into a target composited back at its own place, neither turned nor
-    /// blurred, so a changed instance changes only the pixels its bounds cover
-    /// (`Renderer::redraws_in_place`).
+    /// parent's pass, or into a target composited back at its own place, neither turned, blurred,
+    /// nor shaded by a custom element shader, so a changed instance changes only the pixels its
+    /// bounds cover (`Renderer::redraws_in_place`).
     pub(super) fn in_place(&self) -> bool {
         self.plan.iter().enumerate().all(|(i, l)| match self.planner.dispositions.get(i) {
-            Some(Disposition::Inline | Disposition::Skip) | None => true,
-            Some(Disposition::Render { .. } | Disposition::Cached { .. }) => l.turn.is_none() && !l.free && l.blur == 0.0,
+            Some(Disposition::Inline | Disposition::Skip | Disposition::Tiled { .. }) | None => true,
+            Some(Disposition::Render { .. } | Disposition::Cached { .. }) => {
+                l.turn.is_none() && !l.free && l.blur == 0.0 && l.shader.is_none() && l.mask.is_none() && l.motion_blur.is_none()
+            }
         })
     }
 
@@ -104,55 +215,11 @@ impl Layers {
         self.cache_render_pending.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-
-    /// Kept textures get the budget left after this frame's visible caches.
-    fn trim_retained(&mut self, active_bytes: u64) {
-        let available = self.cache_budget.saturating_sub(active_bytes);
-        let mut bytes: u64 = self.retained.iter().map(Renderer::target_bytes).sum();
-        while bytes > available {
-            let oldest = self.retained.iter().enumerate().min_by_key(|(_, t)| t.last_used).unwrap().0;
-            let evicted = self.retained.swap_remove(oldest);
-            bytes -= Renderer::target_bytes(&evicted);
-        }
-    }
-
-    /// Keeps `t` for a later layer of its size, within `SPARE_BYTES`; the least recently used go.
-    fn park(&mut self, mut t: Target) {
-        t.cache = None;
-        self.spare.push(t);
-        self.trim_spare(SPARE_BYTES);
-    }
-
-    /// Drops the least recently used spare targets until they hold at most `limit` bytes.
-    fn trim_spare(&mut self, limit: u64) {
-        let mut bytes: u64 = self.spare.iter().map(Renderer::target_bytes).sum();
-        while bytes > limit {
-            let oldest = self.spare.iter().enumerate().min_by_key(|(_, t)| t.last_used).unwrap().0;
-            bytes -= Renderer::target_bytes(&self.spare.swap_remove(oldest));
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn clear_images(&mut self) {
-        for t in self.targets.iter_mut().flatten().chain(&mut self.retained).chain(&mut self.spare) {
-            t.images.clear();
-        }
-    }
-
-    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
-    pub(super) fn clear_all(&mut self) {
-        self.plan.clear();
-        self.targets.clear();
-        self.retained.clear();
-        self.spare.clear();
-        self.cache_render_pending.store(false, std::sync::atomic::Ordering::Relaxed);
-    }
-
     /// Test-only: notes the peak of the bytes this frame holds live, targets and blur scratches
     /// alike, so a test can pin it against the peak dev held.
     #[cfg(test)]
     fn watch_peak(&mut self) {
-        let bytes: u64 = self.targets.iter().flatten().chain(&self.retained).chain(&self.spare)
+        let bytes: u64 = self.targets.iter().flatten().chain(&self.retained).chain(&self.spare).chain(self.tiled.all_targets())
             .map(Renderer::target_bytes).sum();
         self.peak = self.peak.max(bytes);
     }
@@ -165,14 +232,6 @@ impl Layers {
     #[cfg(test)]
     pub(super) fn plan_edges(&self, index: usize) -> [f32; 4] { self.plan[index].edges }
 
-    /// Makes every blurred or shaded layer write its uniforms again on its next prepare.
-    pub(super) fn forget_blur_uniforms(&mut self) {
-        let targets = self.targets.iter_mut().flatten().chain(&mut self.retained).chain(&mut self.spare);
-        for t in targets {
-            if let Some(blur) = t.blur.as_mut() { blur.forget_uniforms(); }
-            if let Some(shader) = t.shader.as_mut() { shader.forget_uniforms(); }
-        }
-    }
 }
 
 impl Default for Layers {
@@ -182,24 +241,31 @@ impl Default for Layers {
             planner: Planner::default(),
             targets: Vec::new(),
             retained: Vec::new(),
+            tiled: tiles::TiledLayers::default(),
             spare: Vec::new(),
             stack: Vec::new(),
-            pipelines: Vec::new(),
+            pipelines: Vec::new(), blend_pipelines: Vec::new(), affine: None, mask: None, motion_blur: None,
             additive: None,
             blur: None,
             element_shaders: None,
-            pending_shaders: Vec::new(),
+            pending_shaders: Vec::new(), pending_masks: Vec::new(), pending_motion_blurs: Vec::new(),
             viewport: (0, 0),
-            image_generation: 0,
+            page_bindings: PageBindings::default(),
             allocations: 0,
             bindings: 0,
             cache_budget: DEFAULT_CACHE_BUDGET,
+            budget_sync: BudgetSync::Default(DEFAULT_CACHE_BUDGET),
             frame_stamp: 0,
             cache_render_pending: std::sync::atomic::AtomicBool::new(false),
+            explicit_formats: Vec::new(),
+            secondary_hdr: false,
+            hazards: super::damaged::LayerHazards::default(),
             #[cfg(test)]
             peak: 0,
             #[cfg(test)]
             binds: 0,
+            #[cfg(test)]
+            page_binds: 0,
         }
     }
 }
@@ -213,9 +279,20 @@ pub(super) struct Target {
     quad: wgpu::Buffer,
     composite: wgpu::BindGroup,
     pub base: wgpu::BindGroup,
+    /// On-demand bind groups for the image pages this target's own instances draw, indexed by page;
+    /// pages not drawn by this target stay `None`.
     pub images: Vec<Option<wgpu::BindGroup>>,
-    pub glyphs: Vec<wgpu::BindGroup>,
-    image_generation: u64,
+    /// On-demand bind groups for secondary glyph atlas pages (`page - 1`) this target's own
+    /// instances draw, indexed by secondary page; unused pages stay `None`.
+    pub glyphs: Vec<Option<wgpu::BindGroup>>,
+    /// Sparse `(page_index, version)` pairs for every currently `Some` slot in `images`.
+    bound_images: Vec<(usize, u64)>,
+    /// Sparse `(page_index, version)` pairs for every currently `Some` slot in `glyphs`.
+    bound_glyphs: Vec<(usize, u64)>,
+    /// Deduplicated image page indices drawn directly into this target in the current frame.
+    needed_images: Vec<usize>,
+    /// Deduplicated secondary glyph page indices drawn directly into this target in the current frame.
+    needed_glyphs: Vec<usize>,
     blur: Option<layer_blur::Scratch>,
     shader: Option<element_shader::Scratch>,
     /// The node and signature of the cached content, if this target is kept.
@@ -242,19 +319,6 @@ impl Describe for Target {
     }
 }
 
-/// Binds `t` to the frame's atlas and outline texture, and to `generation`: its base bind group
-/// here, its composite and image and glyph pages at the next `prepare_layers`.
-fn rebind_target(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer,
-    outlines: Option<&wgpu::Texture>, atlas: &wgpu::Texture, t: &mut Target, generation: u64) {
-    t.base = Renderer::bind_group(device, layout, globals, outlines, atlas, atlas, Some(&t.projection));
-    // No target's identity is 0, so the composite is made again.
-    t.composite_parent = Some(0);
-    t.image_generation = u64::MAX;
-    t.binding = generation;
-    #[cfg(test)]
-    { t.outline_rows = outlines.map_or(0, wgpu::Texture::height); }
-}
-
 /// Resource/pass counters for diagnostics. The ordinary path creates no layer resources.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LayerStats {
@@ -273,7 +337,7 @@ fn union(a: &mut [f32; 4], b: [f32; 4]) {
 impl Renderer {
     fn target_bytes(t: &Target) -> u64 {
         let mut bytes = u64::from(t.texture.width()) * u64::from(t.texture.height())
-            * u64::from(FORMAT.block_copy_size(None).unwrap());
+            * u64::from(t.texture.format().block_copy_size(None).unwrap());
         if let Some(blur) = &t.blur {
             bytes += blur.bytes();
         }
@@ -281,169 +345,6 @@ impl Renderer {
             bytes += shader.bytes();
         }
         bytes
-    }
-
-    /// Maximum bytes of offscreen textures retained for [`El::cache`](crate::El::cache) subtrees
-    /// before least-recently-used entries are evicted. Defaults to 64 MiB.
-    pub fn set_cache_budget(&mut self, bytes: u64) {
-        self.layers.cache_budget = bytes;
-        self.layers.trim_retained(0);
-    }
-
-    /// Current [`El::cache`](crate::El::cache) texture memory budget in bytes.
-    pub fn cache_budget(&self) -> u64 {
-        self.layers.cache_budget
-    }
-
-    /// With `alloc-sites` (a measuring build), the heap dump's `rune-gpu` section lists what this
-    /// renderer's pools hold after its latest frame or rest, as `<pool> <count> <bytes>`.
-    #[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32")))]
-    pub(super) fn report_pools(&self) {
-        static POOLS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        fn texture_bytes(t: &wgpu::Texture) -> u64 {
-            let block = u64::from(t.format().block_copy_size(None).unwrap_or(4));
-            (0..t.mip_level_count()).map(|m| u64::from((t.width() >> m).max(1)) * u64::from((t.height() >> m).max(1)) * block).sum()
-        }
-        let pool = |name: &str, ts: &mut dyn Iterator<Item = u64>| {
-            let (n, bytes) = ts.fold((0, 0), |(n, b), x| (n + 1, b + x));
-            format!("{name} {n} {bytes}\n")
-        };
-        let l = &self.layers;
-        let out = [
-            pool("layer-live", &mut l.targets.iter().flatten().filter(|t| t.cache.is_none()).map(Self::target_bytes)),
-            pool("layer-cache-live", &mut l.targets.iter().flatten().filter(|t| t.cache.is_some()).map(Self::target_bytes)),
-            pool("layer-retained", &mut l.retained.iter().map(Self::target_bytes)),
-            pool("layer-spare", &mut l.spare.iter().map(Self::target_bytes)),
-            pool("backdrops", &mut self.backdrops.iter().map(|b| texture_bytes(&b.texture))),
-            pool("glyph-atlas", &mut std::iter::once(&self.atlas).chain(self.atlas_pages.iter().map(|p| &p.0)).map(texture_bytes)),
-            pool("image-pages", &mut self.images.iter().flatten().map(|p| texture_bytes(&p.0))),
-        ].concat();
-        *POOLS.lock().unwrap_or_else(|e| e.into_inner()) = out;
-        ONCE.call_once(|| procwatch::alloc::sites::contribute("rune-gpu", || POOLS.lock().unwrap_or_else(|e| e.into_inner()).clone()));
-    }
-
-    /// Where this frame's pooled backdrop copies sit in the window and their size, in device
-    /// pixels. An effect that reads what is below it reads a copy of the whole target, at the
-    /// target's own size. Blurs alone read only their regions: the copies hold those, in whole
-    /// steps so a region that grows or moves by a few pixels makes no texture, and a texture
-    /// stays while it holds them and isn't four times their area. (A frosted pill in a
-    /// 2560x1440 window keeps kilobytes where two copies of the window were 43 MB.)
-    pub(super) fn backdrop_frame(&self, (vw, vh): (u32, u32)) -> ([u32; 2], [u32; 2]) {
-        let mut reads: Option<[u32; 4]> = None;
-        for (_, i) in &self.effects {
-            let rect = if i.kind() == Some(Kind::BackdropBlur) {
-                let Some(plan) = backdrop_blur::plan_region(i, (vw, vh)) else { continue };
-                let r = plan.region;
-                [r[0].floor().max(0.0) as u32, r[1].floor().max(0.0) as u32, (r[2].ceil().max(0.0) as u32).min(vw), (r[3].ceil().max(0.0) as u32).min(vh)]
-            } else if i.params[0] != 0.0 {
-                return ([0, 0], [vw.max(1), vh.max(1)]);
-            } else {
-                continue;
-            };
-            reads = Some(match reads {
-                Some(b) => [b[0].min(rect[0]), b[1].min(rect[1]), b[2].max(rect[2]), b[3].max(rect[3])],
-                None => rect,
-            });
-        }
-        let b = reads.unwrap_or([0, 0, 1, 1]);
-        let need = [b[2].saturating_sub(b[0]), b[3].saturating_sub(b[1])].map(|v| v.max(1).next_multiple_of(pass::BACKDROP_STEP));
-        let area = |s: [u32; 2]| s[0] as u64 * s[1] as u64;
-        let size = match self.backdrops.iter().find(|bd| bd.format == self.format).map(|bd| [bd.texture.width(), bd.texture.height()]) {
-            Some(have) if have[0] >= need[0] && have[1] >= need[1] && area(have) <= 4 * area(need) => have,
-            _ => need,
-        };
-        ([b[0], b[1]], size)
-    }
-    /// What a window at rest gives back (`window::rest`): every spare target (the first menu,
-    /// hover or session after it makes its own again, within a frame's run-to-run spread on an
-    /// Iris Xe), cache textures no layer drew last frame, GPU textures of image atlas pages that
-    /// `ImageAtlas::rest` already freed, and the backdrop copies and blur pyramid when the last
-    /// frame read none. With `all`, also the scratch targets of this screen's layers, every image
-    /// atlas texture (recreated from `ImageAtlas` on the next `upload_images`), the retained
-    /// partial-damage frame texture, the glyph atlas rectangle scratch, and its backdrop copies,
-    /// which its next frame makes again (a
-    /// few ms on an integrated GPU). It keeps the
-    /// textures of caches on screen, which the last frame's instances name instead of their
-    /// contents, and takes the ones it drops out of `resident`, so their next frame paints them.
-    /// What no submission still uses is freed here; the rest when the device next polls.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn give_back(&mut self, all: bool, resident: &mut std::collections::HashMap<u64, u64>, images: &ImageAtlas) {
-        for t in self.layers.retained.drain(..) {
-            if let Some((node, _)) = t.cache { resident.remove(&node); }
-        }
-        self.layers.trim_spare(0);
-        if all {
-            for slot in &mut self.layers.targets {
-                if slot.as_ref().is_some_and(|t| t.cache.is_none()) { *slot = None; }
-            }
-            self.clear_images();
-            self.release_damage_retained();
-            self.uploads.give_back_rect();
-        } else {
-            self.prune_images(images);
-        }
-        // The backdrop copies (one full-window texture per target format) and the blur pyramid:
-        // out of sight, or when the last frame read none (a session's jump button had blurred
-        // what was under it, and Home doesn't).
-        if all || !self.backdrop_used {
-            self.backdrops.clear();
-            if let Some(blur) = &mut self.backdrop_blur { blur.give_back(); }
-        }
-        if !all {
-            self.uploads.trim_oversized();
-        }
-        #[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32")))]
-        self.report_pools();
-    }
-
-    /// Frees the staging chunks kept for reuse (`window::rest`, out of sight only: the next
-    /// frame's uploads would make new ones).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn trim_uploads(&self) {
-        self.uploads.trim();
-    }
-
-    /// Whether any recyclable oversized (> 4 MiB) upload chunks are in flight on the GPU.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn has_oversized_uploads_in_flight(&self) -> bool {
-        self.uploads.has_oversized_in_flight()
-    }
-
-    /// Test-only: number of spare layer targets currently parked for reuse.
-    #[cfg(test)]
-    pub(crate) fn spare_layers(&self) -> usize {
-        self.layers.spare.len()
-    }
-
-    pub(super) fn sync_resident_caches(&self, out: &mut std::collections::HashMap<u64, u64>) {
-        if !out.is_empty() {
-            out.clear();
-        }
-        for t in self.layers.targets.iter().flatten().chain(self.layers.retained.iter()) {
-            if let Some((node, sig)) = t.cache {
-                out.insert(node, sig);
-            }
-        }
-    }
-
-    pub fn layer_stats(&self) -> LayerStats {
-        let mut stats = LayerStats { allocations: self.layers.allocations, ..Default::default() };
-        for (index, t) in self.layers.targets.iter().enumerate() {
-            let Some(t) = t else { continue };
-            stats.targets += 1;
-            stats.bytes += Self::target_bytes(t);
-            if matches!(self.layers.planner.dispositions.get(index), Some(Disposition::Render { .. })) {
-                stats.extra_passes += 1
-                    + usize::from(t.shader.as_ref().is_some_and(element_shader::Scratch::active))
-                    + t.blur.as_ref().map_or(0, layer_blur::Scratch::passes);
-            }
-        }
-        for t in &self.layers.retained {
-            stats.targets += 1;
-            stats.bytes += Self::target_bytes(t);
-        }
-        stats
     }
 
     pub(super) fn prepare_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, instances: &[Instance], viewport: (u32, u32)) {
@@ -457,11 +358,12 @@ impl Renderer {
                 self.layers.retained.push(slot.take().unwrap());
             }
         }
+        self.layers.tiled.park_active_to_retained();
         self.layers.plan.clear();
         self.layers.stack.clear();
-        if !self.layers.pending_shaders.is_sorted_by_key(|s| s.layer_instance) {
-            self.layers.pending_shaders.sort_by_key(|s| s.layer_instance);
-        }
+        if !self.layers.pending_shaders.is_sorted_by_key(|s| s.layer_instance) { self.layers.pending_shaders.sort_by_key(|s| s.layer_instance); }
+        if !self.layers.pending_masks.is_sorted_by_key(|m| m.layer_instance) { self.layers.pending_masks.sort_by_key(|m| m.layer_instance); }
+        if !self.layers.pending_motion_blurs.is_sorted_by_key(|m| m.layer_instance) { self.layers.pending_motion_blurs.sort_by_key(|m| m.layer_instance); }
         for (index, i) in instances.iter().enumerate() {
             if i.kind() == Some(Kind::Layer) {
                     let parent = self.layers.stack.last().copied();
@@ -478,17 +380,19 @@ impl Renderer {
                     // Keep the actual clip separate so rounded corners never move.
                     let limit = parent.map_or(NO_CLIP, |p| {
                         let p = &self.layers.plan[p];
-                        let grow = (3.0 * p.blur).ceil();
+                        let grow = (3.0 * p.blur).ceil() + p.motion_blur_reach[0].max(p.motion_blur_reach[1]).ceil();
                         [p.clip[0].max(p.limit[0]) - grow, p.clip[1].max(p.limit[1]) - grow,
                             p.clip[2].min(p.limit[2]) + grow, p.clip[3].min(p.limit[3]) + grow]
                     });
                     let blur = layer_blur::sigma(i.params[2]);
                     let cache = (i.params[3] == 1.0).then(|| (unpack_u64_f32(i.radii), unpack_u64_f32(i.uv)));
                     let cached_hit = cache.is_some_and(|key| self.layers.retained.iter().any(|t| t.cache == Some(key)));
-                    let shader = (i.params[3] == LAYER_SHADER_PARAM)
-                        .then(|| self.layers.pending_shaders.binary_search_by_key(&(index as u32), |s| s.layer_instance).ok())
-                        .flatten();
-                    let turn = (i.border[1] != 0.0).then_some((i.border[1], [i.border[2], i.border[3]]));
+                    let shader = (i.params[3] == LAYER_SHADER_PARAM).then(|| self.layers.pending_shaders.binary_search_by_key(&(index as u32), |s| s.layer_instance).ok()).flatten();
+                    let mask = (i.params[3] == LAYER_MASK_PARAM).then(|| self.layers.pending_masks.binary_search_by_key(&(index as u32), |m| m.layer_instance).ok()).flatten();
+                    let motion_blur = (i.params[3] == LAYER_MOTION_BLUR_PARAM).then(|| self.layers.pending_motion_blurs.binary_search_by_key(&(index as u32), |m| m.layer_instance).ok()).flatten();
+                    let motion_blur_reach = motion_blur.and_then(|idx| self.layers.pending_motion_blurs.get(idx)).map_or([0.0; 2], |d| d.reach_px);
+                    let turn = i.layer_transform();
+                    let planned = if turn.is_some_and(LayerTransform::is_singular) { Planned::Hidden } else { planned };
                     let parent_free = parent.is_some_and(|p| self.layers.plan[p].free);
                     let free = turn.is_some() || parent_free;
                     let frame = if free {
@@ -501,7 +405,7 @@ impl Renderer {
                         };
                         let shown = [outer[0].max(i.clip[0]), outer[1].max(i.clip[1]), outer[2].min(i.clip[2]), outer[3].min(i.clip[3])];
                         match turn {
-                            Some((angle, pivot)) if shown[2] > shown[0] && shown[3] > shown[1] => turned_bounds(shown, -angle, pivot),
+                            Some(lt) if shown[2] > shown[0] && shown[3] > shown[1] => lt.inverse_bounds(shown).unwrap_or([0.0; 4]),
                             _ => shown,
                         }
                     } else { [0.0; 4] };
@@ -515,10 +419,9 @@ impl Renderer {
                         limit,
                         fade: i.fade,
                         opacity,
-                        blend: if i.params[0] == 1.0 { Blend::PlusLighter } else { Blend::SourceOver },
-                        blur,
-                        shader,
-                        support: parent.map_or(0.0, |p| self.layers.plan[p].support) + (3.0 * blur).ceil(),
+                        blend: i.layer_blend(), blend_mode: i.layer_blend_mode(),
+                        blur, shader, mask, motion_blur, motion_blur_reach,
+                        support: parent.map_or(0.0, |p| self.layers.plan[p].support) + (3.0 * blur).ceil() + motion_blur_reach[0].max(motion_blur_reach[1]).ceil(),
                         cache,
                         cached_hit,
                         planned,
@@ -533,17 +436,19 @@ impl Renderer {
                     let l = &mut self.layers.plan[at];
                     l.end = index as u32;
                     let grow = (3.0 * l.blur).ceil();
+                    let rx = l.motion_blur_reach[0].ceil();
+                    let ry = l.motion_blur_reach[1].ceil();
                     // Retain off-viewport sources that can contribute through this or an ancestor's
                     // filter. Clipping to the destination viewport before filtering loses those taps.
                     let e = l.edges;
                     let vis = if l.free {
-                        [(e[0] - grow).max(l.frame[0] - grow).floor(), (e[1] - grow).max(l.frame[1] - grow).floor(),
-                            (e[2] + grow).min(l.frame[2] + grow).ceil(), (e[3] + grow).min(l.frame[3] + grow).ceil()]
+                        [(e[0] - grow).max(l.frame[0] - grow - rx).floor(), (e[1] - grow).max(l.frame[1] - grow - ry).floor(),
+                            (e[2] + grow).min(l.frame[2] + grow + rx).ceil(), (e[3] + grow).min(l.frame[3] + grow + ry).ceil()]
                     } else {
-                        [(e[0] - grow).max(l.clip[0].max(l.limit[0]) - grow).max(-l.support).floor(),
-                            (e[1] - grow).max(l.clip[1].max(l.limit[1]) - grow).max(-l.support).floor(),
-                            (e[2] + grow).min(l.clip[2].min(l.limit[2]) + grow).min(viewport.0 as f32 + l.support).ceil(),
-                            (e[3] + grow).min(l.clip[3].min(l.limit[3]) + grow).min(viewport.1 as f32 + l.support).ceil()]
+                        [(e[0] - grow).max(l.clip[0].max(l.limit[0]) - grow - rx).max(-l.support).floor(),
+                            (e[1] - grow).max(l.clip[1].max(l.limit[1]) - grow - ry).max(-l.support).floor(),
+                            (e[2] + grow).min(l.clip[2].min(l.limit[2]) + grow + rx).min(viewport.0 as f32 + l.support).ceil(),
+                            (e[3] + grow).min(l.clip[3].min(l.limit[3]) + grow + ry).min(viewport.1 as f32 + l.support).ceil()]
                     };
                     l.vis = vis;
                     if l.cache.is_some() {
@@ -554,10 +459,13 @@ impl Renderer {
                     } else {
                         l.edges = vis;
                     }
-                    let edges = match l.turn {
-                        Some((angle, pivot)) if l.edges[2] > l.edges[0] && l.edges[3] > l.edges[1] => turned_bounds(l.edges, angle, pivot),
+                    let mut edges = match l.turn {
+                        Some(lt) if l.edges[2] > l.edges[0] && l.edges[3] > l.edges[1] => lt.forward_bounds(l.edges),
                         _ => l.edges,
                     };
+                    if edges[2] > edges[0] && edges[3] > edges[1] && (rx > 0.0 || ry > 0.0) {
+                        edges = [edges[0] - rx, edges[1] - ry, edges[2] + rx, edges[3] + ry];
+                    }
                     if let Some(parent) = l.parent.filter(|&p| self.layers.plan[p].cache.is_none()) {
                         union(&mut self.layers.plan[parent].edges, edges);
                     }
@@ -569,11 +477,18 @@ impl Renderer {
         }
         hide_unclosed(&mut self.layers.plan, &mut self.layers.stack, instances.len());
         let isolate = self.check_layer_features(device);
+        let bpp = u64::from(self.layer_format().block_copy_size(None).unwrap());
+        if let Some(next) = step_budget_sync(&mut self.layers.budget_sync, self.layers.cache_budget, bpp) {
+            self.layers.cache_budget = next;
+        }
+        let spare_cap = spare_bytes_for_bpp(bpp);
         while self.layers.targets.len() > self.layers.plan.len() {
-            if let Some(t) = self.layers.targets.pop().flatten() { self.layers.park(t); }
+            if let Some(t) = self.layers.targets.pop().flatten() {
+                self.layers.park(t, spare_cap);
+            }
         }
         self.layers.targets.resize_with(self.layers.plan.len(), || None);
-        if !self.layers.plan.is_empty() || !self.layers.retained.is_empty() {
+        if !self.layers.plan.is_empty() || !self.layers.retained.is_empty() || !self.layers.tiled.retained.is_empty() {
             self.layers.frame_stamp += 1;
         }
         let max_dim = self.max_texture_dim.min(MAX_CACHE_DIM);
@@ -582,19 +497,37 @@ impl Renderer {
             // drops, exactly as dev trimmed the pool. Nothing here reads a target's size.
             self.layers.trim_retained(0);
         } else {
+            let tiled_plan = self.plan_tiled_layers(isolate, max_dim, bpp);
+            let mono_budget = self.layers.cache_budget.saturating_sub(tiled_plan.reserved_bytes);
+            for cand in &tiled_plan.accepted {
+                self.layers.plan[cand.layer_index].planned = Planned::Hidden;
+            }
             // One disposition per layer, and every change to the target pools it needs, decided on
             // the pools as they are: `commit` then carries the moves out and `paint_layers` draws them.
             let layers = &mut self.layers;
-            let pools = Pools { slots: &layers.targets, retained: &layers.retained, spare: &layers.spare };
-            layers.planner.decide(&layers.plan, &pools, layers.cache_budget, isolate, max_dim, self.max_texture_dim);
+            let pools = Pools { slots: &layers.targets, retained: &layers.retained, spare: &layers.spare, bpp };
+            layers.planner.decide(&layers.plan, &pools, mono_budget, isolate, max_dim, self.max_texture_dim);
             self.commit(device);
             self.paint_layers(device, &staging);
+            self.upload_layer_masks(device, &staging);
+            self.upload_layer_motion_blurs(device, &staging);
+            self.commit_tiled_layers(device, &staging, tiled_plan, spare_cap);
+            self.layers.drop_tiled_for_monolithic(spare_cap);
+            self.layers.trim_combined_retained();
+        }
+        for t in &mut self.layers.retained {
+            t.clear_page_bindings();
+        }
+        for rt in &mut self.layers.tiled.retained {
+            rt.target.clear_page_bindings();
         }
         // A frame whose layers fell gives back what a burst grew the plan's scratch to; a frame
         // that keeps its layers, or stays empty, leaves it alone.
         if self.layers.plan.len() < before {
             let layers = &mut self.layers;
             layers.planner.settle(layers.plan.len(), layers.retained.len(), layers.spare.len());
+            layers.page_bindings.settle(layers.plan.len());
+            layers.tiled.shrink_scratch(layers.plan.len());
         }
         // Rebind child composites to their nearest materialized parent (opaque scopes flatten).
         for index in 0..self.layers.plan.len() {
@@ -609,22 +542,28 @@ impl Renderer {
             t.composite = composite;
             t.composite_parent = parent_identity;
         }
-        if self.layers.targets.iter().any(Option::is_some) {
-            self.add_format(device, FORMAT);
+        if !self.layers.tiled.active.is_empty() {
+            self.rebind_tiled_composites(device);
+        }
+        let layer_fmt = self.layer_format();
+        if self.layers.targets.iter().any(Option::is_some) || !self.layers.tiled.active.is_empty() {
+            self.add_layer_target_format(device, layer_fmt);
             self.add_layer_format(device, self.format);
             for index in 0..self.extra.len() { self.add_layer_format(device, self.extra[index].0); }
         }
         if self.layers.plan.iter().any(|l| l.blend == Blend::PlusLighter) && let Some(s) = &mut self.surfaces {
-            s.add_plus_lighter(device, FORMAT);
+            s.add_plus_lighter(device, layer_fmt);
         }
         debug_assert!(self.layers.planner.dispositions.iter().zip(&self.layers.targets)
             .all(|(d, t)| t.is_some() == matches!(d, Disposition::Render { .. } | Disposition::Cached { .. })),
             "only Render and Cached layers hold a target");
-        let pending_cache = self.layers.plan.iter().enumerate().any(|(i, _)| {
+        let pending_cache = self.layers.tiled.has_pending_renders() || self.layers.plan.iter().enumerate().any(|(i, _)| {
             matches!(self.layers.planner.dispositions.get(i), Some(Disposition::Render { cache: Some(_), .. }))
                 && self.layers.targets.get(i).is_some_and(Option::is_some)
         });
         self.layers.cache_render_pending.store(pending_cache, std::sync::atomic::Ordering::Relaxed);
+        self.layers.record_pages(instances);
+        self.layers.record_hazards(instances);
         self.refresh_layer_bindings(device);
         if before > 0 || !self.layers.plan.is_empty() { self.position_layer_surfaces(queue); }
     }
@@ -635,7 +574,11 @@ impl Renderer {
             match self.layers.planner.moves[i] {
                 Move::Park(slot) => {
                     // The plan's `Drop`s trim the spares; nothing trims here.
-                    if let Some(mut t) = self.layers.targets[slot].take() { t.cache = None; self.layers.spare.push(t); }
+                    if let Some(mut t) = self.layers.targets[slot].take() {
+                        t.cache = None;
+                        t.clear_page_bindings();
+                        self.layers.spare.push(t);
+                    }
                 }
                 Move::DropSlot(slot) => { self.layers.targets[slot] = None; }
                 Move::Swap(a, b) => self.layers.targets.swap(a, b),
@@ -670,7 +613,7 @@ impl Renderer {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("isolated group"), size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-            format: FORMAT, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            format: self.layer_format(), usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
@@ -683,7 +626,9 @@ impl Renderer {
         self.layers.allocations += 1;
         Target { texture, view, projection,
             identity: self.layers.allocations, composite_parent: None,
-            quad: Self::instance_buffer(device, 1), base, composite, images: Vec::new(), glyphs: Vec::new(), image_generation: u64::MAX, blur: None, shader: None,
+            quad: Self::instance_buffer(device, 1), base, composite, images: Vec::new(), glyphs: Vec::new(),
+            bound_images: Vec::new(), bound_glyphs: Vec::new(), needed_images: Vec::new(), needed_glyphs: Vec::new(),
+            blur: None, shader: None,
             cache: None, last_used: 0, content_size: [0.0; 2], binding: self.layers.bindings,
             #[cfg(test)]
             outline_rows: self.uber.outlines().map_or(0, wgpu::Texture::height) }
@@ -696,20 +641,18 @@ impl Renderer {
         for index in 0..self.layers.plan.len() {
             let l = self.layers.plan[index];
             match self.layers.planner.dispositions[index] {
-                Disposition::Skip | Disposition::Inline => {}
+                Disposition::Skip | Disposition::Inline | Disposition::Tiled { .. } => {}
                 Disposition::Cached { rect, cache } => {
                     let t = self.layers.targets[index].as_mut().expect("a claimed cache has its target");
                     t.cache = cache;
                     if cache.is_some() { t.last_used = stamp; }
                     let mut quad = Instance::begin_layer(rect, l.clip, LayerSpec {
                         opacity: l.opacity, blend: l.blend, ..Default::default() });
-                    // A hit composites the same turned quad a miss drew: the turn belongs to the
-                    // scope, not to the pass that filled its texture.
-                    if let Some((angle, pivot)) = l.turn { quad = quad.turned(angle, pivot); }
                     quad.fade = l.fade;
                     if (t.content_size[0] - rect[2]).abs() > 0.5 || (t.content_size[1] - rect[3]).abs() > 0.5 {
                         quad.uv = [0.0, 0.0, t.content_size[0], t.content_size[1]];
                     }
+                    if let Some(lt) = l.turn { quad = quad.with_layer_transform(lt); }
                     staging.write_buffer(&t.quad, 0, bytemuck::bytes_of(&quad));
                 }
                 Disposition::Render { rect, cache } => {
@@ -731,18 +674,17 @@ impl Renderer {
                     if l.blur > 0.0 {
                         let pipeline = self.layers.blur.as_ref().expect("prepared layer blur");
                         if t.blur.is_none() {
-                            t.blur = Some(pipeline.scratch(device, &t.texture));
+                            t.blur = Some(pipeline.scratch(device, &t.texture, [rect[2], rect[3]], l.blur));
                             self.layers.allocations += 1;
                         }
-                        if t.blur.as_mut().unwrap().prepare(device, pipeline, staging,
-                            [rect[2], rect[3]], l.blur, l.blend == Blend::PlusLighter) {
-                            self.layers.allocations += 1;
-                        }
+                        self.layers.allocations += u64::from(t.blur.as_mut().unwrap().prepare(
+                            device, pipeline, staging, [rect[2], rect[3]], l.blur, l.blend == Blend::PlusLighter,
+                        ));
                     }
                     staging.write_buffer(&t.projection, 0, bytemuck::cast_slice(&rect));
                     let mut quad = Instance::begin_layer(rect, l.clip, LayerSpec {
                         opacity: l.opacity, blend: l.blend, ..Default::default() });
-                    if let Some((angle, pivot)) = l.turn { quad = quad.turned(angle, pivot); }
+                    if let Some(lt) = l.turn { quad = quad.with_layer_transform(lt); }
                     quad.fade = l.fade;
                     quad.radii = l.hole;
                     staging.write_buffer(&t.quad, 0, bytemuck::bytes_of(&quad));
@@ -776,7 +718,8 @@ impl Renderer {
         if has_shaders {
             #[cfg(target_arch = "wasm32")]
             let wake = self.uber_check_wake.clone();
-            let cache = self.layers.element_shaders.get_or_insert_with(|| element_shader::Cache::new(device));
+            let layer_fmt = self.layer_format();
+            let cache = self.layers.element_shaders.get_or_insert_with(|| element_shader::Cache::new(device, layer_fmt));
             for l in &mut self.layers.plan {
                 if l.planned == Planned::Hidden { continue; }
                 let Some(idx) = l.shader else { continue };
@@ -804,8 +747,9 @@ impl Renderer {
         for l in &mut self.layers.plan {
             if !add { l.blend = Blend::SourceOver; }
             if !blur { l.blur = 0.0; }
-            if !isolate { l.shader = None; }
+            if !isolate { l.shader = None; l.mask = None; l.motion_blur = None; l.motion_blur_reach = [0.0; 2]; l.blend_mode = BlendMode::Normal; }
         }
+        if isolate { self.ensure_blend_mode_pipelines(device); self.ensure_affine_layer_pipelines(device, add && plus_lighter); self.ensure_mask_layer_pipelines(device, add && plus_lighter); self.ensure_motion_blur_layer_pipelines(device, add && plus_lighter); }
         isolate
     }
 
@@ -813,35 +757,7 @@ impl Renderer {
     fn isolates(&self, index: usize) -> bool {
         let l = &self.layers.plan[index];
         let additive_parent = l.parent.is_some_and(|p| self.layers.plan[p].blend == Blend::PlusLighter);
-        spec_isolates(
-            l.cache.is_some(),
-            l.shader.is_some(),
-            l.opacity,
-            l.blend,
-            additive_parent,
-            l.blur,
-            l.fade,
-            l.clip,
-            l.turn.is_some(),
-            l.hole,
-        )
-    }
-
-    /// Drops the composite pipelines (`breaker`), and with `targets` every target, which no
-    /// frame will draw into again.
-    pub(super) fn drop_layer_pipelines(&mut self, targets: bool) {
-        self.layers.pipelines.clear();
-        if targets {
-            self.layers.targets.clear();
-            self.layers.retained.clear();
-            self.layers.spare.clear();
-        }
-    }
-
-    /// Drops the layer blur's pipelines and every target's blur scratch (`breaker`).
-    pub(super) fn drop_layer_blur(&mut self) {
-        self.layers.blur = None;
-        for t in self.layers.targets.iter_mut().flatten().chain(&mut self.layers.retained).chain(&mut self.layers.spare) { t.blur = None; }
+        !l.blend_mode.is_normal() || spec_isolates(l.cache.is_some(), l.shader.is_some() || l.mask.is_some() || l.motion_blur.is_some(), l.opacity, l.blend, additive_parent, l.blur, l.fade, l.clip, l.turn.is_some(), l.hole)
     }
 
     pub(super) fn add_layer_format(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
@@ -859,9 +775,13 @@ impl Renderer {
             None
         };
         let pipeline = pipeline.unwrap_or_else(|| {
-            Self::cached_uber_pipeline(device, self.uber_key, &self.layout, &self.shader, format, "vs", Blend::SourceOver)
+            self.cached_uber_pipeline(device, format, "vs", Blend::SourceOver)
         });
         self.layers.pipelines.push((format, pipeline));
+        if let Some(a) = &mut self.layers.affine { a.ensure_for_format(device, format); }
+        if let Some(m) = &mut self.layers.mask { m.ensure_for_format(device, format); }
+        if let Some(mb) = &mut self.layers.motion_blur { mb.ensure_for_format(device, format); }
+        self.ensure_blend_modes_for_format(device, format);
     }
 
     fn layer_target(&self, mut layer: Option<usize>) -> Option<usize> {
@@ -874,45 +794,6 @@ impl Renderer {
 
     pub(super) fn layer_blend(&self, target: Option<usize>) -> Blend {
         target.map_or(Blend::SourceOver, |p| self.layers.plan[p].blend)
-    }
-
-    pub(super) fn images_changed(&mut self) { self.layers.image_generation += 1; }
-
-    /// Makes every live target's bind groups again (a new atlas or outline texture), and starts a
-    /// generation: the slots and retained caches bind it here, a parked target binds it when a
-    /// layer takes it back, and a spare no layer takes again makes nothing.
-    pub(super) fn rebind_layers(&mut self, device: &wgpu::Device) {
-        self.layers.bindings += 1;
-        let generation = self.layers.bindings;
-        let (layout, globals, outlines, atlas) = (&self.bind_layout, &self.globals, self.uber.outlines(), &self.atlas);
-        for t in self.layers.targets.iter_mut().flatten().chain(&mut self.layers.retained) {
-            rebind_target(device, layout, globals, outlines, atlas, t, generation);
-            #[cfg(test)]
-            { self.layers.binds += 1; }
-        }
-    }
-
-    /// Binds `t` to the atlas and outline texture this frame draws with, if it was made or parked
-    /// against an earlier generation.
-    fn rebind_if_stale(&mut self, device: &wgpu::Device, t: &mut Target) {
-        let generation = self.layers.bindings;
-        if t.binding == generation { return; }
-        rebind_target(device, &self.bind_layout, &self.globals, self.uber.outlines(), &self.atlas, t, generation);
-        #[cfg(test)]
-        { self.layers.binds += 1; }
-    }
-
-    pub(super) fn refresh_layer_bindings(&mut self, device: &wgpu::Device) {
-        for t in self.layers.targets.iter_mut().flatten() {
-            if t.image_generation == self.layers.image_generation { continue; }
-            t.images.clear();
-            t.images.extend(self.images.iter().map(|page| page.as_ref().map(|(texture, _)|
-                Self::bind_group(device, &self.bind_layout, &self.globals, self.uber.outlines(), &self.atlas, texture, Some(&t.projection)))));
-            t.glyphs.clear();
-            t.glyphs.extend(self.atlas_pages.iter().map(|(texture, _)|
-                Self::bind_group(device, &self.bind_layout, &self.globals, self.uber.outlines(), texture, texture, Some(&t.projection))));
-            t.image_generation = self.layers.image_generation;
-        }
     }
 
     pub(super) fn position_layer_surfaces(&self, queue: &wgpu::Queue) {
@@ -967,18 +848,19 @@ pub(super) fn needed_layer_features(instances: &[Instance]) -> (bool, bool, bool
                 let (parent_hidden, parent_additive) = stack.last().copied().unwrap_or((false, false));
                 let opacity = i.fill[3].clamp(0.0, 1.0);
                 let hidden = parent_hidden || opacity == 0.0;
-                let additive = i.params[0] == 1.0;
+                let blend = i.layer_blend();
+                let blend_mode = i.layer_blend_mode();
+                let additive = blend == Blend::PlusLighter;
                 stack.push((hidden, additive));
                 if !hidden {
                     let sigma = layer_blur::sigma(i.params[2]);
                     let cache = i.params[3] == 1.0;
-                    let shader = i.params[3] == LAYER_SHADER_PARAM;
-                    let turn = i.border[1] != 0.0;
+                    let shader = i.params[3] == LAYER_SHADER_PARAM || i.params[3] == LAYER_MASK_PARAM || i.params[3] == LAYER_MOTION_BLUR_PARAM;
+                    let turn = i.layer_transform().is_some();
                     let hole = if cache { [0.0; 4] } else { i.radii };
-                    let blend = if additive { Blend::PlusLighter } else { Blend::SourceOver };
                     plus_lighter |= additive;
                     blur |= sigma > 0.0;
-                    isolation |= spec_isolates(
+                    isolation |= !blend_mode.is_normal() || spec_isolates(
                         cache,
                         shader,
                         opacity,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{col, el};
+use crate::{Tx, col, el};
 
 struct State { custom: bool, growth: bool, rows: usize }
 
@@ -660,7 +660,7 @@ fn hover_and_press_replacements_drive_tracks_groups_motion_and_memo_without_comm
                 .fill(Color::BLACK)
                 .border(1.0, Color::BLACK)
                 .press_motion(rune_motion::Curve::linear(0.2), rune_motion::Curve::linear(0.4))
-                .on_press_tx(|_: &mut S, tx| tx.live_only())
+                .on_press(|_: &mut S, tx: &mut Tx| tx.live_only())
                 .child(el().key("dot").size(8.0, 8.0).fill(Color::WHITE).group_opacity(0.0, 1.0))
         })
         .hover_fill(c_h)
@@ -983,7 +983,7 @@ fn hover_change_and_hover_focus_suppress_reveal_selected_scroll() {
     assert!(rt.find("r80").is_none(), "HoverChange(_, true) must suppress reveal_selected auto-scroll");
 
     let r1_path = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("r1")).unwrap().path.clone();
-    rt.frame.queue.push(Action::HoverFocus(Some(r1_path)));
+    rt.frame.queue.push(Action::HoverFocus(Some(r1_path.to_string())));
     rt.update(|s, _| s.selected = Some(85));
     settle(&mut rt);
     assert!(rt.find("r85").is_none(), "HoverFocus(Some(_)) must suppress reveal_selected auto-scroll");

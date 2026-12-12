@@ -9,10 +9,11 @@ use super::{
     drag, find, floating_drag,
     pane_header::{self, Placement, full_bleed},
     panel::{Form, Intent, PanelKind},
+    slots::{SLOT_HEADER, SlotCtx, SlotDrag, SlotState},
     tab_icons,
     term::{self, CursorLook, GridLook, Metrics, MouseGesture},
     theme::*,
-    widgets::{Pill, pill},
+    widgets::{Pill, glyph, pill},
     workspace::{DividerDrag, Workspace},
 };
 use rex_rune::{
@@ -27,7 +28,11 @@ use std::borrow::Cow;
 
 /// The area cards are laid out in, in the pane area's own points.
 pub(super) fn inner(s: &Workspace) -> [f32; 4] {
-    let [_, _, aw, ah] = s.area;
+    inner_in(s, s.area)
+}
+
+fn inner_in(s: &Workspace, area: [f32; 4]) -> [f32; 4] {
+    let [_, _, aw, ah] = area;
     if s.settings.pane_density == PaneDensity::Compact {
         return [0., 0., aw, ah];
     }
@@ -42,7 +47,11 @@ pub(super) fn inner(s: &Workspace) -> [f32; 4] {
 /// A placement's card rect: its share of the inner area, inset by half a gutter wherever it
 /// meets another card.
 pub fn card_rect(s: &Workspace, rect: [f64; 4]) -> [f32; 4] {
-    let [ix, iy, iw, ih] = inner(s);
+    card_rect_in(s, s.area, rect)
+}
+
+fn card_rect_in(s: &Workspace, area: [f32; 4], rect: [f64; 4]) -> [f32; 4] {
+    let [ix, iy, iw, ih] = inner_in(s, area);
     let [x, y, w, h] = rect;
     let half = if s.settings.pane_density == PaneDensity::Compact {
         0.
@@ -82,8 +91,10 @@ enum CardState {
     Plain,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn header(
     s: &Workspace,
+    cx: SlotCtx<'_>,
     window: &Window,
     block: &str,
     width: f32,
@@ -91,13 +102,15 @@ fn header(
     m: &Metrics,
     lead: f32,
 ) -> El {
-    let label = s.pane_name(block);
-    let activity = pane_activity(s.model(), block);
-    let word = pane_word_of(s, block);
+    let label = pane_name_in(s, cx, window, block);
+    let activity = pane_activity(cx.model, block);
+    let word = pane_word_of(s, cx.model, block);
     let chip = pane_header::zoomed_chip(window, block);
     let id = block.to_owned();
     let menu_id = block.to_owned();
-    let fade = pane_header::header_opacity(s, block);
+    let fade = pane_header::header_opacity_in(s, &cx.key(block));
+    let slot = cx.id;
+    let key = cx.key(block);
     let h = row()
         .key(format!("pane-header:{block}"))
         .hover_group()
@@ -112,16 +125,19 @@ fn header(
         .gap(pane_header::HEADER_GAP)
         .center_y()
         .preserve_focus_on_press(true);
-    let h = if let Some((host_id, layer_id)) = floating_drag::draggable_header(s, window, block) {
+    let h = if cx.focused
+        && let Some((host_id, layer_id)) = floating_drag::draggable_header(s, window, block)
+    {
         // Clicks under the drag slop still focus the pane on release; drags send only
         // `ResizeLayer` and never fire an accidental focus press on a horizontal move.
         floating_drag::attach_drag(h, host_id, layer_id, id, layers::Grip::Move)
     } else {
-        let h = if drag::tiled_split(window)
+        let h = if cx.focused
+            && drag::tiled_split(window)
             && layers::layer_of(window, block).is_some_and(|layer| layer.kind == "tiled")
             && let Some(window) = &window.window_id
         {
-            let item = drag::Item::Pane(s.hosts[s.active].id, window.clone(), id.clone());
+            let item = drag::Item::Pane(cx.host_id, window.clone(), id.clone());
             let h = if s.rearrange.dimmed(&item) {
                 h.opacity(0.85)
             } else {
@@ -131,18 +147,24 @@ fn header(
         } else {
             h
         };
-        h.on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+        h.on_press(move |s: &mut Workspace, tx: &mut Tx| {
+            if let Some(slot) = slot {
+                s.focus_slot(slot, tx);
+            }
             s.clear_focus_history_walk();
-            if s.focused_block().as_deref() != Some(id.as_str()) {
+            if s.focused_key().as_ref() != Some(&key) {
                 s.exit_copy_mode();
-                if let Some(t) = s.terminals.get(&s.term_key(&id)) {
+                if let Some(t) = s.terminals.get(&key) {
                     let _ = t.connection.commands.focus();
                 }
             }
             tx.blur();
         })
     }
-    .on_secondary_press(move |s: &mut Workspace, p, _| {
+    .on_secondary_press(move |s: &mut Workspace, p, tx| {
+        if let Some(slot) = slot {
+            s.focus_slot(slot, tx);
+        }
         s.pane_menu(menu_id.clone(), Some((p.x, p.y)))
     });
     // The pane's own program before its name, as the title row draws the lone pane's: the
@@ -151,7 +173,7 @@ fn header(
     // draws, and the word, chip and reconnecting strip beside the name. A header too narrow
     // for all of them keeps its name and buttons instead, where the glyph would push Close out
     // of the pane or Retry over the buttons.
-    let strip = strip(s, block, width, m);
+    let strip = strip_in(s, cx, block, width, m);
     let extras = pane_header::extras(
         word.as_ref().map(|(word, _)| word.as_ref()),
         chip.is_some(),
@@ -159,7 +181,7 @@ fn header(
     );
     let h = if pane_header::glyph_fits(width, lead, pane_header::buttons(width), extras) {
         let icons = tab_icons::icons_of(
-            &[PaneProgram::of(s.model(), block)],
+            &[PaneProgram::of(cx.model, block)],
             s.settings.interface.tab_icon_count.min(1),
         );
         tab_icons::append_restoring(
@@ -189,7 +211,7 @@ fn header(
     };
     // The label truncates first; the word always stays whole.
     let h = match &word {
-        Some(word) => h.child(pane_word_el(s, block, word, 11.)),
+        Some(word) => h.child(pane_word_el(cx.model, block, word, 11.)),
         None => h,
     }
     .child(el().grow(1.));
@@ -205,26 +227,47 @@ fn header(
         )),
         None => h,
     };
-    h.child(pane_header::actions(s, window, block, width, focused))
+    h.child(pane_header::actions_in(
+        s, cx, window, block, width, focused,
+    ))
+}
+
+fn pane_name_in(s: &Workspace, cx: SlotCtx<'_>, window: &Window, block: &str) -> String {
+    if cx.id.is_none() {
+        return s.pane_name(block);
+    }
+    window
+        .layers
+        .iter()
+        .flat_map(|l| &l.blocks)
+        .find(|b| b.block_id.as_deref() == Some(block))
+        .map_or_else(
+            || "Terminal".into(),
+            |b| super::activity::pane_name(cx.model, b, s.generated_titles()),
+        )
 }
 
 /// The tab's words for this pane alone, at `size`; Done and Bell stay with the tab, which
 /// they latch.
 pub(super) fn pane_word(s: &Workspace, block: &str, size: f32) -> Option<El> {
-    let word = pane_word_of(s, block)?;
-    Some(pane_word_el(s, block, &word, size))
+    let word = pane_word_of(s, s.model(), block)?;
+    Some(pane_word_el(s.model(), block, &word, size))
 }
 
 /// The word this pane's header draws beside its name, with its colour, when **Show activity in
 /// tabs** shows words at all.
-fn pane_word_of(s: &Workspace, block: &str) -> Option<(Cow<'static, str>, u32)> {
-    tab_word(&pane_activity(s.model(), block), false, false)
+fn pane_word_of(
+    s: &Workspace,
+    model: &rex_rune::connection::HostModel,
+    block: &str,
+) -> Option<(Cow<'static, str>, u32)> {
+    tab_word(&pane_activity(model, block), false, false)
         .filter(|_| s.settings.notifications.show_in_tabs)
 }
 
 /// That word as an element, with the program's message as its tooltip.
 fn pane_word_el(
-    s: &Workspace,
+    model: &rex_rune::connection::HostModel,
     block: &str,
     (word, colour): &(Cow<'static, str>, u32),
     size: f32,
@@ -233,7 +276,7 @@ fn pane_word_el(
         .key(format!("pane-word:{block}"))
         .font(medium(size))
         .color(rgb(*colour));
-    match pane_activity(s.model(), block).msg.clone() {
+    match pane_activity(model, block).msg.clone() {
         Some(msg) => w.help(msg),
         None => w,
     }
@@ -241,7 +284,12 @@ fn pane_word_el(
 
 /// The exception strip for a pane that is reconnecting, with its Retry action.
 pub(super) fn strip(s: &Workspace, block: &str, width: f32, m: &Metrics) -> Option<El> {
-    let key = s.term_key(block);
+    strip_in(s, s.slot_ctx(None)?, block, width, m)
+}
+
+fn strip_in(s: &Workspace, cx: SlotCtx<'_>, block: &str, width: f32, m: &Metrics) -> Option<El> {
+    let key = cx.key(block);
+    let slot = cx.id;
     let t = s.terminals.get(&key);
     let status = t.map(|t| t.status());
     let pill_label = status.as_ref().and_then(|st| {
@@ -288,6 +336,9 @@ pub(super) fn strip(s: &Workspace, block: &str, width: f32, m: &Metrics) -> Opti
                 Pill::Warning,
                 18.,
                 move |s: &mut Workspace, tx: &mut Tx| {
+                    if let Some(slot) = slot {
+                        s.focus_slot(slot, tx);
+                    }
                     s.terminal_command(&target, Command::Reconnect);
                     tx.blur();
                 },
@@ -307,6 +358,7 @@ pub(super) fn outlines(s: &Workspace, window: &Window, flat: bool) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn pane_card(
     s: &Workspace,
+    cx: SlotCtx<'_>,
     window: &Window,
     block: &str,
     rect: [f32; 4],
@@ -317,16 +369,19 @@ fn pane_card(
 ) -> El {
     let bleed = card_bleed || s.settings.pane_density == PaneDensity::Compact;
     let lead = pane_header::lead(s, card_bleed);
-    let key = s.term_key(block);
+    let key = cx.key(block);
+    let slot = cx.id;
     // The search field has the terminal's top-right corner, so nothing floats over it.
-    let searching = s.terminals.get(&key).is_some_and(|t| t.search.is_some());
-    let placement = match pane_header::placement(s, window, block) {
-        Placement::Floating if searching && s.grabbed_header() != Some(block) => Placement::None,
+    let searching = cx.focused && s.terminals.get(&key).is_some_and(|t| t.search.is_some());
+    let placement = match pane_header::placement_in(s, cx, window, block) {
+        Placement::Floating if searching && (!cx.focused || s.grabbed_header() != Some(block)) => {
+            Placement::None
+        }
         placement => placement,
     };
     let headed = placement == Placement::Row;
     let id = block.to_owned();
-    let (drop_id, hover_id) = (block.to_owned(), block.to_owned());
+    let (drop_id, hover_id) = (block.to_owned(), key.clone());
     let focused = matches!(state, CardState::Focused);
     let mut c = col()
         .key(format!("pane:{block}"))
@@ -337,7 +392,10 @@ fn pane_card(
         // Cards appear and leave at once (a tab or session switch never crossfades terminals);
         // only a card that stays springs to its new place.
         .transition(no_presence())
-        .on_secondary_press(move |s: &mut Workspace, p, _| {
+        .on_secondary_press(move |s: &mut Workspace, p, tx| {
+            if let Some(slot) = slot {
+                s.focus_slot(slot, tx);
+            }
             s.pane_menu(id.clone(), Some((p.x, p.y)))
         })
         .on_drop_hover(move |s: &mut Workspace, inside, _| {
@@ -347,14 +405,17 @@ fn pane_card(
                 s.drop_hover = None;
             }
         })
-        .on_drop_files(move |s: &mut Workspace, paths, _| {
+        .on_drop_files(move |s: &mut Workspace, paths, tx| {
+            if let Some(slot) = slot {
+                s.focus_slot(slot, tx);
+            }
             s.drop_hover = None;
             s.drop_files(&drop_id, paths);
         });
     // A flat single pane has no neighbour to distinguish; cards (including zoomed
     // cards) retain the existing density-following cue unless explicitly overridden.
     let outlined = focused && outlines(s, window, bleed);
-    let ring = bleed && (outlined || s.drop_hover.as_deref() == Some(block));
+    let ring = bleed && (outlined || s.drop_hover.as_ref() == Some(&key));
     if !bleed {
         c = c
             .radius(CARD_RADIUS)
@@ -377,7 +438,7 @@ fn pane_card(
         };
     }
     let clear = if headed {
-        pane_header::clearance(s, rect)
+        pane_header::clearance_in(cx.area, rect)
     } else {
         0.
     };
@@ -385,7 +446,7 @@ fn pane_card(
         if clear > 0. {
             c = c.child(el().key("pane-header-clear").w_full().h(clear));
         }
-        c = c.child(header(s, window, block, rect[2], focused, m, lead));
+        c = c.child(header(s, cx, window, block, rect[2], focused, m, lead));
     }
     let c = match s.terminals.get(&key) {
         Some(t) => {
@@ -414,7 +475,7 @@ fn pane_card(
                 .key(format!("grid:{block}"))
                 .label({
                     // An untitled pane is already called "Terminal".
-                    let name = s.pane_name(block);
+                    let name = pane_name_in(s, cx, window, block);
                     if name == "Terminal" {
                         name
                     } else {
@@ -459,8 +520,13 @@ fn pane_card(
                     }
                 })
                 .on_drag(move |s: &mut Workspace, d, tx| {
+                    if d.phase == Phase::Down
+                        && let Some(slot) = slot
+                    {
+                        s.focus_slot(slot, tx);
+                    }
                     let cell = s.metrics().cell;
-                    let focused = s.focused_block().as_deref() == Some(k2.1.as_str());
+                    let focused = s.focused_key().as_ref() == Some(&k2);
                     let copies = s.settings.terminal.copy_on_selection || s.primary_selection();
                     let button = match tx.button() {
                         PointerButton::Primary => "left",
@@ -597,7 +663,7 @@ fn pane_card(
                 // Only the focused pane reports it.
                 .on_pointer_move_local(move |s: &mut Workspace, p: PointerEvent, tx: &mut Tx| {
                     let cell = s.metrics().cell;
-                    let focused = s.focused_block().as_deref() == Some(k4.1.as_str());
+                    let focused = s.focused_key().as_ref() == Some(&k4);
                     let in_copy = s.copy_mode_on(&k4);
                     let Some(t) = s.terminals.get_mut(&k4) else {
                         tx.live_only();
@@ -644,10 +710,13 @@ fn pane_card(
                 // Shift+right-click goes to such a program (sent on release, when Rune reports
                 // it).
                 .on_secondary_press_local(move |s: &mut Workspace, p: PointerEvent, tx: &mut Tx| {
+                    if let Some(slot) = slot {
+                        s.focus_slot(slot, tx);
+                    }
                     s.clear_focus_history_walk();
                     let cell = s.metrics().cell;
                     let mods = tx.mods();
-                    let focused = s.focused_block().as_deref() == Some(k5.1.as_str());
+                    let focused = s.focused_key().as_ref() == Some(&k5);
                     if s.copy_mode_on(&k5) && mods.shift {
                         return;
                     }
@@ -673,7 +742,7 @@ fn pane_card(
                     let w = p.window();
                     s.pane_menu(menu_block.clone(), Some((w.x, w.y)));
                 })
-                .on_wheel(move |s: &mut Workspace, e: WheelEvent, _| {
+                .on_wheel(move |s: &mut Workspace, e: WheelEvent, tx| {
                     let scale = if e.precise { s.ui_scale() } else { 1. };
                     let cell = s.metrics().cell;
                     let in_copy = s.copy_mode_on(&k3);
@@ -688,14 +757,23 @@ fn pane_card(
                         }
                         lines
                     };
+                    // Whether this turn changed what the view draws. A turn that only
+                    // accumulates a sub-line delta, or forwards to the program, draws
+                    // nothing new: its frame arrives with the program's output.
+                    let mut visible = in_copy && lines != 0.;
                     if lines != 0. {
                         s.clear_focus_history_walk();
                         if in_copy {
                             s.copy_mode_scroll(lines as i32);
                         } else if let Some(t) = s.terminals.get_mut(&k3) {
                             let at = t.cell_at(e.x, e.y, cell);
+                            let notice = t.notice.clone();
                             t.scroll_wheel(at, lines as i32, e.mods.shift);
+                            visible = t.notice != notice;
                         }
+                    }
+                    if !visible {
+                        tx.live_only();
                     }
                     true
                 })
@@ -737,7 +815,7 @@ fn pane_card(
             // The grid and Find share one layout box, but the bar is not a child
             // of the grid's pointer target and cannot send mouse input to a program.
             let content = el().grow(1.).w_full().min_h(0.).child(grid);
-            let content = match &t.search {
+            let content = match t.search.as_ref().filter(|_| cx.focused) {
                 Some(edit) => {
                     let above = if headed { CARD_HEADER + clear } else { 0. } + lead + top;
                     let pane = find::Pane {
@@ -746,7 +824,7 @@ fn pane_card(
                             (rect[3] - above - foot).max(0.),
                         ),
                         cell: m.cell,
-                        lowered: find::lowered(s, window, block, t),
+                        lowered: find::lowered_in(s, cx, window, block, t),
                     };
                     content
                         .child(find::apron(block, t, pane, fill))
@@ -765,7 +843,7 @@ fn pane_card(
         }
         None => c.child(
             col().grow(1.).center().child(
-                text(if s.model().connected {
+                text(if cx.model.connected {
                     "Opening terminal…"
                 } else {
                     "Waiting for host…"
@@ -790,14 +868,14 @@ fn pane_card(
         c
     };
     // With no header to hold it, the strip floats over the pane's top-right corner.
-    let c = match strip(s, block, rect[2], m).filter(|_| placement == Placement::None) {
+    let c = match strip_in(s, cx, block, rect[2], m).filter(|_| placement == Placement::None) {
         Some(strip) => c.child(strip.pin(None, Some(8.), Some(12.), None)),
         None => c,
     };
-    let top = pane_header::clearance(s, rect);
+    let top = pane_header::clearance_in(cx.area, rect);
     let floating = (placement == Placement::Floating).then(|| {
         pane_header::floating(
-            header(s, window, block, rect[2], focused, m, lead),
+            header(s, cx, window, block, rect[2], focused, m, lead),
             !bleed,
             top,
         )
@@ -805,13 +883,113 @@ fn pane_card(
     if !headed && !searching && s.settings.pane_header == PaneHeader::OnHover {
         // A hover band only sees its own target or descendants. The floating
         // header stays inside it so showing it does not report a hover leave.
-        c.child(pane_header::reveal_band(block, top).children(floating))
+        c.child(pane_header::reveal_band(key, top).children(floating))
     } else {
         c.children(floating)
     }
 }
 
-fn empty(s: &Workspace) -> El {
+fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
+    if let Some(slot) = cx.id {
+        let host = cx.host;
+        let close = (Intent::CloseSlot(slot), "Close slot");
+        let choose = (Intent::SlotPicker(slot), "Choose a session");
+        let (title, detail, (action, label), second) =
+            match s.slot_state(slot).unwrap_or(SlotState::Vacant) {
+                SlotState::Offline => (
+                    "Host unavailable",
+                    cx.model.status.clone(),
+                    (Intent::RetryHost(host), "Retry connection"),
+                    None,
+                ),
+                SlotState::Vacant => (
+                    "Choose a session",
+                    "Or drag one here from the sidebar.".to_owned(),
+                    choose,
+                    None,
+                ),
+                SlotState::Missing => {
+                    let label = s
+                        .slots
+                        .get(slot)
+                        .and_then(|slot| slot.saved.as_ref())
+                        .map(|saved| {
+                            if saved.label.is_empty() {
+                                saved.session.clone()
+                            } else {
+                                saved.label.clone()
+                            }
+                        })
+                        .unwrap_or_default();
+                    (
+                        "Session not found",
+                        format!(
+                            "\"{label}\" is no longer on {}.",
+                            s.settings.hosts[host].label
+                        ),
+                        choose,
+                        Some(close),
+                    )
+                }
+                SlotState::Opening => ("Opening session…", String::new(), choose, None),
+                SlotState::NoTabs | SlotState::Bound => (
+                    "This session has no tabs",
+                    String::new(),
+                    (Intent::NewWindow, "New tab"),
+                    None,
+                ),
+            };
+        let setup = if s.can_start_ssh(host) {
+            Some(("Start personal server…", Intent::StartSsh(host)))
+        } else if s.can_install_ssh(host) {
+            Some(("Install Rex on this host…", Intent::InstallSsh(host)))
+        } else if s.can_check_key(host).is_some() {
+            Some(("Check host key…", Intent::HostKey(host)))
+        } else {
+            None
+        };
+        return col()
+            .key(format!("slot-empty:{}", slot.0))
+            .w_full()
+            .h_full()
+            .center()
+            .gap(6.)
+            .child(
+                text(title)
+                    .font(medium(13.))
+                    .color(rgb(ink()))
+                    .truncate()
+                    .max_w((cx.area[2] - 12.).max(0.)),
+            )
+            .children((!detail.is_empty() && cx.area[3] >= 100.).then(|| {
+                text(detail.clone())
+                    .font(ui(11.))
+                    .color(rgb(muted()))
+                    .truncate()
+                    .max_w((cx.area[2] - 16.).max(0.))
+                    .help(detail)
+            }))
+            .child(slot_button(
+                "slot-empty-action".into(),
+                label,
+                move |s, tx| {
+                    if matches!(action, Intent::NewWindow) {
+                        s.focus_slot(slot, tx);
+                    }
+                    s.perform(action.clone(), tx);
+                },
+            ))
+            .children(second.map(|(action, label)| {
+                slot_button("slot-empty-close".into(), label, move |s, tx| {
+                    s.perform(action.clone(), tx)
+                })
+            }))
+            .children(setup.map(|(label, action)| {
+                slot_button("slot-empty-ssh".into(), label, move |s, tx| {
+                    s.perform(action.clone(), tx)
+                })
+            }));
+    }
     let model = s.model();
     let (title, detail, label, intent) = if !model.connected {
         (
@@ -820,6 +998,25 @@ fn empty(s: &Workspace) -> El {
             "Retry connection",
             Intent::Retry,
         )
+    } else if s.terminal_list() {
+        // The list by state never shows a session, so neither does this: with terminals on
+        // some machine it asks for one, and with none it offers one here. An empty session
+        // stays on its host as it is.
+        let (title, detail) = if s.terminals_by_state(std::time::Instant::now()).is_empty() {
+            (
+                "No terminals open",
+                format!("Start one on {}.", s.settings.hosts[s.active].label),
+            )
+        } else {
+            (
+                "Choose a terminal",
+                match s.shortcut_detail("session.switch", &serde_json::Value::Null) {
+                    keys if keys.is_empty() => "Select a terminal in the sidebar.".into(),
+                    keys => format!("Select a terminal in the sidebar or press {keys}."),
+                },
+            )
+        };
+        (title, detail, "New terminal", Intent::NewSession)
     } else if model.selected.is_some() {
         (
             "This session has no tabs",
@@ -913,19 +1110,101 @@ fn empty(s: &Workspace) -> El {
                     )
                     .preserve_focus_on_press(true),
                 )
-                .children((model.connected && model.selected.is_some()).then(|| {
-                    pill(
-                        "empty-close-session",
-                        "Close session",
-                        Pill::Neutral,
-                        32.,
-                        Workspace::close_session_on_screen,
-                    )
-                    .preserve_focus_on_press(true)
-                })),
+                .children(
+                    (!s.terminal_list() && model.connected && model.selected.is_some()).then(
+                        || {
+                            pill(
+                                "empty-close-session",
+                                "Close session",
+                                Pill::Neutral,
+                                32.,
+                                Workspace::close_session_on_screen,
+                            )
+                            .preserve_focus_on_press(true)
+                        },
+                    ),
+                ),
         )
         .child(setup),
     )
+}
+
+/// An open workspace with nothing in it yet: its name, how to fill it, and the ways to.
+fn workspace_empty(s: &Workspace) -> El {
+    let name = s
+        .open_workspace()
+        .map_or_else(|| "Workspace".to_owned(), |ws| ws.name.clone());
+    let [_, _, w, h] = s.slots.area;
+    let sidebar = s.sidebar.is_open();
+    let id = s.slots.focused;
+    let hint = if sidebar {
+        "Drag a session or tab here from the sidebar, or choose one."
+    } else {
+        "Open the sidebar and drag a session here, or choose one."
+    };
+    let mut actions = row().gap(8.).child(pill(
+        "workspace-empty-choose",
+        "Choose a session…",
+        Pill::Primary,
+        30.,
+        move |s, tx| s.perform(Intent::SlotPicker(id), tx),
+    ));
+    actions = if sidebar {
+        actions.child(pill(
+            "workspace-empty-rename",
+            "Rename",
+            Pill::Neutral,
+            30.,
+            |s, tx| {
+                s.perform(
+                    Intent::ClientAction(super::slots::workspaces::RENAME, serde_json::Value::Null),
+                    tx,
+                )
+            },
+        ))
+    } else {
+        actions.child(pill(
+            "workspace-empty-sidebar",
+            "Show sidebar",
+            Pill::Neutral,
+            30.,
+            |s, tx| s.perform(Intent::Sidebar, tx),
+        ))
+    };
+    col()
+        .key("workspace-empty")
+        .w_full()
+        .h_full()
+        .center()
+        .gap(10.)
+        .px(16.)
+        .child(
+            text(format!("{name} is empty"))
+                .key("workspace-empty-title")
+                .font(strong(15.))
+                .color(rgb(ink()))
+                .truncate()
+                .max_w((w - 32.).max(0.)),
+        )
+        .child(
+            text(hint)
+                .key("workspace-empty-hint")
+                .font(ui(12.5))
+                .color(rgb(muted()))
+                .wrap()
+                .align(rune::Align::Center)
+                .max_w((w - 32.).clamp(0., 360.)),
+        )
+        .child(actions)
+        .children((h >= 220. && w >= 260.).then(|| {
+            text("Tip: right-click any session and choose Open in split.")
+                .key("workspace-empty-tip")
+                .font(ui(11.5))
+                .color(rgb(muted()))
+                .wrap()
+                .align(rune::Align::Center)
+                .max_w((w - 32.).clamp(0., 360.))
+        }))
 }
 
 /// The block a pane-specific panel targets, if one is open.
@@ -945,33 +1224,383 @@ fn target_block(s: &Workspace) -> Option<String> {
 /// `px` is device pixels per point, for drawing terminal box drawing on whole pixels.
 pub fn area(s: &Workspace, px: f32) -> El {
     let m = Metrics { px, ..s.metrics() };
-    let mut area = el()
+    let area = el()
         .key("panes")
         .grow(1.)
         .h_full()
         .min_w(0.)
-        .on_layout(|s: &mut Workspace, r| s.area = r);
-    let Some(current) = s.model().window() else {
-        return area.child(empty(s));
+        .on_layout(|s: &mut Workspace, r| s.on_workspace_layout(r));
+    let area = s.rearrange.measure_canvas(area);
+    if !s.multi_server_enabled() || !s.slots.in_workspace() {
+        return slot_area(s, s.slot_ctx(None).expect("active slot"), area, &m);
+    }
+    if s.slots.is_empty_canvas() {
+        return area.child(workspace_empty(s));
+    }
+    let mut area = area;
+    for (id, rect) in s.slot_rects() {
+        let Some(cx) = s.slot_ctx(Some(id)) else {
+            continue;
+        };
+        let body = el()
+            .key(format!("slot-body:{}:{}", id.0, cx.host_id.0))
+            .absolute(0., SLOT_HEADER)
+            .size(cx.area[2], cx.area[3])
+            .clip_rounded(0.);
+        // Over the terminal, so a body that fills its slot never paints over the edge.
+        let outline = el()
+            .key(format!("slot-outline:{}", id.0))
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .radius(CARD_RADIUS)
+            .continuous_corners()
+            .inert()
+            .motion(STILL);
+        let outline = if cx.focused {
+            outline.border(1.5, rgb(accent()).alpha(0.5))
+        } else {
+            outline.border(1., tint(0.10))
+        };
+        let card = el()
+            .key(format!("slot:{}", id.0))
+            .absolute(rect[0], rect[1])
+            .size(rect[2], rect[3])
+            .instant_changes()
+            .motion(STILL)
+            .radius(CARD_RADIUS)
+            .continuous_corners()
+            .clip_rounded(CARD_RADIUS)
+            .fill(rgb(card()))
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| s.focus_slot(id, tx))
+            .child(slot_area(s, cx, body, &m))
+            .child(slot_header(s, cx))
+            .child(outline);
+        area = area.child(s.rearrange.measure_slot(card, id));
+    }
+    for d in s.slot_dividers() {
+        let [x, y, w, h] = d.rect;
+        let across = d.axis.dimension() == 0;
+        let dragging = s.slot_drag.is_some_and(|drag| drag.id == d.id);
+        let (lw, lh) = if across { (1., h) } else { (w, 1.) };
+        area = area.child(
+            el().key(format!("slot-divider:{}", d.id))
+                .absolute(x, y)
+                .size(w, h)
+                .center()
+                .cursor(if across {
+                    Cursor::ResizeColumn
+                } else {
+                    Cursor::ResizeRow
+                })
+                .help("Drag to resize · Double-click to equalize")
+                .hover_group()
+                .preserve_focus_on_press(true)
+                .motion(STILL)
+                .child(
+                    el().size(lw, lh)
+                        .fill(if dragging { rgb(accent()) } else { tint(0.14) })
+                        .inert(),
+                )
+                // The hover cue gives way to the drag's accent line while it is held.
+                .children((!dragging).then(|| {
+                    el().absolute(
+                        if across { (w - lw) / 2. } else { 0. },
+                        if across { 0. } else { (h - lh) / 2. },
+                    )
+                    .size(lw, lh)
+                    .fill(tint(0.30))
+                    .group_opacity(0., 1.)
+                    .inert()
+                }))
+                .on_drag(move |s: &mut Workspace, g, tx| {
+                    if g.phase == Phase::Down {
+                        s.cancel_slot_drag();
+                        s.cancel_rearrange();
+                        s.cancel_layer_drag();
+                        s.drag = None;
+                        s.clear_focus_history_walk();
+                        s.slot_drag = Some(SlotDrag {
+                            id: d.id,
+                            start: d.ratio,
+                            moved: false,
+                        });
+                    }
+                    let Some(drag) = s.slot_drag.filter(|drag| drag.id == d.id) else {
+                        return;
+                    };
+                    if g.cancelled() {
+                        s.cancel_slot_drag();
+                    } else {
+                        let delta = if across { g.dx } else { g.dy };
+                        // A click that does not move leaves the ratio for a double-click;
+                        // once moved, coming back to where it started restores the start.
+                        if g.phase != Phase::Down && (drag.moved || delta != 0.) {
+                            if let Some(held) = &mut s.slot_drag {
+                                held.moved = true;
+                            }
+                            s.slots.tree.set_ratio(
+                                d.id,
+                                drag.start + delta / (d.span.max(1.) * s.ui_scale()),
+                            );
+                            s.place_slots();
+                        }
+                        if g.phase == Phase::Up {
+                            s.slot_drag = None;
+                            if drag.moved || delta != 0. {
+                                s.commit_canvas();
+                            }
+                        }
+                    }
+                    tx.instant();
+                })
+                .on_double_press(move |s: &mut Workspace, tx: &mut Tx| {
+                    s.equalize_slot_divider(d.id, tx)
+                }),
+        );
+    }
+    area
+}
+
+fn slot_button(key: String, label: &str, action: impl Fn(&mut Workspace, &mut Tx) + 'static) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .h(22.)
+        .px(6.)
+        .shrink()
+        .min_w(0.)
+        .center_y()
+        .radius(5.)
+        .hover(tint(0.09))
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .on_press(action)
+        .child(
+            text(label.to_owned())
+                .font(medium(11.))
+                .color(rgb(ink()))
+                .truncate()
+                .shrink(),
+        )
+}
+
+/// A 22 pt square button in a slot header.
+fn slot_icon(
+    key: String,
+    icon: &'static rune::Icon,
+    label: &str,
+    help: &str,
+    action: impl Fn(&mut Workspace, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label.to_owned())
+        .help(help.to_owned())
+        .size(22., 22.)
+        .center()
+        .radius(6.)
+        .continuous_corners()
+        .hover(tint(0.09))
+        .press(tint(0.13))
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .on_press(action)
+        .child(glyph(icon, 13., rgb(muted())))
+}
+
+/// `[● host · session ▾] [tabs] [⇄] [×]`. The focused slot's picker is tinted in `ACCENT`;
+/// the others' are quieter. A session with one tab shows no pill for it: the picker and the
+/// toolbar already name it.
+fn slot_header(s: &Workspace, cx: SlotCtx<'_>) -> El {
+    let id = cx.id.expect("split slot");
+    let host = &s.settings.hosts[cx.host].label;
+    let session = cx
+        .session
+        .and_then(|id| cx.model.sessions.iter().find(|sess| sess.session_id == id));
+    let identity = session.map_or_else(|| host.clone(), |sess| format!("{host} · {}", sess.label));
+    let (fill, border, hover, words) = if cx.focused {
+        (
+            rgb(accent()).alpha(0.14),
+            rgb(accent()).alpha(0.28),
+            rgb(accent()).alpha(0.20),
+            rgb(ink()),
+        )
+    } else {
+        (tint(0.05), tint(0.), tint(0.09), rgb(muted()))
     };
-    let focused = s.focused_block();
-    let target = target_block(s);
-    let preview = s.drag.as_ref().map(|d| (d.divider.key(), d.ratio));
+    // The dot keeps 3:1 on the picker's fill at rest and under the pointer alike.
+    let surfaces = slot_picker_surfaces(cx.focused);
+    let picker = row()
+        .key(format!("slot-picker:{}", id.0))
+        .role("button")
+        .label(format!("{identity} · Switch host or session"))
+        .help("Switch host or session")
+        .h(22.)
+        .px(7.)
+        .gap(5.)
+        .shrink()
+        .min_w(0.)
+        .max_w((cx.area[2] * 0.5).max(48.))
+        .center_y()
+        .radius(6.)
+        .continuous_corners()
+        .fill(fill)
+        .border(1., border)
+        .hover(hover)
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .on_press(move |s: &mut Workspace| s.open_slot_picker(id))
+        .child(host_dot_on(
+            format!("slot-dot:{}", id.0),
+            &s.settings.hosts[cx.host].endpoint,
+            &surfaces,
+            7.,
+        ))
+        .child(
+            text(identity)
+                .font(medium(11.))
+                .color(words)
+                .truncate()
+                .shrink(),
+        )
+        .child(glyph(&CHEVRON, 12., words));
+    let mut tabs = row()
+        .key(format!("slot-tabs:{}", id.0))
+        .gap(2.)
+        .grow(1.)
+        .min_w(0.)
+        .scroll_x()
+        .clip_rounded(0.);
+    if cx.model.connected
+        && let Some(session_id) = cx.session
+        && let Some(view) = cx.model.views.get(session_id)
+    {
+        let named = |w: &rexrs::api::session::Window| {
+            super::activity::tab_name(cx.model, w, s.generated_titles())
+        };
+        let shown = view.windows.len() > 1
+            || !cx.focused
+                && view
+                    .windows
+                    .first()
+                    .is_some_and(|w| session.is_some_and(|sess| sess.label != named(w)));
+        for w in view.windows.iter().filter(|_| shown) {
+            let Some(window) = &w.window_id else {
+                continue;
+            };
+            let selected = cx.window.and_then(|w| w.window_id.as_ref()) == Some(window);
+            let label = named(w);
+            let visit = super::navigation::Visit {
+                host: cx.host_id,
+                session: session_id.into(),
+                window: Some(window.clone()),
+            };
+            let color = if !cx.focused {
+                rgb(muted()).alpha(0.8)
+            } else if selected {
+                rgb(ink())
+            } else {
+                rgb(muted())
+            };
+            tabs = tabs.child(
+                row()
+                    .key(format!("slot-tab:{}:{window}", id.0))
+                    .role("button")
+                    .label(label.clone())
+                    .help(label.clone())
+                    .h(22.)
+                    .px(7.)
+                    .max_w(130.)
+                    .shrink()
+                    .min_w(0.)
+                    .center_y()
+                    .radius(6.)
+                    .continuous_corners()
+                    .fill(if selected { tint(0.10) } else { tint(0.) })
+                    .hover(tint(0.07))
+                    .cursor(Cursor::Pointer)
+                    .preserve_focus_on_press(true)
+                    .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+                        s.choose_slot(id, visit.clone(), tx)
+                    })
+                    .child(
+                        text(label)
+                            .font(medium(11.))
+                            .color(color)
+                            .truncate()
+                            .shrink(),
+                    ),
+            );
+        }
+    }
+    row()
+        .key(format!("slot-header:{}", id.0))
+        .absolute(0., 0.)
+        .w_full()
+        .h(SLOT_HEADER)
+        .px(5.)
+        .gap(4.)
+        .center_y()
+        .child(picker)
+        .child(tabs)
+        .children((!cx.model.connected).then(|| {
+            text("Reconnecting")
+                .font(medium(10.))
+                .color(rgb(warning()))
+                .truncate()
+                .max_w((cx.area[2] * 0.34).max(24.))
+        }))
+        .children(s.slots.has_siblings().then(|| {
+            slot_icon(
+                format!("slot-swap:{}", id.0),
+                &SWAP_SLOTS,
+                "Swap workspace slots",
+                "Swap workspace slots",
+                move |s, tx| s.swap_workspace_slots(id, tx),
+            )
+        }))
+        .child(slot_icon(
+            format!("slot-close:{}", id.0),
+            &CLOSE,
+            "Close slot",
+            "Close slot (server panes stay running)",
+            move |s, tx| s.perform(Intent::CloseSlot(id), tx),
+        ))
+        .child(
+            el().pin(Some(0.), None, Some(0.), Some(0.))
+                .h(1.)
+                .fill(tint(0.06))
+                .inert(),
+        )
+}
+
+fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> El {
+    let Some(current) = cx.window.filter(|_| cx.id.is_none() || cx.model.connected) else {
+        return area.child(empty_in(s, cx));
+    };
+    let focused = cx.focused.then(|| cx.model.focused()).flatten();
+    let target = cx.focused.then(|| target_block(s)).flatten();
+    let preview = s
+        .drag
+        .as_ref()
+        .filter(|_| cx.focused)
+        .map(|d| (d.divider.key(), d.ratio));
     let (panes, dividers) =
         layout::placements(current, preview.as_ref().map(|(k, r)| (k.as_str(), *r)));
     let bleed = full_bleed(s, current);
-    let [ix, iy, iw, ih] = inner(s);
+    let [ix, iy, iw, ih] = inner_in(s, cx.area);
 
     let emit_card = |placement: &layout::Placement| {
         let card_bleed = pane_header::placement_full_bleed(s, current, placement);
         let rect = if card_bleed {
-            [0., 0., s.area[2], s.area[3]]
+            [0., 0., cx.area[2], cx.area[3]]
         } else {
-            card_rect(s, placement.rect)
+            card_rect_in(s, cx.area, placement.rect)
         };
-        let is_focus = focused.as_deref() == Some(placement.block.as_str());
+        let is_focus = focused == Some(placement.block.as_str());
         let state = if target.as_deref() == Some(placement.block.as_str())
-            || s.drop_hover.as_deref() == Some(placement.block.as_str())
+            || s.drop_hover.as_ref() == Some(&cx.key(&placement.block))
         {
             CardState::Target
         } else if is_focus && s.panel.is_none() {
@@ -981,29 +1610,29 @@ pub fn area(s: &Workspace, px: f32) -> El {
         };
         let card = pane_card(
             s,
+            cx,
             current,
             &placement.block,
             rect,
-            &m,
+            m,
             state,
             is_focus && s.panel.is_none(),
             card_bleed,
         );
-        let card = if drag::tiled_split(current)
+        let card = if cx.focused
+            && drag::tiled_split(current)
             && let Some(window) = &current.window_id
         {
             s.rearrange.measure_item(
                 card,
-                drag::Item::Pane(
-                    s.hosts[s.active].id,
-                    window.clone(),
-                    placement.block.clone(),
-                ),
+                drag::Item::Pane(cx.host_id, window.clone(), placement.block.clone()),
             )
         } else {
             card
         };
-        if matches!(&s.rearrange.cue, Some(drag::Cue::Swap(block)) if block == &placement.block) {
+        if cx.focused
+            && matches!(&s.rearrange.cue, Some(drag::Cue::Swap(block)) if block == &placement.block)
+        {
             let radius = if card_bleed || s.settings.pane_density == PaneDensity::Compact {
                 0.
             } else {
@@ -1047,17 +1676,21 @@ pub fn area(s: &Workspace, px: f32) -> El {
             .w(w as f32 * iw)
         };
         let d = divider.clone();
-        divider_handle(
+        let handle = divider_handle(
             handle.key(format!("divider:{}", divider.key())),
             horizontal,
             dragging,
             s.settings.pane_density == PaneDensity::Compact,
-        )
-        .on_drag(move |s: &mut Workspace, g, tx| {
+        );
+        if !cx.focused {
+            return handle.inert();
+        }
+        handle.on_drag(move |s: &mut Workspace, g, tx| {
             let Some(session) = s.model().selected.clone() else {
                 return;
             };
             if g.phase == Phase::Down || s.drag.is_none() {
+                s.cancel_slot_drag();
                 s.clear_focus_history_walk();
                 s.cancel_rearrange();
                 s.layer_drag = None;
@@ -1109,14 +1742,16 @@ pub fn area(s: &Workspace, px: f32) -> El {
             for divider in dividers.iter().filter(|d| d.layer_index == layer_index) {
                 area = area.child(emit_divider(divider));
             }
-            if !bleed && layers::floating(layer) {
+            if cx.focused && !bleed && layers::floating(layer) {
                 for grip in floating_drag::grips(s, layer) {
                     area = area.child(grip);
                 }
             }
         }
     }
-    if let Some(ghost) = floating_drag::ghost(s) {
+    if cx.focused
+        && let Some(ghost) = floating_drag::ghost(s)
+    {
         area = area.child(ghost);
     }
     area

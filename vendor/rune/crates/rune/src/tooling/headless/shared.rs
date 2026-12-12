@@ -81,6 +81,7 @@ impl HostedWindow {
         let shared_core = shared.core.clone();
         let shortcuts_core = shared.shortcuts.core.clone();
         let limits = (spec.options.min_size.or(spec.min_size).unwrap_or((0.0, 0.0)), spec.options.max_size);
+        let comp = spec.take_compositor();
         let on_ready = spec
             .on_ready
             .filter(|_| args.realtime)
@@ -90,17 +91,23 @@ impl HostedWindow {
             shared,
             shared_waker: wake.waker(),
             shared_defaults: Some(defaults),
-            comp: None,
+            comp,
             on_close_request: spec.on_close_request,
             on_quit_request: None,
             on_close: spec.on_close,
             on_quit: None,
+            on_quit_cleanup: None,
+            keep_visible_during_quit_cleanup: false,
             on_reopen: None,
             on_power: None,
+            on_clipboard_change: None,
             on_open_url: None,
             on_open_files: None,
+            on_services: Default::default(),
             settle_ready: None,
         });
+        let has_comp = typed.has_compositor();
+        typed.rt_mut().track_marks = has_comp;
         typed.rt_mut().headless_chrome(spec.chrome, spec.titlebar, spec.options.borderless);
         typed.rt_mut().transparent = transparent;
         typed.rt_mut().host.set_fit_height(spec.fit_content_height);
@@ -108,12 +115,13 @@ impl HostedWindow {
         if let Some(bars) = args.scroll_bars {
             typed.rt_mut().set_system_scroll_bars(bars);
         }
+        args.apply_accessibility_preferences(typed.rt_mut());
         if spec.fit_content_height {
             let height = crate::window::frame::clamp_size((size.0, typed.content_height()), limits.0, limits.1).1;
             typed.rt_mut().set_viewport((size.0, height), scale);
         }
         if args.tree.is_some() {
-            typed.rt_mut().commit.enable_key_warnings();
+            typed.rt_mut().enable_key_warnings();
         }
         let visible = spec.options.visible;
         typed.set_live_visible(visible);
@@ -133,7 +141,10 @@ impl HostedWindow {
             app_options: spec.options,
             keep_running: spec.keep_running,
             on_top,
+            #[cfg(not(target_arch = "wasm32"))] overlay_defaults: None,
             initial_gpu: None,
+            frame_sink: None,
+            gpu_frame_sink: None,
             on_ready,
             on_frame_encoded,
             observability,
@@ -148,6 +159,7 @@ impl HostedWindow {
             opened_on_frame: None,
             last_down: (0.0, 0.0),
             drag_target: None,
+            quit_hook_ran: false,
         }
     }
 }

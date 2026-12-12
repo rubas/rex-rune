@@ -348,8 +348,17 @@ pub(super) fn timer_deadline(rt: &RuntimeCore, awaiting_frame: bool) -> Option<I
 #[cfg(test)]
 pub(super) fn quiet_step(app: &mut dyn OverlayApp, clock: &mut FrameClock, presented: &Presented,
     config: &wgpu::SurfaceConfiguration, now: Instant, next_tick: Option<Instant>) -> Option<(bool, f64)> {
-    let (animating, dt) = app.clock_advance(clock, now, false);
-    (!presented.unchanged_core(app.rt(), config, animating, next_tick)).then_some((animating, dt))
+    let (animating, dt) = crate::runtime::RuntimeCore::with_passive_shape_mode_in(
+        app,
+        OverlayApp::rt_mut,
+        crate::el::PassiveShapeMode::Hold,
+        |a| a.clock_advance(clock, now, false),
+    );
+    if presented.unchanged_core(app.rt(), config, animating, next_tick) {
+        return None;
+    }
+    app.rt_mut().repaint_dirty_versioned_shapes();
+    Some((animating, dt))
 }
 
 /// Whether a frame can leave the runtime as it is, drawing its last build again: after the
@@ -358,7 +367,7 @@ pub(super) fn quiet_step(app: &mut dyn OverlayApp, clock: &mut FrameClock, prese
 /// runs on every frame drawn) waits. An overlay without a compositor draws nothing then.
 pub(super) fn rests(app: &dyn OverlayApp, runtime_idle: bool, dirty: bool) -> bool {
     let rt = app.rt();
-    runtime_idle && !dirty && !app.has_poll() && !rt.tree.has_playground && rt.wake_deadline().is_none() && rt.rests()
+    runtime_idle && !dirty && !app.has_poll() && !rt.has_playground() && rt.wake_deadline().is_none() && rt.rests()
 }
 
 /// `step` for a runtime that `rests`: its clocks (`clock`, `t`) move to the frame as a step
@@ -391,6 +400,8 @@ pub(super) fn render_frame(app: &mut dyn OverlayApp, f: OverlayRenderArgs<'_>) -
         f.ui.build_surfaces(f.device, &rt.surfaces, rt.live_notifier());
         f.ui.prepare_surfaces(f.device, f.queue, &rt.surfaces, f.size);
         f.ui.set_element_shaders(rt.element_shaders());
+        f.ui.set_layer_masks(rt.layer_masks());
+        f.ui.set_layer_motion_blurs(rt.layer_motion_blurs());
         f.ui.set_frame_wake(rt.live_wake());
     }
     if app.has_compositor() {
@@ -399,6 +410,8 @@ pub(super) fn render_frame(app: &mut dyn OverlayApp, f: OverlayRenderArgs<'_>) -
         let rt = app.rt_mut();
         f.ui.set_fade_stops(rt.fade_stops());
         f.ui.set_element_shaders(rt.element_shaders());
+        f.ui.set_layer_masks(rt.layer_masks());
+        f.ui.set_layer_motion_blurs(rt.layer_motion_blurs());
         f.ui.prepare_ui(f.device, f.queue, &mut rt.text.atlas, &rt.instances, f.size);
         f.ui.draw(f.encoder, f.target, [0.0; 4]);
         false
@@ -428,7 +441,7 @@ pub(super) fn try_submit_on_macos_worker(
     on_materials: &mut Option<crate::system_material::OnMaterials>,
 ) -> Result<(), (wgpu::CommandEncoder, wgpu::SurfaceTexture)> {
     #[cfg(target_os = "macos")]
-    if !terminal && !prewarm && live.materials.presents_plainly() && renderer.submits_plainly() && !crate::gpu::native(&gpu.queue) {
+    if !terminal && !prewarm && live.materials.presents_plainly() && live.native_views.presents_plainly() && renderer.submits_plainly() && !crate::gpu::native(&gpu.queue) {
         crate::system_material::announce(on_materials, rt);
         #[allow(irrefutable_let_patterns)]
         if let Backing::Window(w) = &live.backing {
@@ -483,7 +496,8 @@ pub(super) fn present_submitted(
     {
         let _ = (prewarm, window_backdrop);
         let (draws, scale) = crate::system_material::present_draws(rt);
-        live.materials.present(draws, scale, || gpu.queue.present(frame));
+        let (nv_draws, _) = crate::native_view::present_draws(rt);
+        live.native_views.present(nv_draws, scale, || live.materials.present(draws, scale, || gpu.queue.present(frame)));
         let after_presented_wait = (want_present_feedback && !gpu.is_lost())
             .then_some(crate::frame::after_presented::WaitKind::NextTurn { ready: false });
         PresentSubmitted { materials_ok: true, after_presented_wait }
@@ -491,7 +505,7 @@ pub(super) fn present_submitted(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (prewarm, window_backdrop);
-        #[cfg(not(any(all(target_os = "windows", feature = "windows-system-material"), all(unix, not(target_os = "ios"), not(target_os = "android")))))]
+        #[cfg(not(any(target_os = "windows", all(unix, not(target_os = "ios"), not(target_os = "android")))))]
         let _ = rt;
         #[cfg(all(unix, not(target_os = "ios"), not(target_os = "android")))]
         let mut after_presented_wait = None;
@@ -559,6 +573,11 @@ pub(super) fn present_submitted(
                     }
                 }
             }
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(hwnd) = live.backing.window().and_then(|w| crate::platform::win32::hwnd(w)) {
+            let (nv_draws, _) = crate::native_view::present_draws(rt);
+            live.native_views.sync(hwnd, nv_draws);
         }
         #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
         let materials_ok = {

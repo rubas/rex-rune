@@ -18,7 +18,7 @@ rex-rune --session work --font 'JetBrainsMono Nerd Font' --font-size 15
 | `--block <ID>` | Initially focus this terminal block. |
 | `--font <FAMILY>` | Override the saved terminal family for this launch. Fonts are resolved through the system's font list (fontconfig on Linux, Core Text on macOS, DirectWrite on Windows); an unavailable primary family uses the platform's monospaced font (SF Mono, else Menlo, on macOS; Cascadia Mono, else Consolas, on Windows) or else bundled IBM Plex Mono, and reports it on stderr. |
 | `--font-fallback <FAMILY>` | Override the saved fallback list for this launch. Repeat for an ordered list. System script/symbol fallbacks remain available. |
-| `--font-size <PT>` | Override the saved terminal size (8–48 pt, initially 15). |
+| `--font-size <PT>` | Override the saved terminal size (8–48 pt; default 11 pt off macOS, 15 pt on macOS, about 15 logical px either way). |
 | `--config <PATH>` | Use a separate workspace preferences file. |
 | `--window-size <WxH>` | Override the saved startup size (default: the last non-maximized size, else `1440x900`); tiling compositors may override it. |
 | `--check-update` | Verify the latest signed release manifest, print channel-specific upgrade guidance, and exit without starting the UI. |
@@ -41,18 +41,27 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
 (default `~/.config/rex-rune/workspace.json`; on macOS
 `~/Library/Application Support/rex-rune/workspace.json`). The file holds:
 
-- saved hosts (label, endpoint, collapsed state, optional default shell), the last
+- saved hosts (label, endpoint, collapsed state, optional default shell, an optional
+  `session_directory` that new sessions on the host start their first terminal in, and an
+  optional `icon` for the list by state: `laptop`, `monitor`, `server` or `cloud`,
+  a hard drive otherwise), the last
   host and session per host, whether the sidebar is open and its width, and the
   last non-maximized window size in points (`window_size`, saved after resizing
   settles for one second);
-- tab position (`vertical_tabs`), pane density (`pane_density`: `"compact"` or
+- tab position (`vertical_tabs`, with `tabs_by_state` for By state; a client that predates
+  By state reads that as Sidebar), the sections By state folds (`done_folded`,
+  `idle_folded`, `paused_folded`, and `running_unfolded` and `background_unfolded` for the
+  two that start folded), pane density (`pane_density`: `"compact"` or
   `"comfortable"`, the default), pane headers (`pane_header`: `"auto"`, the
   default, `"always"`, `"on_hover"` or `"hidden"`; an unknown value is Auto),
   horizontal pane padding (`pane_padding`: 0–32 pt, default 8 pt) and optional
   vertical padding (`interface.pane_padding_vertical`; absent follows the legacy
   horizontal value on all four sides);
 - terminal font family (`font_family`), ordered fallback families
-  (`font_fallbacks`), font size, the manual chrome palette (`chrome_theme`:
+  (`font_fallbacks`), font size (`font_size`, in points; `font_size_unit` is
+  `"pt"` once it is, and a size without it, saved off macOS by an older
+  version in logical pixels, is converted once at launch by 72/96 to the
+  nearest half point), the manual chrome palette (`chrome_theme`:
   a [built-in, custom or Ghostty palette ID](#themes), with `"midnight"` as the
   default and fallback), and the optional system appearance switch
   (`match_system_appearance`) and `light_chrome_theme` and `dark_chrome_theme`
@@ -335,9 +344,14 @@ Turning the switch off returns to your manual **Theme** without forgetting eithe
 **Custom themes.** Put files in `themes/` beside your `workspace.json`, usually
 `~/.config/rex-rune/themes/` on Linux. `REX_CONFIG_DIR` changes the default
 configuration folder; `--config <path>` uses the `themes/` folder beside that
-specific settings file. Reopen the picker after adding or editing files. It
-shows custom files first and installed Ghostty themes last. Ghostty files
-listed in the **Ghostty** group do not need to be copied to the custom folder.
+specific settings file. When the file of a theme you chose changes, the open
+window takes it at once, and so do terminals on **Follow chrome**. A change
+that leaves the file unreadable keeps the theme the file gave last. This needs
+`themes/` to exist when the app starts. An edit to the target of a file that
+links elsewhere applies when you reopen the picker. The picker also lists the
+files you added, custom files first and installed Ghostty themes last. Ghostty
+files listed in the **Ghostty** group do not need to be copied to the custom
+folder.
 
 For example, save `after-hours.toml`:
 

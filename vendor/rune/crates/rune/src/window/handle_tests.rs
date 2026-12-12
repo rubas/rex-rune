@@ -699,3 +699,244 @@ fn macos_zoom_action_guards_panels_borderless_fullscreen_and_hidden_traffic_ligh
     assert_eq!(macos_zoom_action(false, true, true, false, true, false), MacZoomAction::Ignore);
     assert_eq!(macos_zoom_action(false, true, true, false, false, false), MacZoomAction::Ignore);
 }
+
+#[test]
+fn closed_window_handle_queries_and_direct_mutations_return_closed_without_panicking() {
+    let handle = WindowHandle::new("closed");
+    handle.native.ready.store(true, Ordering::Release);
+    handle.native.number.store(42, Ordering::Release);
+    handle.native.concealed.store(true, Ordering::Release);
+    #[cfg(not(target_arch = "wasm32"))]
+    handle.set_transient_outcome(Some(crate::TransientOutcome::Applied));
+
+    assert!(!handle.is_ready());
+    assert_eq!(handle.transient_outcome(), None);
+    assert_eq!(handle.window_number(), None);
+    assert_eq!(handle.scale(), None);
+    assert_eq!(handle.display(), None);
+    assert_eq!(handle.placement(), None);
+    assert_eq!(handle.outer_size(), None);
+    assert_eq!(handle.restorable_state(), None);
+    assert!(!handle.is_concealed());
+    assert!(!handle.set_concealed(true));
+    assert!(!handle.set_concealed(false));
+    assert!(!handle.raise());
+    assert_eq!(handle.set_click_through(true), Err("window is closed".into()));
+    assert!(!handle.native.click_through.load(Ordering::Acquire));
+    assert_eq!(handle.set_pointer_position((10.0, 20.0)), Err("window is closed".into()));
+    assert_eq!(handle.with_raw_handle(|_| ()), Err("window is closed".into()));
+    assert_eq!(handle.with_raw_display_handle(|_| ()), Err("window is closed".into()));
+    handle.set_taskbar(crate::Taskbar::default());
+    assert!(!handle.headless_pending(), "direct WindowHandle calls must not enqueue wake events");
+}
+
+/// Structural seam guard for #3967: Windows `WindowHandle::window()` must reject destroyed HWNDs,
+/// `sample_native_placement()` must read rects via the fallible Win32 helper rather than winit's
+/// panicking `GetWindowRect`/`ClientToScreen`/`GetClientRect`, and `destroy_window_now()` must
+/// detach `native_handle` immediately so fast-exit hooks never observe a stale `Weak<Window>`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn windows_destroyed_hwnd_guards_stay_wired() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/window");
+    let handle_src = std::fs::read_to_string(root.join("handle.rs")).expect("read handle.rs");
+    let window_fn = handle_src
+        .split("pub(super) fn window(&self)")
+        .nth(1)
+        .and_then(|s| s.split("pub(crate) fn native_window").next())
+        .expect("locate WindowHandle::window");
+    assert!(
+        window_fn.contains("crate::platform::win32::is_live_window"),
+        "WindowHandle::window must filter destroyed Win32 HWNDs via is_live_window",
+    );
+
+    let placement_src = std::fs::read_to_string(root.join("placement.rs")).expect("read placement.rs");
+    let sample_fn = placement_src
+        .split("pub(in crate::window) fn sample_native_placement(")
+        .nth(1)
+        .and_then(|s| s.split("fn sample_window_placement(").next())
+        .expect("locate sample_native_placement");
+    assert!(
+        sample_fn.contains("crate::platform::win32::window_placement_rects"),
+        "sample_native_placement must use fallible win32::window_placement_rects on Windows",
+    );
+
+    let close_src = std::fs::read_to_string(root.join("host/lifecycle/close.rs")).expect("read close.rs");
+    let after_destroy = close_src
+        .split("crate::platform::win32::destroy_window_now(&w.window);")
+        .nth(1)
+        .expect("locate destroy_window_now call in close.rs");
+    let next_lines: String = after_destroy.lines().take(5).collect::<Vec<_>>().join("\n");
+    assert!(
+        next_lines.contains("self.clear_native_handle();"),
+        "destroy_window_now must immediately detach native_handle via self.clear_native_handle()",
+    );
+}
+
+#[test]
+fn handle_queues_flash_requests_and_web_is_noop() {
+    let handle = WindowHandle::new("alert");
+    handle.flash(true);
+    handle.flash(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let taken = handle.take_headless();
+        assert!(matches!(taken[..], [WakeEvent::Flash(0, true), WakeEvent::Flash(0, false)]));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        assert!(!handle.headless_pending());
+        assert!(handle.take_headless().is_empty());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn flash_routes_across_threads_through_bound_sink_and_latched_gpu_loss() {
+    let handle = WindowHandle::new("alert");
+    // Pre-bind call queues in FIFO order until bound.
+    handle.flash(true);
+
+    let seen = Arc::new(Mutex::new(Vec::<(usize, bool)>::new()));
+    let sink = Arc::clone(&seen);
+    handle.bind_sink(
+        BoundSink::Test(Arc::new(move |ev| match ev {
+            WakeEvent::Flash(slot, on) => sink.lock().unwrap().push((slot, on)),
+            _ => panic!("unexpected wake event"),
+        })),
+        5,
+        false,
+    );
+
+    let bg = handle.clone();
+    std::thread::spawn(move || {
+        bg.flash(false);
+        bg.flash(true);
+    })
+    .join()
+    .expect("background flash thread must not panic");
+
+    assert_eq!(*seen.lock().unwrap(), vec![(5, true), (5, false), (5, true)]);
+    assert!(!handle.headless_pending());
+
+    assert_eq!(
+        crate::window::host::gpu_loss::classify_latched_wake_event(&WakeEvent::Flash(0, true)),
+        crate::window::host::gpu_loss::LatchedWakeAction::NonGpuShell,
+    );
+    assert_eq!(
+        crate::window::host::gpu_loss::classify_latched_wake_event(&WakeEvent::Flash(0, false)),
+        crate::window::host::gpu_loss::LatchedWakeAction::NonGpuShell,
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn flash_wake_preserves_timer_quiet_and_loop_frame_untouched() {
+    use crate::window::host::events::note_wake_pacing;
+    use crate::window::surface::{LoopFrame, TimerFrame};
+
+    let now = crate::time::now();
+
+    // Pending quiet timer + untouched loop frame stay intact across Flash(true) and Flash(false).
+    let mut timer = TimerFrame::default();
+    let mut loops = LoopFrame::default();
+    timer.asked_quiet(now);
+    note_wake_pacing(&WakeEvent::Flash(0, true), &mut timer, &mut loops);
+    note_wake_pacing(&WakeEvent::Flash(0, false), &mut timer, &mut loops);
+    assert!(timer.take_quiet(), "WakeEvent::Flash must preserve QuietPending timer status");
+    assert!(loops.only_loops(), "WakeEvent::Flash must leave LoopFrame untouched");
+
+    // Latched quiet timer after a draw also stays intact across Flash.
+    timer.asked_quiet(now);
+    timer.drawn();
+    note_wake_pacing(&WakeEvent::Flash(0, true), &mut timer, &mut loops);
+    assert!(timer.take_quiet(), "WakeEvent::Flash must preserve QuietLatched timer status");
+    assert!(loops.only_loops(), "WakeEvent::Flash must leave LoopFrame untouched after drawn()");
+
+    // Contrast: DisplayTick preserves both; FrameSlot clears quiet only; Focus clears both.
+    timer.asked_quiet(now);
+    note_wake_pacing(&WakeEvent::DisplayTick(0), &mut timer, &mut loops);
+    assert!(timer.take_quiet());
+    assert!(loops.only_loops());
+
+    timer.asked_quiet(now);
+    note_wake_pacing(&WakeEvent::FrameSlot(0), &mut timer, &mut loops);
+    assert!(!timer.take_quiet());
+    assert!(loops.only_loops());
+
+    timer.asked_quiet(now);
+    note_wake_pacing(&WakeEvent::Focus(0), &mut timer, &mut loops);
+    assert!(!timer.take_quiet());
+    assert!(!loops.only_loops());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn flash_policy_maps_attention_and_life_states() {
+    use crate::window::host::lifecycle::flash_applies_in_life;
+    use crate::window::state::{Cover, Life};
+    use crate::window::surface::win::user_attention_for_flash;
+
+    assert_eq!(user_attention_for_flash(true), Some(winit::window::UserAttentionType::Informational));
+    assert_eq!(user_attention_for_flash(false), None);
+
+    let mut life = Life::default();
+    assert!(!flash_applies_in_life(life, true));
+    assert!(!flash_applies_in_life(life, false));
+
+    assert!(life.show());
+    assert!(flash_applies_in_life(life, true));
+    assert!(flash_applies_in_life(life, false));
+
+    // Minimized / occluded windows remain `Life::Shown { sight: Sight::Covered(_) }`.
+    assert!(!life.cover(Cover::System, true));
+    assert!(flash_applies_in_life(life, true));
+    assert!(flash_applies_in_life(life, false));
+
+    // Hidden windows do not start attention, but still allow clearing stale OS urgency hints.
+    life.hide(|| 1);
+    assert!(!flash_applies_in_life(life, true));
+    assert!(flash_applies_in_life(life, false));
+
+    // Finished / closed windows ignore both.
+    life.finish();
+    assert!(!flash_applies_in_life(life, true));
+    assert!(!flash_applies_in_life(life, false));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn flash_does_not_steal_focus_unminimize_or_request_redraw() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/window");
+    let show_src = std::fs::read_to_string(root.join("host/lifecycle/show.rs")).expect("read show.rs");
+    let flash_fn = show_src
+        .split("pub(in crate::window) fn flash(&mut self, on: bool)")
+        .nth(1)
+        .and_then(|s| s.split("/// Wayland: activates this window").next())
+        .expect("locate Host::flash");
+    assert!(flash_fn.contains("w.flash(on)"), "Host::flash must delegate to Win::flash: {flash_fn}");
+    for forbidden in ["unminimize_window", "wayland_activate", ".focus(", "request_redraw", "reset_frame_hold"] {
+        assert!(!flash_fn.contains(forbidden), "Host::flash must not call {forbidden}: {flash_fn}");
+    }
+
+    let handler_src = std::fs::read_to_string(root.join("handler.rs")).expect("read handler.rs");
+    let promote_line = handler_src
+        .lines()
+        .find(|l| l.contains("focus_order.promote"))
+        .expect("locate focus_order.promote");
+    let promote_ctx = handler_src
+        .split(promote_line)
+        .next()
+        .and_then(|s| s.lines().last())
+        .expect("locate focus_order guard");
+    assert!(!promote_ctx.contains("Flash"), "WakeEvent::Flash must not promote focus_order: {promote_ctx}");
+
+    let win_src = std::fs::read_to_string(root.join("surface/win.rs")).expect("read win.rs");
+    let win_flash = win_src
+        .split("pub(in crate::window) fn flash(&self, on: bool)")
+        .nth(1)
+        .and_then(|s| s.split("pub(in crate::window) fn is_panel").next())
+        .expect("locate Win::flash");
+    assert!(win_flash.contains("crate::platform::win32::is_live_window"));
+    assert!(win_flash.contains("crate::platform::win32::taskbar::flash"));
+    assert!(win_flash.contains("request_user_attention(user_attention_for_flash(on))"));
+}

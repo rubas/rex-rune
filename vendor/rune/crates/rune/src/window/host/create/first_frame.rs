@@ -9,7 +9,7 @@ impl Host {
         if let Some(w) = self.win.as_mut() {
             let gpu = self.gpu.as_ref().map(|(gpu, _)| &**gpu);
             #[cfg(target_os = "macos")]
-            if let Some(pacing) = &mut w.native.pacing { pacing.update_display(&w.window); }
+            crate::platform::display_link::DisplayLink::update_slot(&mut w.native.pacing, &w.window);
             let size = w.window.inner_size();
             let scale = w.window.scale_factor() as f32;
             if size.width > 0 && size.height > 0 {
@@ -24,6 +24,11 @@ impl Host {
                 if let Some(pacing) = &mut w.native.pacing {
                     pacing.set_focused(focused);
                 }
+            }
+            #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+            {
+                self.pacing_config.focused = focused;
+                w.set_frame_cap(self.pacing_config.frame_cap());
             }
             if focused {
                 self.app.window_focus(true);
@@ -187,7 +192,7 @@ impl Host {
     /// first drawable has reached the display and no persistent consumer still needs it.
     #[cfg(target_os = "macos")]
     pub(in crate::window) fn maybe_detach_macos_launch_hook(&mut self) {
-        let has_persistent_log = self.present_log.is_some();
+        let has_persistent_log = self.present_log.is_some() || self.vsync;
         let has_pending_after = self.after_presented.has_pending_drawable()
             || self.app.rt().has_pending_after_presented();
         let Some(w) = self.win.as_mut() else { return };

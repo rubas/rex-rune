@@ -31,6 +31,9 @@ impl RuntimeCore {
             screen: self.screen_at(x, y),
             edge: None,
             press_mods: self.kbd.held_mods,
+            velocity: [0.0; 2],
+            time: self.event_time_for(touch),
+            telemetry: self.pointer.current_telemetry_with_touch(touch),
         }
     }
 
@@ -68,7 +71,7 @@ impl RuntimeCore {
         // like a press on plain content (focusing a qualifying ancestor or blurring).
         if n.focus.below && !on_link {
             match self.scroll_region_below(ti, x, y) {
-                Some(r) => self.frame.queue.push(Action::FocusControl(self.tree.nodes[r].path.clone())),
+                Some(r) => self.frame.queue.push(Action::FocusControl(self.tree.nodes[r].path.to_string())),
                 None if self.kbd.focus.path().is_some() => self.frame.queue.push(Action::Blur),
                 None => {}
             }
@@ -77,24 +80,24 @@ impl RuntimeCore {
         let takes_focus = self.allows_press_focus(n)
             && ((n.focus.enabled && !n.focus.preserve_on_press.focus) || (self.takes_focus(n) && !preserve_focus))
             && !focus::ancestor_disabled(&self.tree.nodes, ti);
-        let keyed = (!takes_focus && !self.is_selectable(ti) && !preserve_focus).then(|| std::iter::successors(n.parent, |&p| self.tree.nodes[p].parent)
+        let keyed = (!takes_focus && !self.is_selectable(ti) && !preserve_focus).then(|| std::iter::successors(n.parent(), |&p| self.tree.nodes[p].parent())
             .take_while(|&p| self.allowed(p))
             .find(|&p| (self.tree.nodes[p].focus.key.is_some() || self.focuses_on_click(p)) && self.can_focus(p) && self.allows_press_focus(&self.tree.nodes[p]))).flatten();
-        let in_textbox = std::iter::successors(n.parent, |&p| self.tree.nodes[p].parent).any(|p| self.textbox_input(p).is_some());
+        let in_textbox = std::iter::successors(n.parent(), |&p| self.tree.nodes[p].parent()).any(|p| self.textbox_input(p).is_some());
         let below = n.focus.below;
         let caret_host = (!below && !on_link && !keeps && !preserve_focus)
             .then(|| self.selectable_at(x, y).and_then(|s| self.caret_browsing_host_of(s)))
             .flatten()
             .filter(|&h| self.can_focus(h) && self.allows_press_focus(&self.tree.nodes[h]));
         if !below && !on_link && !keeps && takes_focus && !self.is_selectable(ti) {
-            self.frame.queue.push(Action::FocusControl(n.path.clone()));
+            self.frame.queue.push(Action::FocusControl(n.path.to_string()));
         } else if let Some(host) = caret_host {
-            self.frame.queue.push(Action::FocusControl(self.tree.nodes[host].path.clone()));
+            self.frame.queue.push(Action::FocusControl(self.tree.nodes[host].path.to_string()));
         } else if !below && !on_link && !keeps && let Some(p) = keyed {
-            self.frame.queue.push(Action::FocusControl(self.tree.nodes[p].path.clone()));
+            self.frame.queue.push(Action::FocusControl(self.tree.nodes[p].path.to_string()));
         } else if !below && !on_link && !in_textbox && !preserve_focus {
             // Tab goes on from here, as from a browser's click on plain content.
-            if self.commit.defaults.web_focus { self.kbd.focus.step(focus_machine::FocusEvent::StartAt(n.path.clone())); }
+            if self.commit.defaults.web_focus { self.kbd.focus.step(focus_machine::FocusEvent::StartAt(n.path.to_string())); }
             if self.kbd.focus.path().is_some() { self.frame.queue.push(Action::Blur); }
         }
     }
@@ -104,6 +107,8 @@ impl RuntimeCore {
     /// finger lifts as a tap. Returns whether the press reached content (not swallowed by a modal,
     /// autoscroll, another held button, or a resize edge).
     pub(in crate::runtime) fn press_down(&mut self, app: &mut dyn AppDriver, x: f32, y: f32, touch: bool) -> bool {
+        self.kbd.access_keys.disarm_alt_tap();
+        self.cancel_pending_keymap();
         if !touch && !self.pointer.is_touch_input() {
             self.sync_primary_pointer(cx::PrimaryPointer::Hover);
         }
@@ -116,8 +121,15 @@ impl RuntimeCore {
         let starts_gesture = !self.pointer.any_button_down() && !self.pointer.captured();
         self.pointer.note_button_down(crate::PointerButton::Primary);
         // A press ends a middle-click autoscroll, and does nothing else.
-        if self.pointer.autoscroll_press(crate::PointerButton::Primary) { self.pointer.pos = Some((x, y)); return false; }
+        if self.pointer.autoscroll_press(crate::PointerButton::Primary) {
+            if !touch { self.queue_press_finish_ime(); }
+            self.pointer.clear_press_clicks();
+            self.pointer.pos = Some((x, y));
+            return false;
+        }
         if self.pointer.press.held().is_some_and(|h| h.button != crate::PointerButton::Primary) {
+            if !touch { self.queue_press_finish_ime(); }
+            self.pointer.clear_press_clicks();
             self.pointer.pos = Some((x, y));
             return false;
         }
@@ -126,6 +138,7 @@ impl RuntimeCore {
         // one pointer on a layer-shell overlay, or a lost release) ends the held drag or press
         // cleanly before targeting the new one.
         self.cancel_edge_drag();
+        self.cancel_long_press();
         if self.pointer.press.is_held() {
             if self.edit.input_click.captured() {
                 self.edit.clear_input_click();
@@ -140,7 +153,26 @@ impl RuntimeCore {
         self.drop_drag_out_request();
         // A host that didn't act on the last press's request mustn't get it with this one.
         self.host.titlebar.action = None;
+        let prev_pos = self.pointer.pos;
         self.pointer.pos = Some((x, y));
+        let target = self.primary_target(x, y);
+        if !touch {
+            let defer_ime_to_input_down = !self.edit.app_ime_composing()
+                && self.modal_blocking_point(x, y).is_none()
+                && target.is_some_and(|ti| {
+                    !self.bare_drag_region(ti)
+                        && self.bare_resize_edge(ti).is_none()
+                        && self.textbox_input(ti).is_some_and(|ji| {
+                            !self.node_disabled(ji)
+                                && self.kbd.focus.path() == Some(self.tree.nodes[ji].path.as_str())
+                        })
+                });
+            if defer_ime_to_input_down {
+                self.note_press_dead_key_reset();
+            } else {
+                self.queue_press_finish_ime();
+            }
+        }
         if starts_gesture { self.queue_any_press(crate::PointerButton::Primary, x, y, touch, activation); }
         // A press is the hand's: hover follows the pointer through moving layout.
         self.release_hover_hold();
@@ -149,32 +181,34 @@ impl RuntimeCore {
         // A press cancels the waits to report an enter; the next move after it starts them again.
         self.pointer.press_hover_delays();
         self.pointer.hover_paused = true;
-        let target = self.primary_target(x, y);
         if !touch && target.and_then(|t| self.textbox_input(t)).is_none() {
             self.edit.clear_input_click();
         }
         if let Some(i) = self.modal_blocking_point(x, y) {
+            self.pointer.clear_press_clicks();
             self.host.titlebar.other_press();
             if self.tree.nodes[i].handlers.modal.as_ref().is_some_and(|m| m.outside && m.dismiss.is_some()) {
-                self.frame.queue.push_press(Action::Dismiss(self.tree.nodes[i].path.clone()), activation);
+                self.frame.queue.push_press(Action::Dismiss(self.tree.nodes[i].path.to_string()), activation);
             }
             return false;
         }
         if target.is_none() && self.point_in_any_modal(x, y) {
+            self.pointer.clear_press_clicks();
             self.host.titlebar.other_press();
             return false;
         }
         self.playground_pointer_down(app, x);
         if !touch {
-            self.press_selection(target, x, y);
+            self.press_selection_for(target, x, y, false);
             // Inside a draggable row, dragging drags the row; clicks still select words and lines.
             if target.is_some_and(|t| self.tree.nodes[t].handlers.on_drag.is_some() || self.tree.nodes[t].handlers.drag_out.is_some() || self.tree.nodes[t].handlers.app_drag.is_some()) {
                 self.select_step(selectable::phase::Event::Release);
             }
         }
         let Some(ti) = target else {
+            self.pointer.clear_press_clicks();
             let now = self.input_clock();
-            self.host.titlebar.press_empty(now, x, y, self.double_click_interval);
+            self.host.titlebar.press_empty(now, x, y, self.double_click_interval, touch);
             if !touch && self.kbd.focus.path().is_some() && !self.armed_marker_in_focused_caret_host() {
                 self.frame.queue.push(Action::Blur);
             }
@@ -185,30 +219,38 @@ impl RuntimeCore {
         // Any press breaks a pending pair unless it's the second press of it.
         let pending = self.pointer.press.take_first();
         if self.bare_drag_region(ti) {
+            self.pointer.clear_press_clicks();
             let now = self.input_clock();
             let defer = !touch && self.host.titlebar.defer_mouse_drag();
-            self.host.titlebar.press_region(now, x, y, self.double_click_interval, defer);
+            self.host.titlebar.press_region(now, x, y, self.double_click_interval, defer, touch);
             if !touch && self.kbd.focus.path().is_some() && !self.press_keeps_focus(ti) {
                 self.frame.queue.push(Action::Blur);
             }
             return true;
         }
         if let Some(edge) = self.bare_resize_edge(ti) {
+            self.pointer.clear_press_clicks();
             self.host.titlebar.press_resize(edge);
             return false;
         }
         self.host.titlebar.other_press();
         let now = self.now_clock();
         let n = &self.tree.nodes[ti];
-        let clicks = self.pointer.press_click(&n.path, now, (x, y), self.double_click_interval);
+        let clicks = self.pointer.press_click(&n.path, crate::PointerButton::Primary, now, (x, y), self.double_click_interval, touch);
         let second = n.handlers.on_double_press.is_some() && pending.is_some_and(|first| {
-            first.path == n.path && press_run::follows(first.at, first.point, now, (x, y), self.double_click_interval)
+            first.path == n.path
+                && first.touch == touch
+                && press_run::follows(first.at, first.point, now, (x, y), self.double_click_interval, touch)
         });
         if let Some(ji) = self.textbox_input(ti) {
             if touch {
                 self.input_touch_down(ji, (x, y), now, second, link.filter(|_| ji == ti));
             } else {
                 self.input_down(ji, (x, y), now, second, link.filter(|_| ji == ti), ji == ti, activation);
+                if prev_pos.is_some_and(|p| p != (x, y)) {
+                    self.refresh_hover(x, y);
+                }
+                self.arm_mouse_long_press((x, y), now, activation);
             }
             return true;
         }
@@ -219,23 +261,31 @@ impl RuntimeCore {
         let n = &self.tree.nodes[ti];
         let d = self.down_drag(ti, x, y, clicks, touch);
         let path = n.path.clone();
-        let drag_out = self.drags_out(n).then(|| n.handlers.drag_threshold.unwrap_or(crate::drag_out::DRAG_THRESHOLD));
-        let app_drag_threshold = (drag_out.is_none() && n.handlers.app_drag.is_some())
-            .then(|| n.handlers.drag_threshold.unwrap_or(crate::drag_out::DRAG_THRESHOLD));
+        let threshold = n.handlers.drag_threshold.unwrap_or(crate::drag_out::DRAG_THRESHOLD);
+        let drag_out = self.drags_out(n).then_some(threshold);
+        let app_drag_threshold = n.handlers.app_drag.as_ref().is_some_and(|s| s.payload.is_some()).then_some(threshold);
         let drag_handler = (drag_out.is_none() && app_drag_threshold.is_none()).then(|| n.handlers.on_drag.clone()).flatten();
         if drag_handler.is_some() {
-            self.frame.queue.push_press(Action::Drag(path.clone(), d, crate::PointerButton::Primary), activation);
+            self.frame.queue.push_press(Action::Drag(path.to_string(), d, crate::PointerButton::Primary), activation);
         }
         let on_down = !touch && n.handlers.press_on_down && n.handlers.on_press.is_some();
         if on_down {
             let point = self.pointer_event(ti, x, y).with_touch(false);
-            self.frame.queue.push_press(Action::Press(path.clone(), crate::PointerButton::Primary, false, Some(point)), activation);
+            self.frame.queue.push_press(Action::Press(path.to_string(), crate::PointerButton::Primary, false, Some(point)), activation);
         }
-        let mut held = capture::Held::new(path.clone(), d, crate::PointerButton::Primary, (x, y), now, second, drag_out).on_link(link).pressed_on_down(on_down).drag_handler(drag_handler).activation(activation);
+        let click_slop = n.handlers.click_slop.filter(|_| !touch);
+        let mut held = capture::Held::new(path.to_string(), d, crate::PointerButton::Primary, (x, y), now, second, drag_out).on_link(link).pressed_on_down(on_down).drag_handler(drag_handler).activation(activation).velocity(self.start_drag_velocity(touch));
+        held.click_slop = click_slop;
         held.touch = touch;
         self.pointer.hold_press(held);
+        if !touch && prev_pos.is_some_and(|p| p != (x, y)) {
+            self.refresh_hover(x, y);
+        }
         if let Some(threshold) = app_drag_threshold {
-            self.arm_app_drag(path, (x, y), threshold);
+            self.arm_app_drag(path.to_string(), (x, y), threshold);
+        }
+        if !touch {
+            self.arm_mouse_long_press((x, y), now, activation);
         }
         true
     }
@@ -249,6 +299,7 @@ impl RuntimeCore {
         }
         let (x, y) = self.locked_point(x, y);
         self.pointer.note_button_up(crate::PointerButton::Primary);
+        self.pointer.long_press.disarm_mouse();
         if self.pointer.autoscroll_release(crate::PointerButton::Primary) { self.pointer.pos = Some((x, y)); return; }
         #[cfg(target_os = "linux")]
         self.primary_released();
@@ -259,6 +310,17 @@ impl RuntimeCore {
                 self.pointer.set_left(false);
             }
             self.leave_after_release(false);
+            return;
+        }
+        if let Some(left) = self.finish_long_press_drag_on_up(x, y) {
+            self.pointer.pos = Some((x, y));
+            if self.in_viewport(x, y) {
+                self.pointer.set_left(false);
+            }
+            if !left && !self.pointer.is_touch_input() {
+                self.refresh_hover(x, y);
+            }
+            self.leave_after_release(left);
             return;
         }
         if self.pointer.press.held().is_some_and(|h| h.button != crate::PointerButton::Primary) {
@@ -273,13 +335,14 @@ impl RuntimeCore {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn pointer_release_lost(&mut self, app: &dyn ViewDriver, x: f32, y: f32) {
         self.pointer.note_button_up(crate::PointerButton::Primary);
-        if self.cancel_app_drag_with(false) {
+        self.pointer.long_press.disarm_mouse();
+        if self.cancel_app_drag_with(false) || self.cancel_long_press_drag_with(false) {
             self.pointer.pos = Some((x, y));
             self.leave_after_release(false);
             return;
         }
         let held = self.pointer.press.held().filter(|h| h.button == crate::PointerButton::Primary)
-            .map(|h| (h.left, h.moved || !press_run::within_slop(h.at, (x, y))));
+            .map(|h| (h.left, h.moved || !h.within_slop((x, y))));
         if let Some((left, moved)) = held && self.cancel_drag_at(Some((x, y))) {
             // As a normal release: a press that dragged ends the run of clicks.
             if moved { self.pointer.clear_press_clicks(); }
@@ -316,8 +379,18 @@ impl RuntimeCore {
         self.leave_after_release(left);
     }
 
-    /// Releases the held press at (x, y), returning whether the press travelled past `CLICK_SLOP`.
+    /// Releases the held press at (x, y), returning whether the press travelled past its click slop (`El::click_slop`, else `CLICK_SLOP`) for mouse/pen or `TOUCH_SLOP` for touch.
     pub(in crate::runtime) fn release(&mut self, app: &dyn ViewDriver, x: f32, y: f32) -> bool {
+        self.release_inner(app, x, y, true)
+    }
+
+    /// Like [`Self::release`], deferring the post-release hover refresh to a caller (such as
+    /// `secondary_up`) that clears additional capture state before syncing hover once.
+    pub(in crate::runtime) fn release_without_hover_sync(&mut self, app: &dyn ViewDriver, x: f32, y: f32) -> bool {
+        self.release_inner(app, x, y, false)
+    }
+
+    fn release_inner(&mut self, app: &dyn ViewDriver, x: f32, y: f32, sync_hover: bool) -> bool {
         // A release never starts a drag-out or a new ancestor drag claim.
         if let Some(held) = self.pointer.press.held_mut() {
             held.drag_out = None;
@@ -332,6 +405,7 @@ impl RuntimeCore {
         self.select_step(selectable::phase::Event::Release);
         let input_following = self.edit.input_click.dragging_path().is_some();
         let input_capture = self.edit.input_click.end_press();
+        self.pointer.long_press.disarm_mouse();
         self.pointer.end_press_repeat();
         let now = self.now_clock();
         let interval = self.double_click_interval;
@@ -340,11 +414,10 @@ impl RuntimeCore {
         let first = (!input_capture && !h.hit.second() && h.inside() && !h.moved && now - h.down_at <= interval
             && h.button == crate::PointerButton::Primary
             && self.live_index(&h.path).is_some_and(|i| self.tree.nodes[i].handlers.on_double_press.is_some()))
-            .then(|| capture::FirstClick { path: h.path.clone(), at: h.down_at, point: h.at });
+            .then(|| capture::FirstClick { path: h.path.clone(), at: h.down_at, point: h.at, touch: h.touch });
         let Some(held) = self.pointer.press.release(first) else { return false };
         let (inside, double) = (held.inside(), held.hit.second());
-        let capture::Held { path, drag: d, button, at, down_at, moved, left, link, pressed_on_down, drag_handler, activation, .. } = *held;
-        if !left { self.refresh_hover_within(); }
+        let capture::Held { path, drag: d, button, at, down_at, moved, left, link, pressed_on_down, drag_handler, activation, vel, .. } = *held;
         if moved { self.pointer.clear_press_clicks(); }
         if input_capture {
             if input_following
@@ -355,6 +428,7 @@ impl RuntimeCore {
             {
                 self.link_up(&path, k, x, y, button, activation);
             }
+            if sync_hover && !left { self.refresh_hover(x, y); }
             return moved;
         }
         let Some(i) = self.live_index(&path) else {
@@ -367,12 +441,13 @@ impl RuntimeCore {
                 self.frame.queue.push_press(
                     Action::Drag(
                         path,
-                        Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), ..d },
+                        Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), velocity: self.sample_drag_velocity(&vel), time: self.sample_drag_time(&vel), telemetry: self.pointer.drag_telemetry(d.telemetry), ..d },
                         button,
                     ),
                     activation,
                 );
             }
+            if sync_hover && !left { self.refresh_hover(x, y); }
             return moved;
         };
         let n = &self.tree.nodes[i];
@@ -390,7 +465,7 @@ impl RuntimeCore {
         if has_drag {
             let (dx, dy) = (x - at.0, y - at.1);
             let [lx, ly] = self.to_local(i, x, y);
-            self.frame.queue.push_press(Action::Drag(path.clone(), Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), ..d }, button), activation);
+            self.frame.queue.push_press(Action::Drag(path.clone(), Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), velocity: self.sample_drag_velocity(&vel), time: self.sample_drag_time(&vel), telemetry: self.pointer.drag_telemetry(d.telemetry), ..d }, button), activation);
         }
         // A press that travelled past `CLICK_SLOP` (mouse) or `TOUCH_SLOP` (touch) latched
         // `moved = true` in `move_pointer`: even if it returns before release, it is a drag.
@@ -409,6 +484,7 @@ impl RuntimeCore {
         if double_press {
             self.frame.queue.push_press(Action::DoublePress(path, held.touch, point), activation);
         }
+        if sync_hover && !left { self.refresh_hover(x, y); }
         moved
     }
 }

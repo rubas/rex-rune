@@ -183,7 +183,7 @@ fn run_drag_frame_inner<S: DragSeam>(
         prepare_gpu_resources_with(renderer, gpu, rt, size, true, |renderer, _rt| {
             renderer.set_punched_surfaces(Vec::new());
         });
-        renderer.next_instances(rt.paint_count(), None);
+        renderer.next_instances(rt.paint_count(), None, &rt.instances);
     }
     profile.mark_uploaded();
 
@@ -266,6 +266,7 @@ fn run_drag_frame_inner<S: DragSeam>(
     frame_scope.end();
     consumers.frame_reports.set_cache_counts(consumers.app.rt().cache_counts());
     let _ = consumers.frame_reports.drawn_with_present(encoded, present_returned, None, now, update_ms, false);
+    consumers.app.rt_mut().record_presented_damage_whole("drag resize sync");
     consumers.app.inspect_frame();
 
     let mut trace_finished = false;
@@ -393,7 +394,7 @@ impl Host {
         let outcome = result?;
         if outcome.trace_finished {
             self.idle_inhibit.release();
-            self.life.finish();
+            self.finish_host();
             return Ok(outcome);
         }
         if outcome.animating || (self.trace.is_some() && self.args.frames.is_some()) {

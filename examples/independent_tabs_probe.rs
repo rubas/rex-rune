@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use rex_rune::{
     connection::{HostCommand, HostConnection, HostModel, HumanClose},
-    layout::shell_layout,
+    layout::{SessionStart, shell_layout},
 };
 use serde_json::json;
 use std::{
@@ -141,7 +141,13 @@ fn main() -> Result<()> {
     let a = HostConnection::spawn(
         endpoint.clone(),
         None,
-        Some(("tabs".into(), Some("/bin/sh".into()))),
+        Some((
+            "tabs".into(),
+            SessionStart {
+                shell: Some("/bin/sh".into()),
+                directory: None,
+            },
+        )),
         None,
         true,
         None,

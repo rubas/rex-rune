@@ -6,7 +6,7 @@ use rex_rune::{
         HumanClose, UNDO_CLOSE_MIN_API_REVISION, UNDO_CLOSE_REQUIRES_API,
         UNDO_CLOSE_SECS_MIN_API_REVISION,
     },
-    layout::shell_layout,
+    layout::{SessionStart, shell_layout},
 };
 use serde_json::{Value, json};
 use std::{
@@ -111,7 +111,13 @@ fn main() -> Result<()> {
     let host = HostConnection::spawn(
         args[1].clone(),
         None,
-        Some(("original".into(), Some("/bin/sh".into()))),
+        Some((
+            "original".into(),
+            SessionStart {
+                shell: Some("/bin/sh".into()),
+                directory: None,
+            },
+        )),
         None,
         true,
         None,
@@ -184,7 +190,10 @@ fn main() -> Result<()> {
             // Restore into the original session while a different one is selected.
             host.commands.send(HostCommand::CreateSession {
                 label: Some("other".into()),
-                shell: Some("/bin/sh".into()),
+                start: SessionStart {
+                    shell: Some("/bin/sh".into()),
+                    directory: None,
+                },
             })?;
             wait(&host, "another session selected", |m| {
                 m.selected.as_ref().filter(|id| **id != sid).cloned()

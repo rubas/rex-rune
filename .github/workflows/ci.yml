@@ -1,15 +1,20 @@
 name: CI
 
-# Every pull request and every push to master, on the three platforms the client builds
-# for plus the x86_64-linux and aarch64-linux Nix flake checks. Linux is the released
-# platform and runs everything. macOS builds the app and runs the tests. Windows builds the
-# probes and app and runs the full unit/headless suite. Native Windows UI and server
-# attachment are not tested (docs/plans/cross-platform.md). Pushes to master also push the
-# final ./result Nix outputs to the rex-rune Cachix cache (docs/nix.md).
+# Every pull request into and every push to master or terminal-sidebar, the branch this fork
+# ships from. A pull request runs Linux, the released platform, which runs everything, and the
+# x86_64-linux Nix package build. Pushes and manual runs also run the Nix flake checks on
+# x86_64-linux and aarch64-linux, macOS, which builds the app and runs the tests, and Windows,
+# which builds the probes and app and runs the full unit/headless suite. A pull request between
+# other branches gets no run: its head is a branch that is tested when it is pushed or merged,
+# or a manual run on its branch tests it.
+# Native Windows UI and server attachment are not tested (docs/plans/cross-platform.md).
+# Pushes to master also push the final ./result Nix outputs to the rex-rune Cachix cache
+# (docs/nix.md).
 on:
   pull_request:
+    branches: [master, terminal-sidebar]
   push:
-    branches: [master]
+    branches: [master, terminal-sidebar]
   workflow_dispatch:
 
 permissions:
@@ -38,13 +43,14 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.event_name == 'push' }}
       # ghostty-vt-sys's build script downloads the Ghostty source and Zig packages once,
       # without retries, minutes into the build. scripts/prefetch-ghostty.py fetches them
       # first with retries and points the build at them (GHOSTTY_SOURCE_DIR,
       # ZIG_GLOBAL_CACHE_DIR). The source tarball is checked against the crate's own
       # GHOSTTY.lock and every Zig package against build.zig.zon, from the network or this cache,
-      # so an older cache (restore-keys) is safe to start from. Only master saves it.
+      # so an older cache (restore-keys) is safe to start from. Only pushes save it, as a pull
+      # request restores the caches of its base branch.
       - name: Prefetch script tests
         run: python3 scripts/test-prefetch-ghostty.py
       - name: Restore Zig packages
@@ -61,7 +67,7 @@ jobs:
           ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}/zig-global-cache
         run: python3 scripts/prefetch-ghostty.py
       - name: Save Zig packages
-        if: github.ref == 'refs/heads/master' && steps.zig-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.zig-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -95,7 +101,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
       # ghostty-vt builds even without default features. The Linux job's Zig packages,
-      # restored only (Linux saves them on master under the same key), then the prefetch.
+      # restored only (Linux saves them on a push under the same key), then the prefetch.
       - name: Restore Zig packages
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -134,12 +140,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            system: x86_64-linux
-          - runner: ubuntu-24.04-arm
-            system: aarch64-linux
-    runs-on: ${{ matrix.runner }}
+        system: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64-linux"]' || '["x86_64-linux", "aarch64-linux"]') }}
+    runs-on: ${{ matrix.system == 'aarch64-linux' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,7 +163,18 @@ jobs:
           test -x "$cachix_bin"
           "$cachix_bin" --version
       - name: Build and check the package
+        if: github.event_name != 'pull_request'
         run: nix build --print-build-logs .#checks.${{ matrix.system }}.rex-rune
+      # The package's check phase rebuilds everything in release mode for Clippy and the tests,
+      # which the Linux job already runs on a pull request, so a pull request builds the package
+      # without it. Pushes and manual runs keep the full check.
+      - name: Build the package
+        if: github.event_name == 'pull_request'
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          nix build --print-build-logs --impure --expr \
+            "(builtins.getFlake \"git+file://$PWD\").packages.$SYSTEM.rex-rune.overrideAttrs { doCheck = false; }"
       - name: Check packaged binaries
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
@@ -236,6 +249,7 @@ jobs:
 
   macos:
     name: macOS
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -245,7 +259,7 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.event_name == 'push' }}
       # The Ghostty source and Zig packages, fetched with retries: see the Linux job.
       - name: Prefetch script tests
         run: python3 scripts/test-prefetch-ghostty.py
@@ -263,7 +277,7 @@ jobs:
           ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}/zig-global-cache
         run: python3 scripts/prefetch-ghostty.py
       - name: Save Zig packages
-        if: github.ref == 'refs/heads/master' && steps.zig-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.zig-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -285,6 +299,7 @@ jobs:
 
   windows:
     name: Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -294,7 +309,7 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.event_name == 'push' }}
       # The Ghostty source and Zig packages, fetched with retries: see the Linux job. The
       # system TLS stack rejects the source host's certificate chain on this runner, so the
       # script downloads with the curl on PATH, which in Git Bash is Git's own.
@@ -316,7 +331,7 @@ jobs:
           ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}/zig-global-cache
         run: python scripts/prefetch-ghostty.py
       - name: Save Zig packages
-        if: github.ref == 'refs/heads/master' && steps.zig-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.zig-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

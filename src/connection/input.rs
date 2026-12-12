@@ -105,6 +105,8 @@ impl Queue {
                 command,
                 HostCommand::PromptReply { .. }
                     | HostCommand::Visibility(_)
+                    | HostCommand::VisibleWindows(_)
+                    | HostCommand::ClipboardFocus(_)
                     | HostCommand::Prompts(_)
                     | HostCommand::Shutdown
                     | HostCommand::Reconnect

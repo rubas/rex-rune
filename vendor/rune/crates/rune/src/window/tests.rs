@@ -201,7 +201,7 @@ fn a_timer_frame_that_draws_the_same_still_draws_while_a_poll_steps() {
     assert!(p.unchanged(&rt, &config, false, None), "without a running link the timer paces it");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn launch_frames_hold_two_drawables_until_the_window_rests() {
     let mut config = wgpu::SurfaceConfiguration {
@@ -217,10 +217,12 @@ fn launch_frames_hold_two_drawables_until_the_window_rests() {
     };
     let t0 = crate::time::now();
     let mut launch = LaunchDrawables::cap(&mut config);
+    assert!(launch.is_capped());
     assert_eq!(config.desired_maximum_frame_latency, 1, "Metal makes latency + 1 drawables");
     assert_eq!(launch.settle(false, t0), None);
     assert_eq!(launch.settle(false, t0 + Duration::from_millis(500)), None, "frames back to back stay capped");
     assert_eq!(launch.settle(true, t0 + Duration::from_millis(600)), Some(2), "resting restores the configured latency");
+    assert!(!launch.is_capped());
     assert_eq!(launch.settle(true, t0 + Duration::from_millis(700)), None, "once");
     assert_eq!(launch.settle(false, t0 + Duration::from_secs(5)), None);
 
@@ -232,38 +234,89 @@ fn launch_frames_hold_two_drawables_until_the_window_rests() {
     assert_eq!(launch.settle(false, shown + Duration::from_millis(999)), None);
     assert_eq!(launch.settle(false, shown + LaunchDrawables::LAUNCH), Some(2));
 
-    // Nothing to restore when the configuration already asks for two.
+    // Nothing to restore when the configuration already asks for two (e.g. 60 Hz display or explicit 1).
     config.desired_maximum_frame_latency = 1;
     let mut launch = LaunchDrawables::cap(&mut config);
+    assert!(!launch.is_capped());
     assert_eq!(config.desired_maximum_frame_latency, 1);
     assert_eq!(launch.settle(true, t0), None);
+
+    // Moving from 120 Hz -> 60 Hz during launch cancels the pending bump without reconfiguring.
+    config.desired_maximum_frame_latency = 2;
+    let mut launch = LaunchDrawables::cap(&mut config);
+    assert_eq!(launch.sync_target(1, 1), None, "already capped at 1 drawable latency");
+    assert!(!launch.is_capped());
+    assert_eq!(launch.settle(true, t0), None, "does not bump to 3 drawables after moving to 60 Hz");
+
+    // Moving between 60 Hz and 120 Hz once steady requests a single reconfigure only on change.
+    assert_eq!(launch.sync_target(1, 1), None, "same display latency is a no-op");
+    assert_eq!(launch.sync_target(2, 1), Some(2), "60 Hz -> 120 Hz bumps to 3 drawables");
+    assert_eq!(launch.sync_target(2, 2), None, "steady 120 Hz is a no-op");
+    assert_eq!(launch.sync_target(1, 2), Some(1), "120 Hz -> 60 Hz drops back to 2 drawables");
+    assert_eq!(launch.sync_target(0, 2), Some(1), "clamps below 1");
+    assert_eq!(launch.sync_target(9, 1), Some(2), "clamps above 2");
+
+    // Staying on high refresh during launch keeps the temporary cap until settle.
+    config.desired_maximum_frame_latency = 2;
+    let mut launch = LaunchDrawables::cap(&mut config);
+    assert_eq!(launch.sync_target(2, 1), None);
+    assert!(launch.is_capped());
+    assert_eq!(launch.settle(true, t0), Some(2));
 }
 
 #[test]
 fn a_requested_frame_latency_only_lowers_the_default() {
-    use crate::window::surface::{FRAME_LATENCY, effective_frame_latency, frame_latency};
+    use crate::window::surface::{
+        FRAME_LATENCY, MACOS_DOUBLE_BUFFER_MAX_HZ, effective_frame_latency, frame_latency,
+        frame_latency_for_refresh, pick_macos_refresh_hz,
+    };
 
-    // macOS: default 2 (3 drawables); requested values clamp to 1..=2.
-    assert_eq!(effective_frame_latency(None, true, 2), 2);
-    assert_eq!(effective_frame_latency(Some(0), true, 2), 1, "clamps 0 up to 1");
-    assert_eq!(effective_frame_latency(Some(1), true, 2), 1);
-    assert_eq!(effective_frame_latency(Some(2), true, 2), 2);
-    assert_eq!(effective_frame_latency(Some(3), true, 2), 2, "clamps above 2 down to 2");
-    assert_eq!(effective_frame_latency(Some(u32::MAX), true, 2), 2);
-
-    // Linux (default 2) and Windows (default 1): every requested value is ignored.
-    for req in [None, Some(0), Some(1), Some(2), Some(3), Some(u32::MAX)] {
-        assert_eq!(effective_frame_latency(req, false, 2), 2, "Linux ignores frame_latency({req:?})");
-        assert_eq!(effective_frame_latency(req, false, 1), 1, "Windows ignores frame_latency({req:?})");
+    // macOS automatic default: <= 65 Hz -> 1 (2 drawables), > 65 Hz or unknown -> default (2, 3 drawables).
+    for hz in [24.0, 48.0, 59.94, 60.0, MACOS_DOUBLE_BUFFER_MAX_HZ] {
+        assert_eq!(effective_frame_latency(None, true, 2, Some(hz)), 1, "macOS {hz} Hz defaults to 2 drawables");
+    }
+    for hz in [65.01, 75.0, 90.0, 120.0, 144.0, 240.0] {
+        assert_eq!(effective_frame_latency(None, true, 2, Some(hz)), 2, "macOS {hz} Hz keeps 3 drawables");
+    }
+    for unknown in [None, Some(0.0), Some(-60.0), Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY)] {
+        assert_eq!(effective_frame_latency(None, true, 2, unknown), 2, "macOS {unknown:?} falls back to 3 drawables");
     }
 
-    // Host platform matches effective_frame_latency(req, cfg!(target_os = "macos"), FRAME_LATENCY).
+    // Explicit requests always override the macOS refresh heuristic verbatim (clamped to 1..=2).
+    for refresh in [None, Some(60.0), Some(120.0)] {
+        assert_eq!(effective_frame_latency(Some(0), true, 2, refresh), 1, "clamps 0 up to 1 ({refresh:?})");
+        assert_eq!(effective_frame_latency(Some(1), true, 2, refresh), 1, "Some(1) overrides {refresh:?}");
+        assert_eq!(effective_frame_latency(Some(2), true, 2, refresh), 2, "Some(2) overrides {refresh:?}");
+        assert_eq!(effective_frame_latency(Some(3), true, 2, refresh), 2, "clamps above 2 down to 2 ({refresh:?})");
+        assert_eq!(effective_frame_latency(Some(u32::MAX), true, 2, refresh), 2);
+    }
+
+    // Linux (default 2) and Windows (default 1): ignore both request and refresh rate.
+    for refresh in [None, Some(60.0), Some(120.0)] {
+        for req in [None, Some(0), Some(1), Some(2), Some(3), Some(u32::MAX)] {
+            assert_eq!(effective_frame_latency(req, false, 2, refresh), 2, "Linux ignores ({req:?}, {refresh:?})");
+            assert_eq!(effective_frame_latency(req, false, 1, refresh), 1, "Windows ignores ({req:?}, {refresh:?})");
+        }
+    }
+
+    // Host platform helpers match effective_frame_latency.
     assert_eq!(frame_latency(None), FRAME_LATENCY);
     let expected_one = if cfg!(target_os = "macos") { 1 } else { FRAME_LATENCY };
+    assert_eq!(frame_latency_for_refresh(None, Some(60.0)), expected_one);
+    assert_eq!(frame_latency_for_refresh(None, Some(120.0)), FRAME_LATENCY);
     assert_eq!(frame_latency(Some(0)), expected_one);
     assert_eq!(frame_latency(Some(1)), expected_one);
     assert_eq!(frame_latency(Some(2)), FRAME_LATENCY);
     assert_eq!(frame_latency(Some(9)), FRAME_LATENCY);
+
+    // Refresh-rate source selection prefers valid NSScreen.maximumFramesPerSecond over monitor mHz.
+    assert_eq!(pick_macos_refresh_hz(Some(120.0), Some(60_000)), Some(120.0));
+    assert_eq!(pick_macos_refresh_hz(Some(60.0), None), Some(60.0));
+    assert_eq!(pick_macos_refresh_hz(None, Some(59_940)), Some(59.94));
+    assert_eq!(pick_macos_refresh_hz(Some(0.0), Some(120_000)), Some(120.0));
+    assert_eq!(pick_macos_refresh_hz(Some(f64::NAN), Some(60_000)), Some(60.0));
+    assert_eq!(pick_macos_refresh_hz(None, Some(0)), None);
+    assert_eq!(pick_macos_refresh_hz(None, None), None);
 }
 
 /// The poll's timer on the runtime's logical clock.
@@ -347,7 +400,7 @@ impl CompHost {
         // Advance host time, not rt.clock: rests() still examines the last poll's time.
         let clock = self.rt.frame.test_clock_mut().unwrap();
         clock.seek(clock.now().max(due));
-        let rests = self.idle && !composing(self.comp.as_deref()) && self.presented.is_some();
+        let rests = self.idle && !composing(self.comp.as_deref()) && Presented::is_valid(&self.presented);
         let frame = match rests.then(|| self.rt.resting_wake()).flatten() {
             Some(stale) => {
                 let frame = stale || self.rt.stale();
@@ -363,7 +416,7 @@ impl CompHost {
 #[test]
 fn a_still_compositor_s_window_rests_and_polls_its_timers_first() {
     let mut host = CompHost::new(Some(false), still);
-    assert!(host.idle && host.presented.is_some(), "a still compositor lets the window rest");
+    assert!(host.idle && Presented::is_valid(&host.presented), "a still compositor lets the window rest");
     let (frames, commits, polls) = (host.frames, host.rt.stats.commits, host.rt.state);
     for _ in 0..8 { assert!(!host.timer_wake(), "a poll that returns false builds and presents nothing"); }
     assert_eq!(host.frames, frames);
@@ -385,7 +438,7 @@ fn a_still_compositor_s_poll_that_changes_something_gets_one_frame() {
 #[test]
 fn an_animating_compositor_draws_every_frame() {
     let mut host = CompHost::new(Some(true), still);
-    assert!(!host.idle && host.presented.is_none(), "an animating compositor never rests");
+    assert!(!host.idle && !Presented::is_valid(&host.presented), "an animating compositor never rests");
     let (frames, polls) = (host.frames, host.rt.state);
     for _ in 0..5 { assert!(host.timer_wake()); }
     assert_eq!(host.frames - frames, 5);
@@ -402,7 +455,7 @@ fn a_compositor_s_frame_never_counts_as_unchanged() {
     assert!(!p.unchanged(&host.rt, &host.config, false, None));
     // A changed poll's quiet frame presents.
     let mut host = CompHost::new(Some(false), changed);
-    assert!(host.idle && host.presented.is_some());
+    assert!(host.idle && Presented::is_valid(&host.presented));
     assert!(host.timer_wake(), "a poll that changed nothing on screen still presents a compositor's frame");
 
     // Without a compositor, the same frame presents nothing.
@@ -419,7 +472,7 @@ fn a_compositor_that_starts_animating_while_the_window_rests_draws_its_next_time
     assert!(!host.timer_wake());
     host.comp_animates.set(true);
     assert!(host.timer_wake(), "a due timer draws once the compositor animates");
-    assert!(!host.idle && host.presented.is_none(), "and the window stops resting");
+    assert!(!host.idle && !Presented::is_valid(&host.presented), "and the window stops resting");
     host.comp_animates.set(false);
     assert!(host.timer_wake());
     assert!(!host.timer_wake(), "still again, it rests");
@@ -432,12 +485,12 @@ fn a_frame_that_leaves_work_for_the_next_does_not_settle() {
     // The compositor invalidated the view while drawing, as one ending its own motion may.
     host.rt.invalidate();
     let idle = Presented::settle(&mut host.presented, &host.rt, &host.config, false, None, true, true);
-    assert!(!idle && host.presented.is_none(), "a frame with a commit pending isn't idle");
+    assert!(!idle && !Presented::is_valid(&host.presented), "a frame with a commit pending isn't idle");
     host.frame(false);
-    assert!(host.idle && host.presented.is_some(), "the frame that commits it settles");
+    assert!(host.idle && Presented::is_valid(&host.presented), "the frame that commits it settles");
     // A frame the window may not rest on (hidden, or a trace counting frames) records nothing.
     let idle = Presented::settle(&mut host.presented, &host.rt, &host.config, false, None, false, true);
-    assert!(idle && host.presented.is_none());
+    assert!(idle && !Presented::is_valid(&host.presented));
 }
 
 /// The same frames, timers and settling with `App::on_frame_encoded` as without: a window

@@ -17,6 +17,8 @@ pub(crate) struct TreeState {
     pub(in crate::runtime) has_paint_order: bool,
     /// Some element is `El::anchored` / `El::above`.
     pub(in crate::runtime) has_above: bool,
+    /// Some element is a relocated `El::portal` root.
+    pub(in crate::runtime) has_portal: bool,
     pub(in crate::runtime) has_cache: bool,
     /// Some picture sizes a side from its image's ratio (`pixel_aspect`).
     pub(in crate::runtime) has_pixel_aspect: bool,
@@ -33,6 +35,10 @@ pub(crate) struct TreeState {
     pub(in crate::runtime) has_hover_share: bool,
     pub(in crate::runtime) has_hover_change: bool,
     pub(in crate::runtime) has_group_motion: bool,
+    /// Some element sets `El::hover_scale`.
+    pub(in crate::runtime) has_hover_scale: bool,
+    /// Some element sets `El::group_scale`.
+    pub(in crate::runtime) has_group_scale: bool,
     pub(in crate::runtime) has_hover_or_press_visuals: bool,
     pub(in crate::runtime) has_live_pixels: bool,
     /// Some element is marked `El::disabled` or `El::aria_disabled`.
@@ -52,7 +58,7 @@ pub(crate) struct TreeState {
     pub(in crate::runtime) next_id: u64,
     /// The node index the app's view returned when the playground is attached.
     app_root: usize,
-    pub(in crate::runtime) path_ids: HashMap<String, NodeId>,
+    pub(in crate::runtime) path_ids: HashMap<NodePath, NodeId>,
     /// Pictures whose image changed shape since the last commit, which lays them out at once.
     pub(in crate::runtime) aspect_snap: Vec<NodeId>,
     /// `inh_scratch` and `row_dy` index `nodes`: no commit since the last build.
@@ -76,6 +82,88 @@ pub(crate) struct TreeState {
     pub(in crate::runtime) hit_geom_meta: (u32, u8),
     /// The nodes each frame's scans visit (`node_lists.rs`).
     pub(in crate::runtime) lists: super::super::node_lists::KeptLists,
+    /// Indices of mounted nodes carrying a passive revisioned shape builder (`El::shape_with_rev`).
+    pub(in crate::runtime) versioned_shape_nodes: Vec<usize>,
+    /// Compact per-commit input-routing node indices built during `refresh_node_flags`, so
+    /// key/overlay/textbox/modal queries stay O(K) instead of scanning `0..nodes.len()`.
+    pub(in crate::runtime) input_indices: InputIndices,
+    /// `rune.runtime.nodes` heap-breakdown lease (cold tail keeps hot fields inside `disp8`).
+    nodes_gauge: procwatch::Lease,
+}
+
+/// Compact ascending indices into `TreeState::nodes` collected once per commit/prune in
+/// `refresh_node_flags`. Guarded by `stamp = (nodes_gen, len, ptr)` so mid-commit node swaps
+/// (`sync_requested_focus`) or direct test edits cleanly fall back to a scan.
+#[derive(Default)]
+pub(crate) struct InputIndices {
+    stamp: Option<(u64, usize, *const Node)>,
+    /// Nodes with `El::key_layer` or `El::key_layer_up`.
+    pub(in crate::runtime) key_layers: Vec<usize>,
+    /// Non-backdrop anchored overlays (`above.is_some_and(|a| !a.backdrop)`).
+    pub(in crate::runtime) above_overlays: Vec<usize>,
+    /// Nodes carrying an `InputSpec` (`n.input.is_some()`).
+    pub(in crate::runtime) inputs: Vec<usize>,
+    /// Nodes with `focus.default && handlers.on_press.is_some()`.
+    pub(in crate::runtime) default_buttons: Vec<usize>,
+    /// Nodes with `El::on_escape`.
+    pub(in crate::runtime) escape_nodes: Vec<usize>,
+    /// Nodes with `El::on_key_up` (`focus.key_up.is_some()`).
+    pub(in crate::runtime) key_up_nodes: Vec<usize>,
+    /// Nodes with `El::on_any_press`.
+    pub(in crate::runtime) any_press_nodes: Vec<usize>,
+    /// Nodes with `handlers.modal.is_some()`.
+    pub(in crate::runtime) modal_nodes: Vec<usize>,
+    /// Relocated `El::portal` root nodes (`n.portal_meta().is_some()`).
+    pub(crate) portal_roots: Vec<usize>,
+    /// Whether any node registers `El::on_pointer_move`.
+    pub(in crate::runtime) has_pointer_move: bool,
+    /// True when every node satisfies `parent.is_none_or(|p| p < idx)` (descendants have `j > i`).
+    pub(in crate::runtime) preorder: bool,
+}
+
+impl InputIndices {
+    pub(in crate::runtime) fn clear(&mut self) {
+        self.stamp = None;
+        self.key_layers.clear();
+        self.above_overlays.clear();
+        self.inputs.clear();
+        self.default_buttons.clear();
+        self.escape_nodes.clear();
+        self.key_up_nodes.clear();
+        self.any_press_nodes.clear();
+        self.modal_nodes.clear();
+        self.portal_roots.clear();
+        self.has_pointer_move = false;
+        self.preorder = true;
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn mark_fresh(&mut self, nodes_gen: u64, nodes: &[Node]) {
+        self.stamp = Some((nodes_gen, nodes.len(), nodes.as_ptr()));
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn is_fresh(&self, nodes_gen: u64, nodes: &[Node]) -> bool {
+        self.stamp == Some((nodes_gen, nodes.len(), nodes.as_ptr()))
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn forget(&mut self) {
+        self.stamp = None;
+    }
+
+    pub(in crate::runtime) fn rest(&mut self) {
+        use crate::runtime::rest::shrink_vec;
+        shrink_vec(&mut self.key_layers, 16);
+        shrink_vec(&mut self.above_overlays, 16);
+        shrink_vec(&mut self.inputs, 16);
+        shrink_vec(&mut self.default_buttons, 16);
+        shrink_vec(&mut self.escape_nodes, 16);
+        shrink_vec(&mut self.key_up_nodes, 16);
+        shrink_vec(&mut self.any_press_nodes, 16);
+        shrink_vec(&mut self.modal_nodes, 16);
+        shrink_vec(&mut self.portal_roots, 16);
+    }
 }
 
 impl TreeState {
@@ -83,6 +171,7 @@ impl TreeState {
     // codegen unit instead of shifting partitioning and dropping inlining in the paint walk.
     #[inline]
     pub(in crate::runtime) fn new() -> Self {
+        static NODES_GAUGE: procwatch::Gauge = procwatch::Gauge::heap("rune.runtime.nodes");
         Self {
             nodes: Vec::new(),
             has_sticky: false,
@@ -90,6 +179,7 @@ impl TreeState {
             has_raise: false,
             has_paint_order: false,
             has_above: false,
+            has_portal: false,
             has_cache: false,
             has_pixel_aspect: false,
             has_drawn_layout: false,
@@ -105,6 +195,8 @@ impl TreeState {
             has_hover_share: false,
             has_hover_change: false,
             has_group_motion: false,
+            has_hover_scale: false,
+            has_group_scale: false,
             has_hover_or_press_visuals: false,
             has_live_pixels: false,
             has_disabled: false,
@@ -129,6 +221,49 @@ impl TreeState {
             drag_hit_gen: 0,
             hit_geom_meta: (0, 0),
             lists: Default::default(),
+            versioned_shape_nodes: Vec::new(),
+            input_indices: InputIndices::default(),
+            nodes_gauge: procwatch::Lease::empty(&NODES_GAUGE),
+        }
+    }
+
+    /// Retained heap bytes of the node arenas, shared `Rc<str>` path strings (counted once across
+    /// `path_ids` and `nodes`), per-text and cold boxes, and id/path/key lookup tables.
+    pub(in crate::runtime) fn retained_bytes(&self) -> usize {
+        let rc_hdr = 2 * size_of::<usize>();
+        let mut path_bytes: usize = self
+            .path_ids
+            .keys()
+            .filter(|p| !p.is_empty())
+            .map(|p| rc_hdr + p.len())
+            .sum();
+        let mut text_box_bytes = 0usize;
+        let mut cold_box_bytes = 0usize;
+        for n in &self.nodes {
+            if !n.path.is_empty() && n.path.strong_count() == 1 {
+                path_bytes += rc_hdr + n.path.len();
+            }
+            if n.has_text() {
+                text_box_bytes += size_of::<NodeText>();
+            }
+            if n.cold.get().is_some() {
+                cold_box_bytes += size_of::<NodeCold>();
+            }
+        }
+        (self.nodes.capacity() + self.spare_nodes.capacity()) * size_of::<Node>()
+            + path_bytes
+            + text_box_bytes
+            + cold_box_bytes
+            + self.node_index.retained_bytes()
+            + self.path_ids.capacity() * size_of::<(NodePath, NodeId)>()
+            + self.key_index.retained_bytes()
+    }
+
+    /// Syncs `rune.runtime.nodes` (exact on `trim_unused`/`rest`, commit-sampled otherwise).
+    #[inline]
+    pub(in crate::runtime) fn sync_nodes_gauge(&mut self) {
+        if procwatch::gauges_enabled() {
+            self.nodes_gauge.set(self.retained_bytes());
         }
     }
 
@@ -137,6 +272,8 @@ impl TreeState {
     pub(crate) fn has_sticky(&self) -> bool { self.has_sticky }
     #[inline]
     pub(in crate::runtime) fn has_drawn_layout(&self) -> bool { self.has_drawn_layout }
+    #[inline]
+    pub(in crate::runtime) fn has_versioned_shapes(&self) -> bool { !self.versioned_shape_nodes.is_empty() }
     #[inline]
     pub(in crate::runtime) fn is_built(&self) -> bool { self.built }
     /// Marks this tree as hosting a live playground so [`Self::app_root`] tracks the story root.
@@ -164,7 +301,7 @@ impl TreeState {
         let margin = |k: Option<&str>| k == Some("playground-margin");
         let wraps = |k: &str| k == "playground-closed" || margin(Some(k)) || crate::playground::is_stage(k);
         let nodes = &self.nodes;
-        self.app_root = nodes.iter().position(|n| !margin(n.key.as_deref()) && n.parent.is_some_and(|p| nodes[p].key.as_deref().is_some_and(wraps))).unwrap_or(view_root);
+        self.app_root = nodes.iter().position(|n| !margin(n.key.as_deref()) && n.parent().is_some_and(|p| nodes[p].key.as_deref().is_some_and(wraps))).unwrap_or(view_root);
     }
 
     /// The kept key index, when `nodes` are the current nodes as of `commit`.
@@ -186,6 +323,14 @@ impl TreeState {
         self.key_index.forget();
         self.exit_mask.forget();
         self.lists.forget();
+        self.input_indices.forget();
+    }
+
+    /// Per-commit input routing index tables, when they match the current `nodes` buffer and
+    /// `nodes_gen`. Returns `None` during mid-commit swaps so callers fall back to a linear scan.
+    #[inline]
+    pub(crate) fn fresh_input_indices(&self) -> Option<&InputIndices> {
+        self.input_indices.is_fresh(self.nodes_gen, &self.nodes).then_some(&self.input_indices)
     }
 
     /// `nodes` may be replaced or their ids renumbered.
@@ -193,7 +338,7 @@ impl TreeState {
     pub(in crate::runtime) fn nodes_changed(&mut self) { self.nodes_gen = self.nodes_gen.wrapping_add(1); }
     /// Bumped by [`Self::nodes_changed`]: unchanged, `nodes` are the nodes they were.
     #[inline]
-    pub(in crate::runtime) fn nodes_gen(&self) -> u64 { self.nodes_gen }
+    pub(crate) fn nodes_gen(&self) -> u64 { self.nodes_gen }
 
     /// Whether `nodes` are the nodes the last build indexed its scratch by.
     #[inline]
@@ -228,22 +373,28 @@ impl TreeState {
         self.path_ids.get(path).and_then(|id| self.node_index.get(id)).copied().filter(|&i| self.nodes.get(i).is_some_and(|n| n.path == path))
     }
 
+    /// Pre-collected relocated [`El::portal`](crate::El::portal) root indices when fresh.
+    #[inline]
+    pub(crate) fn portal_roots(&self) -> Option<&[usize]> {
+        self.fresh_input_indices().map(|idx| idx.portal_roots.as_slice())
+    }
+
     /// Whether node `i` is `ancestor` or a descendant of `ancestor`.
     #[inline]
-    pub(in crate::runtime) fn is_descendant(&self, i: usize, ancestor: usize) -> bool {
-        std::iter::successors(Some(i), |&p| self.nodes[p].parent).any(|p| p == ancestor)
+    pub(crate) fn is_descendant(&self, i: usize, ancestor: usize) -> bool {
+        std::iter::successors(Some(i), |&p| self.nodes[p].parent()).any(|p| p == ancestor)
     }
 
     /// Whether node `i` or an ancestor has a key `is` takes.
     #[inline]
     pub(in crate::runtime) fn under(&self, i: usize, is: impl Fn(&str) -> bool) -> bool {
-        std::iter::successors(Some(i), |&j| self.nodes[j].parent).any(|j| self.nodes[j].key.as_deref().is_some_and(&is))
+        std::iter::successors(Some(i), |&j| self.nodes[j].parent()).any(|j| self.nodes[j].key.as_deref().is_some_and(&is))
     }
 
     /// The path of the element keyed `key`.
     #[inline]
     pub(in crate::runtime) fn key_path(&self, key: &str) -> Option<String> {
-        self.nodes.iter().find(|n| n.key.as_deref() == Some(key)).map(|n| n.path.clone())
+        self.nodes.iter().find(|n| n.key.as_deref() == Some(key)).map(|n| n.path.to_string())
     }
 
     #[inline]
@@ -253,13 +404,23 @@ impl TreeState {
 
     /// Index of the last node inside `root`'s contiguous pre-order subtree (`root` if leaf).
     #[inline]
-    pub(in crate::runtime) fn subtree_end(&self, root: usize) -> usize {
+    pub(crate) fn subtree_end(&self, root: usize) -> usize {
         (root + 1..self.nodes.len()).take_while(|&j| self.is_descendant(j, root)).last().unwrap_or(root)
     }
 
     /// Direct child of `parent` before `end` whose path equals `path`.
     #[inline]
     pub(in crate::runtime) fn direct_child_by_path(&self, parent: usize, end: usize, path: &str) -> Option<usize> {
-        (parent + 1..end).find(|&j| self.nodes[j].parent == Some(parent) && self.nodes[j].path == path)
+        (parent + 1..end).find(|&j| self.nodes[j].parent() == Some(parent) && self.nodes[j].path == path)
+    }
+}
+
+impl RuntimeCore {
+    /// Syncs commit-sampled `procwatch::Gauge::heap` arena leases (`layout`, `nodes`, `paint`).
+    #[inline]
+    pub(in crate::runtime) fn sync_arena_gauges(&mut self) {
+        self.commit.sync_layout_gauge();
+        self.tree.sync_nodes_gauge();
+        self.paint.sync_paint_gauge(self.instances.capacity(), self.marks.capacity());
     }
 }

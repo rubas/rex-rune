@@ -425,7 +425,7 @@ pub fn resume_row(entry: &Entry, summary: &Presentation, index: usize, selected:
         .center()
         .preserve_focus_on_press(true)
         .on_hover(select.clone())
-        .on_press_tx(move |s, _| select(s))
+        .on_press(move |s: &mut Workspace| select(s))
         .children(selected.then(|| highlight("sel:program-resume", 7., false)))
         .child(
             row()

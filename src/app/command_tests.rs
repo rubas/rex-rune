@@ -6,7 +6,7 @@ use crate::app::{
     commands::{self, Run},
     navigation::Visit,
 };
-use rex_rune::settings::PaneDensity;
+use rex_rune::settings::{PaneDensity, TabPosition};
 use rexrs::api::client::{Binding, InspectResponseAction};
 use serde_json::{Value, json};
 
@@ -37,6 +37,7 @@ const IDS: &[&str] = &[
     "tab.next_global",
     "tab.previous_global",
     "focus_history.tab",
+    "tab.highlight",
     "tab.mute",
     "tab.move_left",
     "tab.move_right",
@@ -102,11 +103,13 @@ const IDS: &[&str] = &[
     "host.pair_device",
     "host.reconnect",
     "client.undo_close",
+    "host.filter",
     "host.collapse_others",
     "host.stop_server",
     "host.remove",
     "view.sidebar",
     "view.tab_position",
+    "view.tabs_by_state",
     "view.pane_density",
     "view.toolbar",
     "view.full_screen",
@@ -268,6 +271,7 @@ fn the_command_list_is_pinned_and_shown_whole() {
 #[test]
 fn every_registered_action_has_a_row_or_a_stated_reason() {
     let (mut ws, ..) = fixture();
+    ws.settings.experimental.multi_server_workspaces = true;
     ws.picker(false);
     let listed: std::collections::HashSet<&str> = ws
         .commands()
@@ -401,7 +405,7 @@ fn a_search_is_one_list_with_the_best_match_first() {
     search(&mut ws, "quit");
     assert_eq!(labels(&ws), ["Close app"]);
     search(&mut ws, "view");
-    assert_eq!(labels(&ws).len(), 14, "every View command");
+    assert_eq!(labels(&ws).len(), 15, "every View command");
     // A shortcut is found as typed, not by its letters.
     search(&mut ws, "ctrl shift d");
     // The exact D shortcut ranks ahead of the Down prefix.
@@ -1171,6 +1175,14 @@ fn view_commands_name_the_change_they_make() {
     assert_eq!(label(&ws, "view.sidebar"), "Hide sidebar");
     choose(&mut ws, "view.tab_position");
     assert!(!ws.settings.vertical_tabs);
+    assert_eq!(label(&ws, "view.tabs_by_state"), "List tabs by state");
+    choose(&mut ws, "view.tabs_by_state");
+    assert_eq!(ws.settings.tab_position(), TabPosition::ByState);
+    assert_eq!(label(&ws, "view.tab_position"), "Show tabs in toolbar");
+    assert_eq!(label(&ws, "view.tabs_by_state"), "List tabs by session");
+    choose(&mut ws, "view.tabs_by_state");
+    assert_eq!(ws.settings.tab_position(), TabPosition::Sidebar);
+    choose(&mut ws, "view.tab_position");
 
     assert_eq!(label(&ws, "view.pane_density"), "Use compact panes");
     choose(&mut ws, "view.pane_density");
@@ -1361,6 +1373,7 @@ fn a_server_action_runs_once_on_its_host_for_the_pane_on_screen() {
     let HostCommand::Action {
         generation,
         request,
+        window: rex_rune::connection::ActionWindow::Session,
     } = &sent[0]
     else {
         panic!("not an action");

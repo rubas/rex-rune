@@ -1,11 +1,56 @@
-//! Builder methods for [`ConfiguredOverlay`] and [`OverlaySpec`].
+//! Constructor and builder methods for [`OverlaySpec`].
 
-use crate::{Align, Cx, El, OverlaySpec, ScreenEdge};
+use crate::{Align, Cx, El, ScreenEdge};
 
-use super::{ConfiguredOverlay, OverlayCreated, OverlayOptions, WaylandSurface};
+use super::{OverlayCreated, OverlayOptions, OverlaySpec, WaylandSurface};
 
-impl<T: 'static> ConfiguredOverlay<T> {
+impl<T: 'static> OverlaySpec<T> {
+    /// Creates an overlay with default placement (`ScreenEdge::Top`, centered, `0.0` margin/inset,
+    /// non-interactive) and default runtime/platform options.
+    pub fn new(name: &'static str, size: (f32, f32), view: fn(&T, &mut Cx<T>) -> El) -> Self {
+        Self {
+            name, size, edge: ScreenEdge::Top, margin: 0.0, align: Align::Center, inset: 0.0, interactive: false, view,
+            options: OverlayOptions::default(), on_key: None, on_created: None, on_availability: None, poll: None, compositor: None,
+            setup: None, runtime: crate::app::RuntimeConfig::default(), font_smoothing: None, wheel_glide: None,
+            wheel_curve: None, wheel_line: None, trackpad_momentum: None, in_window_popup_menus: None, macos_level: None,
+            macos_color_space: crate::MacColorSpace::Srgb, window_backdrop: crate::WindowBackdrop::None,
+            frame_latency: None, wide_color: false, wide_color_blend: crate::WideColorBlend::Linear, vsync: true,
+            keyboard_dispatch: crate::KeyboardDispatch::Batched, pointer_dispatch: crate::PointerDispatch::Batched,
+            on_materials: None, animate_reveal: false, release_after: None,
+            renderer: crate::RendererKind::Gpu, sizing: crate::ContentSizing::Fixed, min_size: None, max_size: None,
+            outside_namespace: None, outside_all_outputs: false, outside_layer: None,
+            outside_hole_frame: crate::OutsideHoleFrame::Catcher, on_outside_press: None,
+            wayland_layer: crate::overlay::wayland_layer::WaylandLayerConfig::default(),
+            wayland_surface: WaylandSurface::Layer,
+            scenes: &[],
+        }
+    }
+
+    /// Screen edge this overlay sits on when `options.placement` is `None` (default `ScreenEdge::Top`).
+    pub fn edge(mut self, edge: ScreenEdge) -> Self { self.edge = edge; self }
+    /// Distance from the screen edge, in points (default `0.0`).
+    pub fn margin(mut self, margin: f32) -> Self { self.margin = margin; self }
+    /// Alignment along the anchored edge (default `Align::Center`).
+    pub fn align(mut self, align: Align) -> Self { self.align = align; self }
+    /// Inset from the start or end of the anchored edge, in points (default `0.0`).
+    pub fn inset(mut self, inset: f32) -> Self { self.inset = inset; self }
+    /// Whether pointer clicks reach the view instead of passing through (default `false`).
+    pub fn interactive(mut self, interactive: bool) -> Self { self.interactive = interactive; self }
+    /// Sets display targeting, placement, stacking, capture exclusion, and native input policy,
+    /// preserving any other builder settings already configured on this overlay.
+    pub fn options(mut self, options: OverlayOptions) -> Self { self.options = options; self }
+
     pub fn on_focus(mut self, f: fn(&mut T, bool, &mut crate::Tx)) -> Self { self.runtime.on_focus = Some(f); self }
+    /// Maps pointer, wheel, and touch coordinates from logical window points to logical view
+    /// points before hit testing, returning `None` when off-plane or occluded, like
+    /// [`App::map_pointer`](crate::App::map_pointer).
+    pub fn map_pointer(
+        mut self,
+        f: impl Fn(&T, (f32, f32)) -> Option<(f32, f32)> + 'static,
+    ) -> Self {
+        self.runtime.map_pointer = Some(std::rc::Rc::new(f));
+        self
+    }
     /// Selects the Wayland surface role for this overlay (defaults to [`WaylandSurface::Layer`]).
     ///
     /// [`WaylandSurface::SessionLock`] binds an `ext_session_lock_surface_v1` to the app's active
@@ -156,11 +201,13 @@ impl<T: 'static> ConfiguredOverlay<T> {
     /// let _ = overlay;
     /// ```
     pub fn media_keys(mut self) -> Self { self.runtime.media_keys = true; self }
+    /// Like [`App::keymap`](crate::App::keymap): install a declarative [`Keymap`](crate::Keymap) for this overlay.
+    pub fn keymap(mut self, keymap: crate::Keymap) -> Self { self.runtime.keymap = Some(keymap); self }
     /// Like `AppSpec::setup`: called once at startup (and re-run on live edits under `rune/hot`) with a waker other threads use when new data arrives
     /// (an `ImageCache` decode, a channel). It runs on the event thread when the event loop
     /// starts, before the overlay's first frame and before updates queued through its handle.
     /// Waking a shown overlay draws a frame, which polls; a hidden one runs a frame without
-    /// drawing. Headless runs don't create overlays, so they don't call it.
+    /// drawing. Headless runs invoke it once before the overlay's first frame.
     pub fn setup(mut self, f: fn(&mut T, crate::Waker)) -> Self { self.setup = Some(f); self }
     /// Called on the event thread after native creation, before the first show, and again for
     /// each window made later (Windows and macOS make a new one for each show with
@@ -387,8 +434,8 @@ impl<T: 'static> ConfiguredOverlay<T> {
         self.window_backdrop = backdrop;
         self
     }
-    /// Cap the swap chain's frame latency on macOS (`1` = 2 drawables, `2` = 3 drawables;
-    /// clamped to `1..=2`, default `2`). Ignored on Windows, Linux, and the web.
+    /// Cap the swap chain's frame latency on macOS (`1` = 2 drawables, `2` = 3 drawables; clamped
+    /// to `1..=2`; default `1` at `<= 65 Hz`, `2` above/unknown). Ignored on Windows, Linux, web.
     ///
     /// With two drawables a frame that runs late waits instead of overlapping the next; at
     /// 120 Hz that can show as a dropped frame during fast animation, whereas for a rarely
@@ -407,11 +454,18 @@ impl<T: 'static> ConfiguredOverlay<T> {
         self.frame_latency = Some(latency.clamp(1, 2));
         self
     }
-    /// Opt into wide-color extended-range linear sRGB output on macOS (`Rgba16Float` with
-    /// `kCGColorSpaceExtendedLinearSRGB`), like [`App::wide_color`](crate::App::wide_color).
-    /// Off by default (standard 8-bit sRGB).
+    /// Opt into wide-color extended-range sRGB output (`Rgba16Float` with
+    /// `EXTENDED_SRGB_LINEAR` by default, or `EXTENDED_SRGB` with [`Self::wide_color_blend`]),
+    /// like [`App::wide_color`](crate::App::wide_color). Off by default (standard 8-bit sRGB).
     pub fn wide_color(mut self, enabled: bool) -> Self {
         self.wide_color = enabled;
+        self
+    }
+    /// Blending transfer space when [`Self::wide_color`] is enabled, like
+    /// [`App::wide_color_blend`](crate::App::wide_color_blend). Defaults to
+    /// [`WideColorBlend::Linear`](crate::WideColorBlend::Linear).
+    pub fn wide_color_blend(mut self, blend: crate::WideColorBlend) -> Self {
+        self.wide_color_blend = blend;
         self
     }
     /// Controls swap-chain vsync on desktop platforms (macOS, Windows, Linux/BSD; default
@@ -532,28 +586,56 @@ impl<T: 'static> ConfiguredOverlay<T> {
         self.on_outside_press = Some(on_press);
         self
     }
-}
-
-impl<T: 'static> OverlaySpec<T> {
-    pub fn new(name: &'static str, size: (f32, f32), view: fn(&T, &mut Cx<T>) -> El) -> Self {
-        Self { name, size, edge: ScreenEdge::Top, margin: 0.0, align: Align::Center, inset: 0.0, interactive: false, view }
+    /// Covers every connected Wayland `wl_output` with its own outside-press catcher surface
+    /// instead of only the overlay's own output (default `false`).
+    ///
+    /// Requires [`Self::outside`]. Each output's catcher uses the same resolved exclusive zone
+    /// (`0` or `-1`) so panels and docks on every output keep their own clear area.
+    /// [`OutsideArea::holes`](crate::OutsideArea::holes) apply only to the overlay's own output;
+    /// [`OutsideArea::bands`](crate::OutsideArea::bands) apply to every output. Hot-plugged
+    /// outputs receive a catcher while the area is active, and removed outputs are torn down.
+    /// Ignored on other platforms.
+    pub fn outside_all_outputs(mut self, all: bool) -> Self {
+        self.outside_all_outputs = all;
+        self
     }
-
-    pub fn options(self, options: OverlayOptions) -> ConfiguredOverlay<T> {
-        ConfiguredOverlay {
-            spec: self, options, on_key: None, on_created: None, on_availability: None, poll: None, compositor: None,
-            setup: None, runtime: crate::app::RuntimeConfig::default(), font_smoothing: None, wheel_glide: None,
-            wheel_curve: None, wheel_line: None, trackpad_momentum: None, in_window_popup_menus: None, macos_level: None,
-            macos_color_space: crate::MacColorSpace::Srgb, window_backdrop: crate::WindowBackdrop::None,
-            frame_latency: None, wide_color: false, vsync: true, keyboard_dispatch: crate::KeyboardDispatch::Batched, pointer_dispatch: crate::PointerDispatch::Batched, on_materials: None, animate_reveal: false, release_after: None,
-            renderer: crate::RendererKind::Gpu, sizing: crate::ContentSizing::Fixed, min_size: None, max_size: None,
-            outside_namespace: None, on_outside_press: None,
-            wayland_layer: crate::overlay::wayland_layer::WaylandLayerConfig::default(),
-            wayland_surface: WaylandSurface::Layer,
-        }
+    /// Places the Wayland outside-press catcher on a fixed [`WaylandLayer`](crate::WaylandLayer)
+    /// instead of following the overlay's own layer (default: follow the overlay's layer).
+    ///
+    /// Requires [`Self::outside`]. Use [`WaylandLayer::Top`](crate::WaylandLayer::Top) while the
+    /// overlay sits on [`WaylandLayer::Overlay`](crate::WaylandLayer::Overlay) so other `Overlay`
+    /// surfaces (such as notification toasts or hot-corner strips) keep taking pointer input above
+    /// the catcher without manual holes; fullscreen windows still sit between `Top` and
+    /// `Overlay`. When set, catchers stay on `layer` across live
+    /// [`OverlayHandle::set_wayland_layer`](crate::OverlayHandle::set_wayland_layer) updates.
+    /// Ignored on other platforms.
+    pub fn outside_layer(mut self, layer: crate::WaylandLayer) -> Self {
+        self.outside_layer = Some(layer);
+        self
     }
-}
-
-impl<T: 'static> From<OverlaySpec<T>> for ConfiguredOverlay<T> {
-    fn from(spec: OverlaySpec<T>) -> Self { spec.options(OverlayOptions::default()) }
+    /// Selects the coordinate frame for [`OutsideArea::holes`](crate::OutsideArea::holes) on the
+    /// Wayland outside-press catcher (default
+    /// [`OutsideHoleFrame::Catcher`](crate::OutsideHoleFrame::Catcher)).
+    ///
+    /// Requires [`Self::outside`]. With
+    /// [`OutsideHoleFrame::Overlay`](crate::OutsideHoleFrame::Overlay), holes are measured from
+    /// the overlay's own top-left corner in compositor logical points and translated into the
+    /// catcher's frame from the overlay's anchors, margins, and size whenever both share the same
+    /// layout box (`exclusive_zone` `0` or `-1`). Translated holes are clipped only to the
+    /// catcher's bounds (not the overlay's own box), so negative or extended coordinates can
+    /// exclude adjacent controls. [`OutsideArea::bands`](crate::OutsideArea::bands) stay in the
+    /// catcher's frame either way, and holes still apply only to the overlay's own output. Under
+    /// [`ExclusiveZone::Reserve`](crate::ExclusiveZone::Reserve) (positive zone), overlay-local
+    /// holes are ignored while `bands` still apply. Ignored on other platforms.
+    pub fn outside_hole_frame(mut self, frame: crate::OutsideHoleFrame) -> Self {
+        self.outside_hole_frame = frame;
+        self
+    }
+    /// Named review states, as [`AppSpec::scenes`](crate::tooling::AppSpec::scenes):
+    /// `--window <overlay key> --scene NAME` shows the overlay with this state applied before its
+    /// first frame.
+    pub fn scenes(mut self, scenes: &'static [(&'static str, fn(&mut T))]) -> Self {
+        self.scenes = scenes;
+        self
+    }
 }

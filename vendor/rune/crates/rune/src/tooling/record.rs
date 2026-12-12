@@ -62,21 +62,96 @@ struct Slot {
     ready: Arc<AtomicBool>,
 }
 
+/// Converts raw tightly packed readback bytes from `format` into tightly packed sRGB RGBA8.
+///
+/// Leaves `Rgba8Unorm` and `Rgba8UnormSrgb` bytes unchanged for zero-overhead default readback.
+/// Swaps R/B for `Bgra8Unorm*`, and sRGB-encodes linear `Rgb10a2Unorm` and `Rgba16Float` pixels
+/// (un-premultiplying when `premultiplied` is `true`, i.e. when `AlphaSurface` did not already
+/// output straight alpha).
+pub(crate) fn decode_readback_to_srgb_rgba8(
+    mut raw: Vec<u8>,
+    format: wgpu::TextureFormat,
+    premultiplied: bool,
+) -> Vec<u8> {
+    match format {
+        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => raw,
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
+            for px in raw.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+            raw
+        }
+        wgpu::TextureFormat::Rgb10a2Unorm => {
+            for px in raw.as_chunks_mut::<4>().0 {
+                let v = u32::from_le_bytes(*px);
+                let r = (v & 0x3ff) as f32 / 1023.0;
+                let g = ((v >> 10) & 0x3ff) as f32 / 1023.0;
+                let b = ((v >> 20) & 0x3ff) as f32 / 1023.0;
+                let a = ((v >> 30) & 0x3) as f32 / 3.0;
+                if a <= 0.0 {
+                    *px = [0, 0, 0, 0];
+                } else {
+                    let to_u8 = |c: f32| {
+                        let lin = if premultiplied { c / a } else { c }.clamp(0.0, 1.0);
+                        (crate::color::srgb_encode(lin) * 255.0).round().clamp(0.0, 255.0) as u8
+                    };
+                    *px = [to_u8(r), to_u8(g), to_u8(b), (a * 255.0).round() as u8];
+                }
+            }
+            raw
+        }
+        wgpu::TextureFormat::Rgba16Float => {
+            let mut out = Vec::with_capacity(raw.len() / 2);
+            for px in raw.as_chunks::<8>().0 {
+                let r = crate::render::f16_bits_to_f32(u16::from_le_bytes([px[0], px[1]]));
+                let g = crate::render::f16_bits_to_f32(u16::from_le_bytes([px[2], px[3]]));
+                let b = crate::render::f16_bits_to_f32(u16::from_le_bytes([px[4], px[5]]));
+                let a = crate::render::f16_bits_to_f32(u16::from_le_bytes([px[6], px[7]])).clamp(0.0, 1.0);
+                if a <= 0.0 || !a.is_finite() {
+                    out.extend_from_slice(&[0, 0, 0, 0]);
+                } else {
+                    let to_u8 = |c: f32| {
+                        let lin = if premultiplied { c / a } else { c }.clamp(0.0, 1.0);
+                        (crate::color::srgb_encode(lin) * 255.0).round().clamp(0.0, 255.0) as u8
+                    };
+                    out.extend_from_slice(&[to_u8(r), to_u8(g), to_u8(b), (a * 255.0).round() as u8]);
+                }
+            }
+            out
+        }
+        _ => raw,
+    }
+}
+
 /// Staging buffers for an offscreen target, used in order. `T` tags each frame.
 pub(crate) struct Readback<T> {
     slots: Vec<Slot>,
     next: usize,
+    format: wgpu::TextureFormat,
+    premultiplied: bool,
     /// Copied frames, oldest first: slot, tag, and whether `map_async` was called.
     pending: VecDeque<(usize, T, bool)>,
 }
 
 impl<T> Readback<T> {
     pub(crate) fn new(device: &wgpu::Device, target: &Offscreen, depth: usize) -> Self {
+        Self::with_format(device, target.width, target.height, target.format(), true, depth)
+    }
+
+    pub(crate) fn with_format(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        premultiplied: bool,
+        depth: usize,
+    ) -> Self {
+        let bpp = format.block_copy_size(None).unwrap_or(4);
         let slots = (0..depth.max(1)).map(|_| Slot {
-            readback: rune_staging::Readback::new(device, "readback ring", target.width, target.height, 4),
+            readback: rune_staging::Readback::new(device, "readback ring", width, height, bpp),
             ready: Arc::new(AtomicBool::new(false)),
         }).collect();
-        Readback { slots, next: 0, pending: VecDeque::new() }
+        Readback { slots, next: 0, format, premultiplied, pending: VecDeque::new() }
     }
 
     /// Frames that must finish before the next `copy` has a free buffer (waits for the oldest
@@ -99,10 +174,15 @@ impl<T> Readback<T> {
     /// Records a copy of `target` into the next free buffer. Call `submitted` after the encoder
     /// is submitted.
     pub(crate) fn copy(&mut self, encoder: &mut wgpu::CommandEncoder, target: &Offscreen, tag: T) {
+        self.copy_texture(encoder, target.texture(), tag);
+    }
+
+    /// Records a copy of `texture` into the next free buffer. Call `submitted` after submitting.
+    pub(crate) fn copy_texture(&mut self, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, tag: T) {
         assert!(self.pending.len() < self.slots.len(), "Readback::make_room first");
         let slot = self.next;
         self.next = (self.next + 1) % self.slots.len();
-        self.slots[slot].readback.copy_from(encoder, target.texture());
+        self.slots[slot].readback.copy_from(encoder, texture);
         self.pending.push_back((slot, tag, false));
     }
 
@@ -162,7 +242,8 @@ impl<T> Readback<T> {
             }
         }
         let (slot, tag, _) = self.pending.pop_front().unwrap();
-        let pixels = self.slots[slot].readback.take_mapped();
+        let raw = self.slots[slot].readback.take_mapped();
+        let pixels = decode_readback_to_srgb_rgba8(raw, self.format, self.premultiplied);
         Ok(Some((tag, pixels)))
     }
 }
@@ -229,12 +310,25 @@ pub(crate) fn ffmpeg_args(path: &Path, size: (u32, u32), fps: f64, seekable: boo
     Ok(args)
 }
 
-/// Where finished frames go, off the render thread: ffmpeg's stdin, PNG files, or both.
+/// Messages sent to an attached [`crate::tooling::FrameSink`] worker thread.
+///
+/// Sending [`SinkMsg::Finish`] explicitly distinguishes a completed capture (`Writer::finish`)
+/// from an early abort (`Writer::drop` or sibling writer failure), so `FrameSink::finish` is
+/// only invoked after every captured frame succeeded.
+enum SinkMsg {
+    Frame(crate::tooling::CapturedFrame),
+    Finish,
+}
+
+/// Where finished frames go, off the render thread: ffmpeg's stdin, PNG files, an in-process
+/// [`crate::tooling::FrameSink`], or any combination of them.
 pub(crate) struct Writer {
     #[allow(clippy::type_complexity)]
     video: Option<(mpsc::SyncSender<Vec<u8>>, std::thread::JoinHandle<Result<(), String>>, PathBuf)>,
     #[allow(clippy::type_complexity)]
     pngs: Option<(mpsc::SyncSender<(PathBuf, (u32, u32), Vec<u8>)>, Vec<std::thread::JoinHandle<Result<(), String>>>)>,
+    #[allow(clippy::type_complexity)]
+    sink: Option<(mpsc::SyncSender<SinkMsg>, std::thread::JoinHandle<Result<(), String>>)>,
     size: (u32, u32),
 }
 
@@ -252,7 +346,7 @@ impl Drop for Encoder {
 
 impl Writer {
     pub(crate) fn new(size: (u32, u32)) -> Writer {
-        Writer { video: None, pngs: None, size }
+        Writer { video: None, pngs: None, sink: None, size }
     }
 
     pub(crate) fn set_size(&mut self, size: (u32, u32)) {
@@ -301,9 +395,39 @@ impl Writer {
 
     pub(crate) fn has_video(&self) -> bool { self.video.is_some() }
 
+    pub(crate) fn has_sink(&self) -> bool { self.sink.is_some() }
+
+    /// Starts a dedicated writer thread that delivers frames to `sink` in order and calls
+    /// [`crate::tooling::FrameSink::finish`] once on clean completion.
+    pub(crate) fn attach_sink(&mut self, mut sink: Box<dyn crate::tooling::FrameSink>) -> Result<(), String> {
+        let (tx, rx) = mpsc::sync_channel::<SinkMsg>(DEPTH);
+        let thread = std::thread::Builder::new()
+            .name("rune-frame-sink".into())
+            .spawn(move || {
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        SinkMsg::Frame(frame) => sink.frame(frame)?,
+                        SinkMsg::Finish => return sink.finish(),
+                    }
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
+        self.sink = Some((tx, thread));
+        Ok(())
+    }
+
+    pub(crate) fn sink_frame(&mut self, frame: crate::tooling::CapturedFrame) -> Result<(), String> {
+        if let Some((tx, _)) = &self.sink && tx.send(SinkMsg::Frame(frame)).is_err() {
+            self.finish_inner(false)?;
+            return Err("frame sink disconnected".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn frame(&mut self, pixels: Vec<u8>) -> Result<(), String> {
         if let Some((tx, ..)) = &self.video && tx.send(pixels).is_err() {
-            self.finish_inner()?;
+            self.finish_inner(false)?;
             return Err("video writer disconnected".into());
         }
         Ok(())
@@ -329,19 +453,24 @@ impl Writer {
             (tx, threads)
         });
         if tx.send((path, size, pixels)).is_err() {
-            self.finish_inner()?;
+            self.finish_inner(false)?;
             return Err("PNG writers disconnected".into());
         }
         Ok(())
     }
 
     /// Waits for every frame to be written; the video path when one was made.
-    pub(crate) fn finish(mut self) -> Result<Option<PathBuf>, String> { self.finish_inner() }
+    pub(crate) fn finish(mut self) -> Result<Option<PathBuf>, String> { self.finish_inner(true) }
 
-    fn finish_inner(&mut self) -> Result<Option<PathBuf>, String> {
-        // Close both queues before joining, and always join every writer even if one failed.
+    fn finish_inner(&mut self, finalize_sink: bool) -> Result<Option<PathBuf>, String> {
+        // Close all queues before joining, and always join every writer even if one failed.
         let pngs = self.pngs.take().map(|(tx, threads)| { drop(tx); threads });
         let video = self.video.take().map(|(tx, thread, path)| { drop(tx); (thread, path) });
+        let sink = self.sink.take().map(|(tx, thread)| {
+            if finalize_sink { tx.send(SinkMsg::Finish).ok(); }
+            drop(tx);
+            thread
+        });
         let mut result = Ok(None);
         if let Some(threads) = pngs {
             for t in threads {
@@ -352,13 +481,17 @@ impl Writer {
             let encoded = thread.join().unwrap_or_else(|_| Err("video writer panicked".into()));
             result = result.and(encoded.map(|()| Some(path)));
         }
+        if let Some(thread) = sink {
+            let finished = thread.join().unwrap_or_else(|_| Err("frame sink panicked".into()));
+            if let Err(e) = finished && result.is_ok() { result = Err(e); }
+        }
         result
     }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        if let Err(e) = self.finish_inner() { eprintln!("rune: {e}"); }
+        if let Err(e) = self.finish_inner(false) { eprintln!("rune: {e}"); }
     }
 }
 

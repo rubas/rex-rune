@@ -20,6 +20,8 @@ mod compatibility_tests;
 mod copy_mode_tests;
 #[path = "directory_tests.rs"]
 mod directory_tests;
+#[path = "hot_path_bench_tests.rs"]
+mod hot_path_bench_tests;
 #[path = "ports_tests.rs"]
 mod ports_tests;
 #[path = "program_resume_tests.rs"]
@@ -38,6 +40,8 @@ mod focus_history_tests;
 mod font_settings_tests;
 #[path = "header_fading_tests.rs"]
 mod header_fading_tests;
+#[path = "host_filter_tests.rs"]
+mod host_filter_tests;
 #[path = "ime_tests.rs"]
 mod ime_tests;
 #[path = "independent_tab_tests.rs"]
@@ -84,8 +88,12 @@ mod settings_nav_tests;
 mod settings_tests;
 #[path = "shared_hosts_tests.rs"]
 mod shared_hosts_tests;
+#[path = "shortcut_cache_tests.rs"]
+mod shortcut_cache_tests;
 #[path = "shortcuts_page_tests.rs"]
 mod shortcuts_page_tests;
+#[path = "slots_tests.rs"]
+mod slots_tests;
 #[path = "sound_tests.rs"]
 mod sound_tests;
 #[path = "ssh_agent_tests.rs"]
@@ -100,6 +108,8 @@ mod tab_icon_tests;
 mod tab_number_tests;
 #[path = "tab_tests.rs"]
 mod tab_tests;
+#[path = "term_image_tests.rs"]
+mod term_image_tests;
 #[path = "terminal_settings_tests.rs"]
 mod terminal_settings_tests;
 #[path = "terminals_tests.rs"]
@@ -112,12 +122,18 @@ mod titles_tests;
 mod toolbar_reveal_tests;
 #[path = "updates_tests.rs"]
 mod updates_tests;
+#[path = "wheel_commit_tests.rs"]
+mod wheel_commit_tests;
 #[path = "window_controls_tests.rs"]
 mod window_controls_tests;
 #[path = "wiring_tests.rs"]
 mod wiring_tests;
+#[path = "working_word_tests.rs"]
+mod working_word_tests;
 #[path = "workspace_fixes_tests.rs"]
 mod workspace_fixes_tests;
+#[path = "workspaces_tests.rs"]
+mod workspaces_tests;
 use super::{
     panel::{Form, Intent, PanelKind, SessionAction},
     placeholder, view,
@@ -126,6 +142,7 @@ use super::{
 use clap::Parser;
 use rex_rune::{
     connection::{HostCommand, HostConnection, Options},
+    layout::SessionStart,
     settings::{Host, Settings, TerminalThemeChoice},
     terminal_theme::ThemeDirs,
 };
@@ -156,7 +173,9 @@ fn workspace_hosts(count: usize) -> Workspace {
                 prompts: true,
                 collapsed: false,
                 shell: None,
+                session_directory: None,
                 shared: None,
+                icon: None,
             })
             .collect(),
         ..Settings::default()
@@ -234,6 +253,7 @@ fn offline_launch(
             startup.push(ws.startup_session(index, explicit));
             ws.hosts.push(HostState {
                 id: HostId(index as u64),
+                worker_selected: None,
                 connection: HostConnection {
                     model: Default::default(),
                     commands: flume::unbounded().0,
@@ -267,6 +287,7 @@ fn launch_after_removing_local_host_uses_the_saved_ssh_host_unless_overridden() 
         label: "Remote".into(),
         endpoint: remote.into(),
         shell: Some("fish".into()),
+        session_directory: Some("/home/user/Work".into()),
         ..settings.hosts[0].clone()
     });
     settings.sessions.insert(remote.into(), "previous".into());
@@ -285,7 +306,13 @@ fn launch_after_removing_local_host_uses_the_saved_ssh_host_unless_overridden() 
             &["rex-rune", "--new", "foo"][..],
             StartupSession {
                 preferred: None,
-                create: Some(("foo".into(), Some("fish".into()))),
+                create: Some((
+                    "foo".into(),
+                    SessionStart {
+                        shell: Some("fish".into()),
+                        directory: Some("/home/user/Work".into()),
+                    },
+                )),
             },
         ),
     ] {
@@ -342,7 +369,7 @@ fn rex_server_overrides_the_saved_host_and_endpoint_flag_overrides_rex_server() 
             selecting("previous"),
             StartupSession {
                 preferred: None,
-                create: Some(("foo".into(), None)),
+                create: Some(("foo".into(), SessionStart::default())),
             },
         ]
     );
@@ -524,11 +551,11 @@ fn click(rt: &mut Runtime<Workspace>, key: &str) {
     }
 }
 
-/// Every session a host was asked to create, as (label, shell).
-fn creates(rx: &flume::Receiver<HostCommand>) -> Vec<(Option<String>, Option<String>)> {
+/// Every session a host was asked to create, as (label, how it starts).
+fn creates(rx: &flume::Receiver<HostCommand>) -> Vec<(Option<String>, SessionStart)> {
     rx.try_iter()
         .filter_map(|c| match c {
-            HostCommand::CreateSession { label, shell } => Some((label, shell)),
+            HostCommand::CreateSession { label, start } => Some((label, start)),
             _ => None,
         })
         .collect()
@@ -541,7 +568,7 @@ fn has(rt: &Runtime<Workspace>, key: &str) -> bool {
 }
 
 #[test]
-fn host_plus_creates_on_its_own_host_at_once_with_its_shell() {
+fn host_plus_creates_on_its_own_host_at_once_with_its_shell_and_directory() {
     let mut ws = workspace_hosts(3);
     ws.sidebar.toggle();
     let active = capture_host(&mut ws, 0);
@@ -554,6 +581,7 @@ fn host_plus_creates_on_its_own_host_at_once_with_its_shell() {
     ws.hosts[1].model.sessions = vec![session("b")];
     ws.hosts[2].model.sessions = vec![session("away")];
     ws.settings.hosts[1].shell = Some("zsh".into());
+    ws.settings.hosts[1].session_directory = Some("/home/me/Work".into());
     ws.settings.hosts[1].collapsed = true;
     let mut rt = runtime(ws);
     assert!(has(&rt, "host-new-session:0") && has(&rt, "host-new-session:1"));
@@ -561,7 +589,16 @@ fn host_plus_creates_on_its_own_host_at_once_with_its_shell() {
     assert!(has(&rt, "host-new-session-slot:2"), "but keep its slot");
 
     click(&mut rt, "host-new-session:1");
-    assert_eq!(creates(&other), [(None, Some("zsh".to_owned()))]);
+    assert_eq!(
+        creates(&other),
+        [(
+            None,
+            SessionStart {
+                shell: Some("zsh".into()),
+                directory: Some("/home/me/Work".into()),
+            }
+        )]
+    );
     assert!(
         creates(&active).is_empty(),
         "nothing goes to the active host"
@@ -701,7 +738,7 @@ fn empty_host_row_creates_in_one_step() {
     let mut rt = runtime(ws);
     assert!(!has(&rt, "new-session-on:0"), "offline hosts keep retry");
     click(&mut rt, "new-session-on:1");
-    assert_eq!(creates(&other), [(None, None)]);
+    assert_eq!(creates(&other), [(None, SessionStart::default())]);
     assert_eq!(rt.state.active, 1);
     assert!(rt.state.panel.is_none());
     assert_eq!(focused(&rt), None);
@@ -724,7 +761,10 @@ fn only_a_switcher_query_names_the_new_session() {
     assert_eq!(footer[0].detail, "", "no shortcut hint for a named create");
     assert_eq!(footer[1].label, "Create \"api\" on another host…");
     ws.perform(footer[0].action.clone(), &mut tx);
-    assert_eq!(creates(&active), [(Some("api".to_owned()), None)]);
+    assert_eq!(
+        creates(&active),
+        [(Some("api".to_owned()), SessionStart::default())]
+    );
     assert!(ws.panel.is_none());
 
     // Another host via the chooser keeps the name and says so.
@@ -734,7 +774,10 @@ fn only_a_switcher_query_names_the_new_session() {
     assert_eq!(ws.panel.as_ref().unwrap().title, "Create \"api\" on…");
     let host = ws.entries().remove(1);
     ws.perform(host.action, &mut tx);
-    assert_eq!(creates(&other), [(Some("api".to_owned()), None)]);
+    assert_eq!(
+        creates(&other),
+        [(Some("api".to_owned()), SessionStart::default())]
+    );
 
     // Commands' query is a search, never a name.
     ws.picker(false);
@@ -746,7 +789,7 @@ fn only_a_switcher_query_names_the_new_session() {
         .expect("Commands create");
     assert_eq!(entry.label, "New session on test-1");
     ws.perform(entry.action, &mut tx);
-    assert_eq!(creates(&other), [(None, None)]);
+    assert_eq!(creates(&other), [(None, SessionStart::default())]);
     assert!(creates(&active).is_empty());
     std::fs::remove_file(&ws.settings_path).ok();
 }
@@ -780,7 +823,7 @@ fn every_connected_host_offers_a_new_session_in_the_switcher() {
         .find(|e| matches!(e.action, Intent::CreateOn(1, _)))
         .unwrap();
     ws.perform(row.action, &mut tx);
-    assert_eq!(creates(&other), [(None, None)]);
+    assert_eq!(creates(&other), [(None, SessionStart::default())]);
 
     // A typed name carries into both the row and the header button.
     ws.picker(true);
@@ -4351,7 +4394,7 @@ fn files_dropped_on_a_pane_upload_there_and_focus_it() {
     let path = std::path::PathBuf::from("/tmp/a b.png");
     rt.drag_files(vec![path.clone()], Some(at));
     rt.frame(1. / 60.);
-    assert_eq!(rt.state.drop_hover.as_deref(), Some("block:c"));
+    assert_eq!(rt.state.drop_hover, Some(rt.state.term_key("block:c")));
     rt.drop_files(vec![path], Some(at));
     rt.frame(1. / 60.);
     assert_eq!(rt.state.drop_hover, None);

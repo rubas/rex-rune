@@ -1,98 +1,104 @@
 //! Handlers: queued, run between frames with `&mut S`.
 
+mod drag_drop;
 mod handles;
+mod into_press;
+pub(crate) mod keymap;
+mod long_press;
+mod observers;
+mod pointer;
 mod setters;
+mod text;
 #[cfg(test)]
 mod handles_tests;
+#[cfg(test)]
+mod into_press_tests;
+#[cfg(test)]
+mod erased_tests;
+#[cfg(test)]
+mod erased_extra_tests;
+#[cfg(test)]
+mod pointer_tests;
 
-pub use handles::{
-    BoolHandler, DragHandler, EditLens, KeyHandler, LayoutHandler, StepHandler, TxHandler,
-    ValueHandler,
-};
+pub(crate) use keymap::ActionFn;
+pub use keymap::ActionHandler;
+pub use handles::{A11yActionHandler, BoolHandler, DragHandler, EditLens, KeyHandler, LayoutHandler, MagnifyHandler, PhysicalInputHandler, PointerHandler, StepHandler, TxHandler, ValueHandler, WheelHandler};
+pub use into_press::IntoPressHandler;
+pub use drag_drop::{AcceptsDragHandler, AcceptsPayloadHandler, DragPayloadHandler, DragPreviewHandler, DropFileHandlesHandler, DropFilesHandler, DropTextHandler, PayloadDragEndHandler, PayloadDragStartHandler, PayloadDropHandler, PayloadHoverHandler};
+pub use observers::{AnyPressHandler, ButtonHandler, DragEndHandler, RotateHandler, ScrollBoolHandler, ScrollSnapHandler, SelectionChangeHandler, SmartMagnifyHandler, SpellcheckLanguagesHandler, TouchHandler, VisibleRowsHandler};
+pub use pointer::{PointerEvent, PointerKind, PointerMetrics, PointerPress};
+pub(crate) use pointer::PointerTelemetry;
+#[cfg(any(test, target_os = "ios"))]
+pub(crate) use pointer::altitude_azimuth_to_tilt;
+#[cfg(any(test, target_os = "android"))]
+pub(crate) use pointer::android_tilt_orientation_to_tilt;
+pub use text::{FieldMenuBuildHandler, FieldMenuPickHandler, InputCopyHandler, InputPasteHandler, InputPressHandler, LinkHandler, LinkHoverHandler, LinkSecondaryHandler, PasteContentHandler, PasteHandler, PillPressHandler};
 
 use super::*;
 
 impl El {
-    pub fn on_press<S: 'static>(self, f: impl Fn(&mut S) + 'static) -> Self {
-        self.on_press_tx(move |s: &mut S, _tx: &mut Tx| f(s))
-    }
-    #[inline]
-    pub fn on_press_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.set_on_press_tx(f);
-        self
-    }
-    /// [`El::on_press_tx`] in place.
-    pub fn set_on_press_tx<S: 'static>(&mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> &mut Self {
-        self.handlers.on_press = Some(Rc::new(move |s, tx| f(downcast::<S>(s), tx)));
-        if self.role == RoleTag::GROUP {
-            self.role = RoleTag::BUTTON;
-        }
-        self
-    }
-    /// Like [`El::on_press_tx`], but preserves any previously installed press handler on this
-    /// element instead of overwriting it.
+    /// Installs a primary press handler, replacing any previously installed one and promoting a
+    /// default `"group"` role to `"button"`.
     ///
-    /// When no press handler is installed yet, behaves identically to [`El::on_press_tx`] with
-    /// zero extra `Rc` indirection and promotes a default `"group"` role to `"button"`. When a
-    /// handler is already installed, runs the previously installed handler first and `f` second
-    /// (reborrowing state across both layers and leaving the element's current role intact).
-    pub fn chain_on_press_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        let h = &mut *self.handlers;
-        let prev = h.on_press.take();
-        let promote = prev.is_none();
-        h.on_press = Some(match prev {
-            Some(prev) => Rc::new(move |mut s, tx| {
-                prev(s.reborrow(), tx);
-                let flags = take_chain_flags(tx);
-                f(downcast::<S>(s), tx);
-                merge_chain_flags(tx, flags);
-            }),
-            None => Rc::new(move |s, tx| f(downcast::<S>(s), tx)),
-        });
-        if promote && self.role == RoleTag::GROUP {
-            self.role = RoleTag::BUTTON;
-        }
-        self
-    }
-    /// [`El::on_press_tx`] for a component that doesn't read the app's state, so it works in any
-    /// app.
-    ///
-    /// Preserves [`El::on_press_tx`] activation semantics: promotes a default `"group"` role to
-    /// `"button"`, supports pointer, touch, keyboard (Space / Return), and assistive-technology
-    /// activation, and exposes [`Tx::press_point`] and [`Tx::button`].
+    /// Accepts any [`IntoPressHandler`]: a state-only closure (`|s: &mut S| ...`), a state and
+    /// transaction closure (`|s: &mut S, tx: &mut Tx| ...`), a function item/pointer, or a
+    /// pre-erased [`TxHandler`] (moved directly with zero extra `Rc` allocation). For
+    /// state-independent callbacks, pass [`TxHandler::any`].
     ///
     /// ```
-    /// use rune::{El, Live, Tx, el};
+    /// use rune::{El, Live, TxHandler, el};
     ///
     /// let dismissed = Live::new(0.0_f32);
     /// let d = dismissed.clone();
     /// let _close: El = el()
     ///     .key("dismiss")
     ///     .size(24.0, 24.0)
-    ///     .on_press_tx_any(move |tx: &mut Tx| {
+    ///     .on_press(TxHandler::any(move |tx| {
     ///         d.set(1.0);
     ///         tx.live_only();
-    ///     });
+    ///     }));
     /// ```
     #[inline]
-    pub fn on_press_tx_any(mut self, f: impl Fn(&mut Tx) + 'static) -> Self {
-        self.handlers.on_press = Some(Rc::new(move |_, tx| f(tx)));
+    pub fn on_press<M>(mut self, handler: impl IntoPressHandler<M>) -> Self {
+        self.set_on_press(handler);
+        self
+    }
+    /// [`El::on_press`] in place without moving `self`.
+    ///
+    /// Moves a pre-erased [`TxHandler`]'s inner `Rc` directly into the slot with zero extra
+    /// allocation and promotes a default `"group"` role to `"button"`.
+    #[inline]
+    pub fn set_on_press<M>(&mut self, handler: impl IntoPressHandler<M>) -> &mut Self {
+        self.handlers.on_press = Some(handler.into_tx_handler().0);
         if self.role == RoleTag::GROUP {
+            self.role = RoleTag::BUTTON;
+        }
+        self
+    }
+    /// Like [`El::on_press`], but preserves any previously installed press handler on this element
+    /// instead of overwriting it.
+    ///
+    /// When no press handler is installed yet, moves a [`TxHandler`]'s `Rc` straight into the slot
+    /// with zero extra allocation (or allocates a single `Rc` for a typed closure) and promotes a
+    /// default `"group"` role to `"button"`. When a handler is already installed, allocates one
+    /// combined `Rc` that runs the previously installed handler first and `handler` second,
+    /// reborrowing state across both layers, meeting [`Tx::live_only`] / [`Tx::local_only`] flags,
+    /// and leaving the element's current role intact.
+    pub fn chain_on_press<M>(mut self, handler: impl IntoPressHandler<M>) -> Self {
+        let promote = into_press::chain_press_into(&mut self.handlers.on_press, handler);
+        if promote && self.role == RoleTag::GROUP {
             self.role = RoleTag::BUTTON;
         }
         self
     }
     /// A press on a surface that isn't a control: a pane that clears a selection or takes
     /// keyboard routing when clicked, a scrim that closes what it covers. It runs as
-    /// [`El::on_press`] does under the pointer, but the element stays what its role says (it
-    /// doesn't become a button), takes no keyboard focus and isn't a Tab stop; assistive
-    /// technology can still press it.
-    pub fn on_background_press<S: 'static>(self, f: impl Fn(&mut S) + 'static) -> Self {
-        self.on_background_press_tx(move |s: &mut S, _tx: &mut Tx| f(s))
-    }
-    /// [`El::on_background_press`] with the transaction.
-    pub fn on_background_press_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.handlers.on_press = Some(Rc::new(move |s, tx| f(downcast::<S>(s), tx)));
+    /// [`El::on_press`] does under the pointer, accepts any [`IntoPressHandler`], keeps the
+    /// element's current role (it doesn't become a button), takes no keyboard focus and isn't a
+    /// Tab stop; assistive technology can still press it.
+    #[inline]
+    pub fn on_background_press<M>(mut self, handler: impl IntoPressHandler<M>) -> Self {
+        self.handlers.on_press = Some(handler.into_tx_handler().0);
         self.focusable(false)
     }
     /// Runs on the second of two presses on this element, as a double-click does: the second
@@ -100,11 +106,10 @@ impl El {
     /// and releases inside. `on_press` still runs for each press, the first one right away, so a
     /// row selects on the first click and opens on the second, as in AppKit. A third press starts
     /// a new pair. Pointer only: the keyboard runs `on_press` (Space, and Return on a row).
-    pub fn on_double_press<S: 'static>(self, f: impl Fn(&mut S) + 'static) -> Self {
-        self.on_double_press_tx(move |s: &mut S, _tx: &mut Tx| f(s))
-    }
-    pub fn on_double_press_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.handlers.on_double_press = Some(Rc::new(move |s, tx| f(downcast::<S>(s), tx)));
+    /// Accepts any [`IntoPressHandler`].
+    #[inline]
+    pub fn on_double_press<M>(mut self, handler: impl IntoPressHandler<M>) -> Self {
+        self.handlers.on_double_press = Some(handler.into_tx_handler().0);
         self
     }
     /// A middle click (a browser's `auxclick` with the wheel button): the middle button went
@@ -112,9 +117,10 @@ impl El {
     /// came up over it. A tab closes this way, a row opens in the background. A press that leaves
     /// first runs nothing. It changes no focus, starts no drag (`on_drag` hears only the buttons
     /// [`El::pointer_buttons`] names) and, where the platform has it, keeps the middle button's
-    /// autoscroll from starting.
-    pub fn on_middle_press<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.handlers.on_middle_press = Some(Rc::new(move |s, tx| f(downcast::<S>(s), tx)));
+    /// autoscroll from starting. Accepts any [`IntoPressHandler`].
+    #[inline]
+    pub fn on_middle_press<M>(mut self, handler: impl IntoPressHandler<M>) -> Self {
+        self.handlers.on_middle_press = Some(handler.into_tx_handler().0);
         self
     }
     /// Receives Down, Move, then Up. Up also ends a cancelled gesture: always check
@@ -143,11 +149,12 @@ impl El {
     /// el().drag_out(|s: &App| Some(DragItem::new().file(&s.bundle)));
     /// ```
     ///
-    /// A drag-out element never runs its `on_drag`; a press released before the threshold still
-    /// runs `on_press`. macOS only for now: on other platforms the system drag doesn't start,
-    /// and the element behaves as if it had no `drag_out`. Headless tools record `drag-out
-    /// <path>` in the trace and `dragOut` in the tree instead. Overlay panels start the same
-    /// session; see [`crate::drag_out`] for how far that path is tested.
+    /// Pairing `drag_out` with [`El::on_drag_payload`] / [`El::drag_payload`] lets one element
+    /// drag in-app with a live preview while inside the app's windows and hand off cleanly to an
+    /// OS drag-out when leaving app window bounds (ending the in-app drag with
+    /// [`crate::PayloadDragOutcome::HandedOff`]). When `on_drag_payload` returns `None`, `drag_out`
+    /// starts immediately on crossing the threshold. Without `on_drag_payload`, a `drag_out`
+    /// element never runs its `on_drag`; a press released before the threshold still runs `on_press`.
     pub fn drag_out<S: 'static>(mut self, f: impl Fn(&S) -> Option<crate::DragItem> + 'static) -> Self {
         self.handlers.drag_out = Some(Rc::new(move |s| f(s.cast::<S>().expect("handler registered for a different state type than the app's"))));
         self
@@ -269,6 +276,28 @@ impl El {
         self.handlers.drag_threshold = Some(points.max(0.0));
         self
     }
+    /// How far (points, along each axis) a mouse or pen press on this element may travel from
+    /// where it went down and still count as a click, instead of the default 4 points.
+    ///
+    /// While a single primary press stays within `points` on both axes, selectable text under
+    /// this element waits to start selecting (matching inline links), [`El::on_press`] still
+    /// runs alongside [`El::on_drag`], [`El::on_double_press`] stays eligible, and mouse
+    /// [`El::on_long_press`] / [`El::on_long_press_drag`] stays armed. Past `points`, the press
+    /// latches as a drag: text selection starts from the original press point and suppresses
+    /// [`El::on_press`], `on_drag` suppresses [`El::on_press`], and mouse long press cancels.
+    /// Touch keeps its 8-point Euclidean touch slop, and multi-click pairing keeps 4 points.
+    /// Negative and non-finite (`NaN`, `±∞`) values clamp to `0.0`.
+    ///
+    /// ```
+    /// # use rune::{el, text};
+    /// # struct App { picked: bool }
+    /// el().on_press(|s: &mut App| s.picked = true).click_slop(10.0).child(text("word").selectable(true));
+    /// ```
+    pub fn click_slop(mut self, points: f32) -> Self {
+        let slop = if points.is_finite() && points > 0.0 { points } else { 0.0 };
+        self.handlers.click_slop = Some(slop);
+        self
+    }
     /// Called when a [`El::drag_out`] drag starts, after the drag image was taken, so the app
     /// can style the source while it's dragged. Every start is followed by exactly one
     /// [`El::on_drag_end`], also when the system couldn't start the session.
@@ -363,6 +392,11 @@ pub struct Drag {
     pub(crate) edge: Option<SwipeEdge>,
     /// The keyboard modifiers held when the press that started this gesture arrived.
     pub(crate) press_mods: crate::Mods,
+    /// Pointer velocity in logical window points per second (`[0.0, 0.0]` on `Phase::Down`).
+    pub(crate) velocity: [f32; 2],
+    /// Event timestamp in seconds on the gesture's steady clock.
+    pub(crate) time: f64,
+    pub(crate) telemetry: PointerTelemetry,
 }
 
 impl Drag {
@@ -491,6 +525,28 @@ impl Drag {
     pub fn press_mods(&self) -> crate::Mods {
         self.press_mods
     }
+
+    /// Pointer velocity in logical window points per second (`+x` right, `+y` down).
+    /// Returns `[0.0, 0.0]` on `Phase::Down`, cancelled `Phase::Up`, or after a stationary pause.
+    #[inline]
+    pub fn velocity(&self) -> [f32; 2] {
+        self.velocity
+    }
+
+    /// Timestamp of this drag event in seconds on a steady clock.
+    ///
+    /// For touch drags (`El::on_drag` with [`Drag::touch`] and [`El::on_edge_drag`]), carries the
+    /// finite `time` passed to [`Runtime::touch`](crate::Runtime::touch) (on live hosts, the
+    /// platform touch timestamp; headless, the caller's explicit seconds), with timer-driven
+    /// follow-ups ([`Tx::drag_repeat_after`], drag-edge auto-scroll, or non-touch cancellations)
+    /// extrapolated forward on the same epoch. For mouse drags, uses the window clock in seconds
+    /// ([`Tx::clock`](crate::Tx::clock)'s epoch: on macOS the `NSEvent` timestamp mapped onto
+    /// `wall_start`, elsewhere arrival time, and headless the virtual clock). Several events
+    /// queued before one frame each keep their own timestamp.
+    #[inline]
+    pub fn time(&self) -> f64 {
+        self.time
+    }
 }
 
 /// What a press on an element does to the window (`El::window_drag`, `El::no_window_drag`,
@@ -534,60 +590,6 @@ pub(crate) type InputKeyFn = Rc<dyn Fn(crate::states::States<'_>, &crate::KeyEve
 pub(crate) type SetValueFn = Rc<dyn Fn(crate::states::States<'_>, f64, &mut Tx)>;
 pub(crate) type StepFn = Rc<dyn Fn(crate::states::States<'_>, i32, &mut Tx)>;
 pub(crate) type StepLimitFn = Rc<dyn Fn(crate::states::States<'_>, bool, &mut Tx)>;
-
-/// A press position in window points, suitable for a context-menu anchor.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PointerPress {
-    pub x: f32,
-    pub y: f32,
-}
-
-/// Where the pointer is, for [`El::on_pointer_move_local`],
-/// [`El::on_secondary_press_local`], [`El::on_any_press`], [`El::on_drop_move`],
-/// [`Tx::press_point`] and [`Tx::drop_point`]: `x`, `y`, `w` and `h` in the element's own
-/// layout points, as [`Drag`] gives them (`x` and `y` from its top-left as drawn, divided by
-/// any scale it draws at, so they hold on a zoomed canvas, and `w` and `h` as its laid-out
-/// size in the same units), the same point in window points for a context menu's anchor, and
-/// whether any mouse button is currently held down.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PointerEvent {
-    pub x: f32,
-    pub y: f32,
-    /// The element's width in its own layout points (same units as `x`, matching [`Drag::w`]).
-    pub w: f32,
-    /// The element's height in its own layout points (same units as `y`, matching [`Drag::h`]).
-    pub h: f32,
-    pub window_x: f32,
-    pub window_y: f32,
-    /// Whether any mouse button is currently held down anywhere in the window (cleared on
-    /// release and [`crate::Runtime::cancel_pointer`], including when the element under
-    /// button-down was removed before release).
-    pub pressing: bool,
-    /// Whether this event originated from touch input.
-    pub(crate) touch: bool,
-}
-
-impl PointerEvent {
-    /// The point in window points, as `on_pointer_move` and `on_secondary_press` give it: a
-    /// popup or context menu's anchor.
-    pub fn window(&self) -> PointerPress {
-        PointerPress { x: self.window_x, y: self.window_y }
-    }
-
-    /// Whether this event originated from touch input (a finger tap, drag, or long press).
-    /// Returns `false` for mouse moves and clicks, keyboard or accessibility context menus,
-    /// and OS file drags.
-    pub fn touch(&self) -> bool {
-        self.touch
-    }
-
-    #[inline]
-    pub(crate) fn with_touch(mut self, touch: bool) -> Self {
-        self.touch = touch;
-        self
-    }
-}
 
 pub(crate) type PointerFn = Rc<dyn Fn(crate::states::States<'_>, PointerEvent, &mut Tx)>;
 pub(crate) type PointerMotionFn = Rc<dyn Fn(crate::states::States<'_>, [f32; 2], &mut Tx)>;

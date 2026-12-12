@@ -97,6 +97,9 @@ pub struct PaletteSpec {
     pub accent2: u32,
     pub live: u32,
     pub warning: u32,
+    /// The theme's own warning colour, before `warning` is fitted to read on every surface:
+    /// the list deepens its waiting icon from it, which keeps its chroma.
+    pub own_warning: u32,
     pub danger: u32,
     pub on_accent: u32,
     pub terminal_selection: u32,
@@ -130,15 +133,23 @@ static RESOLVED_BUILTINS: LazyLock<Vec<ResolvedTheme>> = LazyLock::new(|| {
 });
 
 /// Snapshot of imported themes. At startup only configured choices are read; opening the
-/// picker replaces the snapshot. Switching a system slot never requires file I/O.
+/// picker replaces the snapshot, and a change in the custom folder reads the choices again.
+/// Switching a system slot never requires file I/O.
 #[derive(Default)]
 pub struct ThemeLibrary(Vec<(ChromeTheme, ResolvedTheme)>);
 
 impl ThemeLibrary {
     pub fn selected(dir: &Path, ghostty: &ThemeDirs, ids: &[&ChromeTheme]) -> Self {
         let mut themes = Self::default();
-        for &id in ids {
-            if themes.0.iter().any(|(existing, _)| existing == id) {
+        themes.reread(dir, ghostty, ids);
+        themes
+    }
+
+    /// Read the imported themes among `ids` from their files again. A file that can't be
+    /// read or parsed, such as one still being written, keeps the theme it gave last.
+    pub fn reread(&mut self, dir: &Path, ghostty: &ThemeDirs, ids: &[&ChromeTheme]) {
+        for (index, &id) in ids.iter().enumerate() {
+            if ids[..index].contains(&id) {
                 continue;
             }
             let imported = if let Some(stem) = id.id().strip_prefix("custom:") {
@@ -151,11 +162,14 @@ impl ThemeLibrary {
             } else {
                 None
             };
-            if let Some(theme) = imported {
-                themes.0.push((id.clone(), theme));
+            let Some(theme) = imported else {
+                continue;
+            };
+            match self.0.iter_mut().find(|(existing, _)| existing == id) {
+                Some((_, existing)) => *existing = theme,
+                None => self.0.push((id.clone(), theme)),
             }
         }
-        themes
     }
 
     pub fn scan(dir: &Path, ghostty: &ThemeDirs) -> Self {

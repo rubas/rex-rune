@@ -1,19 +1,23 @@
 //! The optional host → session sidebar. It slides in and out; rows activate on click only
 //! (keyboard session navigation is the Ctrl K switcher, so arrows never switch sessions).
 use super::{
-    activity::{progress_bar, tab_activity, tab_name, tab_programs, tab_progress, tab_word},
-    keycaps::keycaps,
+    activity::{
+        progress_bar, tab_activity, tab_name, tab_programs, tab_progress, tab_word_with_working,
+    },
+    keycaps,
     panel::Intent,
     panes::divider_handle,
     tab_icons,
     tabs::{TabAction, muted_mark, number_digits, tab_number, target_ring},
+    terminals::Section,
     theme::*,
     widgets::{SESSION_TILE, chrome_button, glyph, program_tile},
     workspace::Workspace,
 };
-use rex_rune::connection::HostCommand;
+use rex_rune::{connection::HostCommand, settings::HostFilter};
 use rune::{
-    Cursor, Cx, Edge, El, PointerButton, ScrollSpec, SpringPair, Transition, Tx, col, el, row, text,
+    Cursor, Cx, Edge, El, GrowthSpec, PointerButton, ScrollPos, ScrollSpec, SpringPair, Transition,
+    Tx, col, el, row, text,
 };
 
 const HOST_ROW: f32 = 28.;
@@ -26,7 +30,11 @@ fn host_header(s: &Workspace, index: usize) -> El {
     let connected = s.hosts[index].model.connected;
     let active = index == s.active;
     // An offline host dims; its Retry connection row below says why.
-    let tone = rgb(if active && connected { ink() } else { muted() });
+    let tone = rgb(if active && connected {
+        ink()
+    } else {
+        muted_on_rail()
+    });
     let new_help = format!("New session on {}", config.label);
     // One step to a new session; offline hosts keep the slot so the column lines up.
     let plus = if connected {
@@ -42,11 +50,11 @@ fn host_header(s: &Workspace, index: usize) -> El {
             .cursor(Cursor::Pointer)
             .preserve_focus_on_press(true)
             .tab_index(-1)
-            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| {
                 s.create_session(index, None, tx);
                 tx.blur();
             })
-            .child(glyph(&PLUS, 13., rgb(muted())))
+            .child(glyph(&PLUS, 13., rgb(muted_on_rail())))
     } else {
         el().key(format!("host-new-session-slot:{index}"))
             .size(22., 22.)
@@ -79,7 +87,7 @@ fn host_header(s: &Workspace, index: usize) -> El {
                 } else {
                     "Collapse host"
                 })
-                .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                .on_press(move |s: &mut Workspace, tx: &mut Tx| {
                     s.clear_focus_history_walk();
                     s.settings.hosts[index].collapsed = !s.settings.hosts[index].collapsed;
                     s.save();
@@ -88,7 +96,7 @@ fn host_header(s: &Workspace, index: usize) -> El {
                 .child(glyph(
                     if config.collapsed { &RIGHT } else { &CHEVRON },
                     13.,
-                    rgb(muted()),
+                    rgb(muted_on_rail()),
                 )),
         )
         .child(
@@ -103,7 +111,7 @@ fn host_header(s: &Workspace, index: usize) -> El {
                 .center_y()
                 .cursor(Cursor::Pointer)
                 .preserve_focus_on_press(true)
-                .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                .on_press(move |s: &mut Workspace, tx: &mut Tx| {
                     s.activate_host(index, tx);
                     tx.blur();
                 })
@@ -121,10 +129,232 @@ fn host_header(s: &Workspace, index: usize) -> El {
         .child(plus)
 }
 
+/// The sidebar's Workspaces header: its glyph and caps, and New workspace.
+fn workspaces_header() -> El {
+    row()
+        .key("workspaces-header")
+        .h(HOST_ROW)
+        .pl(2.)
+        .pr(1.)
+        .gap(4.)
+        .center_y()
+        .child(
+            el().size(18., 22.)
+                .center()
+                .child(glyph(&SPLIT_RIGHT, 13., rgb(muted_on_rail()))),
+        )
+        .child(
+            text("Workspaces")
+                .font(label_caps())
+                .text_case(rune::TextCase::Uppercase)
+                .color(rgb(muted_on_rail()))
+                .truncate()
+                .grow(1.)
+                .shrink(),
+        )
+        .child(
+            el().key("workspace-new")
+                .role("button")
+                .label("New workspace")
+                .help("New workspace")
+                .size(22., 22.)
+                .center()
+                .radius(6.)
+                .hover(tint(0.06))
+                .press(tint(0.1))
+                .cursor(Cursor::Pointer)
+                .preserve_focus_on_press(true)
+                .tab_index(-1)
+                .on_press(|s: &mut Workspace, tx: &mut Tx| {
+                    s.new_workspace(tx);
+                    tx.blur();
+                })
+                .child(glyph(&PLUS, 13., rgb(muted_on_rail()))),
+        )
+}
+
+/// With no workspaces yet, the way to make one, as a host with no sessions offers one.
+fn new_workspace_row() -> El {
+    row()
+        .key("workspace-new-row")
+        .role("button")
+        .label("New workspace")
+        .h(SESSION_ROW)
+        .px(10.)
+        .gap(10.)
+        .center_y()
+        .radius(8.)
+        .continuous_corners()
+        .fill(tint(0.04))
+        .box_shadow(inset(1., rune::Color::WHITE.alpha(0.06)))
+        .hover(tint(0.08))
+        .press(tint(0.12))
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .tab_index(-1)
+        .on_press(|s: &mut Workspace, tx: &mut Tx| {
+            s.new_workspace(tx);
+            tx.blur();
+        })
+        .child(glyph(&PLUS, 14., rgb(accent())))
+        .child(
+            text("New workspace")
+                .font(medium(12.5))
+                .color(rgb(accent()))
+                .truncate(),
+        )
+}
+
+/// How many slots of workspace `ws` show something: the open one as it is now.
+fn workspace_slots(s: &Workspace, ws: &rex_rune::settings::workspaces::SavedWorkspace) -> usize {
+    if s.slots.workspace_id() == Some(ws.id.as_str()) {
+        s.slots
+            .leaves
+            .iter()
+            .filter(|slot| slot.session.is_some() || slot.saved.is_some())
+            .count()
+    } else {
+        ws.slot_count()
+    }
+}
+
+fn workspace_row(s: &Workspace, ws: &rex_rune::settings::workspaces::SavedWorkspace) -> El {
+    use super::{panel::PanelKind, slots::WorkspaceAction};
+    let open = s.slots.workspace_id() == Some(ws.id.as_str());
+    let count = workspace_slots(s, ws);
+    let targeted = s.panel.as_ref().is_some_and(|p| match &p.kind {
+        PanelKind::WorkspaceRow(id) | PanelKind::DeleteWorkspace(id) => *id == ws.id,
+        PanelKind::Form(super::panel::Form::RenameWorkspace(id)) => *id == ws.id,
+        _ => false,
+    });
+    let (go, rename, menu) = (ws.id.clone(), ws.id.clone(), ws.id.clone());
+    let mut e = row()
+        .key(format!("workspace-row:{}", ws.id))
+        .role("button")
+        .label(if open {
+            format!("{} (current)", ws.name)
+        } else {
+            ws.name.clone()
+        })
+        .h(SESSION_ROW)
+        .px(10.)
+        .gap(10.)
+        .center_y()
+        .radius(8.)
+        .continuous_corners()
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+            s.perform(Intent::WorkspaceRow(go.clone(), WorkspaceAction::Open), tx);
+            tx.blur();
+        })
+        .on_double_press(move |s: &mut Workspace, tx: &mut Tx| {
+            s.perform(
+                Intent::WorkspaceRow(rename.clone(), WorkspaceAction::Rename),
+                tx,
+            );
+        })
+        .on_secondary_press(move |s: &mut Workspace, p, _| {
+            s.open_workspace_row_menu(&menu, (p.x, p.y))
+        });
+    if open {
+        e = e.child(current_fill());
+    } else {
+        e = e.hover(tint(0.05));
+    }
+    e = e
+        .child(glyph(
+            &SPLIT_RIGHT,
+            14.,
+            rgb(if open { ink() } else { muted_on_rail() }),
+        ))
+        .child(
+            text(ws.name.clone())
+                .font(if open { medium(13.) } else { ui(13.) })
+                .color(rgb(if open { ink() } else { muted_on_rail() }))
+                .truncate()
+                .help_when_truncated(ws.name.clone())
+                .grow(1.)
+                .shrink(),
+        );
+    if count > 0 {
+        e = e.child(
+            text(count.to_string())
+                .key(format!("workspace-count:{}", ws.id))
+                .label(super::slots::workspaces::slot_count_words(count).to_lowercase())
+                .font(medium(10.5))
+                .color(rgb(muted_on_rail())),
+        );
+    }
+    if targeted {
+        e = e.child(
+            el().key(format!("workspace-target:{}", ws.id))
+                .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .radius(8.)
+                .continuous_corners()
+                .border(1.5, rgb(accent()))
+                .inert()
+                .motion(STILL),
+        );
+    }
+    e
+}
+
+/// The raised fill of the row on screen, which moves from row to row.
+fn current_fill() -> El {
+    el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .radius(8.)
+        .continuous_corners()
+        .fill(
+            palette()
+                .surface_raised
+                .map_or_else(|| tint(0.1), |c| rgb(mix(accent(), c, 0.045))),
+        )
+        .border(1., palette().border_strong.map_or_else(|| tint(0.12), rgb))
+        .matched("sb-current")
+        .transition(no_presence())
+        .motion(SNAPPY)
+}
+
+/// The Workspaces group at the top of the list, with the height it adds.
+fn workspaces_group(s: &Workspace) -> (El, f32) {
+    let mut group = col()
+        .key("group:workspaces")
+        .gap(2.)
+        .child(workspaces_header());
+    let mut height = HOST_ROW;
+    if s.settings.workspaces.is_empty() {
+        group = group.child(new_workspace_row());
+        height += SESSION_ROW + 2.;
+    }
+    for ws in &s.settings.workspaces {
+        group = group.child(workspace_row(s, ws));
+        height += SESSION_ROW + 2.;
+    }
+    let group = group.pb(GROUP_GAP).child(
+        el().key("workspaces-separator")
+            .h(1.)
+            .mx(4.)
+            .mt(GROUP_GAP - 2.)
+            .fill(tint(0.07))
+            .inert(),
+    );
+    // The group's own gap of 2 sits before the separator, which starts GROUP_GAP - 2 below.
+    (group, height + 2. * GROUP_GAP + 1.)
+}
+
 fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
     use super::drag::{self, Cue, Item};
     let host = &s.hosts[index];
-    let selected = index == s.active && host.model.selected.as_deref() == Some(id);
+    // In a workspace, the workspace is what is on screen; a session one of its slots shows
+    // is named in ink.
+    let selected =
+        !s.slots.in_workspace() && index == s.active && host.model.selected.as_deref() == Some(id);
+    let in_slot = s.slots.in_workspace()
+        && s.slots
+            .leaves
+            .iter()
+            .any(|slot| slot.host == host.id && slot.session.as_deref() == Some(id));
     // A count earns its place only when it says something: a session has one tab unless
     // told otherwise.
     let count = host
@@ -161,7 +391,8 @@ fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
         .continuous_corners()
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+            s.leave_for_server(tx);
             s.select(index, target.clone(), tx);
             tx.blur();
         })
@@ -169,20 +400,7 @@ fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
             s.session_menu(index, menu_id.clone(), (p.x, p.y))
         });
     if selected && !s.settings.vertical_tabs {
-        e = e.child(
-            el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                .radius(8.)
-                .continuous_corners()
-                .fill(
-                    palette()
-                        .surface_raised
-                        .map_or_else(|| tint(0.1), |c| rgb(mix(accent(), c, 0.045))),
-                )
-                .border(1., palette().border_strong.map_or_else(|| tint(0.12), rgb))
-                .matched("sb-current")
-                .transition(no_presence())
-                .motion(SNAPPY),
-        );
+        e = e.child(current_fill());
     } else {
         e = e.hover(tint(0.05));
     }
@@ -201,10 +419,10 @@ fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
                 } else {
                     ui(13.)
                 })
-                .color(rgb(if selected && !s.settings.vertical_tabs {
+                .color(rgb(if selected && !s.settings.vertical_tabs || in_slot {
                     ink()
                 } else {
-                    muted()
+                    muted_on_rail()
                 }))
                 .truncate()
                 // On the name itself: a tooltip shows only for the text that was cut, and
@@ -225,7 +443,11 @@ fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
                 .label(format!("{word}: {tab}"))
                 .help(tab)
                 .font(medium(10.5))
-                .color(rgb(tone)),
+                .color(rgb(if tone == muted() {
+                    muted_on_rail()
+                } else {
+                    tone
+                })),
         );
     }
     if let Some(count) = count {
@@ -234,7 +456,7 @@ fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
                 .key(format!("session-count:{index}:{id}"))
                 .label(format!("{count} tabs"))
                 .font(medium(10.5))
-                .color(rgb(muted())),
+                .color(rgb(muted_on_rail())),
         );
     }
     let transfer = matches!(&s.rearrange.cue, Some(Cue::Transfer { host: to, session })
@@ -270,9 +492,21 @@ fn window_row(
         return el();
     };
     let model = &s.hosts[index].model;
-    let active = index == s.active
+    let host_id = s.hosts[index].id;
+    // In a workspace no tab row is the one on screen; those its slots show are in ink.
+    let active = !s.slots.in_workspace()
+        && index == s.active
         && model.selected.as_deref() == Some(session)
         && model.is_active_window(session, id);
+    let in_slot = s.slots.in_workspace()
+        && s.slots.leaves.iter().any(|slot| {
+            slot.host == host_id
+                && slot.session.as_deref() == Some(session)
+                && s.slot_ctx(Some(slot.id))
+                    .and_then(|cx| cx.window)
+                    .and_then(|w| w.window_id.as_deref())
+                    == Some(id)
+        });
     let activity = tab_activity(model, tab);
     let label = tab_name(model, tab, s.generated_titles());
     let (target_session, target_window) = (session.to_owned(), id.to_owned());
@@ -280,14 +514,25 @@ fn window_row(
     let (menu_session, menu_window) = (session.to_owned(), id.to_owned());
     let shown = s.tab_activity_shown(index, id);
     let quiet = s.tab_muted(index, id);
+    let working = shown && model.connected && s.settings.notifications.show_working_in_tabs;
+    let word = shown
+        .then(|| {
+            tab_word_with_working(
+                &activity,
+                s.unseen_on(index, id),
+                s.bell_on(index, id),
+                working,
+            )
+        })
+        .flatten();
     let mut row = row()
         .key(format!("sidebar-tab:{index}:{session}:{id}"))
         .role("tab")
         .focus_selected(active)
-        .label(if quiet {
-            format!("{label} · Muted")
-        } else {
-            label.clone()
+        .label(match (&word, quiet) {
+            (Some((word, _)), _) => format!("{label} · {word}"),
+            (None, true) => format!("{label} · Muted"),
+            (None, false) => label.clone(),
         })
         .h(32.)
         .ml(12.)
@@ -301,18 +546,19 @@ fn window_row(
         .preserve_focus_on_press(true)
         .help_when_truncated(label.clone())
         .pointer_buttons([PointerButton::Middle])
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             // Middle-click closes, behind the same confirmation as Close tab.
             if tx.button() == PointerButton::Middle {
                 if let Some(target) = s.tab_target(index, &target_session, &target_window) {
                     s.perform(Intent::Window(target, TabAction::Close), tx);
                 }
             } else {
+                s.leave_for_server(tx);
                 s.select_window(index, target_session.clone(), target_window.clone(), tx);
                 tx.blur();
             }
         })
-        .on_double_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+        .on_double_press(move |s: &mut Workspace, tx: &mut Tx| {
             if let Some(target) = s.tab_target(index, &rename_session, &rename_window) {
                 s.perform(Intent::Window(target, TabAction::Rename), tx);
             }
@@ -343,7 +589,11 @@ fn window_row(
         text(label)
             .key(format!("sidebar-tab-name:{index}:{session}:{id}"))
             .font(if active { medium(12.5) } else { ui(12.5) })
-            .color(rgb(if active { ink() } else { muted() }))
+            .color(rgb(if active || in_slot {
+                ink()
+            } else {
+                muted_on_rail()
+            }))
             .truncate()
             .grow(1.)
             .min_w(0.),
@@ -355,11 +605,12 @@ fn window_row(
     } else {
         row = row.hover(tint(0.05));
     }
-    if shown
-        && let Some((word, tone)) =
-            tab_word(&activity, s.unseen_on(index, id), s.bell_on(index, id))
-    {
-        row = row.child(text(word).font(medium(10.5)).color(rgb(tone)));
+    if let Some((word, tone)) = word {
+        row = row.child(text(word).font(medium(10.5)).color(rgb(if tone == muted() {
+            muted_on_rail()
+        } else {
+            tone
+        })));
     }
     if quiet {
         row = row.child(muted_mark(id));
@@ -383,11 +634,12 @@ fn window_row(
 }
 
 fn note(text_: &str, color: u32) -> El {
-    row()
-        .h(NOTE_ROW)
-        .px(12.)
-        .center_y()
-        .child(text(text_.to_owned()).font(ui(12.5)).color(rgb(color)))
+    row().h(NOTE_ROW).px(12.).center_y().child(
+        text(text_.to_owned())
+            .font(ui(12.5))
+            .color(rgb(color))
+            .truncate(),
+    )
 }
 
 fn new_session(s: &Workspace, index: usize) -> El {
@@ -410,7 +662,7 @@ fn new_session(s: &Workspace, index: usize) -> El {
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
         .tab_index(-1)
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             s.perform(Intent::CreateOn(index, None), tx);
             tx.blur();
         })
@@ -423,10 +675,124 @@ fn new_session(s: &Workspace, index: usize) -> El {
         )
 }
 
-pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
+/// The Find a session chip. Its shortcut shows only while it fits, so the words stay whole
+/// in a narrow sidebar: the keycaps are the first thing to go.
+fn session_search(s: &Workspace, width: f32) -> El {
+    const LABEL: &str = "Find a session";
+    let chords = s.shortcut_chords("session.switch", &serde_json::Value::Null);
+    // The chip's padding and gaps, the glyph, and the words.
+    let prose = 20. + 14. + 8. + rune::text::measure(LABEL, &[], ui(12.5), None).0;
+    let fit = !chords.is_empty() && prose + 8. + keycaps::width(&chords) <= width;
+    let mut find = chip(
+        row()
+            .key("session-search")
+            .role("button")
+            .label(LABEL)
+            .h(32.)
+            .px(10.)
+            .gap(8.)
+            .center_y()
+            .hover(tint(0.08))
+            .cursor(Cursor::Pointer)
+            .preserve_focus_on_press(true)
+            .on_press(|s: &mut Workspace, tx: &mut Tx| {
+                s.picker(true);
+                tx.blur();
+            })
+            .child(glyph(&SEARCH, 14., rgb(muted_on_rail())))
+            .child(
+                text(LABEL)
+                    .font(ui(12.5))
+                    .color(rgb(muted_on_rail()))
+                    .truncate()
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.),
+            ),
+    );
+    if fit {
+        find = find.child(keycaps::keycaps(&chords, false).key("session-search-keys"));
+    }
+    find
+}
+
+/// What the filter button says it filters by, in its label and tooltip.
+fn host_filter_label(s: &Workspace) -> String {
+    match &s.settings.sidebar_host_filter {
+        HostFilter::All => "Filter hosts · All Hosts".to_owned(),
+        HostFilter::Online => "Filter hosts · Online Hosts".to_owned(),
+        HostFilter::Selected(set) => format!("Filter hosts · {} selected", set.len()),
+    }
+}
+
+/// The sidebar header's filter button. Quiet on the rail while the filter is All and in
+/// `ACCENT` while it narrows the list.
+fn host_filter_button(s: &Workspace) -> El {
+    let active = !matches!(s.settings.sidebar_host_filter, HostFilter::All);
+    let label = host_filter_label(s);
+    let mut button = chip(
+        row()
+            .key("sidebar-host-filter")
+            .role("button")
+            .label(label.clone())
+            .help(label)
+            .size(32., 32.)
+            .center()
+            .radius(8.)
+            .cursor(Cursor::Pointer)
+            .preserve_focus_on_press(true)
+            .tab_index(-1)
+            .on_press(|s: &mut Workspace, tx: &mut Tx| s.open_host_filter(tx))
+            .child(glyph(
+                &FILTER,
+                16.,
+                rgb(if active {
+                    filter_ink()
+                } else {
+                    muted_on_rail()
+                }),
+            )),
+    );
+    if active {
+        button = button
+            .fill(tint(0.10))
+            .hover(tint(0.11))
+            .border(1., rgb(filter_ink()).alpha(0.55));
+    } else {
+        button = button.hover(tint(0.08));
+    }
+    button
+}
+
+/// The quiet line that says how many hosts the filter hides. No dot, no warning: the hosts
+/// are saved and reconnect in the background.
+fn hidden_hosts_note(s: &Workspace, hidden: usize) -> El {
+    let noun = if hidden == 1 { "host" } else { "hosts" };
+    let word = match s.settings.sidebar_host_filter {
+        HostFilter::Online => format!("{hidden} offline {noun} hidden"),
+        _ => format!("{hidden} {noun} hidden"),
+    };
+    note(&word, muted_on_rail())
+        .key("sidebar-hidden-hosts")
+        .label(word)
+}
+
+/// Hosts and their sessions, with their tabs under them in the Sidebar tab position; and the
+/// list's height for the overflow cues.
+fn sessions(s: &Workspace) -> (El, f32) {
     let mut list = col().key("sidebar-content").px(8.);
+    let mut hidden = 0;
     let mut height = 0.;
+    if s.multi_server_enabled() {
+        let (group, tall) = workspaces_group(s);
+        list = list.child(group);
+        height += tall;
+    }
     for (index, host) in s.hosts.iter().enumerate() {
+        if !s.host_visible_in_sidebar(index) {
+            hidden += 1;
+            continue;
+        }
         let config = &s.settings.hosts[index];
         let mut group = col()
             .key(format!("group:{index}"))
@@ -465,7 +831,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     group = group.child(new_session(s, index));
                     height += SESSION_ROW + 2.;
                 } else {
-                    group = group.child(note("Waiting for connection…", muted()));
+                    group = group.child(note("Waiting for connection…", muted_on_rail()));
                     height += NOTE_ROW;
                 }
             }
@@ -480,7 +846,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                         .cursor(Cursor::Pointer)
                         .preserve_focus_on_press(true)
                         .help(status)
-                        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+                        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
                             s.clear_focus_history_walk();
                             s.send(index, HostCommand::Reconnect);
                             tx.blur();
@@ -492,6 +858,19 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         list = list.child(group.pb(GROUP_GAP));
         height += GROUP_GAP;
     }
+    if hidden > 0 {
+        // Zero room when nothing is hidden: the line is only there when it says something.
+        list = list.child(hidden_hosts_note(s, hidden).mb(GROUP_GAP));
+        height += NOTE_ROW + GROUP_GAP;
+    }
+    (list, height)
+}
+
+pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
+    if s.terminal_list() {
+        return by_state(s, cx);
+    }
+    let (list, height) = sessions(s);
     let viewport = cx.layout_size("sidebar-list").map_or(0., |[_, h]| h);
     let overflow = viewport > 0. && height > viewport + 1.;
     let width = s.sidebar.width();
@@ -509,7 +888,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .rearrange
         .measure_rail(scroller, super::drag::Rail::Sidebar);
     if overflow {
-        scroller = scroller.on_scroll_offset(fx.watch(width, viewport, |offset, max| {
+        scroller = scroller.on_scroll_offset(fx.watch(width, viewport, move |offset, max| {
             if offset < max - 1. {
                 "More sessions and hosts below".into()
             } else {
@@ -522,55 +901,25 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     if overflow {
         area = area.child(fx.thumb_el());
     }
-    let find = chip(
+    // One host keeps the quiet single-host default: no filter button, no filter. With more
+    // than one, the search chip and the filter button share the header.
+    let find = if s.hosts.len() > 1 {
+        let room = (width - MARGIN - 16.).max(0.);
         row()
-            .key("session-search")
-            .role("button")
-            .label("Find a session")
-            .h(32.)
             .mx(8.)
-            .px(10.)
-            .gap(8.)
+            .gap(6.)
             .center_y()
-            .hover(tint(0.08))
-            .cursor(Cursor::Pointer)
-            .preserve_focus_on_press(true)
-            .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
-                s.picker(true);
-                tx.blur();
-            })
-            .child(glyph(&SEARCH, 14., rgb(muted())))
             .child(
-                text("Find a session")
-                    .font(ui(12.5))
-                    .color(rgb(muted()))
-                    .truncate()
+                session_search(s, (room - 6. - 32.).max(0.))
                     .grow(1.)
-                    .shrink(),
+                    .shrink()
+                    .min_w(0.),
             )
-            // The switcher's shortcut as it is bound now; nothing when it is unbound.
-            .child(
-                keycaps(
-                    &s.shortcut_chords("session.switch", &serde_json::Value::Null),
-                    false,
-                )
-                .key("session-search-keys"),
-            ),
-    );
-    let p = palette();
-    let classic_rail = p.sidebar == p.ground;
-    let mut panel = col()
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .radius(CARD_RADIUS)
-        .continuous_corners()
-        .fill(if classic_rail {
-            tint(0.025)
-        } else {
-            rgb(p.sidebar)
-        })
-        .border(if classic_rail { 1. } else { 0. }, tint(0.07))
+            .child(host_filter_button(s))
+    } else {
+        session_search(s, (width - MARGIN - 16.).max(0.)).mx(8.)
+    };
+    let mut panel = panel()
         .pt(8.)
         .gap(8.)
         .child(
@@ -617,25 +966,50 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .hover(tint(0.06))
                     .cursor(Cursor::Pointer)
                     .preserve_focus_on_press(true)
-                    .on_press_tx(|s: &mut Workspace, tx: &mut Tx| s.perform(Intent::AddHost, tx))
-                    .child(glyph(&PLUS, 14., rgb(muted())))
-                    .child(text("Add host").font(ui(12.)).color(rgb(muted()))),
+                    .on_press(|s: &mut Workspace, tx: &mut Tx| s.perform(Intent::AddHost, tx))
+                    .child(glyph(&PLUS, 14., rgb(muted_on_rail())))
+                    .child(text("Add host").font(ui(12.)).color(rgb(muted_on_rail()))),
             )
             .child(
                 text(session_count(total))
                     .key("sidebar-session-count")
                     .font(ui(11.))
-                    .color(rgb(muted()))
+                    .color(rgb(muted_on_rail()))
                     .pr(6.),
             ),
     );
+    frame(s, panel, MARGIN).pt(super::toolbar_reveal::top_margin(s))
+}
+
+/// The sidebar's card: the sidebar's own fill, or a classic palette's faint tint and rim.
+fn panel() -> El {
+    let p = palette();
+    let classic_rail = p.sidebar == p.ground;
+    col()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .radius(CARD_RADIUS)
+        .continuous_corners()
+        .fill(if classic_rail {
+            tint(0.025)
+        } else {
+            rgb(p.sidebar)
+        })
+        .border(if classic_rail { 1. } else { 0. }, tint(0.07))
+}
+
+/// The sidebar around its card, `inset` from the window's edge.
+fn frame(s: &Workspace, panel: El, inset: f32) -> El {
+    let p = palette();
+    let classic_rail = p.sidebar == p.ground;
     col()
         .key("sidebar")
         .fill(rgb(p.sidebar))
-        .w(width)
+        .w(s.sidebar.width())
         .h_full()
         .pb(MARGIN)
-        .pl(MARGIN)
+        .pl(inset)
         .transition(
             Transition::move_edge(Edge::Leading)
                 .combined(Transition::opacity())
@@ -648,6 +1022,244 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 .fill(p.border_subtle.map_or_else(|| tint(0.10), rgb))
                 .inert()
         }))
+}
+
+/// The list by state: no title and no find field (Ctrl K finds), its sections from the top, 28
+/// apart with no line between them, what waits over its one line, and the machines pinned at
+/// the foot under a hairline. When the sections don't fit, what waits stays at the top, its
+/// line the edge the rows scroll under, and the folded sections at the end, Running and
+/// Background with the terminal on screen, stay above the machines under a line of their own,
+/// while the sections between them scroll; the list ends in a 20 pt fade to the sidebar, and a
+/// slim thumb runs 16 pt inside its ends. Where not a row of them would show, as with many
+/// questions in a short window, the whole list scrolls. Every section is a row of one growth
+/// stack that folds on its own spring, so a header that folds or opens stays where it is and
+/// the rows under it open or close with one glide.
+fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
+    use super::terminal_list::{INSET, MACHINES_PAD, SECTION_GAP, hairline, key, list, unfolded};
+    /// The list's room over its first section: what waits starts 4 under it, a header's name
+    /// 4 inside its box.
+    const TOP: f32 = 4.;
+    /// Under what waits and its line, the next header's box 10 down; 9 where what waits stays
+    /// at the top, and 6 from the list's top with nothing waiting.
+    const UNDER_LINE: f32 = 10.;
+    const OPENS: f32 = 9.;
+    const OPENS_ALONE: f32 = 6.;
+    /// The fade over the last 20 pt a scrolling list shows, solid over its last 6, and the space
+    /// under the list's last row it covers: the line under the list takes the last point.
+    const FADE: f32 = 20.;
+    const SOLID: f32 = 6.;
+    const END: f32 = FADE - 1.;
+    /// The folded sections at the end: 8 under their line, 12 apart, and 8 over the machines'
+    /// line.
+    const DOCK: f32 = 8.;
+    const DOCK_GAP: f32 = 12.;
+    /// The thumb's track runs this far inside the list's ends.
+    const CLEAR: f32 = 16.;
+    /// A section folds or opens in one short glide, without a bounce.
+    const FOLD: rune::Spring = rune::Spring::new(0.18, 0.);
+    let (sections, machines) = list(s, std::time::Instant::now());
+    let l = list_inks();
+    let p = palette();
+    let width = s.sidebar.width();
+    let n = sections.len();
+    let top = sections
+        .first()
+        .is_some_and(|d| d.section == Section::NeedsYou);
+    let first = usize::from(top);
+    let dock = sections[first.min(n)..]
+        .iter()
+        .skip(1)
+        .rev()
+        .take_while(|d| unfolded(s, d.section) == Some(false))
+        .count();
+    /// How the list lays out: whole, scrolling, or with the parts from `Pinned`'s slot on
+    /// (and Needs you at the top) staying put.
+    #[derive(Clone, Copy)]
+    enum Stack {
+        Fits,
+        Scrolls,
+        Pinned(usize),
+    }
+    // Each slot's room above and under its section. What waits draws its own line.
+    let pad = |i: usize, stack: Stack| match stack {
+        Stack::Pinned(_) if top && i == 0 => (0., 0.),
+        Stack::Pinned(docked) if i >= docked => (
+            if i == docked { 1. + DOCK } else { 0. },
+            if i + 1 == n { DOCK - 1. } else { DOCK_GAP },
+        ),
+        Stack::Pinned(docked) => (
+            match (i == first, top) {
+                // Under the line at the top, or from the list's own top.
+                (true, true) => OPENS,
+                (true, false) => OPENS_ALONE,
+                (false, _) => 0.,
+            },
+            if i + 1 == docked { END } else { SECTION_GAP },
+        ),
+        Stack::Fits | Stack::Scrolls => (
+            0.,
+            match (i + 1 == n, matches!(stack, Stack::Scrolls)) {
+                (false, _) if top && i == 0 => UNDER_LINE,
+                (false, _) => SECTION_GAP,
+                (true, true) => END,
+                (true, false) => 0.,
+            },
+        ),
+    };
+    let slot_box = |i: usize, stack: Stack| {
+        let (above, below) = pad(i, stack);
+        above + sections[i].height + below
+    };
+    let height = |slots: std::ops::Range<usize>, stack: Stack| -> f32 {
+        slots.map(|i| slot_box(i, stack)).sum()
+    };
+    let room = cx.layout_size("sidebar-body").map(|[_, h]| h);
+    let overflow = room.filter(|room| height(0..n, Stack::Fits) > room + 0.5);
+    // Once the list overflows, Needs you at the top and the folded sections at the end stay
+    // put, all but the first of the sections between them, as long as each row between them
+    // can show whole above the fade and the thumb has a track. Pinned, the gaps tighten, so
+    // the list may fit after all: then it stays pinned, so a header never moves out of sight as
+    // the window grows, but has no fade and no thumb.
+    let pinned = overflow.and_then(|room| {
+        let docked = n - dock;
+        let stack = Stack::Pinned(docked);
+        let above = height(0..first, stack);
+        let below = height(docked..n, stack);
+        let tallest = sections[first..docked]
+            .iter()
+            .map(|d| d.tallest)
+            .fold(0., f32::max);
+        let scrolls = height(0..n, stack) > room + 0.5;
+        (room - above - below - FADE >= tallest.max(2. * CLEAR))
+            .then_some((docked, above, below, room, scrolls))
+    });
+    let stack = match (pinned, overflow) {
+        (Some((docked, ..)), _) => Stack::Pinned(docked),
+        (None, Some(_)) => Stack::Scrolls,
+        (None, None) => Stack::Fits,
+    };
+    let boxes: Vec<f32> = (0..n).map(|i| slot_box(i, stack)).collect();
+    let bleed = if p.sidebar == p.ground { 0. } else { INSET };
+    let mut content = col()
+        .key("sidebar-content")
+        .growth(GrowthSpec::default())
+        .instant_entrances();
+    // A part that stays put covers what scrolls under it, inside a classic card's border.
+    let edge = if bleed == 0. { 1. } else { 0. };
+    for (i, d) in sections.into_iter().enumerate() {
+        let (above, below) = pad(i, stack);
+        // Across the whole sidebar, so its cover reaches both edges.
+        let mut slot = col()
+            .key(format!("terminal-slot:{}", key(d.section)))
+            .pl(bleed)
+            .pr(INSET)
+            .fold_glide(FOLD)
+            .fold_feather(0.);
+        let stays = pinned.is_some_and(|(docked, ..)| top && i == 0 || i >= docked);
+        if stays {
+            // A press between its rows is its own: it never reaches a row scrolled under it.
+            slot = slot
+                .preserve_focus_on_press(true)
+                .on_press(|_: &mut Workspace| {})
+                .child(
+                    el().key("cover")
+                        // It goes as the slot stops staying put, without a fade over the rows.
+                        .transition(super::theme::no_presence())
+                        .pin(Some(edge), Some(0.), Some(edge), Some(0.))
+                        .fill(rgb(l.rail))
+                        .inert(),
+                );
+        }
+        // The line at an edge the rows scroll under: what waits brings its own, and the folded
+        // sections at the end have one over them. Keyed, as the cover is, so the line never
+        // takes the cover's place as it comes.
+        slot = match pinned {
+            Some(_) if top && i == 0 => slot.child(d.el).sticky_top(0.),
+            Some((docked, ..)) if i >= docked => {
+                let slot = if i == docked {
+                    slot.child(hairline().key("line")).child(d.el.mt(DOCK))
+                } else {
+                    slot.child(d.el)
+                };
+                slot.pb(below).sticky_bottom(boxes[i + 1..].iter().sum())
+            }
+            _ => slot.pt(above).pb(below).child(d.el),
+        };
+        content = content.child(slot);
+    }
+    let mut list = col()
+        .key("sidebar-list")
+        .grow(1.)
+        .min_h(0.)
+        .ml(-bleed)
+        .mr(-INSET)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(content);
+    let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
+    // The fade over the last 20 pt the list shows, toward the sidebar.
+    let fade = |bottom: f32| {
+        col()
+            .pin(
+                Some(-bleed + edge),
+                Some(bottom - FADE),
+                Some(-INSET + edge),
+                None,
+            )
+            .h(FADE)
+            .child(
+                el().key("sidebar-fade")
+                    .h(FADE - SOLID)
+                    .gradient(rgb(l.rail).alpha(0.), rgb(l.rail))
+                    .inert(),
+            )
+            // Where nothing of a row shows, a press is the fade's own, as between the rows of
+            // a part that stays put.
+            .child(
+                el().key("sidebar-fade-floor")
+                    .h(SOLID)
+                    .fill(rgb(l.rail))
+                    .preserve_focus_on_press(true)
+                    .on_press(|_: &mut Workspace| {})
+                    .wheel_scrolls("sidebar-list")
+                    .a11y_hidden(),
+            )
+    };
+    match (pinned, overflow) {
+        (Some((_, above, below, room, true)), _) => {
+            let thumb = s.sidebar_fx.thumb.clone();
+            // 1 pt in from the sidebar's edge, 3 clear of a row's fill, on a track 16 pt inside
+            // the list's ends; the line at the top is the list's first point.
+            let x = width - 3. - INSET;
+            let shown = room - above - below + 1.;
+            let track = shown - 2. * CLEAR;
+            let start = above - 1.;
+            list = list.on_scroll_offset(move |p: ScrollPos| {
+                let content = shown + p.max[1];
+                let h = (track * shown / content.max(1.)).round().min(track);
+                let y = track * p.offset[1] / content.max(1.);
+                thumb.set([x, start + CLEAR + y, 2., h]);
+            });
+            body = body.child(list).child(fade(room - below)).child(
+                el().absolute(0., 0.)
+                    .size(2., 16.)
+                    .radius(1.)
+                    .fill(rgb(l.thumb))
+                    .live_rect(&s.sidebar_fx.thumb)
+                    .inert(),
+            );
+        }
+        (None, Some(room)) => body = body.child(list).child(fade(room)),
+        // Whole, or pinned with nothing left to scroll.
+        _ => body = body.child(list),
+    }
+    frame(
+        s,
+        panel().pt(TOP).pr(INSET).child(body).child(machines),
+        INSET,
+    )
+    .pb(MACHINES_PAD)
 }
 
 /// The sidebar's resize edge, in the gutter beside it.

@@ -32,6 +32,21 @@ impl Mask {
         *self = Mask::Forgotten { exiting, roots };
     }
 
+    pub(in crate::runtime) fn rest(&mut self, live_nodes: usize) {
+        use crate::runtime::rest::{shrink_clear, shrink_vec};
+        let nf = live_nodes.saturating_mul(2).max(64);
+        match self {
+            Mask::Forgotten { exiting, roots } => {
+                shrink_clear(exiting, nf);
+                shrink_clear(roots, 16);
+            }
+            Mask::Fresh { exiting, roots, .. } => {
+                shrink_vec(exiting, nf);
+                shrink_vec(roots, 16);
+            }
+        }
+    }
+
     #[inline]
     fn get(&self, i: usize, len: usize, nodes_gen: u64, scene_exiting: &[NodeId]) -> Option<bool> {
         match self {
@@ -78,7 +93,7 @@ impl RuntimeCore {
             if exiting[i] {
                 continue;
             }
-            if let Some(p) = self.tree.nodes[i].parent {
+            if let Some(p) = self.tree.nodes[i].parent() {
                 exiting[i] = if p < i {
                     exiting[p]
                 } else {
@@ -89,7 +104,7 @@ impl RuntimeCore {
                             any = true;
                             break;
                         }
-                        cur = self.tree.nodes[k].parent;
+                        cur = self.tree.nodes[k].parent();
                     }
                     any
                 };
@@ -117,7 +132,7 @@ impl RuntimeCore {
             if self.is_exiting(self.tree.nodes[i].id) {
                 return true;
             }
-            let Some(parent) = self.tree.nodes[i].parent else {
+            let Some(parent) = self.tree.nodes[i].parent() else {
                 return false;
             };
             i = parent;

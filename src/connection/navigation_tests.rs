@@ -130,6 +130,7 @@ async fn expired_queued_navigation_never_reaches_the_server() {
         .send(HostCommand::Claim {
             session: SESSION.into(),
             blocks: vec!["b".into()],
+            mode: OwnMode::Take,
         })
         .unwrap();
     waiting.await.unwrap();

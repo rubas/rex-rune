@@ -10,7 +10,7 @@ use crate::edit::TextEdit;
 use crate::growth::{GROWTH, StreamEdge, edge};
 use crate::shape::Shape;
 use crate::states::{downcast, edit_fn};
-use crate::text::{Icon, Link, Span};
+use crate::text::{IconSource, Link, Span};
 use crate::tok::TextStyle;
 
 mod a11y;
@@ -45,6 +45,7 @@ pub mod motion;
 mod paragraphs;
 mod pills;
 mod pixel_snap;
+pub(crate) mod portal;
 mod rare;
 mod ride_trailing;
 mod scroll;
@@ -75,55 +76,76 @@ pub(crate) use crate::clipboard::tx::{
     FormatReadFn, FormatsFn, PrimaryReadFn, PrimarySelectionRead, ReadFn,
 };
 pub use crate::cursor::{Cursor, CursorImage};
-pub use crate::states::StateAccess;
+pub use crate::states::{StateAccess, StateRef};
 pub use direction::Direction;
 pub(crate) use direction::{DirEffect, DirEvent, Flow, Pin, mirror_anchor, mirror_side, mirror_visual, step as step_direction};
 pub use drop::{DropDescription, DropDescriptionKind, DropFeedback, DropInfo, FileDragId};
 pub(crate) use drop::{DropHoverFn, DropSpec};
 pub(crate) use focus::{FocusSpec, ModalSpec, PressFocus};
-pub(crate) use handler_set::{CustomA11yAction, FarFromBottomBasis, Handlers};
+pub(crate) use handlers::ActionFn;
+pub(crate) use handler_set::{CustomA11yAction, FarFromBottomBasis, Handlers, IntersectionObserver};
 pub use grid::{GridRow, grid};
 pub use handlers::{
-    BoolHandler, Drag, DragHandler, EditLens, KeyHandler, LayoutHandler, Phase, PointerEvent,
-    PointerPress, StepHandler, SwipeEdge, TxHandler, ValueHandler,
+    A11yActionHandler, AcceptsDragHandler, AcceptsPayloadHandler, ActionHandler, AnyPressHandler, BoolHandler,
+    ButtonHandler, Drag, DragEndHandler, DragHandler, DragPayloadHandler, DragPreviewHandler,
+    DropFileHandlesHandler, DropFilesHandler, DropTextHandler, EditLens, FieldMenuBuildHandler,
+    FieldMenuPickHandler, InputCopyHandler, InputPasteHandler, InputPressHandler, IntoPressHandler, KeyHandler,
+    LayoutHandler, LinkHandler, LinkHoverHandler, LinkSecondaryHandler, MagnifyHandler,
+    PasteContentHandler, PasteHandler, PayloadDragEndHandler, PayloadDragStartHandler,
+    PayloadDropHandler, PayloadHoverHandler, Phase, PhysicalInputHandler, PillPressHandler,
+    PointerEvent, PointerHandler, PointerKind, PointerMetrics, PointerPress, RotateHandler, ScrollBoolHandler, ScrollSnapHandler,
+    SelectionChangeHandler, SmartMagnifyHandler, SpellcheckLanguagesHandler, StepHandler, SwipeEdge,
+    TouchHandler, TxHandler, ValueHandler, VisibleRowsHandler, WheelHandler,
 };
-pub(crate) use handlers::{A11yActionFn, AnyPressFn, DragEndFn, DragFn, DragOutFn, InputKeyFn, PointerFn, PointerMotionFn, PressFn, SetValueFn, StepFn, StepLimitFn, WindowDrag};
+pub(crate) use handlers::{A11yActionFn, AnyPressFn, DragEndFn, DragFn, DragOutFn, InputKeyFn, PointerFn, PointerMotionFn, PointerTelemetry, PressFn, SetValueFn, StepFn, StepLimitFn, WindowDrag};
+#[cfg(any(test, target_os = "ios"))]
+pub(crate) use handlers::altitude_azimuth_to_tilt;
+#[cfg(any(test, target_os = "android"))]
+pub(crate) use handlers::android_tilt_orientation_to_tilt;
 pub use help::{HelpKey, TextHelp};
 pub(crate) use help::{HELP_KEY, HELP_ROW, HelpKeyIcon, help_words};
 pub use input::{Autofill, InputMode, InputSpec, TextGeometryLine, auto_grow, edit_access, text_input};
+pub use text::{InputPress, edit_access_opt, secret_edit_access, secret_edit_access_opt, secret_input};
 pub(crate) use input::InputModelFlags;
 pub use items::VirtualItems;
 pub use layout::GridTrack;
 #[doc(hidden)]
 pub use layout::PathBind;
 pub use pills::{InlineIcon, InlineImage};
+pub use portal::{EscapeBand, OverlayTarget};
+pub(crate) use portal::{ElPortalCold, NodePortalCold, PortalEntry, PortalMeta, PortalSlot};
 pub use rare::{ImePurpose, OptionAsAlt};
 pub(crate) use rare::{ElCold, ElFlags, ElKey, RoleTag, VirtualFlat};
 pub use rune_motion::Cycle;
 pub use scroll::DragAutoScroll;
 pub(crate) use scroll::FadeStyle;
 pub use scroll::ScrollFade;
-pub use scroll::ScrollSpec;
-pub(crate) use scroll::{AtBottomFn, ScrollAxes, ScrollEdges, VisibleRowsFn};
+pub use scroll::{ScrollSnapAlign, ScrollSnapAxis, ScrollSnapStop, ScrollSnapType, ScrollSpec};
+pub(crate) use scroll::{AtBottomFn, ScrollAxes, ScrollEdges, ScrollSnapFn, ScrollSnapSpec, VisibleRowsFn};
 pub(crate) use selection_scope::{apply_selection_off, selection_off};
-pub use selection_style::SelectionStyle;
+pub use selection_style::{CaretStyle, SelectionStyle};
 pub use shader::ElementShader;
 pub use shader::MAX_SHADER_UNIFORM_BYTES;
 pub use shader::MAX_SHADER_UNIFORM_FLOATS;
 pub use shader::ShaderSpec;
 pub use shader::ShaderUniforms;
 pub(crate) use sticky::{Sticky, StickyEdge};
-pub(crate) use text_spec::{Elide, Extract, InlineAnchor, LinkIds, TextCold, TextDir, TextDirEvent, TextFlags, TrailingLastLine, step_text_dir, wipe_links, wipe_string};
+pub(crate) use text_spec::{Elide, Extract, InlineAnchor, LinkIds, TextCold, TextDir, TextDirEvent, TextFlags, TextRare, TrailingLastLine, sort_dedup_a11y_replacements, step_text_dir, wipe_links, wipe_string};
 pub use text_spec::LineFill;
 pub use text_spec::TextShadow;
 pub use text_spec::TextSpec;
 pub use text_spec::TextStroke;
-pub(crate) use tx::{Commit, FocusAsk, FullScreenRequest, HoverSnapshot, InputVisualSnapshot, InputVisualSource, KeyedWake, KeyedWakeOp, MotionSource, SelectRequest, SharedWindowRequest, SubtreeCaptureFn, SubtreeCaptureRequest, TraceCalls, innermost_hover_key, normalize_wake_deadline};
-pub use tx::{PressActivation, Shell, Tx, WakeKey};
-pub(crate) use visual::{PaintContain, VisualFlags};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tx::PreparedRequest;
+pub(crate) use tx::{Commit, FocusAsk, MenuReturnFocusOp, FullScreenRequest, HoverSnapshot, InputVisualSnapshot, InputVisualSource, KeyedWake, KeyedWakeOp, KeymapSnapshot, KeymapTxOp, MotionSource, SelectRequest, SharedWindowRequest, SubtreeCaptureFn, SubtreeCaptureRequest, TraceCalls, innermost_hover_key, normalize_wake_deadline};
+pub use tx::{PressActivation, ScrollGlide, Shell, Tx, WakeKey};
+#[cfg(feature = "test-support")]
+pub use tx::{FocusKind, FocusRequest, KeyedWakeKind, KeyedWakeRequest, Requested, RevealRequest};
+pub use virtual_list::ScrollAnchor;
+pub(crate) use visual::{ClipAxes, DEFAULT_PERSPECTIVE_PT, PaintContain, PassiveShapeMode, ShapeBuilder, SubtreeTransform, VisualFlags};
 pub use visual::{Visual, VisualCold};
-pub(crate) use visuals::{GradientGeometry, RadialGradient};
-pub use visuals::{Outline, RadialRadius, Shadow};
+pub(crate) use visuals::{GradientGeometry, LinearMask, MAX_GRADIENT_STOPS, RadialGradient, ScreenUnitOverride};
+pub use visuals::{Outline, RadialRadius, ScaleMode, ScreenScale, Shadow};
 
 /// Transparent glyph-less text layer backed by app-placed character boxes
 /// ([`PositionedText`](crate::PositionedText)), for selectable, copyable, and accessible text over
@@ -153,11 +175,10 @@ pub fn positioned_text(text: &crate::text::PositionedText) -> El {
     let mut e = base(FlexDirection::Row);
     e.role = RoleTag::TEXT;
     e.text = Some(crate::cold::SharedBox::new(TextSpec::new_positioned(text.clone())));
-    e.handlers.cursor = Some(Cursor::Text);
     e
 }
 
-pub(crate) type EditFn = Rc<dyn for<'a> Fn(crate::states::States<'a>) -> &'a mut TextEdit>;
+pub(crate) type EditFn = Rc<dyn for<'a> Fn(crate::states::States<'a>) -> Option<&'a mut TextEdit>>;
 
 /// A growth stack (the session timeline): children are rows whose heights ease on `spring`
 /// with per-second speed limits; positions derive from the presented heights above. Rows an
@@ -181,8 +202,8 @@ pub use rune_image::Align;
 
 /// [`El::on_link`]'s handler.
 #[derive(Clone)]
-pub(crate) struct LinkFn(pub LinkHandler);
-pub(crate) type LinkHandler = Rc<dyn Fn(crate::states::States<'_>, &str, &mut Tx)>;
+pub(crate) struct LinkFn(pub LinkHandlerFn);
+pub(crate) type LinkHandlerFn = Rc<dyn Fn(crate::states::States<'_>, &str, &mut Tx)>;
 
 impl std::fmt::Debug for LinkFn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -191,15 +212,17 @@ impl std::fmt::Debug for LinkFn {
 }
 /// [`El::on_link_secondary`]'s handler.
 #[derive(Clone)]
+pub(crate) struct LinkSecondaryFn(pub LinkSecondaryHandlerFn);
 #[allow(clippy::type_complexity)]
-pub(crate) struct LinkSecondaryFn(pub Rc<dyn Fn(crate::states::States<'_>, &str, PointerPress, &mut Tx)>);
+pub(crate) type LinkSecondaryHandlerFn = Rc<dyn Fn(crate::states::States<'_>, &str, PointerPress, &mut Tx)>;
 impl std::fmt::Debug for LinkSecondaryFn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("LinkSecondaryFn") }
 }
 /// [`El::on_link_hover`]'s handler.
 #[derive(Clone)]
+pub(crate) struct LinkHoverFn(pub LinkHoverHandlerFn);
 #[allow(clippy::type_complexity)]
-pub(crate) struct LinkHoverFn(pub Rc<dyn Fn(crate::states::States<'_>, Option<&str>, Option<[f32; 4]>, &mut Tx)>);
+pub(crate) type LinkHoverHandlerFn = Rc<dyn Fn(crate::states::States<'_>, Option<&str>, Option<[f32; 4]>, &mut Tx)>;
 impl std::fmt::Debug for LinkHoverFn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("LinkHoverFn") }
 }
@@ -342,6 +365,7 @@ impl PillStyle {
         self
     }
 }
+pub(crate) type InputPressFn = Rc<dyn Fn(crate::states::States<'_>, &InputPress, &mut Tx) -> bool>;
 pub(crate) type InputPasteFn = Rc<dyn Fn(crate::states::States<'_>, &crate::ClipboardContent, &mut Tx) -> bool>;
 pub(crate) type InputCopyFn = Rc<dyn Fn(crate::states::States<'_>, bool, &mut Tx) -> Option<crate::ClipboardContent>>;
 pub(crate) type FieldMenuBuildFn = Rc<dyn Fn(crate::states::States<'_>, &crate::FieldMenuContext, crate::PopupMenu) -> crate::PopupMenu>;
@@ -351,8 +375,10 @@ pub(crate) type PickStackFn = Box<dyn FnOnce(crate::states::States<'_>, Vec<crat
 pub(crate) type TextOffsetFn = Box<dyn FnOnce(crate::states::States<'_>, Option<usize>, &mut Tx)>;
 pub(crate) type TextLineFn = Box<dyn FnOnce(crate::states::States<'_>, Option<crate::TextLine>, &mut Tx)>;
 pub(crate) type ElementsReadFn = Box<dyn FnOnce(crate::states::States<'_>, &[crate::ElementInfo], &mut Tx)>;
+pub(crate) type FrameDamageReadFn = Box<dyn FnOnce(crate::states::States<'_>, &crate::FrameDamage, &mut Tx)>;
 pub(crate) type LayoutReadFn = Box<dyn FnOnce(crate::states::States<'_>, Option<[f32; 4]>, &mut Tx)>;
 pub(crate) type PresentedReadFn = Box<dyn FnOnce(crate::states::States<'_>, Option<([f32; 4], f32)>, &mut Tx)>;
+pub(crate) type AnchorReadFn = Box<dyn FnOnce(crate::states::States<'_>, Option<(String, f32)>, &mut Tx)>;
 
 #[derive(Clone)]
 pub(crate) enum PickRead {
@@ -384,6 +410,9 @@ pub(crate) enum PickRead {
     Elements {
         f: Rc<std::cell::Cell<Option<ElementsReadFn>>>,
     },
+    FrameDamage {
+        f: Rc<std::cell::Cell<Option<FrameDamageReadFn>>>,
+    },
     Layout {
         key: String,
         f: Rc<std::cell::Cell<Option<LayoutReadFn>>>,
@@ -391,6 +420,10 @@ pub(crate) enum PickRead {
     Presented {
         key: String,
         f: Rc<std::cell::Cell<Option<PresentedReadFn>>>,
+    },
+    Anchor {
+        key: String,
+        f: Rc<std::cell::Cell<Option<AnchorReadFn>>>,
     },
 }
 impl std::fmt::Debug for PickRead {
@@ -401,8 +434,10 @@ impl std::fmt::Debug for PickRead {
             Self::TextOffset { .. } => f.write_str("PickRead::TextOffset"),
             Self::TextLine { .. } => f.write_str("PickRead::TextLine"),
             Self::Elements { .. } => f.write_str("PickRead::Elements"),
+            Self::FrameDamage { .. } => f.write_str("PickRead::FrameDamage"),
             Self::Layout { .. } => f.write_str("PickRead::Layout"),
             Self::Presented { .. } => f.write_str("PickRead::Presented"),
+            Self::Anchor { .. } => f.write_str("PickRead::Anchor"),
         }
     }
 }
@@ -421,7 +456,6 @@ pub(crate) struct VirtualDocumentCopy {
 /// `El::on_selection_change`.
 pub(crate) type SelectionChangeFn = Rc<dyn Fn(crate::states::States<'_>, &crate::SelectionChange, &mut Tx)>;
 
-pub(crate) type LayoutFn = Rc<dyn Fn(crate::states::States<'_>, [f32; 4])>;
 pub(crate) type LayoutTxFn = Rc<dyn Fn(crate::states::States<'_>, [f32; 4], &mut Tx)>;
 pub(crate) type ScrollOffsetFn = Rc<dyn Fn(crate::ScrollPos)>;
 pub(crate) type WindowFocusFn = Rc<dyn Fn(crate::states::States<'_>, bool, &mut Tx)>;
@@ -529,13 +563,18 @@ pub fn rich(content: impl Into<String>, spans: Vec<Span>) -> El {
     e
 }
 
-/// An SVG icon from a catalog, `size` points square (or what [`crate::text::set_icon_swap_size`]
-/// gives a swapped icon), tinted with `.color()`.
-pub fn icon(i: &'static Icon, size: f32) -> El {
-    let size = crate::text::icon::swapped_size(i, size);
+/// An SVG icon from a static catalog (`&'static Icon`) or runtime-owned [`crate::OwnedIcon`] /
+/// [`IconSource`], `size` points square (or what [`crate::text::set_icon_swap_size`] gives a
+/// swapped static icon), tinted with `.color()`.
+pub fn icon(i: impl Into<IconSource>, size: f32) -> El {
+    let source = i.into();
+    let size = match &source {
+        IconSource::Static(ic) => crate::text::icon::swapped_size(ic, size),
+        IconSource::Dynamic(_) => size,
+    };
     let mut e = base(FlexDirection::Row).size(size, size);
     e.role = RoleTag::ICON;
-    e.vis.cold_mut().icon = Some((i, Color::WHITE));
+    e.vis.cold_mut().icon = Some((source, Color::WHITE));
     e
 }
 
@@ -552,6 +591,37 @@ pub fn canvas_with(build: impl Fn([f32; 2], f32) -> Shape + 'static) -> El {
     let mut e = base(FlexDirection::Row).shape_with(build);
     e.role = RoleTag::IMAGE;
     e
+}
+
+/// An element whose [`Shape`] follows a live, thread-safe [`LiveShape`](crate::LiveShape)
+/// handle without rebuilding or laying out the view; size it like any element.
+pub fn canvas_live(shape: &crate::LiveShape) -> El {
+    let mut e = base(FlexDirection::Row).live_shape(shape);
+    e.role = RoleTag::IMAGE;
+    e
+}
+
+/// An element whose [`Shape`] is built from its laid-out size `[width, height]` (in points),
+/// device `scale`, and a cleared, capacity-recycled [`Shape`] buffer whenever `(size, scale)`
+/// changes or `rev` is bumped via [`LiveRev::bump`](crate::LiveRev::bump); size it like any
+/// element.
+pub fn canvas_with_live(
+    rev: &crate::LiveRev,
+    build: impl Fn([f32; 2], f32, Shape) -> Shape + 'static,
+) -> El {
+    let mut e = base(FlexDirection::Row).shape_with_live(rev, build);
+    e.role = RoleTag::IMAGE;
+    e
+}
+
+/// Paints a retained [`VectorScene`](crate::VectorScene) sampled at `time_secs` with its `view_box`.
+pub fn canvas_vector(scene: &crate::VectorScene, time_secs: f64) -> El {
+    canvas(scene.sample_shape(time_secs))
+}
+
+/// Paints a retained [`VectorScene`](crate::VectorScene) sampled at `time_secs` fitted to layout bounds.
+pub fn canvas_vector_fit(scene: std::sync::Arc<crate::VectorScene>, time_secs: f64, fit: crate::VectorFit) -> El {
+    canvas_with(move |size, _| scene.sample_shape_in(size, time_secs, fit))
 }
 
 impl El {
@@ -630,6 +700,19 @@ impl El {
     pub fn live_rotation(mut self, value: impl Into<crate::live::Binding<f32>>) -> Self {
         self.bind_live(crate::live::Bound::new(value, crate::live::Property::Rotation)); self
     }
+    /// Bind perspective rotation about the vertical axis (`rotateY`) in radians about the
+    /// element's [`origin`](Self::origin) (default centre `(0.5, 0.5)`), without rebuilding or
+    /// laying out the view.
+    ///
+    /// Positive angles turn the right edge away and the left edge nearer, using
+    /// [`El::perspective`] (default `1000.0` pt). Layout keeps the upright box; while turned,
+    /// the subtree composites through an isolated perspective layer and hit testing follows the
+    /// inverse homography, culling faces turned to or past ±90°. Accepts a `&Live<f32>`, a
+    /// smoothed [`Live::smooth`](crate::Live::smooth) binding, or a [`Tween<f32>`](crate::Tween).
+    /// Non-finite values normalize to `0.0`.
+    pub fn live_rotate_y(mut self, value: impl Into<crate::live::Binding<f32>>) -> Self {
+        self.bind_live(crate::live::Bound::new(value, crate::live::Property::RotateY)); self
+    }
     /// Bind the [start, end] span of a shape's strokes that draws, as fractions (0 to 1) of
     /// their combined length, as [`Shape::trimmed`](crate::Shape::trimmed) cuts them. A
     /// [`Tween`](crate::Tween) runs a countdown ring or a travelling dash without rebuilding.
@@ -651,7 +734,7 @@ impl El {
     pub fn live_rect(mut self, value: impl Into<crate::live::Binding<[f32; 4]>>) -> Self {
         self.bind_live(crate::live::Bound::new(value, crate::live::Property::Rect)); self
     }
-    fn bind_live(&mut self, bound: crate::live::Bound) {
+    pub(crate) fn bind_live(&mut self, bound: crate::live::Bound) {
         if let Some(old) = self.cold_mut().live.iter_mut().find(|b| b.property == bound.property) { *old = bound; }
         else { self.cold_mut().live.push(bound); }
     }

@@ -34,7 +34,7 @@ fn rect_of<S: 'static>(rt: &Runtime<S>, key: &str) -> [f32; 4] {
 fn point_at_byte<S: 'static>(rt: &Runtime<S>, key: &str, byte: usize) -> (f32, f32) {
     let i = node_index(rt, key);
     let n = &rt.tree.nodes[i];
-    let piece = n.text_layout.as_ref().expect("text_layout").view().piece_at(byte);
+    let piece = n.text_layout().expect("text_layout").view().piece_at(byte);
     let (l, shaped) = (piece.layout, piece.shaped(byte));
     let s = rt.env.scale;
     let cl = parley::Cluster::from_byte_index(l, shaped).expect("cluster");
@@ -73,7 +73,7 @@ fn expected_default(word: &str, trailing: &str) -> String {
 #[test]
 fn unset_element_allocates_no_cold_block_and_preserves_el_and_text_spec_sizes() {
     assert_eq!(std::mem::size_of::<El>(), 192);
-    assert_eq!(std::mem::size_of::<crate::el::TextSpec>(), 224);
+    assert_eq!(std::mem::size_of::<crate::el::TextSpec>(), 112);
 
     let plain_box = el().key("b");
     let plain_text = text("hello world").key("t").selectable(true);

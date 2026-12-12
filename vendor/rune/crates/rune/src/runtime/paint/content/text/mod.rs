@@ -83,7 +83,7 @@ impl RuntimeCore {
         if cover.is_none() && scale_motion == ScaleMotion::Live {
             self.paint.scale_frame = Some(AnotherFrame);
         }
-        let has_grad = self.tree.nodes[i].text.as_deref().is_some_and(TextSpec::has_text_gradient);
+        let has_grad = self.tree.nodes[i].text_spec().is_some_and(TextSpec::has_text_gradient);
         let place_masks = if has_grad {
             self.text.set_emit(crate::text::outline::Emit::Atlas);
             false
@@ -97,7 +97,7 @@ impl RuntimeCore {
         let direct = self.text.emit() == crate::text::outline::Emit::Outline;
         let (ins, x0, x1, y0, y1, mut origin, mut still_origin, glide, off) = {
             let n = &self.tree.nodes[i];
-            let (Some(spec), Some(laid)) = (&n.text, &n.text_layout) else {
+            let (Some(spec), Some(laid)) = (&n.text(), &n.text_layout()) else {
                 self.text.set_emit(crate::text::outline::Emit::Atlas);
                 return None;
             };
@@ -133,11 +133,12 @@ impl RuntimeCore {
         let (mut clip, mut shown, mut shown_x, mut text_fades) = (outer_clip, outer_shown, outer_shown_x, false);
         let single_scroll = {
             let n = &self.tree.nodes[i];
-            if let (Some(spec), Some(laid), Some(inp)) = (&n.text, &n.text_layout, n.input.as_ref().filter(|inp| inp.single_line))
-                && let Some(layout) = laid.single()
+            if let (Some(spec), Some(laid), Some(inp)) = (&n.text(), &n.text_layout(), n.input.as_ref().filter(|inp| inp.single_line))
+                && (laid.single().is_some() || laid.custom().is_some())
             {
-                let raw_scroll = single_line_scroll(&mut self.edit.input_scroll, &n.path, inp, &spec.content, layout, s, (x1 - x0) / tk.max(1e-4));
-                Some((raw_scroll, layout.full_width() * tk > x1 - x0))
+                let flow = laid.view();
+                let raw_scroll = single_line_scroll(&mut self.edit.input_scroll, &n.path, inp, spec.display_str(Some(inp)), flow, s, (x1 - x0) / tk.max(1e-4));
+                Some((raw_scroll, flow.full_width() * tk > x1 - x0))
             } else {
                 None
             }
@@ -154,13 +155,6 @@ impl RuntimeCore {
                     return None;
                 }
             }
-        } else if let Some(tc) = self.truncate_clip(i, (r, r_exact), sc, clip) {
-            if tc[2] <= tc[0] || tc[3] <= tc[1] {
-                self.text.set_emit(crate::text::outline::Emit::Atlas);
-                return None;
-            }
-            clip = tc;
-            shown_x = [shown_x[0].max(tc[0]), shown_x[1].min(tc[2])];
         } else if let Some((tc, _, overflows)) = self.text_clip(i, (r, r_exact), sc, clip) {
             if tc[2] <= tc[0] || tc[3] <= tc[1] {
                 self.text.set_emit(crate::text::outline::Emit::Atlas);
@@ -169,7 +163,14 @@ impl RuntimeCore {
             clip = tc;
             shown = [shown[0].max(tc[1]), shown[1].min(tc[3])];
             shown_x = [shown_x[0].max(tc[0]), shown_x[1].min(tc[2])];
-            text_fades = self.tree.nodes[i].text.as_ref().is_some_and(|sp| sp.truncate_fade) && overflows;
+            text_fades = self.tree.nodes[i].text().is_some_and(|sp| sp.truncate_fade) && overflows;
+        } else if let Some(tc) = self.truncate_clip(i, (r, r_exact), sc, clip) {
+            if tc[2] <= tc[0] || tc[3] <= tc[1] {
+                self.text.set_emit(crate::text::outline::Emit::Atlas);
+                return None;
+            }
+            clip = tc;
+            shown_x = [shown_x[0].max(tc[0]), shown_x[1].min(tc[2])];
         }
         let rest_origin = [origin[0] - off[0], origin[1] - off[1]];
         let resting_image = snaps && cover.is_none() && ((scale_motion == ScaleMotion::Still && !gliding) || (moving_to_one && !pos_gliding)) && (tk - 1.0).abs() < 1e-5;
@@ -182,7 +183,7 @@ impl RuntimeCore {
         self.paint_text_field(&mut leaf);
         {
             let n = &self.tree.nodes[i];
-            let (Some(spec), Some(laid)) = (&n.text, &n.text_layout) else {
+            let (Some(spec), Some(laid)) = (&n.text(), &n.text_layout()) else {
                 self.text.set_emit(crate::text::outline::Emit::Atlas);
                 return None;
             };
@@ -208,7 +209,7 @@ impl RuntimeCore {
             i, s, srgb, o, color, tk, raster, scale_motion, place_masks, direct, rest_origin, glide, clip, fade, shown, selected_ink, ..
         } = leaf;
         let n = &self.tree.nodes[i];
-        let (Some(spec), Some(laid)) = (&n.text, &n.text_layout) else { return };
+        let (Some(spec), Some(laid)) = (&n.text(), &n.text_layout()) else { return };
         let flow = laid.view();
         let reveal = if spec.cold.advance_in.is_none() { self.motion.reveal_fade(n.id) } else { None };
         let has_fx = spec.has_glyph_effects();
@@ -343,6 +344,7 @@ impl RuntimeCore {
                         }
                         None => {
                             let ltr_unindented = spec.cold.text_indent >= 0.0
+                                && !spec.cold.has_negative_line_layout()
                                 && !layout.is_rtl()
                                 && crate::runtime::commit::text_layout::line_alignment(spec) == parley::Alignment::Start;
                             let lead = band_pen_lead(layout, band_key);

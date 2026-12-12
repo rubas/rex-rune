@@ -19,7 +19,7 @@ fn paste_content(e: &Value) -> Result<crate::ClipboardContent, String> {
 
 /// The longest moment a script may name: a day. A finite `1e300` would otherwise reach a
 /// `Duration::from_secs_f64` or ask for an unbounded run.
-const MAX_SCRIPT_SECS: f64 = 86_400.0;
+pub(crate) const MAX_SCRIPT_SECS: f64 = 86_400.0;
 
 #[cfg(test)]
 pub(crate) fn parse_script(list: Value) -> Vec<Ev> {
@@ -85,6 +85,10 @@ pub(crate) fn try_parse_script(list: Value) -> Result<Vec<Ev>, String> {
             out.push(Ev { t, kind: Kind::Reopen, pos: Pos::Rel(0.0, 0.0) });
             continue;
         }
+        if e["clipboard_change"].as_bool() == Some(true) {
+            out.push(Ev { t, kind: Kind::ClipboardChange, pos: Pos::Rel(0.0, 0.0) });
+            continue;
+        }
         if let Some(power) = e["power"].as_str() {
             let event = match power {
                 "sleep" | "will-sleep" | "will_sleep" => crate::PowerEvent::WillSleep,
@@ -133,6 +137,27 @@ pub(crate) fn try_parse_script(list: Value) -> Result<Vec<Ev>, String> {
                 .map(|p| p.as_str().map(std::path::PathBuf::from).ok_or_else(|| "open_files entries must be strings".to_owned()))
                 .collect::<Result<_, _>>()?;
             out.push(Ev { t, kind: Kind::OpenFiles(paths), pos: Pos::Rel(0.0, 0.0) });
+            continue;
+        }
+        if let Some(svc) = e.get("service") {
+            let (message, input) = parse_service(svc)?;
+            out.push(Ev { t, kind: Kind::Service { message, input }, pos: Pos::Rel(0.0, 0.0) });
+            continue;
+        }
+        if e.get("prefer").is_some() || e.get("text_scale").is_some() {
+            if let Some(obj) = e.as_object() {
+                for key in obj.keys() {
+                    if !matches!(key.as_str(), "t" | "window" | "prefer" | "text_scale") {
+                        return Err(format!("unknown key {key:?} in preference script event"));
+                    }
+                }
+            }
+            if let Some(pref) = e.get("prefer") {
+                out.push(Ev { t, kind: Kind::Prefer(parse_prefer_event(pref)?), pos: Pos::Rel(0.0, 0.0) });
+            }
+            if let Some(scale) = e.get("text_scale") {
+                out.push(Ev { t, kind: Kind::TextScale(parse_text_scale_event(scale)?), pos: Pos::Rel(0.0, 0.0) });
+            }
             continue;
         }
         if let Some(chord) = e["physical"].as_str() {
@@ -343,9 +368,27 @@ pub(crate) fn try_parse_script(list: Value) -> Result<Vec<Ev>, String> {
             "wheel" => {
                 // One delta, unlike "scroll"'s eased swipe, with modifiers and a phase.
                 let d = |k: &str| e[k].as_f64().unwrap_or(0.0) as f32;
+                let momentum = match e.get("momentum") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => v.as_bool().ok_or_else(|| "wheel \"momentum\" must be a boolean".to_owned())?,
+                };
+                let time = match e.get("time") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        v.as_f64()
+                            .filter(|s| s.is_finite() && *s >= 0.0)
+                            .ok_or_else(|| "wheel \"time\" must be a finite non-negative number of seconds".to_owned())?,
+                    ),
+                };
+                let phase = script_phase(&e)?;
                 gesture_at(&mut out, &pos);
-                let ev = crate::WheelEvent::new(d("dx"), d("dy")).mods(script_mods(&e)).phase(script_phase(&e)?)
-                    .precise(e["precise"].as_bool().unwrap_or(true)).notch(e["notch"].as_bool().unwrap_or(false));
+                let ev = crate::WheelEvent::new(d("dx"), d("dy"))
+                    .mods(script_mods(&e))
+                    .phase(phase)
+                    .momentum(momentum)
+                    .precise(e["precise"].as_bool().unwrap_or(true))
+                    .notch(e["notch"].as_bool().unwrap_or(false))
+                    .time(time);
                 out.push(Ev { t, kind: Kind::WheelEvent(ev), pos });
             }
             "magnify" => {
@@ -420,6 +463,25 @@ pub(crate) fn try_parse_script(list: Value) -> Result<Vec<Ev>, String> {
                 (None, None) => return Err("file-dialog needs a \"path\" or \"paths\" (file-dialog-cancel cancels)".into()),
             }
             "file-dialog-cancel" => out.push(Ev { t, kind: Kind::FileDialog(None), pos: Pos::Rel(0.0, 0.0) }),
+            "user-presence" => {
+                let status = e["status"].as_str().ok_or_else(|| "user-presence needs a \"status\"".to_owned())?;
+                let message = match e.get("message") {
+                    None => None,
+                    Some(m) => Some(m.as_str().ok_or_else(|| "user-presence \"message\" must be a string".to_owned())?),
+                };
+                let outcome = match status {
+                    "ok" => Ok(()),
+                    "cancelled" | "cancel" => Err(crate::UserPresenceError::Cancelled),
+                    "unavailable" => Err(crate::UserPresenceError::Unavailable),
+                    "not-enrolled" => Err(crate::UserPresenceError::NotEnrolled),
+                    "locked-out" => Err(crate::UserPresenceError::LockedOut),
+                    "timeout" => Err(crate::UserPresenceError::Failed(message.unwrap_or("authentication timed out").into())),
+                    "failed" => Err(crate::UserPresenceError::Failed(message.unwrap_or("user presence verification failed").into())),
+                    other => return Err(format!("unknown user-presence status {other:?}")),
+                };
+                out.push(Ev { t, kind: Kind::UserPresence(outcome), pos: Pos::Rel(0.0, 0.0) });
+            }
+            "user-presence-cancel" => out.push(Ev { t, kind: Kind::UserPresence(Err(crate::UserPresenceError::Cancelled)), pos: Pos::Rel(0.0, 0.0) }),
             "mark" => {
                 let name = e["name"].as_str().filter(|n| !n.is_empty())
                     .ok_or_else(|| "a mark needs a \"name\"".to_owned())?;
@@ -487,6 +549,72 @@ fn script_secs(v: &Value, key: &str, default: f64) -> Result<f64, String> {
         return Err(format!("a script's \"{key}\" must be between 0 and {MAX_SCRIPT_SECS} seconds: {secs}"));
     }
     Ok(secs)
+}
+
+fn parse_service(spec: &Value) -> Result<(String, crate::ServiceInput), String> {
+    let obj = spec.as_object().ok_or_else(|| "service must be a JSON object with \"message\"".to_owned())?;
+    let message = obj.get("message").and_then(Value::as_str).filter(|s| !s.is_empty())
+        .ok_or_else(|| "service needs a non-empty \"message\" string".to_owned())?.to_owned();
+    let opt_str = |key: &str| -> Result<Option<String>, String> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("service.{key} must be a string")),
+        }
+    };
+    let opt_str_vec = |key: &str| -> Result<Vec<String>, String> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(arr)) => arr.iter()
+                .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("service.{key} entries must be strings")))
+                .collect(),
+            Some(_) => Err(format!("service.{key} must be an array of strings")),
+        }
+    };
+    let image = match obj.get("image") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) => Some(arr.iter().map(|v| {
+            v.as_u64().and_then(|n| u8::try_from(n).ok())
+                .ok_or_else(|| "service.image entries must be byte integers 0..=255".to_owned())
+        }).collect::<Result<Vec<u8>, _>>()?),
+        Some(_) => return Err("service.image must be an array of byte integers".to_owned()),
+    };
+    let input = crate::ServiceInput {
+        text: opt_str("text")?,
+        urls: opt_str_vec("urls")?,
+        files: opt_str_vec("files")?.into_iter().map(std::path::PathBuf::from).collect(),
+        image,
+        user_data: opt_str("user_data")?,
+    };
+    Ok((message, input))
+}
+
+pub(crate) fn parse_prefer_event(spec: &Value) -> Result<PreferPrefs, String> {
+    let obj = spec.as_object().ok_or_else(|| {
+        "prefer must be a JSON object with boolean keys reduce_motion, reduce_transparency, or increase_contrast".to_owned()
+    })?;
+    let mut prefs = PreferPrefs::default();
+    for (key, value) in obj {
+        let slot = match key.as_str() {
+            "reduce_motion" => &mut prefs.reduce_motion,
+            "reduce_transparency" => &mut prefs.reduce_transparency,
+            "increase_contrast" => &mut prefs.increase_contrast,
+            other => return Err(format!(
+                "unknown prefer key {other:?}; expected reduce_motion, reduce_transparency, or increase_contrast"
+            )),
+        };
+        *slot = Some(value.as_bool().ok_or_else(|| format!("prefer.{key} must be a boolean"))?);
+    }
+    Ok(prefs)
+}
+
+pub(crate) fn parse_text_scale_event(spec: &Value) -> Result<f32, String> {
+    let raw = spec.as_f64().ok_or_else(|| "text_scale must be a finite number above 0".to_owned())?;
+    if !raw.is_finite() || raw <= 0.0 {
+        return Err(format!("text_scale must be a finite number above 0: {raw}"));
+    }
+    crate::platform::text_scale::sanitize(raw as f32)
+        .ok_or_else(|| format!("text_scale must be a finite number above 0: {raw}"))
 }
 
 fn parse_wait_s(v: Option<&Value>) -> Result<Option<f64>, String> {

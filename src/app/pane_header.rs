@@ -106,9 +106,9 @@ pub fn lead(s: &Workspace, full_bleed: bool) -> f32 {
 pub const FADE: f32 = 0.85;
 
 /// Only the name and ordinary enabled icons use this; never a header/container opacity.
-pub fn header_opacity(s: &Workspace, block: &str) -> f32 {
+pub fn header_opacity_in(s: &Workspace, key: &(super::workspace::HostId, String)) -> f32 {
     let i = &s.settings.interface;
-    if (i.fade_inactive_pane_headers && s.focused_block().as_deref() != Some(block))
+    if (i.fade_inactive_pane_headers && s.focused_key().as_ref() != Some(key))
         || (i.fade_pane_headers_in_inactive_window && !s.window_focused)
     {
         FADE
@@ -121,7 +121,7 @@ pub fn header_opacity(s: &Workspace, block: &str) -> f32 {
 #[derive(Default)]
 pub struct Reveal {
     /// The pane whose top edge the pointer rests on, in On hover.
-    pub hover: Option<String>,
+    pub hover: Option<(super::workspace::HostId, String)>,
     /// Reveal pane headers is on: every pane without a header row floats one.
     pub pinned: bool,
 }
@@ -153,8 +153,12 @@ pub fn can_zoom(window: &Window) -> bool {
 /// Whether `window` holds the last pane of the session on screen: one tab, with one pane.
 /// Its header's Close is not offered, as in Rex for macOS; the pane menu, Commands and the
 /// tab's own menu still close it.
-fn last_pane(s: &Workspace, window: &Window) -> bool {
-    single(window) && s.model().view().is_some_and(|v| v.windows.len() == 1)
+fn last_pane(cx: super::slots::SlotCtx<'_>, window: &Window) -> bool {
+    single(window)
+        && cx
+            .session
+            .and_then(|id| cx.model.views.get(id))
+            .is_some_and(|v| v.windows.len() == 1)
 }
 
 /// Whether this tab's panes carry a header row above their terminal. The tab no longer
@@ -176,6 +180,7 @@ pub fn rows(s: &Workspace, _window: &Window) -> bool {
 pub fn in_title(s: &Workspace, window: &Window) -> bool {
     use super::toolbar_reveal::{Placement, placement, shows_title_strip};
     s.unified_title
+        && !s.slots.in_workspace()
         && single(window)
         && (placement(s) == Placement::Row || shows_title_strip(s))
         && rows(s, window)
@@ -217,23 +222,28 @@ pub fn placement_full_bleed(s: &Workspace, window: &Window, placement: &layout::
 /// The toolbar's reveal edge (and the window's resize edge within it) must stay clear of the
 /// header's buttons: a pointer resting on Close would otherwise bring the toolbar out over
 /// it, with Close app where Close pane was. A card keeps its own margin and needs none.
-pub fn clearance(s: &Workspace, rect: [f32; 4]) -> f32 {
+pub fn clearance_in(area: [f32; 4], rect: [f32; 4]) -> f32 {
     // The area alone decides, with no look at the Toolbar setting: the pane's rectangle
     // comes from the same area, so both change in the same commit when the setting does,
     // and the terminal is resized once, not twice.
-    (super::toolbar_reveal::EDGE - (s.area[1] + rect[1])).max(0.)
+    (super::toolbar_reveal::EDGE - (area[1] + rect[1])).max(0.)
 }
 
-pub fn placement(s: &Workspace, window: &Window, block: &str) -> Placement {
+pub fn placement_in(
+    s: &Workspace,
+    cx: super::slots::SlotCtx<'_>,
+    window: &Window,
+    block: &str,
+) -> Placement {
     if in_title(s, window) {
         Placement::Title
     } else if rows(s, window) {
         Placement::Row
     } else if s.header_reveal.pinned
-        || s.grabbed_header() == Some(block)
-        || s.rearrange.held_pane() == Some(block)
+        || cx.focused
+            && (s.grabbed_header() == Some(block) || s.rearrange.held_pane() == Some(block))
         || s.settings.pane_header == PaneHeader::OnHover
-            && s.header_reveal.hover.as_deref() == Some(block)
+            && s.header_reveal.hover.as_ref() == Some(&cx.key(block))
     {
         Placement::Floating
     } else {
@@ -292,7 +302,7 @@ fn button(
     help: String,
     tone: (rune::Color, f32),
     destructive: bool,
-    action: Option<(String, PaneAction)>,
+    action: Option<(Option<rex_rune::slots::SlotId>, String, PaneAction)>,
 ) -> El {
     let (rest, fade) = tone;
     let b = row()
@@ -304,7 +314,7 @@ fn button(
         .radius(6.)
         .continuous_corners()
         .help(help);
-    let Some((block, action)) = action else {
+    let Some((slot, block, action)) = action else {
         return b.child(glyph(icon, ICON, rest).opacity(UNAVAILABLE));
     };
     let (hover, press) = if destructive {
@@ -317,7 +327,10 @@ fn button(
         .press(press)
         .preserve_focus_on_press(true)
         .tab_index(-1)
-        .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| {
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+            if let Some(slot) = slot {
+                s.focus_slot(slot, tx);
+            }
             if let Some(target) = s.target(&block) {
                 s.perform(Intent::Pane(target, action), tx);
             }
@@ -328,8 +341,26 @@ fn button(
 
 /// The buttons at a header's trailing end. `lit` is the focused pane's header.
 pub fn actions(s: &Workspace, window: &Window, block: &str, width: f32, lit: bool) -> El {
+    actions_in(
+        s,
+        s.slot_ctx(None).expect("active slot"),
+        window,
+        block,
+        width,
+        lit,
+    )
+}
+
+pub fn actions_in(
+    s: &Workspace,
+    cx: super::slots::SlotCtx<'_>,
+    window: &Window,
+    block: &str,
+    width: f32,
+    lit: bool,
+) -> El {
     let rest = rgb(muted()).alpha(if lit { 1. } else { 0.7 });
-    let fade = header_opacity(s, block);
+    let fade = header_opacity_in(s, &cx.key(block));
     let hint = |label: &str, action: &str, args: Value| {
         let keys = s.shortcut_detail(action, &args);
         if keys.is_empty() {
@@ -338,7 +369,7 @@ pub fn actions(s: &Workspace, window: &Window, block: &str, width: f32, lit: boo
             format!("{label} · {keys}")
         }
     };
-    let on = |action: PaneAction| Some((block.to_owned(), action));
+    let on = |action: PaneAction| Some((cx.id, block.to_owned(), action));
     let mut cluster = row().key(format!("pane-actions:{block}")).center_y();
     if buttons(width) == 4 {
         cluster = cluster
@@ -393,7 +424,7 @@ pub fn actions(s: &Workspace, window: &Window, block: &str, width: f32, lit: boo
             on(PaneAction::Zoom),
         )
     };
-    let close = if last_pane(s, window) {
+    let close = if last_pane(cx, window) {
         button(
             format!("pane-close:{block}"),
             &CLOSE,
@@ -447,15 +478,15 @@ pub fn floating(header: El, carded: bool, top: f32) -> El {
 /// the pointer is on it. It takes no presses: until the header shows, the terminal under the
 /// band works as everywhere else. `top` is how far down the header floats, so the band
 /// still reaches under all of it.
-pub fn reveal_band(block: &str, top: f32) -> El {
-    let id = block.to_owned();
+pub fn reveal_band(id: (super::workspace::HostId, String), top: f32) -> El {
+    let block = &id.1;
     el().key(format!("pane-header-band:{block}"))
         .pin(Some(0.), Some(0.), Some(0.), None)
         .h(REVEAL + top)
         .on_hover_change(move |s: &mut Workspace, inside: bool, _: &mut Tx| {
             if inside {
                 s.header_reveal.hover = Some(id.clone());
-            } else if s.header_reveal.hover.as_deref() == Some(id.as_str()) {
+            } else if s.header_reveal.hover.as_ref() == Some(&id) {
                 s.header_reveal.hover = None;
             }
         })

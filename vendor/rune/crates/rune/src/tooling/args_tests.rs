@@ -50,22 +50,31 @@ fn explicit_parse_from_still_parses_flags() {
 }
 
 #[test]
-fn settle_flag_requires_snap_or_tree() {
-    let snap = Args::parse_from(vec_s(&["--snap", "out.png", "--settle"]));
-    assert!(snap.settle && snap.headless());
-    let tree = Args::parse_from(vec_s(&["--tree", "out.json", "--settle"]));
-    assert!(tree.settle && tree.headless());
-    let both = Args::parse_from(vec_s(&["--snap", "out.png", "--tree", "out.json", "--settle"]));
-    assert!(both.settle);
+fn settle_flag_requires_capture_target() {
+    for argv in [
+        &["--snap", "out.png", "--settle"][..],
+        &["--tree", "out.json", "--settle"][..],
+        &["--snap", "out.png", "--tree", "out.json", "--settle"][..],
+        &["--video", "out.mp4", "--settle"][..],
+        &["--video", "out.mp4", "--frames", "4", "--settle"][..],
+        &["--out", "frames", "--settle"][..],
+        &["--out", "frames", "--frames", "4", "--settle"][..],
+        &["--strip", "strip.png", "--settle"][..],
+        &["--frames", "4", "--settle"][..],
+    ] {
+        let parsed = Args::parse_from(vec_s(argv));
+        assert!(parsed.settle && parsed.headless(), "expected valid headless --settle for {argv:?}");
+    }
 
     let default = Args::parse_from(vec_s(&["--snap", "out.png"]));
     assert!(!default.settle);
 
+    let expected = Err("--settle needs --snap, --tree, --video, --out, --strip or --frames");
     let alone = Args { settle: true, ..Args::defaults() };
-    assert_eq!(alone.validate(), Err("--settle needs --snap or --tree"));
+    assert_eq!(alone.validate(), expected);
 
     let with_trace = Args { settle: true, trace: Some(PathBuf::from("t.jsonl")), ..Args::defaults() };
-    assert_eq!(with_trace.validate(), Err("--settle needs --snap or --tree"));
+    assert_eq!(with_trace.validate(), expected);
 
     let raw = vec_s(&["--snap", "out.png", "--settle"]);
     let (off, extra) = Args::parse_process_argv(raw.clone(), false);
@@ -131,6 +140,7 @@ fn experimental_flags_are_identified_in_metadata_and_help() {
     let experimental = [
         "--stage-only", "--seekable", "--video-fps", "--until-idle",
         "--max-duration", "--clip-out", "--json", "--list-stories",
+        "--inspect-socket",
     ];
     let all = flags_for(true);
     for name in experimental {
@@ -167,6 +177,7 @@ fn flags_and_parser_stay_synchronized() {
     let sample_for = |name: &str| -> (Vec<&'static str>, Option<&str>) {
         match name {
             "--snap" | "--strip" | "--desktop" => (vec![], Some("out.png")),
+            "--plan" => (vec![], Some("plan.json")),
             "--snap-on-patch" => (vec![], Some("patch.png")),
             "--hot-control" => (vec![], Some("control.json")),
             "--scene" => (vec![], Some("default")),
@@ -176,8 +187,11 @@ fn flags_and_parser_stay_synchronized() {
             "--settle" => (vec!["--snap", "out.png"], None),
             "--at" | "--start" => (vec![], Some("0.5")),
             "--size" => (vec![], Some("800x600")),
+            "--stage" => (vec!["--playground"], Some("840x900")),
             "--scale" => (vec![], Some("2")),
             "--theme" => (vec![], Some("dark")),
+            "--prefer" => (vec![], Some("reduce-motion")),
+            "--text-scale" => (vec![], Some("1.3")),
             "--scroll-bars" => (vec![], Some("always")),
             "--font-smoothing" => (vec![], Some("off")),
             "--script" => (vec![], Some("script.json")),
@@ -201,6 +215,7 @@ fn flags_and_parser_stay_synchronized() {
             "--html-template" => (vec![], Some("template.html")),
             "--trace" => (vec![], Some("trace.jsonl")),
             "--window-script" => (vec![], Some(script_str.as_str())),
+            "--inspect-socket" => (vec![], Some("inspect.sock")),
             "--window" => (vec![], Some("main")),
             "--cpu-boot" => (vec!["--snap", "out.png"], Some("cpu-boot")),
             _ => (vec![], None),
@@ -358,4 +373,219 @@ fn font_smoothing_flag_parses_all_modes_and_rejects_unknown() {
     }
     assert!(parse_font_smoothing("unknown").is_err());
     assert!(parse_font_smoothing("").is_err());
+}
+
+#[test]
+fn inspect_socket_flag_parsing_validation_and_gating() {
+    let raw = vec_s(&["--inspect-socket", "/tmp/rune.sock", "--doc", "a.txt"]);
+    let (off, extra_off) = Args::parse_process_argv(raw.clone(), false);
+    assert!(off.inspect_socket.is_none());
+    assert_eq!(extra_off, raw, "release builds without tooling ignore --inspect-socket");
+
+    let (on, extra_on) = Args::parse_process_argv(raw, true);
+    assert_eq!(on.inspect_socket, Some(PathBuf::from("/tmp/rune.sock")));
+    assert!(!on.headless(), "--inspect-socket targets a live window");
+    assert_eq!(extra_on, vec_s(&["--doc", "a.txt"]));
+
+    let empty = Args { inspect_socket: Some(PathBuf::from("")), ..Args::defaults() };
+    assert!(empty.validate().is_err());
+
+    let headless = Args {
+        inspect_socket: Some(PathBuf::from("/tmp/rune.sock")),
+        snap: Some(PathBuf::from("out.png")),
+        ..Args::defaults()
+    };
+    assert!(headless.validate().is_err());
+    assert!(RELAUNCH_DROPS.contains(&"--inspect-socket"));
+}
+
+#[test]
+fn stage_flag_parsing_validation_and_gating() {
+    use super::args::parse_stage;
+
+    assert_eq!(parse_stage("840x900"), Ok((840.0, 900.0)));
+    assert_eq!(parse_stage("400x300.5"), Ok((400.0, 300.5)));
+    assert_eq!(parse_stage(" 120 x 80 "), Ok((120.0, 80.0)));
+    for bad in ["0x900", "840x0", "-1x900", "NaNx900", "infx900", "840", "axb", "840x900x1", ""] {
+        let err = parse_stage(bad).unwrap_err();
+        assert!(err.contains("--stage is WxH, both above 0"), "{bad}: {err}");
+    }
+
+    let raw = vec_s(&["--playground", "Sheet/Pane", "--stage", "840x900", "--snap", "out.png"]);
+    let (off, extra_off) = Args::parse_process_argv(raw.clone(), false);
+    assert!(off.stage.is_none());
+    assert!(!off.headless());
+    assert_eq!(extra_off, raw, "release builds without tooling ignore --stage");
+
+    let (bare, extra) = Args::try_parse_from(vec_s(&["--playground", "--stage", "840x900"])).unwrap();
+    assert_eq!(bare.stage, Some((840.0, 900.0)));
+    assert!(!bare.headless());
+    assert!(extra.is_empty());
+
+    let (snap, _) = Args::try_parse_from(vec_s(&["--playground", "Sheet/Pane", "--stage", "840x900", "--scale", "2", "--snap", "out.png"])).unwrap();
+    assert_eq!(snap.stage, Some((840.0, 900.0)));
+    assert!(snap.headless());
+
+    let (reordered, _) = Args::try_parse_from(vec_s(&["--stage", "1340x1520", "--playground", "Sheet/Pane", "--stage-only", "--out", "frames"])).unwrap();
+    assert_eq!(reordered.stage, Some((1340.0, 1520.0)));
+    assert!(reordered.stage_only);
+
+    let (whole, _) = Args::try_parse_from(vec_s(&["--playground", "Sheet/Pane", "--stage", "840x900", "--whole-window", "--snap", "out.png"])).unwrap();
+    assert_eq!(whole.stage, Some((840.0, 900.0)));
+    assert!(whole.whole_window);
+
+    let (legacy, _) = Args::try_parse_from(vec_s(&["--playground", "Sheet/Pane", "--size", "1306x900", "--snap", "out.png"])).unwrap();
+    assert_eq!(legacy.size, Some((1306.0, 900.0)));
+    assert!(legacy.stage.is_none());
+
+    let missing_val = Args::try_parse_from(vec_s(&["--playground", "--stage"])).unwrap_err().message();
+    assert!(missing_val.contains("needs a value"), "{missing_val}");
+
+    let bad_val = Args::try_parse_from(vec_s(&["--playground", "--stage", "0x900"])).unwrap_err().message();
+    assert!(bad_val.contains("--stage is WxH"), "{bad_val}");
+
+    let no_pg = Args::try_parse_from(vec_s(&["--stage", "840x900", "--snap", "out.png"])).unwrap_err().message();
+    assert!(no_pg.contains("--stage needs --playground"), "{no_pg}");
+
+    let conflict = Args::try_parse_from(vec_s(&["--playground", "--size", "1306x900", "--stage", "840x900"])).unwrap_err().message();
+    assert!(conflict.contains("--stage conflicts with --size"), "{conflict}");
+
+    assert_eq!(
+        Args { stage: Some((840.0, 900.0)), ..Args::defaults() }.validate(),
+        Err("--stage needs --playground"),
+    );
+    assert_eq!(
+        Args { playground: Some(None), size: Some((1306.0, 900.0)), stage: Some((840.0, 900.0)), ..Args::defaults() }.validate(),
+        Err("--stage conflicts with --size"),
+    );
+    for bad in [(0.0, 100.0), (100.0, 0.0), (-1.0, 100.0), (100.0, -1.0), (f32::NAN, 100.0), (100.0, f32::INFINITY)] {
+        assert_eq!(
+            Args { playground: Some(None), stage: Some(bad), ..Args::defaults() }.validate(),
+            Err("--stage must be finite and above zero"),
+            "{bad:?}",
+        );
+    }
+}
+
+#[test]
+fn prefer_and_text_scale_flags_parse_sanitize_and_reject_invalid() {
+    use super::args::{PreferPrefs, parse_prefer, parse_text_scale};
+
+    assert!(HELP.contains("--prefer"));
+    assert!(HELP.contains("--text-scale"));
+
+    let empty = Args::defaults();
+    assert_eq!(empty.prefer, PreferPrefs::default());
+    assert_eq!(empty.text_scale, None);
+    assert!(!empty.headless());
+
+    let (parsed, extra) = Args::try_parse_from(vec_s(&[
+        "--prefer", "reduce-motion, increase-contrast",
+        "--text-scale", "1.3",
+    ])).unwrap();
+    assert!(extra.is_empty());
+    assert!(!parsed.headless());
+    assert_eq!(
+        parsed.prefer,
+        PreferPrefs { reduce_motion: Some(true), reduce_transparency: None, increase_contrast: Some(true) }
+    );
+    assert_eq!(parsed.text_scale, Some(1.3));
+
+    assert_eq!(
+        parse_prefer("reduce-motion,reduce-transparency,increase-contrast,reduce-motion").unwrap(),
+        PreferPrefs { reduce_motion: Some(true), reduce_transparency: Some(true), increase_contrast: Some(true) }
+    );
+    for bad in ["", "   ", ",", "reduce-motion,", ",reduce-motion", "reduce-motion,,increase-contrast", "unknown", "reduce_motion"] {
+        assert!(parse_prefer(bad).is_err(), "expected --prefer {bad:?} to fail");
+    }
+    assert!(Args::try_parse_from(vec_s(&["--prefer"])).unwrap_err().message().contains("needs a value"));
+    assert!(Args::try_parse_from(vec_s(&["--text-scale"])).unwrap_err().message().contains("needs a value"));
+
+    // Positive finite out-of-range scales clamp identically to platform::text_scale::sanitize.
+    assert_eq!(parse_text_scale("0.1"), Ok(0.25));
+    assert_eq!(parse_text_scale("1.3"), Ok(1.3));
+    assert_eq!(parse_text_scale("10.0"), Ok(5.0));
+    for bad in ["", "abc", "0", "-0.0", "-1.5", "NaN", "inf", "-inf", "1e40"] {
+        assert!(parse_text_scale(bad).is_err(), "expected --text-scale {bad:?} to fail");
+    }
+    for bad in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(
+            Args { text_scale: Some(bad), ..Args::defaults() }.validate(),
+            Err("--text-scale must be finite and above zero"),
+            "{bad:?}",
+        );
+    }
+
+    let raw = vec_s(&["--prefer", "reduce-motion", "--text-scale", "1.5", "--snap", "out.png"]);
+    let (off, extra_off) = Args::parse_process_argv(raw.clone(), false);
+    assert_eq!(off.prefer, PreferPrefs::default());
+    assert_eq!(off.text_scale, None);
+    assert_eq!(extra_off, raw);
+}
+
+#[test]
+fn plan_flag_parsing_validation_and_gating() {
+    assert!(HELP.contains("--plan"));
+
+    let (file_plan, extra) = Args::try_parse_from(vec_s(&["--plan", "gallery.json"])).unwrap();
+    assert!(extra.is_empty());
+    assert!(file_plan.headless());
+    assert_eq!(file_plan.plan, Some(PathBuf::from("gallery.json")));
+
+    let (stdin_plan, extra) = Args::try_parse_from(vec_s(&[
+        "--plan", "-", "--stage", "840x900", "--scale", "2", "--theme", "light",
+        "--prefer", "reduce-motion,increase-contrast", "--text-scale", "1.25",
+        "--at", "0.25", "--fps", "30", "--crop", "card", "--whole-window", "--settle",
+    ])).unwrap();
+    assert!(extra.is_empty());
+    assert!(stdin_plan.headless());
+    assert_eq!(stdin_plan.plan, Some(PathBuf::from("-")));
+    assert_eq!(stdin_plan.stage, Some((840.0, 900.0)));
+    assert_eq!(stdin_plan.crop_key.as_deref(), Some("card"));
+    assert!(stdin_plan.whole_window);
+    assert!(stdin_plan.settle);
+
+    // Release builds without tooling leave --plan untouched in extra_args.
+    let raw = vec_s(&["--plan", "gallery.json", "--app-arg"]);
+    let (off, extra_off) = Args::parse_process_argv(raw.clone(), false);
+    assert!(off.plan.is_none());
+    assert!(!off.headless());
+    assert_eq!(extra_off, raw);
+
+    assert!(Args::try_parse_from(vec_s(&["--plan"])).unwrap_err().message().contains("needs a value"));
+    assert_eq!(
+        Args { plan: Some(PathBuf::from("")), ..Args::defaults() }.validate(),
+        Err("--plan needs a non-empty file path or - for stdin"),
+    );
+
+    for bad in [
+        &["--plan", "p.json", "--playground", "Story"][..],
+        &["--plan", "p.json", "--variant", "1"][..],
+        &["--plan", "p.json", "--snap", "out.png"][..],
+        &["--plan", "p.json", "--out", "frames"][..],
+        &["--plan", "p.json", "--video", "out.mp4"][..],
+        &["--plan", "p.json", "--strip", "strip.png"][..],
+        &["--plan", "p.json", "--tree", "tree.json"][..],
+        &["--plan", "p.json", "--trace", "trace.jsonl"][..],
+        &["--plan", "p.json", "--html", "out.html"][..],
+        &["--plan", "p.json", "--desktop", "bg.png"][..],
+        &["--plan", "p.json", "--script", "s.json"][..],
+        &["--plan", "p.json", "--list-stories"][..],
+        &["--plan", "p.json", "--list-scenes"][..],
+        &["--plan", "p.json", "--list-windows"][..],
+        &["--plan", "p.json", "--first-pixels"][..],
+        &["--plan", "p.json", "--frames", "5"][..],
+        &["--plan", "p.json", "--duration", "1"][..],
+        &["--plan", "p.json", "--until-idle", "0.5"][..],
+        &["--plan", "p.json", "--max-duration", "2"][..],
+        &["--plan", "p.json", "--native"][..],
+        &["--plan", "p.json", "--realtime"][..],
+        &["--plan", "p.json", "--at", "-0.5"][..],
+        &["--plan", "p.json", "--at", "mark:start"][..],
+        &["--plan", "p.json", "--theme", "sepia"][..],
+        &["--plan", "p.json", "--size", "800x600", "--stage", "400x300"][..],
+        &["--plan", "p.json", "--inspect-socket", "rune.sock"][..],
+    ] {
+        assert!(Args::try_parse_from(vec_s(bad)).is_err(), "expected {bad:?} to fail validation");
+    }
 }

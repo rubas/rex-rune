@@ -348,6 +348,10 @@ fn the_filter_takes_a_key_or_a_name() {
             "Split down",
             "Split up",
             "Split best fit",
+            "Split workspace right",
+            "Split workspace down",
+            "Close workspace split",
+            "Equalize workspace splits",
             "Balance splits"
         ]
     );
@@ -791,6 +795,25 @@ fn find_only_bindings_do_not_hide_the_search_opener_or_its_command_hint() {
     assert_eq!(
         ws.shortcut_chords(actions::SEARCH, &Value::Null),
         caps(&[&["Ctrl", "Shift", "F"]])
+    );
+}
+
+/// Go to terminal runs only where the sidebar lists terminals by state, so a binding on its keys
+/// still runs everywhere else.
+#[test]
+fn go_to_terminal_hides_no_binding_that_runs_outside_the_list_by_state() {
+    let map = local(json!([
+        {"keys":"ctrl+k", "action":"client.terminal.goto", "args":{"index":1}}
+    ]));
+    let effective = actions::effective(&map, &[]);
+    let goto = effective
+        .iter()
+        .find(|b| b.binding.action == actions::GOTO_TERMINAL && b.binding.keys == ["ctrl+k"])
+        .expect("Go to terminal on Ctrl K");
+    assert!(
+        effective
+            .iter()
+            .any(|b| b.binding.action == "session.switch" && b.chords == goto.chords)
     );
 }
 

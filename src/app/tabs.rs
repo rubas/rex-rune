@@ -1,25 +1,107 @@
 //! Tab management: a tab's menu on its toolbar pill or its sidebar row, its place in its
 //! session's order, muting it on this client, closing the others, and its default title.
 //! Order and labels are the server's (`session.move_window`, `session.set_window_label`);
-//! mute is this client's alone.
+//! mute is this client's alone. Where the sidebar lists terminals by state, a tab also moves to
+//! its host's background session and back (`session.transfer_window`, as a drop sends it).
 use super::{
     activity::{default_title, tab_name},
     panel::{Entry, Form, Intent, PanelKind},
+    terminals::{BACKGROUND, in_background},
     theme::*,
     widgets::glyph,
     workspace::Workspace,
 };
 use rex_rune::{
-    connection::{DEFAULT_TAB_LABEL, HostCommand, HumanClose},
-    settings::MutedTab,
+    connection::{
+        DEFAULT_TAB_LABEL, HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION,
+    },
+    settings::MarkedTab,
 };
 use rexrs::api::session;
 use rune::{El, Tx, el, row, text};
 use serde_json::{Value, json};
 
-/// Muted tabs are remembered until they close; a server that is never visited again can't
-/// grow the list without end.
-const MUTED_LIMIT: usize = 256;
+/// Muted and highlighted tabs are remembered until they close; a server that is never visited
+/// again can't grow either list without end.
+const MARKED_LIMIT: usize = 256;
+
+/// Why a tab can't be highlighted: only the list by state shows it.
+pub const HIGHLIGHT_ELSEWHERE: &str = "Only with tabs by state";
+
+/// Whether `marks` holds `window` on the host at `endpoint`.
+fn marked(marks: &[MarkedTab], endpoint: &str, window: &str) -> bool {
+    marks
+        .iter()
+        .any(|m| m.window == window && m.endpoint == endpoint)
+}
+
+/// Add `target` to `marks` or take it out, keeping each host's newest [`MARKED_LIMIT`].
+fn set_mark(marks: &mut Vec<MarkedTab>, endpoint: &str, target: &TabTarget, on: bool) {
+    marks.retain(|m| !(m.endpoint == endpoint && m.window == target.window));
+    if !on {
+        return;
+    }
+    marks.push(MarkedTab {
+        endpoint: endpoint.to_owned(),
+        session: target.session.clone(),
+        window: target.window.clone(),
+    });
+    let mut extra = marks
+        .iter()
+        .filter(|m| m.endpoint == endpoint)
+        .count()
+        .saturating_sub(MARKED_LIMIT);
+    marks.retain(|m| {
+        if extra > 0 && m.endpoint == endpoint {
+            extra -= 1;
+            false
+        } else {
+            true
+        }
+    });
+}
+
+/// Forget the marks of host `endpoint`'s tabs that closed, and of hosts that were removed.
+/// A tab closed when no loaded layout lists it and its session's layout is loaded, or the
+/// connected host no longer lists its session; offline, the host's list says nothing about
+/// what ended. A tab that moved to another session keeps its mark there, and one in
+/// `moving` keeps it until the destination's layout lists it. Returns whether `marks` changed.
+fn forget_closed(
+    marks: &mut Vec<MarkedTab>,
+    hosts: &[rex_rune::settings::Host],
+    endpoint: &str,
+    model: &rex_rune::connection::HostModel,
+    moving: impl Fn(&str) -> bool,
+) -> bool {
+    let mut changed = false;
+    marks.retain_mut(|m| {
+        if !hosts.iter().any(|h| h.endpoint == m.endpoint) {
+            changed = true;
+            return false;
+        }
+        if m.endpoint != endpoint || moving(&m.window) {
+            return true;
+        }
+        let listed = model.views.iter().find_map(|(session, view)| {
+            view.windows
+                .iter()
+                .any(|w| w.window_id.as_ref() == Some(&m.window))
+                .then_some(session)
+        });
+        if let Some(session) = listed {
+            if *session != m.session {
+                m.session = session.clone();
+                changed = true;
+            }
+            return true;
+        }
+        let closed = model.views.contains_key(&m.session);
+        let ended = model.connected && !model.sessions.iter().any(|s| s.session_id == m.session);
+        changed |= closed || ended;
+        !closed && !ended
+    });
+    changed
+}
 
 /// The tab a tab menu, its rename form or its close confirmations act on: any host's and any
 /// session's, not only the one on screen, so every request names it explicitly.
@@ -37,12 +119,20 @@ pub enum TabAction {
     Rename,
     /// Mute, or unmute a muted tab.
     Mute,
+    Pin,
+    /// A new workspace slot beside the focused one, showing this tab.
+    OpenInSplitRight,
+    OpenInSplitDown,
     /// One place toward the start of the session's tab order.
     MoveLeft,
     /// One place toward its end.
     MoveRight,
     /// A new tab in the target's session.
     New,
+    /// To its host's background session, which this creates when the host has none.
+    ToBackground,
+    /// Out of the background session, to the one last in front on its host.
+    MoveBack,
     CloseOthers,
     Close,
 }
@@ -90,7 +180,7 @@ pub fn target_ring(window: &str, radius: f32) -> El {
 }
 
 impl Workspace {
-    fn tab_window(&self, target: &TabTarget) -> Option<&session::Window> {
+    pub(super) fn tab_window(&self, target: &TabTarget) -> Option<&session::Window> {
         let view = self
             .hosts
             .get(target.host)?
@@ -156,20 +246,26 @@ impl Workspace {
         self.current_tab(self.model().window()?.window_id.as_deref()?)
     }
 
-    /// The tab on screen and its place in the order, so the toolbar reveals it again after
-    /// it moves.
+    /// The toolbar element of the tab on screen (its pill or its pin) and its place in the
+    /// order, so the toolbar reveals it again after it moves.
     pub fn active_tab_place(&self) -> Option<(String, usize)> {
         let model = self.model();
         let view = model.view()?;
-        let id = model
-            .active_window_id(model.selected.as_deref()?)?
-            .to_owned();
+        let session = model.selected.as_deref()?;
+        let id = if self.slots.in_workspace() {
+            model.window()?.window_id.clone()?
+        } else {
+            model.active_window_id(session)?.to_owned()
+        };
+        if let Some(position) = self.shown_pin_index(self.active, session, &id) {
+            return Some((format!("pinned-tab:{position}"), position));
+        }
         let place = view
             .windows
             .iter()
             .position(|w| w.window_id.as_ref() == Some(&id))
             .unwrap_or(0);
-        Some((id, place))
+        Some((format!("tab:{id}"), place))
     }
 
     /// Next tab (`direction` 1) or previous tab (-1) in the session on screen, stopping at the
@@ -265,11 +361,31 @@ impl Workspace {
 
     /// Whether this client keeps `window` on host `host` quiet.
     pub fn tab_muted(&self, host: usize, window: &str) -> bool {
-        let endpoint = &self.settings.hosts[host].endpoint;
-        self.settings
-            .muted_tabs
-            .iter()
-            .any(|m| m.window == window && m.endpoint == *endpoint)
+        marked(
+            &self.settings.muted_tabs,
+            &self.settings.hosts[host].endpoint,
+            window,
+        )
+    }
+
+    /// Whether this client highlights `window` on host `host` in the list by state.
+    pub fn tab_highlighted(&self, host: usize, window: &str) -> bool {
+        marked(
+            &self.settings.highlighted_tabs,
+            &self.settings.hosts[host].endpoint,
+            window,
+        )
+    }
+
+    /// Highlight a tab on this client or stop, and remember it. Returns whether it changed.
+    pub fn set_tab_highlighted(&mut self, target: &TabTarget, on: bool) -> bool {
+        if self.tab_highlighted(target.host, &target.window) == on {
+            return false;
+        }
+        let endpoint = self.settings.hosts[target.host].endpoint.clone();
+        set_mark(&mut self.settings.highlighted_tabs, &endpoint, target, on);
+        self.save();
+        true
     }
 
     /// Whether `window` shows its activity word and progress bar: Show activity in tabs is
@@ -286,33 +402,7 @@ impl Workspace {
             return false;
         }
         let endpoint = self.settings.hosts[target.host].endpoint.clone();
-        self.settings
-            .muted_tabs
-            .retain(|m| !(m.endpoint == endpoint && m.window == target.window));
-        if muted {
-            self.settings.muted_tabs.push(MutedTab {
-                endpoint: endpoint.clone(),
-                session: target.session.clone(),
-                window: target.window.clone(),
-            });
-            let mut extra = self
-                .settings
-                .muted_tabs
-                .iter()
-                .filter(|m| m.endpoint == endpoint)
-                .count()
-                .saturating_sub(MUTED_LIMIT);
-            if extra > 0 {
-                self.settings.muted_tabs.retain(|m| {
-                    if extra > 0 && m.endpoint == endpoint {
-                        extra -= 1;
-                        false
-                    } else {
-                        true
-                    }
-                });
-            }
-        }
+        set_mark(&mut self.settings.muted_tabs, &endpoint, target, muted);
         let host_id = self.hosts[target.host].id;
         let key = (host_id, target.window.clone());
         self.unseen_done.remove(&key);
@@ -328,33 +418,41 @@ impl Workspace {
         true
     }
 
-    /// After host `index` changed: forget muted tabs that closed (their session's view is
-    /// loaded and no longer lists them), whose session ended (the host is connected and no
-    /// longer lists it) or whose host was removed, and leave a panel whose tab closed.
+    /// After host `index` changed: forget the muted and highlighted tabs that closed
+    /// ([`forget_closed`]), and leave a panel whose tab closed.
     pub(super) fn sync_tabs(&mut self, index: usize, tx: &mut Tx) {
-        if !self.settings.muted_tabs.is_empty() {
-            let hosts = &self.settings.hosts;
-            let endpoint = &hosts[index].endpoint;
-            let model = &self.hosts[index].model;
-            // A host is connected only once it has listed its sessions; offline, its list
-            // says nothing about what ended.
-            let listed = model.connected;
-            let before = self.settings.muted_tabs.len();
-            self.settings.muted_tabs.retain(|m| {
-                let here = m.endpoint == *endpoint;
-                let closed = here
-                    && model.views.get(&m.session).is_some_and(|v| {
-                        !v.windows
-                            .iter()
-                            .any(|w| w.window_id.as_ref() == Some(&m.window))
-                    });
-                let ended =
-                    here && listed && !model.sessions.iter().any(|s| s.session_id == m.session);
-                !closed && !ended && hosts.iter().any(|h| h.endpoint == m.endpoint)
-            });
-            if self.settings.muted_tabs.len() != before {
-                self.save();
-            }
+        let id = self.hosts[index].id;
+        let model = &self.hosts[index].model;
+        // Arrived: another session than the one it left lists it.
+        let arrived = |window: &str, from: &str| {
+            model.views.iter().any(|(session, v)| {
+                session != from
+                    && v.windows
+                        .iter()
+                        .any(|w| w.window_id.as_deref() == Some(window))
+            })
+        };
+        self.moving_tabs
+            .retain(|(host, window), from| *host != id || !arrived(window, from));
+        let moving = |window: &str| self.moving_tabs.contains_key(&(id, window.to_owned()));
+        let hosts = &self.settings.hosts;
+        let endpoint = &hosts[index].endpoint;
+        let muted = forget_closed(
+            &mut self.settings.muted_tabs,
+            hosts,
+            endpoint,
+            model,
+            moving,
+        );
+        let highlighted = forget_closed(
+            &mut self.settings.highlighted_tabs,
+            hosts,
+            endpoint,
+            model,
+            moving,
+        );
+        if muted || highlighted {
+            self.save();
         }
         if self
             .panel
@@ -367,41 +465,83 @@ impl Workspace {
         }
     }
 
-    /// A tab's menu: Rename and Mute; Move left and right within its session, disabled at the
-    /// ends; New tab; then Close other tabs and Close, last. Mute is local, so it stays
-    /// available on an offline host.
+    /// A tab's menu: Rename and Mute; with multi-server workspaces on, Pin and Open in split
+    /// right or down; Move left and right within its session, disabled at the ends, and where
+    /// the sidebar lists terminals by state, Move to Background or Move back; New tab; then
+    /// Close other tabs and Close, last. Mute is local, so it stays available on an offline
+    /// host.
     pub fn tab_entries(&self, target: &TabTarget) -> Vec<Entry> {
         let connected = self.hosts[target.host].model.connected;
         let (place, count) = self
             .tab_order(target)
             .map_or((0, 0), |(place, order)| (place, order.len()));
         // The menu is the tab's own, so its rows needn't say "tab" to fit their shortcuts.
-        let (left, right) = if self.sidebar_tabs() {
+        let (left, right) = if self.tabs_in_order_down_the_sidebar() {
             ("Move up", "Move down")
         } else {
             ("Move left", "Move right")
         };
         let mut entries = Vec::new();
-        // Groups, safest first: the tab itself, its place, a new one, then what ends tabs.
-        for (label, action, enabled, section) in [
+        // Groups, safest first: the tab itself, where else it can show, its place, a new
+        // one, then what ends tabs.
+        let mut rows = vec![
             ("Rename tab…", TabAction::Rename, connected, 0),
             (self.mute_label(target), TabAction::Mute, count > 0, 0),
-            (left, TabAction::MoveLeft, connected && place > 0, 1),
+        ];
+        let multi = self.multi_server_enabled();
+        if multi {
+            let open = connected && self.slots.can_split();
+            rows.extend([
+                (self.pin_label(target), TabAction::Pin, count > 0, 0),
+                ("Open in split right", TabAction::OpenInSplitRight, open, 1),
+                ("Open in split down", TabAction::OpenInSplitDown, open, 1),
+            ]);
+        }
+        let after = u8::from(multi);
+        rows.extend([
+            (left, TabAction::MoveLeft, connected && place > 0, 1 + after),
             (
                 right,
                 TabAction::MoveRight,
                 connected && place + 1 < count,
-                1,
+                1 + after,
             ),
-            ("New tab", TabAction::New, connected, 2),
+        ]);
+        // After the moves within its session.
+        if self.terminal_list() {
+            let model = &self.hosts[target.host].model;
+            let transfer = connected
+                && model
+                    .protocol
+                    .api_revision_at_least(TRANSFER_WINDOW_MIN_API_REVISION);
+            rows.push(if in_background(model, &target.session) {
+                let back = self.return_session(target.host).is_some();
+                (
+                    "Move back",
+                    TabAction::MoveBack,
+                    transfer && back,
+                    1 + after,
+                )
+            } else {
+                (
+                    "Move to Background",
+                    TabAction::ToBackground,
+                    transfer,
+                    1 + after,
+                )
+            });
+        }
+        rows.extend([
+            ("New tab", TabAction::New, connected, 2 + after),
             (
                 "Close other tabs…",
                 TabAction::CloseOthers,
                 connected && count > 1,
-                3,
+                3 + after,
             ),
-            ("Close tab…", TabAction::Close, connected, 3),
-        ] {
+            ("Close tab…", TabAction::Close, connected, 3 + after),
+        ]);
+        for (label, action, enabled, section) in rows {
             // On screen, New tab is the toolbar's: it starts in the focused pane's directory.
             let intent = if action == TabAction::New && self.tab_on_screen(target) {
                 Intent::NewWindow
@@ -412,6 +552,22 @@ impl Workspace {
             entry.enabled = enabled && count > 0;
             entry.danger = matches!(action, TabAction::CloseOthers | TabAction::Close);
             entries.push(entry);
+            if multi && action == TabAction::OpenInSplitDown {
+                let visit = super::navigation::Visit {
+                    host: self.hosts[target.host].id,
+                    session: target.session.clone(),
+                    window: Some(target.window.clone()),
+                };
+                let mut add = Entry::new(
+                    "Add to workspace…",
+                    "",
+                    "",
+                    Intent::AddToWorkspaceMenu(visit),
+                )
+                .in_section(1);
+                add.enabled = connected && count > 0;
+                entries.push(add);
+            }
         }
         entries
     }
@@ -445,6 +601,10 @@ impl Workspace {
         )
     }
 
+    fn tabs_in_order_down_the_sidebar(&self) -> bool {
+        self.sidebar_tabs() && !self.terminal_list()
+    }
+
     fn mute_label(&self, target: &TabTarget) -> &'static str {
         if self.tab_muted(target.host, &target.window) {
             "Unmute tab"
@@ -454,9 +614,10 @@ impl Workspace {
     }
 
     /// Commands' names for the moves: tabs run left to right in the toolbar and top to
-    /// bottom in the sidebar.
+    /// bottom in the sidebar. A list by state keeps its own order, so there a move is the
+    /// toolbar's.
     fn move_labels(&self) -> (&'static str, &'static str) {
-        if self.sidebar_tabs() {
+        if self.tabs_in_order_down_the_sidebar() {
             ("Move tab up", "Move tab down")
         } else {
             ("Move tab left", "Move tab right")
@@ -487,6 +648,75 @@ impl Workspace {
         if let Some(first) = self.entries().iter().position(|e| e.enabled) {
             self.panel.as_mut().unwrap().selected = first;
         }
+    }
+
+    /// Where Move back takes a tab of the background session: the session last selected on its
+    /// host, else its first session that isn't a background one.
+    pub fn return_session(&self, host: usize) -> Option<&str> {
+        let model = &self.hosts[host].model;
+        let usable = |id: &str| {
+            model
+                .sessions
+                .iter()
+                .any(|s| s.session_id == id && s.label != BACKGROUND)
+        };
+        self.last_sessions
+            .get(&self.settings.hosts[host].endpoint)
+            .map(String::as_str)
+            .filter(|id| usable(id))
+            .or_else(|| {
+                model
+                    .sessions
+                    .iter()
+                    .find(|s| s.label != BACKGROUND)
+                    .map(|s| s.session_id.as_str())
+            })
+    }
+
+    /// Move to Background and Move back send the transfer a drop onto another session sends.
+    /// The host's worker picks the background session, or makes one for the tab.
+    /// A terminal on screen that moves leaves the screen to the row after it, as its close
+    /// would, before its host moves it: in By state its old place is gone, and the
+    /// destination's layout can arrive after the source's.
+    fn transfer_tab(&mut self, target: &TabTarget, action: TabAction, tx: &mut Tx) {
+        let epoch = self.hosts[target.host].model.connection_epoch;
+        let command = if action == TabAction::MoveBack {
+            let Some(to) = self.return_session(target.host) else {
+                return;
+            };
+            HostCommand::LayoutDrop {
+                epoch,
+                operation: LayoutDrop::TransferWindow(session::TransferWindow::new(
+                    &target.session,
+                    &target.window,
+                    to,
+                )),
+            }
+        } else {
+            HostCommand::TransferToLabelledSession {
+                epoch,
+                session: target.session.clone(),
+                window: target.window.clone(),
+                label: BACKGROUND.into(),
+            }
+        };
+        self.moving_tabs.insert(
+            (self.hosts[target.host].id, target.window.clone()),
+            target.session.clone(),
+        );
+        let row = super::terminal_list::Row {
+            host: self.hosts[target.host].id,
+            session: target.session.clone(),
+            window: target.window.clone(),
+        };
+        // Only the terminal on screen hands the screen on; another workspace slot's stays.
+        if self.row_on_screen().as_ref() == Some(&row)
+            && let Some(next) = self.row_after(&row)
+            && let Some(index) = self.host_index(next.host)
+        {
+            self.select_window(index, next.session, next.window, tx);
+        }
+        self.send(target.host, command);
     }
 
     /// Every tab request names its own host and session, never the ones on screen.
@@ -544,14 +774,31 @@ impl Workspace {
                 );
                 // The name the tab has now is what a person renames, so it starts selected:
                 // typing replaces it, and clicking into the field still places a caret.
+                let highlight = self.tab_highlighted(target.host, &target.window);
                 let panel = self.panel.as_mut().unwrap();
                 let end = panel.inputs[0].text.len();
                 panel.inputs[0].set_selection(0, end);
+                panel.highlight = highlight;
+                panel.tab_name = name;
                 panel.tab = Some(target);
             }
             TabAction::Mute => {
                 let muted = !self.tab_muted(target.host, &target.window);
                 self.set_tab_muted(&target, muted);
+            }
+            TabAction::Pin => self.toggle_pin(&target),
+            TabAction::OpenInSplitRight | TabAction::OpenInSplitDown => {
+                let axis = if action == TabAction::OpenInSplitRight {
+                    rex_rune::slots::SplitAxis::Horizontal
+                } else {
+                    rex_rune::slots::SplitAxis::Vertical
+                };
+                let visit = super::navigation::Visit {
+                    host: self.hosts[target.host].id,
+                    session: target.session.clone(),
+                    window: Some(target.window.clone()),
+                };
+                self.open_in_split(visit, axis, tx);
             }
             TabAction::MoveLeft | TabAction::MoveRight => {
                 let before = match action {
@@ -567,6 +814,7 @@ impl Workspace {
                 }
                 self.tab_request(&target, "session.move_window", payload);
             }
+            TabAction::ToBackground | TabAction::MoveBack => self.transfer_tab(&target, action, tx),
             TabAction::New => {
                 let from = self
                     .tab_window(&target)

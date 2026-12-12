@@ -1,20 +1,30 @@
 //! Pointer-only rearrangement. Cues are local; order and geometry are always Rex's.
 //! Sessions reorder from the sidebar and from the switcher with the same request.
+//! With multi-server workspaces on, a sidebar session or tab, or a toolbar tab, carried past
+//! its own list onto the window's canvas goes into a workspace instead: that is local only and
+//! sends nothing to any server.
 use super::{
+    navigation::Visit,
     panel::PanelKind,
-    theme::{STILL, accent, rgb},
+    theme::{CARD_RADIUS, STILL, accent, drop_cue_border, ink, medium, popover, rgb},
     workspace::{HostId, Workspace},
 };
 use rex_rune::{
     connection::{HostCommand, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION},
     layout,
+    slots::{Direction, DropZone, SlotId, drop_zone, half_toward},
 };
 use rexrs::api::session;
-use rune::{El, Live, Phase, PointerButton, Tx, el};
+use rune::{El, Live, Phase, PointerButton, Tx, el, row, text};
 use std::{cell::RefCell, collections::HashMap};
 
 const SLOP: f32 = 4.;
 pub(super) const DIM: f32 = 0.55;
+/// Along the canvas's left and top edges, beside the sidebar and under the toolbar, where a
+/// row carried just past its own list reorders nothing and drops nothing either.
+const DEAD_STRIP: f32 = 24.;
+/// A drop zone narrower than this names itself to assistive technology only.
+const LABEL_ROOM: f32 = 96.;
 type Rect = [f32; 4];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,6 +70,37 @@ impl Item {
 enum Measure {
     Item(Item),
     Rail(Rail),
+    /// The pane area.
+    Canvas,
+    /// A workspace slot's card.
+    Slot(SlotId),
+}
+
+/// Where a drop on the canvas puts the carried session or tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DropTarget {
+    /// Into an empty workspace or a slot with nothing in it.
+    Fill(SlotId),
+    /// In a new slot on this side of a slot.
+    Split(SlotId, Direction),
+    /// In place of what a slot shows.
+    Replace(SlotId),
+    /// A slot already shows it: that slot is focused.
+    Focus(SlotId),
+    /// From one server's view: a new workspace with it on this side.
+    NewWorkspace(Direction),
+}
+
+impl DropTarget {
+    pub(super) fn label(self) -> String {
+        match self {
+            Self::Fill(_) => "Add to workspace".to_owned(),
+            Self::Split(_, way) => format!("Split {}", way.word()),
+            Self::Replace(_) => "Replace".to_owned(),
+            Self::Focus(_) => "Already in this workspace".to_owned(),
+            Self::NewWorkspace(way) => format!("New workspace, split {}", way.word()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -84,9 +125,20 @@ pub(super) struct Gesture {
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Cue {
-    Insert { before: Option<String>, bar: Rect },
-    Transfer { host: HostId, session: String },
+    Insert {
+        before: Option<String>,
+        bar: Rect,
+    },
+    Transfer {
+        host: HostId,
+        session: String,
+    },
     Swap(String),
+    /// A drop on the canvas, and the part of it that is lit.
+    Canvas {
+        target: DropTarget,
+        zone: Rect,
+    },
 }
 
 impl State {
@@ -105,6 +157,14 @@ impl State {
 
     pub(super) fn measure_item(&self, e: El, item: Item) -> El {
         self.measure(e, Measure::Item(item))
+    }
+
+    pub(super) fn measure_canvas(&self, e: El) -> El {
+        self.measure(e, Measure::Canvas)
+    }
+
+    pub(super) fn measure_slot(&self, e: El, id: SlotId) -> El {
+        self.measure(e, Measure::Slot(id))
     }
 
     pub(super) fn finish_view(&self) {
@@ -173,6 +233,48 @@ impl State {
                 .fill(rgb(accent()))
                 .inert()
                 .motion(STILL),
+        )
+    }
+}
+
+impl State {
+    /// The lit drop zone on the canvas, with what a release there does.
+    pub(super) fn drop_cue(&self, scale: f32) -> Option<El> {
+        let Some(Cue::Canvas { target, zone }) = self.cue else {
+            return None;
+        };
+        let [x, y, w, h] = zone.map(|v| v / scale);
+        let label = target.label();
+        Some(
+            el().key("workspace-drop-zone")
+                .label(label.clone())
+                .absolute(x, y)
+                .size(w, h)
+                .center()
+                .radius(CARD_RADIUS)
+                .continuous_corners()
+                .fill(rgb(accent()).alpha(0.12))
+                .border(2., rgb(drop_cue_border()))
+                .inert()
+                .motion(STILL)
+                .children((w >= LABEL_ROOM).then(|| {
+                    row()
+                        .key("workspace-drop-label")
+                        .h(24.)
+                        .px(10.)
+                        .center_y()
+                        .radius(12.)
+                        .fill(rgb(popover()))
+                        .inert()
+                        .motion(STILL)
+                        .child(
+                            text(label)
+                                .font(medium(11.5))
+                                .color(rgb(ink()))
+                                .truncate()
+                                .max_w((w - 24.).max(0.)),
+                        )
+                })),
         )
     }
 }
@@ -289,7 +391,9 @@ impl Workspace {
         if !model.connected || g.epoch != model.connection_epoch {
             return None;
         }
-        let sidebar = self.sidebar.is_open() && !self.settings.hosts[host].collapsed;
+        let sidebar = self.sidebar.is_open()
+            && !self.settings.hosts[host].collapsed
+            && self.host_visible_in_sidebar(host);
         let session_exists = |id: &str| model.sessions.iter().any(|s| s.session_id == id);
         let valid =
             match &g.item {
@@ -326,7 +430,94 @@ impl Workspace {
         valid.then_some(host)
     }
 
+    /// Reordering and transfers within the lists first; past them, the canvas.
     fn destination(&self, g: &Gesture, host: usize, point: [f32; 2]) -> Option<Cue> {
+        self.rail_destination(g, host, point)
+            .or_else(|| self.canvas_destination(g, point))
+    }
+
+    /// What a session or tab carried onto the canvas would do there: none over the dead
+    /// strips, a gap between slots, or where it is already on screen in one server's view.
+    fn canvas_destination(&self, g: &Gesture, point: [f32; 2]) -> Option<Cue> {
+        if !self.multi_server_enabled() {
+            return None;
+        }
+        let visit = match &g.item {
+            Item::Session(host, session) => Visit {
+                host: *host,
+                session: session.clone(),
+                window: None,
+            },
+            Item::Tab(Rail::Sidebar | Rail::Toolbar, host, session, window) => Visit {
+                host: *host,
+                session: session.clone(),
+                window: Some(window.clone()),
+            },
+            _ => return None,
+        };
+        let state = &self.rearrange;
+        let scale = self.ui_scale();
+        let canvas = state.rect(Measure::Canvas)?;
+        let dead = DEAD_STRIP * scale;
+        // A toolbar that floats over the canvas (shown on hover or revealed) is not canvas.
+        let top = canvas[1].max(super::toolbar_reveal::shown_height(self) * scale);
+        if !contains(canvas, point) || point[0] < canvas[0] + dead || point[1] < top + dead {
+            return None;
+        }
+        let visit = self.resolve_visit(&visit);
+        let (target, zone) = if !self.slots.in_workspace() {
+            if self.server_visit().map(|v| self.resolve_visit(&v)) == Some(visit) {
+                return None;
+            }
+            match drop_zone(canvas, point, scale, true)? {
+                DropZone::Edge(way) => (DropTarget::NewWorkspace(way), half_toward(canvas, way)),
+                DropZone::Center => return None,
+            }
+        } else if self.slots.is_empty_canvas() {
+            (DropTarget::Fill(self.slots.focused), canvas)
+        } else {
+            // The slot under the pointer first: a gap between slots is no drop, even for a
+            // tab another slot shows.
+            let (slot, rect) = self.slots.leaves.iter().find_map(|slot| {
+                state
+                    .rect(Measure::Slot(slot.id))
+                    .filter(|r| contains(*r, point))
+                    .map(|r| (slot, r))
+            })?;
+            if let Some(shown) = self
+                .slots
+                .leaves
+                .iter()
+                .find(|slot| self.slot_visit(slot.id).as_ref() == Some(&visit))
+            {
+                let zone = state.rect(Measure::Slot(shown.id)).unwrap_or(rect);
+                (DropTarget::Focus(shown.id), zone)
+            } else if slot.session.is_none() {
+                (DropTarget::Fill(slot.id), rect)
+            } else {
+                match drop_zone(rect, point, scale, self.slots.can_split())? {
+                    DropZone::Edge(way) => {
+                        (DropTarget::Split(slot.id, way), half_toward(rect, way))
+                    }
+                    DropZone::Center => (DropTarget::Replace(slot.id), rect),
+                }
+            }
+        };
+        Some(Cue::Canvas { target, zone })
+    }
+
+    /// A drop on the canvas: into, beside or in place of a slot, or a new workspace. Nothing
+    /// goes to any server.
+    fn drop_on_canvas(&mut self, visit: Visit, target: DropTarget, tx: &mut Tx) {
+        match target {
+            DropTarget::Focus(slot) => self.focus_slot(slot, tx),
+            DropTarget::Fill(slot) | DropTarget::Replace(slot) => self.choose_slot(slot, visit, tx),
+            DropTarget::Split(slot, way) => self.open_beside(visit, way, Some(slot), tx),
+            DropTarget::NewWorkspace(way) => self.open_beside(visit, way, None, tx),
+        }
+    }
+
+    fn rail_destination(&self, g: &Gesture, host: usize, point: [f32; 2]) -> Option<Cue> {
         let state = &self.rearrange;
         let model = &self.hosts[host].model;
         let host_id = g.item.host();
@@ -334,6 +525,7 @@ impl Workspace {
         let sidebar = state.rect(Measure::Rail(Rail::Sidebar)).filter(|_| {
             self.sidebar.is_open()
                 && !self.settings.hosts[host].collapsed
+                && self.host_visible_in_sidebar(host)
                 && point[1] >= super::toolbar_reveal::shown_height(self) * scale
         });
         match &g.item {
@@ -359,12 +551,13 @@ impl Workspace {
                     Rail::Sidebar => sidebar?,
                     Rail::Switcher => return None,
                 };
-                let rows = model
-                    .views
-                    .get(session)?
-                    .windows
+                let windows = &model.views.get(session)?.windows;
+                let rows = windows
                     .iter()
                     .filter_map(|w| w.window_id.as_deref())
+                    .filter(|id| {
+                        *rail != Rail::Toolbar || self.shown_pin_index(host, session, id).is_none()
+                    })
                     .map(|id| {
                         Some((
                             id,
@@ -377,7 +570,22 @@ impl Workspace {
                         ))
                     })
                     .collect::<Option<Vec<_>>>()?;
-                insertion(&rows, id, *rail, clip, point, scale, None)
+                let mut cue = insertion(&rows, id, *rail, clip, point, scale, None)?;
+                if *rail == Rail::Toolbar
+                    && let Cue::Insert { before, .. } = &mut cue
+                    && before.is_none()
+                    && let Some((last, _)) = rows.last()
+                {
+                    // Dropping after the last regular pill is still before any trailing
+                    // pinned tabs in server order.
+                    *before = windows
+                        .iter()
+                        .filter_map(|w| w.window_id.as_deref())
+                        .skip_while(|window| window != last)
+                        .nth(1)
+                        .map(str::to_owned);
+                }
+                Some(cue)
             }
             Item::Session(_, id) => {
                 let rows = model
@@ -492,7 +700,7 @@ impl Workspace {
         true
     }
 
-    fn finish_rearrange(&mut self, point: [f32; 2]) {
+    fn finish_rearrange(&mut self, point: [f32; 2], tx: &mut Tx) {
         self.rearrange.cue = None;
         let Some(g) = self.rearrange.gesture.take().filter(|g| g.point.is_some()) else {
             return;
@@ -503,6 +711,23 @@ impl Workspace {
         let Some(target) = self.destination(&g, host, point) else {
             return;
         };
+        if let Cue::Canvas { target, .. } = target {
+            let visit = match g.item {
+                Item::Session(host, session) => Visit {
+                    host,
+                    session,
+                    window: None,
+                },
+                Item::Tab(_, host, session, window) => Visit {
+                    host,
+                    session,
+                    window: Some(window),
+                },
+                _ => return,
+            };
+            self.drop_on_canvas(visit, target, tx);
+            return;
+        }
         let operation = match (g.item, target) {
             (Item::Tab(_, _, session, id), Cue::Insert { before, .. }) => {
                 let mut p = session::MoveWindow::new(session, id);
@@ -510,6 +735,8 @@ impl Workspace {
                 LayoutDrop::MoveWindow(p)
             }
             (Item::Tab(_, _, session, id), Cue::Transfer { session: to, .. }) => {
+                self.moving_tabs
+                    .insert((self.hosts[host].id, id.clone()), session.clone());
                 LayoutDrop::TransferWindow(session::TransferWindow::new(session, id, to))
             }
             (Item::Session(_, id) | Item::Switcher(_, id), Cue::Insert { before, .. }) => {
@@ -602,7 +829,7 @@ pub(super) fn attach(e: El, item: Item) -> El {
                 if d.cancelled() || s.rearrange.left_window(tx) {
                     s.cancel_rearrange();
                 } else {
-                    s.finish_rearrange(d.window_point());
+                    s.finish_rearrange(d.window_point(), tx);
                 }
                 if was_armed {
                     if switcher {

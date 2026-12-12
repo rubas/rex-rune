@@ -7,9 +7,12 @@ pub(crate) mod cpu_canvas;
 pub(crate) mod draw_mode;
 pub(crate) mod gpu_recovery;
 pub(crate) mod handover_machine;
+pub(crate) mod in_canvas;
 pub(crate) mod islands;
 pub(crate) mod platform_events;
+pub(crate) mod pointer_telemetry;
 pub(crate) mod startup;
+pub(crate) mod viewport_keyboard;
 
 #[allow(unused_imports)]
 pub(crate) use startup::{
@@ -558,6 +561,73 @@ pub(crate) fn web_touch_hold_policy(live_contextmenu: bool) -> crate::runtime::T
     } else {
         crate::runtime::TouchHoldPolicy::ConfirmingTimer
     }
+}
+
+fn is_desktop_autoscroll_platform_token(lower: &str) -> bool {
+    lower.starts_with("win")
+        || lower.contains("windows")
+        || lower.contains("linux")
+        || lower.contains("chrome os")
+        || lower.contains("chromeos")
+        || lower.contains("chromium os")
+        || lower.contains("cros")
+}
+
+fn is_disallowed_autoscroll_token(lower: &str) -> bool {
+    lower.contains("android")
+        || lower.contains("iphone")
+        || lower.contains("ipad")
+        || lower.contains("ipod")
+        || lower.contains("windows phone")
+        || lower.contains("wince")
+}
+
+/// Whether middle-click autoscroll should be enabled for a browser host described by
+/// `navigator.userAgentData.platform`, `navigator.platform`, `navigator.userAgent`, and
+/// `navigator.userAgentData.mobile`.
+///
+/// Enabled on desktop Windows, Linux, and ChromeOS; disabled on macOS, iOS/iPadOS, Android,
+/// mobile user agents, and unknown platforms. Prefers `uad_platform` when non-empty and not
+/// `"Unknown"`.
+pub(crate) fn web_autoscroll_enabled(
+    uad_platform: &str,
+    platform: &str,
+    user_agent: &str,
+    mobile: bool,
+) -> bool {
+    if mobile {
+        return false;
+    }
+    let uad = uad_platform.trim().to_ascii_lowercase();
+    if !uad.is_empty() && uad != "unknown" {
+        if is_disallowed_autoscroll_token(&uad) || uad.contains("mac") || uad.contains("ios") {
+            return false;
+        }
+        return is_desktop_autoscroll_platform_token(&uad);
+    }
+    let plat = platform.trim().to_ascii_lowercase();
+    let ua = user_agent.trim().to_ascii_lowercase();
+    if is_disallowed_autoscroll_token(&plat) || is_disallowed_autoscroll_token(&ua) {
+        return false;
+    }
+    if plat.contains("mac") || plat.contains("ios") || ua.contains("macintosh") || ua.contains("mac os") {
+        return false;
+    }
+    if !plat.is_empty() {
+        return is_desktop_autoscroll_platform_token(&plat);
+    }
+    ua.contains("windows") || ua.contains("cros") || ua.contains("chromeos") || ua.contains("linux")
+}
+
+/// Decodes the `\x1f`-delimited hint produced by `bridge.js::navigatorPlatformHint` and returns
+/// [`web_autoscroll_enabled`].
+pub(crate) fn web_autoscroll_enabled_from_hint(hint: &str) -> bool {
+    let mut parts = hint.split('\x1f');
+    let uad = parts.next().unwrap_or("");
+    let plat = parts.next().unwrap_or("");
+    let ua = parts.next().unwrap_or("");
+    let mobile = parts.next().unwrap_or("") == "1";
+    web_autoscroll_enabled(uad, plat, ua, mobile)
 }
 
 /// Maps a browser `PointerEvent.timeStamp` (milliseconds since `timeOrigin`) onto the runtime

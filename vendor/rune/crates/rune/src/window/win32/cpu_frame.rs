@@ -25,7 +25,6 @@ use crate::time::Instant;
 use crate::window::chrome::{self, sync_platform_core};
 use crate::window::handle::native_window_number;
 use crate::window::host::Host;
-use crate::window::host::stepping::FrameMove;
 use crate::window::state::FirstFrame;
 use crate::window::surface::{
     Backoff, BackoffEvent, FRAME_LATENCY, HiddenPace, LoopFrame, Native, Presented, Redraw,
@@ -37,7 +36,7 @@ use crate::window::{WakeEvent, sync_screen_origin_core};
 /// knows what the buffer last held.
 pub(in crate::window) struct Cpu {
     buffer: Buffer,
-    painter: CpuPainter,
+    pub(super) painter: CpuPainter,
     /// What the window has of the buffer.
     pub(super) shown: Shown,
     /// Until the first frame is painted: the window shows with it, then, activating when `true`.
@@ -45,6 +44,8 @@ pub(in crate::window) struct Cpu {
     /// Outcome of the most recent CPU `prepare_render` attempt (so `count_drift` only compares
     /// exact same-scene CPU and GPU frames when the GPU takes over).
     pub(super) last_frame: CpuLastFrame,
+    /// Whether this window already recorded/logged its `cpu_first.needs_gpu` diagnostic.
+    needs_gpu_logged: bool,
 }
 
 /// What a CPU window has of its buffer. GDI draws nothing into a hidden window, so the first
@@ -177,6 +178,7 @@ impl Host {
             let rt = self.app.rt_mut();
             rt.set_system_dark(crate::platform::preferences::window_dark(&window, self.args.theme.as_deref()));
             rt.set_viewport((size.0 as f32 / scale, size.1 as f32 / scale), scale);
+            rt.set_transparent(false);
             rt.set_renderer_kind(crate::RendererKind::Cpu);
             // Reopening paints the settled state in the first frame (guarantee 8).
             if self.shown && !built { rt.settle_reveal(); }
@@ -189,9 +191,15 @@ impl Host {
         self.native_handle.native.number.store(native_window_number(&window).unwrap_or(0), Ordering::Release);
         self.native_handle.native.concealed.store(false, Ordering::Release);
         let native = {
-            let mode = SurfaceMode::Cpu { cpu: Cpu { buffer, painter, shown: Shown::Nothing, show: Some(focus), last_frame: CpuLastFrame::None }, job: GpuJob::Waiting { tries: 0, retry_at: None } };
+            let mode = SurfaceMode::Cpu { cpu: Cpu { buffer, painter, shown: Shown::Nothing, show: Some(focus), last_frame: CpuLastFrame::None, needs_gpu_logged: false }, job: GpuJob::Waiting { tries: 0, retry_at: None } };
             let aspect_ratio = self.aspect_ratio.and_then(|r| crate::platform::win32::AspectRatio::install(&window, r));
-            Native { cloak, frame, aspect_ratio, mode, a11y_start, ..Default::default() }
+            let native_views = {
+                let nv = crate::native_view::windows::NativeViews::default();
+                let handle = self.native_handle.clone();
+                nv.set_wake(std::rc::Rc::new(move || handle.send(WakeEvent::App)));
+                nv
+            };
+            Native { cloak, frame, aspect_ratio, mode, a11y_start, native_views, ..Default::default() }
         };
         self.win = Some(Win {
             a11y,
@@ -216,6 +224,7 @@ impl Host {
             redraw: std::cell::Cell::new(Redraw::Idle),
         });
         self.sync_keep_awake();
+        self.sync_window_opacity_on_create();
         self.apply_placement(event_loop);
         if !self.announce_created(false) { return Ok(()); }
         if let Some(w) = self.win.as_mut() {
@@ -227,6 +236,8 @@ impl Host {
                 rt.set_viewport((w.config.width as f32 / scale, w.config.height as f32 / scale), scale);
             }
             sync_screen_origin_core(rt, &w.window);
+            self.pacing_config.focused = w.window.has_focus();
+            w.set_frame_cap(self.pacing_config.frame_cap());
         }
         // If `on_window` or `on_window_geometry` already asked to close/quit/minimize at creation,
         // skip the synchronous first CPU frame so closing from creation draws zero frames.
@@ -387,6 +398,7 @@ impl FrameHost for CpuWindowFrame<'_> {
         let Some(l) = self.host.win.as_mut() else { return RenderPrep::Abort };
         let (width, height) = (l.config.width, l.config.height);
         let rt = self.host.app.rt_mut();
+        let first_frame_ready = l.first_frame.ready();
         let handing_over = matches!(l.native.mode, SurfaceMode::HandingOver { .. });
         let gpu_failed = matches!(l.native.mode, SurfaceMode::Cpu { job: GpuJob::Failed, .. });
         let (SurfaceMode::Cpu { cpu, .. } | SurfaceMode::HandingOver { cpu, .. }) = &mut l.native.mode else { return RenderPrep::Abort };
@@ -416,7 +428,15 @@ impl FrameHost for CpuWindowFrame<'_> {
                     return RenderPrep::Ready(None);
                 }
                 if !gpu_failed {
-                    crate::marks::mark("cpu_first.needs_gpu");
+                    if !cpu.needs_gpu_logged {
+                        cpu.needs_gpu_logged = true;
+                        crate::window::cpu_first::record_needs_gpu(
+                            crate::render::cpu_boot::NeedsGpu::Target,
+                            None,
+                            !first_frame_ready,
+                            true,
+                        );
+                    }
                     self.host.start_gpu_for_needs_gpu();
                 }
                 if self.host.win.as_ref().is_some_and(|w| matches!(w.native.mode, SurfaceMode::Cpu { job: GpuJob::Failed, .. })) {
@@ -443,6 +463,9 @@ impl FrameHost for CpuWindowFrame<'_> {
         };
         match paint_result {
             Ok(painted) => {
+                if !handing_over {
+                    painter.sync_resident_caches(&mut rt.text.atlas.resident_caches);
+                }
                 let captures = rt.take_frame_captures();
                 if !captures.is_empty() {
                     crate::frame::capture::capture_cpu_buffer(
@@ -459,7 +482,7 @@ impl FrameHost for CpuWindowFrame<'_> {
                 RenderPrep::Ready(Some(painted.rects))
             }
             Err(why) => {
-                let first_frame_ready = l.first_frame.ready();
+                let cause_idx = scene.needs_gpu_cause().and_then(|(_, idx)| idx);
                 let action = needs_gpu_frame_action(first_frame_ready, handing_over, why);
                 // Mid-session degradable NeedsGpu frames paint live without their GPU-only
                 // modifier while the GPU builds off the UI thread, avoiding a full-window freeze.
@@ -473,6 +496,9 @@ impl FrameHost for CpuWindowFrame<'_> {
                             let stride = dib.stride();
                             match painter.paint(&degraded_scene, &mut Target::with_stride(dib.bytes(), width, height, stride)) {
                                 Ok(painted) => {
+                                    if !handing_over {
+                                        painter.sync_resident_caches(&mut rt.text.atlas.resident_caches);
+                                    }
                                     *last_frame = CpuLastFrame::Degraded;
                                     let captures = rt.take_frame_captures();
                                     if !captures.is_empty() {
@@ -500,7 +526,16 @@ impl FrameHost for CpuWindowFrame<'_> {
                     cpu.last_frame = CpuLastFrame::Held;
                 }
                 if !handing_over {
-                    crate::marks::mark("cpu_first.needs_gpu");
+                    if !cpu.needs_gpu_logged {
+                        cpu.needs_gpu_logged = true;
+                        let element = rt.needs_gpu_element_label(why, cause_idx);
+                        crate::window::cpu_first::record_needs_gpu(
+                            why,
+                            element.as_deref(),
+                            !first_frame_ready,
+                            true,
+                        );
+                    }
                     self.host.start_gpu_for_needs_gpu();
                 }
                 if let Some(rects) = degraded_rects {
@@ -540,6 +575,10 @@ impl FrameHost for CpuWindowFrame<'_> {
                 Shown::Waiting | Shown::Nothing => Shown::Waiting,
             };
         }
+        if let Some(hwnd) = crate::platform::win32::hwnd(&l.window) {
+            let (nv_draws, _) = crate::native_view::present_draws(self.host.app.rt());
+            l.native.native_views.sync(hwnd, nv_draws);
+        }
         if let Some(focus) = cpu.show.take() {
             // The window shows with its first frame, before the frame's hooks run
             // (`App::on_frame_drawn`). GDI draws nothing into a hidden window, and DWM
@@ -572,8 +611,10 @@ impl FrameHost for CpuWindowFrame<'_> {
     fn submit_and_present(&mut self, prepared: Option<Vec<[u32; 4]>>, info: &StepInfo) -> Instant {
         self.encoded = self.host.frame_reports.stamp();
         crate::window::frame_presented();
-        if prepared.is_some() {
-            let ids = self.host.app.rt_mut().take_after_presented();
+        if let Some(rects) = prepared.as_deref() {
+            let rt = self.host.app.rt_mut();
+            rt.record_presented_damage_u32(rects);
+            let ids = rt.take_after_presented();
             self.host.record_window_presented(ids, Some(crate::frame::after_presented::WaitKind::NextTurn { ready: false }));
         }
         if prepared.is_some() && let Some(l) = self.host.win.as_mut() {
@@ -614,11 +655,13 @@ impl FrameHost for CpuWindowFrame<'_> {
     fn settle(&mut self, submitted: Instant, info: &StepInfo) {
         let now = self.now.unwrap_or(submitted);
         self.host.meter.presented();
+        if !self.hidden { self.host.note_desktop_frame_presented(now, submitted); }
         crate::haptics::flush_live(self.host.app.rt_mut(), false);
         self.frame_scope.end();
         self.host.frame_reports.set_cache_counts(self.host.app.rt().cache_counts());
         self.host.frame_reports.drawn_with_present(self.encoded, self.encoded, None, now, info.update_ms, false);
         self.host.app.inspect_frame();
+        let window_moving = self.host.window_motion_moving();
         let Some(l) = self.host.win.as_mut() else { return };
         let next_tick = l.next_tick(now).filter(|_| !self.hidden);
         let surfaces_pending = self.host.gpu.as_ref().is_some_and(|(_, r)| r.surfaces_pending());
@@ -626,7 +669,7 @@ impl FrameHost for CpuWindowFrame<'_> {
             &mut l.presented,
             self.host.app.rt(),
             &l.config,
-            info.animating || FrameMove::moving(&self.host.frame_move),
+            info.animating || window_moving,
             next_tick,
             !self.hidden && !surfaces_pending,
             false,
@@ -639,6 +682,9 @@ impl FrameHost for CpuWindowFrame<'_> {
         } else {
             l.stop_pacing();
             self.host.meter.set_pacing(l.pacing_state(false));
+        }
+        if !self.hidden && !self.resizing {
+            self.host.latch_post_frame_requests(now);
         }
     }
 }

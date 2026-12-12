@@ -44,12 +44,16 @@ mod session_close_tests;
 mod ssh_agent_tests;
 #[path = "status_sweep_tests.rs"]
 mod status_sweep_tests;
+#[path = "texts_tests.rs"]
+mod texts_tests;
 #[path = "title_wake_tests.rs"]
 mod title_wake_tests;
 #[path = "undo_close_tests.rs"]
 mod undo_close_tests;
 #[path = "verb_tests.rs"]
 mod verb_tests;
+#[path = "visible_windows_tests.rs"]
+mod visible_windows_tests;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
@@ -930,6 +934,68 @@ fn status_records_keep_their_progress() {
     assert!(
         matches!(event, activity::BlockEvent::StatusChanged { record, .. } if record.progress == Some(7))
     );
+}
+
+#[test]
+fn a_hooks_facts_hold_while_their_program_runs_and_say_nothing_of_its_state() {
+    use activity::{Facts, statuses};
+    let mut model = HostModel::default();
+    let report = |model: &mut HostModel, id: &str, record: Value| {
+        let (block, event) = activity::parse_block_event(&json!({"block_id":"b",
+            "creator_name":activity::TERMINAL,"name":"program_status_changed",
+            "payload":{"id":id,"record":record}}))
+        .unwrap();
+        model.apply_block_event("s", block, event);
+    };
+    report(&mut model, "", json!({"state":"working"}));
+    for (name, value, pid) in [
+        ("model", "opus", 7),
+        ("repo", "atlas", 7),
+        ("opener", "block:a", 8),
+    ] {
+        report(
+            &mut model,
+            &format!("rex-rune/{name}"),
+            json!({"state":"idle","title":value,"owner":{"pid":pid,"name":"claude"}}),
+        );
+    }
+    let all = Facts {
+        model: Some("opus".into()),
+        repo: Some("atlas".into()),
+        opener: Some("block:a".into()),
+        title: None,
+    };
+    assert_eq!(
+        model.facts("b"),
+        all,
+        "no foreground known yet: every fact holds"
+    );
+    let states: Vec<_> = statuses(&model.activity["b"]).map(|r| r.state).collect();
+    assert_eq!(
+        states,
+        [activity::ProgramState::Working],
+        "facts are no status"
+    );
+    let process = |pids: Vec<u64>| activity::BlockEvent::Process {
+        name: Some("claude".into()),
+        executable: None,
+        script: None,
+        pids,
+        place: Default::default(),
+    };
+    // A fact holds while its program is in front, or under the one in front.
+    model.apply_block_event("s", "b".into(), process(vec![9, 8, 7]));
+    assert_eq!(model.facts("b"), all);
+    model.apply_block_event("s", "b".into(), process(vec![7]));
+    assert_eq!(
+        model.facts("b"),
+        Facts {
+            opener: None,
+            ..all.clone()
+        }
+    );
+    model.apply_block_event("s", "b".into(), process(vec![9]));
+    assert_eq!(model.facts("b"), Facts::default(), "its program ended");
 }
 
 #[test]
@@ -2015,14 +2081,22 @@ async fn themes_go_only_to_blocks_this_client_may_theme_once_each() {
         host.commands
             .send(HostCommand::CreateSession {
                 label: None,
-                shell: None,
+                start: SessionStart {
+                    shell: None,
+                    directory: Some("/home/me/Work".into()),
+                },
             })
             .unwrap();
         server.themes_until("session.create").await.1
     };
+    let options = &created["initial_windows"][0]["layout"]["block"]["options"];
     assert_eq!(
-        created["initial_windows"][0]["layout"]["block"]["options"]["theme"], second_json,
+        options["theme"], second_json,
         "new blocks start with the declared theme"
+    );
+    assert_eq!(
+        options["cwd"], "/home/me/Work",
+        "and in the host's session directory"
     );
 
     let empty = json!({});
@@ -2078,7 +2152,7 @@ async fn follow_server_declares_nothing_and_resets_what_it_declared() {
     host.commands
         .send(HostCommand::CreateSession {
             label: None,
-            shell: None,
+            start: SessionStart::default(),
         })
         .unwrap();
     let created = server.themes_until("session.create").await.1;
@@ -2242,7 +2316,7 @@ async fn a_server_without_set_theme_is_told_once_and_never_again() {
     host.commands
         .send(HostCommand::CreateSession {
             label: None,
-            shell: None,
+            start: SessionStart::default(),
         })
         .unwrap();
     let created = server.themes_until("session.create").await.1;
@@ -3550,8 +3624,7 @@ async fn event_dropped_recovers_session_list_keymap_and_hosts() {
         )
         .await;
 
-        // 1. Session-scoped event_dropped -> refreshes view, downgrades live status records,
-        //    and re-reads b1 metadata.
+        // 1. Session-scoped event_dropped -> refreshes view and re-reads b1 status and metadata.
         send(
             &mut ws,
             json!({
@@ -4535,4 +4608,45 @@ async fn list_syncs_cached_view_label_when_buffered_label_drop_is_suppressed_by_
         .await
         .unwrap()
         .unwrap();
+}
+
+#[test]
+fn a_finished_synchronized_update_publishes_at_once_within_a_floor() {
+    let floor = super::SYNC_END_PUBLISH_MIN;
+    assert_eq!(floor, Duration::from_millis(4));
+    // A finished update with nothing queued and a stale last frame draws now.
+    assert!(sync_end_due(true, true, true, floor));
+    assert!(sync_end_due(true, true, true, Duration::from_millis(16)));
+    assert!(
+        !sync_end_due(true, true, true, floor - Duration::from_millis(1)),
+        "a program spamming finished updates is bounded by the floor"
+    );
+    // An update that has not ended keeps the last frame, whatever the clock says.
+    assert!(!sync_end_due(false, true, true, Duration::from_secs(1)));
+    // Locally queued input and a clean terminal both wait for the tick.
+    assert!(!sync_end_due(true, false, true, Duration::from_secs(1)));
+    assert!(!sync_end_due(true, true, false, Duration::from_secs(1)));
+}
+
+#[test]
+fn sync_hold_tracker_stops_drain_when_first_or_burst_chunk_ends_update() {
+    // Already held before the first chunk: `?2026l` in chunk 1 ends the hold at once,
+    // so the worker stops before draining a queued `?2026h` for the next frame.
+    let mut held = true;
+    assert!(super::advance_sync_hold(&mut held, false));
+    assert!(!held);
+
+    // Unheld before the burst: chunk 1 starts `?2026h`, chunk 2 ends `?2026l`.
+    // The tracker observes the transition mid-burst instead of missing it.
+    let mut held = false;
+    assert!(!super::advance_sync_hold(&mut held, true));
+    assert!(held);
+    assert!(!super::advance_sync_hold(&mut held, true));
+    assert!(held);
+    assert!(super::advance_sync_hold(&mut held, false));
+    assert!(!held);
+
+    // Steady unheld chunks never report a finished synchronized update.
+    assert!(!super::advance_sync_hold(&mut held, false));
+    assert!(!held);
 }

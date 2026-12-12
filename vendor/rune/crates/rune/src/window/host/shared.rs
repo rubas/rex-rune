@@ -82,6 +82,7 @@ impl Host {
     ) -> Self {
         let defaults = shared_state.defaults();
         let mut empty_overlays = Vec::new();
+        let dynamic = cx.dynamic;
         let (prepared, native_handle, slot, gpu_pool, wayland) = HostWaker::prepare(
             &spec.key,
             Some(handle),
@@ -105,7 +106,7 @@ impl Host {
             on_frame_presented,
             observability,
         } = take_shared_frame_config(&mut spec, &defaults, native_handle.key());
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows", all(unix, not(target_os = "ios"), not(target_os = "android")))))]
         let _ = (ambient_period, unfocused_period);
 
         let rt_size = args.size.unwrap_or(spec.size);
@@ -125,13 +126,18 @@ impl Host {
         shared_rt.core.set_resize_edges_config(spec.resize_edges, spec.options.borderless);
         shared_rt.core.set_trackpad_momentum(defaults.trackpad_momentum.unwrap_or(crate::runtime::NATIVE_TRACKPAD_MOMENTUM));
 
+        let comp = spec.take_compositor();
         let SharedWindowSpec {
             size,
             min_size,
+            on_window_event,
             on_close_request,
+            on_open_failed,
             on_close,
+            on_active_trim,
             options,
             placement,
+            on_edr_headroom,
             open_as,
             macos_window,
             windows_window,
@@ -189,21 +195,27 @@ impl Host {
             shared,
             shared_waker: prepared.waker.clone(),
             shared_defaults: Some(defaults.clone()),
-            comp: None,
+            comp,
             on_frame_drawn,
             on_close_request,
             on_quit_request: None,
+            on_open_failed,
             on_close,
             on_rest: None,
+            on_active_trim,
             on_quit: None,
             on_quit_cleanup: None,
             keep_visible_during_quit_cleanup: false,
             on_reopen: None,
             on_power: None,
+            on_clipboard_change: None,
             on_open_args: None,
             on_spotlight_open: None,
+            on_services: Default::default(),
+            on_window_event,
             on_geometry: None,
             on_placement,
+            on_edr: on_edr_headroom,
             turn_scope,
             turn_scope_key: None,
             keep_layout: None,
@@ -233,19 +245,21 @@ impl Host {
                 aspect_ratio,
                 frame_latency: None,
                 wide_color: false,
+                wide_color_blend: crate::WideColorBlend::Linear,
                 vsync,
                 native_handle,
                 hooks,
                 on_frame_encoded,
                 observability,
                 on_frame_presented,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows", all(unix, not(target_os = "ios"), not(target_os = "android"))))]
                 ambient_period,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows", all(unix, not(target_os = "ios"), not(target_os = "android"))))]
                 unfocused_period,
                 geometry,
                 args,
                 keep_running,
+                dynamic,
                 release_gpu: false,
                 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                 cpu_first: crate::CpuFirst::Auto,
@@ -260,6 +274,7 @@ impl Host {
                 fit_height: fit_content_height,
                 float_on_open: false,
                 app_id: None,
+                flash_wait: None,
                 transient,
                 open_inactive,
                 open_as,
@@ -279,3 +294,7 @@ impl Host {
 #[cfg(test)]
 #[path = "shared_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "shared_compositor_tests.rs"]
+mod compositor_tests;

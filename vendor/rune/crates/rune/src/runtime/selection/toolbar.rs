@@ -30,7 +30,7 @@ impl El {
 impl RuntimeCore {
     /// What a press on node `i` leaves as it is, from it and its ancestors.
     fn on_press_keeps(&self, i: usize) -> OnPress {
-        std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent)
+        std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent())
             .take_while(|&p| self.allowed(p))
             .map(|p| self.tree.nodes[p].focus.preserve_on_press)
             .fold(OnPress::default(), |a, b| OnPress { focus: a.focus || b.focus, selection: a.selection || b.selection })
@@ -51,7 +51,7 @@ impl RuntimeCore {
     /// from the nearest [`El::trailing_space_on_double_click`] on `i` or its ancestors (`true`
     /// when unset).
     pub(in crate::runtime) fn trailing_space_on_double_click_for(&self, i: usize) -> bool {
-        std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent)
+        std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent())
             .find_map(|p| self.tree.nodes[p].cold.trailing_space_on_double_click)
             .unwrap_or(true)
     }
@@ -64,10 +64,10 @@ impl RuntimeCore {
         let nodes = &self.tree.nodes;
         for li in (0..nodes.len()).rev() {
             let n = &nodes[li];
-            let is_item = n.role == "listitem"
-                || (n.role == "checkbox"
+            let is_item = n.role() == "listitem"
+                || (n.role() == "checkbox"
                     && !n.has_primary_handler()
-                    && n.parent.is_some_and(|p| nodes[p].role == "list"));
+                    && n.parent().is_some_and(|p| nodes[p].role() == "list"));
             if !is_item || !self.allowed(li) || self.subtree_exiting(li) {
                 continue;
             }
@@ -78,8 +78,8 @@ impl RuntimeCore {
             }
             let marker = li + 1;
             if marker >= nodes.len()
-                || nodes[marker].parent != Some(li)
-                || !(nodes[marker].a11y.hidden || nodes[marker].role == "list-marker")
+                || nodes[marker].parent() != Some(li)
+                || !(nodes[marker].a11y.hidden || nodes[marker].role() == "list-marker")
             {
                 continue;
             }
@@ -101,10 +101,10 @@ impl RuntimeCore {
     }
 
     /// A primary press on `target` (None: on nothing). On selectable text it starts a selection
-    /// (one click places it — or arms waiting for drag slop on an inline link — two select a word,
-    /// three a paragraph, and Shift extends the current one into another text of its group).
-    /// Anywhere else it clears the selection.
-    pub(in crate::runtime) fn selection_down(&mut self, target: Option<usize>, x: f32, y: f32) {
+    /// (one click places it — or arms waiting for drag slop on an inline link or an element with
+    /// `El::click_slop` — two select a word, three a paragraph, and Shift extends the current one
+    /// into another text of its group). Anywhere else it clears the selection.
+    pub(in crate::runtime) fn selection_down(&mut self, target: Option<usize>, x: f32, y: f32, touch: bool, wait_slop: bool) {
         use super::selectable::{Unit, phase, virtual_selection::EndRef, with_trailing_space};
         let Some(i) = target.filter(|&i| self.is_selectable(i)) else {
             self.clear_text_selection();
@@ -116,18 +116,19 @@ impl RuntimeCore {
         let path = self.tree.nodes[i].path.clone();
         let content = self.content_of(i).to_owned();
         let now = self.now_clock();
-        let clicks = self.edit.selectable.presses.press(&path, now, (x, y), self.double_click_interval).min(3);
+        let clicks = self.edit.selectable.presses.press(&path, now, (x, y), self.double_click_interval, touch).min(3);
         let i_end = EndRef::Mounted(i);
         let holder = self.selection_holder_end().filter(|&h| h == i_end || self.end_same_group(h, i_end));
         match holder {
             // Keep the anchor; the focus follows the pointer from here.
             Some(h) if clicks == 1 && self.edit.selectable.shift => {
-                self.select_step(phase::Event::Extend { focus: at, far: (h != i_end).then(|| phase::Far::new(path, content)) });
+                self.select_step(phase::Event::Extend { focus: at, far: (h != i_end).then(|| phase::Far::new(path.to_string(), content)) });
             }
-            // A first press on an inline link stays unarmed until pointer motion crosses drag slop,
-            // so clicks and trembling clicks still open the link while drags start text selection.
-            _ if clicks == 1 && on_link => {
-                self.select_step(phase::Event::Arm { path, content, at, wait_slop: true });
+            // A first press on an inline link or an element with `El::click_slop` stays armed
+            // until pointer motion crosses its drag slop, so trembling clicks still activate while
+            // drags start text selection from the original press point.
+            _ if clicks == 1 && (on_link || wait_slop) => {
+                self.select_step(phase::Event::Arm { path: path.to_string(), content, at, wait_slop: true });
             }
             _ => {
                 let unit = match clicks { 1 => Unit::Char, 2 => Unit::Word, _ => Unit::Paragraph };
@@ -137,7 +138,7 @@ impl RuntimeCore {
                 } else {
                     origin
                 };
-                self.select_step(phase::Event::Press { path, content, unit, origin });
+                self.select_step(phase::Event::Press { path: path.to_string(), content, unit, origin });
             }
         }
     }
@@ -145,23 +146,23 @@ impl RuntimeCore {
     /// Primary press on a list item's non-selectable marker: single click arms a drag anchored at
     /// byte 0 of `i` without selecting or moving any caret; Shift+click extends to byte 0; double-
     /// and triple-click select the first word or paragraph of `i` (never the marker itself).
-    fn selection_down_marker(&mut self, i: usize, x: f32, y: f32) {
+    fn selection_down_marker(&mut self, i: usize, x: f32, y: f32, touch: bool) {
         use super::selectable::{Unit, phase, virtual_selection::EndRef, with_trailing_space};
         let path = self.tree.nodes[i].path.clone();
         let content = self.content_of(i).to_owned();
         let now = self.now_clock();
-        let clicks = self.edit.selectable.presses.press(&path, now, (x, y), self.double_click_interval).min(3);
+        let clicks = self.edit.selectable.presses.press(&path, now, (x, y), self.double_click_interval, touch).min(3);
         let i_end = EndRef::Mounted(i);
         let holder = self.selection_holder_end().filter(|&h| h == i_end || self.end_same_group(h, i_end));
         match holder {
             Some(h) if clicks == 1 && self.edit.selectable.shift => {
                 self.select_step(phase::Event::Extend {
                     focus: 0,
-                    far: (h != i_end).then(|| phase::Far::new(path, content)),
+                    far: (h != i_end).then(|| phase::Far::new(path.to_string(), content)),
                 });
             }
             _ if clicks == 1 => {
-                self.select_step(phase::Event::Arm { path, content, at: 0, wait_slop: false });
+                self.select_step(phase::Event::Arm { path: path.to_string(), content, at: 0, wait_slop: false });
             }
             _ => {
                 let unit = if clicks == 2 { Unit::Word } else { Unit::Paragraph };
@@ -171,7 +172,7 @@ impl RuntimeCore {
                 } else {
                     origin
                 };
-                self.select_step(phase::Event::Press { path, content, unit, origin });
+                self.select_step(phase::Event::Press { path: path.to_string(), content, unit, origin });
             }
         }
     }
@@ -185,20 +186,30 @@ impl RuntimeCore {
     }
 
     /// The selection side of a primary press on `target` at (x, y): it starts or clears a
-    /// selection, unless the press is on an [`El::keeps_text_selection`] element.
+    /// selection, unless the press is on an [`El::keeps_text_selection`] element. Uses the active
+    /// pointer modality (`is_touch_input()`).
     pub(in crate::runtime) fn press_selection(&mut self, target: Option<usize>, x: f32, y: f32) {
+        let touch = self.pointer.is_touch_input();
+        self.press_selection_for(target, x, y, touch);
+    }
+
+    /// Like [`Self::press_selection`] with an explicit `touch` modality so a mouse click arriving
+    /// while a finger is down still applies `CLICK_SLOP`.
+    pub(in crate::runtime) fn press_selection_for(&mut self, target: Option<usize>, x: f32, y: f32, touch: bool) {
         if target.is_some_and(|t| self.press_keeps_selection(t)) { return; }
+        let wait_slop = !touch && target.is_some_and(|t| self.tree.nodes[t].handlers.click_slop.is_some());
         if let Some(i) = self.selectable_at(x, y) {
-            self.selection_down(Some(i), x, y);
+            self.selection_down(Some(i), x, y, touch, wait_slop);
         } else if let Some(i) = self.marker_anchor_at(x, y) {
-            self.selection_down_marker(i, x, y);
+            self.selection_down_marker(i, x, y, touch);
         } else {
-            self.selection_down(None, x, y);
+            self.selection_down(None, x, y, touch, false);
         }
     }
 
     /// The selection's focus comes before its anchor.
     pub(in crate::runtime) fn selection_backward(&self) -> bool {
+        if self.is_host_selection() { return self.host_selection_backward(); }
         let Some(h) = self.selection_holder_end() else { return false };
         match self.focus_holder_end(h) {
             Some(f) if f != h => self.tree_order(f) < self.tree_order(h),

@@ -1,6 +1,6 @@
 # Linux Nix packaging
 
-The flake exposes `packages.<system>.rex-rune` (also `default`), a development shell, a formatter and a package check for `x86_64-linux` and `aarch64-linux`. CI builds both the `x86_64-linux` and `aarch64-linux` flake checks on pull requests and pushes to `master`, publishes the final package outputs to the `rex-rune` [binary cache](#binary-cache-cachix) on `master`, and pins tagged releases there.
+The flake exposes `packages.<system>.rex-rune` (also `default`), a development shell, a formatter and a package check for `x86_64-linux` and `aarch64-linux`. CI builds the `x86_64-linux` package without its check phase on pull requests, runs both the `x86_64-linux` and `aarch64-linux` flake checks on pushes, publishes the final package outputs to the `rex-rune` [binary cache](#binary-cache-cachix) on `master`, and pins tagged releases there.
 
 From a checkout:
 
@@ -68,7 +68,7 @@ upgrade commands above.
 - The vendored crates (`vendor/rune`, `vendor/rexrs`, `vendor/ghostty-vt`) are path dependencies and are built from the checkout.
 - The Ghostty source archive is pinned to the same `83fb95624b0439ee660c2679b43b38c8b63769cd` revision and SHA-256 as `ghostty-vt-sys` 0.8.0's `GHOSTTY.lock`.
 - Ghostty's sources and all lazy Zig dependencies are fetched before the main build, and Zig's cached archives are extracted into the layout `--system` expects. Cargo's build script receives `GHOSTTY_SOURCE_DIR`, `GHOSTTY_ZIG_SYSTEM_DIR` and `ZIG`, so the build needs no network access inside the sandbox.
-- When updating `ghostty-vt`, update the archive pin and the Zig dependency hash together. When updating Rune, update the `rune-kit` git dependency hash and review the vendored patches.
+- When updating `ghostty-vt`, update the archive pin and the Zig dependency hash together. When updating Rune, update the `rune-kit` git dependency hash and review the vendored patches. The flat vendor tree keeps each git crate apart from its siblings, so `postPatch` copies the six WGSL shaders `rune-paint`'s build script reads from `../rune/src/shaders/` into its `shaders/`; a Rune update that changes that list needs the same change there.
 
 ## Session safety
 

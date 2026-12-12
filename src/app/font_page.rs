@@ -141,7 +141,7 @@ fn fallback_row(s: &Workspace, index: usize, family: &str, count: usize) -> El {
         let button = IconButton::new(icon)
             .label(format!("{label} {family}"))
             .disabled(disabled)
-            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| act(s, &name, tx))
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| act(s, &name, tx))
             .build(k)
             .key(key);
         if disabled {
@@ -251,10 +251,13 @@ pub fn advanced(s: &Workspace) -> El {
 }
 
 impl Workspace {
-    /// The cell and text style terminals are drawn with now: the font size and the
-    /// typography settings.
+    /// The cell and text style terminals are drawn with now: the font size, in
+    /// points converted to logical pixels, and the typography settings.
     pub fn metrics(&self) -> Metrics {
-        term::metrics_for(self.settings.font_size, &self.settings.terminal.font)
+        term::metrics_for(
+            self.settings.font_size * super::platform::fonts::PT_TO_PX,
+            &self.settings.terminal.font,
+        )
     }
 
     /// The cell changed (the font size, the line height or the character spacing): every

@@ -18,7 +18,8 @@ program so it can handle its own selection.
 
 | Shortcut | Behavior | Action (and args where required) |
 | --- | --- | --- |
-| Ctrl K | Search sessions across saved hosts | `session.switch` |
+| Ctrl K | Search sessions across saved hosts; where the sidebar lists terminals by state, search terminals | `session.switch` |
+| Ctrl 1 to 9 | Where the sidebar lists terminals by state, go to the terminal with that number | `client.terminal.goto`, `{"index":1}` to `{"index":9}` |
 | Ctrl Shift P | Search commands, sessions and current-session tabs | `client.palette.toggle` |
 | Ctrl Shift N / T | New session on the active host / new tab | `session.new` / `client.tab.new` |
 | Ctrl Shift D / Ctrl Alt D | Split right / down (left, up and best fit have no default key) | `pane.split`, `{"direction":"right"}` / `{"direction":"down"}` |
@@ -77,7 +78,7 @@ The following actions have no default key binding:
 | `session.close` | None | Confirm closing the current session |
 | `client.sidebar.collapse_others` | None | Collapse every host in the sidebar except the current one |
 | `client.theme.choose` | None | Open the terminal theme list |
-| `client.font.increase` / `client.font.decrease` / `client.font.reset` | None | Step the terminal font size one point within 8–48 pt, or return it to 15 pt. It applies to every terminal and is saved as `font_size`; interface zoom is untouched. `Ctrl Alt =`, `Ctrl Alt -` and `Ctrl Alt 0` are free to bind, but then stop reaching terminal programs |
+| `client.font.increase` / `client.font.decrease` / `client.font.reset` | None | Step the terminal font size one point within 8–48 pt, or return it to the default (11 pt off macOS, 15 pt on macOS). It applies to every terminal and is saved as `font_size`; interface zoom is untouched. `Ctrl Alt =`, `Ctrl Alt -` and `Ctrl Alt 0` are free to bind, but then stop reaching terminal programs |
 | `client.about` | None | Open Settings → About |
 | `client.version.copy` | None | Copy the version info, as Settings → About does |
 | `client.debug.copy` | None | Copy the debug info, as Settings → About does |
@@ -125,7 +126,7 @@ Command in Control's place, except these:
 | Ctrl Tab / Ctrl Shift Tab | the same | Next / previous tab across sessions |
 | Shift PageUp / PageDown | the same | Scroll local history |
 
-So ⌘K switches sessions, ⇧⌘P opens Commands, ⌘, opens Settings and ⌘= / ⌘− / ⌘0
+So ⌘K switches sessions (or finds a terminal while the sidebar lists them by state), ⇧⌘P opens Commands, ⌘, opens Settings and ⌘= / ⌘− / ⌘0
 zoom.
 
 - **Unbound Command keys** go to the program as Super, for the few programs that

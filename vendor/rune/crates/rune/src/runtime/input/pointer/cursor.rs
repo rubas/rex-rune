@@ -42,28 +42,37 @@ impl RuntimeCore {
         let moved = self.pointer.pos != Some((x, y));
         if moved || was_left || self.pointer.is_touch_input() { self.pointer.hover_paused = false; self.release_hover_hold(); }
         self.pointer.pos = Some((x, y));
+        self.pointer.telemetry.last_metrics = self.pointer.telemetry.active.and_then(|t| t.metrics);
         self.autoscroll_moved(x, y);
         if self.in_viewport(x, y) { self.pointer.set_left(false); }
         if emit_move && let Some(top) = self.top_hit(x, y) {
-            for &(id, rect) in self.hit.hits() {
-                if self.hit_contains(id, rect, x, y)
-                    && let Some(&i) = self.tree.node_index.get(&id)
-                    && self.allowed(i)
-                    && self.tree.nodes[i].handlers.get().is_some_and(|h| h.on_pointer_move.is_some())
-                    && self.node_holds(i, top)
-                {
-                    let point = self.pointer_event(i, x, y);
-                    self.frame.queue.push(Action::PointerMove(self.tree.nodes[i].path.clone(), point));
-                }
-            }
+            self.queue_pointer_move_hits(x, y, top);
         }
         self.refresh_hover(x, y);
         if drag_move {
             self.host.titlebar.move_pointer(x, y);
             if crate::app_drag::is_globally_active() {
+                if self.owns_active_app_drag() {
+                    if !self.in_viewport(x, y) {
+                        if self.try_handoff_app_drag_to_drag_out(app, (x, y)) {
+                            return;
+                        }
+                    } else {
+                        self.pointer.app_drag.reset_outside_handoff();
+                    }
+                }
                 self.app_drag_pointer_move(x, y);
                 self.drag_edge_scroll_moved(x, y);
             }
+        }
+        if self.pointer.long_press.has_active_drag() {
+            if drag_move {
+                self.step_long_press_drag_move(x, y);
+            }
+            return;
+        }
+        if !self.pointer.is_touch_input() {
+            self.step_mouse_long_press_move(x, y);
         }
         let Some(held) = self.pointer.press.held() else {
             if self.edit.selectable.phase.drag_active() {
@@ -72,27 +81,34 @@ impl RuntimeCore {
             }
             return;
         };
-        let (path, at) = (held.path.clone(), held.at);
-        if held.drag_out.is_some_and(|threshold| crate::drag_out::past_threshold(at, (x, y), threshold)) && self.start_drag_out(app, path) {
+        let (path, at, drag_out) = (held.path.clone(), held.at, held.drag_out);
+        if self.step_pending_app_drag(app, (x, y)) {
             return;
         }
-        if self.step_pending_app_drag(app, (x, y)) {
+        if drag_out.is_some_and(|threshold| crate::drag_out::past_threshold(at, (x, y), threshold)) && self.start_drag_out(app, path) {
             return;
         }
         let claimed = drag_move && self.try_claim_mouse_drag(x, y);
         if claimed {
+            self.pointer.long_press.disarm_mouse();
             self.refresh_hover(x, y);
         }
+        let runtime_now = self.input_clock();
+        let event_time = self.pointer.touch.event_time;
         let Some(held) = self.pointer.press.held() else { return };
         let (path, d, at, button, is_drag, is_touch, activation) = (held.path.clone(), held.drag, held.at, held.button, held.drag_handler.is_some(), held.touch, held.activation);
-        let past_slop = if is_touch {
-            (x - at.0).hypot(y - at.1) > touch_machine::TOUCH_SLOP
-        } else {
-            !press_run::within_slop(at, (x, y))
-        };
-        if let Some(held) = self.pointer.press.held_mut() {
+        let past_slop = !held.within_slop((x, y));
+        let telemetry = self.pointer.drag_telemetry(d.telemetry);
+        let (velocity, time) = if let Some(held) = self.pointer.press.held_mut() {
             held.moved |= past_slop;
-        }
+            held.drag.telemetry = telemetry;
+            if drag_move {
+                held.vel.record(event_time, runtime_now, x - at.0, y - at.1);
+            }
+            (held.vel.velocity(event_time, runtime_now), held.vel.clock_for(event_time, runtime_now))
+        } else {
+            ([0.0; 2], self.event_time_for(is_touch))
+        };
         self.selection_drag(x, y);
         self.edge_scroll_moved(x, y);
         if drag_move {
@@ -112,7 +128,7 @@ impl RuntimeCore {
                 if drag_move {
                     let (dx, dy) = (x - at.0, y - at.1);
                     let [lx, ly] = [d.start_x + dx, d.start_y + dy];
-                    let d = Drag { phase: Phase::Move, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), ..d };
+                    let d = Drag { phase: Phase::Move, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), velocity, time, telemetry, ..d };
                     self.frame.queue.push_press(Action::Drag(path, d, button), activation);
                 }
             }
@@ -124,7 +140,7 @@ impl RuntimeCore {
         // pointer moving decides whether it's still inside: a button that springs out from
         // under a still pointer stays pressed, as AppKit only re-tracks on a drag.
         if (moved || was_left || claimed) && self.pointer.press.held().is_some_and(|h| h.hit != capture::Hit::Cancelled) {
-            let inside = match self.hit.has_node_hit(id, |id, r| self.hit_contains(id, r, x, y)) {
+            let inside = match self.has_node_hit_at(id, x, y) {
                 Some(hit) => hit,
                 None if self.host.native_overlay => false,
                 None => contains(r, x, y),
@@ -136,7 +152,7 @@ impl RuntimeCore {
         if has_drag && drag_move {
             let (dx, dy) = (x - at.0, y - at.1);
             let [lx, ly] = self.to_local(i, x, y);
-            let d = Drag { phase: Phase::Move, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), ..d };
+            let d = Drag { phase: Phase::Move, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), velocity, time, telemetry, ..d };
             self.frame.queue.push_press(Action::Drag(path, d, button), activation);
         }
     }
@@ -148,7 +164,7 @@ impl RuntimeCore {
     pub(crate) fn observe_pointer(&mut self, app: &dyn ViewDriver, x: f32, y: f32) -> bool {
         if self.pointer_position_locked() { return false; }
         let mode_switch = !self.pointer.is_touch_input() && self.host.primary_pointer != cx::PrimaryPointer::Hover;
-        if !mode_switch && self.pointer.pos == Some((x, y)) && !self.pointer.left() { return false; }
+        if !mode_switch && !self.pointer.metrics_changed() && self.pointer.pos == Some((x, y)) && !self.pointer.left() { return false; }
         let was_dirty = self.commit.dirty;
         let queued = self.frame.queue.len();
         let capture_inside = self.pointer.press_inside();
@@ -207,14 +223,55 @@ impl RuntimeCore {
             || self.pointer.drag_out_request.is_some()
             || self.pointer.autoscroll_armed()
             || self.pointer.touch_hold_deadline().is_some()
+            || self.pointer.long_press.is_active()
             || self.dragging_files()
             || !self.pointer.app_drag.is_idle()
             || self.pointer.app_drag.has_hover()
             || self.scroll.drag_edge.running()
     }
 
+    /// Returns the active programmatic per-window cursor override (`Tx::set_cursor`).
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn cursor_override(&self) -> Option<crate::Cursor> {
+        self.pointer.cursor_override
+    }
+
+    /// Clears any programmatic per-window cursor override (called on pointer leave).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[inline]
+    pub(crate) fn clear_cursor_override(&mut self) {
+        self.pointer.cursor_override = None;
+    }
+
+    /// Tracks the last logical window pointer coordinates observed before `App::on_window_event`
+    /// so consumed `PointerMoved` events still supply `PointerButton::position` and keep
+    /// `OsCursor` active for `Tx::set_cursor`.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[inline]
+    pub(crate) fn set_hook_pointer(&mut self, pos: Option<(f32, f32)>) {
+        self.pointer.hook_pointer = pos;
+    }
+
+    /// Last logical window pointer position recorded for `App::on_window_event`.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[inline]
+    pub(crate) fn hook_pointer(&self) -> Option<(f32, f32)> {
+        self.pointer.hook_pointer
+    }
+
+    /// Whether the pointer is known to be inside the window via `App::on_window_event`.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[inline]
+    pub(crate) fn pointer_hook_inside(&self) -> bool {
+        self.pointer.hook_pointer.is_some()
+    }
+
     pub fn pointer_leave(&mut self) {
         if self.pointer_position_locked() { return; }
+        self.pointer.cursor_override = None;
+        self.pointer.hook_pointer = None;
+        self.pointer.long_press.disarm_mouse();
         self.stop_drag_edge_scroll();
         self.wheel_lost();
         self.host.titlebar.leave();
@@ -264,16 +321,27 @@ impl RuntimeCore {
     /// The path of the element [`Self::cursor`] reads the shape from, for the tree dump. `None`
     /// while the pointer is outside the window, over no element, or panning an autoscroll.
     pub(crate) fn cursor_path(&self) -> Option<&str> {
+        if self.pointer.cursor_override.is_some() { return None; }
         let (x, y) = self.pointer.pos.filter(|&(x, y)| self.in_viewport(x, y))?;
         if self.autoscroll_cursor().is_some() { return None; }
         self.cursor_origin(x, y).map(|i| self.tree.nodes[i].path.as_str())
     }
 
-    /// The pointer shape the shell should show: the pressed element's while a gesture holds
-    /// the pointer, else the one under it in the current frame (the held hover while moving
-    /// layout holds it), from the nearest ancestor that sets one. The arrow while the pointer is outside the window.
+    /// The pointer shape the shell should show: an active programmatic override
+    /// ([`Tx::set_cursor`](crate::Tx::set_cursor)) while the pointer is inside the window, else
+    /// the pressed element's while a gesture holds the pointer, else the one under it in the
+    /// current frame (the held hover while moving layout holds it), from the nearest ancestor that
+    /// sets one. The arrow while the pointer is outside the window.
     pub fn cursor(&self) -> crate::el::Cursor {
-        let Some((x, y)) = self.pointer.pos.filter(|&(x, y)| self.in_viewport(x, y)) else { return crate::el::Cursor::Default };
+        let in_view = self.pointer.pos.filter(|&(x, y)| self.in_viewport(x, y));
+        if let Some(override_cursor) = self.pointer.cursor_override {
+            return if in_view.is_some() || self.pointer.hook_pointer.is_some() {
+                override_cursor
+            } else {
+                crate::el::Cursor::Default
+            };
+        }
+        let Some((x, y)) = in_view else { return crate::el::Cursor::Default };
         if let Some(pan) = self.autoscroll_cursor() { return pan; }
         // An element on its way out has no cursor: `Cursor::Hidden` ends when it's removed.
         // Selectable text and hoverable hit targets keep their own cursor inside a pressable or
@@ -281,8 +349,8 @@ impl RuntimeCore {
         let Some(mut i) = self.cursor_origin(x, y) else {
             return crate::el::Cursor::Default;
         };
-        if self.tree.nodes[i].handlers.cursor.is_none()
-            && (self.tree.nodes[i].input.is_some() || self.tree.nodes[i].role == "textbox")
+        if self.explicit_cursor(i).is_none()
+            && (self.tree.nodes[i].input.is_some() || self.tree.nodes[i].role() == "textbox")
             && !self.disabled_textbox(i)
         {
             return if self.input_pointer_cursor(i, x, y) { crate::el::Cursor::Pointer } else { crate::el::Cursor::Text };
@@ -292,9 +360,9 @@ impl RuntimeCore {
             && self.link_at(i, x, y).is_some()
         {
             // The hand, unless the text names another shape for its links (`El::link_cursor`).
-            return self.tree.nodes[i].text.as_ref().and_then(|t| t.cold.link_cursor).unwrap_or(crate::el::Cursor::Pointer);
+            return self.tree.nodes[i].text().and_then(|t| t.cold.link_cursor).unwrap_or(crate::el::Cursor::Pointer);
         }
-        if self.tree.nodes[i].handlers.cursor.is_none()
+        if self.explicit_cursor(i).is_none()
             && let Some(edge) = self.bare_resize_edge(i)
         {
             return edge.cursor();
@@ -331,7 +399,7 @@ impl RuntimeCore {
                     return pc;
                 }
             }
-            let Some(parent) = self.tree.nodes[i].parent else { return crate::el::Cursor::Default };
+            let Some(parent) = self.tree.nodes[i].parent() else { return crate::el::Cursor::Default };
             i = parent;
         }
     }
@@ -342,7 +410,7 @@ impl RuntimeCore {
     pub(in crate::runtime) fn is_handlerless_explicit_cursor(n: &Node) -> bool {
         let Some(h) = n.handlers.get() else { return false };
         if h.cursor.is_none()
-            || n.text
+            || n.text()
                 .as_ref()
                 .is_some_and(|t| t.flags.has(crate::el::TextFlags::SELECTABLE_CURSOR))
         {
@@ -351,7 +419,7 @@ impl RuntimeCore {
         // Non-selectable linked text only pushes its link glyph boxes into `hit.hits`, leaving
         // the plain text around those links without a full-box hit rect.
         let link_only_hits = n.input.is_none()
-            && n.text
+            && n.text()
                 .as_ref()
                 .is_some_and(|t| !t.selectable && t.cold.get().is_some_and(|c| !c.links.is_empty()));
         if link_only_hits {
@@ -360,19 +428,24 @@ impl RuntimeCore {
         !(n.vis_flags.hit()
             || h.takes_hit()
             || n.input.is_some()
-            || n.role == "textbox"
-            || n.window_drag != crate::el::WindowDrag::None
+            || n.role() == "textbox"
+            || n.window_drag() != crate::el::WindowDrag::None
             || n.focus.get().is_some_and(|f| f.enabled)
             || n.vis.cold.get().is_some_and(|c| c.image_menu.is_some()))
     }
 
-    /// The explicit cursor set on node `i`, ignoring `TextFlags::SELECTABLE_CURSOR` when text
-    /// selection is disabled.
+    /// The explicit cursor set on node `i`, or implicit `Cursor::Text` from
+    /// `TextFlags::SELECTABLE_CURSOR` while text selection is enabled.
     #[inline]
     pub(in crate::runtime) fn explicit_cursor(&self, i: usize) -> Option<crate::el::Cursor> {
         let n = &self.tree.nodes[i];
-        let c = n.handlers.cursor?;
-        if n.text.as_ref().is_some_and(|t| t.flags.has(crate::el::TextFlags::SELECTABLE_CURSOR))
+        let Some(c) = n.handlers.cursor else {
+            let auto = n.text()
+                .as_ref()
+                .is_some_and(|t| t.flags.has(crate::el::TextFlags::SELECTABLE_CURSOR));
+            return (auto && self.is_selectable(i)).then_some(crate::el::Cursor::Text);
+        };
+        if n.text().is_some_and(|t| t.flags.has(crate::el::TextFlags::SELECTABLE_CURSOR))
             && !self.is_selectable(i)
         {
             return None;
@@ -392,7 +465,7 @@ impl RuntimeCore {
     #[inline]
     pub(in crate::runtime) fn is_control(&self, i: usize) -> bool {
         let n = &self.tree.nodes[i];
-        CONTROL_ROLES.contains(&n.role)
+        CONTROL_ROLES.contains(&n.role())
             || n.input.is_some()
             || n.handlers.get().is_some_and(|h| {
                 h.on_press.is_some()
@@ -413,7 +486,7 @@ impl RuntimeCore {
     /// Whether node `i` or an ancestor opted out via [`El::no_disabled_cursor`].
     #[inline]
     pub(in crate::runtime) fn disabled_cursor_suppressed(&self, i: usize) -> bool {
-        std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent)
+        std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent())
             .any(|k| self.tree.nodes[k].handlers.no_disabled_cursor)
     }
 
@@ -421,7 +494,7 @@ impl RuntimeCore {
     /// (skipping non-control layout wrappers between them, never reading non-disabled ancestors).
     #[inline]
     pub(in crate::runtime) fn disabled_control_explicit_cursor(&self, i: usize) -> Option<crate::el::Cursor> {
-        std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent)
+        std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent())
             .filter(|&p| p == i || self.is_disabled_control(p))
             .find_map(|p| self.explicit_cursor(p))
     }
@@ -431,7 +504,7 @@ impl RuntimeCore {
     pub(in crate::runtime) fn disabled_textbox(&self, i: usize) -> bool {
         if self.node_disabled(i) { return true; }
         let n = &self.tree.nodes[i];
-        if n.input.is_some() || n.role != "textbox" { return false; }
+        if n.input.is_some() || n.role() != "textbox" { return false; }
         let mut any = false;
         for j in (i + 1)..self.tree.nodes.len() {
             if !self.node_holds(i, j) { break; }

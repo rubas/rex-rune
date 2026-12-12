@@ -23,12 +23,12 @@ impl types::TreeState {
             } else {
                 (drawn[view][1], drawn[view][1] + drawn[view][3])
             };
-            let rows = (list + 1..nodes.len()).take_while(|&j| nodes[j].parent >= Some(list)).filter(|&j| nodes[j].parent == Some(list));
+            let rows = (list + 1..nodes.len()).take_while(|&j| nodes[j].parent() >= Some(list)).filter(|&j| nodes[j].parent() == Some(list));
             for j in rows.filter(|&j| {
                 let (pos, ext) = if v.horizontal { (drawn[j][0], drawn[j][2]) } else { (drawn[j][1], drawn[j][3]) };
                 ext > 0.0 && pos < end && pos + ext > start
             }) {
-                v.drawn.extend(nodes[j].key.clone());
+                v.drawn.extend(nodes[j].key.as_deref().map(str::to_owned));
             }
         }
     }
@@ -39,10 +39,10 @@ impl types::TreeState {
         &self,
         scrolls: &HashMap<NodeId, ScrollState>,
         v: &crate::el::virtual_list::VirtualList,
-    ) -> (f32, bool) {
+    ) -> (f64, bool) {
         self.id_of_path(&v.scroll_path).and_then(|id| scrolls.get(&id))
             .map_or((0.0, false), |s| {
-                if v.horizontal { v.at(s.x.offset as f32, false) } else { v.at(s.offset as f32, s.pinned()) }
+                if v.horizontal { v.at(s.x.offset, false) } else { v.at(s.offset, s.pinned()) }
             })
     }
 }
@@ -87,12 +87,12 @@ impl RuntimeCore {
         for &i in &lists.on_visible_rows {
             if self.subtree_exiting(i) { continue; }
             let path = &self.tree.nodes[i].path;
-            let Some(v) = self.commit.virtuals.get_mut(path) else { continue };
+            let Some(v) = self.commit.virtuals.get_mut(path.as_str()) else { continue };
             let (offset, pinned) = self.tree.virtual_window_offset(&self.scroll.scrolls, v);
             let range = v.visible_range(offset, pinned);
             if v.reported_visible.as_ref() != Some(&range) {
                 v.reported_visible = Some(range.clone());
-                let p = path.clone();
+                let p = path.to_string();
                 self.frame.queue.retain(|a| !matches!(a, Action::VisibleRows(q, _) if *q == p));
                 if !quiet {
                     reports.push((p, range));

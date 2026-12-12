@@ -29,6 +29,8 @@ mod input;
 mod integrations;
 mod keycaps;
 mod keys;
+mod list_text;
+mod lucide;
 mod matching;
 mod navigation;
 mod notify;
@@ -42,6 +44,7 @@ mod pane_moves;
 mod pane_verbs;
 mod panel;
 mod panes;
+mod pinned_tabs;
 pub(crate) mod platform;
 mod popups;
 mod ports;
@@ -58,6 +61,7 @@ mod settings_view;
 mod shared_hosts;
 mod shortcuts_page;
 mod sidebar;
+mod slots;
 mod splits;
 mod sprites;
 mod ssh_agent;
@@ -67,7 +71,10 @@ mod stats;
 mod tab_icons;
 mod tabs;
 mod term;
+mod terminal_list;
 mod terminal_page;
+mod terminal_rows;
+mod terminal_search;
 mod terminals;
 mod theme;
 mod title_row;
@@ -120,7 +127,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let mut body = row().key("body").grow(1.).w_full().min_h(0.);
     if s.sidebar.is_open() {
         body = body
-            .child(sidebar::sidebar(s, cx).pt(toolbar_reveal::top_margin(s)))
+            .child(sidebar::sidebar(s, cx))
             .child(sidebar::sidebar_edge(s));
     }
     // Device pixels per point, so terminal box drawing lands on whole pixels.
@@ -190,6 +197,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         (s.rearrange.bar(scale), None)
     };
     root = root
+        .children(s.rearrange.drop_cue(scale))
         .children(under)
         .child(open.unwrap_or_else(popups::overlay))
         .children(over);
@@ -200,7 +208,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .tab_index(-1)
         .focusable(s.option_choice && s.panel.is_none())
         .no_focus_ring()
-        .on_key_preview(input::cancel_rearrange_escape)
+        .on_key_preview(input::cancel_drag_escape)
         // Take terminal keys before Rune's activation and traversal. This also
         // makes clicking the grid focus its keyboard-owning ancestor, not blur it.
         .on_key(|s: &mut Workspace, ev, tx| {
@@ -208,9 +216,10 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         })
         .on_physical_input(input::on_physical_input)
         .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
-        .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
+        .on_press(|s: &mut Workspace, tx: &mut Tx| {
             if s.panel.is_some()
                 || s.drag.is_some()
+                || s.slot_drag.is_some()
                 || s.layer_drag.is_some()
                 || s.rearrange.gesture.is_some()
             {
@@ -286,7 +295,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
 }
 
 fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
-    let appearance_changed = s.system_appearance(tx);
+    let appearance_changed = s.system_appearance(tx) | s.theme_files_changed(tx);
     let now = std::time::Instant::now();
     s.sync_option_layout();
     if s.option_choice && s.panel.is_none() && tx.focused().is_none() {
@@ -298,6 +307,10 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     }
     let (server_changed, next_server) = s.refresh_server_at(now);
     if let Some(delay) = next_server {
+        tx.wake_after(delay);
+    }
+    let (holds_changed, next_hold) = s.poll_terminal_list(now);
+    if let Some(delay) = next_hold {
         tx.wake_after(delay);
     }
     let remote_changed = s.poll_remote_navigation(now) | s.poll_remote_mutes(now);
@@ -318,7 +331,10 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         || toolbar_changed
         || activity_changed
         || server_changed
+        || holds_changed
         || appearance_changed;
+    // After the navigation, whose arrival opens a matching line's find bar.
+    changed |= s.poll_pending_find(now, tx);
     changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);
     if let Some(panel) = &mut s.panel
         && std::mem::take(&mut panel.reveal)
@@ -341,7 +357,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     let again = std::mem::take(&mut s.reveal_tab_again);
     if reveal != s.last_tab || again {
         if let Some(id) = &tab {
-            tx.scroll_into_view(format!("tab:{id}"));
+            tx.scroll_into_view(id.clone());
         }
         s.reveal_tab_again = reveal != s.last_tab;
         s.last_tab = reveal;
@@ -490,11 +506,11 @@ pub fn run(
         })
         .args(rune_args)
         .chrome(platform::chrome::FRAME)
-        .window_options(rune::WindowOptions {
-            borderless: platform::chrome::OWN_FRAME,
-            min_size: Some((640., 480.)),
-            ..Default::default()
-        })
+        .window_options(
+            rune::WindowOptions::default()
+                .borderless(platform::chrome::OWN_FRAME)
+                .min_size((640., 480.)),
+        )
         .on_ime(input::on_ime)
         .srgb_blend(true);
     if let Some(titlebar) = platform::chrome::TITLEBAR {

@@ -224,7 +224,7 @@ pub fn debug_info(s: &Workspace) -> String {
     ));
     let (family, fallbacks) = s.options.fonts(&s.settings);
     info.push_str(&format!(
-        "Terminal font: {family} {} px, {}\n",
+        "Terminal font: {family} {} pt, {}\n",
         s.settings.font_size,
         match fallbacks.len() {
             0 => "no fallbacks".to_owned(),
@@ -503,7 +503,9 @@ mod tests {
             prompts: true,
             collapsed: false,
             shell: None,
+            session_directory: None,
             shared: None,
+            icon: None,
         };
         let mut host = HostModel {
             connected: true,

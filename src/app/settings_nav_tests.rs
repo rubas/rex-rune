@@ -85,6 +85,44 @@ fn about_project_rows_are_searchable_by_their_section_heading() {
 }
 
 #[test]
+fn experimental_previews_are_found_by_name_and_by_section() {
+    let mut rt = settings(1, (1024., 700.));
+    let row = (
+        crate::app::settings_view::MULTI_SERVER.to_owned(),
+        "Experimental".to_owned(),
+    );
+    for (query, wanted) in [
+        ("experimental", ("Experimental".to_owned(), String::new())),
+        ("multi server", row.clone()),
+        ("Multi-server", row),
+    ] {
+        rt.update(|s, _| {
+            s.settings_nav.search = rune::TextEdit::new(query);
+            s.settings_search_changed();
+        });
+        let found = hits(&rt);
+        assert!(found.contains(&wanted), "{query}: {found:?}");
+    }
+    let index = rt
+        .state
+        .settings_nav
+        .hits()
+        .iter()
+        .position(|hit| hit.row && hit.label == crate::app::settings_view::MULTI_SERVER)
+        .unwrap();
+    rt.update(|s, tx| s.open_settings_hit(index, tx));
+    settle(&mut rt);
+    assert_eq!(rt.state.settings_page(), SettingsSection::Experimental);
+    assert!(has(&rt, "experimental-multi-server-workspaces"));
+    assert!(has(&rt, "experimental-banner"));
+    assert!(
+        !rt.state.multi_server_enabled(),
+        "finding the switch does not turn it on"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
 fn the_sidebar_lists_the_sections_in_groups_behind_their_tiles() {
     let rt = settings(1, (1440., 1000.));
     let elements = rt.elements();
@@ -117,16 +155,20 @@ fn the_sidebar_lists_the_sections_in_groups_behind_their_tiles() {
             "notifications",
             "hosts",
             "updates",
-            "about"
+            "about",
+            "experimental"
         ]
     );
-    // Four groups: Server; Interface; terminal/host preferences; app information.
+    // Five groups: Server; Interface; terminal/host preferences; app information; previews.
     let gaps: Vec<f32> = rows
         .windows(2)
         .map(|pair| pair[1].rect[1] - (pair[0].rect[1] + pair[0].rect[3]))
         .collect();
     for (index, gap) in gaps.iter().enumerate() {
-        let wide = matches!(keys[index + 1], "interface" | "terminal" | "updates");
+        let wide = matches!(
+            keys[index + 1],
+            "interface" | "terminal" | "updates" | "experimental"
+        );
         assert_eq!(
             *gap > 10.,
             wide,
@@ -161,6 +203,30 @@ fn the_sidebar_lists_the_sections_in_groups_behind_their_tiles() {
     assert!(
         ((search[1] + search[3] / 2.) - (header[1] + header[3] / 2.)).abs() < 0.5,
         "{search:?} and {header:?}"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn typing_working_lists_the_opt_in_row_and_sidebar_finds_it() {
+    let mut rt = settings(1, (1440., 1000.));
+    click(&mut rt, "settings-search");
+    type_text(&mut rt, "working");
+    assert!(
+        hits(&rt)
+            .iter()
+            .any(|(label, place)| label == "Working in tabs" && place == "Notifications"),
+        "the opt-in row is found: {:?}",
+        hits(&rt)
+    );
+    press(&mut rt, Key::Escape);
+    type_text(&mut rt, "sidebar");
+    assert!(
+        hits(&rt)
+            .iter()
+            .any(|(label, place)| label == "Working in tabs" && place == "Notifications"),
+        "the helper text finds it: {:?}",
+        hits(&rt)
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }

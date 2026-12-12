@@ -182,7 +182,8 @@ def drag_pointer(desk, window, x0, y0, x1, y1, steps=8):
 def config(path, sid, endpoint):
     data = {
         "pane_padding": 8,
-        "font_size": 15,
+        "font_size": 11.25,
+        "font_size_unit": "pt",
         "font_family": "IBM Plex Mono",
         "pane_density": "comfortable",
         "pane_header": "auto",

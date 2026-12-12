@@ -102,7 +102,9 @@ fn every_menu_separates_its_groups_and_ends_with_its_destructive_row() {
         prompts: true,
         collapsed: false,
         shell: None,
+        session_directory: None,
         shared: None,
+        icon: None,
     });
     ws.hosts[0].model.sessions = vec![session("s"), session("next")];
     let mut rt = runtime(ws);
@@ -412,6 +414,30 @@ fn the_empty_workspace_names_the_switchers_key_only_while_it_has_one() {
         &rt,
         "Select a session in the sidebar or press Ctrl K."
     ));
+    // The list by state lists terminals, and the same key finds one there.
+    let position = |rt: &mut Runtime<Workspace>, position| {
+        rt.update(|s, _| s.set_tab_position(position));
+        rt.frame(1. / 60.);
+    };
+    position(&mut rt, rex_rune::settings::TabPosition::ByState);
+    // With no terminal on any machine it offers one here, and nothing else.
+    assert!(shown(&rt, "No terminals open"));
+    assert!(shown(&rt, "Start one on test-0."));
+    assert_eq!(element_text(&rt, "empty-action"), ["New terminal"]);
+    // With one, it asks for it, and the same key finds it.
+    rt.update(|s, _| {
+        let view = json!({"session_id":"a","revision":1,"windows":[
+            {"window_id":"window:a-0","label":"Shell","layers":[]}]});
+        let view = serde_json::from_value(view).unwrap();
+        s.hosts[0].model.views.insert("a".into(), view);
+    });
+    rt.frame(1. / 60.);
+    assert!(shown(&rt, "Choose a terminal"));
+    assert!(shown(
+        &rt,
+        "Select a terminal in the sidebar or press Ctrl K."
+    ));
+    position(&mut rt, rex_rune::settings::TabPosition::Top);
     rebind(&mut rt, json!([{"keys":"ctrl+k","action":null}]));
     assert!(shown(&rt, "Select a session in the sidebar."));
     std::fs::remove_file(&rt.state.settings_path).ok();

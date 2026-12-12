@@ -436,14 +436,14 @@ fn rest_shrinks_motion_and_paint_collections_and_prunes_dead_entries() {
 
     let live_id = rt.tree.nodes[0].id;
     let live_path = rt.tree.nodes[0].path.clone();
-    rt.motion.bloat_for_rest_test(live_id, live_path.clone(), dead_id);
+    rt.motion.bloat_for_rest_test(live_id, live_path.to_string(), dead_id);
     rt.paint.reserve_element_shaders_for_test(512);
     rt.paint.edge_top.reserve(512);
     rt.paint.edge_top.insert(live_id, 12.0);
     rt.paint.edge_top.insert(dead_id, 24.0);
     for k in 0..300 {
         rt.paint.unresolved_anchor_warnings.insert((format!("dead/overlay/{k}"), "missing".to_owned()));
-        rt.paint.unresolved_anchor_warnings.insert((live_path.clone(), format!("k-{k}")));
+        rt.paint.unresolved_anchor_warnings.insert((live_path.to_string(), format!("k-{k}")));
     }
     rt.rest();
 
@@ -469,4 +469,237 @@ fn rest_shrinks_motion_and_paint_collections_and_prunes_dead_entries() {
         rt.paint.unresolved_anchor_warnings.iter().all(|(p, _)| p == &live_path),
         "dead overlay paths must be pruned from unresolved_anchor_warnings on rest"
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn runtime_trim_unused_reclaims_caches_without_dirtying_view_or_stopping_loops() {
+    use crate::pixels::{Backing, Pixels};
+
+    struct SpinState {
+        large: bool,
+        pinned: Pixels,
+        stale: Vec<Pixels>,
+    }
+
+    fn spin_view(s: &SpinState, _: &mut Cx<SpinState>) -> El {
+        if s.large {
+            col().key("big").size(800.0, 600.0)
+                .child(el().key("pin").size(32.0, 32.0).pixels(&s.pinned))
+                .children(s.stale.iter().enumerate().map(|(i, px)| {
+                    el().key(format!("img-{i}")).size(256.0, 256.0).pixels(px)
+                }))
+                .children((0..400).map(|i| {
+                    memo(format!("m-{i}"), i, move || {
+                        el().h(18.0).child(text(format!("Transient stream line {i}")))
+                    })
+                }))
+        } else {
+            col().key("small").size(800.0, 600.0)
+                .child(el().key("pin").size(32.0, 32.0).pixels(&s.pinned))
+                .child(text("Thinking...").key("status"))
+                .child(
+                    el().key("spinner")
+                        .size(16.0, 16.0)
+                        .fill(crate::Color::WHITE)
+                        .looping(crate::LoopSpec::rotation(1.0)),
+                )
+        }
+    }
+
+    let pinned = Pixels::new();
+    pinned.set(32, 32, [20, 220, 80, 255].repeat(32 * 32));
+    let pinned_check = pinned.clone();
+    let stale: Vec<Pixels> = (0..12)
+        .map(|i| {
+            let p = Pixels::new();
+            p.set(256, 256, [i as u8 * 15, 60, 180, 255].repeat(256 * 256));
+            p
+        })
+        .collect();
+    let stale_check = stale[0].clone();
+
+    let mut rt = Runtime::new(
+        SpinState { large: true, pinned, stale },
+        spin_view,
+        (800.0, 600.0),
+        Env::new(true, 1.0),
+    );
+    rt.core_mut().images.set_backing(Backing::Gpu);
+    #[cfg(debug_assertions)]
+    rt.set_paint_keep_strict(true);
+    rt.frame(0.0);
+    assert!(rt.core().text.cached_layout_count() >= 400);
+    assert!(rt.core().tree.path_ids.len() >= 400);
+
+    // Switch to the compact view and let default exits finish while the spinner loop keeps running.
+    rt.update(|s, _| s.large = false);
+    for _ in 0..120 {
+        assert!(rt.frame(1.0 / 60.0), "spinner loop keeps window animating");
+    }
+    assert!(rt.core().tree.nodes.len() < 16, "exits finished before active trim");
+    assert!(rt.core().text.cached_layout_count() >= 400, "stale layouts stayed cached while continuously drawing");
+    let commits_before = rt.stats.commits;
+    let page0_height = rt.core().images.pages[0].height;
+    let memo_before = rt.core().commit.memo_len();
+    assert!(memo_before >= 400, "cold memos stay warm within COLD_GRACE_COMMITS before trim");
+    rt.core_mut().images.clear_page_uploads(0);
+
+    rt.core_mut().trim_unused();
+
+    assert!(!rt.core().commit.dirty, "trim_unused must not mark the view dirty");
+    assert_eq!(rt.stats.commits, commits_before, "trim_unused must not trigger a commit");
+    assert_eq!(rt.core().commit.memo_len(), memo_before, "trim_unused preserves in-grace cold memos");
+    assert!(rt.core().text.cached_layout_count() <= 4, "stale text layouts dropped: {}", rt.core().text.cached_layout_count());
+    assert!(rt.core().tree.path_ids.len() < 32, "exited paths pruned: {}", rt.core().tree.path_ids.len());
+    assert_eq!(rt.core().images.pages.len(), 1, "only pinned image's page stays live");
+    assert_eq!(rt.core().images.pages[0].height, page0_height, "active trim skips shrink_to_fit_rows");
+    assert!(rt.core().images.has_slot(&pinned_check, 0), "shown image slot stays pinned");
+    assert!(!rt.core().images.has_slot(&stale_check, 0), "unshown image slots evicted");
+    assert_eq!(rt.core().images.pages[0].dirty, None, "active trim triggers no full re-upload");
+    assert_eq!(rt.core().images.cpu_bytes(), 0, "Backing::Gpu retains zero CPU page bytes");
+
+    // Continuous 120 Hz loop animation continues smoothly with no rebuild or stall.
+    assert!(rt.frame(1.0 / 120.0), "spinner loop still animating after trim_unused");
+    assert_eq!(rt.stats.commits, commits_before, "next animated frame needs no rebuild");
+}
+
+#[test]
+fn rest_shrinks_auxiliary_tree_scroll_edit_and_event_buffers() {
+    let mut rt = Runtime::new(State { large: false, tick: 0 }, view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    rt.tree.versioned_shape_nodes.reserve(512);
+    rt.scroll.fold_sections.reserve(512);
+    rt.edit.input_scroll.reserve(512);
+    rt.events.reserve(512);
+
+    rt.rest();
+
+    assert!(rt.tree.versioned_shape_nodes.capacity() <= 32);
+    assert!(rt.scroll.fold_sections.capacity() < 128);
+    assert!(rt.edit.input_scroll.capacity() < 128);
+    assert!(rt.events.capacity() <= 64);
+}
+
+#[test]
+fn companion_store_isolates_rests_drops_and_gates_thread_rest_hooks() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::{Rc, Weak};
+
+    #[derive(Default)]
+    struct ProbeSlot {
+        tag: u64,
+        last_rest_gen: Option<u64>,
+        rest_count: usize,
+    }
+
+    fn rest_probe(slot: &mut ProbeSlot, commit_gen: u64) {
+        slot.last_rest_gen = Some(commit_gen);
+        slot.rest_count += 1;
+    }
+
+    thread_local! {
+        static SHARED_RESTS: Cell<usize> = const { Cell::new(0) };
+    }
+    fn shared_rest_hook() {
+        SHARED_RESTS.set(SHARED_RESTS.get() + 1);
+    }
+
+    type Captured = Option<(Weak<RefCell<ProbeSlot>>, u64, u64)>;
+
+    struct ProbeState {
+        tag: u64,
+        out: Rc<RefCell<Captured>>,
+    }
+
+    fn probe_view(s: &ProbeState, _: &mut Cx<ProbeState>) -> El {
+        let rc = crate::runtime_slot(ProbeSlot::default, Some(rest_probe));
+        rc.borrow_mut().tag = s.tag;
+        *s.out.borrow_mut() = Some((
+            Rc::downgrade(&rc),
+            crate::runtime_commit_generation(),
+            crate::commit_generation(),
+        ));
+        el()
+    }
+
+    std::thread::spawn(|| {
+        crate::register_thread_rest_hook(shared_rest_hook);
+        SHARED_RESTS.set(0);
+
+        let cap_a: Rc<RefCell<Captured>> = Rc::new(RefCell::new(None));
+        let cap_b: Rc<RefCell<Captured>> = Rc::new(RefCell::new(None));
+
+        let mut rt_a = Runtime::new(
+            ProbeState { tag: 1, out: Rc::clone(&cap_a) },
+            probe_view,
+            (100.0, 100.0),
+            Env::new(true, 1.0),
+        );
+        let mut rt_b = Runtime::new(
+            ProbeState { tag: 2, out: Rc::clone(&cap_b) },
+            probe_view,
+            (100.0, 100.0),
+            Env::new(true, 1.0),
+        );
+
+        rt_a.frame(0.0);
+        let (weak_a, rt_gen_a1, global_a1) = cap_a.borrow().clone().unwrap();
+        assert_eq!(rt_gen_a1, 1);
+
+        rt_b.frame(0.0);
+        let (weak_b, rt_gen_b1, global_b1) = cap_b.borrow().clone().unwrap();
+        assert_eq!(rt_gen_b1, 1);
+        assert_ne!(global_a1, global_b1);
+        assert!(!Rc::ptr_eq(&weak_a.upgrade().unwrap(), &weak_b.upgrade().unwrap()));
+        assert_eq!(weak_a.upgrade().unwrap().borrow().tag, 1);
+        assert_eq!(weak_b.upgrade().unwrap().borrow().tag, 2);
+
+        // Advance rt_b a second time; rt_b's per-runtime gen is 2 while rt_a stays at 1.
+        rt_b.update(|s, _| s.tag = 22);
+        rt_b.frame(0.0);
+        let (_, rt_gen_b2, global_b2) = cap_b.borrow().clone().unwrap();
+        assert_eq!(rt_gen_b2, 2);
+
+        // Resting rt_b while rt_a is still active rests ONLY rt_b's slot, not rt_a or shared hooks.
+        rt_b.rest();
+        assert_eq!(weak_b.upgrade().unwrap().borrow().rest_count, 1);
+        assert_eq!(weak_b.upgrade().unwrap().borrow().last_rest_gen, Some(2));
+        assert_eq!(weak_a.upgrade().unwrap().borrow().rest_count, 0);
+        assert_eq!(
+            SHARED_RESTS.get(),
+            0,
+            "resting window B must not fire thread-shared rest hooks while window A is active"
+        );
+
+        // Resting rt_a now puts all live runtimes at rest: rt_a's slot and shared hooks both run.
+        rt_a.rest();
+        assert_eq!(weak_a.upgrade().unwrap().borrow().rest_count, 1);
+        assert_eq!(weak_a.upgrade().unwrap().borrow().last_rest_gen, Some(1));
+        assert_eq!(SHARED_RESTS.get(), 1, "shared rest hooks fire once every live runtime rests");
+
+        // Both live runtimes' latest commits stay live; rt_b's superseded first commit is stale.
+        assert!(crate::is_live_commit(global_a1));
+        assert!(crate::is_live_commit(global_b2));
+        assert!(!crate::is_live_commit(global_b1));
+
+        // Dropping rt_a immediately releases its companion slot and removes its commit stamp.
+        drop(rt_a);
+        assert!(weak_a.upgrade().is_none(), "companion slot must drop with its Runtime");
+        assert!(weak_b.upgrade().is_some(), "sibling companion slot stays live");
+        assert!(!crate::is_live_commit(global_a1));
+        assert!(crate::is_live_commit(global_b2));
+
+        // Re-committing and resting rt_b alone fires shared rest hooks cleanly.
+        rt_b.update(|s, _| s.tag = 23);
+        rt_b.frame(0.0);
+        rt_b.rest();
+        assert_eq!(SHARED_RESTS.get(), 2);
+
+        drop(rt_b);
+        assert!(weak_b.upgrade().is_none());
+    })
+    .join()
+    .unwrap();
 }

@@ -64,25 +64,55 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config dpkg-dev desktop-file-utils libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libegl1-mesa-dev libgl1-mesa-dev libvulkan-dev mesa-vulkan-drivers
-      # No Actions cache in a release build, the toolchains included.
+      # A tag's release restores no Actions cache, the toolchains included. A manual run
+      # restores the toolchains, the Cargo build and the Zig packages that earlier runs on
+      # terminal-sidebar saved, and CI's Linux job on a push, for the Zig packages of x86_64.
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
-          cache: false
+          cache: ${{ github.ref_type != 'tag' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/terminal-sidebar' }}
       - name: Check release version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           test "$GITHUB_REF_NAME" = "v$version"
       # The Ghostty source and Zig packages, fetched with retries before Cargo runs, as in
-      # ci.yml. A release restores no Actions cache: --fresh-cache insists on an empty Zig
-      # cache, so every package is downloaded here and checked against GHOSTTY.lock and
-      # build.zig.zon, and a dropped connection costs a retry, not the release.
+      # ci.yml. For a tag, --fresh-cache insists on an empty Zig cache, so every package is
+      # downloaded here. Each package, downloaded or restored, is checked against
+      # GHOSTTY.lock and build.zig.zon, and a dropped connection costs a retry, not the release.
+      - name: Restore Zig packages
+        id: zig-cache
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/zig-global-cache/p
+            ${{ runner.temp }}/ghostty-prefetch/*.tar.gz
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'mise.toml') }}
+          restore-keys: zig-${{ runner.os }}-${{ runner.arch }}-
       - name: Ghostty source and Zig packages
         env:
           ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}/zig-global-cache
         run: |
           python3 scripts/test-prefetch-ghostty.py
-          python3 scripts/prefetch-ghostty.py --fresh-cache
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            python3 scripts/prefetch-ghostty.py --fresh-cache
+          else
+            python3 scripts/prefetch-ghostty.py
+          fi
+      - name: Save Zig packages
+        if: github.ref == 'refs/heads/terminal-sidebar' && steps.zig-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/zig-global-cache/p
+            ${{ runner.temp }}/ghostty-prefetch/*.tar.gz
+          key: ${{ steps.zig-cache.outputs.cache-primary-key }}
+      # Every release runs these itself, on both architectures, so it can start right after a
+      # merge without waiting for CI's push run.
       - name: Formatting, lint, and tests
         run: |
           cargo fmt --all -- --check
@@ -153,7 +183,7 @@ jobs:
           dpkg-deb --info dist/*.deb
           sudo apt-get install -y ./dist/*.deb
           test "$(dpkg-query -W -f='${db:Status-Abbrev}' rex-rune)" = 'ii '
-          if dpkg-query -W -f='${db:Status-Abbrev}' rex-linux 2>/dev/null | grep -q '^i'; then echo 'rex-linux is still installed'; exit 1; fi
+          case "$(dpkg-query -W -f='${db:Status-Abbrev}' rex-linux 2>/dev/null)" in i*) echo 'rex-linux is still installed'; exit 1 ;; esac
           test "$(/usr/bin/rex-rune --version)" = "rex-rune $version"
           test "$(readlink /usr/bin/rex-linux)" = rex-rune
           test "$(/usr/bin/rex-linux --version)" = "rex-linux $version"

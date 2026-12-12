@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Mutex};
 use crate::machine::{Attempt, Effects, Seq};
-use super::{Blend, Renderer, layer_blur, layers::FORMAT};
+use super::{Blend, Renderer, layer_blur};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Feature {
@@ -134,6 +134,13 @@ impl Breakers {
         health.step(&mut self.seq, event)
     }
 
+    /// Resets every lazy feature breaker back to `Untried` when `Renderer::layer_format` changes.
+    pub(super) fn reset_all(&mut self) {
+        self.isolation = Health::Untried;
+        self.plus_lighter = Health::Untried;
+        self.layer_blur = Health::Untried;
+    }
+
     /// Whether a check is waiting on the browser, which wakes the web host when answered.
     pub(super) fn checking(&self) -> bool {
         [&self.isolation, &self.plus_lighter, &self.layer_blur].iter().any(|h| matches!(h, Health::Checking { .. }))
@@ -227,22 +234,29 @@ impl Renderer {
         let refused = self.breakers.refuse == Some(feature);
         #[cfg(not(test))]
         let refused = false;
-        let format = if refused { wgpu::TextureFormat::Rgba8Snorm } else { FORMAT };
+        let layer_fmt = self.layer_format();
+        let format = if refused { wgpu::TextureFormat::Rgba8Snorm } else { layer_fmt };
         let device_cache = (!refused).then(|| cache::for_device(device)).flatten();
         match feature {
             Feature::Isolation => {
-                if !self.extra.iter().any(|(f, _)| *f == FORMAT) {
+                if refused || (layer_fmt != self.format && !self.extra.iter().any(|(f, _)| *f == layer_fmt)) {
                     let key = cache::UberPipelineKey {
                         uber: self.uber_key,
                         format,
                         vertex_entry: self.vertex_entry,
                         blend: Blend::SourceOver,
                     };
+                    let mut shader = self.shader.clone();
                     let pipeline = device_cache
                         .as_ref()
                         .and_then(|c| c.get_uber_pipeline(key))
-                        .unwrap_or_else(|| Self::pipeline(device, &self.layout, &self.shader, format, self.vertex_entry, Blend::SourceOver));
-                    self.extra.push((FORMAT, pipeline));
+                        .unwrap_or_else(|| Self::build_uber_pipeline_lazy(device, self.uber_key, &self.layout, &mut shader, format, self.vertex_entry, Blend::SourceOver).0);
+                    if !refused && self.shader.is_none() {
+                        self.shader = shader;
+                    }
+                    if !refused && layer_fmt != self.format && !self.extra.iter().any(|(f, _)| *f == layer_fmt) {
+                        self.extra.push((layer_fmt, pipeline));
+                    }
                 }
                 let formats: Vec<_> = [self.format].into_iter().chain(self.extra.iter().map(|(f, _)| *f)).collect();
                 for fmt in formats { self.add_layer_format(device, fmt); }
@@ -254,10 +268,11 @@ impl Renderer {
                     vertex_entry: self.vertex_entry,
                     blend: Blend::PlusLighter,
                 };
+                let mut shader = self.shader.clone();
                 let primary = device_cache
                     .as_ref()
                     .and_then(|c| c.get_uber_pipeline(primary_key))
-                    .unwrap_or_else(|| Self::pipeline(device, &self.layout, &self.shader, format, self.vertex_entry, Blend::PlusLighter));
+                    .unwrap_or_else(|| Self::build_uber_pipeline_lazy(device, self.uber_key, &self.layout, &mut shader, format, self.vertex_entry, Blend::PlusLighter).0);
                 let composite = if self.vertex_entry == "vs" {
                     primary.clone()
                 } else {
@@ -270,8 +285,11 @@ impl Renderer {
                     device_cache
                         .as_ref()
                         .and_then(|c| c.get_uber_pipeline(comp_key))
-                        .unwrap_or_else(|| Self::pipeline(device, &self.layout, &self.shader, format, "vs", Blend::PlusLighter))
+                        .unwrap_or_else(|| Self::build_uber_pipeline_lazy(device, self.uber_key, &self.layout, &mut shader, format, "vs", Blend::PlusLighter).0)
                 };
+                if !refused && self.shader.is_none() {
+                    self.shader = shader;
+                }
                 self.layers.additive = Some((primary, composite));
             }
             Feature::LayerBlur => {
@@ -294,13 +312,20 @@ impl Renderer {
             return;
         }
         let Some(c) = cache::for_device(device) else { return };
+        if matches!(feature, Feature::Isolation | Feature::PlusLighter)
+            && let Some(s) = &self.shader
+            && c.get_uber(self.uber_key).is_some_and(|u| u.shader.is_none())
+        {
+            c.set_uber_shader(self.uber_key, s.clone());
+        }
+        let layer_fmt = self.layer_format();
         match feature {
             Feature::Isolation => {
-                if let Some((_, pipeline)) = self.extra.iter().find(|(f, _)| *f == FORMAT) {
+                if let Some((_, pipeline)) = self.extra.iter().find(|(f, _)| *f == layer_fmt) {
                     c.put_uber_pipeline(
                         cache::UberPipelineKey {
                             uber: self.uber_key,
-                            format: FORMAT,
+                            format: layer_fmt,
                             vertex_entry: self.vertex_entry,
                             blend: Blend::SourceOver,
                         },
@@ -313,7 +338,7 @@ impl Renderer {
                     c.put_uber_pipeline(
                         cache::UberPipelineKey {
                             uber: self.uber_key,
-                            format: FORMAT,
+                            format: layer_fmt,
                             vertex_entry: self.vertex_entry,
                             blend: Blend::PlusLighter,
                         },
@@ -323,7 +348,7 @@ impl Renderer {
                         c.put_uber_pipeline(
                             cache::UberPipelineKey {
                                 uber: self.uber_key,
-                                format: FORMAT,
+                                format: layer_fmt,
                                 vertex_entry: "vs",
                                 blend: Blend::PlusLighter,
                             },
@@ -334,16 +359,18 @@ impl Renderer {
             }
             Feature::LayerBlur => {
                 if let Some(blur) = &self.layers.blur {
-                    c.put_layer_blur(FORMAT, cache::pass_precompiled(), blur.clone());
+                    c.put_layer_blur(layer_fmt, cache::pass_precompiled(), blur.clone());
                 }
             }
         }
     }
 
     fn drop_feature(&mut self, feature: Feature) {
+        let layer_fmt = self.layer_format();
         match feature {
             Feature::Isolation => {
-                self.extra.retain(|(f, _)| *f != FORMAT);
+                let explicit = &self.layers.explicit_formats;
+                self.extra.retain(|(f, _)| *f != layer_fmt || explicit.contains(f));
                 let broken = matches!(self.breakers.isolation, Health::Broken);
                 self.drop_layer_pipelines(broken);
             }

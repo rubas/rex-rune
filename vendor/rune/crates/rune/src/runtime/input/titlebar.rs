@@ -123,20 +123,22 @@ fn past_drag_threshold(origin: (f32, f32), point: (f32, f32)) -> bool {
     (point.0 - origin.0).abs() >= DRAG_THRESHOLD || (point.1 - origin.1).abs() >= DRAG_THRESHOLD
 }
 
-/// A press that may pair with the next one: when it went down and where.
+/// A press that may pair with the next one: when, where and with which pointer modality.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::runtime) struct Pair {
     /// Clock seconds it went down at.
     pub(in crate::runtime) at: f64,
     /// Window points it went down at.
     pub(in crate::runtime) point: (f32, f32),
+    /// Whether the press came from a touchscreen contact.
+    pub(in crate::runtime) touch: bool,
 }
 
 impl Pair {
-    /// Whether a press at `point` at `now` is this press's second: within the double-click
-    /// interval and the click slop.
-    fn second(self, now: f64, point: (f32, f32), interval: f64) -> bool {
-        press_run::follows(self.at, self.point, now, point, interval)
+    /// Whether a press at `point` at `now` is this press's second: same modality, within the
+    /// double-click interval and that modality's multi-tap slop.
+    fn second(self, now: f64, point: (f32, f32), interval: f64, touch: bool) -> bool {
+        self.touch == touch && press_run::follows(self.at, self.point, now, point, interval, touch)
     }
 }
 
@@ -175,7 +177,7 @@ impl TitlebarPress {
 pub(in crate::runtime) enum Event {
     /// A primary press on a bare `.window_drag()` region. `defer` holds `TitlebarAction::Drag`
     /// until pointer motion crosses [`DRAG_THRESHOLD`].
-    Region { now: f64, point: (f32, f32), interval: f64, defer: bool },
+    Region { now: f64, point: (f32, f32), interval: f64, defer: bool, touch: bool },
     /// The pointer moved to `point` while a deferred press may be held.
     Move { point: (f32, f32) },
     /// The pointer moved in a native top-level window, where a drag starts past 3 pt on either axis.
@@ -188,7 +190,7 @@ pub(in crate::runtime) enum Event {
     Resize { edge: crate::ResizeEdge },
     /// A primary press that hit nothing; `band` when it is in the native titlebar band, where
     /// the system drags the window itself and only the double click is Rune's.
-    Empty { now: f64, point: (f32, f32), interval: f64, band: bool },
+    Empty { now: f64, point: (f32, f32), interval: f64, band: bool, touch: bool },
     /// A primary press on an interactive or non-drag element.
     OtherPress,
     /// A secondary press: `None` outside a bare drag region (or when the window has no menu),
@@ -219,10 +221,10 @@ pub(in crate::runtime) enum Request {
 }
 
 /// The run a `Region` or `Empty` press carries on with or starts, and whether it was a double.
-fn pair_of(last: Option<Pair>, now: f64, point: (f32, f32), interval: f64) -> (Option<Pair>, bool) {
+fn pair_of(last: Option<Pair>, now: f64, point: (f32, f32), interval: f64, touch: bool) -> (Option<Pair>, bool) {
     match last {
-        Some(last) if last.second(now, point, interval) => (None, true),
-        _ => (Some(Pair { at: now, point }), false),
+        Some(last) if last.second(now, point, interval, touch) => (None, true),
+        _ => (Some(Pair { at: now, point, touch }), false),
     }
 }
 
@@ -249,13 +251,13 @@ pub(in crate::runtime) fn step(state: &mut TitlebarPress, event: Event) -> Effec
         // A press on a drag region moves the window at once when `!defer`, or waits in
         // `Holding` until motion crosses `DRAG_THRESHOLD` when `defer`; a second press within
         // the double-click interval and slop always triggers the double-click action.
-        Event::Region { now, point, interval, defer } => {
+        Event::Region { now, point, interval, defer, touch } => {
             match *state {
                 TitlebarPress::Toggling => return Effects::none(),
                 TitlebarPress::Settled { until } if now < until => return Effects::none(),
                 _ => {}
             }
-            let (next, double) = pair_of(pair(state), now, point, interval);
+            let (next, double) = pair_of(pair(state), now, point, interval, touch);
             if double {
                 *state = keep_secondary(state, None);
                 Effects::one(Request::Action(TitlebarAction::DoubleClick))
@@ -296,7 +298,7 @@ pub(in crate::runtime) fn step(state: &mut TitlebarPress, event: Event) -> Effec
             Effects::one(Request::Resize(edge))
         }
         // AppKit drags the band itself and never sees the double click over the content.
-        Event::Empty { now, point, interval, band } => {
+        Event::Empty { now, point, interval, band, touch } => {
             match *state {
                 TitlebarPress::Toggling => return Effects::none(),
                 TitlebarPress::Settled { until } if !band || now < until => return Effects::none(),
@@ -306,7 +308,7 @@ pub(in crate::runtime) fn step(state: &mut TitlebarPress, event: Event) -> Effec
                 if matches!(*state, TitlebarPress::Holding(_)) { *state = TitlebarPress::Rest; }
                 return Effects::none();
             }
-            let (next, double) = pair_of(pair(state), now, point, interval);
+            let (next, double) = pair_of(pair(state), now, point, interval, touch);
             *state = keep_secondary(state, next);
             if double { Effects::one(Request::Action(TitlebarAction::DoubleClick)) } else { Effects::none() }
         }
@@ -372,8 +374,8 @@ impl Titlebar {
 
     /// A press on a `.window_drag()` region: drag (at once or after [`DRAG_THRESHOLD`] when
     /// `defer`), or the double-click action on its second press.
-    pub(in crate::runtime) fn press_region(&mut self, now: f64, x: f32, y: f32, interval: f64, defer: bool) {
-        self.act(Event::Region { now, point: (x, y), interval, defer });
+    pub(in crate::runtime) fn press_region(&mut self, now: f64, x: f32, y: f32, interval: f64, defer: bool, touch: bool) {
+        self.act(Event::Region { now, point: (x, y), interval, defer, touch });
     }
 
     /// Pointer motion while a deferred bare `.window_drag()` press may be held.
@@ -406,9 +408,9 @@ impl Titlebar {
 
     /// A press that hit nothing. In the native band AppKit moves the window itself but doesn't
     /// see the double click over the content view, so the second press asks for it here.
-    pub(in crate::runtime) fn press_empty(&mut self, now: f64, x: f32, y: f32, interval: f64) {
+    pub(in crate::runtime) fn press_empty(&mut self, now: f64, x: f32, y: f32, interval: f64, touch: bool) {
         let band = y < self.native_band;
-        self.act(Event::Empty { now, point: (x, y), interval, band });
+        self.act(Event::Empty { now, point: (x, y), interval, band, touch });
     }
 
     pub(in crate::runtime) fn clear(&mut self) {
@@ -531,6 +533,46 @@ impl RuntimeCore {
         if caption == self.host.titlebar.caption { return; }
         self.host.titlebar.caption = caption;
         self.commit.dirty = true;
+    }
+
+    /// Whether own-frame caption buttons default to white symbols (`true`, dark) or black symbols
+    /// (`false`, light) given an app-wide `app` scheme: CLI `--theme` wins, then per-window
+    /// `ColorScheme`, then `app`, and finally `env.system_dark`.
+    #[inline]
+    pub(crate) fn caption_dark_with_app(&self, app: crate::ColorScheme) -> bool {
+        self.effective_color_scheme_with_app(app).is_dark(self.env.system_dark)
+    }
+
+    /// Like [`Self::caption_dark_with_app`], reading the process-wide app scheme.
+    #[inline]
+    pub(crate) fn caption_dark(&self) -> bool {
+        self.caption_dark_with_app(crate::window::app_color_scheme())
+    }
+
+    /// Updates the stored per-window [`ColorScheme`](crate::ColorScheme) and marks the view dirty
+    /// when own-frame caption buttons are active and their resolved default polarity flips.
+    /// Returns `true` when the view was dirtied.
+    #[inline]
+    pub(crate) fn set_color_scheme(&mut self, scheme: crate::ColorScheme) -> bool {
+        let before = self.caption_dark();
+        self.host.set_color_scheme(scheme);
+        if self.host.titlebar.caption.is_some() && self.caption_dark() != before {
+            self.commit.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    /// Marks the view dirty when own-frame caption buttons are active so an external scheme change
+    /// (such as `AppHandle::set_color_scheme`) repaints default caption symbols immediately.
+    #[cfg_attr(any(target_arch = "wasm32", target_os = "android", target_os = "ios"), allow(dead_code))]
+    #[inline]
+    pub(crate) fn dirty_caption_for_scheme_change(&mut self) -> bool {
+        if self.host.titlebar.caption.is_some() {
+            self.commit.dirty = true;
+            return true;
+        }
+        false
     }
 
     /// Stores the window's configured [`crate::ResizeEdges`] policy and borderless flag.
@@ -698,7 +740,7 @@ impl RuntimeCore {
     /// moves the window, and a secondary click opens the window menu.
     pub(in crate::runtime) fn bare_drag_region(&self, t: usize) -> bool {
         let n = &self.tree.nodes[t];
-        n.window_drag == crate::el::WindowDrag::Drag && n.handlers.on_press.is_none() && n.handlers.on_double_press.is_none() && n.handlers.on_drag.is_none()
+        n.window_drag() == crate::el::WindowDrag::Drag && n.handlers.on_press.is_none() && n.handlers.on_double_press.is_none() && n.handlers.on_drag.is_none()
             && n.handlers.drag_out.is_none() && self.textbox_input(t).is_none()
     }
 
@@ -707,7 +749,7 @@ impl RuntimeCore {
     /// matching resize cursor unless overridden.
     pub(in crate::runtime) fn bare_resize_edge(&self, t: usize) -> Option<crate::ResizeEdge> {
         let n = &self.tree.nodes[t];
-        let crate::el::WindowDrag::Resize(edge) = n.window_drag else { return None };
+        let crate::el::WindowDrag::Resize(edge) = n.window_drag() else { return None };
         (n.handlers.on_press.is_none()
             && n.handlers.on_double_press.is_none()
             && n.handlers.on_drag.is_none()
@@ -717,7 +759,6 @@ impl RuntimeCore {
     }
 
     /// Number of committed view/layout passes so far.
-    #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
     #[inline]
     pub(crate) fn commit_generation(&self) -> u64 {
         self.commit.commits
@@ -770,9 +811,9 @@ impl RuntimeCore {
         for (idx, &(id, r)) in hits.iter().enumerate().skip(min_idx).rev() {
             while hi > 0 && help[hi - 1].2 > idx {
                 hi -= 1;
-                let (hid, hr, _, _) = help[hi];
+                let (hid, hr, _, link) = help[hi];
                 let Some(&j) = self.tree.node_index.get(&hid) else { continue };
-                if self.subtree_exiting(j) || !self.allowed(j) || self.win32_bare_drag_region(j) { continue; }
+                if self.subtree_exiting(j) || !self.allowed(j) || self.win32_bare_drag_region(j) || self.help_text(j, link).is_none() { continue; }
                 let rect = self.to_window(self.hit_screen_rect(hid, hr));
                 if rect[2] <= rect[0] || rect[3] <= rect[1] || !overlaps_bounds(rect) { continue; }
                 out.push(DragHit { rect, drag: false });

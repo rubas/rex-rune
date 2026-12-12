@@ -189,6 +189,30 @@ impl El {
         }
         self
     }
+    /// Customizes the insertion caret's geometry (width, vertical inset, corner radius) and
+    /// optional smooth opacity pulse for a text field or [`El::caret_browsing`] selectable text.
+    ///
+    /// [`CaretStyle::default()`](crate::CaretStyle::default) preserves Rune's built-in 1.5 pt
+    /// sharp blinking caret without allocating extra text state. Non-finite and out-of-range
+    /// values are clamped via [`CaretStyle::sanitized`](crate::CaretStyle::sanitized). When
+    /// [`CaretStyle::pulse`](crate::CaretStyle::pulse) is `Some`, opacity eases smoothly with a
+    /// cosine curve and resets to full opacity on typing or caret movement, staying solid under
+    /// reduced motion, when the window is unfocused, when the OS disables caret blinking, when
+    /// [`El::caret_blink`]`(false)` is set, or after 60 s idle.
+    pub fn caret_style(mut self, style: crate::CaretStyle) -> Self {
+        let normalized = style.sanitized();
+        let stored = (!normalized.is_default()).then_some(normalized);
+        if let Some(i) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
+            i.caret_style = stored;
+        }
+        if self.text.as_ref().is_some_and(|t| {
+            stored.is_some() || t.cold.get().is_some_and(|c| c.caret_style.is_some())
+        }) && let Some(t) = &mut self.text
+        {
+            t.cold.caret_style = stored;
+        }
+        self
+    }
     /// Lets people select this read-only text and copy it, as SwiftUI's
     /// `.textSelection(.enabled)`: drag across it, double-click a word, triple-click a paragraph,
     /// shift-click to extend; Cmd+C (Ctrl+C elsewhere) copies and Cmd+A selects all of it while it
@@ -211,13 +235,10 @@ impl El {
             if self.cold.input.is_some() || t.redacted { return self; }
             t.selectable = on;
             if on && self.handlers.cursor.is_none() {
-                self.handlers.cursor = Some(Cursor::Text);
+                // Keep `handlers` unallocated (864 B `Rc<Handlers>`); cursor hit-testing
+                // synthesizes `Cursor::Text` from `SELECTABLE_CURSOR` when `handlers.cursor` is `None`.
                 t.flags.set(crate::el::text_spec::TextFlags::SELECTABLE_CURSOR, true);
-            } else if !on
-                && t.flags.has(crate::el::text_spec::TextFlags::SELECTABLE_CURSOR)
-                && self.handlers.cursor == Some(Cursor::Text)
-            {
-                self.handlers.cursor = None;
+            } else if !on && t.flags.has(crate::el::text_spec::TextFlags::SELECTABLE_CURSOR) {
                 t.flags.set(crate::el::text_spec::TextFlags::SELECTABLE_CURSOR, false);
             }
         }
@@ -372,6 +393,32 @@ impl El {
         });
         self
     }
+    /// Opts a virtualized list ([`El::virtual_rows`](crate::El::virtual_rows) or
+    /// [`El::virtualize`](crate::El::virtualize)) out of eagerly building unmounted rows during
+    /// ordinary event / [`Runtime::update`](crate::Runtime::update) transactions and
+    /// [`El::on_selection_change`](crate::El::on_selection_change) dispatch.
+    ///
+    /// Default is `false` (preserving eager [`Tx::text_selection`](crate::Tx::text_selection)
+    /// collection across unmounted rows). When set to `true` and a selection spans unmounted rows
+    /// of this list without an [`El::virtual_document_copy`](crate::El::virtual_document_copy)
+    /// provider:
+    /// - [`Tx::text_selection`](crate::Tx::text_selection) returns already-mounted and pinned
+    ///   pieces only, with [`TextSelection::truncated`](crate::TextSelection::truncated) set when
+    ///   any unmounted, unpinned row was skipped.
+    /// - [`El::on_selection_change`](crate::El::on_selection_change) delivers logical endpoints via
+    ///   [`SelectionChange::virtual_document_selection`](crate::SelectionChange::virtual_document_selection)
+    ///   without collected text ([`SelectionChange::selection`](crate::SelectionChange::selection)
+    ///   is `None` while both endpoints lie inside the virtual list), avoiding spurious callbacks
+    ///   when scrolling.
+    /// - Full reads via [`Runtime::selection`](crate::Runtime::selection), normal copy
+    ///   (`Cmd/Ctrl+C`), and incremental copy
+    ///   ([`Runtime::begin_selection_copy`](crate::Runtime::begin_selection_copy) /
+    ///   [`Runtime::step_selection_copy`](crate::Runtime::step_selection_copy)) still collect
+    ///   unmounted rows.
+    pub fn virtual_selection_skip_eager(mut self, skip: bool) -> Self {
+        self.cold_mut().virtual_selection_skip_eager = skip;
+        self
+    }
     /// Hears the [`El::selectable`] text selection change inside this element: when one starts
     /// (the first selected character of a drag, a double-click's word, Cmd+A,
     /// [`Tx::select_text`]), changes, leaves this element or clears. [`SelectionChange`] holds
@@ -414,6 +461,79 @@ impl El {
         if let Some(t) = &mut self.text && range.start < range.end {
             let at = t.cold.uncopied.partition_point(|r| (r.0 as usize) < range.start);
             t.cold.uncopied.insert(at, (range.start as u32, range.end as u32));
+        }
+        self
+    }
+    /// Excludes authored UTF-8 byte `range` of a static [`text`](crate::text()), [`rich`], or
+    /// [`positioned_text`](crate::positioned_text) element from assistive technology
+    /// (`Role::TextRun` values and spoken text) while keeping its visual layout, selection,
+    /// double-click word boundaries, and clipboard copy behavior unchanged.
+    ///
+    /// Equivalent to `self.a11y_replace(range, "")`. Useful for inline hidden spoilers (drawn
+    /// with transparent ink so revealing does not reflow lines) whose element or inline
+    /// [`Link`](crate::Link) already provides the accessible label.
+    ///
+    /// Ignored on [`El::secure`] elements, text fields, and non-text elements. Empty or
+    /// out-of-bounds ranges are ignored without allocating.
+    pub fn a11y_exclude(self, range: std::ops::Range<usize>) -> Self {
+        self.a11y_replace(range, "")
+    }
+    /// Replaces authored UTF-8 byte `range` of a static [`text`](crate::text()), [`rich`], or
+    /// [`positioned_text`](crate::positioned_text) element with `label` for assistive technology
+    /// (`Role::TextRun` values and spoken text) while keeping its visual layout, selection,
+    /// double-click word boundaries, and clipboard copy behavior unchanged (appending to any
+    /// earlier entries; see [`El::a11y_exclude`]).
+    ///
+    /// An empty `label` excludes `range` without inserting replacement text. When a replaced
+    /// range wraps across multiple visual lines or BiDi runs, `label` is emitted once on the
+    /// first run intersecting the range and the remaining covered bytes are omitted. Replaced
+    /// and excluded ranges take precedence over overlapping `InlineImage::label` replacements
+    /// and [`El::uncopied`] marks so inner text never leaks.
+    ///
+    /// Ranges are widened to UTF-8 character boundaries (`floor_char_boundary` start,
+    /// `ceil_char_boundary` end), sorted stably by `(start, end)`, and trimmed on overlap so
+    /// every covered byte stays hidden; touching non-empty labels remain distinct. Ignored on
+    /// [`El::secure`] elements, text fields, and non-text elements.
+    ///
+    /// ```
+    /// # use rune::{Color, Span, rich};
+    /// let _ = rich("See secret now", vec![Span::new(4, 10).color(Color::TRANSPARENT)])
+    ///     .selectable(true)
+    ///     .a11y_replace(4..10, "Hidden spoiler");
+    /// ```
+    pub fn a11y_replace(
+        mut self,
+        range: std::ops::Range<usize>,
+        label: impl Into<String>,
+    ) -> Self {
+        if self.cold.get().is_some_and(|c| c.input.is_some()) || range.start >= range.end {
+            return self;
+        }
+        if let Some(t) = &mut self.text && !t.redacted {
+            let content = t.content_str();
+            let len = content.len();
+            if range.start >= len {
+                return self;
+            }
+            let s = content.floor_char_boundary(range.start) as u32;
+            let e = content.ceil_char_boundary(range.end.min(len)) as u32;
+            if s < e {
+                let label = label.into();
+                let reps = &mut t.cold.a11y_replacements;
+                if let Some(prev) = reps.last_mut()
+                    && prev.1 == s
+                    && prev.2.is_empty()
+                    && label.is_empty()
+                {
+                    prev.1 = e;
+                } else {
+                    let in_order = reps.last().is_none_or(|prev| prev.1 <= s);
+                    reps.push((s, e, label));
+                    if !in_order {
+                        crate::el::sort_dedup_a11y_replacements(reps);
+                    }
+                }
+            }
         }
         self
     }
@@ -464,6 +584,20 @@ impl El {
     /// a closure in [`edit_access`] so its returned borrow is tied to the state.
     pub fn on_edit<S: 'static>(mut self, f: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static) -> Self {
         if let Some(i) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
+            i.access = Some(Rc::new(edit_fn(move |s| Some(f(downcast::<S>(s))))));
+        }
+        self
+    }
+    /// Binds the field to a `TextEdit` that may no longer exist when an event arrives (for example
+    /// inside an `Option<Dialog>` closed earlier in the same turn, or a removed `Vec` row).
+    /// Returning `None` drops the event and skips focus/selection sync for this field as if it
+    /// were disabled, without needing a spare `TextEdit`. Wrap a capturing closure in
+    /// [`edit_access_opt`] if Rust needs help tying the returned borrow to the state.
+    pub fn on_edit_opt<S: 'static>(
+        mut self,
+        f: impl for<'a> Fn(&'a mut S) -> Option<&'a mut TextEdit> + 'static,
+    ) -> Self {
+        if let Some(i) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) {
             i.access = Some(Rc::new(edit_fn(move |s| f(downcast::<S>(s)))));
         }
         self
@@ -483,4 +617,11 @@ impl El {
         if let Some(i) = self.cold.get_mut_if_some().and_then(|c| c.input.as_deref_mut()) { i.animate_layout = true; }
         self
     }
+}
+
+/// Pins a fallible edit-access closure to the signature [`El::on_edit_opt`] and
+/// [`EditLens::new_opt`] need, so Rust ties the returned borrow to the state:
+/// `.on_edit_opt(edit_access_opt(move |s: &mut App| s.rows.get_mut(i)))`.
+pub fn edit_access_opt<S, F: for<'a> Fn(&'a mut S) -> Option<&'a mut TextEdit>>(f: F) -> F {
+    f
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::pixels::Pixels;
 
 #[test]
-fn gpu_pages_interleave_with_video_and_retained_springs() {
+fn gpu_pages_interleave_with_video() {
     use crate::native_surface::{ByteFrame, ColorInfo, Format, NativeSurface, SurfaceFit};
     use crate::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
     use crate::{Cx, El, Env, Runtime, el};
@@ -31,9 +31,7 @@ fn gpu_pages_interleave_with_video_and_retained_springs() {
     rt.frame(0.0);
     assert_eq!(rt.images.pages.len(), 2);
     let Some(gpu) = Gpu::test_headless() else { return };
-    let zero = crate::gpu::springs::Track::constant(0.0);
-    let node = crate::gpu::springs::Node { x: zero, y: zero, opacity: crate::gpu::springs::Track::constant(1.0) };
-    let mut renderer = Renderer::with_springs(&gpu.device, OFFSCREEN_FORMAT, &[node], &vec![0; rt.instances.len()]);
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (8, 8));
     renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
     renderer.prepare_surfaces(&gpu.device, &gpu.queue, &rt.surfaces, (8, 8));
@@ -251,11 +249,11 @@ fn gpu_shared_page_eviction_rest_shrink_and_reupload_draw_exact_pixels() {
     assert_eq!(images.pages.len(), 1);
     assert_eq!(renderer.images.len(), 1);
 
-    // rest() evicts dropped/unshown slots and shrinks page 0 from 1024x1024 to 1024x128.
+    // rest() evicts dropped/unshown slots and shrinks page 0 from 1024x1024 to start rows.
     images.rest();
     renderer.upload_images(&gpu.device, &gpu.queue, &mut images);
     let (tex, _) = renderer.images[0].as_ref().expect("page 0 texture stays live");
-    assert_eq!((tex.width(), tex.height()), (1024, 128));
+    assert_eq!((tex.width(), tex.height()), (1024, crate::pixels::IMAGE_PAGE_START_ROWS));
 
     // Returning image re-uploads on this frame alongside the intact persistent image.
     let ret_placed = images.place(&returning, [64.0; 2]).unwrap();
@@ -412,7 +410,7 @@ fn gpu_empty_middle_shelf_page_drops_texture_on_upload() {
     images.end_frame();
     renderer.upload_images(&gpu.device, &gpu.queue, &mut images);
     let (tex, _) = renderer.images[1].as_ref().expect("reused page 1 recreated GPU texture");
-    assert_eq!((tex.width(), tex.height()), (1024, 128));
+    assert_eq!((tex.width(), tex.height()), (1024, crate::pixels::IMAGE_PAGE_START_ROWS));
 
     let inst = Instance {
         rect: [0.0, 0.0, 4.0, 4.0],

@@ -21,7 +21,7 @@ use super::{
         sequence_chip, tab_track,
     },
     toolbar_reveal::bar_height,
-    widgets::{chrome_button, glyph},
+    widgets::{chrome_button, chrome_button_in, glyph},
     workspace::Workspace,
 };
 use rune::{El, Tx, el, row, text};
@@ -41,10 +41,11 @@ fn leading(s: &Workspace) -> f32 {
 
 /// Whether the row shows the session's tabs: several, kept in the toolbar.
 fn shows_tabs(s: &Workspace) -> bool {
-    !s.sidebar_tabs()
-        && s.model()
-            .view()
-            .is_some_and(|v| v.windows.iter().filter(|t| t.window_id.is_some()).count() > 1)
+    !s.shown_pins().is_empty()
+        || !s.sidebar_tabs()
+            && s.model()
+                .view()
+                .is_some_and(|v| v.windows.iter().filter(|t| t.window_id.is_some()).count() > 1)
 }
 
 /// Whether `title` ends with the whole of `path`, not only its last letters.
@@ -131,12 +132,20 @@ fn title(s: &Workspace, merged: bool) -> El {
 /// under it, as the toolbar's identity chip does.
 fn session_button(s: &Workspace) -> El {
     let host = &s.settings.hosts[s.active].label;
-    let session = s
-        .model()
-        .view()
-        .and_then(|v| v.label.clone())
-        .unwrap_or_else(|| "Choose session".into());
-    let detail = identity_detail(s);
+    // In a workspace, as in the toolbar: its name, then the focused slot.
+    let workspace = super::toolbar::workspace_identity(s);
+    let session = match &workspace {
+        Some((name, _)) => name.clone(),
+        None => s
+            .model()
+            .view()
+            .and_then(|v| v.label.clone())
+            .unwrap_or_else(|| "Choose session".into()),
+    };
+    let detail = match workspace {
+        Some((_, detail)) => Some(detail),
+        None => identity_detail(s),
+    };
     chip_press(
         row()
             .key("identity")
@@ -154,17 +163,16 @@ fn session_button(s: &Workspace) -> El {
             .continuous_corners()
             .hover(tint(0.08))
             .press(tint(0.12))
-            .help(format!(
-                "{session} · {host} · {}",
-                s.shortcut_help("Switch session", "session.switch")
-            ))
+            .help(format!("{session} · {host} · {}", s.switch_session_help()))
             .on_layout(|s: &mut Workspace, r| s.title_session = r)
-            .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
+            .on_press(|s: &mut Workspace, tx: &mut Tx| {
                 s.picker(true);
                 tx.blur();
             })
             .on_secondary_press(|s: &mut Workspace, p, _| {
-                if let Some(session) = s.model().selected.clone() {
+                if s.slots.in_workspace() {
+                    s.open_workspace_menu_at("identity");
+                } else if let Some(session) = s.model().selected.clone() {
                     s.session_menu(s.active, session, (p.x, p.y));
                 }
             })
@@ -235,6 +243,24 @@ pub fn title_row(s: &Workspace) -> El {
                 .h_full(),
         )
         .child(session_button(s))
+        .children(s.multi_server_enabled().then(|| {
+            // As in the toolbar: one name for assistive technology, lit while split.
+            let ink = rgb(if s.slots.in_workspace() {
+                accent()
+            } else {
+                muted()
+            });
+            chrome_button_in(
+                "workspace-split",
+                &SPLIT_RIGHT,
+                "Split workspace",
+                &super::toolbar::workspace_split_help(s),
+                CONTROL,
+                ink,
+                super::toolbar::workspace_split_press,
+            )
+            .on_secondary_press(|s: &mut Workspace, _, _| s.open_workspace_split_menu())
+        }))
         .child(chrome_button(
             "commands",
             &COMMAND,

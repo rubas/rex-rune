@@ -8,7 +8,7 @@
 //! place is in its bytes), so a typed glyph that pushes the rest of the list along changes only
 //! itself and the caret. The bounds of the instances only one list has are the change, gathered
 //! into at most `RECTS` rectangles. If shared instances were reordered or more than `MANY` were
-//! added, the differing middle slice is bounded as a single union rectangle when its layer stack
+//! added or removed, the differing middle slice is bounded as a single union rectangle when its layer stack
 //! and instance kinds are safe to localize and that union covers at most `MOST` of the target;
 //! otherwise everything changed.
 //!
@@ -23,12 +23,16 @@ use crate::render::{INSTANCE_WORDS, Instance, Kind};
 
 /// Above this share of the window, a frame draws all of it.
 const MOST: f32 = 0.6;
-/// Past this many instances the new list has that the old doesn't, `changed` skips per-instance
-/// order checking and bounds the differing middle slice as one union rectangle (stopping early and
-/// falling back to the whole frame as soon as the union exceeds `MOST` or hits an unsafe layer or
-/// effect). A scrolled full window still exits quickly; a text-heavy card growing inside a large
-/// transparent overlay stays bounded to the card.
-const MANY: usize = 256;
+/// Past this many added or removed instances in the trimmed middle slice, `changed` skips
+/// per-instance order checking and bounds the middle slice as one union rectangle (stopping early
+/// and falling back to the whole frame as soon as the union exceeds `MOST` or hits an unsafe layer
+/// or effect). A scrolled full window or session switch exits quickly; a text-heavy card growing
+/// or closing inside a large transparent overlay stays bounded to the card.
+const MANY: usize = 1024;
+/// Minimum scratch capacity kept across frames without shrinking.
+const SCRATCH_MIN_CAP: usize = 2048;
+/// Consecutive frames below a quarter of peak scratch capacity before shrinking.
+const SCRATCH_SHRINK_FRAMES: u8 = 64;
 /// Rectangles a change is gathered into, at most.
 pub(super) const RECTS: usize = crate::render::MAX_RECTS;
 
@@ -64,9 +68,9 @@ struct Shape {
 /// The last frames' changes.
 #[derive(Default)]
 pub(crate) struct Damage {
-    /// The last frame's instances, and its size, clear colour, swap chain (the surface's
-    /// configuration, `configure::generation`), and glyph atlas reset count.
-    last: Vec<Instance>,
+    /// The last frame's size, clear colour, swap chain (the surface's configuration,
+    /// `configure::generation`), and glyph atlas reset count; its instances live in
+    /// `Renderer::last_instances`.
     shape: Option<Shape>,
     /// `Atlas::rasterized()` as of the last planned frame.
     atlas_rasterized: u64,
@@ -103,8 +107,10 @@ impl Damage {
     /// match, the glyph atlas has had no eviction, new rasterization or pending GPU fill since
     /// the last frame, and if CPU glyph rows are dirty (an animated icon's in-place slot write),
     /// at least one patched instance's bytes differ from the last frame's.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn can_patch_loop(
         &self,
+        prev: Option<&[Instance]>,
         instances: &[Instance],
         patched: &[u32],
         size: (u32, u32),
@@ -112,12 +118,13 @@ impl Damage {
         swap: u64,
         atlas: GlyphAtlas,
     ) -> Result<(), &'static str> {
-        self.can_patch_loop_with(instances, patched, size, clear, swap, atlas, whole_frames())
+        self.can_patch_loop_with(prev, instances, patched, size, clear, swap, atlas, whole_frames())
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn can_patch_loop_with(
         &self,
+        prev: Option<&[Instance]>,
         instances: &[Instance],
         patched: &[u32],
         size: (u32, u32),
@@ -132,31 +139,26 @@ impl Damage {
         if !self.current(size, clear, swap) {
             return Err("a new swap chain");
         }
+        let Some(last) = prev else { return Err("no previous frame"); };
         if !self.shape.is_some_and(|s| s.atlas_resets == atlas.resets)
             || self.atlas_rasterized != atlas.rasterized
             || atlas.pending_fills
         {
             return Err("glyph atlas");
         }
-        if atlas.dirty_rows && !self.any_patched_differs(instances, patched) {
+        if atlas.dirty_rows && !any_patched_differs(last, instances, patched) {
             return Err("glyph atlas");
         }
         Ok(())
     }
 
-    fn any_patched_differs(&self, instances: &[Instance], patched: &[u32]) -> bool {
-        self.last.len() == instances.len()
-            && patched.iter().any(|&i| {
-                let idx = i as usize;
-                idx < instances.len()
-                    && bytemuck::bytes_of(&self.last[idx]) != bytemuck::bytes_of(&instances[idx])
-            })
-    }
-
     /// The frame about to draw `instances` into a `size` target cleared to `clear`, on swap chain
     /// `swap`, with glyph atlas state `atlas`; `in_place` when nothing but its instances draws there.
+    /// `prev` is the previously uploaded UI frame (`Renderer::last_instances`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn plan(
         &mut self,
+        prev: Option<&[Instance]>,
         instances: &[Instance],
         size: (u32, u32),
         clear: [f32; 4],
@@ -164,12 +166,13 @@ impl Damage {
         atlas: GlyphAtlas,
         in_place: bool,
     ) -> Plan {
-        self.plan_with(instances, size, clear, swap, atlas, in_place, whole_frames())
+        self.plan_with(prev, instances, size, clear, swap, atlas, in_place, whole_frames())
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn plan_with(
         &mut self,
+        prev: Option<&[Instance]>,
         instances: &[Instance],
         size: (u32, u32),
         clear: [f32; 4],
@@ -194,20 +197,20 @@ impl Damage {
             prev_shape.is_some_and(|s| s.size == size && s.clear == clear && s.swap == swap),
             prev_shape.is_some_and(|s| s.atlas_resets == atlas.resets),
             !glyph_refill,
+            prev,
         ) {
-            (false, _, _, _, _) => (Area::All, if whole_frames { "whole frames" } else { "not in place" }),
-            (_, false, _, _, _) => (Area::All, "translucent clear"),
-            (_, _, false, _, _) => (Area::All, "new size, colour or swap chain"),
-            (_, _, _, false, _) => (Area::All, "glyph atlas reset"),
-            (_, _, _, _, false) => (Area::All, "glyph atlas fill"),
-            _ => {
-                let (now, why, seen) = classify_changed(&self.last, instances, size, atlas, prev_rasterized, &mut self.scratch);
+            (false, _, _, _, _, _) => (Area::All, if whole_frames { "whole frames" } else { "not in place" }),
+            (_, false, _, _, _, _) => (Area::All, "translucent clear"),
+            (_, _, false, _, _, _) => (Area::All, "new size, colour or swap chain"),
+            (_, _, _, false, _, _) => (Area::All, "glyph atlas reset"),
+            (_, _, _, _, false, _) => (Area::All, "glyph atlas fill"),
+            (_, _, _, _, _, None) => (Area::All, "no previous frame"),
+            (_, _, _, _, _, Some(last)) => {
+                let (now, why, seen) = classify_changed(last, instances, size, atlas, prev_rasterized, &mut self.scratch);
                 self.seen = seen;
                 (now, why)
             }
         };
-        self.last.clear();
-        self.last.extend_from_slice(instances);
         self.shape = Some(shape);
         self.atlas_rasterized = atlas.rasterized;
         match now {
@@ -230,14 +233,15 @@ impl Damage {
     pub(crate) fn current(&self, size: (u32, u32), clear: [f32; 4], swap: u64) -> bool {
         self.shape.is_some_and(|s| s.size == size && s.clear == clear && s.swap == swap)
     }
-
-    /// A loop-only frame changed only `patched` (ascending) and drew them where they were and
-    /// are (`Renderer::arm_loop` / `Renderer::arm_cycle`): the next frame compares with them.
-    pub(crate) fn patched(&mut self, instances: &[Instance], patched: &[u32]) {
-        if self.last.len() != instances.len() { self.shape = None; return; }
-        for &i in patched { self.last[i as usize] = instances[i as usize]; }
-    }
 }
+fn any_patched_differs(last: &[Instance], instances: &[Instance], patched: &[u32]) -> bool {
+    last.len() == instances.len()
+        && patched.iter().any(|&i| {
+            let idx = i as usize;
+            idx < instances.len() && bytemuck::bytes_of(&last[idx]) != bytemuck::bytes_of(&instances[idx])
+        })
+}
+
 fn classify_changed(
     last: &[Instance],
     instances: &[Instance],
@@ -456,34 +460,123 @@ pub(super) struct Scratch {
     old_layers: Vec<u64>,
     new_layers: Vec<u64>,
     clip_stack: Vec<[u32; 4]>,
+    small_frames: u8,
+    small_peak: usize,
+}
+
+impl Scratch {
+    /// Shrinks sparse scratch buffers after `SCRATCH_SHRINK_FRAMES` consecutive frames whose peak
+    /// usage stays below a quarter of current capacity (above `SCRATCH_MIN_CAP`). Targeting
+    /// `max(2 * peak, SCRATCH_MIN_CAP / 2)` keeps hashbrown's rounded bucket capacity at or below
+    /// `max(4 * peak, SCRATCH_MIN_CAP)` so steady-state frames do not thrash `shrink_to`.
+    fn record_usage(&mut self, used: usize) {
+        let limit = used.saturating_mul(4).max(SCRATCH_MIN_CAP);
+        let max_cap = self.counts.capacity()
+            .max(self.old.capacity())
+            .max(self.new.capacity())
+            .max(self.each.capacity());
+        if max_cap <= limit {
+            self.small_frames = 0;
+            self.small_peak = 0;
+            return;
+        }
+        self.small_peak = self.small_peak.max(used);
+        self.small_frames += 1;
+        if self.small_frames >= SCRATCH_SHRINK_FRAMES {
+            let target = self.small_peak.saturating_mul(2).max(SCRATCH_MIN_CAP / 2);
+            self.counts.clear();
+            self.counts.shrink_to(target);
+            self.old.clear();
+            self.old.shrink_to(target);
+            self.new.clear();
+            self.new.shrink_to(target);
+            self.each.clear();
+            self.each.shrink_to(target);
+            self.small_frames = 0;
+            self.small_peak = 0;
+        }
+    }
+}
+
+fn push_old(inst: &Instance, idx: usize, s: &mut Scratch, has_layer: &mut bool, matched: &mut usize, added: &mut usize) {
+    if matches!(inst.kind(), Some(Kind::Layer | Kind::LayerEnd)) { *has_layer = true; }
+    let h = hash(inst);
+    s.old.push(h);
+    let entry = s.counts.entry(h).or_insert((0, idx));
+    if entry.0 < 0 {
+        *added -= 1;
+        *matched += 1;
+    } else if entry.0 == 0 {
+        entry.1 = idx;
+    }
+    entry.0 += 1;
 }
 
 fn changed(old_full: &[Instance], new_full: &[Instance], size: (u32, u32), s: &mut Scratch) -> Area {
+    let (area, used) = changed_inner(old_full, new_full, size, s);
+    s.record_usage(used);
+    area
+}
+
+fn changed_inner(old_full: &[Instance], new_full: &[Instance], size: (u32, u32), s: &mut Scratch) -> (Area, usize) {
     fn bytes(i: &Instance) -> &[u8] { bytemuck::bytes_of(i) }
     let start = old_full.iter().zip(new_full).take_while(|(a, b)| bytes(a) == bytes(b)).count();
     let end = old_full[start..].iter().rev().zip(new_full[start..].iter().rev()).take_while(|(a, b)| bytes(a) == bytes(b)).count();
     let (old, new) = (&old_full[start..old_full.len() - end], &new_full[start..new_full.len() - end]);
-    // Per distinct instance: how many more the old list has than the new, and one of them.
+    if old.is_empty() && new.is_empty() {
+        return (Area::Rects(Vec::new()), 0);
+    }
+    // Pigeonhole fast bail: adding or removing > MANY instances skips all hashing and map clears.
+    if old.len().abs_diff(new.len()) > MANY {
+        return (middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::Many), 0);
+    }
+    // Conservation (`removed - added == old.len() - new.len()`): crossing `max_added` guarantees
+    // either `added > MANY` or `removed > MANY`.
+    let max_added = MANY - old.len().saturating_sub(new.len());
+    // Per distinct instance: how many more the old list has than the new, and one index for it.
+    // Stream `old` only up to `matched + MANY + 1` while lazily hashing `new`: any un-reordered
+    // match with `removed <= MANY` sits within that prefix, so disjoint swaps or scrolls bail
+    // after ~`MANY + 1` hashes per side instead of hashing both full slices.
     s.counts.clear();
     s.old.clear();
-    s.old.extend(old.iter().map(hash));
     s.new.clear();
-    s.new.extend(new.iter().map(hash));
+    let (mut old_next, mut matched, mut added) = (0usize, 0usize, 0usize);
     let mut has_layer = false;
-    for (i, h) in s.old.iter().enumerate() {
-        if matches!(old[i].kind(), Some(Kind::Layer | Kind::LayerEnd)) { has_layer = true; }
-        s.counts.entry(*h).or_insert((0, i)).0 += 1;
-    }
-    let mut added = 0;
-    for (i, h) in s.new.iter().enumerate() {
-        if matches!(new[i].kind(), Some(Kind::Layer | Kind::LayerEnd)) { has_layer = true; }
-        let count = &mut s.counts.entry(*h).or_insert((0, old.len() + i)).0;
-        *count -= 1;
-        if *count < 0 { added += 1; }
-        if added > MANY {
-            return middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::Many);
+    for (i, inst) in new.iter().enumerate() {
+        while old_next < matched.saturating_add(MANY + 1).min(old.len()) {
+            push_old(&old[old_next], old_next, s, &mut has_layer, &mut matched, &mut added);
+            old_next += 1;
         }
+        if matches!(inst.kind(), Some(Kind::Layer | Kind::LayerEnd)) { has_layer = true; }
+        let h = hash(inst);
+        if let Some(entry) = s.counts.get_mut(&h) {
+            if entry.0 > 0 {
+                matched += 1;
+                entry.0 -= 1;
+            } else {
+                added += 1;
+                if added > max_added {
+                    let used = s.counts.len().max(s.old.len()).max(s.new.len());
+                    return (middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::Many), used);
+                }
+                if entry.0 == 0 { entry.1 = old.len() + i; }
+                entry.0 -= 1;
+            }
+        } else {
+            added += 1;
+            if added > max_added {
+                let used = s.counts.len().max(s.old.len()).max(s.new.len());
+                return (middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::Many), used);
+            }
+            s.counts.insert(h, (-1, old.len() + i));
+        }
+        s.new.push(h);
     }
+    while old_next < old.len() {
+        push_old(&old[old_next], old_next, s, &mut has_layer, &mut matched, &mut added);
+        old_next += 1;
+    }
+    let hash_used = s.counts.len().max(s.old.len()).max(s.new.len());
     // The instances both lists have, in order: if reordered, bound the differing middle slice as
     // a single union rectangle when safe and within `MOST`.
     let counts = &s.counts;
@@ -495,12 +588,12 @@ fn changed(old_full: &[Instance], new_full: &[Instance], size: (u32, u32), s: &m
             if j < s.new.len() && s.new[j] == h { j += 1; continue; }
             while j < s.new.len() && counts[&s.new[j]].0 != 0 { j += 1; }
             if j >= s.new.len() || s.new[j] != h {
-                return middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::All);
+                return (middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::All), hash_used);
             }
             j += 1;
         }
         if s.new[j..].iter().any(|h| counts[h].0 == 0) {
-            return middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::All);
+            return (middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::All), hash_used);
         }
     } else {
         s.old_layers.clear();
@@ -517,7 +610,7 @@ fn changed(old_full: &[Instance], new_full: &[Instance], size: (u32, u32), s: &m
                 j += 1;
             }
             if j >= s.new.len() || s.new[j] != h {
-                return middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::All);
+                return (middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::All), hash_used.max(s.each.len()));
             }
             if (old_base != new_base || s.old_layers != s.new_layers)
                 && let Some(r) = bounds(&old[i], size)
@@ -530,7 +623,7 @@ fn changed(old_full: &[Instance], new_full: &[Instance], size: (u32, u32), s: &m
         }
         for (k, &h) in s.new[j..].iter().enumerate() {
             if counts[&h].0 == 0 {
-                return middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::All);
+                return (middle_union(old_full, new_full, start, end, size, &mut s.clip_stack, Area::All), hash_used.max(s.each.len()));
             }
             step_layer_stack(&new[j + k], h, &mut new_base, &mut s.new_layers);
         }
@@ -539,7 +632,7 @@ fn changed(old_full: &[Instance], new_full: &[Instance], size: (u32, u32), s: &m
                 && s.old_layers.iter().all(|h| counts[h].0 == 0)
                 && s.new_layers.iter().all(|h| counts[h].0 == 0))
         {
-            return Area::All;
+            return (Area::All, hash_used.max(s.each.len()));
         }
     }
     // In reading order, so neighbours gather before rectangles run out.
@@ -554,18 +647,19 @@ fn changed(old_full: &[Instance], new_full: &[Instance], size: (u32, u32), s: &m
         && (!expand_changed_layers(old_full, start, &s.old, counts, size, &mut s.clip_stack, &mut s.each)
             || !expand_changed_layers(new_full, start, &s.new, counts, size, &mut s.clip_stack, &mut s.each))
     {
-        return Area::All;
+        return (Area::All, hash_used.max(s.each.len()));
     }
+    let used = hash_used.max(s.each.len());
     // Past 256 changed rects, bin linearly into a coarse spatial grid and merge nearest clusters
     // into at most `RECTS` rectangles instead of sorting every rect or folding distant panes into
     // one window-spanning box that falsely trips `MOST`.
     if s.each.len() > 256 {
-        return Area::Rects(cluster_many(&s.each, size));
+        return (Area::Rects(cluster_many(&s.each, size)), used);
     }
     s.each.sort_unstable_by_key(|r| (r[1], r[0]));
     let mut rects = Vec::new();
     for r in s.each.iter().copied() { add(&mut rects, r); }
-    Area::Rects(rects)
+    (Area::Rects(rects), used)
 }
 
 #[derive(Clone, Copy)]
@@ -854,3 +948,6 @@ fn area_u64(r: [u32; 4]) -> u64 { u64::from(r[2] - r[0]) * u64::from(r[3] - r[1]
 #[cfg(test)]
 #[path = "damage_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "damage_fast_bail_tests.rs"]
+mod fast_bail_tests;

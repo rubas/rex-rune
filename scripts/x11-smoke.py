@@ -28,8 +28,9 @@ ROOT = SCRIPTS.parent
 # Layout the pointer steps assume, pinned into the client's private workspace.json rather than
 # inherited from its defaults: the toolbar is 52 pt, a single pane is full-bleed with no header
 # row (pinned; by default it has one), and the grid
-# starts PANE_PADDING in from the left and below the toolbar. Cells are 9 x 20 px at font size 15.
-PANE_PADDING, TOOLBAR, FONT_SIZE, CELL = 8, 52, 15, (9, 21)
+# starts PANE_PADDING in from the left and below the toolbar.
+# At scale 1, 11.25 pt renders at 15 px and gives 9 x 21 px cells.
+PANE_PADDING, TOOLBAR, FONT_SIZE, CELL = 8, 52, 11.25, (9, 21)
 
 
 def cell_point(column, row, fx=0.5, fy=0.5):
@@ -86,7 +87,7 @@ def run():
             (stub / "tailscale").chmod(0o755)
             env["PATH"] = f"{stub}{os.pathsep}{env['PATH']}"
             config = Path(directory) / "workspace.json"
-            config.write_text(json.dumps({"pane_padding": PANE_PADDING, "font_size": FONT_SIZE,
+            config.write_text(json.dumps({"pane_padding": PANE_PADDING, "font_size": FONT_SIZE, "font_size_unit": "pt",
                                           "pane_header": "hidden"}))
             app = subprocess.Popen([
                 os.environ.get("REX_BIN", str(ROOT / "target/debug/rex-rune")), "--session", sid,
@@ -189,7 +190,7 @@ def run():
             text("printf '\\033[2J\\033[HPOINTER_COPY_OK!\\n'")
             key("Return")
             time.sleep(0.3)
-            # A single pane is full-bleed, with 9 px cells at font size 15. Ghostty starts a
+            # A single pane is full-bleed, with 9 px cells at 11.25 pt (15 logical px). Ghostty starts a
             # selection in the cell under the pointer only before 60% of its width, and includes
             # a dragged-over cell only past that same threshold (5 px). Start 2 px into the
             # first column (P). End 3 px into the following ! (column 15), below its threshold,

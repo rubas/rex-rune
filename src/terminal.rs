@@ -2,7 +2,7 @@ use crate::wire::SnapshotBuffer;
 use anyhow::{Result, ensure};
 use ghostty_vt::{
     RenderState, Terminal,
-    render::{CellIterator, CursorVisualStyle, RowIterator},
+    render::{CellIterator, CursorVisualStyle, Dirty, RowIterator},
     style::{RgbColor, StyleColor},
     terminal::{Mode, Point, PointCoordinate},
 };
@@ -26,6 +26,14 @@ pub enum Part {
     Metadata(Value),
 }
 
+/// One piece of a fed stream, borrowed from the input where it was contiguous.
+pub enum Chunk<'a> {
+    /// Terminal output.
+    Output(&'a [u8]),
+    /// One Rex APC's metadata.
+    Metadata(Value),
+}
+
 /// Retains partial escape prefixes across frames and reconnects. Only a Rex
 /// APC with this channel's nonce is interpreted as transport metadata.
 pub struct ApcParser {
@@ -33,41 +41,145 @@ pub struct ApcParser {
     pending: Vec<u8>,
 }
 impl ApcParser {
+    /// A Rex APC, terminator included, never exceeds this, as in Ghostty's own parser.
+    const LIMIT: usize = 1024 * 1024;
+
     pub fn new(nonce: u64) -> Self {
         Self {
             prefix: format!("\x1b_rex1;{nonce};").into_bytes(),
             pending: Vec::new(),
         }
     }
+    /// The protocol parts of `bytes`, in order; see [`ApcParser::feed_with`].
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<Part>> {
         let mut parts = Vec::new();
-        let mut output = Vec::new();
-        for &byte in bytes {
-            self.pending.push(byte);
-            loop {
-                if self.pending.starts_with(&self.prefix) {
-                    ensure!(self.pending.len() <= 1024 * 1024, "Rex APC exceeds 1 MiB");
-                    if self.pending.ends_with(b"\x1b\\") {
-                        if !output.is_empty() {
-                            parts.push(Part::Output(std::mem::take(&mut output)));
-                        }
-                        let json = &self.pending[self.prefix.len()..self.pending.len() - 2];
-                        parts.push(Part::Metadata(serde_json::from_slice(json)?));
-                        self.pending.clear();
+        self.feed_with(bytes, |chunk| {
+            match chunk {
+                Chunk::Output(output) => {
+                    if !output.is_empty() {
+                        parts.push(Part::Output(output.to_vec()));
                     }
-                    break;
                 }
-                if self.prefix.starts_with(&self.pending) {
-                    break;
-                }
-                output.push(self.pending.remove(0));
+                Chunk::Metadata(metadata) => parts.push(Part::Metadata(metadata)),
             }
-        }
-        if !output.is_empty() {
-            parts.push(Part::Output(output));
-        }
+            Ok(())
+        })?;
         Ok(parts)
     }
+    /// Feeds `bytes`, handing each piece to `on_chunk` in order: plain terminal
+    /// output as a contiguous slice of the input, and each Rex APC's metadata. A
+    /// chunk with no escape prefix and no partial APC is one output slice, so the
+    /// ordinary path copies and allocates nothing.
+    ///
+    /// One callback rather than two: output and metadata both act on the same
+    /// terminal, which two closures would each have to borrow mutably.
+    pub fn feed_with(
+        &mut self,
+        bytes: &[u8],
+        mut on_chunk: impl FnMut(Chunk<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let mut bytes = bytes;
+        // An APC that started in an earlier chunk continues here.
+        if self.pending.starts_with(&self.prefix) {
+            let body = self.pending.len();
+            match terminator(bytes, 0, self.pending.ends_with(b"\x1b")) {
+                Some(end) => {
+                    ensure!(body + end <= Self::LIMIT, "Rex APC exceeds 1 MiB");
+                    self.pending.extend_from_slice(&bytes[..end]);
+                    let json = &self.pending[self.prefix.len()..self.pending.len() - 2];
+                    let value = serde_json::from_slice(json)?;
+                    self.pending.clear();
+                    on_chunk(Chunk::Metadata(value))?;
+                    bytes = &bytes[end..];
+                }
+                None => {
+                    ensure!(body + bytes.len() <= Self::LIMIT, "Rex APC exceeds 1 MiB");
+                    self.pending.extend_from_slice(bytes);
+                    return Ok(());
+                }
+            }
+        } else if !self.pending.is_empty() {
+            // A partial prefix from an earlier chunk. Its tail is at most one
+            // prefix short, so one join settles it.
+            let mut joined = std::mem::take(&mut self.pending);
+            joined.extend_from_slice(bytes);
+            return self.scan(&joined, &mut on_chunk);
+        }
+        self.scan(bytes, &mut on_chunk)
+    }
+    /// [`ApcParser::feed_with`] with no escape in flight.
+    fn scan(
+        &mut self,
+        bytes: &[u8],
+        on_chunk: &mut impl FnMut(Chunk<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let mut out_from = 0;
+        let mut i = 0;
+        while i < bytes.len() {
+            let Some(offset) = bytes[i..].iter().position(|&byte| byte == 0x1b) else {
+                break;
+            };
+            let at = i + offset;
+            let tail = &bytes[at..];
+            if tail.len() < self.prefix.len() {
+                // A short tail may still become this channel's prefix.
+                if self.prefix.starts_with(tail) {
+                    if out_from < at {
+                        on_chunk(Chunk::Output(&bytes[out_from..at]))?;
+                    }
+                    self.pending.extend_from_slice(tail);
+                    return Ok(());
+                }
+                i = at + 1;
+                continue;
+            }
+            if tail[..self.prefix.len()] != self.prefix[..] {
+                // Someone else's escape (`\x1b_G…`, CSI, OSC): it stays output.
+                i = at + 1;
+                continue;
+            }
+            if out_from < at {
+                on_chunk(Chunk::Output(&bytes[out_from..at]))?;
+            }
+            let body = at + self.prefix.len();
+            match terminator(bytes, body, false) {
+                Some(end) => {
+                    if end - at > Self::LIMIT {
+                        anyhow::bail!("Rex APC exceeds 1 MiB");
+                    }
+                    let json = &bytes[body..end - 2];
+                    let value = serde_json::from_slice(json)?;
+                    on_chunk(Chunk::Metadata(value))?;
+                    i = end;
+                    out_from = end;
+                }
+                None => {
+                    ensure!(
+                        self.pending.len() + tail.len() <= Self::LIMIT,
+                        "Rex APC exceeds 1 MiB"
+                    );
+                    self.pending.extend_from_slice(tail);
+                    return Ok(());
+                }
+            }
+        }
+        if out_from < bytes.len() {
+            on_chunk(Chunk::Output(&bytes[out_from..]))?;
+        }
+        Ok(())
+    }
+}
+
+/// The index just past the first `\x1b\\` at or after `from`. `split` says the
+/// previous chunk ended on `\x1b`, so a leading `\\` completes the terminator.
+fn terminator(bytes: &[u8], from: usize, split: bool) -> Option<usize> {
+    if split && bytes.first() == Some(&b'\\') {
+        return Some(1);
+    }
+    let rest = bytes.get(from..)?;
+    rest.windows(2)
+        .position(|pair| pair == b"\x1b\\")
+        .map(|index| from + index + 2)
 }
 
 /// How long a program may hold rendering with synchronized output (mode 2026) before the
@@ -155,10 +267,18 @@ impl TerminalStream {
             bytes
         };
         let terminal = self.terminal.as_mut().expect("snapshot installed terminal");
-        for part in self.parser.feed(bytes)? {
-            match part {
-                Part::Output(bytes) => terminal.vt_write(&bytes),
-                Part::Metadata(value) => match value["type"].as_str() {
+        let parser = &mut self.parser;
+        let exit_code = &mut self.exit_code;
+        parser.feed_with(bytes, |chunk| {
+            let value = match chunk {
+                Chunk::Output(output) => {
+                    terminal.vt_write(output);
+                    return Ok(());
+                }
+                Chunk::Metadata(value) => value,
+            };
+            {
+                match value["type"].as_str() {
                     Some("resize") => {
                         let cols = value["cols"]
                             .as_u64()
@@ -196,12 +316,21 @@ impl TerminalStream {
                             terminal.set_default_color_palette(Some(palette))?;
                         }
                     }
-                    Some("child_exited") => self.exit_code = value["exit_code"].as_i64(),
+                    Some("child_exited") => *exit_code = value["exit_code"].as_i64(),
                     _ => {}
-                },
+                }
             }
-        }
+            Ok(())
+        })?;
         Ok(())
+    }
+
+    /// Whether the program is inside a synchronized update (mode 2026) now.
+    pub fn sync_output(&self) -> Result<bool> {
+        match self.terminal.as_ref() {
+            Some(terminal) => Ok(terminal.mode(Mode::SYNC_OUTPUT)?),
+            None => Ok(false),
+        }
     }
     pub fn text(&self) -> Result<String> {
         let terminal = self
@@ -274,7 +403,10 @@ pub struct Cell {
 pub struct Frame {
     pub cols: u16,
     pub rows: u16,
-    pub cells: Vec<Vec<Cell>>,
+    /// Each row's cells, shared with the renderer's row cache so a clean row is never rebuilt.
+    pub cells: Vec<Arc<[Cell]>>,
+    /// One hash per row of the cells that draw it, so a view memoizes a row in O(1).
+    pub row_hashes: Vec<u64>,
     pub fg: u32,
     pub bg: u32,
     /// The program set this pane's default background itself (OSC 11), overriding the server's
@@ -421,12 +553,59 @@ impl Frame {
         lines.join("\n")
     }
 }
+/// One cell's contribution to a row's hash: everything the grid's drawing reads from
+/// it. This is the one definition, so [`Frame::row_hashes`] and the view agree.
+pub fn cell_hash(cell: &Cell, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    cell.text.hash(h);
+    (cell.fg, cell.bg, cell.underline_color, cell.spacer_tail).hash(h);
+    let s = &cell.style;
+    (
+        s.bold,
+        s.italic,
+        s.faint,
+        s.strikethrough,
+        s.underline,
+        s.overline,
+    )
+        .hash(h);
+}
+
+fn row_hash(cells: &[Cell]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for cell in cells {
+        cell_hash(cell, &mut h);
+    }
+    std::hash::Hasher::finish(&h)
+}
+
+/// What a cached row's resolver saw besides the row itself: any change rebuilds.
+#[derive(Clone, Copy, PartialEq)]
+struct Globals {
+    cols: u16,
+    rows: u16,
+    fg: u32,
+    bg: u32,
+    reverse: bool,
+    palette: [RgbColor; 256],
+}
+
+/// A row built on an earlier frame, reused while the row is clean and the globals hold.
+struct CachedRow {
+    cells: Arc<[Cell]>,
+    hash: u64,
+    wrapped: bool,
+}
+
 pub struct Renderer {
     state: RenderState,
     rows: RowIterator,
     cells: CellIterator,
     images: graphics::Images,
     copy_buffer: Vec<u8>,
+    /// Rows by Ghostty's identity, kept while clean so resolution is skipped.
+    cached: std::collections::HashMap<ghostty_vt::render::RowId, CachedRow>,
+    globals: Option<Globals>,
 }
 impl Renderer {
     pub fn new() -> Result<Self> {
@@ -436,6 +615,8 @@ impl Renderer {
             cells: CellIterator::new()?,
             images: graphics::Images::new()?,
             copy_buffer: Vec::new(),
+            cached: std::collections::HashMap::new(),
+            globals: None,
         })
     }
     pub fn frame(&mut self, terminal: &Terminal) -> Result<Frame> {
@@ -461,10 +642,28 @@ impl Renderer {
         }
         let bg_from_program = !reverse_colors && term_bg.is_some_and(|c| Some(c) != default_bg);
         let cursor_at = snapshot.cursor_viewport()?.map(|p| (p.x, p.y));
+        let cols = snapshot.cols()?;
+        let row_count = snapshot.rows()?;
+        // A full redraw or a change under every row's resolution drops the cache.
+        let dirty = snapshot.dirty()?;
+        let globals = Globals {
+            cols,
+            rows: row_count,
+            fg,
+            bg,
+            reverse: reverse_colors,
+            palette: colors.palette,
+        };
+        let reuse = dirty != Dirty::Full && self.globals == Some(globals);
+        if !reuse {
+            self.cached.clear();
+        }
+        self.globals = Some(globals);
         let mut frame = Frame {
-            cols: snapshot.cols()?,
-            rows: snapshot.rows()?,
+            cols,
+            rows: row_count,
             cells: Vec::new(),
+            row_hashes: Vec::new(),
             selection_rows: Vec::new(),
             selection_text,
             selection_error,
@@ -496,8 +695,8 @@ impl Renderer {
             stream_epoch: 0,
             images: self.images.frame(terminal, &snapshot)?,
             cell_pixels: [
-                terminal.width_px()? / u32::from(snapshot.cols()?).max(1),
-                terminal.height_px()? / u32::from(snapshot.rows()?).max(1),
+                terminal.width_px()? / u32::from(cols).max(1),
+                terminal.height_px()? / u32::from(row_count).max(1),
             ],
             wrapped: Vec::new(),
             search: None,
@@ -506,13 +705,31 @@ impl Renderer {
         let mut uri = Vec::new();
         let mut rows = self.rows.update(&snapshot)?;
         let mut y = 0;
+        let mut live = std::collections::HashSet::new();
         while let Some(row) = rows.next() {
             frame.selection_rows.push(
                 row.selection()?
                     .map(|s| (usize::from(s.start_x), usize::from(s.end_x))),
             );
+            let id = row.id()?;
+            let cacheable = !id.is_none();
+            if cacheable {
+                live.insert(id);
+            }
+            if reuse
+                && cacheable
+                && !row.dirty()?
+                && let Some(cached) = self.cached.get(&id)
+            {
+                frame.cells.push(Arc::clone(&cached.cells));
+                frame.row_hashes.push(cached.hash);
+                frame.wrapped.push(cached.wrapped);
+                y += 1;
+                continue;
+            }
             let raw_row = row.raw_row()?;
-            frame.wrapped.push(raw_row.is_wrapped()?);
+            let wrapped = raw_row.is_wrapped()?;
+            frame.wrapped.push(wrapped);
             let row_links = raw_row.has_hyperlink()?;
             let mut cells = self.cells.update(row)?;
             let mut line: Vec<Cell> = Vec::new();
@@ -558,9 +775,24 @@ impl Renderer {
                     link,
                 });
             }
-            frame.cells.push(line);
+            let cells: Arc<[Cell]> = line.into();
+            let hash = row_hash(&cells);
+            if cacheable {
+                self.cached.insert(
+                    id,
+                    CachedRow {
+                        cells: Arc::clone(&cells),
+                        hash,
+                        wrapped,
+                    },
+                );
+            }
+            frame.cells.push(cells);
+            frame.row_hashes.push(hash);
             y += 1;
         }
+        // Rows that scrolled away are gone from Ghostty's identity set.
+        self.cached.retain(|id, _| live.contains(id));
         snapshot.clean()?;
         Ok(frame)
     }
@@ -911,11 +1143,13 @@ mod tests {
         assert!(!stream.render_held(start).unwrap());
         // A redraw: begin the update and clear, then (later) draw and end it.
         stream.feed(b"\x1b[?2026h\x1b[2J").unwrap();
+        assert!(stream.sync_output().unwrap(), "the program holds rendering");
         assert!(
             stream.render_held(start).unwrap(),
             "the cleared screen stays hidden"
         );
         stream.feed(b"redrawn\x1b[?2026l").unwrap();
+        assert!(!stream.sync_output().unwrap(), "the hold has ended");
         assert!(
             !stream.render_held(start).unwrap(),
             "the finished update draws"
@@ -1150,5 +1384,259 @@ mod tests {
             ),
             (0xffffff, 0x1d2a2b, true)
         );
+    }
+
+    /// Feed `chunks` and collect the output bytes and metadata.
+    fn feed_in_chunks(parser: &mut ApcParser, chunks: &[&[u8]]) -> (Vec<u8>, Vec<Value>) {
+        let mut output = Vec::new();
+        let mut metadata = Vec::new();
+        for chunk in chunks {
+            parser
+                .feed_with(chunk, |piece| {
+                    match piece {
+                        Chunk::Output(bytes) => output.extend_from_slice(bytes),
+                        Chunk::Metadata(value) => metadata.push(value),
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        (output, metadata)
+    }
+
+    #[test]
+    fn feed_with_is_exact_at_every_split_of_every_kind() {
+        let nonce = 4242u64;
+        let rex = format!("\x1b_rex1;{nonce};{{\"type\":\"resize\",\"cols\":30,\"rows\":4}}\x1b\\");
+        let message = format!(
+            "before\x1b]0;title\x07\x1b_Ga=T,f=32,s=2,v=2,i=1;AAAA\x1b\\\
+             \x1b_rex1;1;{{\"type\":\"stale\"}}\x1b\\{rex}after"
+        )
+        .into_bytes();
+        // The output is the whole message with the matching Rex APC taken out.
+        let expected_output = {
+            let mut bytes = message.clone();
+            let at = bytes
+                .windows(rex.len())
+                .position(|window| window == rex.as_bytes())
+                .unwrap();
+            bytes.drain(at..at + rex.len());
+            bytes
+        };
+        for split in 0..=message.len() {
+            let mut parser = ApcParser::new(nonce);
+            let (output, metadata) =
+                feed_in_chunks(&mut parser, &[&message[..split], &message[split..]]);
+            assert_eq!(output, expected_output, "split {split}");
+            assert_eq!(metadata.len(), 1, "split {split}");
+            assert_eq!(metadata[0]["type"], "resize", "split {split}");
+            assert_eq!(metadata[0]["cols"], 30, "split {split}");
+        }
+        let mut parser = ApcParser::new(nonce);
+        assert_eq!(parser.feed(&message[..0]).unwrap(), Vec::<Part>::new());
+        // A byte at a time drives every continuation path.
+        let mut parser = ApcParser::new(nonce);
+        let chunks: Vec<&[u8]> = message.chunks(1).collect();
+        let (output, metadata) = feed_in_chunks(&mut parser, &chunks);
+        assert_eq!(output, expected_output);
+        assert_eq!(metadata.len(), 1);
+    }
+
+    #[test]
+    fn a_rex_apc_split_between_escape_and_backslash_still_ends() {
+        let mut parser = ApcParser::new(9);
+        let (output, metadata) = feed_in_chunks(
+            &mut parser,
+            &[
+                b"abc\x1b_rex1;9;{\"type\":\"child_exited\",\"exit_code\":3}\x1b",
+                b"\\",
+                b"def",
+            ],
+        );
+        assert_eq!(output, b"abcdef");
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0]["exit_code"], 3);
+    }
+
+    #[test]
+    fn the_rex_apc_limit_never_rejects_a_kitty_payload() {
+        // A Kitty APC is another program's output, however large: it stays output.
+        let mut kitty = b"\x1b_Ga=T,f=32,s=2,v=2,i=1;".to_vec();
+        kitty.extend(std::iter::repeat_n(b'A', 2 * 1024 * 1024));
+        kitty.extend_from_slice(b"\x1b\\");
+        let mut parser = ApcParser::new(5);
+        let (output, metadata) = feed_in_chunks(&mut parser, &[&kitty]);
+        assert_eq!(output, kitty);
+        assert!(metadata.is_empty());
+
+        // A Rex APC may be exactly the limit, and one byte more is refused both
+        // completed and uncompleted.
+        let prefix = b"\x1b_rex1;5;";
+        let exact_body = ApcParser::LIMIT - prefix.len() - 2;
+        let json = {
+            let pad = exact_body - b"{\"type\":\"x\",\"pad\":\"\"}".len();
+            let mut json = b"{\"type\":\"x\",\"pad\":\"".to_vec();
+            json.extend(std::iter::repeat_n(b'a', pad));
+            json.extend_from_slice(b"\"}");
+            assert_eq!(json.len(), exact_body);
+            json
+        };
+        let mut apc = prefix.to_vec();
+        apc.extend_from_slice(&json);
+        apc.extend_from_slice(b"\x1b\\");
+        assert_eq!(apc.len(), ApcParser::LIMIT);
+        let mut parser = ApcParser::new(5);
+        let (output, metadata) = feed_in_chunks(&mut parser, &[&apc]);
+        assert!(output.is_empty());
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0]["type"], "x");
+
+        let mut over = apc.clone();
+        over.insert(apc.len() - 2, b'a');
+        assert_eq!(over.len(), ApcParser::LIMIT + 1);
+        let mut parser = ApcParser::new(5);
+        let error = parser.feed(&over).unwrap_err();
+        assert!(error.to_string().contains("1 MiB"), "{error}");
+
+        // Buffering is bounded before the bytes are kept, not after.
+        let mut unterminated = prefix.to_vec();
+        unterminated.extend(std::iter::repeat_n(b'a', ApcParser::LIMIT));
+        let mut parser = ApcParser::new(5);
+        let error = parser.feed(&unterminated).unwrap_err();
+        assert!(error.to_string().contains("1 MiB"), "{error}");
+        // A chunk that fits is kept for the next one.
+        let mut parser = ApcParser::new(5);
+        assert!(parser.feed(&unterminated[..ApcParser::LIMIT]).is_ok());
+    }
+
+    fn readable_terminal(cols: u16, rows: u16) -> Terminal {
+        let mut terminal = Terminal::new(ghostty_vt::TerminalOptions {
+            cols,
+            rows,
+            ..Default::default()
+        })
+        .unwrap();
+        terminal.resize(cols, rows, 8, 16).unwrap();
+        terminal
+    }
+
+    #[test]
+    fn clean_rows_keep_their_cells_and_hashes() {
+        let mut terminal = readable_terminal(8, 3);
+        terminal.vt_write(b"one\r\ntwo\r\nthree");
+        // Park the cursor on the first row: Ghostty marks the row it is on dirty.
+        terminal.vt_write(b"\x1b[1;1H");
+        let mut renderer = Renderer::new().unwrap();
+        let first = renderer.frame(&terminal).unwrap();
+        assert_eq!(first.cells.len(), 3);
+        assert_eq!(first.row_hashes.len(), 3);
+        for (cells, hash) in first.cells.iter().zip(&first.row_hashes) {
+            assert_eq!(*hash, row_hash(cells), "a row's hash covers its cells");
+        }
+        terminal.vt_write(b"\x1b[2;1HX");
+        let second = renderer.frame(&terminal).unwrap();
+        assert!(!Arc::ptr_eq(&first.cells[1], &second.cells[1]));
+        assert!(
+            Arc::ptr_eq(&first.cells[2], &second.cells[2]),
+            "a row with no change and no cursor is the same allocation"
+        );
+        assert_ne!(first.row_hashes[1], second.row_hashes[1]);
+        assert_eq!(first.row_hashes[2], second.row_hashes[2]);
+        assert_eq!(second.cells[1][0].text, "X");
+        assert_eq!(second.row_hashes[1], row_hash(&second.cells[1]));
+        // A frame with nothing new keeps every row.
+        let third = renderer.frame(&terminal).unwrap();
+        for (before, after) in second.cells.iter().zip(&third.cells) {
+            assert!(Arc::ptr_eq(before, after));
+        }
+        assert_eq!(second.row_hashes, third.row_hashes);
+    }
+
+    #[test]
+    fn global_colour_and_mode_changes_rebuild_every_row() {
+        let mut terminal = readable_terminal(8, 3);
+        terminal.vt_write(b"abc\r\ndef");
+        let mut renderer = Renderer::new().unwrap();
+        let base = renderer.frame(&terminal).unwrap();
+        // OSC 11 moves the body colour every row is drawn against.
+        terminal.vt_write(b"\x1b]11;#112233\x1b\\");
+        let after_bg = renderer.frame(&terminal).unwrap();
+        assert_eq!((after_bg.bg, after_bg.bg_from_program), (0x112233, true));
+        assert!(!Arc::ptr_eq(&base.cells[0], &after_bg.cells[0]));
+        // DECSCNM swaps the default foreground and background.
+        terminal.vt_write(b"\x1b[?5h");
+        let reversed = renderer.frame(&terminal).unwrap();
+        assert_eq!(reversed.bg, 0xffffff);
+        assert!(!Arc::ptr_eq(&after_bg.cells[0], &reversed.cells[0]));
+        terminal.vt_write(b"\x1b[?5l");
+        let normal = renderer.frame(&terminal).unwrap();
+        assert!(!Arc::ptr_eq(&reversed.cells[0], &normal.cells[0]));
+        // A palette entry changes what a cell using it draws in.
+        terminal.vt_write(b"\x1b[0m\x1b[31mred");
+        let before_palette = renderer.frame(&terminal).unwrap();
+        assert_eq!(before_palette.cells[1][3].text, "r");
+        let red = before_palette.cells[1][3].fg;
+        terminal.vt_write(b"\x1b]4;1;#00ff00\x1b\\");
+        let after_palette = renderer.frame(&terminal).unwrap();
+        assert_ne!(after_palette.cells[1][3].fg, red, "the palette is applied");
+        assert!(
+            !Arc::ptr_eq(&before_palette.cells[0], &after_palette.cells[0]),
+            "every row carries the old resolved colours"
+        );
+        assert_eq!(after_palette.cells[1][3].fg, 0x00ff00);
+        // A new width re-resolves every row.
+        terminal.resize(10, 3, 8, 16).unwrap();
+        let resized = renderer.frame(&terminal).unwrap();
+        assert_eq!(resized.cols, 10);
+        assert!(!Arc::ptr_eq(&after_palette.cells[0], &resized.cells[0]));
+    }
+
+    #[test]
+    fn a_selection_updates_on_rows_the_cache_kept() {
+        let mut terminal = readable_terminal(6, 4);
+        terminal.vt_write(b"abc\r\ndef\r\nghi\r\njkl");
+        // Park the cursor clear of the row that will be selected.
+        terminal.vt_write(b"\x1b[4;1H");
+        let mut renderer = Renderer::new().unwrap();
+        let before = renderer.frame(&terminal).unwrap();
+        let input = |phase, x, y| selection::Input {
+            generation: 0,
+            revision: 1,
+            phase,
+            at: (x, y),
+            position: (f64::from(x) * 8., f64::from(y) * 16.),
+            geometry: selection::Geometry {
+                columns: 6,
+                cell_width: 8,
+                padding_left: 0,
+                screen_height: 64,
+            },
+        };
+        let mut selection = selection::Controller::new().unwrap();
+        selection
+            .apply(&terminal, input(selection::Phase::Down(1), 0, 0))
+            .unwrap();
+        selection
+            .apply(&terminal, input(selection::Phase::Move, 1, 0))
+            .unwrap();
+        selection
+            .apply(&terminal, input(selection::Phase::Up, 1, 0))
+            .unwrap();
+        // Ghostty declares a selection change a full redraw, so every row is resolved
+        // again; what it resolved is a selected row and unchanged cells.
+        let after = renderer.frame(&terminal).unwrap();
+        assert!(after.selection_rows[0].is_some());
+        assert_eq!(after.selection_rows[3], None);
+        assert_eq!(after.cells[0][0].text, "a");
+        assert_eq!(before.cells[0][0], after.cells[0][0]);
+        assert!(before.selection_rows.iter().all(Option::is_none));
+        assert_eq!(after.row_hashes[0], row_hash(&after.cells[0]));
+        // Rows resolved during a selection are cached like any other.
+        let settled = renderer.frame(&terminal).unwrap();
+        for (before, after) in after.cells.iter().zip(&settled.cells) {
+            assert!(Arc::ptr_eq(before, after));
+        }
+        assert_eq!(after.selection_rows, settled.selection_rows);
+        assert_eq!(after.row_hashes, settled.row_hashes);
     }
 }

@@ -1,5 +1,4 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 use tokio::net::UnixListener;
 
 fn spawn_with_fake_ssh(
@@ -111,9 +110,9 @@ async fn ssh_agent_command_does_not_drop_connected_host_and_wakes_only_auth_fail
     });
 
     let fake_ssh = dir.path().join("fake-ssh");
-    std::fs::write(
+    crate::ssh::fake_tool::write(
         &fake_ssh,
-        format!(
+        &format!(
             r#"#!/bin/sh
 echo "attempt" >> '{}'
 if [ "${{SSH_AUTH_SOCK-}}" != '{}' ]; then
@@ -139,9 +138,7 @@ printf 'sock /run/rex/server.sock\n'
             good_sock.display(),
             server_sock.display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     // Start with the wrong agent: first attempt fails with AuthFailed and enters 2s backoff.
     let tunnel_dir = dir.path().join("tunnels");
@@ -250,15 +247,13 @@ async fn ssh_agent_wake_ignores_key_problems_no_server_and_non_ssh_hosts() {
     ] {
         let count_file = dir.path().join(format!("{name}.count"));
         let fake_ssh = dir.path().join(format!("ssh-{name}"));
-        std::fs::write(
+        crate::ssh::fake_tool::write(
             &fake_ssh,
-            format!(
+            &format!(
                 "#!/bin/sh\necho x >> '{}'\n{stderr_or_stdout}\n",
                 count_file.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
 
         let host = spawn_with_fake_ssh(
             &format!("ssh://tester@{name}"),

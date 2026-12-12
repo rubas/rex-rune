@@ -1305,3 +1305,366 @@ fn drag_cues_draw() {
     assert!(has(&rt, "drag-insertion"));
     camera.snap(&mut rt, "drag-switcher-between-640");
 }
+
+mod canvas {
+    //! Sessions and tabs carried onto the canvas into a named workspace, with real Rune
+    //! pointer motion over the pane area and its slots.
+    use super::{down, element, motion, settle, up, visible_center};
+    use crate::app::{
+        drag::{Cue, DropTarget},
+        tests::{
+            Workspace, has, press, runtime_at,
+            workspaces_tests::{add_session, two_hosts},
+        },
+    };
+    use rex_rune::{
+        connection::HostCommand,
+        slots::{Direction, SlotId},
+    };
+    use rune::{Key, Runtime, Tx};
+
+    const SIZE: (f32, f32) = (1024., 700.);
+
+    fn target(rt: &Runtime<Workspace>) -> Option<DropTarget> {
+        match &rt.state.rearrange.cue {
+            Some(Cue::Canvas { target, .. }) => Some(*target),
+            _ => None,
+        }
+    }
+
+    fn label(rt: &Runtime<Workspace>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.path.contains("workspace-drop-label"))
+            .find_map(|e| e.text)
+    }
+
+    /// A point in `key`'s drawn rect, as fractions of it.
+    fn inside(rt: &Runtime<Workspace>, key: &str, x: f32, y: f32) -> (f32, f32) {
+        let [left, top, w, h] = element(rt, key).rect;
+        (left + w * x, top + h * y)
+    }
+
+    /// Pressed on `key`'s row and carried past the slop, still over it.
+    fn lift(rt: &mut Runtime<Workspace>, key: &str) {
+        let from = visible_center(rt, key);
+        down(rt, from);
+        motion(rt, (from.0 + 6., from.1));
+    }
+
+    /// Nothing that changes a server: no layout drop, focus move or close.
+    fn quiet(rx: &[flume::Receiver<HostCommand>; 2]) -> bool {
+        rx.iter().flat_map(|rx| rx.try_iter()).all(|cmd| {
+            !matches!(
+                cmd,
+                HostCommand::LayoutDrop { .. }
+                    | HostCommand::Navigate { .. }
+                    | HostCommand::Close { .. }
+            )
+        })
+    }
+
+    fn slot_sessions(s: &Workspace) -> Vec<(usize, Option<String>)> {
+        s.slots
+            .tree
+            .leaves()
+            .into_iter()
+            .map(|id| {
+                let slot = s.slots.get(id).unwrap();
+                (s.host_index(slot.host).unwrap(), slot.session.clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sidebar_session_on_a_canvas_edge_opens_a_new_workspace_at_any_zoom() {
+        for (zoom, size) in [(1., SIZE), (0.7, SIZE), (1.5, (1440., 900.))] {
+            let (mut ws, rx) = two_hosts(size);
+            ws.settings.ui_scale = zoom;
+            let mut rt = runtime_at(ws, size);
+            settle(&mut rt);
+            let scale = rt.state.ui_scale();
+            assert!((scale - zoom).abs() < 1e-3, "zoom {zoom}");
+            let canvas = element(&rt, "panes").rect;
+            let right = (
+                canvas[0] + canvas[2] - 20. * scale,
+                canvas[1] + canvas[3] / 2.,
+            );
+            let middle = (canvas[0] + canvas[2] / 2., canvas[1] + canvas[3] / 2.);
+            lift(&mut rt, "session:1:s1");
+            assert_eq!(target(&rt), None, "over its own list");
+            motion(&mut rt, right);
+            assert_eq!(
+                target(&rt),
+                Some(DropTarget::NewWorkspace(Direction::Right)),
+                "zoom {zoom}"
+            );
+            assert!(has(&rt, "workspace-drop-zone"));
+            assert_eq!(label(&rt).as_deref(), Some("New workspace, split right"));
+            let zone = element(&rt, "workspace-drop-zone").rect;
+            assert!(
+                (zone[0] - (canvas[0] + canvas[2] / 2.)).abs() < 1.5
+                    && (zone[2] - canvas[2] / 2.).abs() < 1.5,
+                "zoom {zoom}: {zone:?} in {canvas:?}"
+            );
+            // The middle of one server's view is not a drop.
+            motion(&mut rt, middle);
+            assert_eq!(target(&rt), None);
+            assert!(!has(&rt, "workspace-drop-zone"));
+            motion(&mut rt, right);
+            up(&mut rt, right);
+            assert!(rt.state.slots.in_workspace(), "zoom {zoom}");
+            assert_eq!(
+                slot_sessions(&rt.state),
+                [(0, Some("s0".into())), (1, Some("s1".into()))]
+            );
+            assert_eq!(rt.state.active, 1);
+            assert!(rt.state.rearrange.gesture.is_none());
+            assert!(quiet(&rx), "zoom {zoom}");
+        }
+    }
+
+    #[test]
+    fn the_session_on_screen_and_the_dead_strips_drop_nothing() {
+        let (ws, rx) = two_hosts(SIZE);
+        let mut rt = runtime_at(ws, SIZE);
+        settle(&mut rt);
+        let canvas = element(&rt, "panes").rect;
+        let edge = (canvas[0] + canvas[2] - 20., canvas[1] + canvas[3] / 2.);
+        lift(&mut rt, "session:0:s0");
+        motion(&mut rt, edge);
+        assert_eq!(target(&rt), None, "it is already on screen");
+        up(&mut rt, edge);
+        assert!(!rt.state.slots.in_workspace());
+
+        lift(&mut rt, "session:1:s1");
+        for p in [
+            (canvas[0] + 10., canvas[1] + canvas[3] / 2.),
+            (canvas[0] + canvas[2] / 2., canvas[1] + 10.),
+        ] {
+            motion(&mut rt, p);
+            assert_eq!(target(&rt), None, "{p:?} is in a dead strip");
+        }
+        up(&mut rt, (canvas[0] + 10., canvas[1] + canvas[3] / 2.));
+        assert!(!rt.state.slots.in_workspace());
+        assert!(quiet(&rx));
+    }
+
+    #[test]
+    fn sidebar_reordering_still_wins_over_the_canvas() {
+        let (mut ws, rx) = two_hosts(SIZE);
+        add_session(&mut ws, 0, "s0b");
+        let mut rt = runtime_at(ws, SIZE);
+        settle(&mut rt);
+        let from = visible_center(&rt, "session:0:s0b");
+        let above = inside(&rt, "session:0:s0", 0.5, 0.2);
+        down(&mut rt, from);
+        motion(&mut rt, above);
+        assert!(has(&rt, "drag-insertion"));
+        assert_eq!(target(&rt), None);
+        up(&mut rt, above);
+        let moved: Vec<_> = rx[0]
+            .try_iter()
+            .filter(|cmd| matches!(cmd, HostCommand::LayoutDrop { .. }))
+            .collect();
+        assert_eq!(moved.len(), 1, "the reorder went to Rex");
+        assert!(!rt.state.slots.in_workspace());
+    }
+
+    #[test]
+    fn drops_in_a_workspace_fill_split_replace_or_focus() {
+        let (mut ws, rx) = two_hosts(SIZE);
+        add_session(&mut ws, 0, "s0b");
+        ws.new_workspace(&mut Tx::default());
+        let mut rt = runtime_at(ws, SIZE);
+        settle(&mut rt);
+        assert!(has(&rt, "workspace-empty"));
+
+        // Anywhere on the empty canvas fills it.
+        lift(&mut rt, "session:1:s1");
+        let canvas = element(&rt, "panes").rect;
+        let middle = (canvas[0] + canvas[2] / 2., canvas[1] + canvas[3] / 2.);
+        motion(&mut rt, middle);
+        assert_eq!(target(&rt), Some(DropTarget::Fill(SlotId(0))));
+        assert_eq!(label(&rt).as_deref(), Some("Add to workspace"));
+        up(&mut rt, middle);
+        settle(&mut rt);
+        assert_eq!(slot_sessions(&rt.state), [(1, Some("s1".into()))]);
+        assert_eq!(rt.state.settings.workspaces[0].slot_count(), 1, "stored");
+
+        // The one it shows: that slot.
+        lift(&mut rt, "session:1:s1");
+        let p = inside(&rt, "slot:0", 0.5, 0.5);
+        motion(&mut rt, p);
+        assert_eq!(target(&rt), Some(DropTarget::Focus(SlotId(0))));
+        assert_eq!(label(&rt).as_deref(), Some("Already in this workspace"));
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.rearrange.gesture.is_none() && !has(&rt, "workspace-drop-zone"));
+        let p = inside(&rt, "slot:0", 0.5, 0.5);
+        up(&mut rt, p);
+
+        // Another: its left edge splits, its middle replaces.
+        lift(&mut rt, "session:0:s0");
+        let left = inside(&rt, "slot:0", 0.08, 0.5);
+        motion(&mut rt, left);
+        assert_eq!(
+            target(&rt),
+            Some(DropTarget::Split(SlotId(0), Direction::Left))
+        );
+        assert_eq!(label(&rt).as_deref(), Some("Split left"));
+        let p = inside(&rt, "slot:0", 0.5, 0.5);
+        motion(&mut rt, p);
+        assert_eq!(target(&rt), Some(DropTarget::Replace(SlotId(0))));
+        motion(&mut rt, left);
+        up(&mut rt, left);
+        settle(&mut rt);
+        assert_eq!(
+            slot_sessions(&rt.state),
+            [(0, Some("s0".into())), (1, Some("s1".into()))]
+        );
+        assert_eq!(rt.state.settings.workspaces[0].slot_count(), 2);
+
+        // A gap between slots drops nothing; a middle replaces.
+        let a = element(&rt, "slot:1").rect;
+        let b = element(&rt, "slot:0").rect;
+        let gap = ((a[0] + a[2] + b[0]) / 2., a[1] + a[3] / 2.);
+        lift(&mut rt, "session:0:s0b");
+        motion(&mut rt, gap);
+        assert_eq!(target(&rt), None);
+        let middle = inside(&rt, "slot:0", 0.5, 0.5);
+        motion(&mut rt, middle);
+        assert_eq!(label(&rt).as_deref(), Some("Replace"));
+        up(&mut rt, middle);
+        assert_eq!(
+            slot_sessions(&rt.state),
+            [(0, Some("s0".into())), (0, Some("s0b".into()))]
+        );
+        assert!(quiet(&rx));
+    }
+
+    #[test]
+    fn a_gap_between_slots_drops_nothing_even_for_a_tab_another_slot_shows() {
+        let (mut ws, rx) = two_hosts(SIZE);
+        ws.open_in_split(
+            crate::app::navigation::Visit {
+                host: ws.hosts[1].id,
+                session: "s1".into(),
+                window: None,
+            },
+            rex_rune::slots::SplitAxis::Horizontal,
+            &mut Tx::default(),
+        );
+        let mut rt = runtime_at(ws, SIZE);
+        settle(&mut rt);
+        assert_eq!(rt.state.slots.focused, SlotId(1));
+        let a = element(&rt, "slot:0").rect;
+        let b = element(&rt, "slot:1").rect;
+        let gap = ((a[0] + a[2] + b[0]) / 2., a[1] + a[3] / 2.);
+        // Host 0's session is in the unfocused slot 0.
+        lift(&mut rt, "session:0:s0");
+        motion(&mut rt, gap);
+        assert_eq!(target(&rt), None);
+        assert!(!has(&rt, "workspace-drop-zone"));
+        up(&mut rt, gap);
+        assert_eq!(rt.state.slots.focused, SlotId(1));
+        assert_eq!(rt.state.active, 1);
+        assert!(quiet(&rx));
+    }
+
+    #[test]
+    fn a_toolbar_floating_over_the_canvas_is_no_drop_zone() {
+        use rex_rune::settings::interface::ToolbarBehavior;
+        let (mut ws, rx) = two_hosts(SIZE);
+        ws.settings.interface.toolbar = ToolbarBehavior::OnHover;
+        ws.toolbar_reveal.pinned = true;
+        let mut rt = runtime_at(ws, SIZE);
+        settle(&mut rt);
+        assert!(has(&rt, "toolbar"), "the toolbar floats");
+        let canvas = element(&rt, "panes").rect;
+        let bar = crate::app::toolbar_reveal::shown_height(&rt.state);
+        assert!(
+            canvas[1] < bar,
+            "the canvas starts under the toolbar: {canvas:?}"
+        );
+        let x = canvas[0] + canvas[2] - 20.;
+        lift(&mut rt, "session:1:s1");
+        for y in [bar / 2., bar + 4., bar + 20.] {
+            motion(&mut rt, (x, y));
+            assert_eq!(target(&rt), None, "y {y}");
+        }
+        let below = (x, canvas[1] + canvas[3] / 2.);
+        motion(&mut rt, below);
+        assert_eq!(
+            target(&rt),
+            Some(DropTarget::NewWorkspace(Direction::Right))
+        );
+        press(&mut rt, Key::Escape);
+        up(&mut rt, below);
+        assert!(!rt.state.slots.in_workspace());
+        assert!(quiet(&rx));
+    }
+
+    #[test]
+    fn a_host_wake_cancels_a_carried_session() {
+        let (ws, rx) = two_hosts(SIZE);
+        let mut rt = runtime_at(ws, SIZE);
+        settle(&mut rt);
+        let canvas = element(&rt, "panes").rect;
+        let edge = (canvas[0] + canvas[2] - 20., canvas[1] + canvas[3] / 2.);
+        lift(&mut rt, "session:1:s1");
+        motion(&mut rt, edge);
+        assert!(target(&rt).is_some());
+        rt.update(|s, tx| {
+            let mut model = s.hosts[1].model.clone();
+            model.connected = false;
+            *s.hosts[1].connection.model.lock().unwrap() = model;
+            s.sync(1, tx);
+        });
+        settle(&mut rt);
+        assert!(rt.state.rearrange.gesture.is_none());
+        assert!(!has(&rt, "workspace-drop-zone"));
+        up(&mut rt, edge);
+        assert!(!rt.state.slots.in_workspace());
+        assert!(quiet(&rx));
+    }
+
+    #[test]
+    fn toolbar_and_sidebar_tabs_carry_onto_the_canvas_too() {
+        let (mut ws, rx) = two_hosts(SIZE);
+        ws.hosts[0].model.views.insert(
+            "s0".into(),
+            crate::app::tests::workspaces_tests::view_of(&["w", "second"], 0),
+        );
+        let mut rt = runtime_at(ws, SIZE);
+        settle(&mut rt);
+        let canvas = element(&rt, "panes").rect;
+        let below = (canvas[0] + canvas[2] / 2., canvas[1] + canvas[3] - 20.);
+        lift(&mut rt, "tab:second");
+        motion(&mut rt, below);
+        assert_eq!(target(&rt), Some(DropTarget::NewWorkspace(Direction::Down)));
+        up(&mut rt, below);
+        assert!(rt.state.slots.in_workspace());
+        let windows: Vec<_> = rt
+            .state
+            .slots
+            .tree
+            .leaves()
+            .into_iter()
+            .map(|id| rt.state.slots.get(id).unwrap().window.clone())
+            .collect();
+        assert_eq!(windows, [Some("w".into()), Some("second".into())]);
+
+        // Sidebar tabs, with vertical tabs on.
+        rt.update(|s, tx| {
+            s.leave_workspace(tx);
+            s.set_vertical_tabs(true);
+        });
+        settle(&mut rt);
+        lift(&mut rt, "sidebar-tab:1:s1:w");
+        motion(&mut rt, below);
+        assert_eq!(target(&rt), Some(DropTarget::NewWorkspace(Direction::Down)));
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.rearrange.gesture.is_none());
+        assert!(quiet(&rx));
+    }
+}

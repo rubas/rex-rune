@@ -90,9 +90,10 @@ impl Host {
         let CreateStage { built, visible, .. } = stage;
         let phys = window.inner_size();
         let wide_color = self.wide_color;
+        let wide_color_blend = self.wide_color_blend;
         let vsync = self.vsync;
         let prewarm_effects = self.prewarm_effects;
-        let frame_latency = crate::window::frame_latency(self.frame_latency);
+        let frame_latency = crate::window::window_frame_latency(self.frame_latency, window);
         let frame_callback_paced = self.wayland;
         let features = self.app.compositor_features();
         let transparent = self.options.transparent;
@@ -143,7 +144,7 @@ impl Host {
             }
             instance.create_surface(window.clone()).map_err(|e| e.to_string())
         };
-        let params = SurfaceParams { srgb_blend, frame_callback_paced, wide_color, vsync, frame_latency, prewarm_effects, top_level: true };
+        let params = SurfaceParams { srgb_blend, frame_callback_paced, wide_color, wide_color_blend, vsync, frame_latency, prewarm_effects, top_level: true };
         let setup_surface = |gpu: &Gpu, surface: &wgpu::Surface<'_>, prewarmed: Option<Renderer>| -> Result<_, SurfaceSetupError> {
             let initial = drawable_size(None, (phys.width, phys.height), max_surface_dim(Some(gpu)));
             let (config, launch_drawables) = configure_surface(
@@ -165,6 +166,7 @@ impl Host {
         // A device that died while this window was closed draws nothing: release it and any
         // compositor resources on it before making another (D3D12 keeps a removed device alive per
         // adapter until every resource made on it is dropped).
+        self.recover_wake.disconnect();
         if self.gpu.as_ref().is_some_and(|(gpu, _)| gpu.is_lost()) {
             let old_gpu = self.gpu.take().map(|(gpu, renderer)| {
                 drop(renderer);

@@ -20,56 +20,31 @@ fn test_inherited() -> InheritedFlatten {
 }
 
 fn stub_node(id: u64) -> Node {
+    let mut flags = types::NodeFlags::default();
+    flags.set(types::NodeFlags::IN_FLOW, true);
+    flags.set(types::NodeFlags::MOVED_STUB, true);
     Node {
         id: NodeId(id),
-        path: String::new(),
+        path: types::NodePath::empty(),
         key: None,
-        role: "group",
-        parent: None,
-        taffy: SlotId(0),
-        text: None,
-        text_layout: None,
-        elided: None,
-        input: None,
-        focus: Default::default(),
+        text_node: None,
         handlers: Default::default(),
         cold: Default::default(),
         vis: Visual::default(),
-        vis_flags: crate::el::VisualFlags::default(),
         hover_within: None,
         target: [0.0; 4],
         local: MRect::ZERO,
         inset: [0.0; 4],
         motion: crate::tok::motion::DEFAULT,
-        static_scale: 1.0,
-        time_scale: 1.0,
-        in_row: RowLayout::Free,
-        width_leads: false,
-        instant_changes: false,
-        animated_changes: false,
-        instant_entrances: false,
-        streaming: false,
-        whole: false,
+        taffy: SlotId(0),
+        epoch: 0,
+        flags,
+        parent_idx: types::ParentIdx::NONE,
+        role_tag: crate::el::RoleTag::GROUP,
+        vis_flags: crate::el::VisualFlags::default(),
         inert: false,
         selection_off: false,
         flow: crate::el::Flow::Ltr,
-        directed: false,
-        pin: Default::default(),
-        scale_track: false,
-        group_fade: false,
-        virtual_mount: false,
-        virtual_list: false,
-        virtual_items: false,
-        selection_group: false,
-        window_drag: crate::el::WindowDrag::None,
-        ime_cursor: false,
-        ime_option_as_alt: crate::OptionAsAlt::None,
-        ime_purpose: crate::ImePurpose::Normal,
-        in_flow: true,
-        collapsing: false,
-        moved_stub: true,
-        text_epoch: 0,
-        epoch: 0,
     }
 }
 
@@ -123,7 +98,7 @@ fn commit_flattened_rebases_reordered_shifted_path_rebased_nested_and_drops_unco
         PendingFlat { built_id: 21, is_list: true, start: 20, len: 3, inherited: test_inherited(), hover_within: None },
     ];
 
-    cache.commit_flattened(&new_nodes, new_nodes.len(), Some(pending), reused, Vec::new());
+    cache.commit_flattened(&new_nodes, new_nodes.len(), Some(pending), reused);
 
     // Unmoved same_path retains original ids and start.
     assert_eq!(cache.flattened[&1].start, 1);
@@ -161,7 +136,7 @@ fn commit_flattened_rebases_reordered_shifted_path_rebased_nested_and_drops_unco
 
     // Empty reused clears all existing flattened entries while keeping pending.
     let pending2 = vec![PendingFlat { built_id: 30, is_list: false, start: 0, len: 1, inherited: test_inherited(), hover_within: None }];
-    cache.commit_flattened(&new_nodes, new_nodes.len(), Some(pending2), Vec::new(), Vec::new());
+    cache.commit_flattened(&new_nodes, new_nodes.len(), Some(pending2), Vec::new());
     assert_eq!(cache.flattened.len(), 1);
     assert!(cache.flattened.contains_key(&30));
     assert!(cache.flattened_lists.is_empty());
@@ -196,7 +171,7 @@ fn commit_flattened_scales_near_linearly_for_large_span_counts() {
             hover_within: None,
         }];
         let t0 = crate::time::now();
-        cache.commit_flattened(&nodes, nodes.len(), Some(pending), reused, Vec::new());
+        cache.commit_flattened(&nodes, nodes.len(), Some(pending), reused);
         let elapsed = t0.elapsed();
         assert_eq!(cache.flattened.len(), n);
         assert!(!cache.flattened.contains_key(&(changed as u64 + 1)));
@@ -341,7 +316,7 @@ fn clean_apply_spans_emits_maximal_subruns_around_group_fade_matched_and_looping
     assert_eq!(span_len, 10);
 
     // Ensure `old.group_fade` is active on `fade` regardless of hover state.
-    rt.core_mut().tree.nodes[fade].group_fade = true;
+    rt.core_mut().tree.nodes[fade].set_group_fade(true);
     let nodes = rt.core().tree.nodes.clone();
     let reused = [ReusedSpan { new_start: sb, old_start: sb, len: span_len, same_path: true, moved: false }];
     let empty_live = HashMap::default();
@@ -422,10 +397,10 @@ fn clean_apply_spans_respects_snaps_first_child_flights_and_live_rows() {
     assert_eq!(out.iter().map(|s| (s.new_start, s.len)).collect::<Vec<_>>(), vec![(p + 1, 3)]);
 
     // 2. Resting first `RowLayout::Snaps` child with `group_fade` still allows skipping later siblings.
-    rt.core_mut().tree.nodes[p + 1].group_fade = true;
+    rt.core_mut().tree.nodes[p + 1].set_group_fade(true);
     let mut snaps_nodes = rt.core().tree.nodes.clone();
     for k in 1..len {
-        snaps_nodes[p + k].in_row = RowLayout::Snaps;
+        snaps_nodes[p + k].set_in_row(RowLayout::Snaps);
     }
     {
         let core = rt.core();
@@ -438,7 +413,7 @@ fn clean_apply_spans_respects_snaps_first_child_flights_and_live_rows() {
 
     // 3. Un-resting first `RowLayout::Snaps` child stops skipping remaining siblings in the span
     //    so `top_moved[p]` -> `slide_with_row` runs on them.
-    rt.core_mut().tree.nodes[p + 1].group_fade = false;
+    rt.core_mut().tree.nodes[p + 1].set_group_fade(false);
     snaps_nodes[p + 1].local.y += 12.0;
     {
         let core = rt.core();
@@ -571,4 +546,113 @@ fn memo_with_secure_text_input_stays_non_reusable() {
         rt.core().commit.memo.flattened.is_empty(),
         "memo holding a secure TextInput must not record a reusable flattened slice",
     );
+}
+
+#[test]
+fn memo_with_input_moves_non_input_siblings_clones_input_and_restores_on_discard() {
+    use crate::{TextEdit, TextStyle, text_input};
+
+    struct App {
+        draft: TextEdit,
+        badge: u32,
+        header_h: f32,
+    }
+    fn view(s: &App, cx: &mut Cx<App>) -> El {
+        let measured_h = cx.layout("hdr").map_or(20.0, |r| r[3]);
+        let has_caret = cx.caret("field").is_some();
+        col()
+            .w_full()
+            .child(col().key("hdr").w(120.0).h(s.header_h))
+            .child(text(&format!("b:{}:{measured_h:.0}:{}", s.badge, u8::from(has_caret))).key("badge"))
+            .child(memo("composer", 0u32, || {
+                let mut c = col().w(240.0).child(text("before").key("sib-before"));
+                for i in 0..8 {
+                    c = c.child(text(&format!("chip-{i}")).key(&format!("chip-{i}")));
+                }
+                c.child(text_input(&s.draft, TextStyle::new(13.0, 400.0)).key("field").w(180.0).h(28.0))
+                    .child(text("after").key("sib-after"))
+            }))
+    }
+    let path_ptr = |rt: &Runtime<App>, key: &str| -> usize {
+        rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some(key)).expect(key).path.as_ptr() as usize
+    };
+    let epoch_of = |rt: &Runtime<App>, key: &str| -> u32 {
+        rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some(key)).expect(key).epoch
+    };
+
+    let mut draft = TextEdit::new("hello");
+    draft.focused = true;
+    let mut rt = Runtime::new(App { draft, badge: 0, header_h: 20.0 }, view, (320.0, 240.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(rt.core().commit.memo.flattened.len(), 1);
+
+    let ptr_wrap = path_ptr(&rt, "composer");
+    let ptr_before = path_ptr(&rt, "sib-before");
+    let ptr_chip = path_ptr(&rt, "chip-5");
+    let ptr_after = path_ptr(&rt, "sib-after");
+    let ep_before = epoch_of(&rt, "sib-before");
+    let ep_after = epoch_of(&rt, "sib-after");
+    let ep_field0 = epoch_of(&rt, "field");
+
+    // 1. Small unrelated commit: non-input siblings move in place (same String buffer & epoch),
+    //    while the input node is cloned (epoch bumped) and the memo stays cached.
+    let builds0 = rt.commit.memo_builds();
+    rt.update(|s, _| s.badge += 1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.commit.memo_builds(), builds0, "composer memo must be reused");
+    assert_eq!(rt.core().commit.memo.flattened.len(), 1, "single ReusedSpan keeps memo cached");
+    assert_eq!(path_ptr(&rt, "composer"), ptr_wrap, "memo root moved without cloning path");
+    assert_eq!(path_ptr(&rt, "sib-before"), ptr_before, "leading non-input sibling moved");
+    assert_eq!(path_ptr(&rt, "chip-5"), ptr_chip, "interior non-input sibling moved");
+    assert_eq!(path_ptr(&rt, "sib-after"), ptr_after, "trailing non-input sibling moved");
+    assert_eq!(epoch_of(&rt, "sib-before"), ep_before);
+    assert_eq!(epoch_of(&rt, "sib-after"), ep_after);
+    assert_ne!(epoch_of(&rt, "field"), ep_field0, "cloned input node bumps paint epoch");
+    assert!(rt.tree.nodes.iter().all(|n| !n.is_moved_stub()));
+
+    // 2. Direct layout-read change forces `settle_layout_reads` -> `discard_measured` ->
+    //    `restore_moved_nodes` -> re-measure on the mixed span (moved siblings + cloned input).
+    let ep_field1 = epoch_of(&rt, "field");
+    rt.update(|s, _| s.header_h = 48.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.commit.memo_builds(), builds0, "memo stays reused across discard_measured rollback");
+    assert_eq!(rt.core().commit.memo.flattened.len(), 1);
+    assert_eq!(path_ptr(&rt, "composer"), ptr_wrap, "root restored and re-moved across discard_measured");
+    assert_eq!(path_ptr(&rt, "sib-before"), ptr_before, "leading sibling restored and re-moved");
+    assert_eq!(path_ptr(&rt, "chip-5"), ptr_chip, "interior sibling restored and re-moved");
+    assert_eq!(path_ptr(&rt, "sib-after"), ptr_after, "trailing sibling restored and re-moved");
+    assert_ne!(epoch_of(&rt, "field"), ep_field1);
+    assert!(rt.tree.nodes.iter().all(|n| !n.is_moved_stub()));
+    let field = rt.tree.nodes.iter().find(|n| n.key.as_deref() == Some("field")).unwrap();
+    assert!(field.input.as_ref().is_some_and(|i| i.edit.focused && i.edit.text == "hello"));
+
+    // 3. Explicit `restore_moved_nodes` rollback check on a raw mixed span leaves `old_nodes` intact.
+    let mut old_nodes = rt.tree.nodes.clone();
+    let span_start = old_nodes.iter().position(|n| n.key.as_deref() == Some("composer")).unwrap();
+    let span_end = old_nodes.iter().position(|n| n.key.as_deref() == Some("sib-after")).unwrap() + 1;
+    let span_len = span_end - span_start;
+    let input_rel = old_nodes[span_start..span_start + span_len]
+        .iter()
+        .position(|n| n.input.is_some())
+        .unwrap();
+    let old_input_epoch = old_nodes[span_start + input_rel].epoch;
+    let old_sib_ptr = old_nodes[span_start + 1].path.as_ptr() as usize;
+    let mut new_nodes = Vec::with_capacity(span_len);
+    for k in 0..span_len {
+        let slot = &mut old_nodes[span_start + k];
+        if slot.input.is_some() {
+            let mut copy = slot.clone();
+            copy.epoch = copy.epoch.wrapping_add(99);
+            new_nodes.push(copy);
+        } else {
+            new_nodes.push(Node::take_moved(slot));
+        }
+    }
+    assert!(old_nodes[span_start + 1].is_moved_stub());
+    assert!(!old_nodes[span_start + input_rel].is_moved_stub());
+    let span = [ReusedSpan { new_start: 0, old_start: span_start, len: span_len, same_path: true, moved: false }];
+    restore_moved_nodes(&mut old_nodes, &mut new_nodes, &span);
+    assert!(old_nodes[span_start..span_start + span_len].iter().all(|n| !n.is_moved_stub()));
+    assert_eq!(old_nodes[span_start + 1].path.as_ptr() as usize, old_sib_ptr);
+    assert_eq!(old_nodes[span_start + input_rel].epoch, old_input_epoch, "cloned input kept intact in old_nodes");
 }

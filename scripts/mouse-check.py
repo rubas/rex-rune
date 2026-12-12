@@ -109,8 +109,9 @@ def main():
         call(["dbus-update-activation-environment", "WAYLAND_DISPLAY", *activation], env)
         call(["wlr-randr", "--output", "HEADLESS-1", "--custom-mode", f"{W}x{H}@60", "--scale", "1"], env)
         config = WORK / "workspace.json"
+        # At scale 1, 11.25 pt gives a 15 logical px font with 21 px rows.
         config.write_text(json.dumps({"hosts": [{"label": "Mouse host", "endpoint": endpoint}],
-            "last_host": endpoint, "sessions": {endpoint: sid}, "font_size": 15, "ui_scale": 1.0,
+            "last_host": endpoint, "sessions": {endpoint: sid}, "font_size": 11.25, "font_size_unit": "pt", "ui_scale": 1.0,
             "pane_padding": 8}))
         # The Add host list runs `tailscale status`: this one finds no tailnet.
         stub = WORK / "bin"

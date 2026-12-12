@@ -582,13 +582,7 @@ pub fn key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     // Keep repeats/releases local even if Save or Escape closes the recorder this press.
-    let identity = Input {
-        event,
-        code: tx.physical_key(),
-        base: tx.key_base(),
-        repeat: tx.key_repeat(),
-    }
-    .identity();
+    let identity = Input::from_tx(event, tx).identity();
     s.bindings.consumed.insert(identity, true);
     let Some(recorder) = s.recorder.as_mut() else {
         return false;
@@ -625,10 +619,8 @@ pub fn key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
         _ => {}
     }
     let input = Input {
-        event,
-        code: tx.physical_key(),
-        base: tx.key_base(),
         repeat: false,
+        ..Input::from_tx(event, tx)
     };
     recorder.refused = match chord_of(input) {
         None => Some("That key has no name a shortcut can use."),
@@ -689,7 +681,7 @@ fn slot(key: String, label: String, help: &str) -> El {
 /// Return presses a focused control as Space does: Settings has no default button.
 fn pressable(e: El, action: impl Fn(&mut Workspace, &mut Tx) + Clone + 'static) -> El {
     let on_return = action.clone();
-    e.on_press_tx(action)
+    e.on_press(action)
         .on_key(move |s: &mut Workspace, event: &KeyEvent, tx: &mut Tx| {
             (event.key == Key::Enter)
                 .then(|| on_return(s, tx))
@@ -770,7 +762,7 @@ fn icon_button(
         .press(tint(0.12))
         .focusable(false)
         .preserve_focus_on_press(true)
-        .on_press_tx(action)
+        .on_press(action)
         .child(glyph(icon, 15., rgb(tone)))
 }
 

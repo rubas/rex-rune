@@ -406,34 +406,31 @@ fn give_back_unseen_drops_retained_damage_texture_and_wakes_cleanly() {
     #[cfg(feature = "test-gpu-counters")]
     assert_eq!(gpu.device.get_internal_counters().hal.textures.read(), base_textures + 1);
 
-    // Visible idle rest (give_back(false)) keeps the retained damage texture warm.
+    // Periodic active soft trim (trim_unused) keeps the retained damage texture warm.
     {
         let core = rt.core_mut();
-        renderer.give_back(false, &mut core.text.atlas.resident_caches, &core.images);
+        renderer.trim_unused(&mut core.text.atlas.resident_caches, &core.images);
     }
-    assert!(renderer.has_retained_damage(), "visible idle rest keeps retained damage texture");
+    assert!(renderer.has_retained_damage(), "trim_unused keeps retained damage texture");
 
-    // Out-of-sight rest (give_back(true)) drops the retained full-window damage texture.
-    {
-        let core = rt.core_mut();
-        renderer.give_back(true, &mut core.text.atlas.resident_caches, &core.images);
+    // Visible idle rest drops retained damage on macOS (which polls first) and keeps it warm
+    // elsewhere (no idle poll); out-of-sight give_back(true) drops it everywhere.
+    for all in [false, true] {
+        { let core = rt.core_mut(); renderer.give_back(all, &mut core.text.atlas.resident_caches, &core.images); }
+        if all || cfg!(target_os = "macos") {
+            gpu.queue.submit(std::iter::empty());
+            gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("rest retire poll");
+            assert!(!renderer.has_retained_damage(), "give_back({all}) drops retained damage texture");
+            #[cfg(feature = "test-gpu-counters")]
+            assert_eq!(gpu.device.get_internal_counters().hal.textures.read(), base_textures, "give_back({all}) frees HAL texture");
+            let (after_wake, d_wake) = render_target_with_usage(&gpu, &mut renderer, &mut rt, size, OFFSCREEN_FORMAT, Some(&[[10, 10, 52, 36]]), true);
+            assert_eq!(d_wake, Ok(KeptDraw::Whole), "first armed frame after give_back({all}) redraws whole");
+            assert_eq!(after_wake, before_hide, "wake catch-up after give_back({all}) matches pre-rest pixels");
+            assert!(renderer.has_retained_damage());
+        } else {
+            assert!(renderer.has_retained_damage(), "non-macOS visible idle rest keeps retained damage warm");
+        }
     }
-    gpu.queue.submit(std::iter::empty());
-    gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("unseen retire poll");
-    assert!(!renderer.has_retained_damage(), "give_back(true) drops retained damage texture");
-    #[cfg(feature = "test-gpu-counters")]
-    assert_eq!(
-        gpu.device.get_internal_counters().hal.textures.read(),
-        base_textures,
-        "give_back(true) frees the retained damage HAL texture"
-    );
-
-    // Wake without rebuilding rt: first armed frame catches up whole and matches before_hide,
-    // and the following armed frame resumes partial redraws cleanly.
-    let (after_wake, d3) = render_target_with_usage(&gpu, &mut renderer, &mut rt, size, OFFSCREEN_FORMAT, Some(&[[10, 10, 52, 36]]), true);
-    assert_eq!(d3, Ok(KeptDraw::Whole), "first armed frame after unseen give_back redraws whole");
-    assert_eq!(after_wake, before_hide, "wake catch-up matches pre-hide pixels");
-    assert!(renderer.has_retained_damage());
 
     rt.update(|p, tx| {
         *p = 1;
@@ -543,16 +540,15 @@ fn arm_loop_partial_redraw_presents_full_drawable_across_copy_and_blit_paths() {
             let readback = rune_staging::Readback::new(&gpu.device, "arm-loop-readback", size.0, size.1, 4);
             let clear = rt.clear_color();
             renderer.set_fade_stops(rt.fade_stops());
-            renderer.next_instances(rt.core().paint_count(), looped.cloned());
+            renderer.next_instances(rt.core().paint_count(), looped.cloned(), &rt.instances);
             let atlas = GlyphAtlas::of(&rt.text.atlas);
             let mut used_arm_loop = false;
             if let Some(p) = looped
-                && damage.can_patch_loop(&rt.instances, p, size, clear, swap, atlas).is_ok()
+                && damage.can_patch_loop(renderer.last_instances(), &rt.instances, p, size, clear, swap, atlas).is_ok()
                 && renderer.arm_loop(&gpu.device, &gpu.queue, rt.core().paint_count(), &rt.instances, p, clear, size, OFFSCREEN_FORMAT, copy_dst).is_ok()
             {
-                damage.patched(&rt.instances, p);
                 used_arm_loop = true;
-            } else if let Plan::Part { draw, .. } = damage.plan(&rt.instances, size, clear, swap, atlas, true) {
+            } else if let Plan::Part { draw, .. } = damage.plan(renderer.last_instances(), &rt.instances, size, clear, swap, atlas, true) {
                 renderer.arm_damage(&gpu.device, &gpu.queue, &draw, clear, size, OFFSCREEN_FORMAT, copy_dst);
             }
             renderer.prepare_ui(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
@@ -720,7 +716,7 @@ fn changed_group_partial_redraw_updates_shadow_overflowing_child_nested_and_life
     let mut damage = Damage::default();
     let mut draw_step = |rt: &mut Runtime<u8>| {
         rt.frame(0.0);
-        let plan = damage.plan(&rt.instances, size, rt.clear_color(), 1, GlyphAtlas::of(&rt.text.atlas), true);
+        let plan = damage.plan(renderer.last_instances(), &rt.instances, size, rt.clear_color(), 1, GlyphAtlas::of(&rt.text.atlas), true);
         let rects = match &plan {
             Plan::Part { draw, .. } => Some(&draw[..]),
             Plan::All(_) => None,
@@ -823,17 +819,16 @@ fn arm_loop_transparent_overlay_rotating_icon_matches_fresh_across_copy_and_blit
             let readback = rune_staging::Readback::new(&gpu.device, "overlay-arm-loop-readback", size.0, size.1, 4);
             let clear = [0.0; 4];
             renderer.set_fade_stops(rt.fade_stops());
-            renderer.next_instances(rt.core().paint_count(), looped.cloned());
+            renderer.next_instances(rt.core().paint_count(), looped.cloned(), &rt.instances);
             let atlas = GlyphAtlas::of(&rt.text.atlas);
             let mut used_arm_loop = false;
             if let Some(p) = looped
-                && damage.can_patch_loop(&rt.instances, p, size, clear, swap, atlas).is_ok()
+                && damage.can_patch_loop(renderer.last_instances(), &rt.instances, p, size, clear, swap, atlas).is_ok()
                 && renderer.arm_loop(&gpu.device, &gpu.queue, rt.core().paint_count(), &rt.instances, p, clear, size, OFFSCREEN_FORMAT, copy_dst).is_ok()
             {
-                damage.patched(&rt.instances, p);
                 used_arm_loop = true;
             } else {
-                let _ = damage.plan(&rt.instances, size, clear, swap, atlas, true);
+                let _ = damage.plan(renderer.last_instances(), &rt.instances, size, clear, swap, atlas, true);
             }
             renderer.prepare_ui(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());

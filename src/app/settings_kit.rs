@@ -185,6 +185,21 @@ pub fn setting(label: &str, detail: &str, control: El) -> El {
         .child(control)
 }
 
+/// [`setting`] for a control too wide to sit beside its words in a small window, as a
+/// three-choice [`segmented`] control is: when its words would get less than 160 pt, the
+/// control moves under them, still ending at the card's inset. A control wider than the row
+/// itself is the caller's to narrow ([`segmented_fixed`]).
+pub fn setting_wide(label: &str, detail: &str, control: El) -> El {
+    let words = words(label, detail).w(160.);
+    // Under its words, the control keeps as much room above the divider as a last line of
+    // words does: 3.5 pt more below it, and the same above it, which the row gap gives back.
+    // Beside its words the two cancel out.
+    let frame = row_frame(!detail.is_empty()).flex_wrap().gaps(4.5, 16.);
+    super::settings_nav::row(label, detail, frame)
+        .child(words)
+        .child(row().grow(1.).justify_end().py(3.5).child(control))
+}
+
 /// A read-only value in a row's trailing slot.
 pub fn value(value: impl Into<String>) -> El {
     text(value.into())
@@ -285,7 +300,7 @@ pub fn stepper(
         .child(on_return(
             IconButton::new(&MINUS)
                 .label("Smaller")
-                .on_press_tx({
+                .on_press({
                     let down = down.clone();
                     move |s: &mut Workspace, tx: &mut Tx| down(s, tx)
                 })
@@ -302,7 +317,7 @@ pub fn stepper(
         .child(on_return(
             IconButton::new(&PLUS)
                 .label("Larger")
-                .on_press_tx({
+                .on_press({
                     let up = up.clone();
                     move |s: &mut Workspace, tx: &mut Tx| up(s, tx)
                 })
@@ -415,7 +430,7 @@ pub fn segmented_fixed(
             .center()
             .radius(k.radius.sm)
             .hover_group()
-            .on_press_tx(move |s: &mut Workspace, tx: &mut Tx| pick(s, index, tx))
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| pick(s, index, tx))
             .children(picture)
             .child(label);
         if !on {
@@ -478,7 +493,7 @@ fn popup_button(
             .press(tint(0.11))
             .focusable(true)
             .focus_ring(2., 2., rgb(accent()))
-            .on_press_tx(press.clone())
+            .on_press(press.clone())
             .children(leading)
             .child(
                 text(value.to_owned())
@@ -568,7 +583,7 @@ pub fn disclosure(
         .press(tint(0.07))
         .focusable(true)
         .focus_ring(2., -2., rgb(accent()))
-        .on_press_tx(open.clone())
+        .on_press(open.clone())
         .child(words);
     if !current.is_empty() {
         e = e.child(

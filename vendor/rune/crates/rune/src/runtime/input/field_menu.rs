@@ -97,12 +97,12 @@ impl RuntimeCore {
         let secure = input.edit.is_secure();
         let read_only = self.is_node_read_only(i);
         let spell = input.spellcheck && !secure && !read_only;
-        let toggle = std::iter::successors(Some(i), |&j| self.tree.nodes[j].parent)
+        let toggle = std::iter::successors(Some(i), |&j| self.tree.nodes[j].parent())
             .find_map(|j| self.tree.nodes[j].handlers.on_spellcheck.clone());
-        let keep = std::iter::successors(Some(i), |&j| self.tree.nodes[j].parent)
+        let keep = std::iter::successors(Some(i), |&j| self.tree.nodes[j].parent())
             .find_map(|j| self.tree.nodes[j].handlers.on_spellcheck_languages.clone());
         let (a, b, caret, word, suggestions, has_selection) = {
-            let e = access(app.states());
+            let e = access(app.states())?;
             let (a, b) = e.range();
             let word = spell
                 .then(|| crate::spell::misspelled(&e.text, None))
@@ -190,16 +190,17 @@ impl RuntimeCore {
         let (single, secure) = (input.single_line, input.edit.is_secure());
         let read_only = self.is_node_read_only(i);
         let spell = input.spellcheck && !secure && !read_only;
-        let layout = self.tree.nodes[i].text_layout.clone();
+        let layout = self.tree.nodes[i].text_layout().cloned();
         let point = hit_at.and_then(|(x, y)| self.input_text_point(i, x, y));
         let s = self.env.scale;
         let select_word = self.host.text_menus;
+        if access(app.states()).is_none() { return false; }
         let focus_changed = self.kbd.focus.path() != Some(path.as_str());
         if focus_changed {
             self.set_focus(app, Some(path.clone()), false);
         }
         let (changed_sel, hit_offset) = {
-            let e = access(app.states());
+            let Some(e) = access(app.states()) else { return false };
             e.set_single_line(single);
             let before = (e.anchor, e.focus);
             let mut hit_offset = None;
@@ -255,7 +256,7 @@ impl RuntimeCore {
             self.host.field_menu_fallback = Some(Box::new(PendingFieldMenu { token, menu: menu.clone(), field }));
             one.cold_mut().field_menu_opened = true;
             self.trace_event("field-menu:open");
-            let request = crate::FieldMenuRequest::new(field_key, path, crate::PointerPress { x: at.0, y: at.1 }, menu);
+            let request = crate::FieldMenuRequest::new(field_key.map(|k| k.into_string()), path, crate::PointerPress { x: at.0, y: at.1 }, menu);
             app.on_field_menu(request, one);
             return true;
         }
@@ -423,7 +424,7 @@ impl RuntimeCore {
     fn focused_is_secure(&self) -> bool {
         self.focused_input().is_some_and(|i| i.edit.is_secure())
             || self.focused_index().is_some_and(|i| {
-                std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent)
+                std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent())
                     .any(|k| self.tree.nodes[k].is_secure())
             })
     }
@@ -436,7 +437,7 @@ impl RuntimeCore {
         }
         let access = self.focused_input()?.access.clone()?;
         let secure_ancestor = self.focused_is_secure();
-        let edit = access(app.states());
+        let edit = access(app.states())?;
         edit.sync_invariants();
         Some((secure_ancestor || edit.is_secure(), edit.has_any_selection(), !edit.text.is_empty()))
     }
@@ -449,7 +450,7 @@ impl RuntimeCore {
         }
         let access = self.focused_input()?.access.clone()?;
         let secure_ancestor = self.focused_is_secure();
-        let edit = access(app.states());
+        let edit = access(app.states())?;
         edit.sync_invariants();
         if secure_ancestor || edit.is_secure() {
             return Some((false, false));

@@ -8,7 +8,7 @@ use rex_rune::{
         FOCUS_HISTORY_UNSUPPORTED_NOTICE, FocusHistoryResult, FocusHistoryScope, HostCommand,
         HostConnection, HostModel, wait_for_hosts,
     },
-    layout::shell_layout,
+    layout::{SessionStart, shell_layout},
     platform, transport,
 };
 use serde_json::{Value, json};
@@ -168,7 +168,13 @@ fn exercise(endpoint: &str, max_api_revision: u32) -> Result<()> {
     let host = HostConnection::spawn_with_max_revision(
         endpoint.to_owned(),
         None,
-        Some(("fh-s1".into(), Some("/bin/sh".into()))),
+        Some((
+            "fh-s1".into(),
+            SessionStart {
+                shell: Some("/bin/sh".into()),
+                directory: None,
+            },
+        )),
         None,
         false,
         None,
@@ -266,7 +272,10 @@ fn exercise(endpoint: &str, max_api_revision: u32) -> Result<()> {
 
     host.commands.send(HostCommand::CreateSession {
         label: Some("fh-s2".into()),
-        shell: Some("/bin/sh".into()),
+        start: SessionStart {
+            shell: Some("/bin/sh".into()),
+            directory: None,
+        },
     })?;
     let (s2, w2, b2) = wait(&host, Duration::from_secs(8), "session 2", |m| {
         let sid = m.selected.as_deref().filter(|id| *id != s1)?;
@@ -512,7 +521,10 @@ fn exercise(endpoint: &str, max_api_revision: u32) -> Result<()> {
     // Create session C (s3) alongside A (s1) and B (s2).
     host.commands.send(HostCommand::CreateSession {
         label: Some("fh-s3".into()),
-        shell: Some("/bin/sh".into()),
+        start: SessionStart {
+            shell: Some("/bin/sh".into()),
+            directory: None,
+        },
     })?;
     let (s3, b3) = wait(&host, Duration::from_secs(8), "session 3", |m| {
         let sid = m.selected.as_deref().filter(|id| *id != s1 && *id != s2)?;

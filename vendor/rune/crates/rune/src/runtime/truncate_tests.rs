@@ -40,7 +40,7 @@ fn node(rt: &Runtime<S>) -> &Node {
 /// The string node "t" draws, and its cut.
 fn drawn(rt: &Runtime<S>) -> (String, Option<Elision>) {
     let n = node(rt);
-    let content = &n.text.as_ref().unwrap().content;
+    let content = &n.text().unwrap().content;
     match n.elided {
         Some(e) => ([&content[..e.head], "…", &content[e.tail..]].concat(), Some(e)),
         None => (content.clone(), None),
@@ -50,7 +50,7 @@ fn drawn(rt: &Runtime<S>) -> (String, Option<Elision>) {
 fn fits(rt: &Runtime<S>) -> bool {
     let n = node(rt);
     let w = (n.target[2] - n.target[0]) * 2.0;
-    n.text_layout.as_ref().and_then(crate::text::TextLayout::single).unwrap().full_width() <= w + 0.5
+    n.text_layout().and_then(crate::text::TextLayout::single).unwrap().full_width() <= w + 0.5
 }
 
 #[test]
@@ -610,7 +610,7 @@ fn truncate_middle_with_preserves_tail_graphemes_and_custom_ellipsis() {
     assert_eq!(e.ellipsis_len, 3);
     assert_eq!(&FILE[e.tail..], "_v3.pdf");
     assert!(e.head > 0 && e.head < e.tail, "expected non-empty prefix: {e:?}");
-    let lw = n.text_layout.as_ref().and_then(crate::text::TextLayout::single).unwrap().full_width();
+    let lw = n.text_layout().and_then(crate::text::TextLayout::single).unwrap().full_width();
     assert!(lw <= (n.target[2] - n.target[0]) * 2.0 + 0.5, "drawn width {lw} overflows box");
     let a11y_el = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("t")).unwrap();
     assert_eq!(a11y_el.text.as_deref(), Some(FILE), "accessibility keeps full original string");
@@ -796,7 +796,7 @@ fn truncate_middle_with_cold_alloc_cache_isolation_links_and_max_lines() {
     let edit = TextEdit::new(PATH.to_owned());
     let inp = text_input(&edit, style()).truncate_middle_with(MiddleTruncate::tail(6).ellipsis("..."));
     let inp_t = inp.text.as_ref().unwrap();
-    assert!(!inp_t.truncate && inp_t.elide == Elide::End && inp_t.cold.middle_truncate.is_none());
+    assert!(!inp_t.truncate && inp_t.elide() == Elide::End && inp_t.cold.middle_truncate.is_none());
 
     // Identical content + width with distinct options get distinct elision cache entries, and
     // mutating options invalidates keep_epoch and updates the cut.
@@ -855,7 +855,7 @@ fn truncate_middle_with_cold_alloc_cache_isolation_links_and_max_lines() {
     assert_eq!(ca, cb);
     assert_eq!(&FILE[ca.tail..], "_v3.pdf");
     assert_eq!(ca.ellipsis_len, 3);
-    let ca_lines = node_by(&rt, "clamp_after").text_layout.as_ref().and_then(crate::text::TextLayout::single).unwrap().len();
+    let ca_lines = node_by(&rt, "clamp_after").text_layout().and_then(crate::text::TextLayout::single).unwrap().len();
     assert!(ca_lines <= 2);
 
     // Changing MiddleTruncate options on node "a" updates its elided cut and epoch.

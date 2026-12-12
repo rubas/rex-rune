@@ -140,6 +140,11 @@ define_flags! {
         value: FlagValue::Required("OUT.png"),
         description: "render offscreen (no window) to a PNG at --at seconds",
     },
+    Plan => {
+        name: "--plan",
+        value: FlagValue::Required("FILE.json|-"),
+        description: "capture a JSON batch plan of playground snapshots in one process (- for stdin)",
+    },
     Scene => {
         name: "--scene",
         value: FlagValue::Required("NAME"),
@@ -193,6 +198,12 @@ define_flags! {
         experimental: true,
         description: "list story metadata as JSON without a window (default stdout)",
     },
+    InspectSocket => {
+        name: "--inspect-socket",
+        value: FlagValue::Required("PATH"),
+        experimental: true,
+        description: "listen on a local JSON-RPC 2.0 socket to inspect and drive a real window (Unix)",
+    },
     ListScenes => {
         name: "--list-scenes",
         value: FlagValue::None,
@@ -216,7 +227,7 @@ define_flags! {
     Settle => {
         name: "--settle",
         value: FlagValue::None,
-        description: "settle layout callbacks (and App::settle_ready) before --snap/--tree capture",
+        description: "settle layout callbacks (and App::settle_ready) before each captured frame",
     },
     At => {
         name: "--at",
@@ -228,6 +239,11 @@ define_flags! {
         value: FlagValue::Required("WxH"),
         description: "viewport size in points",
     },
+    Stage => {
+        name: "--stage",
+        value: FlagValue::Required("WxH"),
+        description: "playground stage size in points (sizes the window around it)",
+    },
     Scale => {
         name: "--scale",
         value: FlagValue::Required("N"),
@@ -237,6 +253,16 @@ define_flags! {
         name: "--theme",
         value: FlagValue::Required("dark|light"),
         description: "system appearance",
+    },
+    Prefer => {
+        name: "--prefer",
+        value: FlagValue::Required("LIST"),
+        description: "accessibility preferences: comma-separated reduce-motion, reduce-transparency, increase-contrast",
+    },
+    TextScale => {
+        name: "--text-scale",
+        value: FlagValue::Required("N"),
+        description: "system text-size scale factor (default 1.0, clamped to 0.25..=5.0)",
     },
     ScrollBars => {
         name: "--scroll-bars",
