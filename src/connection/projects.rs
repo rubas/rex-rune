@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 pub const ACTION: &str = "project_agent";
+/// Repository session names always contain an owner and a slash.
+pub const NO_PROJECT: &str = "No project";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -21,6 +23,34 @@ pub struct Catalog {
     pub projects: Vec<String>,
     #[serde(deserialize_with = "list")]
     pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub without_project: bool,
+}
+
+/// A general agent is a separate server operation. A failed checkout lookup
+/// must never turn into a launch in the server's default directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Project(String),
+    NoProject,
+}
+
+impl Target {
+    pub fn session(&self) -> &str {
+        match self {
+            Self::Project(path) => path,
+            Self::NoProject => NO_PROJECT,
+        }
+    }
+}
+
+impl Catalog {
+    pub fn offers(&self, target: &Target) -> bool {
+        match target {
+            Target::Project(path) => self.projects.contains(path),
+            Target::NoProject => self.without_project,
+        }
+    }
 }
 
 // An empty Lua table has no keys to tell an array from a map.
@@ -44,7 +74,7 @@ pub type Reply<T> = Result<T, String>;
 pub enum Request {
     List(flume::Sender<Reply<Catalog>>),
     Start {
-        project: String,
+        target: Target,
         agent: Agent,
         task: String,
         reply: flume::Sender<Reply<Opened>>,
@@ -56,12 +86,15 @@ impl Request {
         match self {
             Self::List(_) => json!({"op":"list"}),
             Self::Start {
-                project,
+                target,
                 agent,
                 task,
                 ..
             } => {
-                let mut args = json!({"op":"start", "project":project, "agent":agent});
+                let mut args = match target {
+                    Target::Project(path) => json!({"op":"start", "project":path, "agent":agent}),
+                    Target::NoProject => json!({"op":"start_without_project", "agent":agent}),
+                };
                 if !task.is_empty() {
                     args["task"] = json!(task);
                 }

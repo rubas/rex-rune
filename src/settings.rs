@@ -49,7 +49,7 @@ pub struct Host {
     /// Present when this host is linked to a record in a Rex server's shared host list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<SharedLink>,
-    /// The Lucide name of the icon the list by state shows for this machine: `laptop`,
+    /// The Lucide icon for this machine in By state and the project browser: `laptop`,
     /// `monitor`, `server` or `cloud`. None, or a name the list has no icon for, shows a
     /// hard drive.
     #[serde(default, skip_serializing_if = "Option::is_none")]

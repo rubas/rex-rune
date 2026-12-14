@@ -11,7 +11,7 @@ use super::{
 };
 use rex_rune::connection::{
     HostCommand, HostModel,
-    projects::{self, Agent, Catalog, Opened, Reply, Request},
+    projects::{self, Agent, Catalog, Opened, Reply, Request, Target},
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -37,7 +37,7 @@ enum Menu {
 }
 
 pub struct Launch {
-    project: String,
+    target: Target,
     host: HostId,
     agent: Agent,
     task: String,
@@ -55,7 +55,7 @@ enum LaunchState {
 #[derive(Clone, Debug)]
 pub struct Browser {
     listings: HashMap<HostId, (u64, Listing)>,
-    selected: Option<String>,
+    selected: Option<Target>,
     host: Option<HostId>,
     agent: Agent,
     menu: Option<Menu>,
@@ -70,15 +70,24 @@ struct Task {
 }
 
 struct Project {
-    path: String,
+    target: Target,
     pinned: bool,
     tasks: Vec<Task>,
     rank: matching::Key,
 }
 
 impl Project {
+    fn new(target: Target, pinned: &[String]) -> Self {
+        Self {
+            pinned: matches!(&target, Target::Project(path) if pinned.contains(path)),
+            target,
+            tasks: Vec::new(),
+            rank: matching::UNLIT,
+        }
+    }
+
     fn name(&self) -> &str {
-        self.path.rsplit('/').next().unwrap_or(&self.path)
+        self.target.session().rsplit('/').next().unwrap()
     }
 }
 
@@ -130,8 +139,11 @@ impl Browser {
         let Some(project) = project else {
             return Ok(None);
         };
-        if !catalog.projects.contains(&project.path) {
-            return Err(format!("No checkout on {label}. Choose another server."));
+        if !catalog.offers(&project.target) {
+            return Err(match project.target {
+                Target::Project(_) => format!("No checkout on {label}. Choose another server."),
+                Target::NoProject => format!("{label} requires a project. Choose another server."),
+            });
         }
         if !catalog.agents.contains(&self.agent) {
             return Err(if catalog.agents.is_empty() {
@@ -145,7 +157,7 @@ impl Browser {
 
     fn index(&self, projects: &[Project]) -> Option<usize> {
         match &self.selected {
-            Some(id) => projects.iter().position(|p| &p.path == id),
+            Some(id) => projects.iter().position(|p| &p.target == id),
             None => (!projects.is_empty()).then_some(0),
         }
     }
@@ -156,17 +168,20 @@ impl Browser {
 
     fn projects(&self, s: &Workspace) -> Vec<Project> {
         let mut projects = BTreeMap::new();
+        let pins = &s.settings.pinned_projects;
         for (_, listing) in self.listings.values() {
             let Listing::Ready(catalog) = listing else {
                 continue;
             };
+            if catalog.without_project {
+                projects
+                    .entry(projects::NO_PROJECT)
+                    .or_insert_with(|| Project::new(Target::NoProject, pins));
+            }
             for path in &catalog.projects {
-                projects.entry(path.as_str()).or_insert_with(|| Project {
-                    path: path.clone(),
-                    pinned: s.settings.pinned_projects.contains(path),
-                    tasks: Vec::new(),
-                    rank: matching::UNLIT,
-                });
+                projects
+                    .entry(path.as_str())
+                    .or_insert_with(|| Project::new(Target::Project(path.clone()), pins));
             }
         }
         for (section, rows) in s.terminals_by_state(Instant::now()) {
@@ -232,8 +247,8 @@ impl Browser {
         let mut rows: Vec<_> = projects
             .into_values()
             .filter_map(|mut p| {
-                let name =
-                    matching::find(&query, p.name()).or_else(|| matching::find(&query, &p.path));
+                let name = matching::find(&query, p.name())
+                    .or_else(|| matching::find(&query, p.target.session()));
                 let rank = |t: &Task| {
                     matching::find(&query, &t.title)
                         .or_else(|| t.branch.as_ref().and_then(|b| matching::find(&query, b)))
@@ -248,7 +263,14 @@ impl Browser {
             })
             .collect();
         rows.sort_by(|a, b| {
-            let key = |p: &Project| (p.rank, !p.pinned, p.tasks.is_empty());
+            let key = |p: &Project| {
+                (
+                    p.target == Target::NoProject,
+                    p.rank,
+                    !p.pinned,
+                    p.tasks.is_empty(),
+                )
+            };
             key(a).cmp(&key(b)).then_with(|| a.name().cmp(b.name()))
         });
         rows
@@ -263,6 +285,9 @@ fn identify<'a>(
     repo: Option<&str>,
     session: Option<&str>,
 ) -> Option<&'a str> {
+    if catalog.without_project && session == Some(projects::NO_PROJECT) {
+        return Some(projects::NO_PROJECT);
+    }
     let paths = || catalog.projects.iter().map(String::as_str);
     if let Some(dir) = relative
         && let Some(path) =
@@ -317,7 +342,10 @@ impl Workspace {
         if let Some(launch) = &self.project_launch
             && matches!(launch.state, LaunchState::Starting { .. })
         {
-            self.inform(format!("Starting an agent for {}…", launch.project));
+            self.inform(match &launch.target {
+                Target::Project(path) => format!("Starting an agent for {path}…"),
+                Target::NoProject => "Starting an agent…".to_owned(),
+            });
             return;
         }
         let host = match &self.settings.project_host {
@@ -329,7 +357,7 @@ impl Workspace {
         let retry = self.project_launch.take();
         let browser = Browser {
             listings: HashMap::new(),
-            selected: retry.as_ref().map(|d| d.project.clone()),
+            selected: retry.as_ref().map(|d| d.target.clone()),
             host: retry.as_ref().map(|d| d.host).or(host),
             agent: retry.as_ref().map_or(Agent::Codex, |d| d.agent),
             menu: None,
@@ -341,7 +369,7 @@ impl Workspace {
                 (
                     "Search",
                     "Find a project, agent or branch",
-                    retry.as_ref().map_or("", |d| d.project.as_str()),
+                    retry.as_ref().map_or("", |d| d.target.session()),
                 ),
                 (
                     "New task",
@@ -418,10 +446,10 @@ impl Workspace {
                     self.select_window(i, tab.session_id, tab.window_id, tx);
                 } else {
                     let label = &self.settings.hosts[i].label;
-                    self.inform(format!(
-                        "Started an agent for {} on {label}.",
-                        launch.project
-                    ));
+                    self.inform(match launch.target {
+                        Target::Project(path) => format!("Started an agent for {path} on {label}."),
+                        Target::NoProject => format!("Started an agent on {label}."),
+                    });
                 }
                 if let Some(warning) = tab.warning {
                     self.warn(warning)
@@ -434,7 +462,7 @@ impl Workspace {
                 if open {
                     self.panel.as_mut().unwrap().error = Some(message);
                 } else {
-                    self.notify(format!("{} · {message}", launch.project));
+                    self.notify(format!("{} · {message}", launch.target.session()));
                     launch.state = LaunchState::Retry;
                     self.project_launch = Some(launch);
                 }
@@ -443,12 +471,12 @@ impl Workspace {
         true
     }
 
-    fn pick_project(&mut self, path: String, tx: &mut rune::Tx) {
+    fn pick_project(&mut self, target: Target, tx: &mut rune::Tx) {
         let Some(b) = self.browser_mut() else { return };
         b.menu = None;
-        b.selected = Some(path.clone());
+        tx.scroll_into_view(format!("project:{}", target.session()));
+        b.selected = Some(target);
         self.panel.as_mut().unwrap().error = None;
-        tx.scroll_into_view(format!("project:{path}"));
         tx.instant();
     }
 
@@ -460,7 +488,7 @@ impl Workspace {
             pins.push(path.clone());
         }
         self.save();
-        self.pick_project(path, tx);
+        self.pick_project(Target::Project(path), tx);
     }
 
     // A delayed server reply may add a higher-ranked project. Once someone has
@@ -468,8 +496,8 @@ impl Workspace {
     fn composing_project(&mut self) {
         let Some(b) = self.browser() else { return };
         if b.selected.is_none() {
-            let path = b.projects(self).into_iter().next().map(|p| p.path);
-            self.browser_mut().unwrap().selected = path;
+            let target = b.projects(self).into_iter().next().map(|p| p.target);
+            self.browser_mut().unwrap().selected = target;
         }
     }
 
@@ -486,7 +514,7 @@ impl Workspace {
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
         let (reply, receive) = flume::bounded(1);
         self.project_launch = Some(Launch {
-            project: p.path.clone(),
+            target: p.target.clone(),
             host,
             agent,
             task: task.clone(),
@@ -498,7 +526,7 @@ impl Workspace {
             HostCommand::Project {
                 epoch,
                 request: Box::new(Request::Start {
-                    project: p.path.clone(),
+                    target: p.target.clone(),
                     agent,
                     task,
                     reply,

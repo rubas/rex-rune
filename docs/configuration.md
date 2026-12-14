@@ -364,10 +364,12 @@ opens their terminals, and a failed read is retried after 1, 5 and then every 30
 seconds. **Top** keeps tabs in the toolbar.
 
 **Tab position → By state** opens the sidebar and lists every terminal of every
-connected machine by what it needs: **Needs you**, **Done**, **Idle**, **Paused**,
+connected machine by what it needs: **Needs you**, **Ready**,
 **Running** and **Background**, each left out when empty. Running and Background
 start folded and still show the terminal on screen; the sections you fold or open
 are saved. A brief gap between jobs keeps a terminal in Running for two seconds.
+The icon on the right identifies the machine. Hover for its name. In Running,
+the list hides a program's leading dot spinner so the title stays still.
 A tab's menu moves it to the machine's background session and back, and
 **Highlight in the sidebar** in its rename form marks its row. **Find a terminal**
 (`session.switch`, Ctrl K or Cmd K) matches a terminal's
@@ -380,6 +382,11 @@ layout. Search by project, branch or agent title. Enter resumes the first open
 agent shown. If there are none, Enter starts one. Tab moves to the new task
 field, where Enter starts a new agent. Ctrl Enter (Cmd Enter on macOS) starts
 a new agent directly from search.
+
+If a server offers **No project**, select it below the project list or press
+Up from the first result. New agents start in the server's work directory
+without creating a checkout or branch. Existing agents in that session can
+be resumed just like those in a project.
 
 Set `project_host` in `workspace.json` to a saved host label to choose the
 default for new agents. When unset, it follows the active host. A server
