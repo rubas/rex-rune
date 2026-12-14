@@ -629,11 +629,11 @@ impl Workspace {
             session: row.session,
             window: Some(row.window),
         };
-        // A repeat on the tab on screen keeps the focus already asked for.
+        // A repeat keeps a focus already asked for; anything else starts over.
         if !self
             .pending_find
             .as_ref()
-            .is_some_and(|p| p.focuses(&tab, &block))
+            .is_some_and(|p| p.asked_focus(&tab, &block))
         {
             self.pending_find = Some(PendingFind::new(tab, block, None));
         }

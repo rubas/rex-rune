@@ -84,9 +84,9 @@ impl PendingFind {
         }
     }
 
-    /// It only focuses `block` of `tab`, and opens no find bar.
-    pub fn focuses(&self, tab: &NoteTarget, block: &str) -> bool {
-        self.needle.is_none() && &self.tab == tab && self.block == block
+    /// It already asked `block` of `tab` to take the focus, and opens no find bar.
+    pub fn asked_focus(&self, tab: &NoteTarget, block: &str) -> bool {
+        self.focus_asked && self.needle.is_none() && &self.tab == tab && self.block == block
     }
 }
 
