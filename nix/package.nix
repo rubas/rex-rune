@@ -55,7 +55,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "rex-rune";
-  version = "0.17.0";
+  version = "0.20.0";
   src = lib.cleanSourceWith {
     src = lib.cleanSource ../.;
     # Keep local build trees out of `path:` builds.
@@ -73,7 +73,7 @@ rustPlatform.buildRustPackage {
     lockFile = ../Cargo.lock;
     outputHashes = {
       # All Rune git packages, including the registry patches, share this checkout.
-      "rune-kit-0.0.1" = "sha256-oXvP3q+OfjkJDd29Nv1ZQlIAPGFnK8/DX+gw9n5+f60=";
+      "rune-kit-0.0.1" = "sha256-VGSiYQqHiP/RteYoCZplUwz3D/gpcHKampdET7ZcaO8=";
     };
   };
   nativeBuildInputs = [
@@ -110,15 +110,22 @@ rustPlatform.buildRustPackage {
       python3 scripts/connection-only-smoke.py
   '';
 
-  # rune-paint's build script reads six WGSL shaders from its sibling `rune` crate, which the flat
-  # vendor tree lacks. Stage the vendored copies (no Rex patch touches them) where its published
-  # layout keeps them, as upstream's scripts/publish-crates.sh does. The writable vendor copy is
-  # named only until cargoSetupPostPatchHook, which runs after this.
+  # rune-paint's build script reads six WGSL shaders from ../rune-render/src/shaders in Rune's
+  # checkout. In the flat vendor tree, stage them inside rune-paint as upstream's
+  # scripts/publish-crates.sh does. cargoDepsCopy is set until cargoSetupPostPatchHook.
   postPatch = ''
-    paint="''${cargoDepsCopy:?}/rune-paint-0.0.1"
+    vendor="''${cargoDepsCopy:?}"
+    paint="$vendor/rune-paint-0.0.1"
+    shaders="$vendor/rune-render-0.0.1/src/shaders"
+    for dir in "$paint" "$shaders"; do
+      if [ ! -d "$dir" ]; then
+        echo "Missing Rune shader staging directory: $dir. Check the vendored Rune layout in nix/package.nix." >&2
+        exit 1
+      fi
+    done
     mkdir -p "$paint/shaders"
     for shader in clip shader outline layer_blur backdrop_blur backdrop_composite; do
-      cp "vendor/rune/crates/rune/src/shaders/$shader.wgsl" "$paint/shaders/"
+      cp "$shaders/$shader.wgsl" "$paint/shaders/"
     done
   '';
 

@@ -355,7 +355,7 @@ fn window_script_replays_wheel_momentum_and_stamps_scheduled_event_times() {
         load_script(&serde_json::json!([
             {"t": 0.050, "focus": false},
             {"t": 0.060, "prefer": {"reduce_motion": true}},
-            {"t": 0.080, "type": "key", "name": "down"},
+            {"t": 0.080, "type": "key", "name": "Down"},
             {"t": 0.100, "type": "wheel", "x": 50, "y": 50, "dy": -40, "precise": false},
             {"t": 0.150, "type": "wheel", "dy": -40, "precise": false},
             {"t": 0.400, "type": "wheel", "dy": -40, "precise": false},
@@ -468,6 +468,6 @@ fn window_script_stamps_coalesced_drag_times_from_scheduled_instants() {
         assert!((got_s - expected_s).abs() <= 1e-6, "drag {idx}: expected {expected_s}, got {got_s}");
         assert_eq!(got_instant, Some(script_start + secs(script_t)), "drag {idx} input_time");
     }
-    assert_eq!(std::mem::size_of::<El>(), 192);
+    assert_eq!(std::mem::size_of::<El>(), 160);
     assert!(std::mem::size_of::<crate::Tx>() <= 400);
 }

@@ -5,8 +5,8 @@
 use super::{
     panel::Intent,
     settings_kit::{
-        ChipTone, button, card, footnote, on_return, page, row_frame, section, select_row, setting,
-        state_chip, stepper, words,
+        ChipTone, Segment, button, card, footnote, on_return, page, row_frame, section,
+        segmented_fixed, select_row, setting, state_chip, stepper, words,
     },
     settings_nav::SubPage,
     term::{self, Metrics},
@@ -17,7 +17,7 @@ use super::{
 };
 use rex_rune::settings::typography::{BoldItalic, SpacingUnit, Typography};
 use rune::{El, Tx, row, text};
-use rune_kit::IconButton;
+use rune_kit::{IconButton, Switch};
 
 /// A number with its sign, as an adjustment reads: `+20`, `0`, `−3` (a real minus sign).
 fn signed(value: i16) -> String {
@@ -44,6 +44,9 @@ pub fn summary(s: &Workspace) -> String {
             font.spacing_unit.suffix()
         ));
     }
+    if font.ligatures_effective() {
+        parts.push("Ligatures".to_owned());
+    }
     if font.bold_italic != BoldItalic::Both {
         parts.push(font.bold_italic.name().to_owned());
     }
@@ -62,6 +65,12 @@ pub fn summary(s: &Workspace) -> String {
 fn metrics_card(s: &Workspace, inks: &Inks) -> El {
     let font = &s.settings.terminal.font;
     let unit = font.spacing_unit;
+    let ligatures_available = font.ligatures_available();
+    let ligatures_help = if ligatures_available {
+        "Join character sequences in fonts that support them."
+    } else {
+        "Ligatures need character spacing set to 0."
+    };
     card([
         preview(
             s,
@@ -80,37 +89,53 @@ fn metrics_card(s: &Workspace, inks: &Inks) -> El {
                 |s, _| s.edit_typography(|font| font.step_line_height(1)),
             ),
         ),
-        // The value carries its unit, as Line height's does, and the unit has a row of its
-        // own: the two steppers are alone in their slots, so they line up on both edges.
         setting(
             "Character spacing",
-            "Added to the width of every character.",
-            stepper(
-                "char-spacing",
-                format!("{}{}", signed(font.spacing()), unit.suffix()),
-                |s, _| s.edit_typography(|font| font.step_spacing(-1)),
-                |s, _| s.edit_typography(|font| font.step_spacing(1)),
-            ),
-        ),
-        select_row(
-            "char-spacing-unit",
-            "Spacing unit",
             match unit {
-                SpacingUnit::Px => "Points, from \u{2212}3 to +12.",
-                SpacingUnit::Percent => {
-                    "A share of the character's width, from \u{2212}30% to +100%."
-                }
+                SpacingUnit::Px => "Points, from −3 to +12.",
+                SpacingUnit::Percent => "A share of the character's width, from −30% to +100%.",
             },
-            &SpacingUnit::ALL.map(SpacingUnit::name),
-            SpacingUnit::ALL
-                .iter()
-                .position(|choice| *choice == unit)
-                .unwrap_or_default(),
-            |s, i, _| {
-                s.edit_typography(|font| {
-                    font.set_spacing_unit(SpacingUnit::ALL[i.min(SpacingUnit::ALL.len() - 1)])
+            row()
+                .gap(8.)
+                .center_y()
+                .child(
+                    segmented_fixed(
+                        "char-spacing-unit",
+                        76.,
+                        &[
+                            Segment::new("pt").described("Points"),
+                            Segment::new("%").described("Percent"),
+                        ],
+                        Some(usize::from(unit == SpacingUnit::Percent)),
+                        |s, i, _| {
+                            s.edit_typography(|font| font.set_spacing_unit(SpacingUnit::ALL[i]))
+                        },
+                    )
+                    .label("Spacing unit")
+                    .help("Spacing unit in points or percent"),
+                )
+                .child(stepper(
+                    "char-spacing",
+                    format!("{}{}", signed(font.spacing()), unit.suffix()),
+                    |s, _| s.edit_typography(|font| font.step_spacing(-1)),
+                    |s, _| s.edit_typography(|font| font.step_spacing(1)),
+                )),
+        )
+        .key("character-spacing"),
+        setting(
+            "Ligatures",
+            ligatures_help,
+            Switch::new(font.ligatures)
+                .flat()
+                .label("Ligatures")
+                .hide_label()
+                .disabled(!ligatures_available)
+                .on_toggle(|s: &mut Workspace| {
+                    s.edit_typography(|font| font.ligatures = !font.ligatures)
                 })
-            },
+                .build(palette().kit())
+                .append_control_description(ligatures_help)
+                .key("ligatures"),
         ),
         select_row(
             "bold-italic",
@@ -143,6 +168,7 @@ fn fallback_row(s: &Workspace, index: usize, family: &str, count: usize) -> El {
             .disabled(disabled)
             .on_press(move |s: &mut Workspace, tx: &mut Tx| act(s, &name, tx))
             .build(k)
+            .size(28., 28.)
             .key(key);
         if disabled {
             button
@@ -155,7 +181,7 @@ fn fallback_row(s: &Workspace, index: usize, family: &str, count: usize) -> El {
         .child(
             text((index + 1).to_string())
                 .font(mono(11.5))
-                .color(rgb(muted()))
+                .color(rgb(muted_on_card_inset()))
                 .w(14.),
         )
         .child(words(family, ""));
@@ -254,10 +280,16 @@ impl Workspace {
     /// The cell and text style terminals are drawn with now: the font size, in
     /// points converted to logical pixels, and the typography settings.
     pub fn metrics(&self) -> Metrics {
-        term::metrics_for(
+        let mut metrics = term::metrics_for(
             self.settings.font_size * super::platform::fonts::PT_TO_PX,
             &self.settings.terminal.font,
-        )
+        );
+        metrics.ligatures = metrics.ligatures
+            && super::fonts::primary_covers_ascii(
+                self.terminal_family.or(self.stand_in_family),
+                metrics.style,
+            );
+        metrics
     }
 
     /// The cell changed (the font size, the line height or the character spacing): every

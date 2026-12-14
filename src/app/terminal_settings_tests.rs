@@ -577,11 +577,13 @@ fn the_primary_selection_is_set_by_selecting_and_pasted_by_a_middle_click() {
     pane.rt.button_up(x, y, rune::PointerButton::Middle);
     pane.rt.frame(1. / 60.);
     assert_eq!(other_commands(&pane.sent), ["block:a paste alpha"]);
+    assert!(pane.rt.state.last_terminal_input.take().is_some());
 
     // An empty primary selection pastes nothing.
     memory::set(String::new());
     pane.middle_click(20.);
     assert!(other_commands(&pane.sent).is_empty());
+    assert!(pane.rt.state.last_terminal_input.is_none());
     std::fs::remove_file(&pane.rt.state.settings_path).ok();
 }
 

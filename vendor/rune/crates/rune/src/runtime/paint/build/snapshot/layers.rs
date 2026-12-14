@@ -88,30 +88,32 @@ impl RuntimeCore {
         node_parent: Option<usize>,
         stop_at: Option<usize>,
         pinh: &mut Inh,
+        pinh_clips: &mut ([f32; 4], [f32; 4]),
         pcold: &mut InhCold,
     ) {
         // Out of its ancestors' layers: their opacity applies directly instead.
         pinh.paint_opacity = pinh.opacity;
-        pinh.paint_clip = pinh.clip;
+        pinh_clips.1 = pinh_clips.0;
         pcold.paint_fade = pcold.fade;
         pcold.paint_fade_origin = pcold.fade_origin;
         pinh.set_in_cache(false);
         pinh.set_skip_paint(false);
         pcold.rounded = None;
 
-        let keep_rect_clips = is_finite_clip(pinh.clip);
+        let keep_rect_clips = is_finite_clip(pinh_clips.0);
         let mut chain = std::mem::take(&mut self.paint.order_above);
         chain.clear();
         let mut parent = node_parent;
         while let Some(p) = parent {
-            chain.push(p);
+            chain.push(p as u32);
             if stop_at == Some(p) {
                 break;
             }
             parent = self.tree.nodes[p].parent();
         }
         if let Some(rec) = self.paint.fast.snapshot.as_deref_mut() {
-            for &p in chain.iter().rev() {
+            for &p_u32 in chain.iter().rev() {
+                let p = p_u32 as usize;
                 let Some(&(start, end)) = rec.node_op_ranges.get(p) else { continue };
                 let mut pushed: u8 = 0;
                 for idx in start as usize..end as usize {
@@ -170,7 +172,7 @@ impl RuntimeCore {
         node: NodeLayers<'_>,
     ) -> LayerScope {
         let NodeLayers {
-            i, s, p, pinh, pcold, r, radii, w, h, sc,
+            i, s, p, pinh, pinh_clips, pcold, r, radii, w, h, sc,
             effective_opacity, paint_own, visible, dissolve, node_turn,
             clip, fade, fade_origin, rounded, isolate,
             ..
@@ -201,12 +203,12 @@ impl RuntimeCore {
                 (mask_r, cr)
             });
 
-        let mut hit_clip = intersect(pinh.clip, *clip);
+        let mut hit_clip = intersect(pinh_clips.0, *clip);
         if let Some((rect, _)) = own_round {
             hit_clip = intersect(hit_clip, rect);
         }
         let (mut hit_fade, mut hit_origin) = (pcold.fade, pcold.fade_origin);
-        inherit_fade(&mut hit_fade, &mut hit_origin, *fade_origin, *fade);
+        inherit_fade(&mut hit_fade, &mut hit_origin, hit_clip, *fade_origin, *fade);
 
         let paint_visible_alpha = (paint_own * pinh.paint_opacity) > 0.001;
         let shader_isolate =
@@ -220,11 +222,12 @@ impl RuntimeCore {
         }
 
         let key = n.key.as_deref();
-        let has_mask_clip = (!p.mask.is_none() || self.paint.row_mask[i] >= 0.0)
-            && *clip != pinh.paint_clip
+        let has_row_mask = self.paint.row_mask_at(i) >= 0.0;
+        let has_mask_clip = (!p.mask.is_none() || has_row_mask)
+            && *clip != pinh_clips.1
             && is_finite_clip(*clip);
         let has_soft_clip = (!p.mask.is_none() && p.mask.feather.0.iter().any(|&f| f != 0.0))
-            || (self.paint.row_mask[i] >= 0.0 && self.growth_feather(i) != 0.0);
+            || (has_row_mask && self.growth_feather(i) != 0.0);
         let backdrop_blur = n.vis.backdrop_blur > 0.0
             && !self.host.system_reduced_transparency
             && !skip_paint
@@ -349,6 +352,7 @@ impl RuntimeCore {
             hit_origin,
             primitive_start: 0,
             surface_start: 0,
+            layer_round: None,
         }
     }
 

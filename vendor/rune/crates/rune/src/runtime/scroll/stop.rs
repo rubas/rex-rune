@@ -231,14 +231,15 @@ impl RuntimeCore {
         was_direct: bool,
     ) {
         let id = self.tree.nodes[viewport].id;
+        let stack_growing = laid.is_some() && self.viewport_growing(viewport);
         let (before, max, bottom, disarmed) = {
             let active_key = self.tree.nodes[viewport]
                 .stick_bottom_stop
                 .as_ref()
                 .map(|(k, _)| k.as_ref());
             let Some(st) = self.scroll.scrolls.get_mut(&id) else { return };
-            let bottom = laid
-                .filter(|&end| st.offset <= end + 1e-6)
+            let bottom = st
+                .collapse_tail_end(laid, stack_growing)
                 .map_or(st.max, |end| st.max.min(end));
             let disarmed = match active_key {
                 Some(k) => {

@@ -179,6 +179,37 @@ pub fn stand_in_words() -> String {
     }
 }
 
+/// Ligature runs use printable ASCII only. Verify its coverage in the primary family
+/// before asking Rune whether the chosen face draws it without a fallback boundary.
+pub fn primary_covers_ascii(family: Option<&'static str>, style: rune::TextStyle) -> bool {
+    let Some(family) = family else {
+        // The bundled IBM Plex Mono is the last primary stand-in and covers ASCII.
+        return true;
+    };
+    if family == "IBM Plex Mono" {
+        return true;
+    }
+    if matches!(family, "monospace" | "sans-serif" | "serif") || system::uses_system_mono(family) {
+        // A generic is resolved inside Rune. Measure the live mono slot: Rune only
+        // returns ASCII metrics if all printable ASCII shapes in one resolved face.
+        return rune::text::ascii_metrics(style).is_some();
+    }
+    thread_local! {
+        static COVERAGE: std::cell::Cell<Option<(&'static str, bool)>> = const { std::cell::Cell::new(None) };
+    }
+    COVERAGE.with(|cache| {
+        if let Some((last, covers)) = cache.get()
+            && last == family
+        {
+            return covers;
+        }
+        let printable = std::array::from_fn::<_, 95, _>(|n| (b' ' + n as u8) as char);
+        let covers = rune::text::family_coverage(family, &printable) == Some(printable.len());
+        cache.set(Some((family, covers)));
+        covers
+    })
+}
+
 pub fn load(terminal_family: &str, fallbacks: &[String]) -> Fonts {
     let mut names = Vec::new();
     let mut terminal = None;

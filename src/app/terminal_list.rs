@@ -921,7 +921,7 @@ impl Workspace {
     /// `session.switch` (Ctrl K): where the sidebar lists terminals by state it finds a
     /// terminal, as the list's find field does; elsewhere it switches session.
     pub fn switch_or_find(&mut self) {
-        if self.terminal_list() {
+        if self.by_state() {
             self.find_terminals();
         } else {
             self.picker(true);
@@ -930,7 +930,7 @@ impl Workspace {
 
     /// The session button's help: its key only while that key switches session.
     pub fn switch_session_help(&self) -> String {
-        if self.terminal_list() {
+        if self.by_state() {
             "Switch session".into()
         } else {
             self.shortcut_help("Switch session", "session.switch")
@@ -1071,7 +1071,7 @@ impl Workspace {
     /// Outside a workspace, while a navigation is on its way, that is the terminal in front
     /// when it set off: one to another host makes that host active before it answers, still
     /// on the tab it showed last, and the list never lights or lists that tab meanwhile.
-    fn lights(&self, host: usize, session: &str, window: &str) -> bool {
+    pub(super) fn lights(&self, host: usize, session: &str, window: &str) -> bool {
         match &self.navigation.pending {
             Some(p) if !self.slots.in_workspace() => p.from.as_ref().is_some_and(|from| {
                 from.host == self.hosts[host].id && from.session == session && from.window == window
@@ -1179,7 +1179,7 @@ impl Workspace {
     /// `client.terminal.goto`: the screen goes to the row the list by state numbers `number`.
     /// Elsewhere, and past the last number, it does nothing.
     pub fn goto_terminal(&mut self, number: usize, tx: &mut Tx) {
-        if !self.terminal_list() {
+        if !self.by_state() {
             return;
         }
         let Some(row) = number
@@ -1253,7 +1253,7 @@ impl Workspace {
 
     /// The list's rows while the sidebar lists terminals by state; none otherwise.
     fn listed_rows(&self) -> Vec<Row> {
-        if self.terminal_list() {
+        if self.by_state() {
             self.shown_rows(Instant::now())
         } else {
             Vec::new()
@@ -1272,7 +1272,7 @@ impl Workspace {
             Some(p) => Row::aimed(&p.visit),
             None => self.row_on_screen(),
         };
-        if self.terminal_list()
+        if self.by_state()
             && let Some(last) = &self.screen_terminal
             && aim.as_ref() != Some(&last.at)
         {

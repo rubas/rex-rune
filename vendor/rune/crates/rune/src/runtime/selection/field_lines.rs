@@ -87,8 +87,8 @@ impl RuntimeCore {
         Some(TextLine {
             rect: [x, y + y0, text_width(flow.full_width()) / s, (y1 - y0).max(0.0)],
             start: model(start),
-            prev: prev.map(|d| model(d)),
-            next: next.map(|d| model(d)),
+            prev: prev.map(model),
+            next: next.map(model),
         })
     }
 
@@ -221,9 +221,10 @@ fn field_line_from_run(run: crate::a11y::text::runs::Line, zoom: f32) -> FieldLi
     if let Some(raw_offsets) = run.raw_offsets {
         // Normalize replaced-label runs back to raw drawn-text byte spans so every entry's
         // length sums to `run.range.len()`.
-        let mut lengths = Vec::new();
-        let mut positions = Vec::new();
-        let mut widths = Vec::new();
+        let cap = run.lengths.len();
+        let mut lengths = Vec::with_capacity(cap);
+        let mut positions = Vec::with_capacity(cap);
+        let mut widths = Vec::with_capacity(cap);
         let mut i = 0usize;
         while i < run.lengths.len() {
             let start_byte = raw_offsets.get(i).copied().unwrap_or(run.range.start);
@@ -324,7 +325,7 @@ impl RuntimeCore {
         let laid = n.text_layout()?;
         let flow = laid.view();
         let s = self.env.scale;
-        let [mut ox, oy] = links::origin(n, spec, flow, rect, s, z);
+        let [mut ox, oy] = links::origin(self.tree.tables.node_inset(n), spec, flow, rect, s, z);
         if inp.single_line {
             ox -= self.edit.single_line_scroll(&n.path) * z;
         }
@@ -355,9 +356,6 @@ impl RuntimeCore {
         Some(out)
     }
 }
-#[cfg(test)]
-#[path = "field_lines_tests.rs"]
-mod tests;
 
 #[cfg(test)]
 #[path = "input_visual_line_tests.rs"]

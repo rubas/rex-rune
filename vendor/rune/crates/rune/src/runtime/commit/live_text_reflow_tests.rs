@@ -12,12 +12,12 @@ use crate::el::{TextCold, TextSpec, col, el, row, text};
 use crate::runtime::types::Node;
 use crate::{Cx, El, Env, LiveText, Runtime, Span, Spring, TextCase, TextStyle, Tx};
 
-const PILL_BG: Color = Color { r: 0.2, g: 0.24, b: 0.3, a: 1.0 };
-const INK: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-const BADGE: Color = Color { r: 0.35, g: 0.65, b: 0.95, a: 1.0 };
-const DT: f64 = 1.0 / 60.0;
+pub(super) const PILL_BG: Color = Color { r: 0.2, g: 0.24, b: 0.3, a: 1.0 };
+pub(super) const INK: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+pub(super) const BADGE: Color = Color { r: 0.35, g: 0.65, b: 0.95, a: 1.0 };
+pub(super) const DT: f64 = 1.0 / 60.0;
 
-fn rect_of<S: 'static>(rt: &Runtime<S>, key: &str) -> [f32; 4] {
+pub(super) fn rect_of<S: 'static>(rt: &Runtime<S>, key: &str) -> [f32; 4] {
     rt.elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
@@ -25,7 +25,7 @@ fn rect_of<S: 'static>(rt: &Runtime<S>, key: &str) -> [f32; 4] {
         .rect
 }
 
-fn find_node<'a, S: 'static>(rt: &'a Runtime<S>, key: &str) -> &'a Node {
+pub(super) fn find_node<'a, S: 'static>(rt: &'a Runtime<S>, key: &str) -> &'a Node {
     rt.core()
         .tree
         .nodes
@@ -34,7 +34,7 @@ fn find_node<'a, S: 'static>(rt: &'a Runtime<S>, key: &str) -> &'a Node {
         .unwrap_or_else(|| panic!("missing node {key:?}"))
 }
 
-fn settle<S: 'static>(rt: &mut Runtime<S>, max_frames: usize) -> usize {
+pub(super) fn settle<S: 'static>(rt: &mut Runtime<S>, max_frames: usize) -> usize {
     let mut frames = 0;
     while frames < max_frames {
         frames += 1;
@@ -47,8 +47,9 @@ fn settle<S: 'static>(rt: &mut Runtime<S>, max_frames: usize) -> usize {
 
 #[test]
 fn size_invariants_hold() {
-    assert_eq!(std::mem::size_of::<El>(), 192, "El must remain 192 bytes");
-    assert_eq!(std::mem::size_of::<Node>(), 192, "Node must remain 192 bytes");
+    assert_eq!(std::mem::size_of::<El>(), 160, "El must remain 160 bytes");
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(std::mem::size_of::<Node>(), 144, "Node must remain 144 bytes");
     assert_eq!(std::mem::size_of::<TextSpec>(), 112, "TextSpec must remain 112 bytes");
     assert!(std::mem::size_of::<TextCold>() <= 96, "TextCold must remain <= 96 bytes");
 }
@@ -457,12 +458,22 @@ fn thousand_node_view_relays_out_only_ancestor_chain() {
         rt.frame(DT);
         assert_eq!(rt.stats.commits, commits0);
         assert!(rect_of(&rt, "pill")[2] > w0 + 15.0);
-        assert!(
-            rt.stats.layout_nodes > 0 && rt.stats.layout_nodes <= 16,
-            "fixed_slot={fixed_slot}: expected only ancestor chain laid out (got {} of {} nodes)",
-            rt.stats.layout_nodes,
-            rt.core().tree.nodes.len()
-        );
+        assert!(rt.stats.layout_nodes > 0, "fixed_slot={fixed_slot}: expected layout pass to run");
+        // `layout_nodes` counts Taffy cache-miss evaluations (ComputeSize + PerformLayout):
+        // `fixed_slot=true` scopes to `slot` (3 dirty nodes: 9 evals); `fixed_slot=false` solves
+        // from `root` across the 4-node chain `root -> slot -> pill -> lbl` (25 evals across
+        // MaxContent/MinContent/Definite passes) while all 500 sibling rows hit cache (0 evals).
+        // Under `baseline-taffy`, `last_computed_nodes()` reports the whole tree size instead.
+        #[cfg(not(feature = "baseline-taffy"))]
+        {
+            let max_evals = if fixed_slot { 12 } else { 32 };
+            assert!(
+                rt.stats.layout_nodes <= max_evals,
+                "fixed_slot={fixed_slot}: expected only ancestor chain laid out (got {} of {} nodes, limit {max_evals})",
+                rt.stats.layout_nodes,
+                rt.core().tree.nodes.len()
+            );
+        }
     }
 }
 
@@ -473,9 +484,11 @@ fn live_text_reflow_supports_text_case_and_live_only_and_degrades_on_conflicts()
         conflict: LiveText,
     }
     fn view(s: &S, _: &mut Cx<S>) -> El {
+        // `items_start` prevents `col()`'s default cross-axis stretch from pinning `pill` to 400pt.
         col()
             .w(400.0)
             .h(120.0)
+            .items_start()
             .child(
                 row()
                     .key("pill")
@@ -510,6 +523,7 @@ fn live_text_reflow_supports_text_case_and_live_only_and_degrades_on_conflicts()
     rt.check_live_only(true);
     rt.frame(0.0);
     let w0 = rect_of(&rt, "pill")[2];
+    assert!(w0 < 400.0, "hugging pill must not stretch to column width: w0={w0}");
     assert_eq!(find_node(&rt, "cased").text().unwrap().content, "OK");
     assert_eq!(find_node(&rt, "rich").text().unwrap().content, "rich");
     assert!(find_node(&rt, "rich").text().unwrap().cold.live.is_none());
@@ -530,4 +544,108 @@ fn live_text_reflow_supports_text_case_and_live_only_and_degrades_on_conflicts()
         "live_text_reflow in Tx::live_only must not warn: {:?}",
         rt.live_only_warnings()
     );
+}
+
+pub(super) fn probe_reflow_subroot<S: 'static>(rt: &Runtime<S>, reflow_key: &str) -> Option<(usize, usize)> {
+    let core = rt.core();
+    let present_len = core.commit.memo.present_len.min(core.tree.nodes.len());
+    let id = find_node(rt, reflow_key).id;
+    let reflows = [super::LiveTextReflow { id, instant: true, snap_only: false }];
+    super::reflow::find_reflow_subroot(
+        &core.commit.layout,
+        &core.tree.nodes[..present_len],
+        &core.tree.node_index,
+        core.tree.fresh_input_indices(),
+        core.tree.key_index_for(&core.tree.nodes[..present_len], core.commit.commit_gen()),
+        &core.scene,
+        &reflows,
+    )
+}
+
+pub(super) fn assert_rect_eq(actual: [f32; 4], expected: [f32; 4], label: &str) {
+    for i in 0..4 {
+        assert!(
+            (actual[i] - expected[i]).abs() < 1e-3,
+            "{label} rect[{i}] mismatch: actual={actual:?}, expected={expected:?}"
+        );
+    }
+}
+
+#[test]
+fn unrelated_above_span_y_and_aspect_fit_outside_subroot_keep_subtree_reflow() {
+    struct S {
+        status: LiveText,
+    }
+    fn build(label: &str, live: Option<&LiveText>) -> El {
+        let mut lbl = text(label).key("lbl").font(TextStyle::new(12.0, 400.0)).color(INK);
+        if let Some(lt) = live {
+            lbl = lbl.live_text_reflow(lt);
+        }
+        let slot = row()
+            .key("slot")
+            .size(300.0, 32.0)
+            .gap(6.0)
+            .child(row().key("pill").px(8.0).fill(PILL_BG).child(lbl))
+            .child(el().key("badge").size(16.0, 16.0).fill(BADGE));
+        let mut root = col()
+            .size(500.0, 800.0)
+            .pt(40.0)
+            .pl(20.0)
+            .child(el().key("root_bg").pin(Some(0.0), Some(0.0), Some(0.0), None).span_y_of("ext_trig"))
+            .child(el().key("ext_trig").size(40.0, 20.0).fill(BADGE))
+            .child(el().key("ext_tip").size(60.0, 18.0).fill(PILL_BG).above("ext_trig", 4.0))
+            .child(el().key("ext_scrim").size(40.0, 40.0).anchored_backdrop("ext_trig"))
+            .child(col().key("ext_pic_box").size(120.0, 80.0).child(el().key("ext_pic").aspect_fit(2.0).fill(BADGE)))
+            .child(
+                col()
+                    .key("ext_span_pane")
+                    .size(120.0, 40.0)
+                    .child(el().key("pane_bg").pin(Some(0.0), Some(0.0), Some(0.0), None).span_y_of("pane_body"))
+                    .child(el().key("pane_body").size(80.0, 20.0).fill(PILL_BG)),
+            )
+            .child(slot);
+        for i in 0..500 {
+            root = root.child(
+                row().key(format!("r{i}")).size(200.0, 10.0).child(el().size(8.0, 8.0).fill(BADGE)),
+            );
+        }
+        root
+    }
+    fn view(s: &S, _: &mut Cx<S>) -> El { build("Idle", Some(&s.status)) }
+    fn ref_view(s: &String, _: &mut Cx<String>) -> El { build(s, None) }
+
+    let status = LiveText::new("Idle");
+    let mut rt = Runtime::new(S { status: status.clone() }, view, (500.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.core().tree.nodes.len() > 1000);
+    let supports_subtree = rt.core().commit.layout.supports_subtree_layout();
+    let slot_idx = rt.core().tree.nodes.iter().position(|n| n.key.as_deref() == Some("slot")).unwrap();
+    if supports_subtree {
+        let subroot = probe_reflow_subroot(&rt, "lbl");
+        assert_eq!(subroot.map(|(s, _)| s), Some(slot_idx), "unrelated external nodes must not abort subtree reflow");
+    }
+
+    let commits0 = rt.stats.commits;
+    for next in ["Agent inspecting", "Done"] {
+        rt.stats.layout_nodes = 0;
+        assert!(status.set_instant(next));
+        rt.frame(DT);
+        assert_eq!(rt.stats.commits, commits0);
+        if supports_subtree {
+            // Taffy executes 9 cache-miss passes across the 3 dirty nodes (`slot` PerformLayout
+            // plus 4 each for `pill` and `lbl`); `badge` and all 1,010 external nodes stay warm
+            // (a full-root fallback evaluates 25+ nodes).
+            assert!(
+                rt.stats.layout_nodes > 0 && rt.stats.layout_nodes <= 12,
+                "expected subtree-only layout for {next:?}, got {} of {} nodes",
+                rt.stats.layout_nodes,
+                rt.core().tree.nodes.len()
+            );
+        }
+        let mut ref_rt = Runtime::new(next.to_owned(), ref_view, (500.0, 800.0), Env::new(true, 1.0));
+        ref_rt.frame(0.0);
+        for k in ["pill", "badge", "ext_tip", "ext_scrim", "ext_pic", "pane_bg", "root_bg"] {
+            assert_rect_eq(rect_of(&rt, k), rect_of(&ref_rt, k), k);
+        }
+    }
 }

@@ -5,7 +5,7 @@ use crate::{El, Env, Runtime, Tx, col, el, memo, region};
 
 #[test]
 fn type_sizes_stay_within_guardrails() {
-    assert_eq!(std::mem::size_of::<El>(), 192);
+    assert_eq!(std::mem::size_of::<El>(), 160);
     assert!(std::mem::size_of::<Tx>() <= 400);
 }
 
@@ -244,28 +244,39 @@ fn memo_and_region_selectively_invalidate_and_replay_reads_across_unrelated_fram
         seen_unocc: Cell<(f32, f32)>,
         seen_mode: Cell<bool>,
     }
+    fn count_real_build(counter: &Cell<u32>) {
+        if !crate::memo::is_verifying() {
+            counter.set(counter.get() + 1);
+        }
+    }
     fn view(s: &S, cx: &mut Cx<S>) -> El {
         let vis_el = region("vis-region", || {
-            s.vis_builds.set(s.vis_builds.get() + 1);
+            count_real_build(&s.vis_builds);
             let r = cx.visible_viewport();
-            s.seen_vis.set(r);
-            el().key(format!("v-{}", r[3] as i32)).size(10.0, 10.0)
+            if !crate::memo::is_verifying() {
+                s.seen_vis.set(r);
+            }
+            col().child(el().key(format!("v-{}", r[3] as i32)).size(10.0, 10.0))
         });
         let unocc_el = memo("unocc-memo", 0u32, || {
-            s.unocc_builds.set(s.unocc_builds.get() + 1);
+            count_real_build(&s.unocc_builds);
             let u = cx.unoccluded_viewport_size();
-            s.seen_unocc.set(u);
-            el().key(format!("u-{}", u.1 as i32)).size(10.0, 10.0)
+            if !crate::memo::is_verifying() {
+                s.seen_unocc.set(u);
+            }
+            col().child(el().key(format!("u-{}", u.1 as i32)).size(10.0, 10.0))
         });
         let mode_el = region("mode-region", || {
-            s.mode_builds.set(s.mode_builds.get() + 1);
+            count_real_build(&s.mode_builds);
             let m = cx.keyboard_resizes_viewport();
-            s.seen_mode.set(m);
-            el().key(if m { "resize" } else { "overlay" }).size(10.0, 10.0)
+            if !crate::memo::is_verifying() {
+                s.seen_mode.set(m);
+            }
+            col().child(el().key(if m { "resize" } else { "overlay" }).size(10.0, 10.0))
         });
         let static_el = region("static-region", || {
-            s.static_builds.set(s.static_builds.get() + 1);
-            el().key("static").size(10.0, 10.0)
+            count_real_build(&s.static_builds);
+            col().child(el().key("static").size(10.0, 10.0))
         });
         col()
             .key(format!("root-{}", s.tick))
@@ -379,4 +390,55 @@ fn retype_absorb_and_playground_stage_set_window_size_reset_metrics() {
     rt.set_keyboard_resizes_viewport(false);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.views.get(), 2);
+}
+
+#[test]
+fn keyboard_inset_read_latches_for_keyboard_inset_and_visible_viewport_only() {
+    // 1. A view that reads only window_size and safe_area leaves keyboard_inset_read false.
+    fn legacy_view(_: &(), cx: &mut Cx<()>) -> El {
+        let _ = cx.window_size();
+        let _ = cx.safe_area();
+        el().size(10.0, 10.0)
+    }
+    let mut legacy = Runtime::new((), legacy_view, (390.0, 844.0), Env::default());
+    assert!(!legacy.core().keyboard_inset_read());
+    legacy.frame(0.0);
+    assert!(!legacy.core().keyboard_inset_read());
+
+    // 2. Reading cx.keyboard_inset() inside a memo latches true and survives memo reuse & relayout.
+    fn kb_view(tick: &u32, cx: &mut Cx<u32>) -> El {
+        let body = memo("kb-memo", 0u32, || {
+            let _ = cx.keyboard_inset();
+            el().key("inner").size(10.0, 10.0)
+        });
+        col().key(format!("root-{tick}")).child(body)
+    }
+    let mut kb_rt = Runtime::new(0u32, kb_view, (390.0, 844.0), Env::default());
+    kb_rt.frame(0.0);
+    assert!(kb_rt.core().keyboard_inset_read());
+    kb_rt.update(|t, _| *t += 1);
+    kb_rt.frame(1.0 / 60.0);
+    assert!(kb_rt.core().keyboard_inset_read());
+    kb_rt.set_viewport((400.0, 844.0), 1.0);
+    kb_rt.frame(2.0 / 60.0);
+    assert!(kb_rt.core().keyboard_inset_read());
+
+    // 3. Reading cx.visible_viewport() latches true as well.
+    fn vis_view(_: &(), cx: &mut Cx<()>) -> El {
+        let _ = cx.visible_viewport();
+        el().size(10.0, 10.0)
+    }
+    let mut vis_rt = Runtime::new((), vis_view, (390.0, 844.0), Env::default());
+    vis_rt.frame(0.0);
+    assert!(vis_rt.core().keyboard_inset_read());
+
+    // 4. Reading cx.keyboard_inset() inside a retyped subview propagates via the shared cell.
+    fn retype_view(_: &(), cx: &mut Cx<()>) -> El {
+        let sub = cx.retype::<()>();
+        let _ = sub.keyboard_inset();
+        el().size(10.0, 10.0)
+    }
+    let mut retype_rt = Runtime::new((), retype_view, (390.0, 844.0), Env::default());
+    retype_rt.frame(0.0);
+    assert!(retype_rt.core().keyboard_inset_read());
 }

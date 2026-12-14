@@ -33,9 +33,9 @@ pub(crate) fn apply_agent_std(cmd: &mut std::process::Command, agent: Option<&Pa
     }
 }
 
-/// Test-only stand-ins for `ssh` and the programs beside it.
+/// Test-only stand-ins for external programs.
 ///
-/// Each program is a symlink to a checked-in shell script that runs a body with
+/// By default the program is a symlink to a checked-in shell script that runs a body with
 /// `sh`, so tests execute a file that is never opened for writing. Another test
 /// forking while a body is written therefore cannot leave a write descriptor on
 /// the executed inode, which Linux refuses to run with `ETXTBSY`.
@@ -49,12 +49,19 @@ pub(crate) mod fake_tool {
         "/tests/data/ssh-fixture/shell-tool"
     );
 
-    /// Makes `path` a stand-in program that runs `body` with `sh`.
-    pub(crate) fn write(path: &Path, body: &str) -> PathBuf {
+    /// Write only the script body for a wrapper or a standalone installer fixture.
+    pub(crate) fn write_body(path: &Path, body: &str) -> PathBuf {
         let name = path.file_name().expect("a fixture program has a name");
         let mut body_name = OsString::from(name);
         body_name.push(".body");
-        std::fs::write(path.with_file_name(body_name), body).unwrap();
+        let script = path.with_file_name(body_name);
+        std::fs::write(&script, body).unwrap();
+        script
+    }
+
+    /// Makes `path` a stand-in program that runs `body` with `sh`.
+    pub(crate) fn write(path: &Path, body: &str) -> PathBuf {
+        write_body(path, body);
         match std::fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -596,10 +603,19 @@ async fn drain(mut pipe: tokio::process::ChildStderr, sink: Arc<Mutex<String>>) 
         }
         let mut text = sink.lock().expect("ssh stderr");
         text.push_str(&String::from_utf8_lossy(&buffer[..n]));
-        if text.len() > 8192 {
-            let cut = text.len() - 4096;
-            text.drain(..cut);
+        truncate_stderr(&mut text);
+    }
+}
+
+/// Keep roughly the last 4 KiB of `ssh`'s stderr once it passes 8 KiB, cutting on a character
+/// boundary so multi-byte text never splits.
+fn truncate_stderr(text: &mut String) {
+    if text.len() > 8192 {
+        let mut cut = text.len() - 4096;
+        while !text.is_char_boundary(cut) {
+            cut += 1;
         }
+        text.drain(..cut);
     }
 }
 
@@ -727,6 +743,27 @@ async fn lookup(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stderr_truncation_cuts_on_a_character_boundary() {
+        // 9001 bytes: the naive cut at 4905 lands inside a three-byte character.
+        let three = format!("a{}", "€".repeat(3000));
+        // 8201 bytes: the naive cut at 4105 lands inside a two-byte character.
+        let two = format!("{}a", "é".repeat(4100));
+        // 8401 bytes: the naive cut at 4305 lands inside a four-byte character.
+        let four = format!("{}a", "😀".repeat(2100));
+        for original in [three, two, four] {
+            assert!(!original.is_char_boundary(original.len() - 4096));
+            let mut text = original.clone();
+            truncate_stderr(&mut text);
+            assert!(std::str::from_utf8(text.as_bytes()).is_ok());
+            assert!(text.len() <= 4096 && text.len() >= 4093, "{}", text.len());
+            assert!(original.ends_with(&text));
+        }
+        let mut short = "é".repeat(4096);
+        truncate_stderr(&mut short);
+        assert_eq!(short.len(), 8192, "at the limit nothing is cut");
+    }
 
     #[test]
     fn only_key_errors_are_classified_and_change_takes_priority() {

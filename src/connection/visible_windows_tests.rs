@@ -155,19 +155,22 @@ async fn reconciliation_keeps_one_worker_per_visible_terminal() {
             };
             let mut workers = HashMap::new();
             let (commands, _) = flume::unbounded();
-            let mut attached = HashSet::from([SESSION.to_owned()]);
+            let mut state = ControlState {
+                attached: HashSet::from([SESSION.to_owned()]),
+                ..Default::default()
+            };
             // No yield between reconciliations: inspect the real worker map without connecting
             // these tasks to a data socket.
-            reconcile("unused", &shared, &commands, &mut workers, &attached, false);
+            reconcile("unused", &shared, &commands, &mut workers, &state, false);
             assert_eq!(workers.len(), 2);
             let first = shared.model.lock().unwrap().terminals["1"].model.clone();
-            attached.insert(OTHER.to_owned());
-            reconcile("unused", &shared, &commands, &mut workers, &attached, false);
+            state.attached.insert(OTHER.to_owned());
+            reconcile("unused", &shared, &commands, &mut workers, &state, false);
             assert_eq!(workers.len(), 3);
             shared.update(|m| {
                 m.visible_windows.remove(1);
             });
-            reconcile("unused", &shared, &commands, &mut workers, &attached, false);
+            reconcile("unused", &shared, &commands, &mut workers, &state, false);
             assert_eq!(workers.len(), 2);
             let model = shared.model.lock().unwrap();
             assert!(!model.terminals.contains_key("2"));

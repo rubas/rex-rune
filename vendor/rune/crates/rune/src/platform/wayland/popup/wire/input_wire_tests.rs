@@ -16,7 +16,7 @@ use wayland_client::protocol::wl_seat;
 use wayland_client::{Connection, Proxy};
 
 use super::dispatch::QueueState;
-use super::types::{MAX_PENDING_EVENTS_PER_HOST, WirePopupEvent, WirePopupKey};
+use super::types::{MAX_PENDING_EVENTS_PER_HOST, WireKeyEvent, WirePopupEvent, WirePopupKey};
 use crate::platform::wayland::wire_test_support::{
     push_str, push_u32, send_done, send_msg, u32_at,
 };
@@ -244,27 +244,63 @@ fn send_cmd(server: &mut UnixStream, cmd: ServerCmd) {
     }
 }
 
-fn spawn_seat_server(
-    mut server: UnixStream,
-) -> (
-    mpsc::Receiver<SeatOp>,
-    mpsc::Sender<ServerCmd>,
-    thread::JoinHandle<()>,
-) {
+struct SeatServer {
+    op_rx: mpsc::Receiver<SeatOp>,
+    cmd_tx: Option<mpsc::Sender<ServerCmd>>,
+    handle: Option<thread::JoinHandle<bool>>,
+}
+
+impl SeatServer {
+    fn send(&self, cmd: ServerCmd) {
+        if let Some(tx) = self.cmd_tx.as_ref() {
+            tx.send(cmd).ok();
+        }
+    }
+
+    fn finish(mut self) {
+        drop(self.cmd_tx.take());
+        if let Some(handle) = self.handle.take() {
+            let saw_eof = handle.join().expect("seat server thread panicked");
+            assert!(
+                saw_eof,
+                "seat server exited via channel close while client socket was still open"
+            );
+        }
+    }
+}
+
+impl Drop for SeatServer {
+    fn drop(&mut self) {
+        drop(self.cmd_tx.take());
+        if let Some(handle) = self.handle.take() {
+            handle.join().ok();
+        }
+    }
+}
+
+fn spawn_seat_server(mut server: UnixStream) -> SeatServer {
     let (op_tx, op_rx) = mpsc::channel();
     let (cmd_tx, cmd_rx) = mpsc::channel::<ServerCmd>();
     server
         .set_read_timeout(Some(Duration::from_millis(10)))
         .ok();
-    let handle = thread::spawn(move || {
+    let handle = thread::spawn(move || -> bool {
         let mut registry_id = 0u32;
         let mut seat_id = 0u32;
         let mut ptr_id = 0u32;
         let mut kbd_id = 0u32;
         let mut header = [0u8; 8];
         loop {
-            while let Ok(cmd) = cmd_rx.try_recv() {
-                send_cmd(&mut server, cmd);
+            let mut cmd_closed = false;
+            loop {
+                match cmd_rx.try_recv() {
+                    Ok(cmd) => send_cmd(&mut server, cmd),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        cmd_closed = true;
+                        break;
+                    }
+                }
             }
             match server.read_exact(&mut header) {
                 Ok(()) => {}
@@ -274,19 +310,22 @@ fn spawn_seat_server(
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
+                    if cmd_closed {
+                        return false;
+                    }
                     continue;
                 }
-                Err(_) => break,
+                Err(_) => return true,
             }
             let sender = u32_at(&header, 0);
             let w1 = u32_at(&header, 4);
             let (size, opcode) = ((w1 >> 16) as usize, (w1 & 0xffff) as u16);
             if size < 8 {
-                break;
+                return false;
             }
             let mut payload = vec![0u8; size - 8];
             if server.read_exact(&mut payload).is_err() {
-                break;
+                return true;
             }
             if sender == 1 && opcode == 1 && payload.len() >= 4 {
                 registry_id = u32_at(&payload, 0);
@@ -326,7 +365,11 @@ fn spawn_seat_server(
             }
         }
     });
-    (op_rx, cmd_tx, handle)
+    SeatServer {
+        op_rx,
+        cmd_tx: Some(cmd_tx),
+        handle: Some(handle),
+    }
 }
 
 fn drain_host(state: &mut QueueState, host_id: u64) -> Vec<WirePopupEvent> {
@@ -339,8 +382,8 @@ fn drain_host(state: &mut QueueState, host_id: u64) -> Vec<WirePopupEvent> {
 
 #[test]
 fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> std::io::Result<()> {
-    let (client, server) = UnixStream::pair()?;
-    let (op_rx, cmd_tx, handle) = spawn_seat_server(server);
+    let (client, server_sock) = UnixStream::pair()?;
+    let server = spawn_seat_server(server_sock);
     let conn = Connection::from_socket(client).expect("socket");
     let (globals, mut queue) = registry_queue_init::<QueueState>(&conn).expect("globals");
     let qh = queue.handle();
@@ -352,7 +395,7 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
     state.bind_seat(globals.registry(), &qh, 3, 8);
     queue.roundtrip(&mut state).expect("seat caps roundtrip");
     // Zero wl_pointer / wl_keyboard bindings while no popup is open.
-    assert!(op_rx.try_recv().is_err());
+    assert!(server.op_rx.try_recv().is_err());
 
     let k_root = WirePopupKey {
         host_id: 1,
@@ -381,7 +424,7 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
     queue.roundtrip(&mut state).expect("bind input roundtrip");
     let mut ptr_id = 0u32;
     let mut kbd_id = 0u32;
-    for op in op_rx.try_iter() {
+    for op in server.op_rx.try_iter() {
         match op {
             SeatOp::GetPointer(id) => ptr_id = id,
             SeatOp::GetKeyboard(id) => kbd_id = id,
@@ -500,7 +543,7 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
             surface: parent_sid,
         },
     ] {
-        cmd_tx.send(cmd).ok();
+        server.send(cmd);
     }
     queue.roundtrip(&mut state).expect("pointer roundtrip");
     let evs = drain_host(&mut state, 1);
@@ -632,7 +675,7 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
             surface: root_sid,
         },
     ] {
-        cmd_tx.send(cmd).ok();
+        server.send(cmd);
     }
     queue.roundtrip(&mut state).expect("kbd roundtrip");
     let kevs = drain_host(&mut state, 1);
@@ -643,9 +686,9 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
     let keys: Vec<(Option<PhysicalKeyCode>, Option<Key>)> = kevs
         .iter()
         .filter_map(|e| match e {
-            WirePopupEvent::KeyboardKey {
-                physical, logical, ..
-            } => Some((*physical, logical.as_ref().map(|l| l.key.clone()))),
+            WirePopupEvent::KeyboardKey(k) => {
+                Some((k.physical, k.logical.as_ref().map(|l| l.key.clone())))
+            }
             _ => None,
         })
         .collect();
@@ -663,7 +706,7 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
     // 3. Mailbox priority: initial Escape press survives flooding with evictable events.
     state.push_event(
         1,
-        WirePopupEvent::KeyboardKey {
+        WirePopupEvent::KeyboardKey(Box::new(WireKeyEvent {
             id: k_root.popup_id,
             seat: 3,
             serial: 99,
@@ -676,7 +719,7 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
             modifier_state: Default::default(),
             pressed: true,
             repeat: false,
-        },
+        })),
     );
     for i in 0..(MAX_PENDING_EVENTS_PER_HOST + 24) {
         state.push_event(
@@ -692,14 +735,9 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
     assert_eq!(flood.len(), MAX_PENDING_EVENTS_PER_HOST);
     assert!(flood.iter().any(|e| matches!(
         e,
-        WirePopupEvent::KeyboardKey {
-            serial: 99,
-            logical: Some(KeyEvent {
-                key: Key::Escape,
-                ..
-            }),
-            ..
-        }
+        WirePopupEvent::KeyboardKey(k)
+            if k.serial == 99
+                && matches!(k.logical, Some(KeyEvent { key: Key::Escape, .. }))
     )));
 
     // 4. Tiered mailbox eviction: button release, key release, pointer leave, keyboard blur, and
@@ -730,7 +768,7 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
     );
     state.push_event(
         1,
-        WirePopupEvent::KeyboardKey {
+        WirePopupEvent::KeyboardKey(Box::new(WireKeyEvent {
             id: k_root.popup_id,
             seat: 3,
             serial: 503,
@@ -743,7 +781,7 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
             modifier_state: Default::default(),
             pressed: false,
             repeat: false,
-        },
+        })),
     );
     state.push_event(
         1,
@@ -795,11 +833,7 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
     )));
     assert!(tiered.iter().any(|e| matches!(
         e,
-        WirePopupEvent::KeyboardKey {
-            serial: 503,
-            pressed: false,
-            ..
-        }
+        WirePopupEvent::KeyboardKey(k) if k.serial == 503 && !k.pressed
     )));
     assert!(tiered.contains(&WirePopupEvent::PointerLeave {
         id: k_root.popup_id
@@ -842,7 +876,7 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
             pressed: false,
         },
     ] {
-        cmd_tx.send(cmd).ok();
+        server.send(cmd);
     }
     queue
         .roundtrip(&mut state)
@@ -861,13 +895,13 @@ fn wire_pointer_wheel_keyboard_outside_click_coalescing_and_lazy_release() -> st
     // 6. Closing last popup releases wl_pointer and wl_keyboard immediately.
     state.sync_seat_input(&conn, &qh, false);
     queue.roundtrip(&mut state).expect("release roundtrip");
-    let released: Vec<SeatOp> = op_rx.try_iter().collect();
+    let released: Vec<SeatOp> = server.op_rx.try_iter().collect();
     assert!(released.contains(&SeatOp::ReleasePointer(ptr_id)));
     assert!(released.contains(&SeatOp::ReleaseKeyboard(kbd_id)));
 
     drop((
-        root_wl, child_wl, parent_wl, compositor, globals, queue, conn,
+        state, root_wl, child_wl, parent_wl, compositor, qh, globals, queue, conn,
     ));
-    handle.join().ok();
+    server.finish();
     Ok(())
 }

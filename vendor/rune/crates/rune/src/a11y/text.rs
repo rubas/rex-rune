@@ -13,11 +13,16 @@ use crate::runtime::semantic::SemanticView;
 use crate::runtime::{caret_index, text_origin};
 use crate::text::TextFlow;
 
+#[cfg(test)]
+mod custom_tests;
 mod long_field;
 #[cfg(test)]
 mod long_field_tests;
 mod positioned;
 pub(crate) mod runs;
+mod spelling;
+#[cfg(test)]
+mod spelling_tests;
 #[cfg(test)]
 mod tests;
 mod uncopied;
@@ -57,7 +62,7 @@ pub(super) fn spoken_slice(spec: &TextSpec, start: u32, end: u32) -> Cow<'_, str
     spoken_slice_with(spec, None, start, end)
 }
 
-pub(super) fn spoken_slice_with<'a>(spec: &'a TextSpec, input: Option<&'a crate::el::InputSpec>, start: u32, end: u32) -> Cow<'a, str> {
+pub(crate) fn spoken_slice_with<'a>(spec: &'a TextSpec, input: Option<&'a crate::el::InputSpec>, start: u32, end: u32) -> Cow<'a, str> {
     let content = spec.display_str(input);
     let end = end.min(content.len() as u32);
     let start = start.min(end);
@@ -122,6 +127,9 @@ pub(super) fn text_nodes(view: SemanticView<'_>, i: usize, w: &Walk, out: &mut V
             run.set_character_positions(positions);
             run.set_character_widths(l.widths.clone());
             run.set_word_starts(l.word_starts.clone());
+            if l.spelling_error {
+                run.set_is_spelling_error();
+            }
             (id, run, bounds)
         };
         if !spec.cold.blocks.iter().any(|b| b.is_heading()) {
@@ -255,7 +263,7 @@ pub(super) fn text_nodes(view: SemanticView<'_>, i: usize, w: &Walk, out: &mut V
             x1: round(f64::from(r[2]) + w.shift[0]), y1: round(f64::from(r[3]) + w.shift[1]),
         };
         if let Some(bounds) = w.clip_bounds(bounds, w.shift) { link.set_bounds(bounds); }
-        let disabled = view.node_disabled(i) || n.inert;
+        let disabled = view.node_disabled(i) || n.inert();
         if disabled { link.set_disabled(); }
         if view.allowed(i) {
             if !disabled && spec.cold.on_link.is_some() { link.add_action(Ak::Click); }
@@ -326,14 +334,20 @@ fn grid_rows(view: SemanticView<'_>, i: usize, g: &crate::el::grid::Grid, w: &Wa
         };
         let mut positions: Vec<_> = places.iter().map(|&(col, _)| f32::from(col) * cw).collect();
         w.set_run_bounds(&mut run, bounds, &mut positions, false);
-        run.set_character_lengths(text.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
+        let mut lengths = Vec::with_capacity(places.len());
+        let mut starts = Vec::new();
+        let mut prev_ws = true;
+        for (idx, ch) in text.chars().enumerate() {
+            lengths.push(ch.len_utf8() as u8);
+            let ws = ch.is_whitespace();
+            if !ws && prev_ws {
+                starts.push(idx.min(255) as u8);
+            }
+            prev_ws = ws;
+        }
+        run.set_character_lengths(lengths);
         run.set_character_positions(positions);
         run.set_character_widths(places.iter().map(|&(_, span)| f32::from(span) * cw).collect::<Vec<_>>());
-        let chars: Vec<char> = text.chars().collect();
-        let starts: Vec<u8> = (0..chars.len())
-            .filter(|&c| !chars[c].is_whitespace() && (c == 0 || chars[c - 1].is_whitespace()))
-            .map(|c| c.min(255) as u8)
-            .collect();
         run.set_word_starts(starts);
         let id = line_id(n.id, k);
         // The cursor's cell is the caret, so a reader follows typing and output.
@@ -385,7 +399,7 @@ pub(super) fn node_text_origin(view: SemanticView<'_>, i: usize, spec: &TextSpec
     let s = view.scale();
     let z = view.drawn_scale().get(i).copied().unwrap_or(1.0).max(1e-4);
     let r = view.drawn()[i];
-    let [mut x, y] = text_origin(n, spec, layout, [r[0], r[1], r[0] + r[2], r[1] + r[3]], s, z);
+    let [mut x, y] = text_origin(view.node_inset(n), spec, layout, [r[0], r[1], r[0] + r[2], r[1] + r[3]], s, z);
     if n.input.as_deref().is_some_and(|inp| inp.single_line) {
         x -= view.input_scroll(&n.path).unwrap_or(0.0) * z;
     }
@@ -403,7 +417,7 @@ pub(crate) fn node_lines<'a>(view: SemanticView<'a>, i: usize) -> Option<(Cow<'a
         let r = view.drawn()[i];
         let z = view.drawn_scale().get(i).copied().unwrap_or(1.0).max(1e-4);
         let tf = crate::runtime::selection::positioned::PositionedTransform::from_window_box(
-            n,
+            view.node_inset(n),
             pt,
             [r[0], r[1], r[0] + r[2], r[1] + r[3]],
             z,
@@ -419,12 +433,19 @@ pub(crate) fn node_lines<'a>(view: SemanticView<'a>, i: usize) -> Option<(Cow<'a
     if let Some(g) = n.input.as_deref().and_then(|inp| inp.geometry.as_deref()) {
         let content = drawn_text(view, i)?;
         let (r, z) = (view.drawn()[i], view.drawn_scale().get(i).copied().unwrap_or(1.0).max(1e-4));
-        let lines = runs::geometry_lines(g, &content, [r[0], r[1]], z);
+        let mut lines = runs::geometry_lines(g, &content, [r[0], r[1]], z);
         // In order, end to end, from the start to the end: anything else isn't the text.
         let covers = lines.first().is_some_and(|l| l.range.start == 0)
             && lines.last().is_some_and(|l| l.range.end == content.len())
             && lines.windows(2).all(|w| w[0].range.end == w[1].range.start);
-        return (covers && !lines.is_empty() && lines.len() <= LINK_BASE as usize - 2).then_some((content, lines));
+        if !covers || lines.is_empty() || lines.len() > LINK_BASE as usize - 2 {
+            return None;
+        }
+        let misspelled = spelling::field_display_misspelled(view, i, &content);
+        if !misspelled.is_empty() {
+            lines = spelling::split_lines_for_spelling(&content, lines, &misspelled, LINK_BASE as usize - 2);
+        }
+        return Some((content, lines));
     }
     if !spec.by_line && matches!(tl, crate::text::TextLayout::Paragraphs(p) if p.waiting()) {
         return None;
@@ -447,6 +468,11 @@ pub(crate) fn node_lines<'a>(view: SemanticView<'a>, i: usize) -> Option<(Cow<'a
     }
     if n.input.is_none() && (!spec.cold.uncopied.is_empty() || !spec.cold.a11y_replacements.is_empty()) {
         uncopied::strip_lines(&content, spec, &mut lines);
+    } else if n.input.is_some() && !n.is_secure() {
+        let misspelled = spelling::field_display_misspelled(view, i, &content);
+        if !misspelled.is_empty() {
+            lines = spelling::split_lines_for_spelling(&content, lines, &misspelled, LINK_BASE as usize - 2);
+        }
     }
     Some((content, lines))
 }

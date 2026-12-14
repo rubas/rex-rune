@@ -56,7 +56,7 @@ fn settings_is_816_wide_and_shrinks_with_a_small_window() {
         let (width, height) = (size.0 / scale, size.1 / scale);
         assert!(
             close(dialog[2], (width * 0.92).min(816.) * scale)
-                && close(dialog[3], (height - 52. - 24.) * scale),
+                && close(dialog[3], (height - 24.) * scale - toolbar[3]),
             "{dialog:?} at {scale}"
         );
         assert!(
@@ -65,6 +65,92 @@ fn settings_is_816_wide_and_shrinks_with_a_small_window() {
         );
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
+}
+
+#[test]
+fn interface_defaults_and_terminal_padding_fit_both_page_widths() {
+    for size in [(640., 480.), (1280., 800.)] {
+        let mut rt = settings_at(SettingsSection::Interface, 1., size);
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.key.as_deref() == Some("zoom-reset") && e.disabled && !e.focusable)
+        );
+        let density = rect(&rt, "pane-density");
+        let label = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("Pane density"))
+            .unwrap();
+        let words = &elements[label.parent.unwrap()];
+        assert!(words.rect[2] >= 160., "{:?}", words.rect);
+        assert_eq!(density[1] >= words.rect[1] + words.rect[3], size.0 == 640.);
+        assert!((168. ..=224.).contains(&density[2]), "{density:?}");
+        let labels: Vec<_> = elements
+            .iter()
+            .filter(|e| e.path.contains("pane-density") && e.role == "radio")
+            .filter_map(|e| e.label.as_deref())
+            .collect();
+        assert_eq!(labels, ["Comfortable", "Compact"]);
+        let active = rect(&rt, "tab-icons-preview-icon");
+        let inactive = rect(&rt, "tab-icons-preview-inactive");
+        assert!(close(active[1], inactive[1]) && active[0] + active[2] < inactive[0]);
+
+        rt.update(|s, _| s.open_section(SettingsSection::Terminal));
+        settle(&mut rt);
+        let x = rect(&rt, "pane-padding-larger");
+        let y = rect(&rt, "pane-padding-y-larger");
+        if size.0 == 640. {
+            assert!(close(x[0], y[0]) && x[1] + x[3] < y[1], "{x:?} {y:?}");
+        } else {
+            assert!(close(x[1], y[1]) && x[0] + x[2] < y[0], "{x:?} {y:?}");
+        }
+    }
+}
+
+#[test]
+fn terminal_with_the_standard_linux_metrics_reaches_cursor_in_the_first_view() {
+    let mut ws = workspace();
+    ws.settings.font_size = 11.;
+    ws.terminal_family = Some("IBM Plex Mono");
+    ws.perform(Intent::Settings, &mut rune::Tx::default());
+    ws.open_section(SettingsSection::Terminal);
+    let mut rt = runtime_at(ws, (1280., 800.));
+    settle(&mut rt);
+    let view = rect(&rt, "settings-scroll:terminal");
+    let headings: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "heading" && e.path.contains("settings-scroll:terminal"))
+        .map(|e| (e.text, e.rect))
+        .collect();
+    let cursor = headings
+        .iter()
+        .find(|(label, _)| label.as_deref() == Some("Cursor"))
+        .unwrap()
+        .1;
+    assert!(
+        cursor[1] + cursor[3] <= view[1] + view[3] + 0.5,
+        "{headings:?} in {view:?}"
+    );
+}
+
+#[test]
+fn hosts_header_and_first_hosts_permissions_are_above_the_fold() {
+    let rt = settings_at(SettingsSection::Hosts, 1., (1280., 800.));
+    let add = rect(&rt, "settings-add-host");
+    let host = rect(&rt, "host-row:0");
+    let control = rect(&rt, "remote-control:0");
+    let prompts = rect(&rt, "host-prompts:0");
+    let view = rect(
+        &rt,
+        &format!("settings-scroll:{}", SettingsSection::Hosts.key()),
+    );
+    assert!(add[1] >= view[1] && add[1] + add[3] < host[1]);
+    assert!(host[1] < control[1] && control[1] < prompts[1]);
+    assert!(prompts[1] + prompts[3] <= view[1] + view[3]);
+    assert!(!rt.state.settings.hosts[0].remote_control);
+    assert!(rt.state.settings.hosts[0].prompts);
 }
 
 /// Every element of `role` under the element at `index`.
@@ -351,7 +437,11 @@ fn closing_preference_is_searchable_and_saves_each_choice_locally() {
         s.settings_search_changed();
     });
     scroll_to_close_setting(&mut rt);
-    for (index, saved) in [(1, CloseConfirm::Never), (0, CloseConfirm::Always)] {
+    for (index, saved) in [
+        (2, CloseConfirm::Never),
+        (1, CloseConfirm::IfProgram),
+        (0, CloseConfirm::Always),
+    ] {
         click(&mut rt, "close-confirm");
         settle(&mut rt);
         click(&mut rt, &format!("entry:{index}"));
@@ -413,20 +503,78 @@ fn close_confirmation_settings_draw() {
         .filter(|e| e.path.contains("menu-surface"))
         .filter_map(|e| e.text.map(|text| (text, e.text_cut)))
         .collect();
-    for label in ["Always", "Never", "Closes without undo are permanent."] {
+    for label in [
+        "Always",
+        "If a program is running",
+        "Best effort. Undo close can bring it back.",
+        "Never",
+        "Closes without undo are permanent.",
+    ] {
         assert!(
             options.iter().any(|(t, cut)| t == label && !cut),
             "{options:?}"
         );
     }
     camera.snap(&mut rt, &format!("close-confirm-popup-{suffix}"));
-    click(&mut rt, "entry:1");
+    for (entry, words, name) in [
+        (2, "Closes without undo are permanent.", "never"),
+        (
+            1,
+            "Unless every pane that closes is an idle shell.",
+            "if-program",
+        ),
+    ] {
+        if !rt
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("menu-surface"))
+        {
+            click(&mut rt, "close-confirm");
+            settle(&mut rt);
+        }
+        click(&mut rt, &format!("entry:{entry}"));
+        settle(&mut rt);
+        scroll_to_close_setting(&mut rt);
+        assert!(matches!(kind(&rt), Some(PanelKind::Settings)));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(words) && !e.text_cut),
+            "{name}"
+        );
+        camera.snap(&mut rt, &format!("close-confirm-row-{name}-{suffix}"));
+    }
+    // The best-effort footnote shows only with its choice, whole and wrapped.
+    let footnote = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.starts_with("If a program is running is a best-effort"))
+        })
+        .expect("the footnote");
+    assert!(!footnote.text_cut);
+}
+
+#[test]
+fn the_best_effort_footnote_follows_its_choice() {
+    let mut rt = settings_at(SettingsSection::Interface, 1., (1024., 700.));
+    let footnote = |rt: &Runtime<Workspace>| {
+        rt.elements().iter().any(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Undo close in Commands brings such a close back"))
+        })
+    };
+    scroll_to_close_setting(&mut rt);
+    assert!(!footnote(&rt));
+    rt.update(|s, _| s.settings.interface.close_confirm = CloseConfirm::IfProgram);
     settle(&mut rt);
-    assert!(matches!(kind(&rt), Some(PanelKind::Settings)));
-    assert!(rt.elements().iter().any(|e| {
-        e.text.as_deref() == Some("Closes without undo are permanent.") && !e.text_cut
-    }));
-    camera.snap(&mut rt, &format!("close-confirm-row-never-{suffix}"));
+    assert!(footnote(&rt));
+    rt.update(|s, _| s.settings.interface.close_confirm = CloseConfirm::Never);
+    settle(&mut rt);
+    assert!(!footnote(&rt));
 }
 
 /// Tab position's three choices, at the standard and the smallest window.
@@ -500,6 +648,43 @@ fn a_choice_without_settings_behind_it_closes_and_ignores_a_stale_index() {
     ws.perform(Intent::Choose(1), &mut rune::Tx::default());
     assert_eq!(ws.settings.pane_padding, 0.);
     std::fs::remove_file(&ws.settings_path).ok();
+}
+
+#[test]
+fn by_state_is_searchable_and_opens_the_rail_even_at_minimum_width() {
+    for size in [(640., 480.), (1024., 700.)] {
+        let mut rt = settings_at(SettingsSection::Interface, 1., size);
+        rt.update(|s, _| {
+            s.settings_nav.search.text = "by state".into();
+            s.settings_search_changed();
+        });
+        let hit = rt
+            .state
+            .settings_nav
+            .hits()
+            .iter()
+            .position(|h| h.label == "Tab position")
+            .unwrap();
+        rt.update(|s, tx| s.open_settings_hit(hit, tx));
+        rt.update(|_, tx| tx.scroll_center("tab-position"));
+        settle(&mut rt);
+        let [x, y, w, h] = rect(&rt, "tab-position");
+        assert!(x > 0. && x + w <= size.0 && y > 0. && y + h <= size.1);
+        let density = rect(&rt, "pane-density");
+        assert!(close(x + w, density[0] + density[2]));
+        let segment = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.role == "radio" && e.label.as_deref() == Some("By state"))
+            .unwrap()
+            .rect;
+        assert!(close(segment[0] + segment[2], x + w) && segment[2] >= 110.);
+        rt.pointer_down(segment[0] + 10., y + 12.);
+        rt.pointer_up(segment[0] + 10., y + 12.);
+        settle(&mut rt);
+        assert!(rt.state.by_state());
+        assert!(relaunch(&rt.state).by_state());
+    }
 }
 
 #[test]

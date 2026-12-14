@@ -99,6 +99,23 @@ fn every_surface_shows_this_clients_tab_not_the_servers() {
     rt.frame(1. / 60.);
     assert!(selected(&rt, "sidebar-tab:0:s:single"));
     assert!(!selected(&rt, "sidebar-tab:0:s:split"));
+    rt.update(|s, _| s.set_tab_position(rex_rune::settings::TabPosition::ByState));
+    rt.frame(1. / 60.);
+    let rows = rt.state.terminals_by_state(std::time::Instant::now());
+    for row in rows.iter().flat_map(|(_, rows)| rows) {
+        let t = &row.terminal;
+        let key = format!("terminal:{}:{}:{}", row.host, t.session, t.window);
+        assert_eq!(selected(&rt, &key), t.window == "single");
+        assert_eq!(
+            rt.state.lights(row.host, &t.session, &t.window),
+            t.window == "single"
+        );
+    }
+    rt.update(|s, _| s.switch_or_find());
+    let index = rt.state.panel.as_ref().unwrap().selected;
+    assert!(
+        matches!(&rt.state.entries()[index].action, Intent::ActivityTab(t) if t.window.as_deref() == Some("single"))
+    );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

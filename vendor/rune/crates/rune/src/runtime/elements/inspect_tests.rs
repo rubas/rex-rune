@@ -16,8 +16,8 @@ fn by_key<'a>(els: &'a [ElementInfo], key: &str) -> &'a ElementInfo {
 fn size_budgets_preserved() {
     #[cfg(target_pointer_width = "64")]
     {
-        assert_eq!(std::mem::size_of::<El>(), 192);
-        assert_eq!(std::mem::size_of::<Node>(), 192);
+        assert_eq!(std::mem::size_of::<El>(), 160);
+        assert_eq!(std::mem::size_of::<Node>(), 144);
     }
     assert!(std::mem::size_of::<Tx>() <= 400, "Tx grew to {}", std::mem::size_of::<Tx>());
 }
@@ -224,7 +224,7 @@ fn memo_identity_nesting_versions_env_region_and_cached_omission() {
                     .scroll(crate::ScrollSpec { stick_bottom: false })
                     .child(
                         memo("vlist", 1u64, || {
-                            col().virtual_rows(
+                            col().growth(crate::GrowthSpec::default()).virtual_rows(
                                 2,
                                 20.0,
                                 |_: &State, i| format!("row-{i}").into(),

@@ -5,6 +5,7 @@ use super::*;
 impl RuntimeCore {
     pub(crate) fn cancel_pointer(&mut self) {
         self.cancel_raw_touches();
+        self.cancel_gesture_arena();
         self.cancel_pointer_keep_raw_touches();
     }
 
@@ -55,8 +56,13 @@ impl RuntimeCore {
         if self.cancel_app_drag_with(escaped) { return true; }
         if self.cancel_edge_drag_with(escaped) { return true; }
         if self.cancel_long_press_drag_with(escaped) { return true; }
+        if self.edit.text_drag.cancel() {
+            self.edit.input_click.clear();
+            self.drop_press();
+            return true;
+        }
         if self.cancel_drag_at_with(self.pointer.pos, escaped) { return true; }
-        if !self.edit.selectable.phase.dragging() || !self.pointer.press.is_held() || self.edit.input_click.captured() { return false; }
+        if !self.edit.selectable.phase.dragging() || self.edit.input_click.captured() { return false; }
         self.drop_press();
         true
     }
@@ -73,6 +79,7 @@ impl RuntimeCore {
         if held.is_some() {
             self.pointer.hover_dirty = true;
         }
+        self.sync_pressing_observer(false);
         held
     }
 
@@ -105,18 +112,26 @@ impl RuntimeCore {
         true
     }
 
-    /// Before `apply` mutates `self.scene` and replaces `self.tree.nodes`: if the held press's
-    /// path left `nodes` only because a sibling shifted an unkeyed ancestor's index, returns its
-    /// unique new path so the press follows the element across the commit.
+    /// Before `apply` mutates `self.scene` and replaces `self.tree.nodes`: if the held press's or
+    /// active `on_long_press_drag`'s path left `nodes` only because a sibling shifted an unkeyed
+    /// ancestor's index, returns its unique new path so the gesture follows the element across
+    /// the commit.
     pub(in crate::runtime) fn rebound_press_path(&self, nodes: &[Node]) -> Option<String> {
-        let held = self.pointer.press.held()?;
-        if nodes.iter().any(|n| n.path == held.path) { return None; }
-        let (is_drag, button) = (held.drag_handler.is_some(), held.button);
+        let (old_path, long_press_drag, is_drag, button) = if let Some(held) = self.pointer.press.held() {
+            (held.path.as_str(), false, held.drag_handler.is_some(), held.button)
+        } else {
+            (self.pointer.long_press.active_drag_path()?, true, false, crate::PointerButton::Primary)
+        };
+        if nodes.iter().any(|n| n.path == old_path) { return None; }
         let matches = |n: &Node| {
-            selectable::same_keyed_path(&held.path, &n.path)
-                && (!is_drag || (n.handlers.on_drag.is_some() && !self.drags_out(n)
-                    && (button == crate::PointerButton::Primary
-                        || n.handlers.gestures.as_ref().is_some_and(|g| g.buttons & button.bit() != 0))))
+            selectable::same_keyed_path(old_path, &n.path)
+                && if long_press_drag {
+                    n.handlers.long_press.as_deref().is_some_and(|s| s.on_drag.is_some())
+                } else {
+                    !is_drag || (n.handlers.on_drag.is_some() && !self.drags_out(n)
+                        && (button == crate::PointerButton::Primary
+                            || n.handlers.gestures.as_ref().is_some_and(|g| g.buttons & button.bit() != 0)))
+                }
         };
         let mut found = nodes.iter().filter(|n| matches(n));
         let next = found.next()?;
@@ -162,10 +177,12 @@ impl RuntimeCore {
     /// or stopped dragging ends with a cancelled `Phase::Up` (unless it lives inside an unmounted
     /// virtual row that is still present in a live virtual list); one that stayed live refreshes
     /// its fallback handler from the new view.
-    pub(in crate::runtime) fn sync_held_drag(&mut self) {
+    pub(in crate::runtime) fn sync_held_drag(&mut self, app: &dyn ViewDriver) {
         self.sync_held_raw_touches();
         self.sync_held_edge_drag();
         self.sync_long_press();
+        self.sync_held_gesture_arena(app);
+        self.sync_pressing_observer(true);
         let Some((path, button)) = self.pointer.press.held()
             .filter(|h| h.drag_handler.is_some())
             .map(|h| (h.path.clone(), h.button))
@@ -204,8 +221,8 @@ impl RuntimeCore {
         let Some(f) = self.tree.nodes[i].handlers.drag_out.clone() else { return false };
         let Some(item) = f(app.states_ref()).filter(|item| !item.is_empty()) else { return false };
         let n = &self.tree.nodes[i];
-        let r = self.paint.drawn.get(i).copied().unwrap_or_else(|| self.target_rect_in_window(i));
-        let clip = self.screen_clip_of_parent(n.parent()).map(|v| v / self.env.scale);
+        let r = self.offset_xywh_for_presented(i, self.paint.drawn.get(i).copied().unwrap_or_else(|| self.target_rect_in_window(i)));
+        let clip = self.presented_clip_for(i, self.screen_clip_of_parent(n.parent()).map(|v| v / self.env.scale), false);
         let (x0, y0) = (r[0].max(clip[0]), r[1].max(clip[1]));
         let rect = [x0, y0, ((r[0] + r[2]).min(clip[2]) - x0).max(0.0), ((r[1] + r[3]).min(clip[3]) - y0).max(0.0)];
         log_event!(self, "drag-out {path}");

@@ -274,10 +274,11 @@ mod native {
                     .map(|m| monitor_hint(m, Some(NativeDisplayId::Wayland(id))))
             }
             DisplayTarget::Id(id) => {
-                if let Some(el) = event_loop && !el.available_monitors().any(|m| m == id.0) {
+                let monitor = id.monitor()?;
+                if let Some(el) = event_loop && !el.available_monitors().any(|m| &m == monitor) {
                     return None;
                 }
-                Some(monitor_hint(&id.0, id.native_id()))
+                Some(monitor_hint(monitor, id.native_id()))
             }
             DisplayTarget::Native(native) => match *native {
                 NativeDisplayId::X11Crtc(_) | NativeDisplayId::X11Output(_) => Some(DisplayHint {
@@ -569,15 +570,21 @@ mod native {
                     }
                 }
             }
-            let need_x_pointer = options.display == DisplayTarget::UnderPointer
-                || matches!(options.placement, Some(crate::OverlayPlacement::AtPointer { .. }));
+            let is_pointer_placement = options
+                .placement
+                .is_some_and(|p| p.pointer_offset().is_some());
+            let project_outside = options
+                .placement
+                .is_some_and(crate::OverlayPlacement::is_follow_pointer);
+            let need_x_pointer =
+                options.display == DisplayTarget::UnderPointer || is_pointer_placement;
             let pointer = need_x_pointer.then(|| {
                 let p = self.connection.query_pointer(self.root).ok()?.reply().ok()?;
                 p.same_screen.then_some((f64::from(p.root_x), f64::from(p.root_y)))
             }).flatten();
             let idx = select_monitor(&randr_monitors, hint.as_ref(), pointer, self.scale)?;
             let bounds = randr_monitors[idx].bounds;
-            let local_pointer = if matches!(options.placement, Some(crate::OverlayPlacement::AtPointer { .. })) {
+            let local_pointer = if is_pointer_placement {
                 let tracked_wayland = event_loop.and_then(|el| {
                     if !crate::window::is_wayland(el) {
                         return None;
@@ -597,7 +604,8 @@ mod native {
                     let (px, py) = pointer?;
                     let inside = px >= bounds[0] && py >= bounds[1] && px < bounds[2] && py < bounds[3];
                     let scale = if self.scale.is_finite() && self.scale > 0.0 { f64::from(self.scale) } else { 1.0 };
-                    inside.then_some((((px - bounds[0]) / scale) as f32, ((py - bounds[1]) / scale) as f32))
+                    (project_outside || inside)
+                        .then_some((((px - bounds[0]) / scale) as f32, ((py - bounds[1]) / scale) as f32))
                 })
             } else {
                 None

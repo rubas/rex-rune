@@ -1,23 +1,18 @@
-//! Live-binding handoff and retiring/concealing removed nodes during `RuntimeCore::apply`.
+//! Planning hold-layout collapses and retiring nodes during `RuntimeCore::apply`.
+
 use super::*;
 
-#[inline]
-pub(super) fn sync_transition_motion(scene: &mut rune_motion::Scene, id: NodeId, node: &Node) {
-    match node.transition_motion.as_deref() {
-        Some(&(enter, exit)) => scene.set_transition_motion(id, enter, exit),
-        None => scene.clear_transition_motion(id),
-    }
-    match node.transition_opacity_motion.as_deref() {
-        Some(&(enter, exit)) => scene.set_transition_opacity_motion(id, enter, exit),
-        None => scene.clear_transition_opacity_motion(id),
-    }
-}
+mod handoff;
+mod retire;
+
+pub(super) use handoff::{cancel_origin_springs, carry_live_bindings, sync_transition_motion};
+pub(super) use retire::retire_removed_nodes;
 
 #[derive(Clone, Copy)]
 struct FlexCollapse {
     horizontal: bool,
     reverse: bool,
-    virtual_before: f32,
+    virtual_before: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -229,15 +224,17 @@ fn collapse_container(
     let dir = style.flex_direction();
     let horizontal = matches!(dir, FlexDirection::Row | FlexDirection::RowReverse);
     let reverse = match dir {
-        FlexDirection::Row => parent.flow == crate::el::Flow::Rtl,
-        FlexDirection::RowReverse => parent.flow == crate::el::Flow::Ltr,
+        FlexDirection::Row => parent.flow() == crate::el::Flow::Rtl,
+        FlexDirection::RowReverse => parent.flow() == crate::el::Flow::Ltr,
         FlexDirection::Column => false,
         FlexDirection::ColumnReverse => true,
     };
     let virtual_before = if virtuals.is_empty() {
         0.0
     } else {
-        virtuals.get(parent.path.as_str()).map_or(0.0, crate::el::virtual_list::VirtualList::taffy_before)
+        virtuals.get(parent.path.as_str()).map_or(0.0, |v| {
+            if v.uses_growth_rows() { v.scene_before() } else { f64::from(v.taffy_before()) }
+        })
     };
     Some(FlexCollapse { horizontal, reverse, virtual_before })
 }
@@ -245,6 +242,7 @@ fn collapse_container(
 #[allow(clippy::too_many_arguments)]
 fn plan_hold_layout_collapses(
     node_index: &NodeIndex,
+    tables: &types::NodeTables,
     scene: &Scene,
     taffy: &LayoutEngine,
     virtuals: &HashMap<String, crate::el::virtual_list::VirtualList>,
@@ -290,7 +288,7 @@ fn plan_hold_layout_collapses(
         }
         let holds = if is_exiting {
             old.collapsing()
-        } else if node_instant || tx.unprompted {
+        } else if node_instant || tx.unprompted || old.vis.exit_delay > 0.0 {
             false
         } else {
             let tr = nodes[parent_idx]
@@ -377,7 +375,7 @@ fn plan_hold_layout_collapses(
         };
         let mut scene_rect = local;
         if flex.virtual_before != 0.0 {
-            scene_rect.y -= flex.virtual_before;
+            scene_rect.y = (f64::from(scene_rect.y) - flex.virtual_before) as f32;
         }
         let prev_target = scene.store().target(old.id, prop::FRAME).or_else(|| scene.get(old.id, prop::FRAME));
         let retarget = !is_exiting || prev_target != Some(scene_rect);
@@ -389,7 +387,7 @@ fn plan_hold_layout_collapses(
                 LayoutAnim::new(anim)
             } else {
                 let anim_l = tx.motion.map_or_else(
-                    || sib.map_or(old.motion, |s| s.motion).into(),
+                    || tables.node_motion(sib.unwrap_or(old)).into(),
                     MotionSource::anim,
                 );
                 let mut la = LayoutAnim::new(anim_l);
@@ -406,239 +404,6 @@ fn plan_hold_layout_collapses(
         plans.insert(oi, CollapsePlan { local, scene: scene_rect, anim, retarget });
     }
     plans
-}
-
-// Kept inlined into `RuntimeCore::apply` so the common path with no live bindings stays a
-// tight scan without an extra call frame.
-#[inline]
-pub(super) fn carry_live_bindings(
-    node_index: &NodeIndex,
-    scene: &mut Scene,
-    nodes: &mut [Node],
-    old_nodes: &[Node],
-    tx: &Tx,
-) {
-    // A node reused from the last commit keeps its bindings' latches, which a commit that
-    // lands drops as a rebuilt node's are (below).
-    if tx.commit.lands() {
-        for n in nodes.iter_mut().filter(|n| n.cold.get().is_some_and(|c| !c.live.is_empty())) {
-            if let Some(cold) = n.cold.get_mut_if_some() { cold.live.iter_mut().for_each(|b| b.seen = None); }
-        }
-    }
-    for old in old_nodes {
-        if old.cold.get().is_none_or(|c| c.live.is_empty()) { continue; }
-        if let Some(&i) = node_index.get(&old.id) {
-            let mut kept = paint_tracks::LiveColors::default();
-            let mut kept_range = false;
-            if let Some(cold) = nodes[i].cold.get_mut_if_some() {
-                for bound in &mut cold.live {
-                    if let Some(previous) = old.live.iter().find(|b| b.property == bound.property && Arc::ptr_eq(&b.source, &bound.source)) {
-                        // Tweens on layout size clear `seen` so even unseeded contexts (e.g. fitted roots)
-                        // re-apply the current or finished tween value on the upcoming latch pass.
-                        bound.seen = if tx.commit.lands() || (bound.property.is_layout_size() && bound.is_tween()) { None } else { previous.seen };
-                        kept.add(bound.property);
-                        kept_range |= bound.property == crate::live::Property::RangeValue;
-                    }
-                }
-            }
-            // A kept colour binding keeps the colour it last latched until it publishes again.
-            kept.carry(old, &mut nodes[i]);
-            // So does a kept live range value, over the number the view built with.
-            if kept_range
-                && let Some(v) = old.a11y.more.as_deref().and_then(|m| m.range).map(|r| r.value)
-                && let Some(r) = nodes[i].cold.get_mut_if_some().and_then(|c| c.a11y.more.as_deref_mut()).and_then(|m| m.range.as_mut())
-            {
-                r.value = v;
-            }
-            // Removing a binding restores the normal property, including transform defaults.
-            for previous in &old.live {
-                if !nodes[i].live.iter().any(|b| b.property == previous.property) {
-                    match previous.property {
-                        crate::live::Property::Offset => scene.set(old.id, prop::OFFSET, rune_motion::Vec2::ZERO),
-                        crate::live::Property::Scale => scene.set(old.id, prop::SCALE, 1.0),
-                        crate::live::Property::Trim => { scene.store_mut().remove(old.id, P_TRIM); }
-                        crate::live::Property::MotionBlur => { scene.store_mut().remove(old.id, P_MOTION_BLUR); }
-                        crate::live::Property::MotionBlurAffine => { scene.store_mut().remove(old.id, P_MOTION_BLUR_AFFINE); }
-                        crate::live::Property::IconProgress => { scene.store_mut().remove(old.id, P_ICON_PROGRESS); }
-                        crate::live::Property::WidthFrac => { scene.store_mut().remove(old.id, P_W_FRAC); }
-                        crate::live::Property::HeightFrac => { scene.store_mut().remove(old.id, P_H_FRAC); }
-                        crate::live::Property::Width => { scene.store_mut().remove(old.id, P_LIVE_W); }
-                        crate::live::Property::Height => { scene.store_mut().remove(old.id, P_LIVE_H); }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn retire_removed_nodes(
-    node_index: &mut NodeIndex,
-    scene: &mut Scene,
-    taffy: &LayoutEngine,
-    virtuals: &HashMap<String, crate::el::virtual_list::VirtualList>,
-    flying: &[(NodeId, MRect)],
-    text: &mut TextSystem,
-    scale: f32,
-    reduced_motion: bool,
-    nodes: &mut Vec<Node>,
-    old_nodes: &mut Vec<Node>,
-    old_present_len: usize,
-    present_len: usize,
-    tx: &Tx,
-    instant: bool,
-    drew_nothing: &[bool],
-    exit_parents: &HashSet<NodeId>,
-    scratch: &mut apply_scratch::ApplyScratch,
-    pruned: &mut Vec<Node>,
-) {
-    scratch.old_ids.clear();
-    scratch.old_ids.extend(old_nodes.iter().map(|n| n.id));
-    let old_ids = &scratch.old_ids;
-    let collapses = plan_hold_layout_collapses(
-        node_index, scene, taffy, virtuals, flying, reduced_motion,
-        nodes, old_nodes, old_ids, old_present_len, present_len, tx, instant, drew_nothing, exit_parents,
-    );
-    // Only the nodes that left are moved out; the rest drop where they are.
-    for (oi, mut old) in old_nodes.drain(..).enumerate() {
-        if old.is_moved_stub() {
-            std::mem::forget(old);
-            continue;
-        }
-        if node_index.contains_key(&old.id) {
-            continue;
-        }
-        if !scene.contains(old.id) {
-            pruned.push(old);
-            continue;
-        }
-        let old_parent_id = old.parent().and_then(|p| old_ids.get(p).copied());
-        let parent_remained_present =
-            old_parent_id.is_none_or(|pid| node_index.get(&pid).is_some_and(|&i| i < present_len));
-        let mut collapse = None;
-        if parent_remained_present {
-            let parent_now_instant = old_parent_id.and_then(|pid| node_index.get(&pid)).is_some_and(|&p| nodes[p].instant_changes());
-            let kept_its_exit = old.animated_changes() && !old.instant_changes();
-            let instant = instant || (parent_now_instant && !kept_its_exit);
-            let rides_parent = old_parent_id.is_some_and(|p| exit_parents.contains(&p));
-            let is_exiting = matches!(scene.phase(old.id), Some(PresencePhase::Exiting { .. }));
-            if tx.commit.lands() || ((instant || tx.unprompted) && !rides_parent && !is_exiting) || drew_nothing.get(oi).copied().unwrap_or(false) {
-                scene.unmount(old.id);
-            } else {
-                if let Some(vis) = old_parent_id.and_then(|pid| node_index.get(&pid)).map(|&p| &nodes[p].vis) {
-                    if let Some(t) = vis.child_exit.as_deref().copied() {
-                        scene.set_transition(old.id, t);
-                    }
-                    if !is_exiting
-                        && let Some(exit) = vis.child_exit_motion.as_deref().copied()
-                    {
-                        let enter = old.transition_motion.as_deref().map_or_else(
-                            || {
-                                let t = vis
-                                    .child_exit
-                                    .as_deref()
-                                    .copied()
-                                    .or_else(|| old.transition.as_deref().copied())
-                                    .unwrap_or_else(Transition::opacity);
-                                Anim::from(t.springs.enter)
-                            },
-                            |&(enter, _)| enter,
-                        );
-                        scene.set_transition_motion(old.id, enter, exit);
-                    }
-                    if !is_exiting
-                        && let Some(exit) = vis.child_exit_opacity_motion.as_deref().copied()
-                    {
-                        let enter = old
-                            .transition_opacity_motion
-                            .as_deref()
-                            .or_else(|| old.transition_motion.as_deref())
-                            .map_or_else(
-                                || {
-                                    let t = vis
-                                        .child_exit
-                                        .as_deref()
-                                        .copied()
-                                        .or_else(|| old.transition.as_deref().copied())
-                                        .unwrap_or_else(Transition::opacity);
-                                    Anim::from(t.springs.enter)
-                                },
-                                |&(enter, _)| enter,
-                            );
-                        scene.set_transition_opacity_motion(old.id, enter, exit);
-                    }
-                }
-                scene.remove(old.id);
-                if let Some(plan) = collapses.get(&oi).copied() && scene.contains(old.id) {
-                    if plan.retarget {
-                        scene.set_frame(old.id, plan.scene, plan.anim);
-                    }
-                    collapse = Some(plan.local);
-                }
-            }
-        } else if !tx.commit.lands() && !old.vis.flight_in_place && flying.iter().any(|f| f.0 == old.id) {
-            // A lifted flight paints outside its ancestors, so it can't fade with an exiting one.
-            scene.remove(old.id);
-        }
-        old.set_parent(old_parent_id.and_then(|pid| node_index.get(&pid).copied()));
-        if let Some(cold) = old.cold.get_mut_if_some() { cold.live.clear(); cold.native_view = None; }
-        // Exit visuals outlive their model. Never call an accessor captured by
-        // a deleted row while normalizing a later focus change.
-        if old.cold.get().is_some_and(|c| c.input.is_some()) {
-            let cold = &mut *old.cold;
-            if let Some(input) = cold.input.as_deref_mut() {
-                let was_revealed = input.edit.masking() == crate::edit::Masking::Shown;
-                input.access = None;
-                input.key = None;
-                input.change = None;
-                input.selection_change = None;
-                input.on_pill_press = None;
-                input.on_pill_secondary = None;
-                input.on_input_press = None;
-                input.field_menu = None;
-                input.edit.focused = false;
-                input.edit.cancel_composition();
-                input.edit.conceal();
-                if was_revealed && let Some(tn) = old.text_node.as_deref_mut() {
-                    let spec = &mut tn.spec;
-                    spec.replace_content(input.edit.display().0);
-                    if input.edit.is_hidden_multiline() { spec.wrap = false; }
-                    let w = (old.local.w - old.inset[0] - old.inset[2]).max(0.0);
-                    let wrap = spec.wrap.then_some(w * scale);
-                    tn.layout = Some(TextLayout::Single(text.layout_for_spec(&spec.as_text_input(scale, false), scale, wrap, line_alignment(spec))));
-                    cold.elided = None;
-                    tn.epoch = text.text_epoch();
-                }
-            }
-        } else if let Some(tn) = old.text_node.as_deref_mut()
-            && tn.spec.redacted
-            && tn.spec.cold.secure_revealed
-        {
-            let spec = &mut tn.spec;
-            spec.conceal();
-            let w = (old.local.w - old.inset[0] - old.inset[2]).max(0.0);
-            let wrap = spec.wrap.then_some(w * scale);
-            let mut layout = text.layout_for_spec(&spec.as_text_input(scale, false), scale, wrap, line_alignment(spec));
-            let mut elided = None;
-            if spec.truncate && layout.full_width() > w * scale + 0.5
-                && let Some((cut, e)) = truncated(text, spec, spec.content_str(), scale, w * scale)
-            {
-                (layout, elided) = (cut, Some(e));
-            }
-            tn.layout = Some(TextLayout::Single(layout));
-            tn.epoch = text.text_epoch();
-            old.set_elided(elided);
-        }
-        // A resize that laid the tree out again took the text layouts before the view ran.
-        if old.text_layout().is_none() { relayout::lay_out_text_in_place(text, &mut old, scale); }
-        if let Some(collapsed_local) = collapse {
-            old.local = collapsed_local;
-            old.set_collapsing(true);
-        }
-        node_index.insert(old.id, nodes.len());
-        nodes.push(old);
-    }
 }
 
 #[cfg(test)]

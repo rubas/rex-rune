@@ -32,7 +32,8 @@ fn painted_first_baseline<S: 'static>(rt: &Runtime<S>, key: &str) -> f32 {
     let flow = n.text_layout().expect("text layout").view();
     let s = rt.env.scale;
     let th = crate::runtime::commit::text_layout::text_height(spec, flow, s) / s;
-    let oy = crate::runtime::commit::text_layout::text_y(spec, r[1] + n.inset[1], r[1] + r[3] - n.inset[3], th);
+    let ins = rt.tree.tables.node_inset(n);
+    let oy = crate::runtime::commit::text_layout::text_y(spec, r[1] + ins[1], r[1] + r[3] - ins[3], th);
     let base_px = flow.first_baseline().expect("first line baseline");
     oy + base_px / s
 }
@@ -48,9 +49,10 @@ fn tree_el<'a>(tree: &'a serde_json::Value, key: &str) -> &'a serde_json::Value 
 
 #[test]
 fn struct_sizes_unchanged() {
-    assert_eq!(std::mem::size_of::<El>(), 192);
+    assert_eq!(std::mem::size_of::<El>(), 160);
     assert!(std::mem::size_of::<Tx>() <= 400);
-    assert_eq!(std::mem::size_of::<Node>(), 192);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(std::mem::size_of::<Node>(), 144);
 }
 
 #[test]
@@ -274,7 +276,10 @@ fn padded_bordered_and_align_y_leaf_updates_invalidate_baseline_cache() {
     let mut rt = Runtime::new(Align::Start, view, (400.0, 120.0), Env::new(true, 2.0));
     let mut title_ys = Vec::new();
     for align in [Align::Start, Align::Center, Align::End] {
-        rt.update(|s, _| *s = align);
+        rt.update(|s, tx| {
+            *s = align;
+            tx.instant();
+        });
         rt.frame(1.0 / 60.0);
         let bt = painted_first_baseline(&rt, "title");
         let bp = painted_first_baseline(&rt, "padded");
@@ -308,7 +313,7 @@ fn truncated_single_line_text_matches_untruncated_baseline() {
 
         let full_n = node_by_key(&rt, "full");
         let trunc_n = node_by_key(&rt, "trunc");
-        assert!(trunc_n.text_cut(scale), "scale={scale}: expected text to be truncated");
+        assert!(trunc_n.text_cut(&rt.tree.tables, scale), "scale={scale}: expected text to be truncated");
         assert_eq!(
             rt.commit.layout.first_baseline(full_n.taffy),
             rt.commit.layout.first_baseline(trunc_n.taffy),
@@ -481,6 +486,7 @@ fn system_text_scale_and_mixed_scripts_stay_baseline_aligned_and_secure_omits_tr
     let mut rt = Runtime::new(secret, view, (560.0, 200.0), Env::new(true, 1.0));
     for ts in [1.0f32, 1.3, 1.6] {
         rt.set_system_text_scale(ts);
+        rt.settle_all();
         rt.frame(1.0 / 60.0);
         let bl = painted_first_baseline(&rt, "latin");
         let bc = painted_first_baseline(&rt, "cjk");

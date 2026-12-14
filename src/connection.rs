@@ -1,6 +1,5 @@
 //! One control connection per host; stable, independently streamed terminals by block ID.
 use crate::{
-    layout::SessionStart,
     terminal::{Frame, Renderer, TerminalStream},
     transport::{self, Client},
     wire,
@@ -32,10 +31,12 @@ mod input;
 pub mod ports;
 mod prefetch;
 mod program_resume;
+pub mod quiet_close;
 mod report_seq;
 pub mod server_info;
 pub mod session_close;
 mod status_sweep;
+pub mod tailscale;
 pub mod texts;
 mod title_wake;
 pub mod titles;
@@ -52,6 +53,45 @@ pub use view_fetch::ViewFetchOutcome;
 
 /// The label new tabs get. A tab that still has it shows its program's terminal title.
 pub const DEFAULT_TAB_LABEL: &str = "Shell";
+
+/// A session to create, with one tab holding one terminal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewSession {
+    /// The session's label; with none the server picks a unique one.
+    pub label: Option<String>,
+    /// The tab's label; with none the server picks it.
+    pub tab_label: Option<String>,
+    /// The shell the terminal starts, else the server user's login shell.
+    pub shell: Option<String>,
+    /// A program and its arguments to run instead of an interactive shell; empty for none.
+    pub command: Vec<String>,
+    /// The terminal's starting directory on the server's machine.
+    pub cwd: Option<String>,
+    /// Keep the terminal open after `command` exits.
+    pub hold: bool,
+}
+
+impl NewSession {
+    /// The `session.create` parameters, declaring `theme` for the new terminal.
+    pub fn params(&self, theme: Option<&SetTheme>) -> Value {
+        let layout = crate::layout::terminal_layout(
+            self.shell.as_deref(),
+            theme,
+            &self.command,
+            self.cwd.as_deref(),
+            self.hold,
+        );
+        let mut window = json!({"layout": layout});
+        if let Some(tab) = &self.tab_label {
+            window["window_label"] = json!(tab);
+        }
+        let mut params = json!({"initial_windows": [window]});
+        if let Some(label) = &self.label {
+            params["label"] = json!(label);
+        }
+        params
+    }
+}
 
 #[derive(Clone, Debug, clap::Parser)]
 #[command(
@@ -72,6 +112,33 @@ pub struct Options {
     /// Explicitly create a persistent session.
     #[arg(long, conflicts_with = "session")]
     pub new: Option<String>,
+    /// Create a session whose terminal runs COMMAND with ARGS instead of a shell. Must come
+    /// last: every argument after it belongs to the command, as given.
+    #[arg(
+        short = 'e',
+        long,
+        value_name = "COMMAND",
+        num_args = 1..,
+        allow_hyphen_values = true,
+        value_parser = clap::builder::NonEmptyStringValueParser::new(),
+        conflicts_with_all = ["session", "block"]
+    )]
+    pub exec: Vec<String>,
+    /// Create a session whose terminal starts in DIR, a folder on the server's machine (a
+    /// relative DIR is taken from this folder; Rex starts in home if it is missing there).
+    #[arg(long, value_name = "DIR", value_parser = parse_dir, conflicts_with_all = ["session", "block"])]
+    pub dir: Option<String>,
+    /// Create a session named TITLE, with TITLE as its first tab's name (with --new, the
+    /// tab's name only). Longer than 128 characters, it is cut short.
+    #[arg(long, value_name = "TITLE", value_parser = parse_title, conflicts_with_all = ["session", "block"])]
+    pub title: Option<String>,
+    /// With --exec, keep the terminal open after the command exits.
+    #[arg(long, conflicts_with_all = ["session", "block"])]
+    pub hold: bool,
+    /// The app id the window carries, which desktops match to launchers and window rules
+    /// (Linux and BSD; other systems ignore it).
+    #[arg(long, value_name = "APP")]
+    pub app_id: Option<String>,
     /// Override the saved terminal family for this launch.
     #[arg(long, value_parser = crate::settings::parse_font_family)]
     pub font: Option<String>,
@@ -107,13 +174,42 @@ impl Options {
         arguments: impl IntoIterator<Item = std::ffi::OsString>,
         legacy_name: bool,
     ) -> Self {
+        Self::try_from_arguments(arguments, legacy_name).unwrap_or_else(|error| error.exit())
+    }
+
+    /// A command line (program name first) as this process reads it. Everything after the
+    /// first `-e` or `--exec` is the command, word for word, so clap never parses it: an
+    /// argument such as `--`, `-x` or `--help` there is the command's. Rune's own flags are
+    /// only those after a `--` that comes before it.
+    pub fn try_from_arguments(
+        arguments: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
+        legacy_name: bool,
+    ) -> std::result::Result<Self, clap::Error> {
         use clap::{CommandFactory as _, FromArgMatches as _};
         let mut command = Self::command();
         if legacy_name {
             command = command.name(crate::legacy::NAME);
         }
-        let matches = command.get_matches_from(arguments);
-        Self::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+        let mut arguments: Vec<std::ffi::OsString> =
+            arguments.into_iter().map(Into::into).collect();
+        let exec = split_exec(&mut arguments);
+        let matches = command.try_get_matches_from_mut(arguments)?;
+        let mut options = Self::from_arg_matches(&matches).map_err(|e| e.with_cmd(&command))?;
+        if let Some(exec) = exec {
+            options.exec = exec
+                .into_iter()
+                .map(|argument| {
+                    argument.into_string().map_err(|_| {
+                        clap::Error::raw(
+                            clap::error::ErrorKind::InvalidUtf8,
+                            "every argument after '--exec' must be valid UTF-8\n",
+                        )
+                        .with_cmd(&command)
+                    })
+                })
+                .collect::<std::result::Result<_, _>>()?;
+        }
+        Ok(options)
     }
 
     /// What `--version` prints, under the current name or the old one.
@@ -129,6 +225,40 @@ impl Options {
 }
 
 impl Options {
+    /// Whether this launch creates a session: `--new`, `--exec`, `--dir` or `--title`.
+    pub fn creates_session(&self) -> bool {
+        self.new.is_some() || !self.exec.is_empty() || self.dir.is_some() || self.title.is_some()
+    }
+
+    /// Whether this launch creates a session only to run or place one terminal (`--exec`,
+    /// `--dir` or `--title` without `--new`): a session the host should not reopen next time.
+    pub fn creates_launch_session(&self) -> bool {
+        self.new.is_none() && self.creates_session()
+    }
+
+    /// The session this launch creates on the active host, whose terminal starts `shell`.
+    /// `--new` names the session, else `--title` does; `--title` names its tab, else the tab
+    /// gets [`DEFAULT_TAB_LABEL`], so it shows its program's terminal title. It starts in
+    /// `--dir`, else in the host's session `directory`.
+    pub fn new_session(
+        &self,
+        shell: Option<String>,
+        directory: Option<String>,
+    ) -> Option<NewSession> {
+        if !self.creates_session() {
+            return None;
+        }
+        let title = self.title.clone().filter(|t| !t.trim().is_empty());
+        Some(NewSession {
+            label: self.new.clone().or_else(|| title.clone()),
+            tab_label: Some(title.unwrap_or_else(|| DEFAULT_TAB_LABEL.into())),
+            shell,
+            command: self.exec.clone(),
+            cwd: self.dir.clone().or(directory),
+            hold: self.hold,
+        })
+    }
+
     pub fn startup_size(&self, settings: &crate::settings::Settings) -> (f32, f32) {
         self.window_size
             .as_deref()
@@ -150,6 +280,90 @@ impl Options {
             },
         )
     }
+}
+
+/// Whether a command-line argument is the `--exec` flag in any spelling clap accepts: `-e`,
+/// `-ePROGRAM`, `-e=PROGRAM`, `--exec` or `--exec=PROGRAM`. Everything after it is the
+/// command; [`Options::try_from_arguments`] and the restart after an update both decide with
+/// this, so they never disagree about where the command starts.
+pub fn is_exec_flag(argument: &std::ffi::OsStr) -> bool {
+    let bytes = argument.as_encoded_bytes();
+    bytes.starts_with(b"-e") || bytes == b"--exec" || bytes.starts_with(b"--exec=")
+}
+
+/// The program an [`is_exec_flag`] argument carries itself (`-eX`, `-e=X`, `--exec=X`), if
+/// any. One that is not UTF-8 is returned whole, for clap to refuse.
+fn attached_program(flag: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let Some(text) = flag.to_str() else {
+        return Some(flag.to_owned());
+    };
+    if text == "-e" || text == "--exec" {
+        return None;
+    }
+    let program = text
+        .strip_prefix("--exec=")
+        .or_else(|| text.strip_prefix("-e="))
+        .or_else(|| text.strip_prefix("-e"))?;
+    Some(program.into())
+}
+
+/// Takes the command off a command line: everything after its first [`is_exec_flag`]
+/// argument that comes before any `--`, starting with the program the flag carries, if any.
+/// What is left ends with `--exec=PROGRAM` (or a bare `--exec` when no command follows), so
+/// clap still checks the option's conflicts and that a command was given.
+fn split_exec(arguments: &mut Vec<std::ffi::OsString>) -> Option<Vec<std::ffi::OsString>> {
+    let at = arguments
+        .iter()
+        .skip(1)
+        .take_while(|argument| *argument != "--")
+        .position(|argument| is_exec_flag(argument))?
+        + 1;
+    let mut command = arguments.split_off(at + 1);
+    let flag = arguments.pop().expect("the flag");
+    if let Some(program) = attached_program(&flag) {
+        command.insert(0, program);
+    }
+    let mut marker = std::ffi::OsString::from("--exec");
+    if let Some(program) = command.first() {
+        marker.push("=");
+        marker.push(program);
+    }
+    arguments.push(marker);
+    Some(command)
+}
+
+/// A starting directory, absolute: a relative one is taken from this process's folder. One
+/// that starts with `/` is a path on the server's machine already, even where this client's
+/// own paths start with a drive, and is sent as given.
+fn parse_dir(value: &str) -> std::result::Result<String, String> {
+    if value.is_empty() {
+        return Err("Enter a directory.".into());
+    }
+    let path = std::path::Path::new(value);
+    if value.starts_with('/') || path.is_absolute() {
+        return Ok(value.to_owned());
+    }
+    let here = std::env::current_dir()
+        .map_err(|error| format!("Could not read the current directory: {error}"))?;
+    here.join(path)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "The current directory's path is not valid UTF-8.".into())
+}
+
+/// The most a session or tab label may hold, in characters.
+pub const MAX_LABEL_CHARS: usize = 128;
+
+/// A title Rex accepts, so it never stops the launch: control characters (which Rex refuses
+/// in a label) become spaces, the ends are trimmed and it is cut to [`MAX_LABEL_CHARS`]. A
+/// title left blank names nothing.
+fn parse_title(value: &str) -> std::result::Result<String, String> {
+    let spaced: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let cut: String = spaced.trim().chars().take(MAX_LABEL_CHARS).collect();
+    Ok(cut.trim_end().to_owned())
 }
 
 fn parse_font_size(value: &str) -> std::result::Result<f32, String> {
@@ -434,6 +648,13 @@ pub struct HostModel {
     pub connection_epoch: u64,
     /// Last explicit stop outcome, kept on Server settings as well as in the host notice.
     pub server_stop_result: Option<String>,
+    /// A built-in Tailscale change is waiting for Rex on this connection; see [`tailscale`].
+    pub tailscale_in_flight: bool,
+    /// The last built-in Tailscale change's outcome on this connection, for Server settings.
+    pub tailscale_result: Option<String>,
+    /// How long a Tailscale change waits for its reply, when a test shortens it.
+    #[cfg(test)]
+    pub tailscale_timeout: Option<Duration>,
     pub protocol: ProtocolStats,
     pub sessions: Vec<session::Session>,
     pub selected: Option<String>,
@@ -451,6 +672,10 @@ pub struct HostModel {
     /// Most recent read-only directory reply; only its browser/request may consume it.
     pub directory: Option<Arc<directory::Reply>>,
     pub views: HashMap<String, session::ViewResponse>,
+    /// Sessions this control connection has attached (`session.bootstrap` or
+    /// `session.attach`), as the worker tracks them. A cached view alone does not mean
+    /// attached, and Rex holds closes for Undo close only for an attached client.
+    pub attached: HashSet<String>,
     /// Sessions whose layout is held only for activity: read in the background and never
     /// selected on this connection. The app lists and steps through their tabs only where
     /// it lists them, so knowing a layout is not the same as having opened the session.
@@ -469,7 +694,8 @@ pub struct HostModel {
     pub foreground: HashMap<String, Vec<u64>>,
     /// Each terminal block's title, as a program last set it, and the pid that set it.
     pub titles: HashMap<String, (String, Option<u64>)>,
-    /// Each terminal's foreground directory, home and own shell, for display-only titles.
+    /// Each terminal's foreground directory, home and own shell, for display-only titles;
+    /// Ask before closing's best-effort check ([`quiet_close`]) also reads the shell.
     pub places: HashMap<String, titles::Place>,
     /// Each terminal block's OSC 9;4 progress, until its program removes it.
     pub progress: HashMap<String, TerminalProgress>,
@@ -485,7 +711,8 @@ pub struct HostModel {
     /// before-and-after comparison over instead of reading the gap as programs finishing.
     pub activity_epoch: u64,
     /// Panes whose program status was read on this connection: a first report from one of
-    /// these is a state this client watched begin. Presentation only.
+    /// these is a state this client watched begin. Presentation only, except that Ask before
+    /// closing's best-effort check ([`quiet_close`]) reads it as "status known".
     pub status_read: HashSet<String>,
     /// Initial activity coverage on this connection, not a read receipt.
     pub activity_reading: bool,
@@ -536,6 +763,18 @@ impl HostModel {
         if let Some(pane) = self.terminals.get(block) {
             pane.model.lock().expect("terminal model").owner = owner == Some(&self.client_id);
         }
+    }
+
+    /// Whether this client owns `block` in `session`'s current view.
+    fn owns(&self, session: &str, block: &str) -> bool {
+        self.views.get(session).is_some_and(|view| {
+            view.windows
+                .iter()
+                .flat_map(|w| &w.layers)
+                .flat_map(|l| &l.blocks)
+                .find(|b| b.block_id.as_deref() == Some(block))
+                .is_some_and(|b| b.owner.as_deref() == Some(&self.client_id))
+        })
     }
 
     /// Whether Rex applies this client's theme to `block` at once: this client owns it, or
@@ -754,6 +993,9 @@ pub const UNDO_CLOSE_MIN_API_REVISION: u32 = 20;
 pub const UNDO_CLOSE_SECS_MIN_API_REVISION: u32 = 33;
 /// What revision 20 to 32 servers always held a close for.
 pub const DEFAULT_UNDO_CLOSE_SECS: u32 = 60;
+/// The longest a revision 33 server holds a close; a close that skipped its question for
+/// [`quiet_close`] asks for all of it.
+pub const MAX_UNDO_CLOSE_SECS: u32 = 600;
 pub const UNDO_CLOSE_REQUIRES_API: &str = "Requires Rex Server API 20 or later";
 pub const UNDO_CLOSE_DISCONNECTED: &str = "Connect to the host to undo a close";
 pub const TRANSFER_WINDOW_MIN_API_REVISION: u32 = 22;
@@ -780,15 +1022,19 @@ impl LayoutDrop {
     }
 }
 
-/// Marks a human close as undoable in the form the negotiated revision reads.
-fn mark_close_undoable(revision: u32, payload: &mut Value) {
+/// Marks a human close as undoable in the form the negotiated revision reads, held for
+/// `secs` (or [`DEFAULT_UNDO_CLOSE_SECS`]) where the revision lets the client say.
+fn mark_close_undoable(revision: u32, secs: Option<u32>, payload: &mut Value) {
     let Some(object) = payload.as_object_mut() else {
         return;
     };
     object.remove("undoable");
     object.remove("undoable_for_secs");
     if revision >= UNDO_CLOSE_SECS_MIN_API_REVISION {
-        object.insert("undoable_for_secs".into(), json!(DEFAULT_UNDO_CLOSE_SECS));
+        object.insert(
+            "undoable_for_secs".into(),
+            json!(secs.unwrap_or(DEFAULT_UNDO_CLOSE_SECS)),
+        );
     } else if revision >= UNDO_CLOSE_MIN_API_REVISION {
         object.insert("undoable".into(), json!(true));
     }
@@ -857,6 +1103,9 @@ pub enum HostCommand {
         payload: Value,
         /// Session closes without a prompt are only valid on the captured connection.
         epoch: Option<u64>,
+        /// How long an API 33+ server holds the close for Undo close; None is
+        /// [`DEFAULT_UNDO_CLOSE_SECS`]. Earlier servers choose for themselves.
+        undo_for_secs: Option<u32>,
     },
     /// Read all blocks of an apparently empty session once, including detached blocks.
     CheckEmptySession {
@@ -880,6 +1129,12 @@ pub enum HostCommand {
     /// A person's confirmed, single attempt on this connection only. Never replayed.
     StopServer {
         epoch: u64,
+    },
+    /// A person's built-in Tailscale change on this connection only: one at a time, never
+    /// replayed; see [`tailscale`].
+    Tailscale {
+        epoch: u64,
+        action: tailscale::TailscaleAction,
     },
     PerformReply {
         epoch: u64,
@@ -988,11 +1243,13 @@ pub enum HostCommand {
         deadline: Instant,
         session: String,
     },
-    /// A new session: the server picks a unique label when `label` is none; `start` says
-    /// how its first terminal starts.
+    /// A new session: the server picks a unique label when `label` is none; its first
+    /// terminal starts `shell` in `cwd`, a folder on the host's machine (else the server
+    /// user's login shell in its home).
     CreateSession {
         label: Option<String>,
-        start: SessionStart,
+        shell: Option<String>,
+        cwd: Option<String>,
     },
     Request {
         method: String,
@@ -1093,6 +1350,9 @@ struct ControlState {
     bootstrap_seq: u64,
     list_seq: u64,
     view_seq: HashMap<String, u64>,
+    /// Rex reports a tab change before session_view_changed supplies the revision to read.
+    /// Until the next view, even a matching pair of tab ids can be stale.
+    pending_tab_changes: HashSet<String>,
     /// Sessions attached on this control connection (via `session.bootstrap` or `session.attach`).
     attached: HashSet<String>,
     /// Each pane's reads asked for on this connection, by the selected session's reads or
@@ -1216,6 +1476,7 @@ impl ControlState {
 
     fn forget_session(&mut self, id: &str, blocks: impl IntoIterator<Item = String>) {
         self.view_seq.remove(id);
+        self.pending_tab_changes.remove(id);
         self.attached.remove(id);
         self.viewed.remove(id);
         self.urgent_views.retain(|s| s != id);
@@ -1496,8 +1757,8 @@ impl HostConnection {
     pub fn spawn(
         endpoint: String,
         preferred: Option<String>,
-        // A session to create on first connect: its label and how its first terminal starts.
-        create: Option<(String, SessionStart)>,
+        // A session to create on first connect, never again on a reconnect.
+        create: Option<NewSession>,
         block: Option<String>,
         visible: bool,
         // The terminal theme to declare; none declares nothing.
@@ -1517,7 +1778,7 @@ impl HostConnection {
     pub fn spawn_labeled(
         endpoint: String,
         preferred: Option<String>,
-        create: Option<(String, SessionStart)>,
+        create: Option<NewSession>,
         block: Option<String>,
         visible: bool,
         theme: Option<SetTheme>,
@@ -1532,7 +1793,7 @@ impl HostConnection {
     pub fn spawn_with_ssh_agent(
         endpoint: String,
         preferred: Option<String>,
-        create: Option<(String, SessionStart)>,
+        create: Option<NewSession>,
         block: Option<String>,
         visible: bool,
         theme: Option<SetTheme>,
@@ -1556,7 +1817,7 @@ impl HostConnection {
     pub fn spawn_with_prompts(
         endpoint: String,
         preferred: Option<String>,
-        create: Option<(String, SessionStart)>,
+        create: Option<NewSession>,
         block: Option<String>,
         visible: bool,
         theme: Option<SetTheme>,
@@ -1590,7 +1851,7 @@ impl HostConnection {
     pub fn spawn_with_max_revision(
         endpoint: String,
         preferred: Option<String>,
-        create: Option<(String, SessionStart)>,
+        create: Option<NewSession>,
         block: Option<String>,
         visible: bool,
         theme: Option<SetTheme>,
@@ -1733,6 +1994,12 @@ async fn attach_within(
         tokio::time::timeout(timeout, control.call_with_seq(session::Attach::new(id))).await??;
     state.view_seq.insert(id.into(), reply.seq);
     state.attached.insert(id.into());
+    shared
+        .model
+        .lock()
+        .expect("host model")
+        .attached
+        .insert(id.into());
     replace_view(shared, state, sweep, id, reply.value.view);
     Ok(())
 }
@@ -1758,6 +2025,14 @@ fn replace_view(
             let gone: Vec<_> = previous.difference(&current).cloned().collect();
             added = current.difference(&previous).cloned().collect();
             for block in gone {
+                // A window transferred to another session takes its blocks along: they
+                // left this view but are not closed, so keep what is known about them.
+                if m.views
+                    .iter()
+                    .any(|(other, view)| other != id && view_blocks(view).any(|b| b == block))
+                {
+                    continue;
+                }
                 // An undoable close removes the block from the view and ends its stream
                 // now, but does not deliver a control block_closed event while it is held.
                 // Reconcile drops the worker; clear these reads even for unstreamed blocks.
@@ -1766,6 +2041,7 @@ fn replace_view(
                 m.forget_block(&block);
             }
         }
+        state.pending_tab_changes.remove(id);
         apply_view_to_model(m, id, view);
         if !added.is_empty() {
             state
@@ -1856,6 +2132,12 @@ async fn refresh_background_within(
         tokio::time::timeout(timeout, control.call_with_seq(session::Attach::new(id))).await??;
     state.view_seq.insert(id.into(), reply.seq);
     state.attached.insert(id.into());
+    shared
+        .model
+        .lock()
+        .expect("host model")
+        .attached
+        .insert(id.into());
     replace_view(shared, state, sweep, id, reply.value.view);
     Ok(())
 }
@@ -1943,6 +2225,7 @@ async fn list_within(
             for block in &blocks {
                 m.forget_block(block);
             }
+            m.attached.remove(&id);
             removed.push((id, blocks));
         }
         if m.selected.as_ref().is_some_and(|id| !current.contains(id)) {
@@ -1961,7 +2244,7 @@ fn reconcile(
     shared: &Shared,
     sender: &flume::Sender<HostCommand>,
     workers: &mut HashMap<String, PaneWorker>,
-    attached: &HashSet<String>,
+    state: &ControlState,
     prune_hidden: bool,
 ) {
     let model = shared.model.lock().expect("host model").clone();
@@ -1991,11 +2274,14 @@ fn reconcile(
             m.terminals.remove(&id);
         });
     }
-    let mut visible = HashSet::new();
+    let mut wanted: HashMap<String, (&str, _, u64)> = HashMap::new();
     for (session_id, window) in model.visible_targets() {
-        if !model.visible_windows.is_empty() && !attached.contains(session_id) {
+        if !model.visible_windows.is_empty() && !state.attached.contains(session_id) {
             continue;
         }
+        // Per-session `view.revision` counters are independent across sessions; use the
+        // connection-wide `view_seq` reply sequence to compare freshness across sessions.
+        let view_seq = state.view_seq.get(session_id).copied().unwrap_or(0);
         for layer in &window.layers {
             for block in &layer.blocks {
                 let Some(id) = &block.block_id else {
@@ -2007,57 +2293,82 @@ fn reconcile(
                 if !crate::layout::block_visible(window, layer, id) {
                     continue;
                 }
-                visible.insert(id.clone());
-                if workers.contains_key(id) {
-                    continue;
+                // If two visible slots temporarily list a transferred block (destination fresh,
+                // source stale), process it once using the fresher `view_seq` (or the live
+                // worker's session on equal `view_seq`) so one pass never flaps or recreates twice.
+                let replace = match wanted.get(id) {
+                    None => true,
+                    Some((prev_session, _, prev_seq)) => {
+                        if view_seq != *prev_seq {
+                            view_seq > *prev_seq
+                        } else {
+                            workers.get(id).is_some_and(|w| {
+                                w.session == *session_id && w.session != *prev_session
+                            })
+                        }
+                    }
+                };
+                if replace {
+                    wanted.insert(id.clone(), (session_id, block, view_seq));
                 }
-                let state = Arc::new(Mutex::new(Model {
-                    rtt: model.rtt.clone(),
-                    status: "Restoring terminal…".into(),
-                    session: session_id.to_owned(),
-                    block: id.clone(),
-                    owner: block.owner.as_deref() == Some(&model.client_id),
-                    control_connected: model.connected,
-                    ..Default::default()
-                }));
-                let (wake, receiver) = flume::bounded(1);
-                let connection = Connection {
-                    model: state.clone(),
-                    commands: TerminalSender::new(
-                        sender.clone(),
-                        session_id.to_owned(),
-                        id.clone(),
-                    ),
-                    wake: receiver,
-                };
-                shared.update(|m| {
-                    m.terminals.insert(id.clone(), connection);
-                });
-                let pane = PaneShared {
-                    model: state,
-                    wake,
-                    host_wake: shared.wake.clone(),
-                };
-                let (commands, data_commands) = flume::unbounded();
-                let task = tokio::task::spawn_local(run_data(
-                    endpoint.to_owned(),
-                    session_id.to_owned(),
-                    id.clone(),
-                    sender.clone(),
-                    data_commands,
-                    pane,
-                ));
-                workers.insert(
-                    id.clone(),
-                    PaneWorker {
-                        session: session_id.to_owned(),
-                        commands,
-                        task,
-                        size: None,
-                    },
-                );
             }
         }
+    }
+    let visible: HashSet<String> = wanted.keys().cloned().collect();
+    for (id, (session_id, block, _)) in wanted {
+        match workers.get(&id) {
+            Some(worker) if worker.session == session_id => continue,
+            // The block's window moved here from another session: its worker and
+            // pane still address the old one, so start both again for this session.
+            Some(_) => {
+                workers.remove(&id);
+                shared.update(|m| {
+                    m.terminals.remove(&id);
+                });
+            }
+            None => {}
+        }
+        let state = Arc::new(Mutex::new(Model {
+            rtt: model.rtt.clone(),
+            status: "Restoring terminal…".into(),
+            session: session_id.to_owned(),
+            block: id.clone(),
+            owner: block.owner.as_deref() == Some(&model.client_id),
+            control_connected: model.connected,
+            ..Default::default()
+        }));
+        let (wake, receiver) = flume::bounded(1);
+        let connection = Connection {
+            model: state.clone(),
+            commands: TerminalSender::new(sender.clone(), session_id.to_owned(), id.clone()),
+            wake: receiver,
+        };
+        shared.update(|m| {
+            m.terminals.insert(id.clone(), connection);
+        });
+        let pane = PaneShared {
+            model: state,
+            wake,
+            host_wake: shared.wake.clone(),
+        };
+        let (commands, data_commands) = flume::unbounded();
+        let task = tokio::task::spawn_local(run_data(
+            endpoint.to_owned(),
+            session_id.to_owned(),
+            id.clone(),
+            sender.clone(),
+            data_commands,
+            pane,
+        ));
+        workers.insert(
+            id.clone(),
+            PaneWorker {
+                session: session_id.to_owned(),
+                commands,
+                task,
+                size: None,
+            },
+        );
     }
     for (id, worker) in workers.iter() {
         let _ = worker
@@ -2120,14 +2431,7 @@ fn apply_visibility(
     ports::reconcile_selected(shared, state);
     program_resume::reconcile_selected(shared, state);
     state.prune(&shared.model.lock().expect("host model"));
-    reconcile(
-        endpoint,
-        shared,
-        sender,
-        workers,
-        &state.attached,
-        prune_hidden,
-    );
+    reconcile(endpoint, shared, sender, workers, state, prune_hidden);
 }
 
 fn selected_visibility(visible: bool) -> Visible {
@@ -2252,6 +2556,7 @@ fn remove_session(
         if m.selected.as_deref() == Some(id) {
             m.selected = None;
         }
+        m.attached.remove(id);
     });
     sweep.cancel_session(id);
     state.forget_session(id, forgotten);
@@ -2282,6 +2587,12 @@ fn apply_bootstrap(
             .view_seq
             .insert(attached.session.session_id.clone(), reply.seq);
         state.attached.insert(attached.session.session_id.clone());
+        shared
+            .model
+            .lock()
+            .expect("host model")
+            .attached
+            .insert(attached.session.session_id.clone());
         apply_view(shared, &attached.session.session_id, attached.view);
     }
     state.add_tickets(boot.data_tickets, started);
@@ -2364,7 +2675,7 @@ async fn handle_event(
         return Ok(());
     }
     if event.name == "tailscale_status_changed" {
-        server_reads.reread_status(control).await?;
+        tailscale_changed(control, shared, server_reads).await?;
         return Ok(());
     }
     if event.name == "event_dropped" && event.payload["session_id"].as_str().is_none() {
@@ -2387,7 +2698,7 @@ async fn handle_event(
                 return Ok(());
             }
             Some("tailscale_status_changed") => {
-                server_reads.reread_status(control).await?;
+                tailscale_changed(control, shared, server_reads).await?;
                 return Ok(());
             }
             _ => {}
@@ -2539,6 +2850,13 @@ async fn handle_event(
                         s.label = label.into();
                     }
                 });
+            }
+        }
+        "active_window_changed" | "window_closed" | "window_created" => {
+            if let Some(id) = event.session_id
+                && state.attached.contains(&id)
+            {
+                state.pending_tab_changes.insert(id);
             }
         }
         "session_view_changed" => {
@@ -2707,7 +3025,7 @@ async fn handle_event(
 struct Startup {
     label: String,
     preferred: Option<String>,
-    create: Option<(String, SessionStart)>,
+    create: Option<NewSession>,
     block: Option<String>,
     theme: Option<SetTheme>,
     ssh_auth_sock: Option<PathBuf>,
@@ -2820,8 +3138,13 @@ async fn run_host(
                 if m.server_stop_result.as_deref() == Some(STOP_ACCEPTED) {
                     m.server_stop_result = None;
                 }
+                // A Tailscale change belongs to its connection; the status read anew shows
+                // where the last one left things.
+                m.tailscale_in_flight = false;
+                m.tailscale_result = None;
                 m.views.clear();
                 m.background_views.clear();
+                m.attached.clear();
                 // Reports made while disconnected were missed; the per-connection pass refills them.
                 m.activity.clear();
                 m.status_read.clear();
@@ -2845,6 +3168,15 @@ async fn run_host(
             let mut state = ControlState { prompts_enabled, ..Default::default() };
             let mut sweep = status_sweep::Reader::default();
             let mut downloads = downloads::Downloads::default();
+            #[cfg(test)]
+            let mut tailscale_change = shared
+                .model
+                .lock()
+                .expect("host model")
+                .tailscale_timeout
+                .map_or_else(tailscale::Writer::default, tailscale::Writer::with_timeout);
+            #[cfg(not(test))]
+            let mut tailscale_change = tailscale::Writer::default();
             let mut inputs = input::Queue::new(shared.model.lock().expect("host model").rtt.clone());
             let mut busy_since = Some(Instant::now());
             let bundle_tickets = control.welcome().api_revision >= BOOTSTRAP_DATA_TICKETS_MIN_API_REVISION;
@@ -2870,10 +3202,10 @@ async fn run_host(
             };
             if inputs.rtt.enabled() { inputs.rtt.record(started.elapsed()); }
             apply_bootstrap(shared, &mut state, reply, started);
-            if let Some((label, start)) = create.take() {
+            if let Some(new) = create.take() {
                 // Take before calling: an uncertain response must never create twice.
-                let layout = start.layout(new_block_theme(shared, theme.as_ref()));
-                let created = request(&mut control, "session.create", json!({"label":label,"initial_windows":[{"layout":layout}]})).await?;
+                let params = new.params(new_block_theme(shared, theme.as_ref()));
+                let created = request(&mut control, "session.create", params).await?;
                 preferred = created["session_id"].as_str().map(str::to_owned);
                 list(&mut control, shared, &mut state, &mut sweep).await?;
             }
@@ -2932,18 +3264,15 @@ async fn run_host(
             state.prune(&shared.model.lock().expect("host model"));
             shared.update(|m| m.ssh_problem = None);
             shared.status("Connected", true);
-            reconcile(&endpoint, shared, &sender, &mut workers, &state.attached, false);
-            for (block, worker) in &workers {
-                if let Some((cols, rows, w, h)) = worker.size {
-                    resize(&mut control, &worker.session, block, cols, rows, w, h).await?;
-                }
-            }
-            reconcile(&endpoint, shared, &sender, &mut workers, &state.attached, false);
+            reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
+            replay_sizes(&mut control, shared, &mut workers).await?;
+            reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
             declare_themes(&mut control, shared, &mut state, &workers, theme.as_ref(), &mut deferred_events).await?;
             query_activity(&mut control, shared, &mut state, &mut deferred_events).await?;
             // Restore terminal sizes and state before a best-effort keymap can wait.
             if let Some(declaration) = &keymap { keymap::refresh(&mut control, shared, declaration).await; }
-            server_reads.start(&mut control).await?;
+            let stale = shared.model.lock().expect("host model").server_info.tailscale_stale;
+            server_reads.start(&mut control, stale).await?;
             hosts_reads.start(&mut control).await?;
             // The last connection's listing can no longer be answered.
             directory_reads.abandon(shared, directory::Failure::Disconnected);
@@ -2957,6 +3286,9 @@ async fn run_host(
             let mut metadata_due = false;
             loop {
                 let exclusive = state.actions.exclusive();
+                if !exclusive && tailscale_change.reread_due() {
+                    tailscale_change.reread(&mut control, &mut server_reads).await?;
+                }
                 if metadata_due && !exclusive && inputs.in_flight() == 0 {
                     declare_themes(&mut control, shared, &mut state, &workers, theme.as_ref(), &mut deferred_events).await?;
                     query_activity(&mut control, shared, &mut state, &mut deferred_events).await?;
@@ -2988,7 +3320,7 @@ async fn run_host(
                         )
                         .await?;
                         state.prune(&shared.model.lock().expect("host model"));
-                        reconcile(&endpoint, shared, &sender, &mut workers, &state.attached, false);
+                        reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
                         metadata_due = true;
                         continue;
                     }
@@ -3018,7 +3350,7 @@ async fn run_host(
                                 });
                                 ports::reconcile_selected(shared, &mut state);
                                 program_resume::reconcile_selected(shared, &mut state);
-                                reconcile(&endpoint, shared, &sender, &mut workers, &state.attached, false);
+                                reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
                                 metadata_due = true;
                             }
                             Err(error) if matches!(error.downcast_ref::<rexrs::Error>(), Some(rexrs::Error::Api(_))) => {
@@ -3087,7 +3419,7 @@ async fn run_host(
                                 match refresh_for_event(&mut control, shared, &mut state, &mut sweep, &session).await {
                                     Ok(()) => {
                                         adopt_server_tab(shared, &session, before.as_deref(), None);
-                                        reconcile(&endpoint, shared, &sender, &mut workers, &state.attached, false);
+                                        reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
                                         metadata_due = true;
                                         Ok(())
                                     }
@@ -3169,6 +3501,11 @@ async fn run_host(
                         state.resume_reads.pump(&mut control, shared).await?;
                     }
                     reply = server_reads.finished(), if !exclusive && server_reads.in_flight() => server_info::record(shared, reply),
+                    // Settled even under an exclusive action, so its deadline holds; the
+                    // status read waits for the control connection.
+                    finished = tailscale_change.finished(), if tailscale_change.in_flight() => {
+                        tailscale_change.settle(shared, finished);
+                    }
                     reply = hosts_reads.finished(), if !exclusive && hosts_reads.in_flight() => hosts::record(shared, reply),
                     _ = directory_reads.finished(shared), if !exclusive && directory_reads.in_flight() => {}
                     answer = state.text_reads.finished(), if !exclusive && state.text_reads.in_flight() > 0 => {
@@ -3257,7 +3594,7 @@ async fn run_host(
                         )
                         .await?;
                         state.prune(&shared.model.lock().expect("host model"));
-                        reconcile(&endpoint, shared, &sender, &mut workers, &state.attached, false);
+                        reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
                         metadata_due = true;
                     }
                     error = crate::ssh::closed(&mut tunnel) => return Err(error),
@@ -3475,6 +3812,10 @@ async fn run_host(
                             }
                             continue;
                         }
+                        if let HostCommand::Tailscale { epoch, action } = command {
+                            tailscale_change.start(&mut control, shared, epoch, action).await?;
+                            continue;
+                        }
                         if let HostCommand::ResizeLayer {
                             epoch,
                             session,
@@ -3533,7 +3874,7 @@ async fn run_host(
                                 }
                             }
                             state.prune(&shared.model.lock().expect("host model"));
-                            reconcile(&endpoint, shared, &sender, &mut workers, &state.attached, false);
+                            reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
                             metadata_due = true;
                             continue;
                         }
@@ -3576,7 +3917,8 @@ async fn run_host(
                         }
                         if let HostCommand::Identify = command {
                             server_reads.want();
-                            server_reads.start(&mut control).await?;
+                            let stale = shared.model.lock().expect("host model").server_info.tailscale_stale;
+                            server_reads.start(&mut control, stale).await?;
                             continue;
                         }
                         if let HostCommand::WatchSharedHosts = command {
@@ -3715,7 +4057,7 @@ async fn run_host(
                                 ports::reconcile_selected(shared, &mut state);
                                 program_resume::reconcile_selected(shared, &mut state);
                                 state.prune(&shared.model.lock().expect("host model"));
-                                reconcile(&endpoint, shared, &sender, &mut workers, &state.attached, false);
+                                reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
                                 metadata_due = true;
                             }
                         }
@@ -3724,6 +4066,7 @@ async fn run_host(
             }
         }.await;
         tunnel = None;
+        tailscale::connection_lost(shared);
         if matches!(result, Ok(true)) {
             deferred_commands.clear();
             shared.update(|m| {
@@ -3851,18 +4194,17 @@ async fn run_host(
                 HostCommand::Ticket { reply, .. } => {
                     let _ = reply.send(Err("Host is reconnecting".into()));
                 }
-                HostCommand::Terminal { block, command: Command::Selection(input), .. } if in_backoff => {
-                    if let Some(worker) = workers.get(&block) {
-                        let _ = worker.commands.send(DataCommand::Selection(input));
+                HostCommand::Terminal { session, block, command } => {
+                    if !dispatch_disconnected_terminal(&mut workers, &session, &block, command, in_backoff)
+                        && in_backoff
+                    {
+                        shared.update(|m| {
+                            m.notice = Some(
+                                "Action not sent while disconnected. Try it again after reconnecting.".into(),
+                            );
+                        });
                     }
                 }
-                HostCommand::Terminal { block, command, .. } if in_backoff && matches!(command.untracked(), Command::Resize(..)) => {
-                    if let (Some(worker),Command::Resize(a,b,c,d)) = (workers.get_mut(&block),command.untracked()) {
-                        worker.size = Some((*a,*b,*c,*d));
-                    }
-                }
-                HostCommand::Terminal { block, command, .. }
-                    if forward_search(&workers, &block, &command) => {}
                 HostCommand::ListDir(request) => {
                     directory::finish(shared, &request, Err(directory::Failure::Disconnected))
                 }
@@ -3878,6 +4220,7 @@ async fn run_host(
                     );
                     m.server_stop_result = m.notice.clone();
                 }),
+                HostCommand::Tailscale { .. } => tailscale::reject(shared, in_backoff),
                 HostCommand::ResizeLayer { .. } => shared.update(|m| {
                     m.notice = Some(crate::layers::Blocked::NotConnected.sentence());
                 }),
@@ -3916,6 +4259,19 @@ async fn run_host(
     }
 }
 
+/// Rex says its Tailscale status changed: treat the cached Tailscale status as out of date
+/// for changes that depend on it until a status read answers, and read it again now, or
+/// once the reads start on this connection.
+async fn tailscale_changed(
+    control: &mut Client,
+    shared: &Shared,
+    server_reads: &mut server_info::Reader,
+) -> Result<()> {
+    shared.update(|m| m.server_info.tailscale_stale = true);
+    server_reads.reread_status(control).await?;
+    Ok(())
+}
+
 fn reject_navigation(shared: &Shared, id: u64) {
     shared.update(|m| {
         m.navigation_result = Some((id, false));
@@ -3924,11 +4280,45 @@ fn reject_navigation(shared: &Shared, id: u64) {
     });
 }
 
+/// Local terminal commands handled while control is disconnected or in reconnect backoff.
+/// Every dispatch requires the worker to still belong to `session`, so queued commands
+/// addressed to a pre-transfer session never touch a rebound worker.
+/// Returns `true` when the command was handled (including stale-session drops for these
+/// local commands), `false` for server-bound terminal commands that need control.
+fn dispatch_disconnected_terminal(
+    workers: &mut HashMap<String, PaneWorker>,
+    session: &str,
+    block: &str,
+    command: Command,
+    in_backoff: bool,
+) -> bool {
+    if in_backoff {
+        if let Command::Selection(input) = command {
+            if let Some(worker) = workers.get(block).filter(|w| w.session == session) {
+                let _ = worker.commands.send(DataCommand::Selection(input));
+            }
+            return true;
+        }
+        if let Command::Resize(a, b, c, d) = command.untracked() {
+            if let Some(worker) = workers.get_mut(block).filter(|w| w.session == session) {
+                worker.size = Some((*a, *b, *c, *d));
+            }
+            return true;
+        }
+    }
+    forward_search(workers, session, block, &command)
+}
+
 /// Search and prompt navigation run on the pane's own terminal, so they need no server.
 /// Cursor defaults are local drawing policy too. All reach the pane's worker even while
 /// the host reconnects.
 /// False for any other command.
-fn forward_search(workers: &HashMap<String, PaneWorker>, block: &str, command: &Command) -> bool {
+fn forward_search(
+    workers: &HashMap<String, PaneWorker>,
+    session: &str,
+    block: &str,
+    command: &Command,
+) -> bool {
     let command = match command {
         Command::Search(needle) => DataCommand::Search(needle.clone()),
         Command::SearchStep(older) => DataCommand::SearchStep(*older),
@@ -3937,7 +4327,7 @@ fn forward_search(workers: &HashMap<String, PaneWorker>, block: &str, command: &
         Command::CopyMode(input) => DataCommand::CopyMode(*input),
         _ => return false,
     };
-    if let Some(worker) = workers.get(block) {
+    if let Some(worker) = workers.get(block).filter(|w| w.session == session) {
         let _ = worker.commands.send(command);
     }
     true
@@ -4035,6 +4425,37 @@ async fn after_request(
         }
     }
     Ok(())
+}
+
+/// Refresh a cached `TransferWindow` destination before the source so moved blocks stay present
+/// in a cached view across the source's `replace_view`. Uses `session.attach` when already
+/// attached (preserving focus history) and read-only `session.view` otherwise, including when
+/// the destination is an unattached visible workspace slot that `refresh_for_event` would skip.
+async fn refresh_transfer_destination(
+    control: &mut Client,
+    shared: &Shared,
+    workers: &mut HashMap<String, PaneWorker>,
+    state: &mut ControlState,
+    sweep: &mut status_sweep::Reader,
+    id: &str,
+) -> Result<()> {
+    let result = if state.attached.contains(id) {
+        refresh_background(control, shared, state, sweep, id).await
+    } else {
+        refresh(control, shared, state, sweep, id).await
+    };
+    match result {
+        Err(error)
+            if matches!(
+                error.downcast_ref::<rexrs::Error>(),
+                Some(rexrs::Error::Api(rexrs::ApiError::SessionNotFound { .. }))
+            ) =>
+        {
+            remove_session(shared, workers, state, sweep, id);
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 /// Requests that act on the session's active tab as the server knows it. The server is told
@@ -4332,9 +4753,10 @@ fn is_mouse_motion(payload: &Value) -> bool {
     payload["action"].as_str() == Some("motion")
 }
 
-/// Collapse consecutive queued `Resize` or identical-button/mods `Mouse(motion)` events for the
-/// same pane so a slow link never replays stale intermediate drag/resize states. Never reorders
-/// across any other command.
+/// Collapse queued `Resize` or identical-button/mods `Mouse(motion)` events for the same pane so
+/// a slow link never replays stale intermediate drag/resize states. Other panes' terminal
+/// commands are skipped in place, so split panes resizing together still collapse. Never
+/// reorders across a non-terminal command or any other command for the same pane.
 fn coalesce_terminal_command(
     session: &str,
     block: &str,
@@ -4347,23 +4769,27 @@ fn coalesce_terminal_command(
     if !coalescable {
         return;
     }
+    // Ready commands are pulled only as the scan reaches them, so nothing past a barrier
+    // leaves `incoming`.
+    let mut index = 0;
     loop {
-        if deferred.is_empty() {
+        if index == deferred.len() {
             let Ok(next) = incoming.try_recv() else {
                 break;
             };
             deferred.push_back(next);
         }
-        let Some(HostCommand::Terminal {
+        let HostCommand::Terminal {
             session: next_session,
             block: next_block,
             command: next,
-        }) = deferred.front()
+        } = &deferred[index]
         else {
             break;
         };
         if next_session != session || next_block != block {
-            break;
+            index += 1;
+            continue;
         }
         let matches_next = match (command.untracked(), next.untracked()) {
             // Keep the last receipt when collapsing tracked resizes. Do not drop a receipt
@@ -4381,7 +4807,7 @@ fn coalesce_terminal_command(
         if !matches_next {
             break;
         }
-        if let Some(HostCommand::Terminal { command: newer, .. }) = deferred.pop_front() {
+        if let Some(HostCommand::Terminal { command: newer, .. }) = deferred.remove(index) {
             *command = newer;
         }
     }
@@ -4439,24 +4865,41 @@ async fn handle_command(
             session, window, ..
         } => {
             state.attach_restored_selection = false;
-            let selected = shared.model.lock().expect("host model").selected.clone();
             let api19 = control.welcome().api_revision >= FOCUS_HISTORY_MIN_API_REVISION;
-            if selected.as_ref() != Some(&session) {
-                if !(api19 && state.attached.contains(&session)) {
-                    attach(control, shared, state, sweep, &session).await?;
-                }
-                if window.is_none() {
-                    reselect(control, shared, state, sweep, &session, api19).await?;
-                }
+            let attached = state.attached.contains(&session);
+            let switching =
+                shared.model.lock().expect("host model").selected.as_ref() != Some(&session);
+            let needs_attach = switching && !(api19 && attached);
+            if needs_attach {
+                attach(control, shared, state, sweep, &session).await?;
             }
             if let Some(window) = &window {
-                request(
+                // Another client may have created and focused a tab or session before
+                // its event reaches us. Always confirm the named tab and record the visit.
+                let cached_revision =
+                    if attached && !needs_attach && !state.pending_tab_changes.contains(&session) {
+                        shared
+                            .model
+                            .lock()
+                            .expect("host model")
+                            .synced_tab_view(&session, window)
+                            .map(|view| view.revision)
+                    } else {
+                        None
+                    };
+                let reply = request(
                     control,
                     "session.focus_window",
                     json!({"session_id":session,"window_id":window}),
                 )
                 .await?;
-                refresh(control, shared, state, sweep, &session).await?;
+                if cached_revision
+                    .is_none_or(|revision| reply["revision"].as_u64() != Some(revision))
+                {
+                    refresh(control, shared, state, sweep, &session).await?;
+                }
+            } else if switching {
+                reselect(control, shared, state, sweep, &session, api19).await?;
             }
             shared.update(|m| {
                 m.background_views.remove(&session);
@@ -4506,14 +4949,16 @@ async fn handle_command(
             let selected = shared.model.lock().expect("host model").selected.clone();
             after_request(control, shared, workers, state, sweep, selected.as_deref()).await?;
         }
-        HostCommand::CreateSession { label, start } => {
+        HostCommand::CreateSession { label, shell, cwd } => {
             state.attach_restored_selection = false;
-            let layout = start.layout(new_block_theme(shared, theme.as_ref()));
-            let mut payload =
-                json!({"initial_windows":[{"window_label":DEFAULT_TAB_LABEL,"layout":layout}]});
-            if let Some(label) = label.filter(|l| !l.trim().is_empty()) {
-                payload["label"] = json!(label);
-            }
+            let new = NewSession {
+                label: label.filter(|l| !l.trim().is_empty()),
+                tab_label: Some(DEFAULT_TAB_LABEL.into()),
+                shell,
+                cwd,
+                ..Default::default()
+            };
+            let payload = new.params(new_block_theme(shared, theme.as_ref()));
             let created = request(control, "session.create", payload).await?;
             let id = created["session_id"].as_str().context("new session ID")?;
             list(control, shared, state, sweep).await?;
@@ -4598,13 +5043,18 @@ async fn handle_command(
                     kind,
                     mut payload,
                     epoch,
+                    undo_for_secs,
                 } => {
                     if epoch.is_some_and(|epoch| {
                         epoch != shared.model.lock().expect("host model").connection_epoch
                     }) {
                         return Ok(CommandEffect::None);
                     }
-                    mark_close_undoable(control.welcome().api_revision, &mut payload);
+                    mark_close_undoable(
+                        control.welcome().api_revision,
+                        undo_for_secs,
+                        &mut payload,
+                    );
                     (std::borrow::Cow::Borrowed(kind.method()), payload)
                 }
                 HostCommand::Request { method, payload } => {
@@ -4629,6 +5079,12 @@ async fn handle_command(
                 state.attach_restored_selection = false;
                 if let Some(detached) = session_id.as_deref() {
                     state.attached.remove(detached);
+                    shared
+                        .model
+                        .lock()
+                        .expect("host model")
+                        .attached
+                        .remove(detached);
                 }
                 None
             } else {
@@ -4701,7 +5157,7 @@ async fn handle_command(
             block,
             command,
         } => {
-            let Some(worker) = workers.get_mut(&block) else {
+            let Some(worker) = workers.get_mut(&block).filter(|w| w.session == session) else {
                 return Ok(CommandEffect::None);
             };
             let (command, receipt) = match command {
@@ -4858,6 +5314,7 @@ async fn handle_command(
         | HostCommand::SshAgent { .. }
         | HostCommand::Shutdown
         | HostCommand::StopServer { .. }
+        | HostCommand::Tailscale { .. }
         | HostCommand::ResizeLayer { .. }
         | HostCommand::PrefetchViews(_)
         | HostCommand::FetchView { .. }
@@ -4902,12 +5359,9 @@ async fn layout_drop(
         shared.update(|m| m.notice = None);
         return list(control, shared, state, sweep).await;
     }
-    after_request(control, shared, workers, state, sweep, session.as_deref()).await?;
-    if let (Some(session), Some(before)) = (&session, &before) {
-        adopt_server_tab(shared, session, before.as_deref(), None);
-    }
-    // The destination need not be attached. Refresh it if this client lists its tabs already;
-    // otherwise normal view loading will see the transfer.
+    // On a cross-session transfer, refresh a cached destination before the source so the
+    // destination's view already lists the moved blocks when `replace_view` drops them from
+    // the source, keeping their cached metadata intact.
     if let LayoutDrop::TransferWindow(p) = &operation {
         let cached = shared
             .model
@@ -4916,16 +5370,13 @@ async fn layout_drop(
             .views
             .contains_key(&p.to_session_id);
         if cached {
-            after_request(
-                control,
-                shared,
-                workers,
-                state,
-                sweep,
-                Some(&p.to_session_id),
-            )
-            .await?;
+            refresh_transfer_destination(control, shared, workers, state, sweep, &p.to_session_id)
+                .await?;
         }
+    }
+    after_request(control, shared, workers, state, sweep, session.as_deref()).await?;
+    if let (Some(session), Some(before)) = (&session, &before) {
+        adopt_server_tab(shared, session, before.as_deref(), None);
     }
     Ok(())
 }
@@ -4936,6 +5387,43 @@ fn new_block_theme<'a>(shared: &Shared, theme: Option<&'a SetTheme>) -> Option<&
     let theme = theme.filter(|_| !m.themes_unsupported);
     m.theme_declared |= theme.is_some();
     theme
+}
+
+/// Send each pane's last size again after reconnecting, only where this client still owns the
+/// block, as a pane only resizes while it is the owner. A block that closed or changed owner
+/// while disconnected is refused by the server: its size is forgotten and the rest go on. Only
+/// a transport failure ends the connection.
+async fn replay_sizes(
+    control: &mut Client,
+    shared: &Shared,
+    workers: &mut HashMap<String, PaneWorker>,
+) -> Result<()> {
+    for (block, worker) in workers.iter_mut() {
+        let Some((cols, rows, w, h)) = worker.size else {
+            continue;
+        };
+        if !shared
+            .model
+            .lock()
+            .expect("host model")
+            .owns(&worker.session, block)
+        {
+            continue;
+        }
+        match resize(control, &worker.session, block, cols, rows, w, h).await {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<rexrs::Error>(),
+                    Some(rexrs::Error::Api(_))
+                ) =>
+            {
+                worker.size = None;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 async fn resize(
@@ -5143,7 +5631,15 @@ async fn run_data(
                                 }
                             }
                         },
-                        Ok(DataCommand::Visible(value)) => { if value && !visible { dirty = true; } else if !value && let Some(terminal) = &stream.terminal { selection.stop(terminal)?; } visible = value; }
+                        Ok(DataCommand::Visible(value)) => {
+                            if value && !visible {
+                                dirty = true;
+                                due = true;
+                            } else if !value && let Some(terminal) = &stream.terminal {
+                                selection.stop(terminal)?;
+                            }
+                            visible = value;
+                        }
                         Ok(DataCommand::Scroll(delta)) => if let Some(terminal) = &mut stream.terminal {
                             prompt_anchor = false;
                             pending_copy_search = None;

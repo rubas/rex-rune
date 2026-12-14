@@ -1,6 +1,7 @@
 //! Block backgrounds, line fills, span/link decorations, highlights, and inline pill icons/images
 //! for [`Runtime::frame_snapshot`].
 
+use super::{RunDeco, emit_layout_runs};
 use super::super::*;
 use super::super::super::*;
 
@@ -12,6 +13,140 @@ fn inline_fit_rect(at: [f32; 2], drawn: [f32; 2], size: [f32; 2]) -> [f32; 4] {
     let k = (drawn[0] / w).min(drawn[1] / h);
     let (dw, dh) = (w * k, h * k);
     [at[0] + (drawn[0] - dw) * 0.5, at[1] + (drawn[1] - dh) * 0.5, dw, dh]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_snapshot_inline_icon(
+    rec: &mut SnapshotRecorder,
+    element_index: Option<usize>,
+    icon: &'static crate::text::Icon,
+    kind: crate::text::IconKind,
+    rect_px: [f32; 4],
+    fg: Color,
+    icon_o: f32,
+    inv_s: f32,
+) {
+    let tint = (kind != crate::text::IconKind::Color).then(|| scale_color_alpha(fg, icon_o));
+    let wrap_a = tint.is_none() && icon_o < 0.9999;
+    if wrap_a {
+        rec.push(PaintCommand::PushOpacityGroup(icon_o.clamp(0.0, 1.0)));
+    }
+    rec.push(PaintCommand::Icon {
+        element_index,
+        rect: xywh_pt(rect_px, inv_s),
+        name: std::borrow::Cow::Borrowed(icon.name),
+        svg: std::borrow::Cow::Borrowed(icon.body),
+        view_box: icon_view_box(icon),
+        tint,
+        rotation: 0.0,
+    });
+    if wrap_a {
+        rec.push(PaintCommand::Pop);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_snapshot_inline_image(
+    rec: &mut SnapshotRecorder,
+    element_index: Option<usize>,
+    pixels: &crate::pixels::Pixels,
+    at: [f32; 2],
+    drawn: [f32; 2],
+    o: f32,
+    inv_s: f32,
+    shown: [f32; 2],
+    shown_x: [f32; 2],
+) {
+    let (w, h) = pixels.size();
+    let rect = inline_fit_rect(at, drawn, [w as f32, h as f32]);
+    let vis = shown_x[1] > shown_x[0] && shown[1] > shown[0]
+        && rect[2] > 0.0 && rect[3] > 0.0
+        && rect[0] + rect[2] > shown_x[0] && rect[0] < shown_x[1]
+        && rect[1] + rect[3] > shown[0] && rect[1] < shown[1];
+    if o <= 0.0005 {
+        return;
+    }
+    if vis && let Some((size_px, rgba8)) = pixels_to_rgba_arc(pixels) {
+        let wrap_a = o < 0.9999;
+        if wrap_a { rec.push(PaintCommand::PushOpacityGroup(o.clamp(0.0, 1.0))); }
+        rec.push(PaintCommand::Image {
+            element_index,
+            rect: xywh_pt(rect, inv_s),
+            size_px,
+            rgba8,
+            crop: [0.0, 0.0, 1.0, 1.0],
+            tint: None,
+        });
+        if wrap_a { rec.push(PaintCommand::Pop); }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_marker_run(
+    text: &mut crate::text::TextSystem,
+    rec: &mut SnapshotRecorder,
+    label: &str,
+    style: crate::TextStyle,
+    fallback_family: &Arc<str>,
+    color: Color,
+    o: f32,
+    s: f32,
+    inv_s: f32,
+    tk: f32,
+    glide: [f32; 2],
+    clip: [f32; 4],
+    element_index: Option<usize>,
+    key: &Option<Arc<str>>,
+    line_index: usize,
+    origin_x_for_width: impl FnOnce(f32) -> f32,
+    baseline_y: f32,
+) {
+    if scale_color_alpha(color, o).a <= 0.0005 {
+        return;
+    }
+    let layout = text.layout_rich(label, &[], style, s, None);
+    let w = layout.full_width();
+    let base = layout
+        .lines()
+        .next()
+        .map_or(style.size * 0.8 * s, |l| l.metrics().baseline);
+    let mx = origin_x_for_width(w);
+    let my = baseline_y - base * tk;
+    let m_origin = if tk == 1.0 { [mx.round(), my.round()] } else { [mx, my] };
+    let run_origin = [m_origin[0] + glide[0], m_origin[1] + glide[1]];
+    let display: Arc<str> = Arc::from(label);
+    let family = crate::text::resolved_family_of(&TextLayout::Single(layout.clone()))
+        .map(Arc::<str>::from)
+        .unwrap_or_else(|| fallback_family.clone());
+    let identity = |_: usize, c: Option<Color>| c;
+    let no_deco = |_: usize, _: bool| RunDeco::default();
+    let no_link = |_: usize| None;
+    emit_layout_runs(
+        rec,
+        &layout,
+        0..layout.len(),
+        line_index,
+        run_origin,
+        tk,
+        inv_s,
+        clip,
+        element_index,
+        key,
+        &display,
+        None,
+        style,
+        &family,
+        &family,
+        &[],
+        color,
+        o,
+        false,
+        false,
+        true,
+        &identity,
+        &no_deco,
+        &no_link,
+    );
 }
 
 impl RuntimeCore {
@@ -28,99 +163,359 @@ impl RuntimeCore {
         inv_s: f32,
         tk: f32,
         o: f32,
+        text_color: Color,
         clip: [f32; 4],
     ) {
-        let (Some(spec), Some(laid)) = (&self.tree.nodes[i].text(), &self.tree.nodes[i].text_layout()) else {
-            return;
+        let (has_blocks, has_line_fills, spec_style, rich_style, code_style) = {
+            let Some(spec) = self.tree.nodes[i].text() else { return };
+            if self.tree.nodes[i].text_layout().is_none() {
+                return;
+            }
+            let has_blocks = spec.cold.blocks.iter().any(|&b| b != crate::edit::Block::Paragraph);
+            let has_line_fills = !spec.cold.line_fills.is_empty();
+            if !has_blocks && !has_line_fills {
+                return;
+            }
+            (has_blocks, has_line_fills, spec.style, spec.rich_style(), spec.cold.code_block_style)
         };
-        let flow = laid.view();
-        let has_blocks = spec.cold.blocks.iter().any(|&b| b != crate::edit::Block::Paragraph);
-        let has_line_fills = !spec.cold.line_fills.is_empty();
-        if !has_blocks && !has_line_fills {
+        if !self.paint.is_snapshot() {
             return;
         }
-        let elided = self.tree.nodes[i].elided;
-        let Some(rec) = self.paint.fast.snapshot.as_deref_mut() else { return };
         if has_blocks {
-            use crate::edit::Block;
-            let box_w = (x1 - x0).max(flow.full_width() * tk).max(40.0 * s * tk);
-            let code_style = spec.cold.code_block_style;
-            let mut para_idx = 0usize;
-            let mut code_run: Option<(f32, f32)> = None;
-            let mut quote_run: Option<(f32, f32)> = None;
-            let mut had_markers = false;
-            let flush_code = |rec: &mut SnapshotRecorder, run: &mut Option<(f32, f32)>| {
-                if let Some((top, bot)) = run.take() {
-                    let pad_y = code_style.layout().paint_pad_y_px(s, tk);
-                    let r_px = [x0 + glide[0], top - pad_y + glide[1], box_w, (bot - top) + 2.0 * pad_y];
-                    let c = scale_color_alpha(spec.rich_style().code_block_bg, o);
+            use crate::edit::{Block, MAX_LIST_LEVEL};
+            type CodeGutterRun = (f32, f32, usize, Vec<(f32, usize, u32)>);
+            let mut code_gutter_runs: Vec<CodeGutterRun> = Vec::new();
+            let mut markers: Vec<(f32, f32, usize, Block, u32)> = Vec::new();
+            {
+                let (Some(spec), Some(laid)) =
+                    (&self.tree.nodes[i].text(), &self.tree.nodes[i].text_layout())
+                else {
+                    return;
+                };
+                let flow = laid.view();
+                let Some(rec) = self.paint.fast.snapshot.as_deref_mut() else { return };
+                let line_h_default = spec_style.line_px() * s * tk;
+                let box_w = (x1 - x0).max(flow.full_width() * tk).max(40.0 * s * tk);
+                let mut para_idx = 0usize;
+                let mut first_line_of_para = true;
+                let mut list_counts = [0u32; (MAX_LIST_LEVEL as usize) + 1];
+                let mut code_run: Option<CodeGutterRun> = None;
+                let mut quote_run: Option<(f32, f32)> = None;
+                let mut flush_code = |rec: &mut SnapshotRecorder, run: &mut Option<CodeGutterRun>| {
+                    if let Some((top, bot, para_count, nums)) = run.take() {
+                        let pad_y = code_style.layout().paint_pad_y_px(s, tk);
+                        let bg_top = top - pad_y;
+                        let bg_h = (bot - top) + 2.0 * pad_y;
+                        let r_px = [x0 + glide[0], bg_top + glide[1], box_w, bg_h];
+                        let c = scale_color_alpha(rich_style.code_block_bg, o);
+                        if c.a > 0.0005 && r_px[2] > 0.0 && r_px[3] > 0.0 {
+                            rec.push(PaintCommand::Fill {
+                                element_index: Some(i),
+                                key: key.clone(),
+                                role: "block_background",
+                                shape: rounded_box_pt(r_px, [6.0 * s * tk; 4], inv_s),
+                                color: c,
+                                text_line_index: None,
+                                decoration_style: None,
+                            });
+                        }
+                        if code_style.has_line_numbers() {
+                            code_gutter_runs.push((bg_top, bg_h, para_count, nums));
+                        }
+                    }
+                };
+                let flush_quote = |rec: &mut SnapshotRecorder, run: &mut Option<(f32, f32)>| {
+                    if let Some((top, bot)) = run.take() {
+                        let bar_w = if tk == 1.0 { (3.0 * s).round().max(2.0) } else { (3.0 * s * tk).max(2.0 * tk) };
+                        let bar_x = if tk == 1.0 { (origin[0] + 2.0 * s).round() } else { origin[0] + 2.0 * s * tk } + glide[0];
+                        let inset_y = if tk == 1.0 { (2.0 * s).round() } else { 2.0 * s * tk };
+                        let r_px = [bar_x, top + inset_y + glide[1], bar_w, (bot - top - 2.0 * inset_y).max(4.0 * s * tk)];
+                        let c = scale_color_alpha(rich_style.quote_bar, o);
+                        if c.a > 0.0005 && r_px[2] > 0.0 && r_px[3] > 0.0 {
+                            rec.push(PaintCommand::Fill {
+                                element_index: Some(i),
+                                key: key.clone(),
+                                role: "block_background",
+                                shape: rounded_box_pt(r_px, [bar_w * 0.5; 4], inv_s),
+                                color: c,
+                                text_line_index: None,
+                                decoration_style: None,
+                            });
+                        }
+                    }
+                };
+                let emit_rule = |rec: &mut SnapshotRecorder, top: f32, bot: f32| {
+                    let rule_h = if tk == 1.0 { (1.0 * s).round().max(1.0) } else { (1.0 * s * tk).max(1.0 * tk) };
+                    let mid_y = (top + bot) * 0.5 - rule_h * 0.5;
+                    let ry = if tk == 1.0 { mid_y.round() } else { mid_y };
+                    let r_px = [x0 + glide[0], ry + glide[1], box_w, rule_h];
+                    let c = scale_color_alpha(rich_style.quote_bar, o);
                     if c.a > 0.0005 && r_px[2] > 0.0 && r_px[3] > 0.0 {
                         rec.push(PaintCommand::Fill {
+                            element_index: Some(i),
                             key: key.clone(),
                             role: "block_background",
-                            shape: rounded_box_pt(r_px, [6.0 * s * tk; 4], inv_s),
+                            shape: rounded_box_pt(r_px, [rule_h * 0.5; 4], inv_s),
                             color: c,
+                            text_line_index: None,
+                            decoration_style: None,
                         });
                     }
+                };
+                let mut had_lines = false;
+                for (line_idx, line) in flow.block_lines(spec_style.line_px() * s).into_iter().enumerate() {
+                    had_lines = true;
+                    let blk = spec.cold.blocks.get(para_idx).copied().unwrap_or(Block::Paragraph);
+                    let is_soft = spec.cold.soft_breaks.binary_search(&(para_idx as u32)).is_ok();
+                    let top = origin[1] + line.top * tk;
+                    let bot = origin[1] + line.bottom * tk;
+                    let baseline = origin[1] + line.baseline * tk;
+                    if blk == Block::Code {
+                        flush_quote(rec, &mut quote_run);
+                        match &mut code_run {
+                            Some((_, b, count, nums)) => {
+                                *b = bot;
+                                if first_line_of_para {
+                                    *count += 1;
+                                    if code_style.has_line_numbers() {
+                                        nums.push((baseline, line_idx, *count as u32));
+                                    }
+                                }
+                            }
+                            None => {
+                                let mut nums = Vec::new();
+                                if first_line_of_para && code_style.has_line_numbers() {
+                                    nums.push((baseline, line_idx, 1));
+                                }
+                                code_run = Some((top, bot, 1, nums));
+                            }
+                        }
+                    } else if blk == Block::Quote {
+                        flush_code(rec, &mut code_run);
+                        match &mut quote_run {
+                            Some((_, b)) => *b = bot,
+                            None => quote_run = Some((top, bot)),
+                        }
+                    } else {
+                        flush_code(rec, &mut code_run);
+                        flush_quote(rec, &mut quote_run);
+                        if blk == Block::Rule {
+                            emit_rule(rec, top, bot);
+                        }
+                    }
+                    if first_line_of_para {
+                        match blk {
+                            Block::Bullet(lvl) => {
+                                let l = (lvl.min(MAX_LIST_LEVEL)) as usize;
+                                for c in &mut list_counts[l + 1..] {
+                                    *c = 0;
+                                }
+                                list_counts[l] = 0;
+                                if !is_soft {
+                                    let indent = (blk.indent_pt(spec_style.size) * s).round();
+                                    markers.push((indent, baseline, line_idx, blk, 0));
+                                }
+                            }
+                            Block::Numbered(lvl) => {
+                                let l = (lvl.min(MAX_LIST_LEVEL)) as usize;
+                                for c in &mut list_counts[l + 1..] {
+                                    *c = 0;
+                                }
+                                if !is_soft {
+                                    list_counts[l] += 1;
+                                    let indent = (blk.indent_pt(spec_style.size) * s).round();
+                                    markers.push((indent, baseline, line_idx, blk, list_counts[l]));
+                                }
+                            }
+                            Block::Paragraph | Block::Quote | Block::Code | Block::Heading(_) | Block::Rule => {
+                                if !is_soft {
+                                    list_counts = [0; (MAX_LIST_LEVEL as usize) + 1];
+                                }
+                            }
+                        }
+                    }
+                    if line.last {
+                        para_idx += 1;
+                        first_line_of_para = true;
+                    } else {
+                        first_line_of_para = false;
+                    }
+                }
+                if !had_lines && let Some(&blk) = spec.cold.blocks.first() {
+                    let top = origin[1];
+                    let bot = top + line_h_default;
+                    let baseline = top + spec_style.size * 0.8 * s * tk;
+                    match blk {
+                        Block::Code => {
+                            let nums = if code_style.has_line_numbers() { vec![(baseline, 0, 1)] } else { Vec::new() };
+                            code_run = Some((top, bot, 1, nums));
+                        }
+                        Block::Quote => quote_run = Some((top, bot)),
+                        Block::Bullet(_) => {
+                            let indent = (blk.indent_pt(spec_style.size) * s).round();
+                            markers.push((indent, baseline, 0, blk, 0));
+                        }
+                        Block::Numbered(_) => {
+                            let indent = (blk.indent_pt(spec_style.size) * s).round();
+                            markers.push((indent, baseline, 0, blk, 1));
+                        }
+                        Block::Rule => emit_rule(rec, top, bot),
+                        Block::Paragraph | Block::Heading(_) => {}
+                    }
+                }
+                flush_code(rec, &mut code_run);
+                flush_quote(rec, &mut quote_run);
+            }
 
-                }
-            };
-            let flush_quote = |rec: &mut SnapshotRecorder, run: &mut Option<(f32, f32)>| {
-                if let Some((top, bot)) = run.take() {
-                    let bar_w = if tk == 1.0 { (3.0 * s).round().max(2.0) } else { (3.0 * s * tk).max(2.0 * tk) };
-                    let bar_x = if tk == 1.0 { (origin[0] + 2.0 * s).round() } else { origin[0] + 2.0 * s * tk } + glide[0];
-                    let inset_y = if tk == 1.0 { (2.0 * s).round() } else { 2.0 * s * tk };
-                    let r_px = [bar_x, top + inset_y + glide[1], bar_w, (bot - top - 2.0 * inset_y).max(4.0 * s * tk)];
-                    let c = scale_color_alpha(spec.rich_style().quote_bar, o);
-                    if c.a > 0.0005 && r_px[2] > 0.0 && r_px[3] > 0.0 {
-                        rec.push(PaintCommand::Fill {
-                            key: key.clone(),
-                            role: "block_background",
-                            shape: rounded_box_pt(r_px, [bar_w * 0.5; 4], inv_s),
-                            color: c,
-                        });
+            if !code_gutter_runs.is_empty() {
+                let mono_family: Arc<str> = Arc::from(
+                    self.text
+                        .resolved_family(crate::tok::Family::Mono)
+                        .as_deref()
+                        .unwrap_or(self.text.families().1),
+                );
+                let num_color = code_style.line_number_color_value().unwrap_or_else(|| {
+                    rich_style.marker.unwrap_or_else(|| text_color.alpha(0.5))
+                });
+                let div_color = code_style.gutter_divider_value().unwrap_or_else(|| {
+                    let qb = rich_style.quote_bar;
+                    qb.alpha(qb.a * 0.45)
+                });
+                let dc = scale_color_alpha(div_color, o);
+                let num_style = crate::tok::TextStyle { family: crate::tok::Family::Mono, ..spec_style };
+                let div_w = if tk == 1.0 { (1.0 * s).round().max(1.0) } else { (1.0 * s * tk).max(1.0 * tk) };
+                let cull_pad = spec_style.line_px() * 2.0 * s * tk;
+                if let Some(rec) = self.paint.fast.snapshot.as_deref_mut() {
+                    for (bg_top, bg_h, para_count, nums) in code_gutter_runs {
+                        let digits = crate::text::code_digits_for_count(para_count);
+                        let geom = code_style.layout().line_geometry(spec_style.size, s, digits);
+                        if let Some(div_x_px) = geom.divider_x && dc.a > 0.0005 && bg_h > 0.0 {
+                            let dx = origin[0] + div_x_px * tk;
+                            let dx = if tk == 1.0 { dx.round() } else { dx };
+                            rec.push(PaintCommand::Fill {
+                                element_index: Some(i),
+                                key: key.clone(),
+                                role: "block_background",
+                                shape: rounded_box_pt([dx + glide[0], bg_top + glide[1], div_w, bg_h], [0.0; 4], inv_s),
+                                color: dc,
+                                text_line_index: None,
+                                decoration_style: None,
+                            });
+                        }
+                        for (baseline_y, line_idx, num) in nums {
+                            if baseline_y + glide[1] + cull_pad < clip[1] || baseline_y + glide[1] - cull_pad > clip[3] {
+                                continue;
+                            }
+                            let mut label_buf = [0u8; 12];
+                            let label = helpers::fmt_u32_label(&mut label_buf, num, false);
+                            emit_marker_run(
+                                &mut self.text,
+                                rec,
+                                label,
+                                num_style,
+                                &mono_family,
+                                num_color,
+                                o,
+                                s,
+                                inv_s,
+                                tk,
+                                glide,
+                                clip,
+                                Some(i),
+                                key,
+                                line_idx,
+                                |nw| origin[0] + (geom.number_right_x - nw) * tk,
+                                baseline_y,
+                            );
+                        }
                     }
-                }
-            };
-            for line in flow.block_lines(spec.style.line_px() * s) {
-                let blk = spec.cold.blocks.get(para_idx).copied().unwrap_or(Block::Paragraph);
-                let top = origin[1] + line.top * tk;
-                let bot = origin[1] + line.bottom * tk;
-                if blk == Block::Code {
-                    if code_style.has_line_numbers() { had_markers = true; }
-                    flush_quote(rec, &mut quote_run);
-                    match &mut code_run {
-                        Some((_, b)) => *b = bot,
-                        None => code_run = Some((top, bot)),
-                    }
-                } else if blk == Block::Quote {
-                    flush_code(rec, &mut code_run);
-                    match &mut quote_run {
-                        Some((_, b)) => *b = bot,
-                        None => quote_run = Some((top, bot)),
-                    }
-                } else {
-                    flush_code(rec, &mut code_run);
-                    flush_quote(rec, &mut quote_run);
-                    if matches!(blk, Block::Bullet(_) | Block::Numbered(_)) {
-                        had_markers = true;
-                    }
-                }
-                if line.last {
-                    para_idx += 1;
                 }
             }
-            flush_code(rec, &mut code_run);
-            flush_quote(rec, &mut quote_run);
-            if had_markers {
-                rec.warn("block_marker", key.as_deref());
+
+            if !markers.is_empty() {
+                let base_family: Arc<str> = Arc::from(
+                    self.text
+                        .resolved_family(spec_style.family)
+                        .as_deref()
+                        .unwrap_or(self.text.families().0),
+                );
+                let marker_color = rich_style.marker.unwrap_or_else(|| text_color.alpha(0.68));
+                if let Some(rec) = self.paint.fast.snapshot.as_deref_mut() {
+                    for (indent_px, baseline_y, line_idx, blk, num) in markers {
+                        match blk {
+                            Block::Bullet(lvl) => {
+                                let label = match lvl {
+                                    0 => "•",
+                                    1 => "◦",
+                                    _ => "▪",
+                                };
+                                let c = if lvl == 1 {
+                                    marker_color.alpha(marker_color.a * 0.65)
+                                } else {
+                                    marker_color
+                                };
+                                emit_marker_run(
+                                    &mut self.text,
+                                    rec,
+                                    label,
+                                    spec_style,
+                                    &base_family,
+                                    c,
+                                    o,
+                                    s,
+                                    inv_s,
+                                    tk,
+                                    glide,
+                                    clip,
+                                    Some(i),
+                                    key,
+                                    line_idx,
+                                    |bw| origin[0] + (indent_px - (7.0 * s).round() - bw) * tk,
+                                    baseline_y,
+                                );
+                            }
+                            Block::Numbered(_) => {
+                                let mut label_buf = [0u8; 12];
+                                let label = helpers::fmt_u32_label(&mut label_buf, num, true);
+                                emit_marker_run(
+                                    &mut self.text,
+                                    rec,
+                                    label,
+                                    spec_style,
+                                    &base_family,
+                                    marker_color,
+                                    o,
+                                    s,
+                                    inv_s,
+                                    tk,
+                                    glide,
+                                    clip,
+                                    Some(i),
+                                    key,
+                                    line_idx,
+                                    |mw| origin[0] + (indent_px - (5.0 * s).round() - mw) * tk,
+                                    baseline_y,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
         }
         if has_line_fills {
+            let (Some(spec), Some(laid)) =
+                (&self.tree.nodes[i].text(), &self.tree.nodes[i].text_layout())
+            else {
+                return;
+            };
+            let flow = laid.view();
+            let elided = self.tree.nodes[i].elided;
+            let Some(rec) = self.paint.fast.snapshot.as_deref_mut() else { return };
             let drawn = elided.map(|e| e.line_fills(&spec.cold.line_fills));
             let fills = drawn.as_deref().unwrap_or(&spec.cold.line_fills);
             let box_w = (x1 - x0).max(flow.full_width() * tk);
-            let line_px = spec.style.line_px() * s;
+            let line_px = spec_style.line_px() * s;
             for &fill in fills {
                 if !fill.is_visible() || box_w <= 0.0 {
                     continue;
@@ -140,10 +535,13 @@ impl RuntimeCore {
                     if c.a > 0.0005 {
                         let r_px = [x0 - ox + glide[0], top + glide[1], box_w + 2.0 * ox, height];
                         rec.push(PaintCommand::Fill {
+                            element_index: Some(i),
                             key: key.clone(),
                             role: "line_fill",
                             shape: rounded_box_pt(r_px, [fill.radius * s * tk; 4], inv_s),
                             color: c,
+                            text_line_index: None,
+                            decoration_style: None,
                         });
                     }
                 }
@@ -169,163 +567,19 @@ impl RuntimeCore {
         rows: &std::ops::Range<f32>,
         link_fx: &selection::links::LinkFx,
     ) {
-        let n = &self.tree.nodes[i];
-        let (Some(spec), Some(laid)) = (&n.text(), &n.text_layout()) else { return };
-        let flow = laid.view();
         let base_d_origin = if tk == 1.0 { base_rest } else { [0.0, 0.0] };
+        let mut meta: Vec<(&'static str, Option<crate::DecorationStyle>)> = Vec::new();
+        if !self.collect_text_decorations(i, s, color, base_d_origin, rows, link_fx, Some(&mut meta)) {
+            return;
+        }
+        let n = &self.tree.nodes[i];
+        let Some(spec) = n.text() else { return };
         let reveal = if spec.cold.advance_in.is_none() { self.motion.reveal_fade(n.id) } else { None };
         let node_time = if reveal.is_some() { self.scene.store().node_time(n.id) } else { 0.0 };
-        let clen = spec.display_str(n.input.as_deref()).len();
-        let drawn_len = n.elided.map_or(clen, |e| e.drawn_len(clen));
-        self.paint.deco_scratch.clear();
-        self.paint.pill_icons_scratch.clear();
-        self.paint.pill_images_scratch.clear();
-        self.paint.bare_all_scratch.clear();
-        let mut roles: Vec<&'static str> = Vec::new();
-        let pill_bg = spec.cold.pill_colors.map_or(spec.rich_style().link.alpha(0.2), |(bg, _)| bg);
-
-        for piece in flow.pieces_in(rows.start, rows.end) {
-            let layout = piece.layout;
-            let lines = piece.line_range();
-            let d_origin = [base_d_origin[0] + piece.x, base_d_origin[1] + piece.y];
-            let (spans_here, pills_here, span_boxes_here) = (
-                piece.spans(&spec.spans),
-                piece.pills(&spec.cold.pills),
-                piece.span_boxes(&spec.cold.span_boxes),
-            );
-            let drawn_pills = n.elided.map(|e| e.pills(&pills_here));
-            let pills = drawn_pills.as_deref().unwrap_or(&pills_here);
-            let from = self.paint.deco_scratch.len();
-            crate::text::pill_chips_with_images_in_lines(
-                layout, lines.clone(), pills, spec.style.size, s, d_origin, pill_bg,
-                &mut self.paint.deco_scratch, &mut self.paint.pill_icons_scratch, &mut self.paint.pill_images_scratch,
-            );
-            roles.resize(self.paint.deco_scratch.len(), "span_background");
-            let drawn_boxes = n.elided.map(|e| e.span_boxes(&span_boxes_here));
-            crate::text::span_box_decorations_in_lines(
-                layout, lines.clone(), drawn_boxes.as_deref().unwrap_or(&span_boxes_here),
-                spec.style.size, s, d_origin, &mut self.paint.deco_scratch,
-            );
-            roles.resize(self.paint.deco_scratch.len(), "span_background");
-            let before_spans = self.paint.deco_scratch.len();
-            let drawn_spans = n.elided.map(|e| e.spans(&spans_here));
-            let spans = drawn_spans.as_deref().unwrap_or(&spans_here);
-            let drawn_rings = n.elided.map(|e| e.rings(&spec.cold.rings));
-            self.text.decorations_with_rings_in_lines(
-                layout, lines.clone(), spans, drawn_rings.as_deref().unwrap_or(&spec.cold.rings),
-                spec.cold.span_radius, s, d_origin, &mut self.paint.deco_scratch,
-            );
-            for d in &self.paint.deco_scratch[before_spans..] {
-                let is_line = d.radius == 0.0 && d.corners.is_none() && d.ring.is_none();
-                roles.push(if is_line { "underline" } else { "span_background" });
-            }
-            if !piece.is_whole() {
-                for d in &mut self.paint.deco_scratch[from..] {
-                    d.byte = piece.content(d.byte as usize) as u32;
-                }
-            }
-            if !pills.is_empty() {
-                if let Some(e) = n.elided {
-                    self.paint.bare_scratch.clear();
-                    crate::text::bare_icons_in_lines(layout, lines.clone(), pills, s, d_origin, &mut self.paint.bare_scratch);
-                    for &(k, at, px) in &self.paint.bare_scratch {
-                        if let Some((orig_idx, _)) = spec.cold.pills.iter().enumerate()
-                            .filter(|(_, p)| e.pill_range(p.start as usize, p.end as usize).is_some())
-                            .nth(k)
-                        {
-                            self.paint.bare_all_scratch.push((orig_idx, at, px));
-                        }
-                    }
-                } else if piece.is_whole() {
-                    crate::text::bare_icons_in_lines(layout, lines.clone(), pills, s, d_origin, &mut self.paint.bare_all_scratch);
-                } else {
-                    self.paint.bare_scratch.clear();
-                    crate::text::bare_icons_in_lines(layout, lines.clone(), pills, s, d_origin, &mut self.paint.bare_scratch);
-                    for &(k, at, px) in &self.paint.bare_scratch {
-                        if let Some((orig_idx, _)) = spec.cold.pills.iter().enumerate()
-                            .filter(|(_, p)| piece.start <= p.start as usize && p.end as usize <= piece.end && p.start < p.end)
-                            .nth(k)
-                        {
-                            self.paint.bare_all_scratch.push((orig_idx, at, px));
-                        }
-                    }
-                }
-            }
-        }
-        if !spec.cold.highlights.is_empty() {
-            let drawn = n.elided.map(|e| e.highlights(&spec.cold.highlights));
-            self.text.highlight_decorations_flow(
-                flow, drawn.as_deref().unwrap_or(&spec.cold.highlights), drawn_len, s,
-                base_d_origin, rows.clone(), &mut self.paint.deco_scratch,
-            );
-            roles.resize(self.paint.deco_scratch.len(), "highlight");
-        }
-        for piece in flow.pieces_in(rows.start, rows.end) {
-            let lines = piece.line_range();
-            let d_origin = [base_d_origin[0] + piece.x, base_d_origin[1] + piece.y];
-            let from = self.paint.deco_scratch.len();
-            link_fx.decos_piece(&piece, drawn_len, s, d_origin, &mut self.paint.deco_scratch);
-            roles.resize(self.paint.deco_scratch.len(), "underline");
-            let strikes = piece.strikes(&spec.cold.strikes);
-            let double_strikes = piece.double_strikes(&spec.cold.double_strikes);
-            let double_underlines = piece.double_underlines(&spec.cold.double_underlines);
-            let overlines = piece.overlines(&spec.cold.overlines);
-            let styled_decos = piece.text_decorations(&spec.cold.text_decorations);
-            if !strikes.is_empty() || !double_strikes.is_empty() || !double_underlines.is_empty() || !overlines.is_empty() || !styled_decos.is_empty() {
-                let spans_here = piece.spans(&spec.spans);
-                let drawn_spans = n.elided.map(|e| e.spans(&spans_here));
-                let spans = drawn_spans.as_deref().unwrap_or(&spans_here);
-                if !double_underlines.is_empty() {
-                    let drawn = n.elided.map(|e| e.double_underlines(&double_underlines));
-                    self.text.double_underline_decorations_in_lines(piece.layout, lines.clone(), spans, drawn.as_deref().unwrap_or(&double_underlines), color, s, d_origin, &mut self.paint.deco_scratch);
-                    roles.resize(self.paint.deco_scratch.len(), "underline");
-                }
-                if !strikes.is_empty() {
-                    let drawn = n.elided.map(|e| e.strikes(&strikes));
-                    self.text.strike_decorations_in_lines(piece.layout, lines.clone(), spans, drawn.as_deref().unwrap_or(&strikes), color, s, d_origin, &mut self.paint.deco_scratch);
-                    roles.resize(self.paint.deco_scratch.len(), "strikethrough");
-                }
-                if !double_strikes.is_empty() {
-                    let drawn = n.elided.map(|e| e.double_strikes(&double_strikes));
-                    self.text.double_strike_decorations_in_lines(piece.layout, lines.clone(), spans, drawn.as_deref().unwrap_or(&double_strikes), color, s, d_origin, &mut self.paint.deco_scratch);
-                    roles.resize(self.paint.deco_scratch.len(), "strikethrough");
-                }
-                if !overlines.is_empty() {
-                    let drawn = n.elided.map(|e| e.overlines(&overlines));
-                    self.text.overline_decorations_in_lines(piece.layout, lines.clone(), spans, drawn.as_deref().unwrap_or(&overlines), color, s, d_origin, &mut self.paint.deco_scratch);
-                    roles.resize(self.paint.deco_scratch.len(), "overline");
-                }
-                if !styled_decos.is_empty() {
-                    let drawn = n.elided.map(|e| e.text_decorations(&styled_decos));
-                    for d in drawn.as_deref().unwrap_or(&styled_decos) {
-                        self.text.styled_decorations_in_lines(piece.layout, lines.clone(), spans, std::slice::from_ref(d), color, s, d_origin, &mut self.paint.deco_scratch);
-                        let role = match d.decoration_line() {
-                            crate::text::DecorationLine::Underline => "underline",
-                            crate::text::DecorationLine::Strikethrough => "strikethrough",
-                            crate::text::DecorationLine::Overline => "overline",
-                        };
-                        roles.resize(self.paint.deco_scratch.len(), role);
-                    }
-                }
-            }
-            if !piece.is_whole() {
-                for d in &mut self.paint.deco_scratch[from..] {
-                    d.byte = piece.content(d.byte as usize) as u32;
-                }
-            }
-        }
-
-        let needs_sort = !spec.cold.rings.is_empty()
-            || spec.cold.highlights.iter().any(|h| h.ring.is_some())
-            || spec.cold.pills.iter().any(|p| p.ring.is_some())
-            || spec.cold.span_boxes.iter().any(|b| b.style.border_ring().is_some());
         let mut order: Vec<usize> = (0..self.paint.deco_scratch.len()).collect();
-        if needs_sort {
+        if Self::deco_needs_sort(spec) {
             let decos = &self.paint.deco_scratch;
-            order.sort_by_key(|&idx| {
-                let d = &decos[idx];
-                if d.radius == 0.0 && d.corners.is_none() && d.ring.is_none() { 2 } else { u8::from(d.ring.is_some()) }
-            });
+            order.sort_by_key(|&idx| Self::deco_sort_key(&decos[idx]));
         }
         let pill_fg_default = spec.cold.pill_colors.and_then(|(_, fg)| fg).unwrap_or(color);
 
@@ -344,26 +598,33 @@ impl RuntimeCore {
                 }
                 let radii_px = d.corners.map(|cs| cs.map(|v| v * tk)).unwrap_or([d.radius * tk; 4]);
                 let shape = rounded_box_pt(rect, radii_px, inv_s);
-                let alpha = if d.ring.is_some() {
-                    reveal.map_or(1.0, |fade_rev| fade_rev.alpha(d.byte, node_time))
-                } else {
-                    1.0
-                };
+                let alpha = reveal.map_or(1.0, |fade_rev| fade_rev.alpha(d.byte, node_time));
                 let fc = scale_color_alpha(d.color, o * alpha);
+                let (role, decoration_style) = meta
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(("span_background", None));
                 if fc.a > 0.0005 {
                     rec.push(PaintCommand::Fill {
+                        element_index: Some(i),
                         key: key.clone(),
-                        role: roles.get(idx).copied().unwrap_or("span_background"),
+                        role,
                         shape,
                         color: fc,
+                        text_line_index: Some(d.line_index as usize),
+                        decoration_style,
                     });
                 }
                 if let Some((rc, rw)) = d.ring {
                     let bc = scale_color_alpha(rc, o * alpha);
                     if rw > 0.0 && bc.a > 0.0005 {
+                        let widths = d
+                            .ring_sides
+                            .map_or([rw * tk * inv_s; 4], |sides| sides.map(|w| w * tk * inv_s));
                         rec.push(PaintCommand::Border {
+                            element_index: Some(i),
                             shape,
-                            widths: [rw * tk * inv_s; 4],
+                            widths,
                             color: bc,
                             dash: None,
                         });
@@ -383,41 +644,24 @@ impl RuntimeCore {
             if drawn <= 1e-4 { continue; }
             let fg = pi.fg.unwrap_or(pill_fg_default);
             let kind = self.text.icon_kind(pi.icon);
-            let tint = (kind != crate::text::IconKind::Color).then(|| scale_color_alpha(fg, o));
-            if let Some(rec) = self.paint.fast.snapshot.as_deref_mut() {
-                rec.push(PaintCommand::Icon {
-                    rect: xywh_pt([at[0], at[1], drawn, drawn], inv_s),
-                    name: std::borrow::Cow::Borrowed(pi.icon.name),
-                    svg: std::borrow::Cow::Borrowed(pi.icon.body),
-                    view_box: icon_view_box(pi.icon),
-                    tint,
-                    rotation: 0.0,
-                });
+            let icon_o = o * reveal.map_or(1.0, |fade_rev| fade_rev.alpha(pi.start, node_time));
+            if icon_o > 0.0005 && let Some(rec) = self.paint.fast.snapshot.as_deref_mut() {
+                emit_snapshot_inline_icon(rec, Some(i), pi.icon, kind, [at[0], at[1], drawn, drawn], fg, icon_o, inv_s);
             }
         }
         self.paint.pill_icons_scratch.clear();
 
         // Inline pill images.
         let mut pill_images = std::mem::take(&mut self.paint.pill_images_scratch);
-        for (pixels, px, at) in pill_images.drain(..) {
+        for (pixels, px, at, img_byte) in pill_images.drain(..) {
             let at = [
                 base_rest[0] + (at[0] - base_d_origin[0]) * tk + glide[0],
                 base_rest[1] + (at[1] - base_d_origin[1]) * tk + glide[1],
             ];
             let drawn = px * tk;
-            let (w, h) = pixels.size();
-            let rect = inline_fit_rect(at, [drawn, drawn], [w as f32, h as f32]);
-            let vis = shown_x[1] > shown_x[0] && shown[1] > shown[0]
-                && rect[2] > 0.0 && rect[3] > 0.0
-                && rect[0] + rect[2] > shown_x[0] && rect[0] < shown_x[1]
-                && rect[1] + rect[3] > shown[0] && rect[1] < shown[1];
-            if vis && let Some((size_px, rgba8)) = pixels_to_rgba_arc(&pixels)
-                && let Some(rec) = self.paint.fast.snapshot.as_deref_mut()
-            {
-                let wrap_a = o < 0.9999;
-                if wrap_a { rec.push(PaintCommand::PushOpacityGroup(o)); }
-                rec.push(PaintCommand::Image { rect: xywh_pt(rect, inv_s), size_px, rgba8, tint: None });
-                if wrap_a { rec.push(PaintCommand::Pop); }
+            let img_o = o * reveal.map_or(1.0, |fade_rev| fade_rev.alpha(img_byte, node_time));
+            if img_o > 0.0005 && let Some(rec) = self.paint.fast.snapshot.as_deref_mut() {
+                emit_snapshot_inline_image(rec, Some(i), &pixels, at, [drawn, drawn], img_o, inv_s, shown, shown_x);
             }
         }
         self.paint.pill_images_scratch = pill_images;
@@ -436,20 +680,10 @@ impl RuntimeCore {
                 at = [at[0] - bleed, at[1] - bleed];
                 drawn = [drawn[0] + 2.0 * bleed, drawn[1] + 2.0 * bleed];
             }
-            if let Some(pixels) = b.image.clone() {
-                let (w, h) = pixels.size();
-                let rect = inline_fit_rect(at, drawn, [w as f32, h as f32]);
-                let vis = shown_x[1] > shown_x[0] && shown[1] > shown[0]
-                    && rect[2] > 0.0 && rect[3] > 0.0
-                    && rect[0] + rect[2] > shown_x[0] && rect[0] < shown_x[1]
-                    && rect[1] + rect[3] > shown[0] && rect[1] < shown[1];
-                if vis && let Some((size_px, rgba8)) = pixels_to_rgba_arc(&pixels)
-                    && let Some(rec) = self.paint.fast.snapshot.as_deref_mut()
-                {
-                    let wrap_a = o < 0.9999;
-                    if wrap_a { rec.push(PaintCommand::PushOpacityGroup(o)); }
-                    rec.push(PaintCommand::Image { rect: xywh_pt(rect, inv_s), size_px, rgba8, tint: None });
-                    if wrap_a { rec.push(PaintCommand::Pop); }
+            if let Some(pixels) = &b.image {
+                let bare_o = o * reveal.map_or(1.0, |fade_rev| fade_rev.alpha(pill.start, node_time));
+                if bare_o > 0.0005 && let Some(rec) = self.paint.fast.snapshot.as_deref_mut() {
+                    emit_snapshot_inline_image(rec, Some(i), pixels, at, drawn, bare_o, inv_s, shown, shown_x);
                 }
                 continue;
             }
@@ -457,16 +691,9 @@ impl RuntimeCore {
             let fg = pill.fg.unwrap_or(color);
             if drawn[0] <= 1e-4 { continue; }
             let kind = self.text.icon_kind(icon);
-            let tint = (kind != crate::text::IconKind::Color).then(|| scale_color_alpha(fg, o));
-            if let Some(rec) = self.paint.fast.snapshot.as_deref_mut() {
-                rec.push(PaintCommand::Icon {
-                    rect: xywh_pt([at[0], at[1], drawn[0], drawn[0]], inv_s),
-                    name: std::borrow::Cow::Borrowed(icon.name),
-                    svg: std::borrow::Cow::Borrowed(icon.body),
-                    view_box: icon_view_box(icon),
-                    tint,
-                    rotation: 0.0,
-                });
+            let icon_o = o * reveal.map_or(1.0, |fade_rev| fade_rev.alpha(pill.start, node_time));
+            if icon_o > 0.0005 && let Some(rec) = self.paint.fast.snapshot.as_deref_mut() {
+                emit_snapshot_inline_icon(rec, Some(i), icon, kind, [at[0], at[1], drawn[0], drawn[0]], fg, icon_o, inv_s);
             }
         }
         self.paint.bare_all_scratch.clear();

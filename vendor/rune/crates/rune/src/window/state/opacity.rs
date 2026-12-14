@@ -163,9 +163,11 @@ impl WindowOpacity {
         Self { current: 1.0, mode: OpacityMode::Idle, binding: None, dirty_native: false, live_dirty: false, touched: false }
     }
     #[inline] pub(crate) const fn current(&self) -> f32 { self.current }
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[inline] pub(crate) const fn is_touched(&self) -> bool { self.touched }
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[inline] pub(crate) fn is_zero_alpha(&self) -> bool { self.current <= 0.0 }
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[inline]
     pub(crate) fn target(&self) -> f32 {
         if let Some(b) = &self.binding && let Some(p) = b.pulse { return p.rest; }
@@ -194,7 +196,7 @@ impl WindowOpacity {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[inline] pub(crate) fn mark_native_dirty(&mut self) { if self.touched { self.dirty_native = true; } }
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    #[inline] pub(crate) fn take_native_dirty(&mut self) -> bool { std::mem::replace(&mut self.dirty_native, false) }
+    #[inline] pub(crate) fn take_native_dirty(&mut self) -> bool { std::mem::take(&mut self.dirty_native) }
     pub(crate) fn set(&mut self, request: OpacityRequest, now: f64, reduced_motion: bool, painting: bool) {
         self.binding = None;
         self.live_dirty = false;

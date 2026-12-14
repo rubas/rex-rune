@@ -35,10 +35,12 @@ mod matching;
 mod navigation;
 mod notify;
 mod server_page;
+mod server_tailscale;
 mod sounds;
 pub use notify::notify_restart_failure;
 mod host_key;
 mod pair_device;
+mod pane_focus;
 mod pane_header;
 mod pane_moves;
 mod pane_verbs;
@@ -69,6 +71,7 @@ mod ssh_install;
 mod ssh_setup;
 mod stats;
 mod tab_icons;
+mod tab_rail;
 mod tabs;
 mod term;
 mod terminal_list;
@@ -94,6 +97,28 @@ use theme::*;
 use workspace::Workspace;
 
 const APP_ICON: &[u8] = include_bytes!("../../resources/icons/256x256/apps/dev.shuv.rex-rune.png");
+
+/// The app id windows carry unless `--app-id` names another; the launcher's name and
+/// `StartupWMClass`.
+const APP_ID: &str = "dev.shuv.rex-rune";
+
+/// The app id for this launch: `requested` when a desktop can use it (not empty, no control
+/// characters, at most 255 bytes), else [`APP_ID`], saying why on `log`.
+fn app_id(requested: Option<&str>, log: &mut impl std::io::Write) -> String {
+    match requested {
+        None => APP_ID.into(),
+        Some(id) if !id.is_empty() && id.len() <= 255 && !id.chars().any(char::is_control) => {
+            id.into()
+        }
+        Some(id) => {
+            let _ = writeln!(
+                log,
+                "Ignoring --app-id {id:?}: it must be 1 to 255 bytes with no control characters. Using {APP_ID}."
+            );
+            APP_ID.into()
+        }
+    }
+}
 
 fn resize_band(e: ResizeEdge) -> El {
     let b = 6.;
@@ -131,7 +156,8 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .child(sidebar::sidebar_edge(s));
     }
     // Device pixels per point, so terminal box drawing lands on whole pixels.
-    body = body.child(panes::area(s, cx.env().scale * scale));
+    let mut toasts = dialogs::toasts(s, viewport);
+    body = body.child(panes::area(s, cx.env().scale * scale, &mut toasts));
     let mut root = el()
         .key("root")
         .absolute(0., 0.)
@@ -154,7 +180,9 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             toolbar::toolbar(s)
         }
     };
-    if toolbar_reveal::shows_title_strip(s) {
+    if toolbar_reveal::shows_title_strip(s)
+        && toolbar_reveal::placement(s) == toolbar_reveal::Placement::None
+    {
         root = root.child(title_row::title_strip(s).absolute(0., 0.));
     }
     root = match toolbar_reveal::placement(s) {
@@ -163,11 +191,21 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         // The title strip draws them.
         toolbar_reveal::Placement::None if toolbar_reveal::shows_title_strip(s) => root,
         toolbar_reveal::Placement::None => {
-            root.children(toolbar::floating_status(s).map(toolbar_reveal::sequence_float))
+            root.children(toolbar::floating_status(s).map(|status| {
+                let status = if let Some(stack) = &toasts
+                    && s.settings.notice_position == rex_rune::settings::NoticePosition::TopRight
+                {
+                    status.max_w(stack.status_room())
+                } else {
+                    status
+                };
+                s.rearrange
+                    .measure_status(toolbar_reveal::sequence_float(status))
+            }))
         }
     };
-    if let Some(toasts) = dialogs::toasts(s) {
-        root = root.child(toasts);
+    if let Some(toasts) = toasts {
+        root = root.child(toasts.place(s, viewport));
     }
     let open = match &s.panel {
         Some(panel) if matches!(panel.kind, panel::PanelKind::Fonts(_)) => {
@@ -339,7 +377,10 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     if let Some(panel) = &mut s.panel
         && std::mem::take(&mut panel.reveal)
     {
-        tx.scroll_into_view(format!("entry:{}", panel.selected));
+        tx.scroll_into_view(panel.entry_key(
+            panel.selected,
+            panel.row.as_ref().map(|(_, id)| id.as_str()),
+        ));
         changed = true;
     }
     // Reveal the active tab after selection, resize, sidebar and window-button changes, and
@@ -363,6 +404,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         s.last_tab = reveal;
         changed = true;
     }
+    changed |= s.reveal_slot_tabs(tx);
     if s.expire_notices() {
         changed = true;
     }
@@ -455,7 +497,8 @@ pub fn run(
     let size = options.startup_size(&settings);
     let (family, fallbacks) = options.fonts(&settings);
     let fonts = fonts::launch(family, fallbacks);
-    rune::set_app_id("dev.shuv.rex-rune");
+    // Before any window exists: Rune keeps the first id it is given.
+    rune::set_app_id(app_id(options.app_id.as_deref(), &mut std::io::stderr()));
     if let Err(error) = rune::set_app_icon(APP_ICON) {
         eprintln!("Could not load the Rex window icon: {error}");
     }

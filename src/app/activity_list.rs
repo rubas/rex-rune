@@ -161,13 +161,14 @@ impl Workspace {
                         Some(_) => candidate.map(|a| if a.reported { a } else { Age::live(now) }),
                         None => candidate,
                     };
-                    // The hold covers only the moment right after running: a pause, a question
-                    // or trouble shows at once, and ends it.
+                    // The hold covers only the moment right after running: a pause, a question,
+                    // trouble or a bell out of sight shows at once, and ends it.
                     let elsewhere = matches!(state, ProgramState::Blocked | ProgramState::Error)
                         || matches!(
                             activity.progress,
                             Some(TerminalProgress::Paused(_) | TerminalProgress::Error(_))
-                        );
+                        )
+                        || self.unseen_bells.contains(&key);
                     let stopped = match previous {
                         _ if running || elsewhere => None,
                         Some(p) if p.running => Some(now),
@@ -225,7 +226,7 @@ impl Workspace {
     /// rows show no ages; the find field's do, and redraw with the Activity list's. Returns a
     /// redraw and the delay to the next one.
     pub(super) fn poll_terminal_list(&mut self, now: Instant) -> (bool, Option<Duration>) {
-        if !self.terminal_list() {
+        if !self.by_state() {
             self.running_hold_ends = None;
             return (false, None);
         }
@@ -282,6 +283,12 @@ impl Workspace {
         let selected = self.activity_selection();
         self.settings.activity_view = view;
         self.restore_activity_selection(selected);
+        // Regrouping changes row heights even when the same tab keeps its index.
+        if let Some(panel) = &mut self.panel
+            && matches!(panel.kind, PanelKind::Activity)
+        {
+            panel.reveal = true;
+        }
         self.save();
     }
 
@@ -407,6 +414,7 @@ impl Workspace {
                     .entry((index, order))
                     .and_modify(|best: &mut u8| *best = (*best).min(rank))
                     .or_insert(rank);
+                entry.group_icon = Some(self.host_icon(index));
                 entry.group = place.clone();
                 entry.group_name = Some(place.clone());
                 entry.group_key = Some(format!("activity:{index}:{session}"));

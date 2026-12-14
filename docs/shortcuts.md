@@ -1,14 +1,18 @@
 # Keyboard shortcuts, actions and remote control
 
-Global tab navigation uses cached tab order without enabling extra prefetch: a
-session whose view is not loaded is one stop, and selecting it loads its tabs.
-Crossing sessions or hosts settles after 150 ms without another cycle, coalescing
-fast repeats rather than attaching each intermediate session. The first stop can
-attach before key repeat begins. During settling there is no target preview, and
-typing still goes to the displayed pane. Back/Forward history is local to this
-window and survives reconnects; unavailable targets are skipped. Commands also
-exposes these navigation actions. Ctrl Tab is a client default; remove it (see
-[recipes](#more-recipes)) to pass it to editors such as Neovim.
+Global tab navigation uses cached tab order without fetching extra views. A session
+whose view is missing counts as one stop, and selecting it loads its tabs.
+Switches between sessions already open on this connection are immediate, even
+across hosts. Once you reach a session that needs attaching or has only a background
+view, Rex waits 150 ms after your last step before going to the final stop. This
+lets you hold the shortcut without attaching to every session you pass. The first
+stop can attach before key repeat begins. During the wait there is no target
+preview, and typing still goes to the displayed pane.
+
+Back/Forward history belongs to this window and survives reconnects. It skips
+unavailable targets. Commands also exposes these navigation actions. Remove the
+default Ctrl Tab binding (see [recipes](#more-recipes)) to pass it to editors
+such as Neovim.
 
 A single-chord Copy shortcut copies the focused pane's selection. In ordinary
 terminal input, if Rex has no selection, the shortcut goes to the running
@@ -172,10 +176,12 @@ zoom.
 ## Configuring shortcuts
 
 In **Settings → Shortcuts**, press a row’s keys to replace or remove them, or
-**Record shortcut** to give an unbound action a key. Type a chord or a sequence of
-up to four chords; **Enter** or **Save** saves, **Escape**, **Cancel** or a click
-outside cancels. **Backspace** takes back a chord; with none typed it removes the
-old binding, as the Remove button does. Start with Ctrl, Alt, Super (on macOS:
+**Record shortcut** to give an unbound action a key. The recorder opens in that
+row. Type a chord or a sequence of up to four chords, shown with **›** between
+them. Press **Enter** or choose **Save** on the status line to save. **Escape**,
+the Cancel icon or a click outside cancels. **Backspace** takes back a chord.
+With none typed it removes the old binding, as the Remove icon does.
+Start with Ctrl, Alt, Super (on macOS:
 Cmd, Ctrl, Option), a function key or Shift with a named key. Plain typing and IME
 composition are not recorded. Workspace shortcuts are captured, not run, while
 the recorder has the keyboard. Conflicts are warned about before saving,
@@ -282,7 +288,12 @@ needed; an optional `window_id` selects a tab. It replies only after navigation 
 acknowledged, or fails after five seconds. Unknown sessions/tabs return
 `not_found`. All other view-only requests must match the host, session and pane on
 screen. Navigation runs only after a pause in typing, and never while a text field
-has focus. The pause must last at least 1.5 seconds. All view-only remote actions
+has focus. The pause must last at least 1.5 seconds, counted from the last input a
+live terminal took: a key sent to it (typed, or by `pane.send_key`), composed text,
+or a paste (the clipboard, the primary selection, Insert path or Go to directory).
+Caps Lock and Num Lock do not count, and neither does a key that a shortcut, popup
+or field took, so a `rex.ui` picker opened by a shortcut can select a session as
+soon as the picker closes. All view-only remote actions
 are refused while a text field has focus, a panel is open or a key sequence is
 pending.
 

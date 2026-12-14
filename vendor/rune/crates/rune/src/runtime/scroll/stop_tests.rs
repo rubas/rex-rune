@@ -48,6 +48,9 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     }
     if let Some(ref vrows) = s.virtual_rows {
         let len = vrows.len();
+        if !s.growth {
+            stack = stack.growth(GrowthSpec::default()).instant_changes();
+        }
         stack = stack.virtual_rows(
             len,
             s.virtual_estimate,
@@ -575,7 +578,8 @@ fn stop_state_reuses_rc_and_preserves_type_sizes_and_scroll_spec_copy() {
     const SPEC: ScrollSpec = ScrollSpec { stick_bottom: true };
     let copy: ScrollSpec = SPEC;
     assert!(copy.stick_bottom);
-    assert_eq!(std::mem::size_of::<El>(), 192);
+    assert_eq!(std::mem::size_of::<El>(), 160);
     assert!(std::mem::size_of::<Tx>() <= 400);
-    assert_eq!(std::mem::size_of::<Node>(), 192);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(std::mem::size_of::<Node>(), 144);
 }

@@ -8,7 +8,7 @@ use crate::rewind::clip::Clip;
 use crate::rewind::tape::{Tape, quantize};
 use crate::runtime::{HashMap, HashSet, Runtime, RuntimeCore};
 
-use super::format::encode_runecap;
+use super::encode::encode_runecap;
 use super::recorder::{CaptureIdTable, CaptureRecorder, sanitize_delta_for_policy};
 use super::{
     CaptureError, CaptureIdentity, CaptureOptions, CoverageReport, FrameIntervalSample,
@@ -53,7 +53,7 @@ pub(crate) fn snapshot_semantic_core(
     for (idx, e) in elements.iter().enumerate() {
         let secure = path_to_node
             .get(e.path.as_str())
-            .is_some_and(|&(ni, _)| rt.tree.nodes[ni].is_secure())
+            .is_some_and(|&(ni, _)| rt.tree.node_is_secure(ni))
             || rt.tree.element_is_secure(&e.path);
         if secure {
             secure_nodes = secure_nodes.saturating_add(1);
@@ -104,14 +104,14 @@ pub(crate) fn snapshot_semantic_core(
     )
 }
 
-fn collect_unsupported_features(
+fn collect_unsupported_features<'a>(
     rt: &RuntimeCore,
     ids: &CaptureIdTable,
-    extra: &[String],
+    extra: &'a [String],
 ) -> Vec<UnsupportedFeature> {
-    let mut counts: BTreeMap<String, (u32, Option<u32>)> = BTreeMap::new();
-    let mut bump = |feature: &str, capture_id: Option<u32>| {
-        let entry = counts.entry(feature.to_owned()).or_insert((0, None));
+    let mut counts: BTreeMap<&'a str, (u32, Option<u32>)> = BTreeMap::new();
+    let mut bump = |feature: &'a str, capture_id: Option<u32>| {
+        let entry = counts.entry(feature).or_insert((0, None));
         entry.0 = entry.0.saturating_add(1);
         if entry.1.is_none() {
             entry.1 = capture_id;
@@ -135,6 +135,7 @@ fn collect_unsupported_features(
         if n.vis.pixels.is_some() || n.vis.web_image.is_some() {
             bump("image", cid);
         }
+        #[cfg(feature = "media")]
         if let Some((surf, _)) = &n.vis.surface {
             if let Some(video) = surf.video() {
                 match video.snapshot().kind {
@@ -163,22 +164,29 @@ fn collect_unsupported_features(
         .into_iter()
         .take(MAX_UNSUPPORTED_FEATURES)
         .map(|(feature, (count, sample_capture_id))| UnsupportedFeature {
-            feature,
+            feature: feature.to_owned(),
             count,
             sample_capture_id,
         })
         .collect()
 }
 
-/// Freezes and encodes a bounded, privacy-safe `.runecap` directly from a [`Runtime<S>`].
-pub fn freeze_from_runtime<S: 'static>(
+/// Snapshots an in-memory, privacy-filtered [`Runecap`] from already-materialized
+/// [`Runtime<S>`] state without running JSON encoding, BLAKE3 hashing, or byte-budget trimming.
+///
+/// All [`PrivacyPolicy`] filtering runs synchronously here so no raw text, labels, tooltips,
+/// descriptions, dynamic keys, element paths, secure names, or pre-routing IME/key events enter
+/// the returned `Send + 'static` [`Runecap`]. Callers in a UI frame hook (such as
+/// [`crate::App::on_frame_drawn`]) can move the returned [`Runecap`] to a worker thread and call
+/// [`encode_runecap`] off the UI thread.
+pub fn prepare_from_runtime<S: 'static>(
     rt: &Runtime<S>,
     recorder: Option<&CaptureRecorder>,
     presented_frame: u64,
     opts: &CaptureOptions,
-) -> Result<(Runecap, Vec<u8>), CaptureError> {
+) -> Runecap {
     let clip = rt.rewind().map(crate::rewind::Rewind::snapshot_clip);
-    let mut cap = prepare_runecap_core(
+    prepare_runecap_core(
         rt.core(),
         clip.as_ref(),
         recorder,
@@ -187,7 +195,21 @@ pub fn freeze_from_runtime<S: 'static>(
         None,
         presented_frame,
         opts,
-    );
+    )
+}
+
+/// Freezes and encodes a bounded, privacy-safe `.runecap` directly from a [`Runtime<S>`].
+///
+/// Equivalent to [`prepare_from_runtime`] followed by [`encode_runecap`]. Prefer calling
+/// [`prepare_from_runtime`] on the UI thread and [`encode_runecap`] on a worker thread when
+/// capturing from a live frame loop.
+pub fn freeze_from_runtime<S: 'static>(
+    rt: &Runtime<S>,
+    recorder: Option<&CaptureRecorder>,
+    presented_frame: u64,
+    opts: &CaptureOptions,
+) -> Result<(Runecap, Vec<u8>), CaptureError> {
+    let mut cap = prepare_from_runtime(rt, recorder, presented_frame, opts);
     let bytes = encode_runecap(&mut cap, opts.max_bytes)?;
     Ok((cap, bytes))
 }
@@ -244,19 +266,23 @@ pub(crate) fn prepare_runecap_core(
             }
         }
         let mut secure_node_ids: HashSet<u64> = HashSet::default();
-        for n in &rt.tree.nodes {
-            if n.is_secure() {
+        for (ni, n) in rt.tree.nodes.iter().enumerate() {
+            if rt.tree.node_is_secure(ni) {
                 secure_node_ids.insert(n.id.0);
             }
         }
-
-        let initial_map: HashMap<u32, [i32; 5]> =
-            clip.initial_quantized().iter().copied().collect();
         let el_total = clip.names.len();
         observed_elements = el_total as u64;
         let el_cap = el_total.min(MAX_CAPTURE_ELEMENTS as usize);
-        let mut clip_id_to_local: HashMap<u32, u32> = HashMap::default();
-        for raw_id in 0..el_cap {
+        let mut initial_by_id: Vec<Option<[i32; 5]>> = vec![None; el_cap];
+        for &(cid, q) in clip.initial_quantized() {
+            if let Some(slot) = initial_by_id.get_mut(cid as usize) {
+                *slot = Some(q);
+            }
+        }
+        timeline_elements.reserve(el_cap);
+        let mut clip_id_to_local: Vec<u32> = Vec::with_capacity(el_cap);
+        for (raw_id, initial_q) in initial_by_id.into_iter().enumerate() {
             let cid = raw_id as u32;
             let node_id = clip.node_id(cid);
             let local_id = match node_id {
@@ -271,9 +297,7 @@ pub(crate) fn prepare_runecap_core(
                 (None, false)
             } else if is_secure {
                 (None, true)
-            } else if is_static {
-                (Some(raw_name.to_owned()), false)
-            } else if opts.privacy.allows_key(raw_name) {
+            } else if is_static || opts.privacy.allows_key(raw_name) {
                 (Some(raw_name.to_owned()), false)
             } else {
                 (None, true)
@@ -281,23 +305,24 @@ pub(crate) fn prepare_runecap_core(
             if suppressed {
                 omitted.unmarked_keys = omitted.unmarked_keys.saturating_add(1);
             }
-            clip_id_to_local.insert(cid, local_id);
+            clip_id_to_local.push(local_id);
             timeline_elements.push(TimelineElement {
                 id: local_id,
                 static_name,
-                initial_q: initial_map.get(&cid).copied(),
+                initial_q,
             });
         }
         if el_total > el_cap {
             truncation_reasons.push(TruncationReason::TimelineBudget);
         }
 
+        timeline_frames.reserve(clip.len());
         for k in 0..clip.len() {
             let rel_ms = ((clip.time(k) * 1000.0) * 100.0).round() / 100.0;
             let jumps = clip.frame_jumps(k);
             let mut deltas = Vec::new();
             Tape::decode(clip.frame_words(k), |raw_id, mask, values| {
-                if let Some(&local_id) = clip_id_to_local.get(&raw_id) {
+                if let Some(&local_id) = clip_id_to_local.get(raw_id as usize) {
                     deltas.push(TimelineDelta {
                         id: local_id,
                         mask: (mask & 0x1F) as u8,
@@ -311,6 +336,7 @@ pub(crate) fn prepare_runecap_core(
 
         if recorder.is_none_or(|r| r.intervals.is_empty()) {
             let raw = clip.raw_times();
+            derived_intervals.reserve(raw.len().saturating_sub(1));
             for (k, pair) in raw.windows(2).enumerate() {
                 let dt_ms = (pair[1] - pair[0]) * 1000.0;
                 if dt_ms.is_finite() && dt_ms >= 0.0 {
@@ -370,25 +396,23 @@ pub(crate) fn prepare_runecap_core(
     };
 
     let mut unsupported_features = collect_unsupported_features(rt, &ids, &opts.extra_unsupported);
-    let fallback_count = semantic
-        .nodes
-        .iter()
-        .filter(|n| n.flags.material_fallback)
-        .count() as u32;
+    let mut fallback_count = 0u32;
+    let mut fallback_sample_id = None;
+    for n in &semantic.nodes {
+        if n.flags.material_fallback {
+            fallback_count += 1;
+            fallback_sample_id.get_or_insert(n.id);
+        }
+    }
     if fallback_count > 0
         && !unsupported_features
             .iter()
             .any(|u| u.feature == "system_material_fallback")
     {
-        let sample_id = semantic
-            .nodes
-            .iter()
-            .find(|n| n.flags.material_fallback)
-            .map(|n| n.id);
         unsupported_features.push(UnsupportedFeature {
             feature: "system_material_fallback".into(),
             count: fallback_count,
-            sample_capture_id: sample_id,
+            sample_capture_id: fallback_sample_id,
         });
     }
 

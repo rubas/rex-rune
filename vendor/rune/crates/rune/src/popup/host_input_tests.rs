@@ -15,6 +15,7 @@ use super::super::{
     MAX_FRAME_RETRY_SECS, PopupAction, PopupActionSender, PopupContext, PriorCommitOrigin,
     PriorReposition,
 };
+use crate::popup::host::BackendKeyEvent;
 use super::*;
 
 fn key_ev(
@@ -26,7 +27,7 @@ fn key_ev(
     pressed: bool,
     repeat: bool,
 ) -> BackendEvent {
-    BackendEvent::KeyboardKey {
+    BackendEvent::KeyboardKey(Box::new(BackendKeyEvent {
         id,
         seat: 1,
         serial,
@@ -39,7 +40,7 @@ fn key_ev(
         modifier_state: KeyModifierState::default(),
         pressed,
         repeat,
-    }
+    }))
 }
 
 fn key_down(id: PopupId, serial: u32, physical: PhysicalKeyCode, key: Key) -> BackendEvent {
@@ -251,7 +252,8 @@ fn scroll_wheel_discrete_and_continuous_scrolls_popup_list_without_idle_loop() {
             for i in 0..20 {
                 list = list.child(el().key(format!("item-{i}")).size(rect.width(), 24.0));
             }
-            el().key("menu-scroll")
+            col()
+                .key("menu-scroll")
                 .size(rect.width(), rect.height())
                 .scroll(ScrollSpec::default())
                 .child(list)

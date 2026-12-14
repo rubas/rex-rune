@@ -56,16 +56,6 @@ pub struct Host {
     pub icon: Option<String>,
 }
 
-impl Host {
-    /// How a new session on this host starts its first terminal.
-    pub fn session_start(&self) -> crate::layout::SessionStart {
-        crate::layout::SessionStart {
-            shell: self.shell.clone(),
-            directory: self.session_directory.clone(),
-        }
-    }
-}
-
 /// A tab this client marks: muted, so it stays quiet, or highlighted, so it stands out in the
 /// list by state. Local to this client; the server and other clients never see it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,8 +107,8 @@ pub enum PaneHeader {
     /// Over the top of a pane while the pointer rests there; the terminal keeps its size.
     OnHover,
     Hidden,
-    /// With the density: on the cards of a split or zoomed tab in Comfortable, never in
-    /// Compact, and a single pane stays edge to edge.
+    /// A row in Comfortable, shared with the slot on a wide unsplit workspace tile.
+    /// Compact omits it. A lone tiled pane stays edge to edge.
     #[default]
     #[serde(other)]
     Auto,
@@ -1468,23 +1458,14 @@ mod tests {
             "session_directory": "/home/me/Work"
         }))
         .unwrap();
-        assert_eq!(
-            host.session_start(),
-            crate::layout::SessionStart {
-                shell: Some("zsh".into()),
-                directory: Some("/home/me/Work".into()),
-            }
-        );
+        assert_eq!(host.session_directory.as_deref(), Some("/home/me/Work"));
         assert_eq!(
             serde_json::to_value(&host).unwrap()["session_directory"],
             "/home/me/Work"
         );
         let plain: Host =
             serde_json::from_value(json!({"label": "b", "endpoint": "unix:///b.sock"})).unwrap();
-        assert_eq!(
-            plain.session_start(),
-            crate::layout::SessionStart::default()
-        );
+        assert_eq!(plain.session_directory, None);
         assert!(
             serde_json::to_value(&plain)
                 .unwrap()

@@ -22,23 +22,34 @@
 //! semantic playback of declared fixtures with explicit external effects, see [`super::replay`].
 
 mod decode;
+mod encode;
 mod format;
 mod ingest;
+mod json;
 mod recorder;
 mod summary;
+pub mod viewer;
 
+#[cfg(test)]
+mod encode_tests;
+#[cfg(test)]
+#[path = "decode/scan_tests.rs"]
+mod scan_tests;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 
-pub use format::{decode_runecap, decode_runecap_with_limit, encode_runecap, read_header};
+pub use encode::encode_runecap;
+pub use format::{decode_runecap, decode_runecap_with_limit, read_header};
 pub(crate) use format::{
     semantic_delta_to_json, semantic_node_to_json,
     semantic_snapshot_to_json as semantic_snapshot_json,
 };
-pub use ingest::freeze_from_runtime;
-pub(crate) use ingest::{prepare_runecap_core, snapshot_semantic_core};
+pub use ingest::{freeze_from_runtime, prepare_from_runtime};
+#[cfg(any(test, not(target_arch = "wasm32")))]
+pub(crate) use ingest::prepare_runecap_core;
+pub(crate) use ingest::snapshot_semantic_core;
 pub(crate) use recorder::sanitize_delta_for_policy;
 pub use recorder::{CaptureIdTable, CaptureRecorder};
 pub use summary::{diff_semantic_snapshots, first_semantic_divergence};

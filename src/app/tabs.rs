@@ -9,11 +9,12 @@ use super::{
     terminals::{BACKGROUND, in_background},
     theme::*,
     widgets::glyph,
-    workspace::Workspace,
+    workspace::{Hold, Workspace},
 };
 use rex_rune::{
     connection::{
         DEFAULT_TAB_LABEL, HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION,
+        quiet_close::Closing,
     },
     settings::MarkedTab,
 };
@@ -265,7 +266,10 @@ impl Workspace {
             .iter()
             .position(|w| w.window_id.as_ref() == Some(&id))
             .unwrap_or(0);
-        Some((format!("tab:{id}"), place))
+        if self.sidebar_tabs() {
+            return Some((format!("sidebar-tab:{}:{session}:{id}", self.active), place));
+        }
+        (!self.slots.in_workspace()).then(|| (format!("tab:{id}"), place))
     }
 
     /// Next tab (`direction` 1) or previous tab (-1) in the session on screen, stopping at the
@@ -461,7 +465,7 @@ impl Workspace {
             .is_some_and(|t| t.host == index && self.tab_order(t).is_none())
         {
             self.close_panel(tx);
-            self.inform("That tab is no longer available.");
+            self.warn("That tab is no longer available.");
         }
     }
 
@@ -508,7 +512,7 @@ impl Workspace {
             ),
         ]);
         // After the moves within its session.
-        if self.terminal_list() {
+        if self.by_state() {
             let model = &self.hosts[target.host].model;
             let transfer = connected
                 && model
@@ -602,7 +606,7 @@ impl Workspace {
     }
 
     fn tabs_in_order_down_the_sidebar(&self) -> bool {
-        self.sidebar_tabs() && !self.terminal_list()
+        self.sidebar_tabs() && !self.by_state()
     }
 
     fn mute_label(&self, target: &TabTarget) -> &'static str {
@@ -755,7 +759,7 @@ impl Workspace {
             if self.panel.is_some() {
                 self.close_panel(tx);
             }
-            self.inform("That tab is no longer available.");
+            self.warn("That tab is no longer available.");
             return;
         };
         let host = self.settings.hosts[target.host].label.clone();
@@ -838,9 +842,14 @@ impl Workspace {
                 }
                 // The tabs named now are the ones that close, not ones opened meanwhile.
                 let payload = json!({"window_ids": others});
-                if self.skip_close_confirmation() {
+                let windows: Vec<String> = others.iter().map(|id| (*id).clone()).collect();
+                let closing = Closing::Tabs {
+                    session: &target.session,
+                    windows: &windows,
+                };
+                if let Some(hold) = self.unasked_close(target.host, closing) {
                     self.close_panel(tx);
-                    self.confirmed_tab_close(&target, payload);
+                    self.confirmed_tab_close(&target, payload, hold);
                     return;
                 }
                 let session = self.session_label(target.host, &target.session);
@@ -863,9 +872,13 @@ impl Workspace {
             }
             TabAction::Close => {
                 let payload = json!({"window_id": target.window});
-                if self.skip_close_confirmation() {
+                let closing = Closing::Tabs {
+                    session: &target.session,
+                    windows: std::slice::from_ref(&target.window),
+                };
+                if let Some(hold) = self.unasked_close(target.host, closing) {
                     self.close_panel(tx);
-                    self.confirmed_tab_close(&target, payload);
+                    self.confirmed_tab_close(&target, payload, hold);
                     return;
                 }
                 let title = format!("Close {}?", target.name);
@@ -881,7 +894,7 @@ impl Workspace {
     /// A confirmed Close tab or Close other tabs. The other tabs close one request each;
     /// one that closed since the question was asked is skipped, and nothing closes when the
     /// tab that was to stay is gone.
-    pub(super) fn confirmed_tab_close(&mut self, target: &TabTarget, payload: Value) {
+    pub(super) fn confirmed_tab_close(&mut self, target: &TabTarget, payload: Value, hold: Hold) {
         let close = |s: &mut Self, mut payload: Value| {
             payload["session_id"] = json!(target.session);
             s.send(
@@ -889,7 +902,8 @@ impl Workspace {
                 HostCommand::Close {
                     kind: HumanClose::Tab,
                     payload,
-                    epoch: None,
+                    epoch: hold.epoch,
+                    undo_for_secs: hold.undo_for_secs,
                 },
             );
         };

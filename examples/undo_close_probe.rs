@@ -6,7 +6,7 @@ use rex_rune::{
         HumanClose, UNDO_CLOSE_MIN_API_REVISION, UNDO_CLOSE_REQUIRES_API,
         UNDO_CLOSE_SECS_MIN_API_REVISION,
     },
-    layout::{SessionStart, shell_layout},
+    layout::shell_layout,
 };
 use serde_json::{Value, json};
 use std::{
@@ -111,13 +111,11 @@ fn main() -> Result<()> {
     let host = HostConnection::spawn(
         args[1].clone(),
         None,
-        Some((
-            "original".into(),
-            SessionStart {
-                shell: Some("/bin/sh".into()),
-                directory: None,
-            },
-        )),
+        Some(rex_rune::connection::NewSession {
+            label: Some("original".into()),
+            shell: Some("/bin/sh".into()),
+            ..Default::default()
+        }),
         None,
         true,
         None,
@@ -190,10 +188,8 @@ fn main() -> Result<()> {
             // Restore into the original session while a different one is selected.
             host.commands.send(HostCommand::CreateSession {
                 label: Some("other".into()),
-                start: SessionStart {
-                    shell: Some("/bin/sh".into()),
-                    directory: None,
-                },
+                shell: Some("/bin/sh".into()),
+                cwd: None,
             })?;
             wait(&host, "another session selected", |m| {
                 m.selected.as_ref().filter(|id| **id != sid).cloned()
@@ -203,6 +199,7 @@ fn main() -> Result<()> {
             kind,
             payload: fields,
             epoch: None,
+            undo_for_secs: None,
         })?;
         wait(&host, gone, |m| {
             let view = m.views.get(&sid);

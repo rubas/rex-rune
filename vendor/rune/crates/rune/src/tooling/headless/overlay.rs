@@ -14,6 +14,7 @@ use super::HeadlessWake;
 use super::app::{HeadlessApp, HeadlessRenderArgs};
 use super::windows::{HostedWindow, OpenedGuard, WindowChanges};
 
+#[cfg_attr(not(any(feature = "tooling", feature = "hot", debug_assertions, test)), allow(dead_code))]
 struct OverlayHeadlessApp {
     overlay: HeadlessOverlay,
 }
@@ -39,6 +40,7 @@ impl HeadlessApp for OverlayHeadlessApp {
     fn run_open_url(&mut self, _url: &str) {}
     fn run_open_files(&mut self, _paths: &[std::path::PathBuf]) {}
     fn run_service(&mut self, _message: &str, _input: &crate::ServiceInput) {}
+    fn run_share(&mut self, _content: &crate::SharedContent) {}
     fn drain_updates(&mut self, _menus: &mut crate::native_menu::MenuGuard) {}
     fn has_updates(&self) -> bool { self.overlay.pending() }
     fn has_pending_shared_windows(&self) -> bool { false }
@@ -71,6 +73,7 @@ impl HostedWindow {
     /// (`--window <overlay>`), the overlay starts shown unless its handle queued a hide, and
     /// `--size` sets the virtual display against which its placement resolves.
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(any(feature = "tooling", feature = "hot", debug_assertions, test)), allow(dead_code))]
     pub(crate) fn from_overlay(
         host: OverlayHost,
         args: &Args,
@@ -120,7 +123,7 @@ impl HostedWindow {
         }
         shared_core.set_visible(drawing);
         let typed: Box<dyn HeadlessApp> = Box::new(OverlayHeadlessApp { overlay });
-        let observability = crate::frame::stage::HostObservability::new(Default::default(), Some(&key));
+        let observability = crate::frame::stage::new_host_observability(Default::default(), Some(&key));
         Ok(HostedWindow {
             key,
             app: typed,
@@ -153,6 +156,7 @@ impl HostedWindow {
             last_down: (0.0, 0.0),
             drag_target: None,
             quit_hook_ran: false,
+            inspect: Default::default(),
         })
     }
 
@@ -191,6 +195,9 @@ impl HostedWindow {
             self.app.open_popup_headless();
         } else {
             self.app.cancel_popups();
+            self.app
+                .rt_mut()
+                .refuse_file_dialog_unsupported("cannot open a file dialog while the overlay is hidden");
         }
         Some(WindowChanges { front, keys, quit: false, place: None })
     }
@@ -214,8 +221,17 @@ impl HostedWindow {
     }
 }
 
+/// `StartError::Headless("<path>: <io error>")`, outlined off the standalone entrypoint.
+#[cold]
+#[inline(never)]
+#[cfg_attr(not(any(feature = "tooling", feature = "hot", debug_assertions, test)), allow(dead_code))]
+fn io_error(path: &std::path::Path, e: &std::io::Error) -> StartError {
+    StartError::Headless(format!("{}: {e}", path.display()))
+}
+
 /// Standalone headless entrypoint for a single selected overlay (used for `--list-scenes`,
 /// `--list-stories`, or single-overlay direct invocation).
+#[cfg_attr(not(any(feature = "tooling", feature = "hot", debug_assertions, test)), allow(dead_code))]
 pub(crate) fn headless_overlay_standalone(
     host: OverlayHost,
     args: Args,
@@ -227,10 +243,10 @@ pub(crate) fn headless_overlay_standalone(
         if let Some(path) = path {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)
-                    .map_err(|e| StartError::Headless(format!("{}: {e}", parent.display())))?;
+                    .map_err(|e| io_error(parent, &e))?;
             }
             std::fs::write(path, text)
-                .map_err(|e| StartError::Headless(format!("{}: {e}", path.display())))?;
+                .map_err(|e| io_error(path, &e))?;
         } else {
             println!("{text}");
         }

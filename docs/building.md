@@ -12,8 +12,9 @@ ownership of source files and deeper internals, see [AGENTS.md](../AGENTS.md).
 - [Zig](https://ziglang.org/) 0.17.x. The `ghostty-vt` crate builds Ghostty's VT
   library from a checksum-pinned source archive with Zig.
 - Linux with Wayland or X11, plus the usual graphics/input libraries: Vulkan,
-  xkbcommon, fontconfig and the Wayland/X11 client libraries. For macOS or
-  Windows source builds, see [macOS](#macos) and [Windows](#windows).
+  OpenGL/EGL for Rune's fallback, xkbcommon, fontconfig and the Wayland/X11
+  client libraries. For other platforms, see [macOS](#macos) and
+  [Windows](#windows).
 - A running Rex server that supports an API revision from 0 through 37.
   Compatibility records cover Linux servers **1.0.2-preview.1 (`e4ea8225`, API 37)**,
   **0.1.0-snapshot.2870 (`e48af6d4`, API 31)**,
@@ -382,7 +383,8 @@ names, so point it at a disposable one.
   headless Wayland display.
 - `wayland-input-purpose-private.py`: the `zwp_text_input_v3` content type a
   terminal advertises (#219) on private headless sway with fcitx5 and `tools/vptr`:
-  terminal at the prompt, normal in the find field, terminal again after Escape.
+  terminal at the prompt, normal in the find field, terminal again after Escape,
+  with no disable or re-enable between those idle focus changes.
 - `readme-gallery.py`: regenerates the README hero and Settings gallery on private
   X11 with real fonts and a fictional workspace. See
   [capture provenance and rerun steps](readme-captures.md).
@@ -398,18 +400,24 @@ names, so point it at a disposable one.
 
 ## Vendored dependencies
 
-Three dependencies are vendored with small, documented patches and wired in
+Five dependencies are vendored with small, documented patches and wired in
 through `[patch]` in [`Cargo.toml`](../Cargo.toml):
 
 - [`vendor/rune/`](../vendor/rune/README.md): just the `rune` crate from
-  `anomalyco/rune` at `4d37ba9ddc9264b548f79e6526b1d5c26d79b8d0` (MIT).
-  Upstream chooses Mailbox for frame-callback-paced Wayland surfaces. Rex keeps
+  `anomalyco/rune` at `b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7` (MIT).
+  Upstream prefers Mailbox for frame-callback-paced Wayland surfaces at the
+  default latency and FIFO when frame latency is explicitly 1. Rex keeps
   its top-level presentation override, `Tx::system_dark`, GSettings bus handling,
-  3 pt native titlebar drag threshold, a read-only `Runtime::ime_purpose` for
-  its tests, and a guard that keeps live text that cannot reflow from reading a
-  stale layout slot. The other Rune crates and eight of the nine upstream registry
-  patches use the same revision; `sctk-adwaita` is left out because Rex keeps
-  Rune's `wayland-csd-frame` feature off.
+  3 pt native titlebar drag threshold and a read-only `Runtime::ime_purpose` for
+  its tests. The other Rune crates and four of the five upstream registry
+  patches use the same revision. `sctk-adwaita` is left out because Rex keeps
+  Rune's `wayland-csd-frame` feature off. Rex uses an external player for
+  activity sounds, so Rune's media features are off and `rune-media` is not
+  linked.
+- [`vendor/rune-accesskit-atspi-common/`](../vendor/rune-accesskit-atspi-common/REX-RUNE.md):
+  Rune's internal AT-SPI adapter crate at the same revision (MIT OR
+  Apache-2.0), plus a re-filter of a scroll view's rows when it scrolls, so
+  rows a scroll brings into view reach AT-SPI (#271).
 - [`vendor/rexrs/`](../vendor/rexrs/REX-RUNE.md): `a10y/rexrs` at `780be3f` (MIT
   OR Apache-2.0), plus revision-37 generated types, explicit API-revision range
   negotiation and preservation of an empty `attach_session_ids`.
@@ -417,6 +425,9 @@ through `[patch]` in [`Cargo.toml`](../Cargo.toml):
   `ghostty-vt` 0.8.0 source (Apache-2.0; Ghostty itself is MIT), plus a safe
   wrapper for Ghostty's render-state image iterator, image-aware snapshot
   decoding, a fixed temporary-file medium setting and grayscale PNG normalization.
+- [`vendor/fontique/`](../vendor/fontique/REX-RUNE.md): the crates.io `fontique`
+  0.12.0 (Apache-2.0 OR MIT), whose Linux catalog keeps installed families
+  that fontconfig ranks behind another family.
 
 Each patch is meant to be dropped once the corresponding upstream release has
 equivalent APIs. The [contributor guide](../AGENTS.md#vendored-patches) has the

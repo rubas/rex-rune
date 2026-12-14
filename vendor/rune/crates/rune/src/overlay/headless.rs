@@ -19,7 +19,7 @@ use crate::runtime::{AppDriver, RuntimeCore, Waker};
 use crate::tooling::Args;
 use crate::window::DriverBridge;
 use crate::{
-    DisplayTarget, NativeDisplayId, OverlayCapabilities, OverlayCreated, OverlayInput,
+    DisplayTarget, OverlayCapabilities, OverlayCreated, OverlayInput,
     OverlayLevel, OverlayPlacement, OverlaySupport,
 };
 
@@ -361,8 +361,14 @@ impl HeadlessOverlay {
     /// Resolves and applies the overlay's global logical frame on `desktop` (or `virtual_area`
     /// when `--size` overrides the virtual display for a single-window overlay run).
     pub(crate) fn resolve_frame(&mut self, desktop: &VirtualDesktop, scale: f32) {
+        let pinned = (!self.placement_dirty
+            && self.placed.is_some()
+            && !self.host.core.options.follow_pointer
+            && self.host.core.options.display == DisplayTarget::UnderPointer)
+            .then_some(self.display_id);
+        let project_outside = self.host.core.options.placement.is_some_and(OverlayPlacement::is_follow_pointer);
         let (display_id, origin, area, local_pointer) =
-            resolve_display(desktop, &self.host.core.options.display, self.virtual_area);
+            resolve_display(desktop, &self.host.core.options.display, self.virtual_area, pinned, project_outside);
         let core = &mut self.host.core;
         let mode = core.sizing.mode;
         let mut at = Placement { size: core.canvas_size, ..core.at };
@@ -423,7 +429,7 @@ impl HeadlessOverlay {
                 }
                 PresenceEffect::InputStopped => {
                     self.host.core.presence = Presence::Hidden { release_at: None };
-                    app_ref.rt_mut().keys_lost();
+                    app_ref.keys_lost();
                     app_ref.driver(|rt, app| {
                         rt.cancel_popups(app);
                         rt.cancel_file_dialogs(app);
@@ -458,8 +464,9 @@ impl HeadlessOverlay {
         self.host.app.close_after_hidden();
         let _closed = self.host.app.close_after_presented();
         let app_ref: &mut dyn OverlayApp = &mut *self.host.app;
+        app_ref.driver(|rt, app| rt.cancel_file_dialogs(app));
         if was_drawing {
-            app_ref.rt_mut().keys_lost();
+            app_ref.keys_lost();
             app_ref.rt_mut().cancel_pointer();
             app_ref.driver(|rt, app| {
                 rt.cancel_popups(app);
@@ -556,6 +563,9 @@ impl HeadlessOverlay {
         if let Some(inhibit) = req.inhibit_shortcuts {
             self.host.core.options.inhibit_shortcuts = inhibit;
         }
+        if let Some(suspend) = req.suspend_during_file_dialog {
+            self.host.core.suspend_during_file_dialog = suspend;
+        }
         if let Some(outside) = req.outside { self.host.core.outside_area = outside; }
         if let Some(layer) = req.wayland_layer { self.host.core.wayland_layer.layer = layer; }
         if let Some(zone) = req.exclusive_zone { self.host.core.wayland_layer.exclusive_zone = zone; }
@@ -596,7 +606,9 @@ impl HeadlessOverlay {
             self.apply_presence_effects(eff);
             changes.release_keys = true;
         }
-        if self.placement_dirty || (self.host.core.options.follow_pointer && self.presence.drawing()) {
+        let follows = self.host.core.options.follow_pointer
+            || self.host.core.options.placement.is_some_and(OverlayPlacement::is_follow_pointer);
+        if self.placement_dirty || (follows && self.presence.drawing()) {
             let scale = self.host.app.rt().window_scale();
             self.resolve_frame(desktop, scale);
         }
@@ -607,8 +619,16 @@ impl HeadlessOverlay {
     /// Prints this overlay's scene list (`--list-scenes`, optionally `--json`).
     pub(crate) fn print_scenes(host: &OverlayHost, as_json: bool) {
         let names = host.app.scene_names();
-        if as_json { println!("{}", serde_json::json!(names)); }
-        else { for name in names { println!("{name}"); } }
+        if as_json {
+            // Straight to stdout, with no `serde_json::Value` array built first.
+            let mut out = std::io::stdout().lock();
+            serde_json::to_writer(&mut out, &names).ok();
+            std::io::Write::write_all(&mut out, b"\n").ok();
+        } else {
+            for name in names {
+                println!("{name}");
+            }
+        }
     }
 }
 
@@ -622,34 +642,31 @@ fn resolve_display(
     desktop: &VirtualDesktop,
     target: &DisplayTarget,
     virtual_area: Option<(f32, f32)>,
+    pinned: Option<u32>,
+    project_outside: bool,
 ) -> (u32, (f32, f32), (f32, f32), Option<(f32, f32)>) {
     if let Some((w, h)) = virtual_area {
         let local_ptr = desktop.pointer.and_then(|(px, py)| {
             let (px, py) = (px as f32, py as f32);
-            (px >= 0.0 && py >= 0.0 && px < w && py < h).then_some((px, py))
+            (project_outside || (px >= 0.0 && py >= 0.0 && px < w && py < h)).then_some((px, py))
         });
         return (desktop.primary().id, (0.0, 0.0), (w.max(1.0), h.max(1.0)), local_ptr);
     }
     let id = match target {
-        DisplayTarget::Id(id) => id.native_id(),
-        DisplayTarget::Native(id) => Some(*id),
+        DisplayTarget::Id(id) => id.virtual_id(),
+        DisplayTarget::Native(id) => Some(id.virtual_id()),
         DisplayTarget::Primary | DisplayTarget::UnderPointer => None,
-    }
-    .map(|id| match id {
-        NativeDisplayId::MacOS(n)
-        | NativeDisplayId::X11Crtc(n)
-        | NativeDisplayId::X11Output(n)
-        | NativeDisplayId::Wayland(n) => i64::from(n),
-        NativeDisplayId::Windows(n) => n as i64,
-    });
+    };
     let bounds: Vec<_> = desktop
         .displays
         .iter()
         .map(|d| [d.frame[0], d.frame[1], d.frame[0] + d.frame[2], d.frame[1] + d.frame[3]])
         .collect();
     let primary = desktop.displays.iter().position(|d| d.primary);
-    let requested = id.and_then(|id| desktop.displays.iter().position(|d| i64::from(d.id) == id));
-    let pointer = desktop.pointer.filter(|_| *target == DisplayTarget::UnderPointer);
+    let requested = pinned
+        .and_then(|pid| desktop.displays.iter().position(|d| d.id == pid))
+        .or_else(|| id.and_then(|id| desktop.displays.iter().position(|d| i64::from(d.id) == id)));
+    let pointer = desktop.pointer.filter(|_| pinned.is_none() && *target == DisplayTarget::UnderPointer);
     let idx = super::options::choose_display(&bounds, primary, requested, pointer).unwrap_or(0);
     let d = &desktop.displays[idx];
     let local_ptr = desktop.pointer.and_then(|(px, py)| {
@@ -657,7 +674,7 @@ fn resolve_display(
             && py >= d.frame[1]
             && px < d.frame[0] + d.frame[2]
             && py < d.frame[1] + d.frame[3];
-        inside.then_some(((px - d.frame[0]) as f32, (py - d.frame[1]) as f32))
+        (project_outside || inside).then_some(((px - d.frame[0]) as f32, (py - d.frame[1]) as f32))
     });
     (
         d.id,
@@ -683,6 +700,7 @@ pub(crate) fn overlay_defaults_from_app<S: 'static>(app: &crate::app::App<S>) ->
         app.prewarm_effects,
         app.gpu_loss_latch.clone(),
     )
+    .with_prewarm_shaders(app.prewarm_shaders.clone())
 }
 
 /// Draws `rt`'s UI into `target`, wrapping the frame in an isolated `Kind::Layer` group when
@@ -708,6 +726,9 @@ pub(crate) fn draw_ui_faded(
         renderer.set_element_shaders(&[]);
         renderer.set_layer_masks(&[]);
         renderer.set_layer_motion_blurs(&[]);
+        renderer.set_layer_scroll_fade_blurs(&[]);
+        renderer.set_layer_drop_shadows(&[]);
+        renderer.set_backdrop_filters(&[]);
         renderer.prepare_ui(&gpu.device, &gpu.queue, &mut rt.text.atlas, &[], size);
         renderer.draw(encoder, target, clear);
         return;
@@ -738,6 +759,24 @@ pub(crate) fn draw_ui_faded(
     } else {
         let shifted: Vec<_> = rt.layer_motion_blurs().iter().cloned().map(|mut m| { m.layer_instance = m.layer_instance.saturating_add(1); m }).collect();
         renderer.set_layer_motion_blurs(&shifted);
+    }
+    if rt.layer_scroll_fade_blurs().is_empty() {
+        renderer.set_layer_scroll_fade_blurs(&[]);
+    } else {
+        let shifted: Vec<_> = rt.layer_scroll_fade_blurs().iter().cloned().map(|mut m| { m.shift_instances_from(0, 1); m }).collect();
+        renderer.set_layer_scroll_fade_blurs(&shifted);
+    }
+    if rt.layer_drop_shadows().is_empty() {
+        renderer.set_layer_drop_shadows(&[]);
+    } else {
+        let shifted: Vec<_> = rt.layer_drop_shadows().iter().cloned().map(|mut d| { d.shift_instances_from(0, 1); d }).collect();
+        renderer.set_layer_drop_shadows(&shifted);
+    }
+    if rt.backdrop_filters().is_empty() {
+        renderer.set_backdrop_filters(&[]);
+    } else {
+        let shifted: Vec<_> = rt.backdrop_filters().iter().copied().map(|mut f| { f.instance = f.instance.saturating_add(1); f }).collect();
+        renderer.set_backdrop_filters(&shifted);
     }
     renderer.prepare_ui(&gpu.device, &gpu.queue, &mut rt.text.atlas, &wrapped, size);
     renderer.draw(encoder, target, clear);

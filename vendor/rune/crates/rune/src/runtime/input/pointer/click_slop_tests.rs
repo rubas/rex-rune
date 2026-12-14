@@ -9,7 +9,7 @@ use crate::{Cx, PointerButton, TouchPhase, Tx, memo};
 
 #[test]
 fn el_and_tx_sizes_and_slop_sanitization() {
-    assert_eq!(std::mem::size_of::<El>(), 192, "El must remain strictly 192 bytes");
+    assert_eq!(std::mem::size_of::<El>(), 160, "El must remain strictly 160 bytes");
     assert!(
         std::mem::size_of::<Tx>() <= 400,
         "Tx must remain <= 400 bytes, got {}",
@@ -181,8 +181,9 @@ fn selection_group_across_clickable_words_respects_click_slop() {
     assert_eq!(rt.selected_text(), None);
 
     // Drag across both words -> spans selection from first word into second, fires neither press.
-    rt.pointer_down(4.0, 14.0);
-    rt.pointer_move(12.0, 14.0);
+    // Press before the midpoint of 'h' so the press-point anchor starts at byte 0 of "hello ".
+    rt.pointer_down(1.0, 14.0);
+    rt.pointer_move(9.0, 14.0);
     assert_eq!(rt.selected_text(), None);
     rt.pointer_move(130.0, 14.0);
     rt.pointer_up(130.0, 14.0);

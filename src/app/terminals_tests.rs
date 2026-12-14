@@ -1216,7 +1216,8 @@ fn a_long_list_pins_needs_you_and_running_while_each_row_between_them_fits() {
 #[test]
 fn a_press_on_a_part_that_stays_put_never_reaches_a_row_under_it() {
     let (ws, rx, _base) = by_state();
-    let mut rt = runtime_at(ws, (1024., 600.));
+    // Short enough for the list to scroll a row under what waits.
+    let mut rt = runtime_at(ws, (1024., 588.));
     settle(&mut rt);
     let card = super::pane_verb_tests::rect(&rt, "terminal-waiting");
     let slot = super::pane_verb_tests::rect(&rt, "terminal-slot:needs-you");
@@ -2116,7 +2117,8 @@ fn ctrl_k_finds_the_terminals_of_the_list_by_state() {
     rt.ime(rune::Ime::Commit("migration".into()));
     settle(&mut rt);
     rx[0].try_iter().count();
-    click(&mut rt, "entry:0");
+    let first = rt.state.entries()[0].id.clone().unwrap();
+    click(&mut rt, &format!("entry:{first}"));
     assert!(rx[0].try_iter().any(|c| {
         matches!(c, HostCommand::Navigate { session, window, .. }
             if session == "third" && window == Some(window_id("third", 0)))
@@ -2556,7 +2558,7 @@ fn terminal_list_draw() {
     camera.snap(&mut rt, "terminal-menu");
     rt.update(|s, tx| s.close_panel(tx));
     // Its find field, with every terminal under the same sections.
-    click(&mut rt, "terminal-search");
+    rt.update(|s, _| s.switch_or_find());
     settle(&mut rt);
     camera.snap(&mut rt, "terminal-finder");
     rt.ime(rune::Ime::Commit("logs".into()));

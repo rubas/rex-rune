@@ -2,7 +2,7 @@
 //! [`VirtualList`]. Never clears `measured` heights and never overrides authoritative `known`
 //! heights ([`crate::El::virtual_row_heights`]).
 
-use super::VirtualList;
+use super::{OptExtent, VirtualList};
 use super::anchor::DirtyExtents;
 use super::heights::KnownHeightsKey;
 
@@ -12,7 +12,7 @@ use super::heights::KnownHeightsKey;
 const MAX_ROW_ESTIMATE: f32 = 1_000_000.0;
 
 #[inline]
-fn normalize_row_estimate(h: Option<f32>, whole_rows: bool) -> Option<f32> {
+pub(super) fn normalize_row_estimate(h: Option<f32>, whole_rows: bool) -> Option<f32> {
     let h = h.filter(|v| v.is_finite() && *v > 0.0 && *v <= MAX_ROW_ESTIMATE)?;
     Some(if whole_rows { (h + 0.5).floor().max(1.0) } else { h })
 }
@@ -34,25 +34,20 @@ impl VirtualList {
             return false;
         }
         let cols = self.grid_cols;
-        let len = self.keys.len();
         let mut heights_changed = false;
         let mut any_est = false;
         let mut dirty = DirtyExtents::new(rows);
         if !self.estimates.is_empty() && self.estimates.len() != rows {
-            self.estimates.resize(rows, None);
+            self.estimates.resize(rows, OptExtent::NONE);
         }
         for r in 0..rows {
             if self.measured[r].is_some() {
-                if let Some(slot) = self.estimates.get_mut(r) {
-                    *slot = None;
-                }
+                self.set_estimate_slot(r, None, rows);
                 continue;
             }
             let new_est = if cols > 0 {
-                let lo = r * cols;
-                let hi = (lo + cols).min(len);
                 let mut max_h: Option<f32> = None;
-                for i in lo..hi {
+                for i in self.row_item_range(r) {
                     if let Some(h) = normalize_row_estimate(estimate_at(i), whole_rows) {
                         max_h = Some(max_h.map_or(h, |acc| acc.max(h)));
                     }
@@ -66,12 +61,7 @@ impl VirtualList {
             }
             let old_est = self.row_estimate(r);
             if new_est != old_est {
-                if self.estimates.is_empty() && new_est.is_some() {
-                    self.estimates.resize(rows, None);
-                }
-                if !self.estimates.is_empty() {
-                    self.estimates[r] = new_est;
-                }
+                self.set_estimate_slot(r, new_est, rows);
                 if self.known_height(r).is_none() {
                     let old_eff = old_est.unwrap_or(self.estimate);
                     let new_eff = new_est.unwrap_or(self.estimate);
@@ -84,6 +74,7 @@ impl VirtualList {
         }
         if !any_est {
             self.estimates = Vec::new();
+            self.heights_cache.estimates_count = 0;
         }
         dirty.flush(self);
         heights_changed
@@ -93,15 +84,20 @@ impl VirtualList {
     /// known height to `self.estimate` while preserving measured and known heights.
     pub(crate) fn clear_row_estimates(&mut self) -> bool {
         self.heights_cache.estimates.clear_all();
+        self.heights_cache.estimates_count = 0;
+        if let super::reconcile::ReconcileState::Pending(p) = &mut self.heights_cache.reconcile {
+            p.clear_estimates_layer();
+        }
         if self.estimates.is_empty() {
+            self.finish_reconcile_if_clean();
             return false;
         }
         let mut heights_changed = false;
         let mut dirty = DirtyExtents::new(self.measured.len());
         for (r, old) in std::mem::take(&mut self.estimates).into_iter().enumerate() {
-            if let Some(prev) = old
-                && self.measured.get(r).copied().flatten().is_none()
-                && self.known.get(r).copied().flatten().is_none()
+            if let Some(prev) = old.to_option()
+                && self.measured.get(r).is_none_or(|m| m.is_none())
+                && self.known.get(r).is_none_or(|k| k.is_none())
             {
                 if prev.to_bits() != self.estimate.to_bits() {
                     heights_changed = true;
@@ -110,6 +106,7 @@ impl VirtualList {
             }
         }
         dirty.flush(self);
+        self.finish_reconcile_if_clean();
         heights_changed
     }
 
@@ -123,7 +120,7 @@ impl VirtualList {
     ) -> bool {
         let rows = self.keys.len();
         if !self.estimates.is_empty() && self.estimates.len() != rows {
-            self.estimates.resize(rows, None);
+            self.estimates.resize(rows, OptExtent::NONE);
         }
         let mut heights_changed = false;
         let mut dirty = DirtyExtents::new(rows);
@@ -135,10 +132,7 @@ impl VirtualList {
                 continue;
             };
             let old_est = self.row_estimate(r);
-            if self.estimates.is_empty() {
-                self.estimates.resize(rows, None);
-            }
-            self.estimates[r] = Some(est);
+            self.set_estimate_slot(r, Some(est), rows);
             if self.known_height(r).is_none() {
                 if old_est.unwrap_or(self.estimate).to_bits() != est.to_bits() {
                     heights_changed = true;
