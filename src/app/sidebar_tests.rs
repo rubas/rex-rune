@@ -101,17 +101,18 @@ fn host_create_button_keeps_the_whole_accessible_name() {
     ws.settings.hosts[0].label = "Build · prod".into();
     ws.sidebar.set_open(true);
     let mut rt = runtime_at(ws, (640., 480.));
-    // The list by state's machines have their own +.
-    for (mode, key) in [
-        (TabPosition::Top, "host-new-session:0"),
-        (TabPosition::ByState, "machine-new-session:0"),
-    ] {
+    for mode in [TabPosition::Top, TabPosition::Sidebar] {
+        let key = "host-new-session:0";
         rt.update(|s, _| s.set_tab_position(mode));
         settle(&mut rt);
         let button = element(&rt, key);
         assert_eq!(button.label.as_deref(), Some("New session on Build · prod"));
         assert_eq!(button.help, button.label);
     }
+    rt.update(|s, _| s.set_tab_position(TabPosition::ByState));
+    settle(&mut rt);
+    let tab = element(&rt, "terminal:0:s:single");
+    assert!(tab.label.as_deref().unwrap().contains("Build · prod"));
 }
 
 #[test]

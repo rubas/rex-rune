@@ -387,16 +387,13 @@ pub struct Settings {
     /// predates it still finds its tabs in the sidebar. Read through [`Settings::tab_position`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tabs_by_state: bool,
-    /// The list by state folds Done, Idle or Paused to the terminal on screen.
+    /// Folded sections still show the active terminal.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub done_folded: bool,
+    pub needs_you_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub idle_folded: bool,
+    pub ready_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub paused_folded: bool,
-    /// The list by state shows every Running terminal, not only the one on screen.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub running_unfolded: bool,
+    pub running_folded: bool,
     /// The list by state shows every Background terminal, not only the one on screen.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub background_unfolded: bool,
@@ -566,10 +563,9 @@ impl Default for Settings {
             interface: interface::InterfaceConfig::default(),
             vertical_tabs: false,
             tabs_by_state: false,
-            done_folded: false,
-            idle_folded: false,
-            paused_folded: false,
-            running_unfolded: false,
+            needs_you_folded: false,
+            ready_folded: false,
+            running_folded: false,
             background_unfolded: false,
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),

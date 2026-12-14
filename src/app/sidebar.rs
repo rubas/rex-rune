@@ -1081,181 +1081,94 @@ fn frame(s: &Workspace, panel: El) -> El {
         )
 }
 
-/// The list by state: no title and no find field (Ctrl K finds), its sections from the top, 28
-/// apart with no line between them, what waits over its one line, and the machines pinned at
-/// the foot under a hairline. When the sections don't fit, what waits stays at the top, its
-/// line the edge the rows scroll under, and the folded sections at the end, Running and
-/// Background with the terminal on screen, stay above the machines under a line of their own,
-/// while the sections between them scroll; the list ends in a 20 pt fade to the sidebar, and a
-/// slim thumb runs 16 pt inside its ends. Where not a row of them would show, as with many
-/// questions in a short window, the whole list scrolls. Every section is a row of one growth
-/// stack that folds on its own spring, so a header that folds or opens stays where it is and
-/// the rows under it open or close with one glide.
+/// Leave Background at the foot. On overflow keep the two ends in sight
+/// only while there is still space to scroll through the other sections.
 fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    use super::terminal_list::{INSET, MACHINES_PAD, SECTION_GAP, hairline, key, list, unfolded};
-    /// The list's room over its first section: what waits starts 4 under it, a header's name
-    /// 4 inside its box.
-    const TOP: f32 = 4.;
-    /// Under what waits and its line, the next header's box 10 down; 9 where what waits stays
-    /// at the top, and 6 from the list's top with nothing waiting.
-    const UNDER_LINE: f32 = 10.;
-    const OPENS: f32 = 9.;
-    const OPENS_ALONE: f32 = 6.;
-    /// The fade over the last 20 pt a scrolling list shows, solid over its last 6, and the space
-    /// under the list's last row it covers: the line under the list takes the last point.
-    const FADE: f32 = 20.;
-    const SOLID: f32 = 6.;
-    const END: f32 = FADE - 1.;
-    /// The folded sections at the end: 8 under their line, 12 apart, and 8 over the machines'
-    /// line.
-    const DOCK: f32 = 8.;
-    const DOCK_GAP: f32 = 12.;
-    /// The thumb's track runs this far inside the list's ends.
-    const CLEAR: f32 = 16.;
-    /// A section folds or opens in one short glide, without a bounce.
+    use super::terminal_list::{ROW, SECTION_GAP, key, list};
+    const FADE: f32 = 16.;
+    const SOLID: f32 = 4.;
+    const CLEAR: f32 = 10.;
     const FOLD: rune::Spring = rune::Spring::new(0.18, 0.);
-    let (sections, machines) = list(s, std::time::Instant::now());
+    let sections = list(s, std::time::Instant::now());
     let l = list_inks();
     let width = width(s);
-    let n = sections.len();
-    let top = sections
-        .first()
-        .is_some_and(|d| d.section == Section::NeedsYou);
-    let first = usize::from(top);
-    let dock = sections[first.min(n)..]
-        .iter()
-        .skip(1)
-        .rev()
-        .take_while(|d| unfolded(s, d.section) == Some(false))
-        .count();
-    /// How the list lays out: whole, scrolling, or with the parts from `Pinned`'s slot on
-    /// (and Needs you at the top) staying put.
-    #[derive(Clone, Copy)]
-    enum Stack {
-        Fits,
-        Scrolls,
-        Pinned(usize),
-    }
-    // Each slot's room above and under its section. What waits draws its own line.
-    let pad = |i: usize, stack: Stack| match stack {
-        Stack::Pinned(_) if top && i == 0 => (0., 0.),
-        Stack::Pinned(docked) if i >= docked => (
-            if i == docked { 1. + DOCK } else { 0. },
-            if i + 1 == n { DOCK - 1. } else { DOCK_GAP },
-        ),
-        Stack::Pinned(docked) => (
-            match (i == first, top) {
-                // Under the line at the top, or from the list's own top.
-                (true, true) => OPENS,
-                (true, false) => OPENS_ALONE,
-                (false, _) => 0.,
-            },
-            if i + 1 == docked { END } else { SECTION_GAP },
-        ),
-        Stack::Fits | Stack::Scrolls => (
-            0.,
-            match (i + 1 == n, matches!(stack, Stack::Scrolls)) {
-                (false, _) if top && i == 0 => UNDER_LINE,
-                (false, _) => SECTION_GAP,
-                (true, true) => END,
-                (true, false) => 0.,
-            },
-        ),
-    };
-    let slot_box = |i: usize, stack: Stack| {
-        let (above, below) = pad(i, stack);
-        above + sections[i].height + below
-    };
-    let height = |slots: std::ops::Range<usize>, stack: Stack| -> f32 {
-        slots.map(|i| slot_box(i, stack)).sum()
-    };
-    let room = cx.layout_size("sidebar-body").map(|[_, h]| h);
-    let overflow = room.filter(|room| height(0..n, Stack::Fits) > room + 0.5);
-    // Once the list overflows, Needs you at the top and the folded sections at the end stay
-    // put, all but the first of the sections between them, as long as each row between them
-    // can show whole above the fade and the thumb has a track. Pinned, the gaps tighten, so
-    // the list may fit after all: then it stays pinned, so a header never moves out of sight as
-    // the window grows, but has no fade and no thumb.
-    let pinned = overflow.and_then(|room| {
-        let docked = n - dock;
-        let stack = Stack::Pinned(docked);
-        let above = height(0..first, stack);
-        let below = height(docked..n, stack);
-        let tallest = sections[first..docked]
+    let room = cx
+        .layout_size("sidebar-body")
+        .map_or(0., |[_, height]| height);
+    let height = sections.iter().map(|d| d.height).sum::<f32>()
+        + SECTION_GAP * sections.len().saturating_sub(1) as f32;
+    let extra = (room - height).max(0.);
+    let overflow = room > 0. && height > room + 0.5;
+    let end_height = |section| {
+        sections
             .iter()
-            .map(|d| d.tallest)
-            .fold(0., f32::max);
-        let scrolls = height(0..n, stack) > room + 0.5;
-        (room - above - below - FADE >= tallest.max(2. * CLEAR))
-            .then_some((docked, above, below, room, scrolls))
-    });
-    let stack = match (pinned, overflow) {
-        (Some((docked, ..)), _) => Stack::Pinned(docked),
-        (None, Some(_)) => Stack::Scrolls,
-        (None, None) => Stack::Fits,
+            .find(|d| d.section == section)
+            .map_or(0., |d| d.height + SECTION_GAP)
     };
-    let boxes: Vec<f32> = (0..n).map(|i| slot_box(i, stack)).collect();
-    let bleed = INSET;
+    let mut above = end_height(Section::NeedsYou);
+    let mut below = end_height(Section::Background);
+    if !overflow || room - above - below < 2. * ROW + FADE {
+        above = 0.;
+        below = 0.;
+    }
     let mut content = col()
         .key("sidebar-content")
         .growth(GrowthSpec::default())
         .instant_entrances();
     for (i, d) in sections.into_iter().enumerate() {
-        let (above, below) = pad(i, stack);
-        // Across the whole sidebar, so its cover reaches both edges.
+        let head = above > 0. && d.section == Section::NeedsYou;
+        let foot = below > 0. && d.section == Section::Background;
         let mut slot = col()
             .key(format!("terminal-slot:{}", key(d.section)))
-            .pl(bleed)
-            .pr(INSET)
             .fold_glide(FOLD)
             .fold_feather(0.);
-        let stays = pinned.is_some_and(|(docked, ..)| top && i == 0 || i >= docked);
-        if stays {
-            // A press between its rows is its own: it never reaches a row scrolled under it.
+        if head || foot {
             slot = slot
                 .preserve_focus_on_press(true)
                 .on_press(|_: &mut Workspace| {})
                 .child(
                     el().key("cover")
-                        // It goes as the slot stops staying put, without a fade over the rows.
                         .transition(super::theme::no_presence())
                         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
                         .fill(rgb(l.rail))
                         .inert(),
                 );
         }
-        // The line at an edge the rows scroll under: what waits brings its own, and the folded
-        // sections at the end have one over them. Keyed, as the cover is, so the line never
-        // takes the cover's place as it comes.
-        slot = match pinned {
-            Some(_) if top && i == 0 => slot.child(d.el).sticky_top(0.),
-            Some((docked, ..)) if i >= docked => {
-                let slot = if i == docked {
-                    slot.child(hairline().key("line")).child(d.el.mt(DOCK))
-                } else {
-                    slot.child(d.el)
-                };
-                slot.pb(below).sticky_bottom(boxes[i + 1..].iter().sum())
-            }
-            _ => slot.pt(above).pb(below).child(d.el),
-        };
-        content = content.child(slot);
+        if head {
+            slot = slot.sticky_top(0.).pb(SECTION_GAP);
+        } else if foot {
+            slot = slot.sticky_bottom(0.).pt(SECTION_GAP).mt(FADE);
+        } else {
+            let gap = if i == 0 || (i == 1 && above > 0.) {
+                0.
+            } else {
+                SECTION_GAP
+            };
+            let pad = if d.section == Section::Background {
+                extra
+            } else {
+                0.
+            };
+            slot = slot.pt(gap + pad);
+        }
+        content = content.child(slot.child(d.el));
+    }
+    if overflow && below == 0. {
+        content = content.pb(FADE);
     }
     let mut list = col()
         .key("sidebar-list")
         .grow(1.)
         .min_h(0.)
-        .ml(-bleed)
-        .mr(-INSET)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
         .child(content);
     let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
-    // The fade over the last 20 pt the list shows, toward the sidebar.
+    // Fade out the scrolling rows above the foot.
     let fade = |bottom: f32| {
         col()
-            .pin(Some(-bleed), Some(bottom - FADE), Some(-INSET), None)
+            .pin(Some(0.), Some(bottom - FADE), Some(0.), None)
             .h(FADE)
             .child(
                 el().key("sidebar-fade")
@@ -1275,37 +1188,29 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .a11y_hidden(),
             )
     };
-    match (pinned, overflow) {
-        (Some((_, above, below, room, true)), _) => {
-            let thumb = s.sidebar_fx.thumb.clone();
-            // 1 pt in from the sidebar's edge, 3 clear of a row's fill, on a track 16 pt inside
-            // the list's ends; the line at the top is the list's first point.
-            let x = width - 3. - INSET;
-            let shown = room - above - below + 1.;
-            let track = shown - 2. * CLEAR;
-            let start = above - 1.;
-            list = list.on_scroll_offset(move |p: ScrollPos| {
-                let content = shown + p.max[1];
-                let h = (track * shown / content.max(1.)).round().min(track);
-                let y = track * p.offset[1] / content.max(1.);
-                thumb.set([x, start + CLEAR + y, 2., h]);
-            });
-            body = body.child(list).child(fade(room - below)).child(
-                el().absolute(0., 0.)
-                    .size(2., 16.)
-                    .radius(1.)
-                    .fill(rgb(l.thumb))
-                    .live_rect(&s.sidebar_fx.thumb)
-                    .inert(),
-            );
-        }
-        (None, Some(room)) => body = body.child(list).child(fade(room)),
-        // Whole, or pinned with nothing left to scroll.
-        _ => body = body.child(list),
+    if overflow && room > 2. * CLEAR {
+        let thumb = s.sidebar_fx.thumb.clone();
+        let x = width - 3.;
+        let shown = room - above - below;
+        let track = shown - 2. * CLEAR;
+        list = list.on_scroll_offset(move |p: ScrollPos| {
+            let content = shown + p.max[1];
+            let h = (track * shown / content.max(1.)).round().min(track);
+            let y = track * p.offset[1] / content.max(1.);
+            thumb.set([x, above + CLEAR + y, 2., h]);
+        });
+        body = body.child(list).child(fade(room - below)).child(
+            el().absolute(0., 0.)
+                .size(2., 16.)
+                .radius(1.)
+                .fill(rgb(l.thumb))
+                .live_rect(&s.sidebar_fx.thumb)
+                .inert(),
+        );
+    } else {
+        body = body.child(list);
     }
-    frame(s, panel().pt(TOP).pr(INSET).child(body).child(machines))
-        .pl(INSET)
-        .pb(MACHINES_PAD)
+    frame(s, panel().py(10.).child(body))
 }
 
 /// The sidebar's resize edge, in the gutter beside it.

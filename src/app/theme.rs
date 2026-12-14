@@ -107,29 +107,15 @@ pub struct ListInks {
     /// How much `INK` fills the row on screen, and a hovered row.
     pub on_screen: f32,
     pub hover: f32,
-    /// Done and Idle's titles, and any title on screen or hovered.
+    /// Terminal names, section headers, machine names and quiet rows.
     pub ink: u32,
-    /// The questions of what waits: the brightest text on the sidebar.
-    pub ask: u32,
-    /// What Done and Idle terminals say, and the quiet rows' on screen or hovered.
-    pub grey: u32,
-    /// Done and Idle's names, the chevrons and the pluses.
     pub sec: u32,
-    /// Repositories' names.
     pub label: u32,
-    /// The quiet rows and their sections' names, and the passive chrome: machines' icons, jump
-    /// numbers and the machines.
     pub muted: u32,
-    /// A count of delegates after a title: muted, held on a hovered row too, since it is a
-    /// span of the title and keeps its ink under the pointer.
-    pub count: u32,
-    /// The titles and jump numbers of what waits, from the theme's warning colour, and the same
-    /// on the row on screen.
+    /// Needs you header.
     pub amber: u32,
-    pub amber_on: u32,
-    /// The guide beside a repository's terminals, and beside a delegate under its agent.
+    /// Child tab guides and section dividers.
     pub guide: u32,
-    /// The line under what waits, at the edges the rows scroll under, and over the machines.
     pub line: u32,
     /// The scroll thumb: the sidebar mixed toward `INK` until 3:1.
     pub thumb: u32,
@@ -146,10 +132,7 @@ pub struct HighlightInks {
     pub hover: u32,
     pub on: u32,
     pub ink: u32,
-    pub ask: u32,
-    /// What it says, its jump number and its icons.
     pub grey: u32,
-    pub amber: u32,
 }
 
 impl ListInks {
@@ -163,10 +146,10 @@ impl ListInks {
         } else {
             [0.13, 0.07, 0.20, 0.16]
         };
-        let [ask, ink_step, grey, sec, label, muted, amber] = if dark {
-            [12.6, 11.15, 5.88, 5.82, 5.21, 4.77, 9.48]
+        let [ink_step, grey, sec, label, muted, amber] = if dark {
+            [11.15, 5.88, 5.82, 5.21, 4.77, 9.48]
         } else {
-            [12.4, 11.4, 6.21, 6.1, 5.73, 5.39, 5.21]
+            [11.4, 6.21, 6.1, 5.73, 5.39, 5.21]
         };
         let on = over(ink, rail, on_screen);
         let hovered = over(ink, rail, hover);
@@ -223,27 +206,20 @@ impl ListInks {
                 })
         };
         let ink_lit = held(lift(ink, None, rail, ink_step), &rows);
-        let ask_lit = held(lift(ink, None, rail, ask), &rows);
         let grey_lit = held(step(grey), &rows);
         let amber = held(
             lift(spec.own_warning, Some(AMBER_CHROMA), rail, amber),
             &[hovered],
         );
-        let amber_on = deepen(amber, None, on, AMBER_ON);
         Self {
             rail,
             on_screen,
             hover,
             ink: ink_lit,
-            ask: ask_lit,
-            grey: grey_lit,
             sec: held(step(sec), &[hovered]),
             label: held(step(label), &[]),
             muted,
-            count: held(muted, &[hovered]),
             amber,
-            // On the row on screen a step further, as the rest of what waits stands there.
-            amber_on,
             guide: over(ink, rail, guide),
             line: over(ink, rail, line),
             thumb: toward(3.),
@@ -252,11 +228,7 @@ impl ListInks {
                 hover: highlight_hover,
                 on: highlight_on,
                 ink: held_lit(ink_lit),
-                ask: held_lit(ask_lit),
                 grey: held_lit(grey_lit),
-                amber: fills
-                    .into_iter()
-                    .fold(amber_on, |amber, fill| deepen(amber, None, fill, AMBER_ON)),
             },
         }
     }
@@ -264,8 +236,6 @@ impl ListInks {
 
 /// The amber's chroma in OKLab, whatever the theme's warning colour has.
 const AMBER_CHROMA: f32 = 0.12;
-/// What waits on the row on screen holds this much on its fill.
-const AMBER_ON: f32 = 4.9;
 
 impl std::ops::Deref for Palette {
     type Target = PaletteSpec;
@@ -1196,19 +1166,12 @@ mod tests {
         for (what, color, floor, grounds) in [
             ("highlighted ink", h.ink, 4.5, &lit[..]),
             ("the highlighted grey", h.grey, 4.5, &lit[..]),
-            ("a highlighted question", h.ask, 4.5, &lit[..]),
-            ("highlighted amber", h.amber, 4.5, &lit[..]),
             ("ink", l.ink, 4.5, &every[..]),
-            ("the grey", l.grey, 4.5, &every[..]),
-            ("a question", l.ask, 4.5, &every[..]),
             ("amber", l.amber, 4.5, &[rail, hover][..]),
-            ("amber on screen", l.amber_on, 4.5, &[on][..]),
             ("a section's name", l.sec, 4.5, &[rail, hover][..]),
             ("a chevron", l.sec, 3., &[rail, hover][..]),
-            ("a repository's name", l.label, 4.5, &[rail][..]),
-            // A count of delegates is a span of its title, which the pointer can't recolour.
+            ("a machine's name", l.label, 4.5, &[rail][..]),
             ("muted text", l.muted, 4.5, &[rail][..]),
-            ("a count", l.count, 4.5, &[rail, hover][..]),
             ("an icon", l.muted, 3., &every[..]),
             ("the thumb", l.thumb, 3., &[rail][..]),
         ] {
@@ -1222,7 +1185,7 @@ mod tests {
                 );
             }
         }
-        let steps = [l.muted, l.label, l.sec, l.grey, l.ink, l.ask].map(|c| contrast(c, rail));
+        let steps = [l.muted, l.label, l.sec, l.ink].map(|c| contrast(c, rail));
         assert!(steps.is_sorted(), "{name}: the neutrals' order {steps:?}");
         let c = contrast(on, rail);
         assert!(
@@ -1354,18 +1317,14 @@ ansi = ["#eff1f5", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#1792
             resolved_palette(&id, theme).list
         };
         let hex = |l: ListInks| {
-            [
-                l.ask, l.ink, l.grey, l.sec, l.label, l.muted, l.amber, l.amber_on, l.guide, l.line,
-            ]
-            .map(|c| format!("{c:06x}"))
+            [l.ink, l.sec, l.label, l.muted, l.amber, l.guide, l.line].map(|c| format!("{c:06x}"))
         };
         let dark = list("custom:omarchy");
         assert_eq!(dark.on_screen, 0.09);
         assert_eq!(
             hex(dark),
             [
-                "e6ecf7", "d9dfea", "9ca3ae", "9ba2ac", "9299a3", "8b929c", "f3c86d", "f3c86d",
-                "3b414a", "383d46"
+                "d9dfea", "9ba2ac", "9299a3", "8b929c", "f3c86d", "3b414a", "383d46"
             ]
         );
         let light = list("custom:omarchy-light");
@@ -1373,8 +1332,7 @@ ansi = ["#eff1f5", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#1792
         assert_eq!(
             hex(light),
             [
-                "1f2138", "25273f", "4d4f68", "4e516a", "52556e", "565971", "8a4e00", "814500",
-                "c5c6cf", "cbccd4"
+                "25273f", "4e516a", "52556e", "565971", "8a4e00", "c5c6cf", "cbccd4"
             ]
         );
     }

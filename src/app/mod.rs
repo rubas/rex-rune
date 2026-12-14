@@ -29,8 +29,6 @@ mod input;
 mod integrations;
 mod keycaps;
 mod keys;
-mod list_text;
-mod lucide;
 mod matching;
 mod navigation;
 mod notify;
@@ -554,6 +552,7 @@ pub fn run(
                 .borderless(platform::chrome::OWN_FRAME)
                 .min_size((640., 480.)),
         )
+        .on_modifiers(|s, mods, _| s.show_terminal_keys = platform::keys::primary(mods))
         .on_ime(input::on_ime)
         .srgb_blend(true);
     if let Some(titlebar) = platform::chrome::TITLEBAR {

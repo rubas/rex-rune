@@ -261,6 +261,8 @@ pub struct Workspace {
     pub running_hold_ends: Option<std::time::Instant>,
     /// The person's terminal while the sidebar lists terminals by state.
     pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
+    /// The shortcut modifier temporarily replaces machine names with jump keys.
+    pub show_terminal_keys: bool,
     /// The agents whose helpers the person listed under them in the list by state.
     pub helpers_open: std::collections::HashSet<(HostId, String)>,
     /// Tabs this client moved to another session, with the session they left, until another
@@ -534,6 +536,7 @@ impl Workspace {
             last_sessions: HashMap::new(),
             running_hold_ends: None,
             screen_terminal: None,
+            show_terminal_keys: false,
             helpers_open: Default::default(),
             moving_tabs: HashMap::new(),
             activity_epochs: HashMap::new(),
@@ -1254,6 +1257,7 @@ impl Workspace {
         if focused {
             self.reload_shortcuts();
         } else {
+            self.show_terminal_keys = false;
             self.bindings.consumed.clear();
             self.forwarded.clear();
             self.held_option = OptionSides::NEITHER;
