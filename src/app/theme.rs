@@ -906,6 +906,22 @@ icon!(
     r#"circle cx="10" cy="10" r="8""#,
     r#"path d="M10 5.8v5.3m0 2.8v.1""#
 );
+icon!(
+    PROJECT_CLOCK,
+    "rex-project-clock",
+    r#"circle cx="10" cy="10" r="7.5""#,
+    r#"path d="M10 5.5V10l3.25 2""#
+);
+icon!(
+    PROJECT_SEND,
+    "rex-project-send",
+    r#"path d="M10 16V4m-5.25 5.25L10 4l5.25 5.25""#
+);
+icon!(
+    PROJECT_PIN,
+    "rex-project-pin",
+    r#"path d="m12 3 5 5-3.4.9-3.3 3.4.3 3.1-6-6 3.1.3 3.4-3.3zM7.5 12.5 3 17""#
+);
 icon!(CHEVRON, "rex-chevron", r#"path d="m6 8.25 4 4 4-4""#);
 // The find bar's steps sit beside the close cross.
 icon!(STEP_UP, "rex-step-up", r#"path d="m6 12 4-4 4 4""#);

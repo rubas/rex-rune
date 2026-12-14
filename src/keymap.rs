@@ -437,6 +437,7 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
         ("ctrl+tab", None, "client.tab.next_global"),
         ("ctrl+shift+tab", None, "client.tab.previous_global"),
         ("mod+shift+j", None, "client.tab.next_waiting"),
+        ("mod+shift+o", None, "client.project.open"),
         ("mod+pageup", None, "client.tab.previous"),
         ("mod+pagedown", None, "client.tab.next"),
         ("mod+shift+enter", None, "pane.zoom"),
@@ -968,7 +969,7 @@ mod tests {
         let layer = defaults_on(false);
         assert_eq!(layer.name, "linux");
         assert!(layer.removals.is_empty());
-        assert_eq!(layer.bindings.len(), 49);
+        assert_eq!(layer.bindings.len(), 50);
         // The terminal font size actions have no default: Ctrl Alt + / - / 0 belong to the
         // program in the terminal until the user binds them.
         assert!(
@@ -985,6 +986,7 @@ mod tests {
             ("ctrl+tab", "client.tab.next_global"),
             ("ctrl+shift+tab", "client.tab.previous_global"),
             ("ctrl+shift+j", "client.tab.next_waiting"),
+            ("ctrl+shift+o", "client.project.open"),
             ("ctrl+shift+f", "client.search"),
             ("ctrl+shift+x", "pane.copy_mode"),
             ("ctrl+shift+up", "client.prompt.previous"),
@@ -1106,6 +1108,7 @@ mod tests {
             ("ctrl+cmd+f", "client.full_screen.toggle"),
             ("ctrl+tab", "client.tab.next_global"),
             ("shift+cmd+j", "client.tab.next_waiting"),
+            ("shift+cmd+o", "client.project.open"),
         ] {
             assert!(bound(keys, action, None), "{keys} {action}");
         }

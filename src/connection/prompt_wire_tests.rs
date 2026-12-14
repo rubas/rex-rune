@@ -733,3 +733,57 @@ async fn prompt_offer_during_initial_bootstrap_is_accepted_when_spawned_enabled(
     drop(host);
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_sending_more() {
+    let (listener, host) = fixture().await;
+    let (mut ws, boot) = boot_req(&listener, 21).await;
+    boot_empty(&mut ws, &boot).await;
+    let epoch = until(&host, |m| m.connected.then_some(m.connection_epoch)).await;
+    let launch = |task: String| {
+        let (reply, receive) = flume::bounded(1);
+        command(
+            &host,
+            HostCommand::Project {
+                epoch,
+                request: Box::new(projects::Request::Start {
+                    project: "team/editor".into(),
+                    agent: projects::Agent::Codex,
+                    task,
+                    reply,
+                }),
+            },
+        );
+        receive
+    };
+    let large = launch("x".repeat(65536));
+    let size_error = timeout(WAIT, large.recv_async())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(size_error.contains("too long"), "{size_error}");
+    let start = launch("Review changes".into());
+    let request = next(&mut ws, "client.action").await;
+    assert_eq!(request["payload"]["action"], projects::ACTION);
+    assert_eq!(request["payload"]["args"]["task"], "Review changes");
+    barrier(&host);
+    until(&host, |m| (m.actions_in_flight == 1).then_some(())).await;
+    reply(
+        &mut ws,
+        &request,
+        11,
+        json!({"result":{"session_id":"s","window_id":"t"}}),
+    )
+    .await;
+    let tab = timeout(WAIT, start.recv_async())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(tab.window_id, "t");
+    pass_barrier(&mut ws).await;
+    assert_eq!(host.model.lock().unwrap().connection_epoch, epoch);
+    drop(host);
+    close(&mut ws).await;
+}

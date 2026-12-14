@@ -374,6 +374,20 @@ A tab's menu moves it to the machine's background session and back, and
 name, machine or message, and from two characters on also the lines its terminal
 shows.
 
+**Open project** at the bottom of By state searches connected servers that offer
+the `project_agent` action. Ctrl Shift O (Cmd Shift O on macOS) opens it in any
+layout. Search by project, branch or agent title. Enter resumes the first open
+agent shown. If there are none, Enter starts one. Tab moves to the new task
+field, where Enter starts a new agent. Ctrl Enter (Cmd Enter on macOS) starts
+a new agent directly from search.
+
+Set `project_host` in `workspace.json` to a saved host label to choose the
+default for new agents. When unset, it follows the active host. A server
+choice in the browser lasts for that launch. Unavailable servers never send a
+task elsewhere. The pin beside the project name saves its full `owner/repo`
+in `pinned_projects`, shared across hosts. Set each host's `session_directory`
+to the parent of the owner folders so the browser can match existing tabs by path.
+
 Closing the sidebar brings back the toolbar tabs and session search. Commands
 offers **List tabs by state** and **List tabs by session** to switch between the
 two sidebar layouts. By state saves `vertical_tabs: true` and `tabs_by_state: true`,

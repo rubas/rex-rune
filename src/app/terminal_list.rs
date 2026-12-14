@@ -95,6 +95,20 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
             parents.insert((l.host, block.clone()), l.terminal.name.clone());
         }
     }
+    // Keep titles still when jump hints replace machine labels. Measure
+    // each host only once, regardless of how many tabs it has.
+    let max_width = super::sidebar::width(s) * 0.35;
+    let host_widths: Vec<_> = s
+        .settings
+        .hosts
+        .iter()
+        .map(|host| {
+            rune::text::measure(&host.label, &[], mono(11.).lh(16.), None)
+                .0
+                .ceil()
+                .clamp(56., max_width)
+        })
+        .collect();
     let mut numbers = 1..=JUMPS;
     s.arrange(listed)
         .into_iter()
@@ -117,6 +131,7 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
                     listed,
                     entry,
                     parent.map(String::as_str),
+                    host_widths[listed.host],
                     if open { numbers.next() } else { None },
                     a.entries.get(i + 1).is_some_and(|next| next.delegate),
                 ));
@@ -192,6 +207,7 @@ fn terminal_row(
     listed: &Listed,
     entry: &terminal_rows::Entry,
     parent: Option<&str>,
+    host_width: f32,
     number: Option<usize>,
     more_children: bool,
 ) -> El {
@@ -400,9 +416,10 @@ fn terminal_row(
     line = line.child(el().grow(1.)).child(
         tail.font(mono(11.).lh(16.))
             .ml(6.)
-            .w(56.)
+            .w(host_width)
             .align(rune::Align::End)
-            .truncate(),
+            .truncate()
+            .min_w(host_width),
     );
     let (rest, lift) = match (t.highlighted, selected) {
         (true, true) => (Some(rgb(l.highlighted.on)), rgb(l.highlighted.on)),

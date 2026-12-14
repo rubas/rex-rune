@@ -31,6 +31,7 @@ mod input;
 pub mod ports;
 mod prefetch;
 mod program_resume;
+pub mod projects;
 pub mod quiet_close;
 mod report_seq;
 pub mod server_info;
@@ -1098,6 +1099,10 @@ pub enum ActionWindow {
 }
 
 pub enum HostCommand {
+    Project {
+        epoch: u64,
+        request: Box<projects::Request>,
+    },
     Close {
         kind: HumanClose,
         payload: Value,
@@ -3785,17 +3790,13 @@ async fn run_host(
                             };
                             state.prompts.expire(shared);
                             let prompt_deadline = state.prompts.deadline();
-                            state
-                                .actions
-                                .start(
-                                    &mut control,
-                                    shared,
-                                    generation,
-                                    *request,
-                                    prompt_deadline,
-                                    tab,
-                                )
-                                .await?;
+                            let target = actions::Target::Commands {
+                                generation,
+                                session: request.session_id.clone(),
+                                block: request.block_id.clone(),
+                                tab,
+                            };
+                            state.actions.start(&mut control, shared, *request, target, prompt_deadline).await?;
                             continue;
                         }
                         if let HostCommand::SshAgent { socket, .. } = command {
@@ -3999,6 +4000,16 @@ async fn run_host(
                         }
                         if let HostCommand::StopTexts = command {
                             state.text_reads.stop(shared);
+                            continue;
+                        }
+                        if let HostCommand::Project { epoch, request } = command {
+                            if shared.model.lock().expect("host model").connection_epoch != epoch {
+                                request.finish(shared, Err("The connection changed. Reopen the project.".into()));
+                                continue;
+                            }
+                            state.prompts.expire(shared);
+                            let action = request.action();
+                            state.actions.start(&mut control, shared, action, actions::Target::Project(request), state.prompts.deadline()).await?;
                             continue;
                         }
                         if let HostCommand::ListDir(request) = command {
@@ -4233,6 +4244,9 @@ async fn run_host(
                             );
                         });
                     }
+                }
+                HostCommand::Project { request, .. } => {
+                    request.finish(shared, Err("The server disconnected before it received the request.".into()));
                 }
                 HostCommand::ListDir(request) => {
                     directory::finish(shared, &request, Err(directory::Failure::Disconnected))
@@ -5332,7 +5346,8 @@ async fn handle_command(
                 }
             }
         }
-        HostCommand::ListDir(_)
+        HostCommand::Project { .. }
+        | HostCommand::ListDir(_)
         | HostCommand::CheckEmptySession { .. }
         | HostCommand::Visibility(_)
         | HostCommand::VisibleWindows(_)

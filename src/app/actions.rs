@@ -62,6 +62,7 @@ enum Handler {
     SwitchSession,
     Activity,
     Ports,
+    Projects,
     ProgramResume,
     PairDevice,
     StopServer,
@@ -158,6 +159,7 @@ specs! {
     "session.switch" => SwitchSession,
     super::activity_list::ACTION => Activity,
     super::ports::ACTION => Ports,
+    super::projects::ACTION => Projects,
     super::program_resume::ACTION => ProgramResume,
     super::pair_device::ACTION => PairDevice,
     super::server_page::STOP => StopServer,
@@ -358,7 +360,7 @@ impl Spec {
                 "Only the person at this computer can choose a file to download; nothing a host sends can start one.",
             ),
             Palette | Settings | Search | SwitchSession | Activity | PairDevice | StopServer
-            | PaneActions | Shortcuts | Ports | ProgramResume => {
+            | PaneActions | Shortcuts | Ports | Projects | ProgramResume => {
                 Remote::Never("Only the person at this computer can open dialogs and popups.")
             }
             ZoomIn | ZoomOut | ZoomReset => Remote::Never(
@@ -420,6 +422,7 @@ impl Spec {
         matches!(
             self.handler,
             Handler::Download
+                | Handler::Projects
                 | Handler::Ports
                 | Handler::ProgramResume
                 | Handler::InsertPath
@@ -542,6 +545,7 @@ impl Spec {
             Handler::ZoomReset => "Reset interface zoom",
             Handler::SwitchSession => "Switch session",
             Handler::Activity => "Show activity",
+            Handler::Projects => "Open project",
             Handler::Ports => "Show listening ports",
             Handler::ProgramResume => "Show program resume",
             Handler::PairDevice => "Pair device…",
@@ -661,6 +665,7 @@ impl Spec {
             | Handler::FocusHistoryReverse
             | Handler::SwitchSession
             | Handler::Activity
+            | Handler::Projects
             | Handler::Ports
             | Handler::ProgramResume
             | Handler::SelectSession
@@ -978,6 +983,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
             s.show_activity();
         }
+        Handler::Projects => s.open_projects(),
         Handler::Ports => s.show_ports(s.focused_block()),
         Handler::ProgramResume => s.show_program_resume(None),
         Handler::PairDevice => s.pair_device(),

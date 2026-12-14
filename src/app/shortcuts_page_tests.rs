@@ -319,8 +319,8 @@ fn the_filter_takes_a_key_or_a_name() {
     assert!(!found.tie && found.rows.is_empty());
 
     // A key nothing is bound to is still a key, and says so.
-    let found = listing(rows.clone(), "ctrl+shift+o");
-    assert_eq!(found.key, Some(("Ctrl Shift O".into(), vec![])));
+    let found = listing(rows.clone(), "ctrl+shift+y");
+    assert_eq!(found.key, Some(("Ctrl Shift Y".into(), vec![])));
     assert!(found.is_empty());
 
     // A prefix of a chord is not a key: it is looked for in the keycaps.
@@ -689,10 +689,10 @@ fn the_filter_says_when_nothing_matches_and_starts_empty_each_time_settings_open
 
     // A key nothing has.
     click(&mut rt, "shortcut-filter");
-    type_in(&mut rt, "ctrl+shift+o");
+    type_in(&mut rt, "ctrl+shift+y");
     assert!(row_keys(&rt).is_empty());
     assert_eq!(
-        text_rects(&rt, "Nothing is bound to Ctrl Shift O.").len(),
+        text_rects(&rt, "Nothing is bound to Ctrl Shift Y.").len(),
         1
     );
     // Closed and opened again, Settings does not keep the query.
@@ -1056,7 +1056,7 @@ fn the_shortcuts_page_draws() {
 
     let mut rt = scene((1024., 700.), json!([]));
     click(&mut rt, "shortcut-filter");
-    type_in(&mut rt, "ctrl+shift+o");
+    type_in(&mut rt, "ctrl+shift+y");
     camera.snap(&mut rt, "shortcuts-filter-free-key");
     done(rt);
 

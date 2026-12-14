@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 /// `host.check_key`, `host.install_rex` and `app.update` are listed only while they apply.
 const IDS: &[&str] = &[
     "session.switch",
+    "client.project.open",
     "client.activity",
     "client.activity.priority",
     "client.activity.session",
