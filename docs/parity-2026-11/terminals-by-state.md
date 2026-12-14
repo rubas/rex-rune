@@ -1,7 +1,8 @@
 # Terminals by state
 
 Choose **By state** under Tab position to see the tabs of all connected machines.
-Each tab gets one row. Its machine appears on the right. Hold Ctrl (Command on macOS)
+Each tab gets one row. The machine icon on the right shows its name on hover.
+Hold Ctrl (Command on macOS)
 to see the first nine jump keys there. Press a digit while holding the key to switch tabs.
 
 ## What it shows
@@ -10,7 +11,7 @@ to see the first nine jump keys there. Press a digit while holding the key to sw
 | --- | --- |
 | Needs you | Questions, errors, failed progress reports and unseen bells, even from Background |
 | Ready | Shells, paused work and finished runs. A check marks a new result until you read it. |
-| Running | Active work in a quieter colour. A short pause between updates keeps the tab in place for two seconds. |
+| Running | Active work in a quieter colour, without a program title's leading dot spinner. A short pause between updates keeps the tab in place for two seconds. |
 | Background | Other tabs from a session named `background` on their own machine |
 
 The newest change comes first within each section. Shells without a timestamp stay in server

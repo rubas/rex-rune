@@ -263,7 +263,7 @@ pub struct Workspace {
     pub running_hold_ends: Option<std::time::Instant>,
     /// The person's terminal while the sidebar lists terminals by state.
     pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
-    /// The shortcut modifier temporarily replaces machine names with jump keys.
+    /// The shortcut modifier temporarily replaces machine icons with jump keys.
     pub show_terminal_keys: bool,
     /// Only the helper under the pointer mounts a close button.
     pub hovered_helper: Option<(HostId, String)>,

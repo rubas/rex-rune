@@ -107,7 +107,7 @@ pub struct ListInks {
     /// How much `INK` fills the row on screen, and a hovered row.
     pub on_screen: f32,
     pub hover: f32,
-    /// Terminal names, section headers, machine names and quiet rows.
+    /// Terminal names, section headers, machine icons and quiet rows.
     pub ink: u32,
     pub sec: u32,
     pub label: u32,
