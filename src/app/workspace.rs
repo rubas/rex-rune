@@ -45,6 +45,7 @@ pub struct HostId(pub u64);
 pub struct HostState {
     pub id: HostId,
     pub connection: HostConnection,
+    pub(super) projects: Option<(u64, super::projects::Listing)>,
     pub model: HostModel,
     pub worker_selected: Option<String>,
     /// The sessions this host's worker was last told to load views of.
@@ -699,6 +700,7 @@ impl Workspace {
         HostState {
             id,
             connection,
+            projects: None,
             worker_selected: model.selected.clone(),
             model,
             prefetch: HashSet::new(),

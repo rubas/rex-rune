@@ -378,10 +378,15 @@ shows.
 
 **Open project** at the bottom of By state searches connected servers that offer
 the `project_agent` action. Ctrl Shift O (Cmd Shift O on macOS) opens it in any
-layout. Search by project, branch or agent title. Enter resumes the first open
-agent shown. If there are none, Enter starts one. Tab moves to the new task
-field, where Enter starts a new agent. Ctrl Enter (Cmd Enter on macOS) starts
-a new agent directly from search.
+layout. Search by project, branch or agent title. Press Enter to open a fresh
+agent in the selected project, even if another agent is already there. You can
+give it a task once it opens or press Tab to add one before you start.
+To resume an existing agent, click its title or press Shift Tab from search,
+choose the agent with the arrow keys and press Enter.
+
+The client asks each connected server for its project list when it offers
+the action. Opening the browser refreshes the lists in the background.
+A slow server doesn't hold up a launch on another server.
 
 If a server offers **No project**, click it below the project list to type
 a task. With the search empty, press Up from the first project to select it.

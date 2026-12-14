@@ -272,6 +272,7 @@ fn offline_launch(
             startup.push(ws.startup_session(index, explicit));
             ws.hosts.push(HostState {
                 id: HostId(index as u64),
+                projects: None,
                 worker_selected: None,
                 connection: HostConnection {
                     model: Default::default(),
