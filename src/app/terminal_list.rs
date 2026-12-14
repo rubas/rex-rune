@@ -27,6 +27,43 @@ const STEP: f32 = 20.;
 const RADIUS: f32 = 4.;
 const JUMPS: usize = 9;
 
+pub fn modifiers(s: &mut Workspace, mods: rune::Mods, tx: &mut Tx) {
+    let command = rex_rune::keymap::command_key();
+    let held = super::platform::keys::modifiers_on(mods, command);
+    let only_primary = held
+        == rex_rune::keymap::Modifiers {
+            ctrl: !command,
+            logo: command,
+            ..Default::default()
+        };
+    if s.show_terminal_keys == only_primary || !s.by_state() {
+        tx.live_only();
+    }
+    s.show_terminal_keys = only_primary;
+}
+
+fn jump_hint(s: &Workspace, n: usize) -> Option<String> {
+    let chords = s.shortcut_chords(
+        super::actions::GOTO_TERMINAL,
+        &serde_json::json!({"index":n}),
+    );
+    let [chord] = chords.as_slice() else {
+        return None;
+    };
+    let [modifier, key] = chord.as_slice() else {
+        return None;
+    };
+    if modifier != super::platform::keys::primary_name() {
+        return None;
+    }
+    let symbol = if rex_rune::keymap::command_key() {
+        "⌘"
+    } else {
+        "⌃"
+    };
+    Some(format!("{symbol}{key}"))
+}
+
 pub fn key(section: Section) -> &'static str {
     match section {
         Section::NeedsYou => "needs-you",
@@ -169,7 +206,7 @@ fn terminal_row(
     } else if quiet {
         (l.muted, l.muted, l.ink)
     } else if selected {
-        (l.ink, filter_ink(), l.ink)
+        (l.ink, l.jump, l.ink)
     } else {
         (l.ink, l.label, l.ink)
     };
@@ -241,14 +278,28 @@ fn terminal_row(
         );
     if t.shown && matches!(t.state, State::Done { unseen: true }) {
         line = line.child(
-            glyph(&CHECK, 16., rgb(palette().live))
-                .key(format!("terminal-fresh:{id}"))
-                .ml(5.)
-                .help("New result"),
+            glyph(
+                &CHECK,
+                16.,
+                rgb(if t.highlighted {
+                    l.highlighted.fresh
+                } else {
+                    l.fresh
+                }),
+            )
+            .key(format!("terminal-fresh:{id}"))
+            .ml(5.)
+            .help("New result"),
         );
     }
     if t.shown && matches!(t.progress, Some(TerminalProgress::Paused(_))) {
-        line = line.child(text("Paused").font(mono(11.)).ml(6.).color(rgb(meta)));
+        line = line.child(
+            text("Paused")
+                .font(mono(11.))
+                .ml(6.)
+                .color(rgb(meta))
+                .group_color(rgb(lit)),
+        );
     }
     if t.muted {
         line = line.child(
@@ -294,30 +345,34 @@ fn terminal_row(
                 .min_w(0.)
                 .shrink()
                 .truncate()
-                .color(rgb(meta)),
+                .color(rgb(meta))
+                .group_color(rgb(lit)),
         );
     }
-    let mut tail = if let Some(n) = number.filter(|_| s.show_terminal_keys) {
-        let shortcut = format!(
-            "{}{n}",
-            if rex_rune::keymap::command_key() {
-                "⌘"
-            } else {
-                "⌃"
-            }
-        );
+    let hint = number
+        .filter(|_| s.show_terminal_keys)
+        .and_then(|n| jump_hint(s, n));
+    let mut tail = if let Some(shortcut) = hint {
         text(shortcut)
             .key(format!("terminal-jump:{id}"))
-            .color(rgb(filter_ink()))
+            .color(rgb(if t.highlighted {
+                l.highlighted.jump
+            } else {
+                l.jump
+            }))
     } else {
         text(machine.clone())
             .key(format!("terminal-machine:{id}"))
             .color(rgb(meta))
             .group_color(rgb(lit))
     };
-    if t.facts.opener.is_some() && !s.show_terminal_keys {
+    let helper = (s.hosts[host].id, t.window.clone());
+    if t.facts.opener.is_some()
+        && !s.show_terminal_keys
+        && s.hovered_helper.as_ref() == Some(&helper)
+    {
         let (session, window) = (t.session.clone(), t.window.clone());
-        tail = tail.group_opacity(1., 0.);
+        tail = tail.opacity(0.);
         line = line.child(
             el().key(format!("terminal-close:{id}"))
                 .pin(None, Some(0.), Some(EDGE - 5.), None)
@@ -328,12 +383,20 @@ fn terminal_row(
                 .label("Close helper")
                 .help("Close helper")
                 .preserve_focus_on_press(true)
-                .group_opacity(0., 1.)
                 .on_press(move |s: &mut Workspace, tx: &mut Tx| {
                     close_tab(s, host, &session, &window, tx)
                 })
                 .child(glyph(&CLOSE, 16., rgb(lit))),
         );
+    }
+    if t.facts.opener.is_some() {
+        line = line.on_hover_change(move |s: &mut Workspace, inside, _| {
+            if inside {
+                s.hovered_helper = Some(helper.clone());
+            } else if s.hovered_helper.as_ref() == Some(&helper) {
+                s.hovered_helper = None;
+            }
+        });
     }
     line = line.child(el().grow(1.)).child(
         tail.font(mono(11.).lh(16.))

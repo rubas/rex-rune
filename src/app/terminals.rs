@@ -315,6 +315,15 @@ impl Workspace {
                     background: session.label == BACKGROUND,
                     section: Section::Ready,
                 };
+                // An opener in another pane of this tab is not a parent tab.
+                if terminal
+                    .facts
+                    .opener
+                    .as_ref()
+                    .is_some_and(|b| terminal.blocks.contains(b))
+                {
+                    terminal.facts.opener = None;
+                }
                 terminal.section = Section::of(&terminal, self.running_held(index, id, now));
                 terminals.push(terminal);
             }
