@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use super::{
     INITIAL_RETRY, MAX_RETRY, Retire, RetireEffect, RetireEvent, RetireSet, dedup_shared_arcs,
-    drain_host_gpus_for_drop, should_poll_dropped_gpu,
+    drain_host_gpus_for_drop, gpu_resources_dropped, should_poll_dropped_gpu,
 };
 use crate::render::loss_latch::{GpuLossLatch, GpuLossPolicy, TerminalLoss};
+use crate::render::residency::ResidencyDetail;
 use crate::render::{Gpu, OFFSCREEN_FORMAT, Renderer};
 use crate::runtime::{Env, Runtime};
 use crate::{Cx, El};
@@ -255,7 +256,7 @@ fn give_back_all_returns_while_gpu_work_is_in_flight_and_retires_it_on_later_tur
         let mut retire = Retire::default();
         let started = crate::time::now();
         let (chunks, done) = busy.submit_busy(planned);
-        retire.give_back(&busy.gpu, &mut renderer, rt.core_mut(), true, crate::time::now());
+        retire.give_back(&busy.gpu, &mut renderer, rt.core_mut(), true, crate::time::now(), ResidencyDetail::Owners);
         assert!(!busy.gpu.is_lost());
         if !done.load(Ordering::Acquire) {
             // Back with the work still in flight: the give-back did not wait on the GPU.
@@ -583,4 +584,239 @@ fn drain_host_gpus_for_drop_defers_in_flight_work_on_busy_shared_gpu_via_retire_
             busy.gpu.adapter.get_info().name,
         );
     }
+}
+
+#[test]
+fn retire_set_poll_due_prunes_dropped_and_completed_entries_before_deadline() {
+    let Some(gpu_a) = Gpu::test_headless_or_noop().map(Arc::new) else { return };
+    let Some(gpu_b) = Gpu::test_headless_or_noop().map(Arc::new) else { return };
+    let Some(gpu_c) = Gpu::test_headless_or_noop().map(Arc::new) else { return };
+    let start = crate::time::now();
+    let done_a = Arc::new(AtomicBool::new(false));
+    let done_b = Arc::new(AtomicBool::new(false));
+    let done_c = Arc::new(AtomicBool::new(false));
+
+    let mut set = RetireSet::default();
+    let mut r_a = Retire::default();
+    r_a.step(RetireEvent::Busy { gpu: Arc::downgrade(&gpu_a), done: Arc::clone(&done_a), now: start });
+    let mut r_b = Retire::default();
+    r_b.step(RetireEvent::Busy {
+        gpu: Arc::downgrade(&gpu_b),
+        done: Arc::clone(&done_b),
+        now: start + Duration::from_millis(4),
+    });
+    let mut r_c = Retire::default();
+    r_c.step(RetireEvent::Busy {
+        gpu: Arc::downgrade(&gpu_c),
+        done: Arc::clone(&done_c),
+        now: start + Duration::from_millis(8),
+    });
+    set.entries.push(r_a);
+    set.entries.push(r_b);
+    set.entries.push(r_c);
+
+    let mut standalone = Retire::default();
+    standalone.step(RetireEvent::Busy {
+        gpu: Arc::downgrade(&gpu_a),
+        done: Arc::clone(&done_a),
+        now: start,
+    });
+
+    assert_eq!(set.entries.len(), 3);
+    assert_eq!(set.deadline(), Some(start + INITIAL_RETRY));
+    assert_eq!(Arc::strong_count(&done_a), 3);
+
+    // Drop `gpu_a` and externally complete `gpu_b` strictly before any retry is due.
+    drop(gpu_a);
+    done_b.store(true, Ordering::Release);
+    assert_eq!(set.deadline(), Some(start + Duration::from_millis(8) + INITIAL_RETRY));
+
+    // Poll strictly before every entry's due time: dead and completed entries drop immediately
+    // while live `gpu_c` retains its untouched retry deadline.
+    set.poll_due(start);
+    assert_eq!(set.entries.len(), 1, "poll_due must prune dropped and completed entries before due");
+    assert_eq!(set.deadline(), Some(start + Duration::from_millis(8) + INITIAL_RETRY));
+    assert_eq!(Arc::strong_count(&done_b), 1, "completed entry must release its done flag");
+
+    assert!(standalone.poll_due(start), "standalone Retire::poll_due must clear dropped device before due");
+    assert!(matches!(standalone, Retire::Idle));
+    assert_eq!(Arc::strong_count(&done_a), 1, "dropped device entries must release their done flag");
+
+    // Dropping the last live device and polling before due leaves `is_empty()` and `deadline()`
+    // in agreement with zero retained entries.
+    drop(gpu_c);
+    assert_eq!(set.deadline(), None);
+    set.poll_due(start);
+    assert!(set.is_empty(), "poll_due must clear the last dropped device before due");
+    assert_eq!(set.deadline(), None);
+    assert_eq!(Arc::strong_count(&done_c), 1);
+    drop(gpu_b);
+}
+
+#[test]
+fn retire_set_poll_due_prunes_dropped_busy_gpu_before_deadline() {
+    let Some(mut busy) = BusyGpu::try_new() else { return };
+    let adapter_name = busy.gpu.adapter.get_info().name;
+    let async_window = busy.async_window;
+    let attempts = busy.attempts();
+    let mut retired_set = RetireSet::default();
+    for &planned in attempts {
+        busy.drain();
+        let started = crate::time::now();
+        let (chunks, done) = busy.submit_busy(planned);
+        let retire_at = crate::time::now();
+        retired_set.retire_now(&busy.gpu, retire_at);
+        assert!(!busy.gpu.is_lost());
+        if !done.load(Ordering::Acquire) {
+            assert!(!retired_set.is_empty());
+            assert_eq!(retired_set.deadline(), Some(retire_at + INITIAL_RETRY));
+            assert_eq!(Arc::weak_count(&busy.gpu), 1, "RetireSet holds one Weak<Gpu>");
+            let weak = Arc::downgrade(&busy.gpu);
+            drop(busy);
+            assert_eq!(weak.strong_count(), 0, "all strong Arc<Gpu> handles dropped");
+            assert_eq!(retired_set.deadline(), None);
+            // Poll strictly before `retire_at + INITIAL_RETRY`.
+            retired_set.poll_due(retire_at);
+            assert!(
+                retired_set.is_empty(),
+                "poll_due must remove a dropped device entry before its retry deadline",
+            );
+            assert_eq!(retired_set.deadline(), None);
+            return;
+        }
+        if !async_window {
+            busy.drain();
+            assert!(retired_set.is_empty());
+            assert_eq!(retired_set.deadline(), None);
+            return;
+        }
+        busy.per_chunk = busy.per_chunk.min(started.elapsed() / chunks.max(1));
+    }
+    assert!(!async_window, "retire_now must defer in-flight work on busy GPU");
+    eprintln!(
+        "note: software adapter ({adapter_name}) could not keep queued work in flight; skipping dropped-busy-gpu prune assertion",
+    );
+}
+
+#[test]
+fn give_back_false_retires_dropped_retained_damage_non_blockingly_and_skips_empty_rest() {
+    fn view(_: &(), _: &mut Cx<()>) -> El {
+        crate::el()
+            .w_full()
+            .h_full()
+            .fill(crate::Color { r: 0.1, g: 0.1, b: 0.12, a: 1.0 })
+            .child(
+                crate::el()
+                    .absolute(4.0, 4.0)
+                    .size(16.0, 16.0)
+                    .fill(crate::Color { r: 0.2, g: 0.6, b: 0.9, a: 1.0 }),
+            )
+    }
+    let Some(mut busy) = BusyGpu::try_new() else { return };
+    let size = (32u32, 32u32);
+    let mut rt = Runtime::new((), view, (size.0 as f32, size.1 as f32), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // 1. Empty visible idle rest (no retained damage allocated): must NOT arm deferred retirement
+    //    even while unrelated GPU work is in flight.
+    {
+        busy.drain();
+        let mut renderer = Renderer::new(&busy.gpu.device, OFFSCREEN_FORMAT);
+        let mut retire = Retire::default();
+        let (_, _done) = busy.submit_busy(busy.attempts()[0]);
+        retire.give_back(&busy.gpu, &mut renderer, rt.core_mut(), false, crate::time::now(), ResidencyDetail::Owners);
+        assert_eq!(
+            retire.deadline(),
+            None,
+            "give_back(false) with no retained damage must not arm Retire::Pending",
+        );
+        busy.drain();
+    }
+
+    // 2. Visible idle rest that drops an allocated retained damage texture MUST schedule
+    //    non-blocking retirement (`retire_now`) so DX12/Vulkan/iOS actually free the texture
+    //    while idle without blocking on in-flight work.
+    let target = busy.gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("retire-idle-damage-target"),
+        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OFFSCREEN_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+    let mut overlapped = false;
+    for &planned in busy.attempts() {
+        busy.drain();
+        let mut renderer = Renderer::new(&busy.gpu.device, OFFSCREEN_FORMAT);
+        let clear = rt.clear_color();
+        for _ in 0..2 {
+            let core = rt.core_mut();
+            renderer.prepare_ui(&busy.gpu.device, &busy.gpu.queue, &mut core.text.atlas, &core.instances, size);
+            renderer.arm_damage(&busy.gpu.device, &busy.gpu.queue, &[[0, 0, 16, 16]], clear, size, OFFSCREEN_FORMAT, true);
+            let mut enc = busy.gpu.device.create_command_encoder(&Default::default());
+            renderer.draw(&mut enc, &target_view, clear);
+            assert_eq!(renderer.damage_drawn(), Ok(crate::render::KeptDraw::Whole));
+            renderer.submit(&busy.gpu.queue, enc);
+        }
+        assert!(renderer.has_retained_damage());
+
+        let mut retire = Retire::default();
+        let started = crate::time::now();
+        let (chunks, done) = busy.submit_busy(planned);
+        retire.give_back(&busy.gpu, &mut renderer, rt.core_mut(), false, crate::time::now(), ResidencyDetail::Owners);
+        assert!(!busy.gpu.is_lost());
+        assert!(!renderer.has_retained_damage(), "give_back(false) must release retained damage");
+        if !done.load(Ordering::Acquire) {
+            assert!(
+                retire.deadline().is_some(),
+                "give_back(false) dropping retained damage while GPU is busy must arm deferred Retire",
+            );
+            let wait = crate::time::now();
+            while let Some(due) = retire.deadline() {
+                assert!(wait.elapsed() < Duration::from_secs(5), "deferred idle damage retirement did not finish");
+                std::thread::sleep(Duration::from_millis(2));
+                retire.poll_due(due);
+            }
+            assert!(done.load(Ordering::Acquire), "in-flight idle damage work retired via poll_due");
+            overlapped = true;
+            break;
+        }
+        if !busy.async_window {
+            busy.drain();
+            assert_eq!(retire.deadline(), None);
+            break;
+        }
+        busy.per_chunk = busy.per_chunk.min(started.elapsed() / chunks.max(1));
+    }
+    if !overlapped {
+        assert!(!busy.async_window, "give_back(false) with dropped damage must retire without blocking");
+    }
+}
+
+#[test]
+fn gpu_resources_dropped_detects_shrunk_bytes_or_counts_and_ignores_steady_snapshots() {
+    use crate::render::{GpuResourceKind, GpuResourceUsage};
+
+    let mut base = GpuResourceUsage::new(1, 7);
+    base.kind_mut(GpuResourceKind::LayerTargetsSpare).add(1024 * 1024, 2);
+    base.kind_mut(GpuResourceKind::StagingBuffers).add(512 * 1024, 1);
+
+    // Identical or grown snapshots report false (no unnecessary poll on empty rests/trims).
+    assert!(!gpu_resources_dropped(&base, &base));
+    let mut grown = base;
+    grown.kind_mut(GpuResourceKind::LayerTargetsSpare).add(256 * 1024, 1);
+    assert!(!gpu_resources_dropped(&base, &grown));
+
+    // Dropping a spare target or shrinking a texture/buffer reports true.
+    let mut dropped_spare = base;
+    dropped_spare.kinds[GpuResourceKind::LayerTargetsSpare.index()].bytes = 512 * 1024;
+    dropped_spare.kinds[GpuResourceKind::LayerTargetsSpare.index()].count = 1;
+    assert!(gpu_resources_dropped(&base, &dropped_spare));
+
+    let mut shrunk_buffer = base;
+    shrunk_buffer.kinds[GpuResourceKind::StagingBuffers.index()].bytes = 256 * 1024;
+    assert!(gpu_resources_dropped(&base, &shrunk_buffer));
 }

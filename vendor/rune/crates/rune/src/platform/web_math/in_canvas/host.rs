@@ -139,6 +139,19 @@ impl InCanvasManager {
         self.interaction.is_active() || self.pointer_capture.is_some() || self.hovered.is_some()
     }
 
+    /// Appends interactive bounds for all visible non-click-through in-canvas windows and overlays
+    /// into `out` (`[x0, y0, x1, y1, ...]`) and returns `true` when any active chrome or content
+    /// capture requires keeping the host canvas in `pointer-events: auto`.
+    pub(crate) fn collect_click_through(&self, out: &mut Vec<f32>) -> bool {
+        let mut capture = self.interaction.is_active() || self.pointer_capture.is_some();
+        for &idx in &self.z_order {
+            if let Some(slot) = self.slots.get(idx).and_then(Option::as_ref) {
+                capture |= slot.collect_click_through(out);
+            }
+        }
+        capture
+    }
+
     #[inline]
     pub(crate) fn primary_should_have_focus(&self) -> bool {
         self.host_focused && self.focused.is_none()
@@ -534,6 +547,22 @@ impl InCanvasManager {
         }
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn sync_programmatic_url(&mut self, href: &str) -> bool {
+        let mut changed = false;
+        for slot in self.slots.iter_mut().flatten() {
+            if let Some(rt) = slot.rt_mut()
+                && rt.sync_programmatic_url(href)
+            {
+                changed = true;
+            }
+        }
+        if changed && self.has_visible() {
+            self.dirty_composite = true;
+        }
+        changed
+    }
+
     /// Updates browser tab/canvas focus. Returns whether the primary canvas should change focus.
     pub(crate) fn set_host_focused(&mut self, focused: bool) -> bool {
         self.host_focused = focused;
@@ -552,11 +581,12 @@ impl InCanvasManager {
         }
     }
 
-    /// Steps every visible in-canvas window and overlay runtime by `dt` seconds.
+    /// Steps every visible in-canvas window and overlay runtime by `dt` seconds. Like the chrome and
+    /// present walks below, it borrows `z_order` beside the disjoint `slots` field rather than
+    /// cloning the order every frame.
     pub(crate) fn step_all(&mut self, dt: f64) -> StepSummary {
         let mut summary = StepSummary::default();
-        let order: Vec<usize> = self.z_order.clone();
-        for idx in order {
+        for &idx in &self.z_order {
             let Some(slot) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
                 continue;
             };
@@ -598,8 +628,7 @@ impl InCanvasManager {
         let host_focused = self.host_focused;
         let close_hovered = self.close_hovered;
         let close_pressed = self.interaction.close_pressed_slot();
-        let order: Vec<usize> = self.z_order.clone();
-        for idx in order {
+        for &idx in &self.z_order {
             let Some(slot) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
                 continue;
             };
@@ -638,8 +667,7 @@ impl InCanvasManager {
         let scale = self.scale;
         let mut ready = Vec::new();
         let mut any_visible = false;
-        let order: Vec<usize> = self.z_order.clone();
-        for idx in order {
+        for &idx in &self.z_order {
             let Some(slot) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
                 continue;
             };
@@ -677,6 +705,15 @@ impl InCanvasManager {
         for slot in self.slots.iter_mut().flatten() {
             if let Some(rt) = slot.rt_mut() {
                 f(rt);
+            }
+        }
+    }
+
+    /// Invokes `f` on every live slot's `(slot_index, &mut RuntimeCore)`.
+    pub(crate) fn for_each_slot_rt_mut(&mut self, mut f: impl FnMut(usize, &mut RuntimeCore)) {
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if let Some(rt) = slot.as_mut().and_then(Slot::rt_mut) {
+                f(idx, rt);
             }
         }
     }

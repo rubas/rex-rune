@@ -6,7 +6,7 @@ impl VirtualList {
     /// Attempts the `El::virtual_rows_append_only` fast path when `count > self.keys.len()` and
     /// `self.keys` is non-empty: checks the existing prefix with [`Self::mismatch_before_append`]
     /// (warning once in debug builds on a broken promise), reads only `self.keys.len()..count`,
-    /// and delegates to [`Self::append_keys`]. Returns `None` to fall back to the full path.
+    /// and delegates to [`Self::append_row_keys`]. Returns `None` to fall back to the full path.
     pub(crate) fn try_append_rows<'a>(
         &mut self,
         path: &str,
@@ -24,8 +24,8 @@ impl VirtualList {
             let _ = (path, i, got);
             return None;
         }
-        let new = (self.keys.len()..count).map(|i| key_at(i).into_owned()).collect();
-        self.append_keys(new, commit, offset)
+        let new = (self.keys.len()..count).map(|i| RowKey::from(key_at(i))).collect();
+        self.append_row_keys(new, commit, offset)
     }
 
     /// Checks whether the existing rows still match `key_at` before taking the append-only fast
@@ -64,13 +64,23 @@ impl VirtualList {
         None
     }
 
-    /// Appends `new` rows after the current ones in O(`new.len()`), keeping every existing row's
-    /// index, measured height and birth commit. Returns `None`, changing nothing, when any new
-    /// key duplicates an existing row or another new key (the caller then falls back to
-    /// [`Self::set_keys`]). Otherwise returns `Some(anchor)`, matching [`Self::set_keys`].
+    #[cfg(test)]
     pub fn append_keys(
         &mut self,
         new: Vec<String>,
+        commit: u64,
+        offset: Option<f64>,
+    ) -> Option<Option<(String, f64)>> {
+        self.append_row_keys(new.into_iter().map(RowKey::from).collect(), commit, offset)
+    }
+
+    /// Appends `new` rows after the current ones in O(`new.len()`), keeping every existing row's
+    /// index, measured height and birth commit. Returns `None`, changing nothing, when any new
+    /// key duplicates an existing row or another new key (the caller then falls back to
+    /// [`Self::set_keys_deduping`]). Otherwise returns `Some(anchor)`.
+    pub(crate) fn append_row_keys(
+        &mut self,
+        new: Vec<RowKey>,
         commit: u64,
         offset: Option<f64>,
     ) -> Option<Option<(String, f64)>> {
@@ -101,8 +111,19 @@ impl VirtualList {
         let prev_len = self.keys.len();
         let prev_rows = self.measured.len();
         let added = new.len();
-        let partial_grid_row = self.grid_cols > 0 && prev_len % self.grid_cols != 0;
-        let added_rows = if self.grid_cols > 0 {
+        places::assert_row_count_fits_u32(prev_len.saturating_add(added));
+        let partial_grid_row = self.grid_cols > 0
+            && prev_rows > 0
+            && !self.is_grid_full_row(prev_len - 1)
+            && self.row_item_range(prev_rows - 1).len() < self.grid_cols;
+        let new_row_map = if self.grid_cols > 0 && self.grid_full_rows.is_some() {
+            Some(GridRowMap::build(prev_len + added, self.grid_cols, self.grid_full_rows.as_deref()))
+        } else {
+            None
+        };
+        let added_rows = if let Some(ref map) = new_row_map {
+            map.row_count(prev_len + added, self.grid_cols).saturating_sub(prev_rows)
+        } else if self.grid_cols > 0 {
             (prev_len + added).div_ceil(self.grid_cols).saturating_sub(prev_rows)
         } else {
             added
@@ -126,17 +147,32 @@ impl VirtualList {
         }
         if partial_grid_row {
             let last_row = prev_rows - 1;
-            self.measured[last_row] = None;
+            self.set_measured_slot(last_row, None);
             self.sync_row_extent(last_row);
             self.heights_cache.clear_stamp();
         }
-        self.measured.resize(prev_rows + added_rows, None);
-        if track_known { self.known.resize(prev_rows + added_rows, None); }
-        if track_estimates { self.estimates.resize(prev_rows + added_rows, None); }
-        self.extents.append_default(added_rows);
+        self.measured.resize(prev_rows + added_rows, OptExtent::NONE);
+        if track_known { self.known.resize(prev_rows + added_rows, OptExtent::NONE); }
+        if track_estimates { self.estimates.resize(prev_rows + added_rows, OptExtent::NONE); }
+        if let Some(map) = new_row_map {
+            self.grid_row_map = map;
+        }
+        if self.extents.has_stale() {
+            self.extents.append_stale(added_rows);
+        } else {
+            self.extents.append_default(added_rows);
+        }
+        if self.grid_row_map.is_active() {
+            for r in prev_rows..prev_rows + added_rows {
+                if let Some(h) = self.grid_full_row_height(r) {
+                    self.extents.set_extent(r, f64::from(h));
+                }
+            }
+        }
+        self.keys_gen = self.keys_gen.wrapping_add(1);
         self.keys_fresh = true;
         self.held = held;
-        self.reported_visible = None;
+        self.clear_reported_visible();
         #[cfg(debug_assertions)]
         { self.append_only_fast = true; }
         Some(anchor)
@@ -152,7 +188,7 @@ impl VirtualList {
         commit: u64,
         key_at: impl FnOnce(usize) -> std::borrow::Cow<'a, str>,
     ) {
-        if !self.append_only_fast || self.born[i] >= commit || self.shown.contains(&self.keys[i]) {
+        if !self.append_only_fast || self.born[i] >= commit || self.shown.contains(self.keys[i].as_str()) {
             return;
         }
         let actual = key_at(i);

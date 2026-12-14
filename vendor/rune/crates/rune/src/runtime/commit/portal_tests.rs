@@ -88,7 +88,7 @@ fn paint_pos<S: 'static>(rt: &Runtime<S>, key: &str) -> usize {
     } else {
         order
             .iter()
-            .position(|&i| i == idx)
+            .position(|&i| i as usize == idx)
             .unwrap_or_else(|| panic!("node {idx} ({key:?}) missing from layer_paint_order"))
     }
 }
@@ -298,6 +298,7 @@ fn pointer_hits_portal_not_modal_beneath_and_scrim_dismisses_only_popover() {
                     .label("Inline card")
                     .fill(Color::WHITE)
                     .hit()
+                    .on_press(|_: &mut S| {})
                     .child(
                         button("portal-btn", 120.0, 40.0)
                             .on_press(|s: &mut S| s.portal_presses += 1),

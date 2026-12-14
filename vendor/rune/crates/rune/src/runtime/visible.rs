@@ -47,6 +47,11 @@ pub(crate) fn on_screen_clipped(rect: [f32; 4], clip: [f32; 4], view: (f32, f32)
 /// `root_margin` (`[top, right, bottom, left]`, positive expands outward, negative shrinks
 /// inward), clipped by optional ancestor bounds `clip` (`[x0, y0, x1, y1]`), and gated by
 /// `opaque` (effective opacity > 0).
+///
+/// Finite non-negative zero-area targets (`w == 0.0 || h == 0.0`) follow W3C IntersectionObserver
+/// §2.2.3: when their line or point lies within the non-empty clipped root rect (strict overlap on
+/// any positive-extent axis, inclusive bounds on any zero-extent axis), they report
+/// `is_intersecting = true` and `intersection_ratio = 1.0`.
 pub(crate) fn compute_intersection(
     target: [f32; 4],
     root: Option<[f32; 4]>,
@@ -54,7 +59,12 @@ pub(crate) fn compute_intersection(
     clip: Option<[f32; 4]>,
     opaque: bool,
 ) -> crate::IntersectionEntry {
-    let target_rect = [target[0], target[1], target[2].max(0.0), target[3].max(0.0)];
+    let target_rect = [
+        target[0],
+        target[1],
+        if target[2] > 0.0 { target[2] } else { 0.0 },
+        if target[3] > 0.0 { target[3] } else { 0.0 },
+    ];
     let empty = |root_rect: [f32; 4]| crate::IntersectionEntry {
         is_intersecting: false,
         intersection_ratio: 0.0,
@@ -77,24 +87,36 @@ pub(crate) fn compute_intersection(
         return empty([0.0; 4]);
     }
     let root_rect = [rx0, ry0, rw, rh];
-    let (tw, th) = (target_rect[2], target_rect[3]);
-    if !opaque || !(tw > 0.0 && th > 0.0) {
+    let valid_target =
+        target.iter().all(|v| v.is_finite()) && target[2] >= 0.0 && target[3] >= 0.0;
+    if !opaque || !valid_target {
         return empty(root_rect);
     }
+    let (tw, th) = (target_rect[2], target_rect[3]);
     let [bx0, by0, bx1, by1] = match clip {
-        Some([cx0, cy0, cx1, cy1]) => [rx0.max(cx0), ry0.max(cy0), rx1.min(cx1), ry1.min(cy1)],
+        Some([cx0, cy0, cx1, cy1]) => {
+            if cx0.is_nan() || cy0.is_nan() || cx1.is_nan() || cy1.is_nan() {
+                return empty(root_rect);
+            }
+            [rx0.max(cx0), ry0.max(cy0), rx1.min(cx1), ry1.min(cy1)]
+        }
         None => [rx0, ry0, rx1, ry1],
     };
+    if !(bx1 > bx0 && by1 > by0) {
+        return empty(root_rect);
+    }
     let ix0 = target_rect[0].max(bx0);
     let iy0 = target_rect[1].max(by0);
     let ix1 = (target_rect[0] + tw).min(bx1);
     let iy1 = (target_rect[1] + th).min(by1);
     let iw = ix1 - ix0;
     let ih = iy1 - iy0;
-    if !(iw > 0.0 && ih > 0.0) {
+    let x_ok = if tw > 0.0 { iw > 0.0 } else { iw >= 0.0 };
+    let y_ok = if th > 0.0 { ih > 0.0 } else { ih >= 0.0 };
+    if !(x_ok && y_ok) {
         return empty(root_rect);
     }
-    let ratio = if iw >= tw && ih >= th {
+    let ratio = if tw == 0.0 || th == 0.0 || (iw >= tw && ih >= th) {
         1.0
     } else {
         ((f64::from(iw) * f64::from(ih)) / (f64::from(tw) * f64::from(th))).clamp(0.0, 1.0) as f32
@@ -140,8 +162,7 @@ impl RuntimeCore {
         None
     }
 
-    fn window_clip_of_parent(&self, parent: Option<usize>, scale: f32, page_top: f32) -> Option<[f32; 4]> {
-        let raw = self.screen_clip_of_parent(parent);
+    fn window_clip_from_raw(raw: [f32; 4], scale: f32, page_top: f32) -> Option<[f32; 4]> {
         if raw == NO_CLIP {
             return None;
         }
@@ -195,36 +216,99 @@ impl RuntimeCore {
         bounds
     }
 
+    #[inline]
+    fn visible_input_for(&self, i: usize, top: f32) -> layout_read::reports::VisibleInput {
+        let n = &self.tree.nodes[i];
+        let drawn = self.paint.drawn.get(i).map(|r| r.map(f32::to_bits));
+        let presented = self.scene.presented(n.id).is_some();
+        let opaque = presented
+            && self.paint.inh_scratch.get(i).is_some_and(|h| !h.anchor_hidden() && h.opacity > 0.0)
+            && self.tree.effective_layer_opacity(i) > 0.0;
+        let clip = self.screen_clip_of_parent(n.parent()).map(f32::to_bits);
+        let (root_drawn, inter_clip) = match n.handlers.get()
+            .and_then(|h| h.on_intersection.as_deref())
+            .and_then(|obs| obs.root.as_deref())
+        {
+            Some(selector) => match self.find_ancestor_named(n.parent(), selector) {
+                Some(root_idx) => (
+                    self.paint.drawn.get(root_idx).map(|r| r.map(f32::to_bits)),
+                    self.intermediate_clip_between(n.parent(), root_idx, top).map(|r| r.map(f32::to_bits)),
+                ),
+                None => (None, None),
+            },
+            None => (None, None),
+        };
+        layout_read::reports::VisibleInput::new(drawn, clip, opaque, root_drawn, inter_clip)
+    }
+
     /// Queues `on_visible` and `on_intersection` for elements whose visibility state or crossed
     /// threshold bucket changed since the last frame. True when it queued any.
     pub(super) fn report_visible(&mut self) -> bool {
         if !self.tree.has_drawn_layout() && self.commit.visible_fired_empty() { return false; }
         let observers = self.node_lists();
         if observers.on_visible.is_empty() && self.commit.visible_fired_empty() { return false; }
-        let (last, mut seen) = self.commit.take_visible_fired();
-        let mut queued = false;
         // A page draws a band that starts above the window and ends below it; what's on screen is
         // the window inside the band, not the band.
         let (top, view) = self.page_window();
         let s = self.env.scale;
-        for &i in &observers.on_visible {
+        let commit_gen = self.commit.commit_gen();
+        let nodes_gen = self.tree.nodes_gen();
+        let (top_bits, view_bits, vp_w_bits, scale_bits) =
+            (top.to_bits(), view.to_bits(), self.viewport.0.to_bits(), s.to_bits());
+        let mut entries = std::mem::take(&mut self.tree.report_gates.visible.entries);
+        let header_same = {
+            let gate = &self.tree.report_gates.visible;
+            gate.active
+                && gate.commit_gen == commit_gen
+                && gate.nodes_gen == nodes_gen
+                && gate.page_top_bits == top_bits
+                && gate.page_view_bits == view_bits
+                && gate.vp_w_bits == vp_w_bits
+                && gate.scale_bits == scale_bits
+                && entries.len() == observers.on_visible.len()
+        };
+        let mut same = header_same;
+        if header_same {
+            for (k, &i) in observers.on_visible.iter().enumerate() {
+                let input = self.visible_input_for(i, top);
+                if entries[k] != input {
+                    entries[k] = input;
+                    same = false;
+                    for (slot, &j) in entries[k + 1..].iter_mut().zip(&observers.on_visible[k + 1..]) {
+                        *slot = self.visible_input_for(j, top);
+                    }
+                    break;
+                }
+            }
+        } else {
+            entries.clear();
+            entries.extend(observers.on_visible.iter().map(|&i| self.visible_input_for(i, top)));
+        }
+        if same {
+            self.tree.report_gates.visible.entries = entries;
+            return false;
+        }
+        #[cfg(test)]
+        { self.tree.report_gates.visible_passes += 1; }
+        let (last, mut seen) = self.commit.take_visible_fired();
+        let mut queued = false;
+        for (&i, &inp) in observers.on_visible.iter().zip(&entries) {
             let n = &self.tree.nodes[i];
             if self.subtree_exiting(i) { continue; }
-            let Some(&drawn) = self.paint.drawn.get(i) else { continue };
+            let Some(drawn) = inp.drawn().map(|r| r.map(f32::from_bits)) else { continue };
             let Some(h) = n.handlers.get() else { continue };
             let has_vis = h.on_visible.is_some();
             let has_int = h.on_intersection.is_some();
             if !has_vis && !has_int { continue; }
-            let opacity = self.paint.inh_scratch.get(i).map_or(0.0, |h| h.opacity);
-            let opaque = opacity > 0.0 && self.tree.effective_layer_opacity(i) > 0.0;
+            let opaque = inp.opaque();
+            let raw_clip = inp.clip().map(f32::from_bits);
             let target = [drawn[0], drawn[1] - top, drawn[2], drawn[3]];
             let prev = last.get(&n.id).copied().unwrap_or_default();
             let mut next = VisibleState::default();
             let mut queue_vis = None;
             if has_vis {
                 let on = opaque && {
-                    let raw = self.screen_clip_of_parent(n.parent());
-                    let clip = [raw[0] / s, raw[1] / s - top, raw[2] / s, raw[3] / s - top];
+                    let clip = [raw_clip[0] / s, raw_clip[1] / s - top, raw_clip[2] / s, raw_clip[3] / s - top];
                     on_screen_clipped(target, clip, (self.viewport.0, view))
                 };
                 next.visible = on;
@@ -235,16 +319,16 @@ impl RuntimeCore {
             let mut queue_int = None;
             if let Some(obs) = h.on_intersection.as_deref() {
                 let (root, clip) = match obs.root.as_deref() {
-                    Some(selector) => match self.find_ancestor_named(n.parent(), selector) {
-                        Some(root_idx) => (
-                            self.paint.drawn.get(root_idx).map(|&r| [r[0], r[1] - top, r[2], r[3]]),
-                            self.intermediate_clip_between(n.parent(), root_idx, top),
-                        ),
-                        None => (None, None),
-                    },
+                    Some(_) => (
+                        inp.root_drawn().map(|r| {
+                            let r = r.map(f32::from_bits);
+                            [r[0], r[1] - top, r[2], r[3]]
+                        }),
+                        inp.inter_clip().map(|r| r.map(f32::from_bits)),
+                    ),
                     None => (
                         Some([0.0, 0.0, self.viewport.0, view]),
-                        self.window_clip_of_parent(n.parent(), s, top),
+                        Self::window_clip_from_raw(raw_clip, s, top),
                     ),
                 };
                 let entry = compute_intersection(target, root, obs.root_margin, clip, opaque);
@@ -269,6 +353,15 @@ impl RuntimeCore {
             }
         }
         self.commit.set_visible_fired(seen, last);
+        let gate = &mut self.tree.report_gates.visible;
+        gate.active = true;
+        gate.commit_gen = commit_gen;
+        gate.nodes_gen = nodes_gen;
+        gate.page_top_bits = top_bits;
+        gate.page_view_bits = view_bits;
+        gate.vp_w_bits = vp_w_bits;
+        gate.scale_bits = scale_bits;
+        gate.entries = entries;
         queued
     }
 }

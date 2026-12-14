@@ -37,7 +37,9 @@ enum MuteTarget {
     FetchSession(String),
 }
 
-const TYPING: Duration = Duration::from_millis(1500);
+/// How long after a live terminal last took typing (`Workspace::typed_into_terminal`) remote
+/// navigation is refused. Keys that never reach a terminal do not start it.
+pub(super) const TYPING: Duration = Duration::from_millis(1500);
 const REMOTE_OFF: &str = "Remote control is off for this host in Rex Rune. The person at that computer can turn it on in Settings → Remote Hosts. Nothing was done.";
 const MAX_URL_BYTES: usize = 8192;
 const HOST_URL_LIMIT: usize = 5;
@@ -294,7 +296,11 @@ impl Workspace {
             .is_some_and(|id| model.focused() != Some(id))
         {
             Some("The requested pane is not focused")
-        } else if navigation && self.last_keypress.is_some_and(|at| at.elapsed() < TYPING) {
+        } else if navigation
+            && self
+                .last_terminal_input
+                .is_some_and(|at| at.elapsed() < TYPING)
+        {
             Some("The person is typing; try again after a pause")
         } else if self.navigation.pending.is_some() || self.remote_navigation.is_some() {
             Some("Another navigation is still in progress")

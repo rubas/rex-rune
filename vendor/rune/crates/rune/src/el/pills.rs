@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::Color;
-use crate::el::{El, PillStyle};
+use crate::el::{El, PillStyle, SharedSpans};
 use crate::text::{BareIcon, PillChip, Replace, Span};
 
 impl El {
@@ -29,7 +29,13 @@ impl El {
     }
 
     /// [`El::pill`] for several ranges.
-    pub fn pills(mut self, pills: impl IntoIterator<Item = (Range<usize>, PillStyle)>) -> Self {
+    #[inline]
+    pub fn pills(self, pills: impl IntoIterator<Item = (Range<usize>, PillStyle)>) -> Self {
+        let mut iter = pills.into_iter();
+        self.pills_inner(&mut iter)
+    }
+
+    fn pills_inner(mut self, pills: &mut dyn Iterator<Item = (Range<usize>, PillStyle)>) -> Self {
         let Some(t) = self.static_text_mut() else { return self };
         for (r, st) in pills {
             let ok = r.start < r.end && t.content.is_char_boundary(r.start) && t.content.is_char_boundary(r.end) && r.end <= t.content.len();
@@ -54,7 +60,12 @@ impl El {
                 bare: None,
             });
         }
-        t.spans = with_pill_colors(&t.spans, &t.cold.pills);
+        if t.spans.is_color_shared() {
+            let expanded = t.spans.to_spans_vec();
+            t.spans = SharedSpans::from_vec(with_pill_colors(&expanded, &t.cold.pills));
+        } else {
+            t.spans = SharedSpans::from_vec(with_pill_colors(&t.spans, &t.cold.pills));
+        }
         self
     }
 
@@ -102,7 +113,12 @@ impl El {
             margin_x: style.margin_x,
             bare: None,
         });
-        t.spans = with_pill_colors(&t.spans, &t.cold.pills);
+        if t.spans.is_color_shared() {
+            let expanded = t.spans.to_spans_vec();
+            t.spans = SharedSpans::from_vec(with_pill_colors(&expanded, &t.cold.pills));
+        } else {
+            t.spans = SharedSpans::from_vec(with_pill_colors(&t.spans, &t.cold.pills));
+        }
         self
     }
 }
@@ -238,7 +254,7 @@ impl El {
             return self;
         }
         let memo_len = self.memo_children().map_or(0, |m| m.children.len());
-        let has_memo = self.memo.is_some();
+        let has_memo = self.cold.has_memo();
         let Some(t) = self.text.as_mut() else { return self };
         if at > t.content.len() || !t.content.is_char_boundary(at) {
             return self;
@@ -249,9 +265,7 @@ impl El {
         };
         let child = child.w(slot.width()).h(slot.height());
         let at32 = at as u32;
-        if child.flags.has(crate::el::ElFlags::HAS_VIRTUAL) {
-            self.flags.set(crate::el::ElFlags::HAS_VIRTUAL, true);
-        }
+        self.flags.propagate_from(child.flags);
         if !has_memo && self.children.len() == t.cold.inline_boxes.len() {
             let pos = t.cold.inline_boxes.partition_point(|b| b.at <= at32);
             self.children.insert(pos, child);
@@ -296,19 +310,18 @@ impl El {
             return self;
         }
         let memo_len = self.memo_children().map_or(0, |m| m.children.len());
-        let has_memo = self.memo.is_some();
+        let has_memo = self.cold.has_memo();
         let Some(t) = self.text.as_mut() else { return self };
         let gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
-        if child.flags.has(crate::el::ElFlags::HAS_VIRTUAL) {
-            self.flags.set(crate::el::ElFlags::HAS_VIRTUAL, true);
-        }
         if let Some(prev) = t.cold.trailing_last_line
             && !has_memo
             && (prev.child as usize) < self.children.len()
         {
             self.children[prev.child as usize] = child;
             t.cold.trailing_last_line = Some(crate::el::TrailingLastLine { gap, child: prev.child });
+            self.recompute_propagated_flags();
         } else {
+            self.flags.propagate_from(child.flags);
             self.flags.set(crate::el::ElFlags::MEMO_EXTENDED, has_memo);
             let ord = memo_len + self.children.len();
             self.children.push(child);
@@ -347,7 +360,7 @@ impl El {
             return self;
         }
         let memo_len = self.memo_children().map_or(0, |m| m.children.len());
-        let has_memo = self.memo.is_some();
+        let has_memo = self.cold.has_memo();
         let valid = self.cold.input.as_deref().is_some_and(|inp| {
             !inp.single_line
                 && !inp.edit.is_secure()
@@ -358,9 +371,7 @@ impl El {
             return self;
         }
         let child = child.w_full().h(height);
-        if child.flags.has(crate::el::ElFlags::HAS_VIRTUAL) {
-            self.flags.set(crate::el::ElFlags::HAS_VIRTUAL, true);
-        }
+        self.flags.propagate_from(child.flags);
         self.flags.set(crate::el::ElFlags::MEMO_EXTENDED, has_memo);
         let ord = memo_len + self.children.len();
         self.children.push(child);
@@ -377,10 +388,33 @@ impl El {
     pub(crate) fn drop_widget_children(&mut self, mut ords: Vec<usize>) {
         ords.sort_unstable();
         ords.dedup();
+        let mut removed = false;
         for ord in ords.into_iter().rev() {
             if ord < self.children.len() {
                 self.children.remove(ord);
+                removed = true;
             }
+        }
+        if removed {
+            self.recompute_propagated_flags();
+        }
+    }
+
+    /// Recomputes bottom-up subtree markers (`HAS_VIRTUAL`, `HAS_PORTAL`, `HAS_RETAINED`) after
+    /// replacing or removing a child in place so cleared features do not stay sticky.
+    pub(crate) fn recompute_propagated_flags(&mut self) {
+        use crate::el::ElFlags;
+        let own_virtual = self.cold.get().is_some_and(|c| c.virtual_estimate.is_some() || c.virtual_items.is_some())
+            || self.cold.memo_ref().is_some_and(|b| b.children.has_virtual || b.root.flags.has(ElFlags::HAS_VIRTUAL));
+        let own_portal = self.cold.get().is_some_and(|c| c.portal.as_deref().is_some_and(|p| !p.portals.is_empty()))
+            || self.cold.memo_ref().is_some_and(|b| b.has_portal);
+        let own_retained = self.cold.get().is_some_and(|c| c.retained.is_some())
+            || self.cold.memo_ref().is_some_and(|b| b.has_retained);
+        self.flags.set(ElFlags::HAS_VIRTUAL, own_virtual);
+        self.flags.set(ElFlags::HAS_PORTAL, own_portal);
+        self.flags.set(ElFlags::HAS_RETAINED, own_retained);
+        for child in &self.children {
+            self.flags.propagate_from(child.flags);
         }
     }
 }
@@ -532,16 +566,33 @@ impl InlineIcon {
     }
 }
 
+impl PillStyle {
+    /// Horizontal room (in points) this pill adds around its label at `font_size` points:
+    /// both outer margins, both inner horizontal paddings, and (when `has_image` or
+    /// [`Self::icon`] is set) the leading visual slot and its gap.
+    #[doc(hidden)]
+    pub fn extra_width(self, font_size: f32, has_image: bool) -> f32 {
+        let pm = crate::text::PillMetrics::new(font_size);
+        let margin = self.margin_x.map_or(pm.margin, |v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+        let pad = self.pad_x.map_or(pm.pad, |v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+        let visual = if has_image || self.icon.is_some() { pm.icon + pm.icon_gap } else { 0.0 };
+        2.0 * (margin + pad) + visual
+    }
+}
+
 /// `spans` with each pill's label colour over it.
 pub(crate) fn with_pill_colors(spans: &[Span], pills: &[PillChip]) -> Vec<Span> {
     if pills.iter().all(|p| p.fg.is_none()) {
         return crate::text::flatten_spans(spans);
     }
-    let mut all = spans.to_vec();
+    let mut all = Vec::with_capacity(spans.len() + pills.len());
+    all.extend_from_slice(spans);
     all.extend(pills.iter().filter_map(|p| Some(Span { start: p.start, end: p.end, color: Some(p.fg?), ..Span::default() })));
     crate::text::flatten_spans(&all)
 }
 
+#[cfg(test)]
+mod chip_hit_tests;
 #[cfg(test)]
 mod inline_image_tests;
 #[cfg(test)]

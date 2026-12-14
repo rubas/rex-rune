@@ -128,9 +128,19 @@ pub struct Typography {
     /// Space added to (or, negative, taken from) every character's width, in `spacing_unit`.
     pub spacing: i16,
     pub spacing_unit: SpacingUnit,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ligatures: bool,
     pub bold_italic: BoldItalic,
 }
 impl Typography {
+    pub fn ligatures_available(&self) -> bool {
+        self.spacing() == 0
+    }
+
+    pub fn ligatures_effective(&self) -> bool {
+        self.ligatures && self.ligatures_available()
+    }
+
     /// The row height adjustment, within its range whatever the file said.
     pub fn line_height(&self) -> i16 {
         self.line_height.clamp(LINE_HEIGHT.0, LINE_HEIGHT.1)
@@ -278,6 +288,23 @@ mod tests {
     }
 
     #[test]
+    fn ligatures_require_both_the_preference_and_zero_spacing_in_either_unit() {
+        for spacing_unit in SpacingUnit::ALL {
+            for ligatures in [true, false] {
+                for spacing in [-1, 0, 1] {
+                    let font = Typography {
+                        ligatures,
+                        spacing,
+                        spacing_unit,
+                        ..Default::default()
+                    };
+                    assert_eq!(font.ligatures_effective(), ligatures && spacing == 0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_choice_round_trips_through_a_saved_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rex-typography.json");
@@ -289,6 +316,7 @@ mod tests {
                         line_height: 20,
                         spacing: -2,
                         spacing_unit,
+                        ligatures: true,
                         bold_italic,
                     };
                     let mut settings = Settings::default();

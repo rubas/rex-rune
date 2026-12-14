@@ -317,7 +317,7 @@ fn query_build() -> Option<u32> {
     // SAFETY: ntdll is loaded in every process; RtlGetVersion fills the struct whose size it is
     // given and returns an NTSTATUS.
     unsafe {
-        let ntdll = GetModuleHandleW(wide("ntdll.dll").as_ptr());
+        let ntdll = GetModuleHandleW(windows_sys::core::w!("ntdll.dll"));
         if ntdll.is_null() { return None; }
         let get = GetProcAddress(ntdll, c"RtlGetVersion".as_ptr().cast())?;
         let get = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(*mut VersionInfo) -> i32>(get);
@@ -352,11 +352,12 @@ pub(crate) fn should_refresh_color_policy(lparam: LPARAM) -> bool {
     if lparam == 0 {
         return should_refresh_color_policy_area(None);
     }
-    let ptr = lparam as *const u16;
+    let ptr = std::ptr::with_exposed_provenance::<u16>(lparam as usize);
     let mut len = 0usize;
     // Bounded scan: "ImmersiveColorSet" is 17 code units; longer names cannot match.
     // SAFETY: on `WM_SETTINGCHANGE`, a non-zero `lParam` points to a NUL-terminated UTF-16
-    // string supplied by Windows for the duration of the message dispatch.
+    // string supplied by Windows for the duration of the message dispatch. Each read is one raw
+    // `u16` before the NUL, and the scan stops after 64 units without reading the 65th.
     while len < 64 && unsafe { *ptr.add(len) } != 0 {
         len += 1;
     }
@@ -430,8 +431,6 @@ unsafe extern "system" fn theme_subclass(
         unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
     }
 }
-
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
 
 #[cfg(test)]
 #[path = "dark_mode_tests.rs"]

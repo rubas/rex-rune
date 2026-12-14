@@ -98,8 +98,9 @@ impl Workspace {
             if let Some(term) = s.terminals.get_mut(&asked)
                 && term.status().live
                 && !term.tracking()
+                && term.try_send(Command::Paste(text))
             {
-                term.send(Command::Paste(text));
+                s.typed_into_terminal();
             }
         };
         #[cfg(test)]

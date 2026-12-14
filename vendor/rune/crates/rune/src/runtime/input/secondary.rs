@@ -75,20 +75,20 @@ impl RuntimeCore {
     /// Whether node `i` or any of its ancestors is marked disabled (`El::disabled` or
     /// `El::aria_disabled`).
     pub(crate) fn node_disabled(&self, i: usize) -> bool {
-        std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent())
+        focus::ancestor_indices(&self.tree.nodes, Some(i))
             .any(|k| self.tree.nodes[k].a11y.disabled)
     }
 
     /// Whether node `i` is an enabled editable text field eligible for its own field menu.
     fn editable_field_menu(&self, i: usize) -> bool {
-        self.tree.nodes[i].input.as_ref().is_some_and(|spec| spec.access.is_some())
+        self.tree.nodes.get(i).and_then(|n| n.input.as_ref()).is_some_and(|spec| spec.access.is_some())
             && !self.node_disabled(i)
     }
 
     /// The single reachable editor inside a `role("textbox")` container that handles secondary
     /// presses (its own `on_secondary_press`, or its editable `field_menu`).
     fn textbox_secondary_input(&self, i: usize) -> Option<usize> {
-        if self.tree.nodes[i].role() != "textbox" { return None; }
+        if self.tree.nodes.get(i).is_none_or(|n| n.role() != "textbox") { return None; }
         let matches = |j: usize| {
             let n = &self.tree.nodes[j];
             n.input.is_some()
@@ -96,7 +96,7 @@ impl RuntimeCore {
                     || n.input.as_ref().is_some_and(|spec| spec.access.is_some()))
                 && self.reachable(j)
                 && !self.node_disabled(j)
-                && std::iter::successors(n.parent(), |&p| self.tree.nodes[p].parent()).any(|p| p == i)
+                && focus::ancestor_indices(&self.tree.nodes, n.parent()).any(|p| p == i)
         };
         if let Some(indices) = self.tree.fresh_input_indices() {
             let start = if indices.preorder { indices.inputs.partition_point(|&j| j <= i) } else { 0 };
@@ -114,10 +114,10 @@ impl RuntimeCore {
     /// wins over its text's.
     pub(in crate::runtime) fn secondary_target(&self, x: f32, y: f32) -> Option<&str> {
         let id = self.top_hit_id_at(x, y)?;
-        let mut index = *self.tree.node_index.get(&id)?;
+        let start = *self.tree.node_index.get(&id)?;
         let mut text = None;
         let mut first = true;
-        loop {
+        for index in focus::ancestor_indices(&self.tree.nodes, Some(start)) {
             let n = &self.tree.nodes[index];
             if self.subtree_exiting(index) || !self.allowed(index) { break; }
             let disabled_input = n.input.is_some() && self.node_disabled(index);
@@ -136,25 +136,21 @@ impl RuntimeCore {
             if text.is_none() && (self.default_link_at(index, x, y).is_some() || self.is_selectable(index)) {
                 text = Some(n.path.as_str());
             }
-            let Some(p) = n.parent() else { break };
-            index = p;
         }
         text
     }
 
-    /// Whether active modal `i` is a menu modal (`role == "menu"` on itself or a direct child),
-    /// excluding dialogs (`"dialog"`) and select listboxes (`"listbox"`).
+    /// Whether active modal `i` is a menu modal (`role == "menu"` on itself or a non-modal direct
+    /// child of a wrapper), excluding dialogs (`"dialog"`, `"alertdialog"`) and select listboxes
+    /// (`"listbox"`).
     pub(in crate::runtime) fn is_menu_modal(&self, i: usize) -> bool {
-        let menu = |j: usize| self.tree.nodes[j].role() == "menu";
-        menu(i) || (i + 1..self.tree.nodes.len())
-            .take_while(|&j| self.tree.nodes[j].parent().is_some_and(|p| p >= i))
-            .any(|j| self.tree.nodes[j].parent() == Some(i) && menu(j))
+        focus::is_menu_modal_node(&self.tree.nodes, i)
     }
 
     /// The live modal that becomes active if `modal` closes, if any (for nested-modal repost checks).
     pub(super) fn outer_modal_path(&self, modal: usize) -> Option<String> {
         self.tree.nodes.iter().enumerate().rev()
-            .find(|&(j, n)| j != modal && n.handlers.get().is_some_and(|h| h.modal.is_some()) && !self.subtree_exiting(j) && !self.subtree_unmounted(j))
+            .find(|&(j, n)| j != modal && !n.hidden() && n.handlers.get().is_some_and(|h| h.modal.is_some()) && !self.subtree_exiting(j) && !self.subtree_unmounted(j))
             .map(|(_, n)| n.path.to_string())
     }
 
@@ -170,7 +166,7 @@ impl RuntimeCore {
     /// does, so focus is back on it when its menu closes.
     fn secondary_focus_control(&self, i: usize) -> Option<String> {
         if !self.commit.defaults.web_focus { return None; }
-        let c = std::iter::successors(Some(i), |&j| self.tree.nodes[j].parent())
+        let c = focus::ancestor_indices(&self.tree.nodes, Some(i))
             .find(|&j| self.can_focus(j) && (self.tree.nodes[j].input.is_some() || self.allows_press_focus(&self.tree.nodes[j])))?;
         self.tree.nodes[c].input.is_none().then(|| self.tree.nodes[c].path.to_string())
     }
@@ -262,7 +258,7 @@ impl RuntimeCore {
         }
         let hit = self.top_hit_id_at(x, y)
             .and_then(|id| self.tree.node_index.get(&id).copied());
-        let Some(di) = std::iter::successors(hit, |&i| self.tree.nodes[i].parent())
+        let Some(di) = focus::ancestor_indices(&self.tree.nodes, hit)
             .take_while(|&i| !self.subtree_exiting(i) && self.allowed(i))
             .find(|&i| self.drags_with(i, crate::PointerButton::Secondary))
         else {
@@ -289,6 +285,7 @@ impl RuntimeCore {
         held.click_slop = self.tree.nodes[di].handlers.click_slop.filter(|_| !touch);
         held.touch = touch;
         self.pointer.hold_press(held);
+        self.begin_pressing_observer();
         true
     }
 
@@ -343,10 +340,11 @@ impl RuntimeCore {
         let Some(i) = self.live(path) else { return false };
         let n = &self.tree.nodes[i];
         let (Some(input), Some((x, y)), Some(layout)) = (n.input.as_deref(), self.pointer.pos, n.text_layout()) else { return false };
-        if !input.spellcheck || input.edit.is_secure() || self.is_node_read_only(i) { return false; }
+        if !input.spellcheck || input.edit.is_secure() || self.tree.node_is_secure(i) || self.is_node_read_only(i) { return false; }
         let Some([tx, ty]) = self.input_text_point(i, x, y) else { return false };
         let caret = super::input_click::hit(&input.edit, layout.view(), tx, ty, self.env.scale, input.single_line).caret;
-        crate::spell::misspelled_at(&input.edit.text, caret).is_some()
+        crate::spell::misspelled_at(&input.edit.text, caret)
+            .is_some_and(|(a, b)| !input.is_spellcheck_skipped(a, b))
     }
 
     /// The secondary press went to the browser's own menu: its release opens none of Rune's.
@@ -380,7 +378,12 @@ impl RuntimeCore {
             capture::Secondary::DismissRepost { modal, outer, down, left, activation } => {
                 let dismiss_pending = self.frame.queue.iter().any(|a| matches!(a, Action::Dismiss(p) if *p == modal));
                 if dismiss_pending || !self.tree.built || self.commit.dirty {
-                    self.frame.queue.push_press(Action::SecondaryRepost { modal, outer, down, up: (x, y) }, activation);
+                    self.frame.queue.push_press(
+                        Action::SecondaryRepost {
+                            inner: Box::new(action::SecondaryRepost { modal, outer, down, up: (x, y) }),
+                        },
+                        activation,
+                    );
                 } else if self.repost_allowed(&modal, outer.as_deref()) {
                     self.queue_secondary_repost(app, down, (x, y), activation);
                 }
@@ -481,6 +484,13 @@ impl RuntimeCore {
             self.build();
             self.end_exit_mask();
         }
+        if let Some(target) = self
+            .secondary_target(down.0, down.1)
+            .filter(|&p| self.secondary_target(up.0, up.1) == Some(p))
+            .and_then(|p| self.live(p))
+        {
+            self.fill_text_near_node(target);
+        }
         let Some((i, path, link, point)) = self.resolve_repost_target(down, up) else { return false };
         if let Some(control) = self.secondary_focus_control(i) {
             self.set_focus(app, Some(control), false);
@@ -528,7 +538,7 @@ impl RuntimeCore {
         if self.focused_link_menu(app, focused, tx) || self.focused_link_default_menu(app, focused) { return true; }
         let [fx0, fy0, fx1, fy1] = self.drawn_box(focused);
         if let Some(active) = self.a11y_active_descendant(focused) {
-            let inside = std::iter::successors(self.tree.nodes[active].parent(), |&p| self.tree.nodes[p].parent()).any(|p| p == focused);
+            let inside = focus::ancestor_indices(&self.tree.nodes, self.tree.nodes.get(active).and_then(|n| n.parent())).any(|p| p == focused);
             let disabled_input = self.tree.nodes[focused].input.is_some() && self.node_disabled(focused);
             if !disabled_input
                 && (inside || self.tree.nodes[focused].input.is_some())
@@ -558,9 +568,10 @@ impl RuntimeCore {
             let path = self.tree.nodes[focused].path.clone();
             return self.field_menu(app, path.to_string(), (x, y), None, tx);
         }
+        let len = self.tree.nodes.len();
         let mut index = focused;
-        loop {
-            let n = &self.tree.nodes[index];
+        for _ in 0..len {
+            let Some(n) = self.tree.nodes.get(index) else { return false };
             if !self.allowed(index) { return false; }
             let disabled_input = n.input.is_some() && self.node_disabled(index);
             if !disabled_input && let Some(f) = n.handlers.on_secondary_press.clone() {
@@ -577,6 +588,7 @@ impl RuntimeCore {
             let Some(p) = n.parent() else { return false };
             index = p;
         }
+        false
     }
 }
 

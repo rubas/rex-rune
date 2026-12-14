@@ -533,12 +533,12 @@ impl Workspace {
         let model = self.model();
         let host = &self.settings.hosts[self.active].label;
         let elsewhere = self.session_stop_count() > 1;
-        vec![
+        let mut rows = vec![
             // It finds a terminal where the sidebar lists them by state (`switch_or_find`).
             Command::action(
                 "session.switch",
                 G,
-                if self.terminal_list() {
+                if self.by_state() {
                     "Find a terminal…"
                 } else {
                     "Switch session…"
@@ -642,7 +642,15 @@ impl Workspace {
                 .enabled(model.connected && self.session_on_screen().is_some())
                 .keywords("kill end")
                 .destructive(),
-        ]
+        ];
+        if self.by_state() {
+            rows.insert(
+                1,
+                Command::new("session.switcher", G, "Switch session…", Intent::Switcher)
+                    .keywords("change find go to"),
+            );
+        }
+        rows
     }
 
     fn tab_commands_group(&self) -> Vec<Command> {
@@ -734,9 +742,7 @@ impl Workspace {
             rows.push(
                 Command::action("tab.highlight", G, label, actions::HIGHLIGHT_TAB)
                     .keywords("mark stand out")
-                    .blocked_by(
-                        (!self.terminal_list()).then_some(super::tabs::HIGHLIGHT_ELSEWHERE),
-                    ),
+                    .blocked_by((!self.by_state()).then_some(super::tabs::HIGHLIGHT_ELSEWHERE)),
             );
         }
         if let Some(entries) = self.tab_commands() {
@@ -1138,7 +1144,7 @@ impl Workspace {
                 Intent::OpenHostFilter,
             )
             // The list by state lists every host: there is nothing to filter.
-            .enabled(self.hosts.len() > 1 && !self.terminal_list())
+            .enabled(self.hosts.len() > 1 && !self.by_state())
             .keywords("online hosts hide show sidebar"),
             Command::action(
                 "host.collapse_others",

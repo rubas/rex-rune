@@ -36,6 +36,71 @@ async fn data_handshake(ws: &mut Ws) {
         .unwrap();
 }
 
+#[tokio::test]
+async fn showing_a_hidden_terminal_publishes_once_without_a_tick() {
+    use crate::terminal::CursorShape;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (host, requests) = flume::unbounded();
+    let (commands, receiver) = flume::unbounded();
+    let (wake, wakes) = flume::bounded(1);
+    let model = Arc::new(Mutex::new(Model::default()));
+    let pane = PaneShared {
+        model: model.clone(),
+        wake,
+        host_wake: title_wake::HostWake::new(flume::bounded(1).0),
+    };
+    let local = tokio::task::LocalSet::new();
+    tokio::time::timeout(
+        WAIT,
+        local.run_until(async {
+            let worker = tokio::task::spawn_local(run_data(
+                endpoint,
+                SESSION.into(),
+                BLOCK.into(),
+                host,
+                receiver,
+                pane,
+            ));
+            let HostCommand::Ticket { reply, .. } = requests.recv_async().await.unwrap() else {
+                panic!("expected data ticket request");
+            };
+            assert!(
+                reply
+                    .send(Ok(TerminalTicket {
+                        token: "AAAAAAAAAAAAAAAAAAAAAA".into(),
+                        bundled: false,
+                    }))
+                    .is_ok()
+            );
+            spawn_data_server(accept(&listener, wire::PROTOCOL).await);
+            while !model.lock().unwrap().connected {
+                wakes.recv_async().await.unwrap();
+            }
+            let before = model.lock().unwrap().revision;
+            // One FIFO batch on this runtime. Stop keeps the queue nonempty, so the normal
+            // tick cannot publish. Only the hidden-to-visible edge should publish the bar.
+            for command in [
+                DataCommand::Visible(false),
+                DataCommand::CursorStyle(CursorShape::Bar),
+                DataCommand::Visible(true),
+                DataCommand::CursorStyle(CursorShape::Underline),
+                DataCommand::Visible(true),
+                DataCommand::Stop,
+            ] {
+                commands.send(command).unwrap();
+            }
+            worker.await.unwrap();
+            let m = model.lock().unwrap();
+            assert_eq!(m.revision, before + 1);
+            assert_eq!(m.frame.as_ref().unwrap().cursor_shape, CursorShape::Bar);
+        }),
+    )
+    .await
+    .unwrap();
+}
+
 fn key_payload(key: &str, text: &str, action: &str) -> Value {
     json!({
         "key": key,
@@ -169,11 +234,38 @@ pub(super) async fn prompt_barrier(host: &HostConnection, ws: &mut Ws, id: &str)
 }
 
 pub(super) async fn close(host: HostConnection, ws: &mut Ws) {
+    use std::io::ErrorKind;
+    use tokio_tungstenite::tungstenite::error::{Error as WsError, ProtocolError};
+
     drop(host);
-    assert!(matches!(
-        tokio::time::timeout(WAIT, ws.next()).await.unwrap(),
-        Some(Ok(Message::Close(_)))
-    ));
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match ws.next().await {
+                // The worker attempts a Close before dropping the socket. Pending
+                // mock replies can still make the peer observe TCP teardown first.
+                None
+                | Some(Ok(Message::Close(_)))
+                | Some(Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => {
+                    break;
+                }
+                Some(Err(WsError::Io(error)))
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionAborted
+                            | ErrorKind::ConnectionReset
+                            | ErrorKind::BrokenPipe
+                            | ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    break;
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                other => panic!("unexpected control WebSocket frame during shutdown: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("control WebSocket did not close after dropping the host");
 }
 
 /// Exercise both sockets: the control server holds Enter while the data server sends stale
@@ -600,6 +692,7 @@ async fn dependent_operations_wait_behind_held_keys() {
                 kind: HumanClose::Session,
                 payload: json!({"session_id":SESSION}),
                 epoch: None,
+                undo_for_secs: None,
             },
             "client.undo_close" => HostCommand::UndoClose { epoch },
             "focus_history.reverse" => HostCommand::ReverseFocusHistory {

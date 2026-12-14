@@ -6,6 +6,8 @@
 //! the entire scene.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use std::borrow::Cow;
+
 use serde_json::{Value, json};
 
 use super::{A11yItem, round1};
@@ -17,24 +19,39 @@ pub(super) fn clean_zero(v: f32) -> f32 {
 }
 
 /// HTML tag `bridge.js` creates for `item`.
-pub(crate) fn item_tag(item: &A11yItem) -> String {
+pub(crate) fn item_tag(item: &A11yItem) -> Cow<'static, str> {
     match item.kind {
-        "group" | "textbox" => item.tag.unwrap_or("div").to_owned(),
-        "heading" => format!("h{}", item.level.unwrap_or(2)),
-        "button" => "button".to_owned(),
-        "link" => "a".to_owned(),
-        "image" | "progressbar" | "scroll_x" => "div".to_owned(),
-        _ => "p".to_owned(),
+        "group" | "textbox" => Cow::Borrowed(item.tag.unwrap_or("div")),
+        "heading" => match item.level.unwrap_or(2) {
+            1 => Cow::Borrowed("h1"),
+            2 => Cow::Borrowed("h2"),
+            3 => Cow::Borrowed("h3"),
+            4 => Cow::Borrowed("h4"),
+            5 => Cow::Borrowed("h5"),
+            6 => Cow::Borrowed("h6"),
+            n => Cow::Owned(format!("h{n}")),
+        },
+        "button" => Cow::Borrowed("button"),
+        "link" => Cow::Borrowed("a"),
+        "image" | "progressbar" | "scroll_x" => Cow::Borrowed("div"),
+        _ => Cow::Borrowed("p"),
     }
 }
 
 /// Stable DOM-node map key matching `bridge.js` (`"${tag}:${item.p}"`, suffixed with
 /// `\x1f${item.ca}` for custom accessibility action buttons).
 pub(crate) fn item_key(item: &A11yItem) -> String {
-    match item.custom_action.as_deref() {
-        Some(ca) => format!("{}:{}\x1f{ca}", item_tag(item), item.path),
-        None => format!("{}:{}", item_tag(item), item.path),
+    let tag = item_tag(item);
+    let extra = item.custom_action.as_ref().map_or(0, |ca| 1 + ca.len());
+    let mut out = String::with_capacity(tag.len() + 1 + item.path.len() + extra);
+    out.push_str(&tag);
+    out.push(':');
+    out.push_str(&item.path);
+    if let Some(ca) = item.custom_action.as_deref() {
+        out.push('\x1f');
+        out.push_str(ca);
     }
+    out
 }
 
 /// An [`A11yItem`] as it was last sent, in the coordinates a patch carries: `rect` and `scroll`
@@ -106,23 +123,27 @@ pub(super) fn item_json_fields(it: &A11yItem, parent: Option<usize>) -> serde_js
     if let Some([sx, sy]) = it.scroll {
         obj.insert("sc".into(), json!([clean_zero(sx), clean_zero(sy)]));
     }
-    if aria.multiselectable { obj.insert("ms".into(), json!(true)); }
-    if aria.required { obj.insert("rq".into(), json!(true)); }
-    if aria.multiline { obj.insert("ml".into(), json!(true)); }
-    if aria.read_only { obj.insert("ro".into(), json!(true)); }
-    if aria.invalid { obj.insert("inv".into(), json!(true)); }
+    if aria.multiselectable() { obj.insert("ms".into(), json!(true)); }
+    if aria.required() { obj.insert("rq".into(), json!(true)); }
+    if aria.multiline() { obj.insert("ml".into(), json!(true)); }
+    if aria.read_only() { obj.insert("ro".into(), json!(true)); }
+    if aria.invalid() { obj.insert("inv".into(), json!(true)); }
+    if let Some(so) = aria.sorted_aria() { obj.insert("so".into(), json!(so)); }
     if let Some(rd) = aria.role_description.as_deref() { obj.insert("rd".into(), json!(rd)); }
     if let Some(ph) = aria.placeholder.as_deref() { obj.insert("ph".into(), json!(ph)); }
-    if let Some(hp) = aria.has_popup { obj.insert("hp".into(), json!(hp)); }
-    if let Some(or) = aria.orientation { obj.insert("or".into(), json!(or)); }
-    if let Some(ac) = aria.auto_complete { obj.insert("ac".into(), json!(ac)); }
-    if let Some(cu) = aria.current { obj.insert("cu".into(), json!(cu)); }
+    if let Some(ks) = aria.shortcut.as_deref() { obj.insert("ks".into(), json!(ks)); }
+    if let Some(hp) = aria.has_popup { obj.insert("hp".into(), json!(hp.as_aria())); }
+    if let Some(or) = aria.orientation { obj.insert("or".into(), json!(or.as_aria())); }
+    if let Some(ac) = aria.auto_complete { obj.insert("ac".into(), json!(ac.as_aria())); }
+    if let Some(cu) = aria.current { obj.insert("cu".into(), json!(cu.as_aria())); }
     if let Some(ct) = aria.controls.as_deref() { obj.insert("ct".into(), json!(ct)); }
     if let Some(ow) = aria.owns.as_deref() { obj.insert("ow".into(), json!(ow)); }
     if let Some(rc) = aria.row_count { obj.insert("rc".into(), json!(rc)); }
     if let Some(cc) = aria.column_count { obj.insert("cc".into(), json!(cc)); }
     if let Some(ri) = aria.row_index { obj.insert("ri".into(), json!(ri)); }
     if let Some(ci) = aria.column_index { obj.insert("ci".into(), json!(ci)); }
+    if let Some(rs) = aria.row_span { obj.insert("rs".into(), json!(rs.get())); }
+    if let Some(cs) = aria.column_span { obj.insert("cs".into(), json!(cs.get())); }
     if let Some(st) = aria.list_start { obj.insert("st".into(), json!(st)); }
     if let Some(dir) = it.dir {
         obj.insert("dir".into(), json!(dir));
@@ -191,23 +212,29 @@ impl PatchState {
         let mut new_sent: HashMap<String, SentItem> = HashMap::default();
         new_sent.reserve(items.len());
         let mut new_orders: HashMap<String, Vec<String>> = HashMap::default();
-        let mut key_parent: HashMap<String, String> = HashMap::default();
-        let mut upsert_order: Vec<String> = Vec::with_capacity(items.len());
+        // Borrowed from `keys`, which outlives both: no per-item key or parent copies.
+        let mut key_parent: HashMap<&str, &str> = HashMap::default();
+        let mut upsert_order: Vec<&str> = Vec::with_capacity(items.len());
 
         for (idx, item) in items.iter().enumerate() {
             let key = &keys[idx];
             let parent_key = item.parent.map_or("", |p| keys[p].as_str());
             let parent_origin = item.parent.map_or([0.0, 0.0], |p| [items[p].rect[0], items[p].rect[1]]);
             let sent_item = SentItem::from_item(item, parent_origin);
-            if let Some(old_parent) = key_parent.insert(key.clone(), parent_key.to_owned()) {
-                if let Some(siblings) = new_orders.get_mut(&old_parent) {
+            if let Some(old_parent) = key_parent.insert(key.as_str(), parent_key) {
+                if let Some(siblings) = new_orders.get_mut(old_parent) {
                     siblings.retain(|k| k != key);
                 }
             } else {
-                upsert_order.push(key.clone());
+                upsert_order.push(key.as_str());
             }
             new_sent.insert(key.clone(), sent_item);
-            new_orders.entry(parent_key.to_owned()).or_default().push(key.clone());
+            // Look the parent up by `&str`; only its first child copies the key into the map.
+            if let Some(siblings) = new_orders.get_mut(parent_key) {
+                siblings.push(key.clone());
+            } else {
+                new_orders.insert(parent_key.to_owned(), vec![key.clone()]);
+            }
         }
 
         let mut removed: Vec<String> = self.sent.keys()
@@ -217,7 +244,7 @@ impl PatchState {
         removed.sort_unstable();
 
         let mut upserts: Vec<Value> = Vec::new();
-        for key in &upsert_order {
+        for &key in &upsert_order {
             let next = &new_sent[key];
             if self.sent.get(key) != Some(next) {
                 upserts.push(next.to_patch_json());

@@ -119,7 +119,7 @@ impl RuntimeCore {
         if self.tree.built && self.paint.drawn.len() == self.tree.nodes.len() {
             let d = self.paint.drawn[i];
             if d[2] > 0.0 && d[3] > 0.0 {
-                return Some([d[0], d[1], d[0] + d[2], d[1] + d[3]]);
+                return Some(self.offset_rect_for_presented(i, [d[0], d[1], d[0] + d[2], d[1] + d[3]]));
             }
             if !self.paint.seen().get(i).copied().unwrap_or(true)
                 && self.paint.inh_scratch.get(i).is_some_and(|inh| inh.anchor_hidden())
@@ -217,8 +217,7 @@ impl RuntimeCore {
             target = self.directional_enter(focused, dir);
         }
         let Some(target) = target else { return false };
-        self.focus_and_reveal(app, target, tx);
-        self.edit.enter_links(&self.tree.nodes[target], !dir.is_forward());
+        self.focus_and_reveal_links(app, target, !dir.is_forward(), tx);
         true
     }
 
@@ -280,8 +279,7 @@ impl RuntimeCore {
         }
         let target = autofocus.or(if dir.is_forward() { first } else { last });
         let Some(target) = target else { return false };
-        self.focus_and_reveal(app, target, tx);
-        self.edit.enter_links(&self.tree.nodes[target], !dir.is_forward());
+        self.focus_and_reveal_links(app, target, !dir.is_forward(), tx);
         true
     }
 }

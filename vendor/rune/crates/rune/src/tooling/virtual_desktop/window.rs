@@ -163,6 +163,7 @@ impl dyn DesktopApp + '_ {
     }
     fn frame(&mut self, dt: f64) -> bool { self.driver(|rt, app| rt.frame(app, dt)) }
     fn window_focus(&mut self, focused: bool) { self.driver(|rt, app| rt.window_focus(app, focused)); }
+    fn keys_lost(&mut self) { self.driver(|rt, app| rt.keys_lost(app)); }
     fn script_input(&mut self, kind: &Kind, at: (f32, f32)) {
         self.driver(|rt, app| { crate::tooling::script_input(rt, app, kind, at); });
     }
@@ -212,7 +213,7 @@ impl<S: 'static> DesktopApp for TypedDesktopApp<S> {
         if let Some(f) = self.on_power { self.rt.update(|s, tx| f(s, event, tx)); }
     }
     fn run_on_clipboard_change(&mut self) {
-        if let Some(f) = self.on_clipboard_change { self.rt.update(|s, tx| f(s, tx)); }
+        if let Some(f) = self.on_clipboard_change { self.rt.update(f); }
     }
     fn drain_updates(&mut self, menus: &mut crate::native_menu::MenuGuard) -> WindowRequests {
         let reqs = self.shared.drain(|f| {
@@ -529,7 +530,7 @@ impl Window {
     fn hide(&mut self) {
         if !self.life.shown() { return; }
         self.life.hide(crate::platform::reopen::stamp);
-        self.app.rt_mut().keys_lost();
+        self.app.keys_lost();
         self.app.cancel_popups();
         self.app.cancel_file_dialogs();
         self.app.cancel_shares();
@@ -591,6 +592,11 @@ impl Window {
             && let Some(h) = &self.handle
         {
             h.set_keep_awake_state(keep_awake);
+        }
+        if let Some(chrome) = self.app.rt_mut().host.system_chrome.take_change().copied()
+            && let Some(h) = &self.handle
+        {
+            h.set_system_chrome_state(chrome);
         }
         self.take_desktop_opacity(start);
         let rt = self.app.rt_mut();

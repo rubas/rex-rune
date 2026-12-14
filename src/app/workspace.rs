@@ -11,11 +11,12 @@ use super::{
 };
 use rex_rune::{
     connection::{
-        Command, DEFAULT_TAB_LABEL, HostCommand, HostConnection, HostModel, HumanClose, Options,
-        OwnMode,
+        Command, DEFAULT_TAB_LABEL, HostCommand, HostConnection, HostModel, HumanClose, NewSession,
+        Options, OwnMode,
+        quiet_close::{self, Closing},
         session_close::{self, Blocks},
     },
-    layout::{Divider, SessionStart, shell_layout},
+    layout::{Divider, shell_layout},
     platform::{
         dirs::themes_dir_for,
         local::{default_socket_endpoint, env_endpoint},
@@ -56,10 +57,20 @@ pub struct HostState {
     pub(super) url_opens: super::remote::UrlOpenRate,
 }
 
+/// How a close is sent. The default is how a confirmed close, or one under Never, always
+/// has been.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Hold {
+    /// The connection the close was checked on; the worker drops it on any other.
+    pub epoch: Option<u64>,
+    /// How long Rex holds it for Undo close, when longer than the default.
+    pub undo_for_secs: Option<u32>,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct StartupSession {
     pub preferred: Option<String>,
-    pub create: Option<(String, SessionStart)>,
+    pub create: Option<NewSession>,
 }
 
 pub struct DividerDrag {
@@ -70,7 +81,16 @@ pub struct DividerDrag {
     pub ratio: f64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoticeTone {
+    Info,
+    Warning,
+    Error,
+    Update,
+}
+
 pub struct Notice {
+    pub(super) tone: NoticeTone,
     pub id: u64,
     pub text: String,
     /// Errors stay until closed; information leaves after six seconds.
@@ -84,6 +104,10 @@ pub struct Workspace {
     pub options: Options,
     pub settings: Settings,
     force_close_confirmation: bool,
+    /// The host a command launch (`--exec`, `--dir` or `--title` without `--new`) created
+    /// its session on. Its remembered session is left as it was for this window's lifetime,
+    /// so the next plain launch, and other windows, do not reopen that launch's session.
+    launch_endpoint: Option<String>,
     pub settings_path: PathBuf,
     /// Tests: the private folder this window's settings file lives in, removed with the
     /// window. A relaunch on the same path borrows the first window's folder and owns none.
@@ -121,7 +145,14 @@ pub struct Workspace {
     pub pending_find: Option<super::terminal_search::PendingFind>,
     pub pending_pin: Option<super::pinned_tabs::PendingPin>,
     pub focus_history: super::focus_history::State,
+    /// The last key in the main view or edit of a terminal's search field, shortcuts and
+    /// other keys that never reach a terminal included. `rex.ui` prompts wait for a pause
+    /// in it before they open.
     pub last_keypress: Option<std::time::Instant>,
+    /// When a live terminal last took typing from this window (`typed_into_terminal`).
+    /// Remote navigation waits for a pause in this alone, so the shortcut that opened a
+    /// picker does not hold up the picker's own `session.select`.
+    pub last_terminal_input: Option<std::time::Instant>,
     pub remote_off_notices: HashSet<HostId>,
     pub remote_navigation: Option<super::remote::Navigation>,
     pub remote_mutes: Vec<super::remote::PendingMute>,
@@ -173,6 +204,8 @@ pub struct Workspace {
     pub drop_hover: Option<(HostId, String)>,
     /// Pane headers brought out by the pointer or by Reveal pane headers.
     pub header_reveal: super::pane_header::Reveal,
+    /// Where Focus follows mouse saw the pointer cross into a pane.
+    pub pane_follow: super::pane_focus::Follow,
     pub toolbar_reveal: super::toolbar_reveal::Reveal,
     /// The pane area in window points, for divider drags and target outlines.
     pub area: [f32; 4],
@@ -201,8 +234,6 @@ pub struct Workspace {
     pub last_tab: (Option<(String, usize)>, i32, bool, u8, [i32; 2]),
     pub reveal_tab_again: bool,
     pub tab_strip: TabStrip,
-    pub tab_pos: rune::Live<[f32; 2]>,
-    pub tab_fade: [rune::Live<f32>; 2],
     pub sidebar_fx: ScrollFx,
     pub switcher_fx: ScrollFx,
     /// The Settings page's scroll thumb.
@@ -230,6 +261,10 @@ pub struct Workspace {
     pub running_hold_ends: Option<std::time::Instant>,
     /// The person's terminal while the sidebar lists terminals by state.
     pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
+    /// The shortcut modifier temporarily replaces machine names with jump keys.
+    pub show_terminal_keys: bool,
+    /// Only the helper under the pointer mounts a close button.
+    pub hovered_helper: Option<(HostId, String)>,
     /// The agents whose helpers the person listed under them in the list by state.
     pub helpers_open: std::collections::HashSet<(HostId, String)>,
     /// Tabs this client moved to another session, with the session they left, until another
@@ -263,6 +298,8 @@ pub struct Workspace {
     pub theme_dirs: ThemeDirs,
     /// The Ghostty themes the theme picker lists, read when it opens.
     pub themes: Vec<ThemeInfo>,
+    /// Imported terminal swatches use the same derivation as Ghostty chrome themes.
+    pub theme_swatches: HashMap<String, [u32; 2]>,
     pub updates: super::updates::Updates,
     pub restart: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
     /// What this launch's downloads have told the person, and what finished rows may offer.
@@ -271,14 +308,26 @@ pub struct Workspace {
     pub prompts: super::prompts::PromptStore,
 }
 
-#[derive(Default)]
+/// Each horizontal strip owns its measurements and scroll position. Compare
+/// content with the space *without* arrows so they also disappear on resize.
+#[derive(Clone, Debug)]
 pub struct TabStrip {
+    pub room: f32,
     pub viewport: f32,
     pub content: f32,
+    pub pos: rune::Live<[f32; 2]>,
+    pub fade: [rune::Live<f32>; 2],
 }
-impl TabStrip {
-    pub fn overflows(&self) -> bool {
-        self.content > self.viewport + 1.
+
+impl Default for TabStrip {
+    fn default() -> Self {
+        Self {
+            room: 0.,
+            viewport: 0.,
+            content: 0.,
+            pos: rune::Live::new([0.; 2]),
+            fade: [rune::Live::new(0.35), rune::Live::new(1.)],
+        }
     }
 }
 
@@ -315,7 +364,7 @@ impl Workspace {
         let fonts = super::font_picker::FontState::new(&options, &settings);
         let explicit_endpoint = options.endpoint.as_deref().or(env_endpoint);
         let explicit_launch =
-            explicit_endpoint.is_some() || options.session.is_some() || options.new.is_some();
+            explicit_endpoint.is_some() || options.session.is_some() || options.creates_session();
         let local = default_socket_endpoint();
         let added_endpoint = match explicit_endpoint {
             Some(ep) if !settings.hosts.iter().any(|h| h.endpoint == ep) => Some(ep.to_owned()),
@@ -397,6 +446,7 @@ impl Workspace {
             options,
             settings,
             force_close_confirmation: false,
+            launch_endpoint: None,
             settings_path: path,
             #[cfg(test)]
             test_folder: None,
@@ -425,6 +475,7 @@ impl Workspace {
             pending_pin: None,
             focus_history: Default::default(),
             last_keypress: None,
+            last_terminal_input: None,
             remote_off_notices: HashSet::new(),
             remote_navigation: None,
             remote_mutes: Vec::new(),
@@ -451,6 +502,7 @@ impl Workspace {
             slot_drag: None,
             remote_dispatch: None,
             header_reveal: Default::default(),
+            pane_follow: Default::default(),
             toolbar_reveal: Default::default(),
             area: [0.; 4],
             viewport: [1440., 900.],
@@ -469,8 +521,6 @@ impl Workspace {
             last_tab: (None, 0, false, 0, [0; 2]),
             reveal_tab_again: false,
             tab_strip: TabStrip::default(),
-            tab_pos: rune::Live::new([0.; 2]),
-            tab_fade: [rune::Live::new(0.4), rune::Live::new(1.)],
             sidebar_fx: ScrollFx::default(),
             switcher_fx: ScrollFx::default(),
             settings_fx: ScrollFx::default(),
@@ -488,6 +538,8 @@ impl Workspace {
             last_sessions: HashMap::new(),
             running_hold_ends: None,
             screen_terminal: None,
+            show_terminal_keys: false,
+            hovered_helper: None,
             helpers_open: Default::default(),
             moving_tabs: HashMap::new(),
             activity_epochs: HashMap::new(),
@@ -511,6 +563,7 @@ impl Workspace {
             chrome,
             theme_dirs,
             themes: Vec::new(),
+            theme_swatches: HashMap::new(),
             updates: Default::default(),
             restart: Default::default(),
             downloads: Default::default(),
@@ -552,6 +605,13 @@ impl Workspace {
         if this.unlink_orphaned_shared_hosts() {
             this.save();
         }
+        if this.options.creates_launch_session() {
+            this.launch_endpoint = this
+                .settings
+                .hosts
+                .get(this.active)
+                .map(|h| h.endpoint.clone());
+        }
         for index in 0..this.settings.hosts.len() {
             connect(&mut this, index, explicit_launch);
         }
@@ -573,9 +633,7 @@ impl Workspace {
                 preferred: self.options.session.clone(),
                 create: self
                     .options
-                    .new
-                    .as_ref()
-                    .map(|label| (label.clone(), host.session_start())),
+                    .new_session(host.shell.clone(), host.session_directory.clone()),
             }
         } else {
             StartupSession {
@@ -879,16 +937,16 @@ impl Workspace {
         }
         self.terminals
             .retain(|(host, block), _| *host != id || model.terminals.contains_key(block));
-        let changed_session = self
-            .settings
-            .sessions
-            .get(&self.settings.hosts[index].endpoint)
-            != model.selected.as_ref();
+        let endpoint = &self.settings.hosts[index].endpoint;
+        let remembers = self.launch_endpoint.as_ref() != Some(endpoint);
+        let changed_session =
+            remembers && self.settings.sessions.get(endpoint) != model.selected.as_ref();
         if let Some(selected) = &model.selected {
-            let endpoint = &self.settings.hosts[index].endpoint;
-            self.settings
-                .sessions
-                .insert(endpoint.clone(), selected.clone());
+            if remembers {
+                self.settings
+                    .sessions
+                    .insert(endpoint.clone(), selected.clone());
+            }
             if model.sessions.iter().any(|s| s.session_id == *selected)
                 && !super::terminals::in_background(&model, selected)
             {
@@ -1085,7 +1143,7 @@ impl Workspace {
             .is_some_and(|t| t.host == index && !self.target_exists(t))
         {
             self.close_panel(tx);
-            self.inform("That pane is no longer available.");
+            self.warn("That pane is no longer available.");
         }
         self.sync_tabs(index, tx);
         self.process_downloads(index, tx);
@@ -1202,11 +1260,14 @@ impl Workspace {
         if focused {
             self.reload_shortcuts();
         } else {
+            self.show_terminal_keys = false;
             self.bindings.consumed.clear();
             self.forwarded.clear();
             self.held_option = OptionSides::NEITHER;
             self.composed_option = None;
             self.toolbar_reveal.clear_hover();
+            // Coming back with the pointer where it was focuses nothing.
+            self.pane_follow.forget();
         }
         if !focused {
             self.cancel_layer_drag();
@@ -1446,11 +1507,15 @@ impl Workspace {
     }
 
     pub fn notify(&mut self, text: impl Into<String>) {
-        self.push_notice(text.into(), true);
+        self.push_notice(text.into(), NoticeTone::Error);
     }
 
     pub fn inform(&mut self, text: impl Into<String>) {
-        self.push_notice(text.into(), false);
+        self.push_notice(text.into(), NoticeTone::Info);
+    }
+
+    pub(super) fn warn(&mut self, text: impl Into<String>) {
+        self.push_notice(text.into(), NoticeTone::Warning);
     }
 
     /// Hand `uri` to the desktop's handler (`platform::open`), off the UI thread. A failure
@@ -1520,7 +1585,7 @@ impl Workspace {
         self.zoom_notice = Some(self.next_notice);
     }
 
-    fn push_notice(&mut self, text: String, sticky: bool) {
+    fn push_notice(&mut self, text: String, tone: NoticeTone) {
         if self.notices.iter().any(|n| n.text == text) {
             return;
         }
@@ -1528,7 +1593,8 @@ impl Workspace {
         self.notices.push(Notice {
             id: self.next_notice,
             text,
-            sticky,
+            tone,
+            sticky: tone == NoticeTone::Error,
             at: std::time::Instant::now(),
         });
         if self.notices.len() > 3 {
@@ -1668,7 +1734,7 @@ impl Workspace {
     /// with By state, whose list has no hosts to collapse.
     pub fn sync_prefetch(&mut self) {
         let listing = self.sidebar_tabs();
-        let every = self.terminal_list();
+        let every = self.by_state();
         for index in 0..self.hosts.len() {
             let wanted: HashSet<String> = if listing
                 && (every
@@ -1888,6 +1954,20 @@ impl Workspace {
         }
     }
 
+    /// A live terminal just took typing from this window: a key press or repeat sent as
+    /// `client.key`, a `pane.send_key` key's press, composed text, or a paste (the clipboard, the
+    /// primary selection, Insert path and Go to directory). Call it only once the terminal
+    /// accepted the input. It starts the pause remote navigation waits for.
+    ///
+    /// Not typing, and never recorded here: a key a shortcut, popup or field took; a key's
+    /// release, which follows a press that was recorded; Caps Lock and Num Lock, pressed or
+    /// sent by `pane.send_key`, which switch a lock; pointer input (mouse reports and wheel turns, including the arrow
+    /// keys a wheel turn becomes on the alternate screen); and dropped or pasted files,
+    /// whose paths Rex types itself into the pane the upload named.
+    pub(super) fn typed_into_terminal(&mut self) {
+        self.last_terminal_input = Some(std::time::Instant::now());
+    }
+
     pub fn terminal_command(&mut self, key: &(HostId, String), command: Command) {
         if let Some(term) = self.terminals.get_mut(key) {
             term.send(command);
@@ -1956,12 +2036,17 @@ impl Workspace {
         self.settings.vertical_tabs && self.sidebar.is_open()
     }
 
+    /// The sidebar lists every terminal by state: By state tab position, sidebar open.
+    pub fn by_state(&self) -> bool {
+        self.sidebar_tabs() && self.settings.tab_position() == TabPosition::ByState
+    }
+
     /// Whether the sidebar lists saved host `index` under the current host filter. The active
     /// host is always listed, so the sidebar never hides where the person is; a hidden host
     /// keeps reconnecting in the background and comes back as soon as it is online. The list
     /// by state lists every host, so the filter hides none there.
     pub fn host_visible_in_sidebar(&self, index: usize) -> bool {
-        if index == self.active || self.terminal_list() {
+        if index == self.active || self.by_state() {
             return true;
         }
         match &self.settings.sidebar_host_filter {
@@ -2038,11 +2123,6 @@ impl Workspace {
         }
     }
 
-    /// The sidebar lists every terminal by state: By state tab position, sidebar open.
-    pub fn terminal_list(&self) -> bool {
-        self.sidebar_tabs() && self.settings.tab_position() == TabPosition::ByState
-    }
-
     #[cfg(test)]
     pub fn set_vertical_tabs(&mut self, vertical: bool) {
         self.set_tab_position(if vertical {
@@ -2074,6 +2154,7 @@ impl Workspace {
         let experimental = match &action {
             Intent::SlotPicker(_)
             | Intent::SlotTarget(..)
+            | Intent::SlotAction(..)
             | Intent::CloseSlot(_)
             | Intent::OpenInSplit(..)
             | Intent::GoPinned(..)
@@ -2140,6 +2221,7 @@ impl Workspace {
         }
         match action {
             Intent::SlotPicker(id) => self.open_slot_picker(id),
+            Intent::SlotAction(menu, action) => self.slot_action(&menu, action, tx),
             Intent::SlotTarget(id, visit) => self.choose_slot(id, visit, tx),
             Intent::CloseSlot(id) => self.close_workspace_split(id, tx),
             Intent::OpenInSplit(visit, axis) => self.open_in_split(visit, axis, tx),
@@ -2168,6 +2250,7 @@ impl Workspace {
                 super::actions::run(self, name, &args, tx);
             }
             Intent::InsertPath(index) => self.insert_path(index, tx),
+            Intent::Switcher => self.picker(true),
             Intent::NewSession => self.create_session(self.active, None, tx),
             Intent::CreateOn(host, name) => self.create_session(host, name, tx),
             Intent::SwitchHost(host) => {
@@ -2198,7 +2281,20 @@ impl Workspace {
                 tx.instant();
             }
             Intent::ChooseTheme => {
-                self.themes = self.theme_dirs.list();
+                // Read each file once on open. Filtering and repainting just look up colours.
+                (self.themes, self.theme_swatches) = self
+                    .theme_dirs
+                    .read_all()
+                    .into_iter()
+                    .map(|(info, term)| {
+                        let palette = rex_rune::chrome_theme::derive::derive_from_terminal(
+                            &term,
+                            &Default::default(),
+                        );
+                        let swatch = (info.name.clone(), [palette.ground, palette.accent]);
+                        (info, swatch)
+                    })
+                    .unzip();
                 self.open_panel(
                     PanelKind::Themes,
                     "Terminal theme",
@@ -2511,8 +2607,9 @@ impl Workspace {
         self.aim_screen(self.row_on_screen());
         self.save();
         self.update_title(tx);
-        let start = self.settings.hosts[host].session_start();
-        self.send(host, HostCommand::CreateSession { label, start });
+        let saved = &self.settings.hosts[host];
+        let (shell, cwd) = (saved.shell.clone(), saved.session_directory.clone());
+        self.send(host, HostCommand::CreateSession { label, shell, cwd });
     }
 
     /// A sidebar host header's right-click menu, at the pointer (window points).
@@ -2528,9 +2625,36 @@ impl Workspace {
         panel.anchor = Some((anchor.0 / scale, anchor.1 / scale));
     }
 
-    pub(super) fn skip_close_confirmation(&self) -> bool {
+    /// Whether closing `closing` on `host` goes ahead without its question: always under
+    /// Never, and under If a program is running only when every pane it ends looks like an
+    /// idle shell. Some says how to send it: a close that skipped its question only because
+    /// nothing looked to be running stays on the connection it was checked on and is held
+    /// for as long as Rex allows.
+    pub(super) fn unasked_close(&self, host: usize, closing: Closing) -> Option<Hold> {
+        if self.force_close_confirmation {
+            return None;
+        }
+        match self.settings.interface.close_confirm {
+            CloseConfirm::Always => None,
+            CloseConfirm::Never => Some(Hold::default()),
+            CloseConfirm::IfProgram => quiet_close::quiet(&self.hosts[host].model, closing)
+                .then_some(Hold {
+                    epoch: Some(self.hosts[host].model.connection_epoch),
+                    undo_for_secs: Some(rex_rune::connection::MAX_UNDO_CLOSE_SECS),
+                }),
+        }
+    }
+
+    /// Closing a floating layer cannot be undone, so only Never skips its question.
+    pub(super) fn unasked_layer_close(&self) -> bool {
         !self.force_close_confirmation
             && self.settings.interface.close_confirm == CloseConfirm::Never
+    }
+
+    /// Whether any close might skip its question, before its target is settled.
+    fn close_may_skip(&self) -> bool {
+        !self.force_close_confirmation
+            && self.settings.interface.close_confirm != CloseConfirm::Always
     }
 
     /// Returned actions and ambiguous keyboard targets keep the existing prompt.
@@ -2550,7 +2674,7 @@ impl Workspace {
         // Only bypass confirmation when the focused block belongs to this tab.
         if panes > 1
             && let Some(target) = self.focused_block().and_then(|b| self.target(&b))
-            && (!self.skip_close_confirmation()
+            && (!self.close_may_skip()
                 || rex_rune::layers::layer_of(window, &target.block).is_some())
         {
             self.perform(Intent::Pane(target, PaneAction::Close), tx);
@@ -2632,7 +2756,9 @@ impl Workspace {
             None => format!("{} · {}", target.tab, target.name),
         };
         self.open_panel(PanelKind::Pane, &title, &[]);
+        let resume_row = self.program_resume_menu_detail(&target).is_some();
         let panel = self.panel.as_mut().unwrap();
+        panel.resume_row = resume_row;
         panel.target = Some(target);
         panel.layer = layer;
         panel.anchor = anchor;
@@ -2690,7 +2816,7 @@ impl Workspace {
         let sessions = &self.hosts[target.host].model.sessions;
         let Some(position) = sessions.iter().position(|s| s.session_id == target.session) else {
             self.close_panel(tx);
-            self.inform("That session is no longer available.");
+            self.warn("That session is no longer available.");
             return;
         };
         match action {
@@ -2730,7 +2856,7 @@ impl Workspace {
         {
             return;
         }
-        if self.skip_close_confirmation() {
+        if let Some(hold) = self.unasked_close(target.host, Closing::Session(&target.session)) {
             let epoch = self.hosts[target.host].model.connection_epoch;
             self.close_panel(tx);
             self.send(
@@ -2739,6 +2865,7 @@ impl Workspace {
                     kind: HumanClose::Session,
                     payload: json!({"session_id": target.session}),
                     epoch: Some(epoch),
+                    undo_for_secs: hold.undo_for_secs,
                 },
             );
             return;
@@ -2817,6 +2944,7 @@ impl Workspace {
                     kind: HumanClose::Session,
                     payload: json!({"session_id": reply.session}),
                     epoch: Some(reply.epoch),
+                    undo_for_secs: None,
                 },
             );
         } else {
@@ -2861,7 +2989,7 @@ impl Workspace {
     fn pane_action(&mut self, target: PaneTarget, action: PaneAction, tx: &mut Tx) {
         if !self.target_exists(&target) {
             self.close_panel(tx);
-            self.inform("That pane is no longer available.");
+            self.warn("That pane is no longer available.");
             return;
         }
         let request = |this: &mut Self, method: &str, mut payload: Value| {
@@ -2905,14 +3033,19 @@ impl Workspace {
             }
             PaneAction::Close => {
                 let payload = json!({"session_id":target.session,"block_id":target.block});
-                if self.skip_close_confirmation() {
+                let closing = Closing::Panes {
+                    session: &target.session,
+                    blocks: std::slice::from_ref(&target.block),
+                };
+                if let Some(hold) = self.unasked_close(target.host, closing) {
                     self.close_panel(tx);
                     self.send(
                         target.host,
                         HostCommand::Close {
                             kind: HumanClose::Pane,
                             payload,
-                            epoch: None,
+                            epoch: hold.epoch,
+                            undo_for_secs: hold.undo_for_secs,
                         },
                     );
                     return;
@@ -2992,7 +3125,12 @@ impl Workspace {
             .take_panel()
             .filter(|p| {
                 matches!(p.kind, PanelKind::Picker(true))
-                    || method == "server.stop" && matches!(p.kind, PanelKind::Settings)
+                    || matches!(
+                        method,
+                        "server.stop"
+                            | super::server_tailscale::DISABLE
+                            | super::server_tailscale::LOGOUT
+                    ) && matches!(p.kind, PanelKind::Settings)
             })
             .map(|mut p| {
                 p.rename = None;
@@ -3084,8 +3222,10 @@ impl Workspace {
         } else {
             None
         };
+        let finder = matches!(panel.kind, PanelKind::Terminals);
         self.panel = Some(panel);
         let entries = self.entries();
+        // The finder then opens on the terminal on screen (`find_terminals`).
         if let Some(first) = entries.iter().position(|e| e.enabled) {
             if self.session_inspector_open() {
                 self.select_row(first);
@@ -3099,6 +3239,7 @@ impl Workspace {
                 let panel = self.panel.as_mut().unwrap();
                 panel.selected = first;
                 panel.row = row;
+                panel.reveal |= finder;
             }
         }
         self.refresh_session_inspector_watches();
@@ -3219,7 +3360,11 @@ impl Workspace {
 
     pub fn navigate_panel(&mut self, delta: isize) {
         let entries = self.entries();
-        if self.session_inspector_open()
+        if (self.session_inspector_open()
+            || self
+                .panel
+                .as_ref()
+                .is_some_and(|p| matches!(p.kind, PanelKind::Terminals | PanelKind::SlotTarget(_))))
             && let Some((_, id)) = self.panel.as_ref().and_then(|p| p.row.as_ref())
             && !entries.iter().any(|e| e.id.as_deref() == Some(id))
         {
@@ -3264,6 +3409,11 @@ impl Workspace {
         };
         let selected = panel.selected;
         let Some((index, row)) = panel.row.clone() else {
+            // The finder can open or receive a query before the first matching
+            // tab arrives. Remember it before a later wake can replace it.
+            if matches!(panel.kind, PanelKind::Terminals | PanelKind::SlotTarget(_)) {
+                self.select_row(0);
+            }
             return;
         };
         if index != selected {
@@ -3320,6 +3470,7 @@ impl Workspace {
             Some((index, row)) if *index == panel.selected => entries
                 .iter()
                 .position(|entry| entry.id.as_deref() == Some(row.as_str())),
+            _ if matches!(panel.kind, PanelKind::Terminals | PanelKind::SlotTarget(_)) => None,
             _ => Some(panel.selected),
         }
     }
@@ -3523,7 +3674,7 @@ impl Workspace {
                             if opened_name.as_ref() != Some(&values[0]) {
                                 self.set_tab_label(&tab, &values[0]);
                             }
-                            if self.terminal_list() {
+                            if self.by_state() {
                                 self.set_tab_highlighted(&tab, highlight);
                             }
                         }
@@ -3666,6 +3817,16 @@ impl Workspace {
                     }
                     return;
                 }
+                if method == super::server_tailscale::DISABLE
+                    || method == super::server_tailscale::LOGOUT
+                {
+                    let target = self.panel.as_ref().and_then(|p| p.tailscale.clone());
+                    self.cancel_panel(tx);
+                    if let Some(target) = target {
+                        self.confirmed_tailscale(target);
+                    }
+                    return;
+                }
                 let target = self.panel.as_ref().and_then(|p| p.target.clone());
                 let session = self.panel.as_ref().and_then(|p| p.session.clone());
                 let layer = self.panel.as_ref().and_then(|p| p.layer.clone());
@@ -3678,7 +3839,7 @@ impl Workspace {
                     return;
                 }
                 if let Some(tab) = tab {
-                    self.confirmed_tab_close(&tab, payload);
+                    self.confirmed_tab_close(&tab, payload, Hold::default());
                     return;
                 }
                 if let Some(session) = session {
@@ -3690,13 +3851,14 @@ impl Workspace {
                             kind: HumanClose::Session,
                             payload,
                             epoch: None,
+                            undo_for_secs: None,
                         },
                     );
                     return;
                 }
                 match target.filter(|_| method == "block.close") {
                     Some(target) if payload.get("block_ids").is_some() => {
-                        self.confirmed_pane_close(&target, &payload);
+                        self.confirmed_pane_close(&target, &payload, Hold::default());
                     }
                     Some(target) => {
                         self.send(
@@ -3705,6 +3867,7 @@ impl Workspace {
                                 kind: HumanClose::Pane,
                                 payload,
                                 epoch: None,
+                                undo_for_secs: None,
                             },
                         );
                     }
@@ -3723,6 +3886,7 @@ impl Workspace {
                                     kind,
                                     payload,
                                     epoch: None,
+                                    undo_for_secs: None,
                                 },
                             );
                         }
@@ -3741,21 +3905,33 @@ impl Workspace {
     }
 
     pub fn finish_drag(&mut self) {
-        if let Some(drag) = self.drag.take() {
-            self.send(
-                drag.host,
-                HostCommand::Request {
-                    method: "session.resize_pane".into(),
-                    payload: json!({
-                        "session_id": drag.session,
-                        "direction": if drag.divider.horizontal { "horizontal" } else { "vertical" },
-                        "before_block_id": drag.divider.before,
-                        "after_block_id": drag.divider.after,
-                        "ratio": drag.ratio,
-                    }),
-                },
-            );
+        if let Some(drag) = self.drag.take()
+            && drag.ratio != drag.start
+        {
+            self.resize_divider(drag.host, &drag.session, &drag.divider, drag.ratio);
         }
+    }
+
+    pub(super) fn resize_divider(
+        &mut self,
+        host: usize,
+        session: &str,
+        divider: &Divider,
+        ratio: f64,
+    ) {
+        self.send(
+            host,
+            HostCommand::Request {
+                method: "session.resize_pane".into(),
+                payload: json!({
+                    "session_id": session,
+                    "direction": if divider.horizontal { "horizontal" } else { "vertical" },
+                    "before_block_id": divider.before,
+                    "after_block_id": divider.after,
+                    "ratio": ratio,
+                }),
+            },
+        );
     }
 
     /// A field's model. Rune may write back to a field that its own key just removed (Escape

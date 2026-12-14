@@ -41,6 +41,8 @@ pub(crate) struct TextInputState {
     pub(super) links: links::LinkState,
     /// Multi-click and drag selection state for `text_input`.
     pub(in crate::runtime) input_click: input_click::InputClick,
+    /// Text selection drag-and-drop and external text-drop caret state.
+    pub(in crate::runtime) text_drag: super::drag::TextDragState,
     /// Native touch selection handle drag state (`touch_ui`).
     pub(in crate::runtime) handle_drag: super::touch_ui::HandleDrag,
     /// Monotonic counter bumped on touch taps / field-menu opens / caret-handle releases so the
@@ -74,19 +76,26 @@ pub(crate) struct TextInputState {
     pub(crate) ime_purpose: crate::ImePurpose,
     /// The shell cancels native composition before enabling the new text focus.
     pub(crate) ime_reset: bool,
+    /// The platform opened an active IME composition before its first non-empty preedit string
+    /// (for example X11 `ImeEvent::Start` -> `Ime::Preedit("", Some((0, 0)))`), so a focus move
+    /// or blur still resets the input method instead of carrying composition into the next field.
+    pub(crate) ime_empty_preedit: bool,
     /// A pointer press landed since the last host IME sync, so XKB/host dead-key tracking clears
     /// pending accents even when keyboard focus stayed on the same target.
     pub(crate) dead_key_reset: bool,
     /// A finger tap landed on an editable text field since the host last polled it, so mobile
     /// hosts can re-show a soft keyboard hidden by Back while the field kept focus.
     pub(crate) field_tap: bool,
+    /// Whether the most recently dispatched `Action::Paste` was accepted by a handler or field.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) last_paste_accepted: bool,
     /// The focused spellchecked field's word at the caret (`spell::pause`).
     pub(in crate::runtime) spell_watch: Option<crate::spell::pause::Watch>,
     /// Linux's primary selection (`runtime/input/primary_selection.rs`).
     #[cfg(any(target_os = "linux", test))]
     pub(crate) primary: primary_selection::PrimarySelection,
-    // Outer None: no read; inner None: app-level paste rather than a focused editor.
-    pub(crate) paste_request: Option<Option<String>>,
+    /// Bounded FIFO paste queue and keystroke ordering barrier (`runtime/input/paste.rs`).
+    pub(crate) paste_queue: crate::runtime::input::paste::PasteQueue,
     /// `Tx::read_clipboard` reads for the shell to start, by id.
     pub(crate) read_requests: Vec<u64>,
     /// `Tx::clipboard_formats` requests for the shell to start, by id.
@@ -113,6 +122,11 @@ pub(crate) struct TextInputState {
     pub(in crate::runtime) pill_copy: Option<(zeroize::Zeroizing<String>, Vec<(std::ops::Range<usize>, String)>)>,
     pub(in crate::runtime) next_clipboard_read: u64,
     pub(crate) clear_secret_request: bool,
+    /// Per-runtime kill buffer populated by platform line/word kill commands (`Ctrl+K`, `Ctrl+W`,
+    /// `Option+D`, `deleteToEndOfLine:`, etc.) and inserted by `yank:` (`Ctrl+Y`). Yanking into a
+    /// secure field inserts the buffer (matching paste), while deletions in a secure field never
+    /// record into it; zeroized on drop.
+    pub(in crate::runtime) kill_buffer: zeroize::Zeroizing<String>,
     /// `Runtime::use_clipboard`: a test clipboard that replaces the OS one.
     clipboard: Option<crate::clipboard::MemoryClipboard>,
 }
@@ -133,6 +147,7 @@ impl TextInputState {
             sel_heard: Default::default(),
             links: Default::default(),
             input_click: Default::default(),
+            text_drag: Default::default(),
             handle_drag: Default::default(),
             touch_selection_rev: 0,
             input_scroll: HashMap::default(),
@@ -147,12 +162,15 @@ impl TextInputState {
             ime_option_as_alt: crate::OptionAsAlt::None,
             ime_purpose: crate::ImePurpose::Normal,
             ime_reset: false,
+            ime_empty_preedit: false,
             dead_key_reset: false,
             field_tap: false,
+            #[cfg(any(target_os = "android", test))]
+            last_paste_accepted: false,
             spell_watch: None,
             #[cfg(any(target_os = "linux", test))]
             primary: Default::default(),
-            paste_request: None,
+            paste_queue: crate::runtime::input::paste::PasteQueue::default(),
             read_requests: Vec::new(),
             format_list_requests: Vec::new(),
             format_read_requests: Vec::new(),
@@ -166,6 +184,7 @@ impl TextInputState {
             pill_copy: None,
             next_clipboard_read: 0,
             clear_secret_request: false,
+            kill_buffer: zeroize::Zeroizing::new(String::new()),
             clipboard: None,
         }
     }
@@ -276,6 +295,11 @@ impl TextInputState {
     }
 
     #[inline]
+    pub(in crate::runtime) fn shift(&self) -> bool {
+        self.selectable.shift
+    }
+
+    #[inline]
     pub(in crate::runtime) fn bump_touch_selection_rev(&mut self) {
         self.touch_selection_rev = self.touch_selection_rev.wrapping_add(1);
     }
@@ -321,11 +345,12 @@ impl RuntimeCore {
         let n = &nodes[i];
         let layout = laid.view();
         let s = self.env.scale;
-        let t = sticky::anchored_target(nodes, &self.scroll.scrolls, &self.commit.virtuals, i, self.viewport);
+        let t = sticky::anchored_target(nodes, &self.tree.tables, &self.scroll.scrolls, &self.commit.virtuals, i, self.viewport, self.anchor_window_bounds(false));
         let y = t[1] + self.stack_row_dy(nodes, i);
         let tw = text_width(layout.full_width()) / s;
-        let (x0, x1) = (t[0] + n.inset[0], t[2] - n.inset[2]);
-        let (y0, y1) = (y + n.inset[1], y + (t[3] - t[1]) - n.inset[3]);
+        let ins = self.tree.tables.node_inset(n);
+        let (x0, x1) = (t[0] + ins[0], t[2] - ins[2]);
+        let (y0, y1) = (y + ins[1], y + (t[3] - t[1]) - ins[3]);
         let mut x = text_x(spec, x0, x1, tw, layout.flow());
         if inp.single_line && (laid.single().is_some() || laid.custom().is_some()) {
             let prev = self.edit.single_line_scroll(&n.path);
@@ -353,10 +378,11 @@ impl RuntimeCore {
                 // its input method area and screen-reader runs are: the layout box leaves those
                 // out, and put the caret above the drawn line. The layout box before a first paint.
                 if let Some(r) = self.paint.drawn.get(i).copied().filter(|r| r[2] > 0.0 || r[3] > 0.0) {
+                    let r = self.offset_xywh_for_presented(i, r);
                     let z = self.paint.drawn_scale.get(i).copied().unwrap_or(1.0).max(1e-4);
                     return Some([r[0] + lx * z, r[1] + y * z, width_pt, h * z]);
                 }
-                let t = sticky::anchored_target(nodes, &self.scroll.scrolls, &self.commit.virtuals, i, self.viewport);
+                let t = sticky::anchored_target(nodes, &self.tree.tables, &self.scroll.scrolls, &self.commit.virtuals, i, self.viewport, self.anchor_window_bounds(false));
                 return Some([t[0] + lx, t[1] + self.stack_row_dy(nodes, i) + y, width_pt, h]);
             }
             let (spec, laid) = (n.text()?, n.text_layout()?);
@@ -370,6 +396,40 @@ impl RuntimeCore {
         let (fi, byte, affinity) = self.caret_browse_focus_in(nodes)?;
         if fi != i { return None; }
         self.caret_browse_node_rect(nodes, i, byte, affinity)
+    }
+
+    /// Drops `keep_on_screen` and pending reveal requests only on scroll viewports enclosing the
+    /// focused editor or caret-browse target, preserving holds on sibling viewports.
+    pub(in crate::runtime) fn drop_caret_scroll_holds(&mut self) {
+        if self.scroll.requests.is_empty() {
+            return;
+        }
+        let target_idx = self
+            .caret_browse_focus_in(&self.tree.nodes)
+            .map(|(fi, _, _)| fi)
+            .or_else(|| self.focused_index())
+            .or_else(|| self.selectable_focus_mounted().map(|(fi, _, _)| fi));
+        if let Some(i) = target_idx {
+            let mut cur = Some(i);
+            while let Some(v) = cur.and_then(|p| self.tree.nodes[p].parent().filter(|_| self.tree.nodes[p].above.is_none())) {
+                cur = Some(v);
+                if self.tree.nodes[v].scroll.is_some() {
+                    self.scroll.requests.step(requests::Event::CancelViewport {
+                        viewport: &self.tree.nodes[v].path,
+                    });
+                }
+            }
+            return;
+        }
+        if let Some(path) = self.kbd.focus.owned().filter(|p| self.commit.virtual_inputs.contains_key(p)) {
+            for (vl_path, v) in &self.commit.virtuals {
+                if element_path::in_scope(&path, Some(vl_path)) {
+                    self.scroll.requests.step(requests::Event::CancelViewport {
+                        viewport: &v.scroll_path,
+                    });
+                }
+            }
+        }
     }
 
     /// After an edit (or focus gain with `El::reveal_caret_on_focus(true)`), scrolls the focused
@@ -419,16 +479,38 @@ impl RuntimeCore {
                 let margin = f64::from(self.tree.nodes[v].scroll_edges.margin);
                 let delta = scroll_edge::reveal(0.0, at, len, view, margin);
                 if delta == 0.0 { continue; }
+                let id = self.tree.nodes[v].id;
                 let stick = self.tree.nodes[v].scroll.is_some_and(|s| s.stick_bottom);
-                let Some(st) = self.scroll.scrolls.get_mut(&self.tree.nodes[v].id) else { continue };
+                let Some((cur, max, raw, rtl)) = self.scroll.scrolls.get(&id).map(|st| {
+                    if horizontal {
+                        let raw = (st.x.offset + st.x.toward(-delta)).clamp(0.0, st.x.max);
+                        (st.x.offset, st.x.max, raw, st.x.flow == crate::el::Flow::Rtl)
+                    } else {
+                        let raw = (st.offset + delta).clamp(0.0, st.max);
+                        (st.offset, st.max, raw, false)
+                    }
+                }) else { continue };
+                let target = if (raw - cur).abs() > 1e-6 {
+                    let eff_margin = margin.min(((view - len) / 2.0).max(0.0));
+                    let (vis_lo, vis_hi) = if horizontal && rtl {
+                        (cur - at + eff_margin, cur + view - at - len - eff_margin)
+                    } else {
+                        (cur + at + len + eff_margin - view, cur + at - eff_margin)
+                    };
+                    self.snap_reveal_target(v, horizontal, raw, (vis_lo, vis_hi), max)
+                } else {
+                    cur
+                };
+                let Some(st) = self.scroll.scrolls.get_mut(&id) else { continue };
                 let moved = if horizontal {
                     let before = st.x.offset;
-                    st.x.offset = (st.x.offset + st.x.toward(-delta)).clamp(0.0, st.x.max);
+                    st.x.offset = target;
                     st.x.motion = XMotion::Rest;
                     (st.x.offset - before).abs() > 1e-6
                 } else {
                     let before = st.offset;
-                    st.offset = (st.offset + delta).clamp(0.0, st.max);
+                    st.drop_slack_away_from_end(target);
+                    st.offset = target;
                     st.land(stick);
                     let m = (st.offset - before).abs() > 1e-6;
                     scrolled |= m;
@@ -447,12 +529,14 @@ impl RuntimeCore {
     /// Updates the visible vertical band of the host's visual viewport in window points (or `None`
     /// when the full layout viewport is visible) so `follow_caret` and scroll reveals keep targets
     /// clear of an on-screen keyboard without resizing the layout viewport.
-    #[cfg(any(target_arch = "wasm32", test))]
+    #[cfg(test)]
     pub(crate) fn set_visual_viewport_y(&mut self, band: Option<(f32, f32)>) {
         if self.host.visual_viewport_y != band {
             self.host.visual_viewport_y = band;
             if self.commit.window_size_read() {
                 self.commit.dirty = true;
+            } else if self.tree.has_above {
+                self.commit.relayout = true;
             }
         }
     }
@@ -507,7 +591,7 @@ impl RuntimeCore {
     pub(crate) fn take_clipboard_requests(&mut self) -> PendingClipboardRequests {
         PendingClipboardRequests {
             clear_secret: std::mem::take(&mut self.edit.clear_secret_request),
-            paste: self.edit.paste_request.take(),
+            pastes: self.edit.paste_queue.take_outbound(),
             reads: std::mem::take(&mut self.edit.read_requests),
             format_lists: std::mem::take(&mut self.edit.format_list_requests),
             format_reads: std::mem::take(&mut self.edit.format_read_requests),
@@ -532,7 +616,7 @@ impl RuntimeCore {
 /// Pending clipboard clear and read requests drained by a clipboard backend in one step.
 pub(crate) struct PendingClipboardRequests {
     pub(crate) clear_secret: bool,
-    pub(crate) paste: Option<Option<String>>,
+    pub(crate) pastes: Vec<crate::runtime::input::paste::PasteRequest>,
     pub(crate) reads: Vec<u64>,
     pub(crate) format_lists: Vec<u64>,
     pub(crate) format_reads: Vec<(u64, String)>,

@@ -5,12 +5,22 @@ use crate::{Align, Cx, El, ScreenEdge};
 #[path = "configured.rs"]
 mod configured;
 
-/// An opaque display identity, valid for this event-loop session. Obtain it from `Display::id`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DisplayId(pub(crate) winit::monitor::MonitorHandle, Option<NativeDisplayId>);
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum DisplayIdInner {
+    Monitor {
+        handle: winit::monitor::MonitorHandle,
+        native: Option<NativeDisplayId>,
+    },
+    Synthetic(u64),
+}
+
+/// An opaque display identity, valid for this event-loop session. Obtain it from `Display::id`,
+/// or construct deterministic synthetic identities for tests with [`DisplayId::from_raw`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DisplayId(DisplayIdInner);
 
 /// Native display identity. Windows handles retain their full pointer width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NativeDisplayId {
     MacOS(u32), Windows(isize),
     /// winit identifies X11 monitors by RandR CRTC. Output IDs can also be targeted below.
@@ -19,8 +29,91 @@ pub enum NativeDisplayId {
     Wayland(u32),
 }
 
+impl NativeDisplayId {
+    #[inline]
+    const fn raw_u64(self) -> u64 {
+        match self {
+            Self::MacOS(n) | Self::X11Crtc(n) | Self::X11Output(n) | Self::Wayland(n) => n as u64,
+            Self::Windows(n) => n as u64,
+        }
+    }
+
+    #[inline]
+    #[cfg_attr(any(target_arch = "wasm32", not(any(feature = "tooling", debug_assertions, test))), allow(dead_code))]
+    pub(crate) const fn virtual_id(self) -> i64 {
+        match self {
+            Self::MacOS(n) | Self::X11Crtc(n) | Self::X11Output(n) | Self::Wayland(n) => n as i64,
+            Self::Windows(n) => n as i64,
+        }
+    }
+}
+
 impl DisplayId {
-    pub fn native_id(&self) -> Option<NativeDisplayId> { self.1 }
+    /// Constructs a synthetic [`DisplayId`] from a caller-chosen raw integer, for unit tests and
+    /// headless virtual displays.
+    ///
+    /// Synthetic IDs compare equal when built with the same `raw` value, never compare equal to
+    /// a live OS monitor's [`DisplayId`], and resolve by numeric ID against headless virtual
+    /// displays when wrapped in [`DisplayTarget::Id`]. Passing a synthetic ID to a live native
+    /// event loop matches no connected monitor (falling back to primary or reporting the output
+    /// gone, just like a disconnected display).
+    #[inline]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(DisplayIdInner::Synthetic(raw))
+    }
+
+    /// Underlying numeric identifier, when present: the raw value for [`DisplayId::from_raw`],
+    /// or the platform native identifier's raw integer on desktop platforms (`None` on platforms
+    /// without a numeric native display ID).
+    #[inline]
+    pub const fn raw(&self) -> Option<u64> {
+        match &self.0 {
+            DisplayIdInner::Synthetic(id) => Some(*id),
+            DisplayIdInner::Monitor { native: Some(native), .. } => Some((*native).raw_u64()),
+            DisplayIdInner::Monitor { native: None, .. } => None,
+        }
+    }
+
+    /// The underlying OS native display identity, when this [`DisplayId`] comes from a live
+    /// desktop monitor. Synthetic IDs from [`DisplayId::from_raw`] return `None`.
+    #[inline]
+    pub const fn native_id(&self) -> Option<NativeDisplayId> {
+        match &self.0 {
+            DisplayIdInner::Monitor { native, .. } => *native,
+            DisplayIdInner::Synthetic(_) => None,
+        }
+    }
+
+    /// The live winit monitor handle, when this [`DisplayId`] came from an OS monitor.
+    #[inline]
+    #[cfg_attr(any(target_os = "ios", target_os = "android", target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn monitor(&self) -> Option<&winit::monitor::MonitorHandle> {
+        match &self.0 {
+            DisplayIdInner::Monitor { handle, .. } => Some(handle),
+            DisplayIdInner::Synthetic(_) => None,
+        }
+    }
+
+    /// The raw identifier when this [`DisplayId`] was constructed via [`DisplayId::from_raw`].
+    #[inline]
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) const fn synthetic_id(&self) -> Option<u64> {
+        match &self.0 {
+            DisplayIdInner::Synthetic(id) => Some(*id),
+            DisplayIdInner::Monitor { .. } => None,
+        }
+    }
+
+    /// Numeric display ID for headless virtual-desktop matching (`VirtualDisplay::id`): matches
+    /// either a synthetic ID or a live monitor's native ID.
+    #[inline]
+    #[cfg_attr(any(target_arch = "wasm32", not(any(feature = "tooling", debug_assertions, test))), allow(dead_code))]
+    pub(crate) fn virtual_id(&self) -> Option<i64> {
+        match &self.0 {
+            DisplayIdInner::Synthetic(id) => i64::try_from(*id).ok(),
+            DisplayIdInner::Monitor { native, .. } => (*native).map(NativeDisplayId::virtual_id),
+        }
+    }
 
     pub(crate) fn from_monitor(monitor: winit::monitor::MonitorHandle, _wayland: bool) -> Self {
         #[cfg(target_os = "macos")]
@@ -40,7 +133,7 @@ impl DisplayId {
         let native = { use winit::platform::wayland::MonitorHandleExtWayland; Some(NativeDisplayId::Wayland(monitor.native_id())) };
         #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
         let native = None;
-        Self(monitor, native)
+        Self(DisplayIdInner::Monitor { handle: monitor, native })
     }
 }
 
@@ -84,6 +177,42 @@ pub enum OverlayPlacement {
     /// pointer position observed on any Rune window or layer-shell surface on that output; when
     /// no pointer position is known on the selected display, centers on the display.
     AtPointer { offset: (f32, f32) },
+    /// Continuously tracks the pointer's logical position on the resolved display while shown,
+    /// shifted by `offset` (`(dx, dy)` in logical points) and clamped inside the display's
+    /// logical bounds (or work area on Windows).
+    ///
+    /// Unlike [`Self::AtPointer`], which places the overlay once when shown or re-placed,
+    /// `FollowPointer` repositions the overlay on every pointer movement without rebuilding or
+    /// redrawing the view, including when [`OverlayInput::None`] is active. Pairing it with
+    /// [`DisplayTarget::UnderPointer`] and `OverlayOptions::follow_pointer == true` also migrates
+    /// and rescales the overlay onto the new display when the cursor crosses monitors; otherwise,
+    /// moving onto another monitor pins the overlay smoothly against the nearest edge of its
+    /// display instead of centering (centering occurs only when no pointer position is known).
+    ///
+    /// On platforms without global pointer tracking (Wayland, web), degrades to [`Self::AtPointer`]
+    /// placement semantics; headless runs re-resolve against the virtual desktop pointer while
+    /// visible. One-shot `WindowHandle::place` / `AppHandle::place` treats `FollowPointer` like
+    /// `AtPointer`.
+    FollowPointer { offset: (f32, f32) },
+}
+
+impl OverlayPlacement {
+    /// Whether this placement continuously tracks the pointer while the overlay is shown.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[inline]
+    pub(crate) const fn is_follow_pointer(self) -> bool {
+        matches!(self, Self::FollowPointer { .. })
+    }
+
+    /// Pointer offset `(dx, dy)` for pointer-anchored placements (`AtPointer` or `FollowPointer`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[inline]
+    pub(crate) const fn pointer_offset(self) -> Option<(f32, f32)> {
+        match self {
+            Self::AtPointer { offset } | Self::FollowPointer { offset } => Some(offset),
+            Self::Edge { .. } | Self::Rect { .. } | Self::FullScreen => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -271,11 +400,13 @@ pub struct OverlaySpec<T: 'static> {
     pub(crate) frame_latency: Option<u32>,
     pub(crate) wide_color: bool,
     pub(crate) wide_color_blend: crate::WideColorBlend,
+    pub(crate) wide_color_depth: crate::WideColorDepth,
     pub(crate) vsync: bool,
     pub(crate) keyboard_dispatch: crate::KeyboardDispatch,
     pub(crate) pointer_dispatch: crate::PointerDispatch,
     pub(crate) on_materials: Option<crate::system_material::OnMaterials>,
     pub(crate) animate_reveal: bool,
+    pub(crate) suspend_during_file_dialog: bool,
     pub(crate) release_after: Option<std::time::Duration>,
     pub(crate) renderer: crate::RendererKind,
     pub(crate) sizing: crate::ContentSizing,
@@ -288,6 +419,8 @@ pub struct OverlaySpec<T: 'static> {
     pub(crate) on_outside_press: Option<fn(&mut T, crate::PointerButton, &mut crate::Tx)>,
     pub(crate) wayland_layer: crate::overlay::wayland_layer::WaylandLayerConfig,
     pub(crate) wayland_surface: WaylandSurface,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) prewarm_shaders: Option<Vec<crate::ShaderSpec>>,
     pub(crate) scenes: &'static [(&'static str, fn(&mut T))],
 }
 
@@ -450,7 +583,7 @@ pub(crate) fn local_rect_with_pointer(at: crate::overlay::Placement, placement: 
     let (edge, margin, align, inset) = match placement {
         Some(OverlayPlacement::FullScreen) => return [0.0, 0.0, area.0, area.1],
         Some(OverlayPlacement::Rect { x, y, width, height }) => return [x, y, width.max(1.0), height.max(1.0)],
-        Some(OverlayPlacement::AtPointer { offset }) => {
+        Some(OverlayPlacement::AtPointer { offset } | OverlayPlacement::FollowPointer { offset }) => {
             let (w, h) = (at.size.0.max(1.0), at.size.1.max(1.0));
             let (x, y) = clamp_at_pointer((w, h), offset, pointer, area);
             return [x, y, w, h];

@@ -2,8 +2,9 @@
 //!
 //! Each [`NativeView`](super::NativeView) owns a pair of flipped `NSView`s on the main thread:
 //! - an outer `RuneNativeViewClip` view positioned at the visible clipped rectangle, which clips
-//!   its child (`clipsToBounds` + `layer.masksToBounds`), applies opacity and `hidden`, and
-//!   suppresses `hitTest:` / accessibility when `El::inert` is active, flanked by two zero-size,
+//!   its child (`clipsToBounds` + `layer.masksToBounds`), applies opacity and `hidden`,
+//!   suppresses `hitTest:` / accessibility when `El::inert` is active, and gates
+//!   `performKeyEquivalent:` to focused, visible, interactive slots, flanked by two zero-size,
 //!   hit-test- and accessibility-transparent `RuneNativeViewTabStop` key-view sentinels;
 //! - an inner `RuneNativeViewContainer` view exposed to the app via `HasWindowHandle`
 //!   (`AppKitWindowHandle`), positioned at `(rect.x - clip.x, rect.y - clip.y, rect.w, rect.h)`
@@ -20,6 +21,8 @@
 
 mod backend;
 mod focus;
+#[cfg(test)]
+mod key_equiv_tests;
 mod views;
 mod watch;
 
@@ -404,23 +407,27 @@ impl NativeViews {
                 host.addSubview(clip.as_super());
             }
             let prev = if let Some(entry) = self.tracked.iter_mut().find(|t| t.id == draw.view_id) {
-                let prev = if was_in_host { entry.applied } else { None };
-                entry.applied = Some(state);
-                prev
+                if was_in_host {
+                    entry.applied.replace(state.clone())
+                } else {
+                    entry.applied = Some(state.clone());
+                    None
+                }
             } else {
                 self.tracked.push(Tracked {
                     id: draw.view_id,
                     weak: draw.weak.clone(),
-                    applied: Some(state),
+                    applied: Some(state.clone()),
                 });
                 None
             };
-            let went_inert =
-                prev.is_some_and(|p| p.hit_enabled) && !state.hit_enabled && inner.backend.holds_first_responder();
+            let went_inert = prev.as_ref().is_some_and(|p| p.hit_enabled)
+                && !state.hit_enabled
+                && inner.backend.holds_first_responder();
             let weak_inbox = Rc::downgrade(&self.inbox);
             *inner.inbox.borrow_mut() = Some(weak_inbox.clone());
             inner.backend.set_inbox(weak_inbox);
-            inner.backend.apply_state(prev, state);
+            inner.backend.apply_state(prev.as_ref(), &state);
             if !was_in_host {
                 inner.backend.relink_key_views();
             }

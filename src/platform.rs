@@ -46,6 +46,26 @@ pub mod pty;
 pub mod process;
 pub mod tools;
 
+/// Tests: `prefix` followed by something that is not Unicode, as this platform's arguments
+/// can hold it (a lone `0xff` byte on Unix, an unpaired surrogate on Windows).
+#[cfg(all(test, unix))]
+pub(crate) fn not_unicode(prefix: &str) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt as _;
+    let mut bytes = prefix.as_bytes().to_vec();
+    bytes.push(0xff);
+    std::ffi::OsString::from_vec(bytes)
+}
+
+/// Tests: `prefix` followed by something that is not Unicode, as this platform's arguments
+/// can hold it (a lone `0xff` byte on Unix, an unpaired surrogate on Windows).
+#[cfg(all(test, windows))]
+pub(crate) fn not_unicode(prefix: &str) -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt as _;
+    let mut wide: Vec<u16> = prefix.encode_utf16().collect();
+    wide.push(0xd800);
+    std::ffi::OsString::from_wide(&wide)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

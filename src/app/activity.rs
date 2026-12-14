@@ -92,15 +92,19 @@ pub fn tab_name(model: &HostModel, window: &session::Window, generated: bool) ->
         .unwrap_or_else(|| "Terminal".to_owned())
 }
 
+fn default_pane_label(block: &session::LayerBlock) -> bool {
+    block.creator_name.as_deref() == Some(TERMINAL_CREATOR)
+        && block.label.as_deref().is_none_or(|l| {
+            l.is_empty() || block.flavor.as_deref().and_then(|f| f.rsplit('.').next()) == Some(l)
+        })
+}
+
 /// What a pane is called: its server label, or while that is still the default its terminal
 /// gets (its flavor's last word, such as `shell`), its program's terminal title. Display only:
 /// the server label is never changed.
 pub fn pane_name(model: &HostModel, block: &session::LayerBlock, generated: bool) -> String {
     let label = block.label.as_deref().filter(|l| !l.is_empty());
-    let default = block.creator_name.as_deref() == Some(TERMINAL_CREATOR)
-        && label
-            .is_none_or(|l| block.flavor.as_deref().and_then(|f| f.rsplit('.').next()) == Some(l));
-    let title = default
+    let title = default_pane_label(block)
         .then(|| {
             block
                 .block_id
@@ -620,6 +624,7 @@ impl Workspace {
     }
 
     /// Whether `window` on the active host shows "Done" until seen.
+    #[cfg(test)]
     pub fn unseen(&self, window: &str) -> bool {
         self.unseen_on(self.active, window)
     }
@@ -634,6 +639,27 @@ impl Workspace {
         host: usize,
         session: &str,
     ) -> Option<(Cow<'static, str>, u32, String)> {
+        self.attention_word(host, &self.hosts[host].model.views.get(session)?.windows)
+    }
+
+    /// A closed disclosure uses the very same priority and mute rules as its children.
+    pub(super) fn collapsed_word(&self, host: usize) -> Option<(Cow<'static, str>, u32, String)> {
+        let model = &self.hosts[host].model;
+        self.attention_word(
+            host,
+            model
+                .sessions
+                .iter()
+                .filter_map(|session| model.views.get(&session.session_id))
+                .flat_map(|view| &view.windows),
+        )
+    }
+
+    fn attention_word<'a>(
+        &self,
+        host: usize,
+        windows: impl IntoIterator<Item = &'a session::Window>,
+    ) -> Option<(Cow<'static, str>, u32, String)> {
         let model = &self.hosts[host].model;
         // What a host said before its connection dropped is not news: the Activity list
         // and the toolbar chip leave such hosts out too.
@@ -642,11 +668,8 @@ impl Workspace {
         }
         let generated = self.generated_titles();
         let working = self.settings.notifications.show_working_in_tabs;
-        model
-            .views
-            .get(session)?
-            .windows
-            .iter()
+        windows
+            .into_iter()
             .filter_map(|window| {
                 let id = window.window_id.as_deref()?;
                 if !self.tab_activity_shown(host, id) {

@@ -277,6 +277,12 @@ pub fn option_composed(payload: &mut Value) {
     });
 }
 
+/// Whether a key payload is Caps Lock's or Num Lock's, typed or spelled `[CapsLock]` or
+/// `[NumLock]` for `pane.send_key`. Switching a lock is not typing.
+pub fn is_lock(payload: &Value) -> bool {
+    matches!(payload["key"].as_str(), Some("caps_lock" | "num_lock"))
+}
+
 /// Layout-free key press and release: use the regular payload builder for both edges,
 /// never a US shifted-character table. Physical spellings carry no invented text.
 pub fn synthesize(spelling: &str) -> Option<[Value; 2]> {

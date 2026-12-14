@@ -14,7 +14,8 @@ fn updater_check_and_install_are_mutually_exclusive() {
     ws.updates.installation = Installation::Working("Downloading…".into());
     ws.check_updates_now();
     assert!(!ws.updates.checking);
-    ws.updates.installation = Installation::Ready("/nonexistent/rex-rune".into());
+    ws.updates.installation =
+        Installation::Ready("/nonexistent/rex-rune".into(), Some("99.0.0".into()));
     ws.check_updates_now();
     assert!(!ws.updates.checking);
     let _ = std::fs::remove_file(&ws.settings_path);
@@ -78,6 +79,27 @@ fn updater_controls_are_channel_gated_and_show_progress_error_and_restart() {
     }
     assert!(has(&rt, "updates-install-now"));
     assert!(has(&rt, "updates-copy-command"));
+    let elements = rt.elements();
+    let action = |key: &str| {
+        elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap()
+    };
+    let install = action("updates-install-now");
+    assert_eq!(install.radius, 8.);
+    assert_eq!(
+        install.fill,
+        crate::app::theme::rgb(crate::app::theme::accent())
+    );
+    for key in ["updates-whats-new", "updates-dismiss"] {
+        let left = action(key);
+        assert!(left.rect[0] + left.rect[2] <= install.rect[0]);
+        assert!(
+            (left.rect[1] + 0.5 * left.rect[3] - install.rect[1] - 0.5 * install.rect[3]).abs()
+                < 0.5
+        );
+    }
     assert!(!rt.state.settings.updates.install_automatically);
     click(&mut rt, "updates-install-auto-switch");
     assert!(
@@ -102,12 +124,17 @@ fn updater_controls_are_channel_gated_and_show_progress_error_and_restart() {
     });
     rt.frame(1. / 60.);
     assert!(has(&rt, "updates-install-now"));
+    assert_eq!(element_text(&rt, "updates-install-failed"), ["Failed"]);
+    assert_eq!(element_text(&rt, "updates-install-now"), ["Retry"]);
     assert!(
         rt.elements()
             .iter()
             .any(|e| e.text.as_deref().is_some_and(|t| t.contains("SHA-256")))
     );
-    rt.update(|s, _| s.updates.installation = Installation::Ready("/nonexistent/rex-rune".into()));
+    rt.update(|s, _| {
+        s.updates.installation =
+            Installation::Ready("/nonexistent/rex-rune".into(), Some("99.0.0".into()))
+    });
     rt.frame(1. / 60.);
     assert!(has(&rt, "updates-restart"));
     assert!(!has(&rt, "updates-install-now"));
@@ -115,7 +142,7 @@ fn updater_controls_are_channel_gated_and_show_progress_error_and_restart() {
     rt.state.install_update_now();
     assert!(matches!(
         rt.state.updates.installation,
-        Installation::Ready(_)
+        Installation::Ready(..)
     ));
     rt.update(|s, _| {
         s.updates.installation = Installation::Idle;
@@ -187,7 +214,7 @@ fn updater_settings_render_install_states() {
         ),
         (
             "updater-ready",
-            Installation::Ready("/nonexistent/rex-rune".into()),
+            Installation::Ready("/nonexistent/rex-rune".into(), Some("99.0.0".into())),
         ),
     ] {
         rt.update(|s, _| s.updates.installation = state);
@@ -231,6 +258,117 @@ fn page_says(rt: &Runtime<Workspace>, words: &str) -> bool {
     rt.elements()
         .iter()
         .any(|e| e.text.as_deref().is_some_and(|t| t.contains(words)))
+}
+
+#[test]
+fn a_verified_disk_upgrade_supersedes_the_cached_release_and_a_stale_retry() {
+    use rex_rune::update::{InstallStatus, Installed};
+    let mut ws = workspace();
+    ws.updates.channel = InstallChannel::Tarball;
+    ws.updates.config.current_version = "0.18.0".into();
+    ws.updates.state.latest_version = Some("0.19.0".into());
+    ws.updates.installation = Installation::Failed("previous failure".into());
+    ws.settings.updates.check = false;
+    let mut rt = polled_runtime(ws);
+    rt.update(|s, _| {
+        s.updates.disk_status = Some(InstallStatus::Restart(Installed {
+            binary: "/nonexistent/rex-rune".into(),
+            version: "0.19.1".into(),
+        }));
+        s.open_updates_settings();
+    });
+    settle(&mut rt);
+    assert!(!rt.state.updates.checking);
+    assert!(rt.state.notices.is_empty());
+    assert!(page_says(&rt, "0.18.0"));
+    assert!(page_says(&rt, "Rex Rune 0.19.1 is installed"));
+    assert!(has(&rt, "updates-restart"));
+    assert!(rt.state.updates.visible_notice(true).is_none());
+    assert!(rt.state.restart.lock().unwrap().is_none());
+    for key in [
+        "updates-install-now",
+        "updates-available-row",
+        "updates-install-failed",
+        "updates-copy-command",
+    ] {
+        assert!(!has(&rt, key), "{key}");
+    }
+
+    // A subsequent custom replacement invalidates the previous restart target too.
+    rt.update(|s, tx| s.close_panel(tx));
+    settle(&mut rt);
+    rt.update(|s, _| {
+        s.updates.disk_status = Some(InstallStatus::Channel(InstallChannel::Unmanaged));
+        s.open_updates_settings();
+    });
+    settle(&mut rt);
+    assert!(page_says(&rt, "Standalone binary"));
+    assert!(page_says(&rt, "Self-update is unavailable"));
+    assert!(!page_says(&rt, "Release installer"));
+    assert!(!has(&rt, "updates-restart"));
+    assert!(!has(&rt, "updates-install-now"));
+    let _ = std::fs::remove_file(&rt.state.settings_path);
+}
+
+#[test]
+fn a_manual_check_outside_settings_announces_the_installed_version() {
+    use rex_rune::update::{InstallStatus, Installed};
+    let mut ws = workspace();
+    ws.updates.channel = InstallChannel::Tarball;
+    ws.updates.disk_status = Some(InstallStatus::Restart(Installed {
+        binary: "/nonexistent/rex-rune".into(),
+        version: "99.1.0".into(),
+    }));
+    ws.check_updates_now();
+    assert!(!ws.updates.checking);
+    assert!(
+        ws.notices.iter().any(
+            |n| n.text.contains("99.1.0 is installed") && n.text.contains("Settings → Updates")
+        )
+    );
+    assert!(ws.restart.lock().unwrap().is_none());
+    let _ = std::fs::remove_file(&ws.settings_path);
+}
+
+#[test]
+fn an_external_upgrade_during_download_announces_restart_instead_of_retry() {
+    use rex_rune::update::{InstallStatus, Installed};
+    let mut ws = workspace();
+    ws.updates.channel = InstallChannel::Tarball;
+    ws.updates.installation = Installation::Working("Downloading…".into());
+    ws.finish_tarball_update(Err((
+        anyhow::anyhow!("receipt changed"),
+        InstallStatus::Restart(Installed {
+            binary: "/nonexistent/rex-rune".into(),
+            version: "99.1.0".into(),
+        }),
+    )));
+    assert!(matches!(ws.updates.installation, Installation::Ready(..)));
+    assert!(
+        ws.notices
+            .iter()
+            .any(|n| n.text.contains("99.1.0 is installed"))
+    );
+    assert!(ws.restart.lock().unwrap().is_none());
+    let _ = std::fs::remove_file(&ws.settings_path);
+}
+
+#[test]
+fn a_verified_install_outside_the_configured_bin_has_manual_guidance() {
+    let mut ws = workspace();
+    ws.updates.channel = InstallChannel::Tarball;
+    ws.updates.state.latest_version = Some("99.0.0".into());
+    ws.updates.disk_status = Some(rex_rune::update::InstallStatus::Channel(
+        InstallChannel::ManualTarball,
+    ));
+    ws.open_updates_settings();
+    let mut rt = polled_runtime(ws);
+    settle(&mut rt);
+    assert!(page_says(&rt, "Release installer"));
+    assert!(page_says(&rt, "XDG_BIN_HOME"));
+    assert!(!has(&rt, "updates-install-now"));
+    assert!(!has(&rt, "updates-install-auto-switch"));
+    let _ = std::fs::remove_file(&rt.state.settings_path);
 }
 
 #[test]
@@ -384,7 +522,7 @@ fn a_pacman_update_reports_each_ending_and_restarts_only_after_an_upgrade() {
     rt.state.install_update_now();
     assert!(matches!(
         &rt.state.updates.installation,
-        Installation::Ready(binary) if binary == std::path::Path::new("/usr/bin/rex-rune")
+        Installation::Ready(binary, None) if binary == std::path::Path::new("/usr/bin/rex-rune")
     ));
     let _ = std::fs::remove_file(&rt.state.settings_path);
 }

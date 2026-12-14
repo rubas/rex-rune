@@ -174,6 +174,7 @@ fn debug_info_names_no_host_address_session_or_client() {
             }),
             ..Process::default()
         }),
+        ..ServerInfo::default()
     };
     let remote = &mut ws.hosts[1].model;
     remote.connection_epoch = 1;
@@ -328,4 +329,19 @@ fn about_and_reports_show_negotiated_api_revision_zero_and_hide_unreported_zero(
             .contains("API revision 0 (server supports 0–24), Rex Server 0.1.0-snapshot.2670")
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn about_fits_a_full_height_sheet_with_the_server_report() {
+    let mut ws = workspace();
+    ws.hosts[0].model.connected = true;
+    ws.hosts[0].model.protocol.api_revision = Some(13);
+    ws.hosts[0].model.server_info.build = build("0.1.0-preview.15");
+    ws.perform(Intent::About, &mut rune::Tx::default());
+    let mut rt = runtime_at(ws, (1280., 800.));
+    settle(&mut rt);
+    let scroll = rect(&rt, "settings-scroll:about");
+    let path = rect(&rt, "about-settings-path");
+    assert_eq!(rt.scroll_max_f64("settings-scroll:about").unwrap().1, 0.);
+    assert!(path[1] >= scroll[1] && path[1] + path[3] <= scroll[1] + scroll[3]);
 }

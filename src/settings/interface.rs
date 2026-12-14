@@ -29,6 +29,9 @@ pub enum TabIconColor {
 #[serde(rename_all = "snake_case")]
 pub enum CloseConfirm {
     Never,
+    /// Close without asking only when every pane that would end shows its idle shell, held
+    /// longer for Undo close; best effort (`connection::quiet_close`).
+    IfProgram,
     /// Keep the existing confirmation, including the verified-empty session exception.
     #[default]
     #[serde(other)]
@@ -39,6 +42,12 @@ pub enum CloseConfirm {
 #[serde(default)]
 pub struct InterfaceConfig {
     pub toolbar: ToolbarBehavior,
+    /// Omit app buttons from the toolbar while keeping tabs and status.
+    #[serde(
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "hide_toolbar_buttons"
+    )]
+    pub hide_toolbar_buttons: bool,
     /// When closing a tab, pane or session asks first.
     #[serde(skip_serializing_if = "CloseConfirm::is_default")]
     pub close_confirm: CloseConfirm,
@@ -60,6 +69,17 @@ pub struct InterfaceConfig {
     /// Local header name and enabled-button fading only; never terminal content.
     pub fade_inactive_pane_headers: bool,
     pub fade_pane_headers_in_inactive_window: bool,
+    /// Local veil over the terminals of panes without the keyboard; never a terminal's own
+    /// colours or state.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fade_inactive_panes: bool,
+    /// Moving the pointer into another pane of the tab on screen focuses it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub focus_follows_mouse: bool,
+}
+
+fn hide_toolbar_buttons<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
 }
 
 impl CloseConfirm {
@@ -72,6 +92,7 @@ impl Default for InterfaceConfig {
     fn default() -> Self {
         Self {
             toolbar: ToolbarBehavior::default(),
+            hide_toolbar_buttons: false,
             close_confirm: CloseConfirm::default(),
             tabs_fill_available_space: false,
             tab_numbers: false,
@@ -81,6 +102,8 @@ impl Default for InterfaceConfig {
             highlight_active_pane: None,
             fade_inactive_pane_headers: false,
             fade_pane_headers_in_inactive_window: false,
+            fade_inactive_panes: false,
+            focus_follows_mouse: false,
         }
     }
 }
@@ -142,6 +165,20 @@ mod tests {
         ] {
             let settings: Settings = serde_json::from_value(value).unwrap();
             assert_eq!(settings.interface.toolbar, ToolbarBehavior::Always);
+        }
+    }
+
+    #[test]
+    fn hide_toolbar_buttons_requires_an_explicit_true() {
+        for (interface, hidden) in [
+            (json!({}), false),
+            (json!({"hide_toolbar_buttons": false}), false),
+            (json!({"hide_toolbar_buttons": "future_mode"}), false),
+            (json!({"hide_toolbar_buttons": true}), true),
+        ] {
+            let settings: Settings =
+                serde_json::from_value(json!({"interface": interface})).unwrap();
+            assert_eq!(settings.interface.hide_toolbar_buttons, hidden);
         }
     }
 
@@ -236,6 +273,48 @@ mod tests {
                 assert_eq!(back.interface, settings.interface);
                 settings.save(&path).unwrap();
                 assert_eq!(Settings::load(&path).unwrap().interface, settings.interface);
+            }
+        }
+    }
+
+    #[test]
+    fn pane_fade_and_focus_follows_mouse_default_off_and_are_written_only_when_on() {
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({"interface": {"fade_inactive_panes": false, "focus_follows_mouse": false}}),
+            json!({"interface": {"fade_inactive_pane_headers": true}}),
+        ] {
+            let settings: Settings = serde_json::from_value(value).unwrap();
+            assert!(!settings.interface.fade_inactive_panes);
+            assert!(!settings.interface.focus_follows_mouse);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for fade in [false, true] {
+            for follow in [false, true] {
+                let mut settings = Settings::default();
+                settings.interface.fade_inactive_panes = fade;
+                settings.interface.focus_follows_mouse = follow;
+                let encoded = serde_json::to_value(&settings).unwrap();
+                let back: Settings = serde_json::from_value(encoded).unwrap();
+                assert_eq!(back.interface, settings.interface);
+                settings.save(&path).unwrap();
+                assert_eq!(Settings::load(&path).unwrap().interface, settings.interface);
+                let disk: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                for (key, on) in [
+                    ("fade_inactive_panes", fade),
+                    ("focus_follows_mouse", follow),
+                ] {
+                    assert_eq!(
+                        disk["interface"].get(key).and_then(|v| v.as_bool()),
+                        on.then_some(true),
+                        "{key} is written only when on"
+                    );
+                }
+                // Neither switch turns the header fading ones on.
+                assert_eq!(disk["interface"]["fade_inactive_pane_headers"], false);
             }
         }
     }
@@ -363,6 +442,7 @@ mod tests {
             json!({"interface": {}}),
             json!({"interface": {"close_confirm": "always"}}),
             json!({"interface": {"close_confirm": "future_mode"}}),
+            json!({"interface": {"close_confirm": "If_Program"}}),
         ] {
             let settings: Settings = serde_json::from_value(value).unwrap();
             assert_eq!(settings.interface.close_confirm, CloseConfirm::Always);
@@ -371,6 +451,7 @@ mod tests {
         let path = dir.path().join("workspace.json");
         for (mode, serialized) in [
             (CloseConfirm::Never, Some("never")),
+            (CloseConfirm::IfProgram, Some("if_program")),
             (CloseConfirm::Always, None),
         ] {
             let mut settings = Settings::default();

@@ -285,7 +285,7 @@ fn local_echo_overlay_draw() {
     assert!((ov[0] - grid[0] - 3. * cw).abs() < 1.);
     assert!((ov[2] - 2. * cw).abs() < 1.);
     let pixels = camera.snap(&mut rt, &format!("local-echo-overlay-{}", size().0));
-    let width = (size().0 * rt.env.scale) as usize;
+    let width = (size().0 * rt.env().scale) as usize;
     let t = rt.state.active_terminal().unwrap();
     let body = t.body(&rt.state.term_colors());
     let fg = t.frame.as_ref().unwrap().fg;
@@ -294,7 +294,7 @@ fn local_echo_overlay_draw() {
             .premul_srgb(1.)
             .map(|v| (v * 255.).round() as u8);
         let [x, y, w, h] = box_;
-        let scale = rt.env.scale;
+        let scale = rt.env().scale;
         ((y * scale).ceil() as usize..((y + h) * scale).floor() as usize).any(|j| {
             ((x * scale).ceil() as usize..((x + w) * scale).floor() as usize)
                 .any(|i| pixels[4 * (j * width + i)..][..4] == want)

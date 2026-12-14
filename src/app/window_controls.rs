@@ -10,7 +10,7 @@
 use super::{
     platform::chrome::buttons::{Button, Side},
     theme::*,
-    toolbar::bar_button,
+    toolbar::{ButtonTone, GAP, MARGIN, bar_button, split_fits},
     toolbar_reveal,
     workspace::Workspace,
 };
@@ -94,35 +94,56 @@ pub fn corners(s: &Workspace) -> [bool; 2] {
 pub fn left_width(s: &Workspace) -> f32 {
     match shown(s, &s.window_buttons.left).len() {
         0 => MARGIN,
-        n => MARGIN + WIDTH * n as f32 + DIVIDER + 8.,
+        n => MARGIN + WIDTH * n as f32 + GAP + divider_width(s),
     }
 }
 
-/// What follows Settings at the toolbar's right end, to the window's edge: its margin, or
-/// the divider and the right end's buttons.
-pub fn right_width(s: &Workspace) -> f32 {
+/// What follows the last toolbar control to the window's edge.
+pub fn right_width(s: &Workspace, split: bool) -> f32 {
     match shown(s, &s.window_buttons.right).len() {
         0 => MARGIN,
-        n => 6. + DIVIDER + WIDTH * n as f32 + MARGIN,
+        n => right_spacing(s, split) + WIDTH * n as f32 + MARGIN,
+    }
+}
+
+fn divider_width(s: &Workspace) -> f32 {
+    if s.settings.interface.hide_toolbar_buttons {
+        0.
+    } else {
+        DIVIDER
+    }
+}
+
+fn right_divider(s: &Workspace, split: bool) -> bool {
+    !s.settings.interface.hide_toolbar_buttons || split
+}
+
+fn right_spacing(s: &Workspace, split: bool) -> f32 {
+    if right_divider(s, split) {
+        6. + DIVIDER
+    } else {
+        GAP
     }
 }
 
 /// What the two ends take, in whole points: the active tab is revealed again when either
 /// changes, as the strip between them gets another width.
 pub fn widths(s: &Workspace) -> [i32; 2] {
-    [left_width(s), right_width(s)].map(|w| w.round() as i32)
+    let split = s.settings.interface.hide_toolbar_buttons && at_right(s) && split_fits(s);
+    [left_width(s), right_width(s, split)].map(|w| w.round() as i32)
 }
 
 /// The points the window buttons take of the toolbar beyond Close alone at the right, which
 /// is what the bar's width thresholds were set for. The bar sizes its chips and its tabs
 /// for a bar that much narrower (`Workspace::bar_room`).
 pub fn reserve(s: &Workspace) -> f32 {
-    let close_alone = MARGIN + 6. + DIVIDER + WIDTH + MARGIN;
-    (left_width(s) + right_width(s) - close_alone).max(0.)
+    // Split workspace and its divider are app chrome. The toolbar's floors count them.
+    let close_alone = MARGIN + right_spacing(s, false) + WIDTH + MARGIN;
+    (left_width(s) + right_width(s, false) - close_alone).max(0.)
 }
 
 fn divider(key: &'static str) -> El {
-    el().key(key).w(1.).h(16.).fill(tint(0.1))
+    el().key(key).w(1.).h(14.).fill(border_subtle())
 }
 
 fn button(s: &Workspace, button: Button, width: f32, at_left: bool) -> El {
@@ -156,7 +177,11 @@ fn button(s: &Workspace, button: Button, width: f32, at_left: bool) -> El {
         label,
         help,
         width,
-        button == Button::Close,
+        if button == Button::Close {
+            ButtonTone::Close
+        } else {
+            ButtonTone::Plain
+        },
         move |s, tx| s.window_control(button, tx),
     );
     // The bar's buttons keep their spare width on the right; at the left end it is on the
@@ -179,16 +204,19 @@ pub fn left(s: &Workspace) -> Option<El> {
                 let width = if i == 0 { WIDTH + MARGIN } else { WIDTH };
                 button(s, b, width, true)
             }))
-            .child(divider("toolbar-divider-left").ml(6.)),
+            .children(
+                (!s.settings.interface.hide_toolbar_buttons)
+                    .then(|| divider("toolbar-divider-left").ml(6.)),
+            ),
     )
 }
 
 /// The divider, then the right end's buttons, the last one flush with the window's edge.
-pub fn right(s: &Workspace) -> Vec<El> {
+pub fn right(s: &Workspace, split: bool) -> Vec<El> {
     let buttons = shown(s, &s.window_buttons.right);
     let last = buttons.len().saturating_sub(1);
     let mut out = Vec::with_capacity(buttons.len() + 1);
-    if !buttons.is_empty() {
+    if !buttons.is_empty() && right_divider(s, split) {
         out.push(divider("toolbar-divider").mx(6.));
     }
     out.extend(buttons.iter().enumerate().map(|(i, &b)| {

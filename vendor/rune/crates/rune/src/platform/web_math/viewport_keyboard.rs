@@ -12,6 +12,8 @@ use crate::runtime::RuntimeCore;
 
 /// Sub-pixel / 1 CSS pt noise floor matching `visual_viewport_y` filtering.
 const EPS: f32 = 1.0;
+/// Visual viewport scale above which `platform.js` includes `scale` for pinch-zoom resolution.
+const PINCH_ZOOM_SCALE_THRESHOLD: f32 = 1.01;
 /// Minimum layout-height shrink (CSS pt) treated as a `resizes-content` keyboard while a text
 /// field has focus on a non-hover (touch) device. Exceeds typical mobile URL bar height (~56–88 pt)
 /// while catching compact and landscape soft keyboards.
@@ -33,8 +35,8 @@ pub(crate) struct WebViewportSample {
     pub(crate) layout_h: f32,
     /// Browser `100lvh` height in CSS points (`0.0` when unavailable).
     pub(crate) large_h: f32,
-    /// Unzoomed `window.visualViewport` band `[top, bottom, layout_h]`, or `None` when embedded,
-    /// unavailable, or pinch-zoomed (`visualViewport.scale > 1.01`).
+    /// Resolved unscaled `window.visualViewport` band `[top, bottom, layout_h]`, or `None` when
+    /// embedded, unavailable, or pure pinch-zoom (`height * scale >= layout_h - EPS`).
     pub(crate) visual: Option<[f32; 3]>,
     /// True for inline `App::canvas_id` islands and `App::web_document` page mode.
     pub(crate) embedded: bool,
@@ -77,6 +79,11 @@ pub(crate) enum WebViewportKeyboard {
     /// Layout viewport height is the unoccluded reference height (or holding it while an animated
     /// `resizes-content` keyboard opens under active text focus).
     Baseline { width: f32, height: f32 },
+    /// Entered while unfocused solely because `100lvh` stayed pinned; if `100lvh` subsequently
+    /// shrinks below `baseline_h - EPS` while still unfocused (e.g. split-screen or DevTools
+    /// height shrink whose `100lvh` update trailed `innerHeight`), returns immediately to
+    /// [`Self::Baseline`]. Promotes to [`Self::KeyboardResized`] once a text field gains focus.
+    KeyboardResizedUnfocused { width: f32, baseline_h: f32 },
     /// Browser shrank `window.innerHeight` (`resizes-content`) for the software keyboard while
     /// preserving `width`.
     KeyboardResized { width: f32, baseline_h: f32 },
@@ -109,7 +116,7 @@ impl WebViewportKeyboard {
                 let inset = if bottom_gap > EPS { bottom_gap } else { 0.0 };
                 (band, inset)
             }
-            // Pinch-zoom (`scale > 1.01`) or missing `visualViewport`: never report as keyboard.
+            // Pure pinch-zoom or missing `visualViewport`: never report as keyboard.
             None => (None, 0.0),
         };
 
@@ -137,10 +144,11 @@ impl WebViewportKeyboard {
                 } else {
                     let shrink = height - layout_h;
                     let lvh_stable = sample.large_h.is_finite() && sample.large_h >= height - EPS;
-                    if (sample.text_focused && shrink >= MIN_RESIZE_KB_FOCUSED)
-                        || (!sample.text_focused && lvh_stable && shrink >= MIN_RESIZE_KB_UNFOCUSED_LVH)
-                    {
+                    if sample.text_focused && shrink >= MIN_RESIZE_KB_FOCUSED {
                         *self = Self::KeyboardResized { width, baseline_h: height };
+                        (Some((layout_w, height)), true)
+                    } else if !sample.text_focused && lvh_stable && shrink >= MIN_RESIZE_KB_UNFOCUSED_LVH {
+                        *self = Self::KeyboardResizedUnfocused { width, baseline_h: height };
                         (Some((layout_w, height)), true)
                     } else if sample.text_focused {
                         // Hold the pre-keyboard baseline while an animated `resizes-content`
@@ -150,6 +158,23 @@ impl WebViewportKeyboard {
                         *self = Self::Baseline { width: layout_w, height: layout_h };
                         (None, false)
                     }
+                }
+            }
+            Self::KeyboardResizedUnfocused { width, baseline_h } => {
+                let lvh_shrunk = sample.large_h.is_finite()
+                    && sample.large_h > 0.0
+                    && sample.large_h < baseline_h - EPS;
+                if (layout_w - width).abs() > EPS
+                    || layout_h >= baseline_h - RESIZE_KB_CLOSE_THRESHOLD
+                    || (!sample.text_focused && lvh_shrunk)
+                {
+                    *self = Self::Baseline { width: layout_w, height: layout_h };
+                    (None, false)
+                } else {
+                    if sample.text_focused {
+                        *self = Self::KeyboardResized { width, baseline_h };
+                    }
+                    (Some((layout_w, baseline_h)), true)
                 }
             }
             Self::KeyboardResized { width, baseline_h } => {
@@ -174,7 +199,11 @@ impl WebViewportKeyboard {
     /// surface rotates (width changes) or expands back before the DOM `resize` event arrives.
     /// Returns `true` when the runtime's resized-viewport override should be cleared.
     pub(crate) fn on_surface_resize(&mut self, width: f32, height: f32) -> bool {
-        let Self::KeyboardResized { width: base_w, baseline_h } = *self else { return false };
+        let (Self::KeyboardResized { width: base_w, baseline_h }
+        | Self::KeyboardResizedUnfocused { width: base_w, baseline_h }) = *self
+        else {
+            return false;
+        };
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
             return false;
         }
@@ -188,12 +217,78 @@ impl WebViewportKeyboard {
     /// Drops an active [`Self::KeyboardResized`] state if the primary pointer switches to hover.
     /// Returns `true` when the runtime's resized-viewport override should be cleared.
     pub(crate) fn reset_for_hover(&mut self) -> bool {
-        if matches!(*self, Self::KeyboardResized { .. }) {
+        if matches!(*self, Self::KeyboardResized { .. } | Self::KeyboardResizedUnfocused { .. }) {
             *self = Self::Unset;
             return true;
         }
         false
     }
+}
+
+/// Parsed browser `visualViewport` vertical band plus whether pinch-zoom (`scale > 1.01`) is active.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WebVisualViewport {
+    /// Resolved unscaled `[top, bottom, layout_h]` band in layout CSS points.
+    pub(crate) band: [f32; 3],
+    /// True when `visualViewport.scale > 1.01` (legacy `keyboardShift` stays disabled while zoomed).
+    pub(crate) zoomed: bool,
+}
+
+/// Resolves a raw browser `visualViewport` band `(top, bottom, layout_h)` at pinch-zoom `scale`
+/// into an unscaled layout-viewport band, or `None` when invalid or pure pinch-zoom
+/// (`(bottom - top) * scale >= layout_h - EPS`).
+///
+/// Under pinch-zoom (`scale > 1.01`), an open virtual keyboard shrinks the unscaled screen height
+/// `unscaled_h = (bottom - top) * scale` below `layout_h`, independent of pan `top` (`offsetTop`)
+/// and bottom rubber-band overscroll; reporting `[0.0, unscaled_h, layout_h]` yields exact
+/// `keyboard_inset = layout_h - unscaled_h` without feeding zoom-pan `offsetTop` into layout or
+/// anchored overlays.
+pub(crate) fn resolve_scaled_visual_viewport(
+    top: f32,
+    bottom: f32,
+    layout_h: f32,
+    scale: f32,
+) -> Option<WebVisualViewport> {
+    if !top.is_finite()
+        || !bottom.is_finite()
+        || !layout_h.is_finite()
+        || !scale.is_finite()
+        || layout_h <= 0.0
+        || scale <= 0.0
+        || bottom <= top
+    {
+        return None;
+    }
+    if scale <= PINCH_ZOOM_SCALE_THRESHOLD {
+        let clamped_bottom = bottom.min(layout_h);
+        if clamped_bottom <= top {
+            return None;
+        }
+        return Some(WebVisualViewport {
+            band: [top, clamped_bottom, layout_h],
+            zoomed: false,
+        });
+    }
+    let unscaled_h = (bottom - top) * scale;
+    if !unscaled_h.is_finite() || unscaled_h >= layout_h - EPS {
+        return None;
+    }
+    Some(WebVisualViewport {
+        band: [0.0, unscaled_h, layout_h],
+        zoomed: true,
+    })
+}
+
+/// Parses a `platform.js` `visual` JSON array (`[top, bottom, layout_h]` when unzoomed or
+/// unclamped `[top, top + vh, layout_h, scale]` when pinch-zoomed past `1.01`), returning the
+/// resolved unscaled band + zoom flag, or `None` on pure pinch-zoom / invalid input.
+pub(crate) fn parse_web_visual_viewport(value: &serde_json::Value) -> Option<WebVisualViewport> {
+    let [top, bottom, layout_h] = super::platform_events::parse_visual_viewport(value)?;
+    let scale = match value.as_array()?.get(3) {
+        None => 1.0,
+        Some(s) => s.as_f64()? as f32,
+    };
+    resolve_scaled_visual_viewport(top, bottom, layout_h, scale)
 }
 
 /// Steps `kb` and pushes the resulting viewport geometry into `rt`.

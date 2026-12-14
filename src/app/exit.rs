@@ -138,19 +138,31 @@ fn report(
 }
 
 /// This launch's arguments for the restarted client: every override (font, window size,
-/// config, endpoint, Rune's own after `--`) except `--new`, which this launch already did.
+/// config, endpoint, app id, Rune's own after `--`) except those that create a session
+/// (`--new`, `--dir`, `--title`, `--hold`, and `--exec` with its command), which this launch
+/// already did.
 pub fn restart_args(args: Vec<OsString>) -> Vec<OsString> {
+    // Each was already fulfilled on this launch; never create a second session.
+    const CREATING: [&str; 3] = ["--new", "--dir", "--title"];
     let mut result = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        // --new was already fulfilled on this launch; never create a second session.
-        if arg == "--new" {
+        let text = arg.to_string_lossy();
+        if rex_rune::connection::is_exec_flag(&arg) {
+            // Everything after it is the command, Rune's `--` included; the parser decides
+            // where the command starts with the same test.
+            break;
+        } else if CREATING.contains(&&*text) {
             args.next();
         } else if arg == "--" {
             result.push(arg);
             result.extend(args);
             break;
-        } else if !arg.to_string_lossy().starts_with("--new=") {
+        } else if arg != "--hold"
+            && !CREATING
+                .iter()
+                .any(|flag| text.strip_prefix(flag).is_some_and(|v| v.starts_with('=')))
+        {
             result.push(arg);
         }
     }
@@ -194,6 +206,69 @@ mod tests {
             expected.map(OsString::from)
         );
         assert!(restart_args(vec!["--new=Shell".into()]).is_empty());
+    }
+
+    #[test]
+    fn restart_never_runs_a_launched_command_again_or_creates_its_session() {
+        let restart = |args: &[&str]| -> Vec<String> {
+            restart_args(args.iter().map(Into::into).collect())
+                .into_iter()
+                .map(|a| a.into_string().unwrap())
+                .collect()
+        };
+        // The shape xdg-terminal-exec passes.
+        assert_eq!(
+            restart(&[
+                "--app-id=org.example.Htop",
+                "--title=Htop",
+                "--dir=/srv/app",
+                "--hold",
+                "-e",
+                "htop",
+                "-d",
+                "5"
+            ]),
+            ["--app-id=org.example.Htop"]
+        );
+        assert_eq!(
+            restart(&[
+                "--app-id",
+                "org.example.App",
+                "--title",
+                "T",
+                "--dir",
+                "/d",
+                "--font-size=18",
+                "--exec",
+                "nano",
+                "--",
+                "--snap",
+                "out.png"
+            ]),
+            ["--app-id", "org.example.App", "--font-size=18"],
+            "a `--` after the command is the command's"
+        );
+        for flag in [
+            &["-e", "true"][..],
+            &["-etrue"],
+            &["-e=true"],
+            &["--exec", "true"],
+            &["--exec=true"],
+        ] {
+            let mut args = vec!["--app-id=a", "--title=T"];
+            args.extend(flag);
+            args.extend(["--", "--snap", "x"]);
+            assert_eq!(
+                restart(&args),
+                ["--app-id=a"],
+                "{args:?}: the command and everything after it"
+            );
+        }
+        assert_eq!(
+            restart(&["--title-bar", "--hold-x", "--", "-e", "--title", "x"]),
+            ["--title-bar", "--hold-x", "--", "-e", "--title", "x"],
+            "only the flags themselves; Rune's arguments are left alone"
+        );
     }
 
     #[test]

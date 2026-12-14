@@ -27,14 +27,10 @@ fn parse_v2_methods_tree_diff_action_and_capture_save() {
         panic!("expected tree.diff");
     };
     match req.method {
-        Method::TreeDiff {
-            window,
-            since_revision,
-            allow_keys,
-        } => {
-            assert_eq!(window.as_deref(), Some("main"));
-            assert_eq!(since_revision, Some(4));
-            assert_eq!(allow_keys, vec!["submit"]);
+        Method::TreeDiff(m) => {
+            assert_eq!(m.window.as_deref(), Some("main"));
+            assert_eq!(m.since_revision, Some(4));
+            assert_eq!(m.allow_keys, vec!["submit"]);
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -46,17 +42,11 @@ fn parse_v2_methods_tree_diff_action_and_capture_save() {
         panic!("expected action");
     };
     match req.method {
-        Method::Action {
-            revision,
-            target,
-            action,
-            await_frame,
-            ..
-        } => {
-            assert_eq!(revision, 7);
-            assert_eq!(target, ActionTarget::NodeId(3));
-            assert_eq!(action, SemanticAction::Click);
-            assert!(!await_frame);
+        Method::Action(m) => {
+            assert_eq!(m.revision, 7);
+            assert_eq!(m.target, ActionTarget::NodeId(3));
+            assert_eq!(m.action, SemanticAction::Click);
+            assert!(!m.await_frame);
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -68,15 +58,10 @@ fn parse_v2_methods_tree_diff_action_and_capture_save() {
         panic!("expected custom action");
     };
     match req.method {
-        Method::Action {
-            target,
-            action,
-            custom_id,
-            ..
-        } => {
-            assert_eq!(target, ActionTarget::Key("card".into()));
-            assert_eq!(action, SemanticAction::Custom);
-            assert_eq!(custom_id.as_deref(), Some("archive"));
+        Method::Action(m) => {
+            assert_eq!(m.target, ActionTarget::Key("card".into()));
+            assert_eq!(m.action, SemanticAction::Custom);
+            assert_eq!(m.custom_id.as_deref(), Some("archive"));
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -103,17 +88,11 @@ fn parse_v2_methods_tree_diff_action_and_capture_save() {
         panic!("expected capture.save");
     };
     match req.method {
-        Method::CaptureSave {
-            path,
-            max_bytes,
-            build_id,
-            allow_keys,
-            ..
-        } => {
-            assert_eq!(path, PathBuf::from("out.runecap"));
-            assert_eq!(max_bytes, DEFAULT_CAPTURE_MAX_BYTES);
-            assert_eq!(build_id.as_deref(), Some("dev-1"));
-            assert!(allow_keys.is_empty());
+        Method::CaptureSave(m) => {
+            assert_eq!(m.path, PathBuf::from("out.runecap"));
+            assert_eq!(m.max_bytes, DEFAULT_CAPTURE_MAX_BYTES);
+            assert_eq!(m.build_id.as_deref(), Some("dev-1"));
+            assert!(m.allow_keys.is_empty());
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -247,7 +226,10 @@ fn semantic_diff_and_stale_revision_action_rejection() {
         keys: vec!["secret-dynamic-key".into()],
     };
     tracker.observe(rt.core(), &allow_policy);
-    rt.update(|s, _| s.show_extra = false);
+    rt.update(|s, tx| {
+        s.show_extra = false;
+        tx.settle();
+    });
     rt.frame(1.0 / 60.0);
     tracker.observe(rt.core(), &allow_policy);
     rt.update(|s, _| s.show_extra = true);
@@ -338,6 +320,7 @@ fn capture_writer_persists_runecap_bytes_off_ui_thread() {
         };
         let out_path =
             std::env::temp_dir().join(format!("rune-capw-{}.runecap", std::process::id()));
+        std::fs::remove_file(&out_path).ok();
         let server = InspectServer::bind(&sock_path, true, Arc::new(|| {})).expect("bind");
         let writer = server.snap_writer().expect("writer");
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -381,6 +364,7 @@ fn capture_writer_persists_runecap_bytes_off_ui_thread() {
         assert_eq!(decoded.identity.presented_frame, 4);
         assert_eq!(decoded.identity.window_label, None);
         std::fs::remove_file(&out_path).ok();
+        drop(writer);
         drop(server);
         #[cfg(unix)]
         std::fs::remove_file(&sock_path).ok();
@@ -607,4 +591,121 @@ mod windows_roundtrip {
         };
         drop(rebound);
     }
+}
+
+#[test]
+fn hello_payload_advertises_rune_version_and_rev() {
+    use super::protocol::hello_result;
+    use super::{RUNE_BUILD_REV, RUNE_PKG_VERSION};
+
+    let hello = hello_result(Some("main"), vec![], 1);
+    assert_eq!(hello["runeVersion"], RUNE_PKG_VERSION);
+    if RUNE_BUILD_REV.is_empty() {
+        assert!(hello["runeRev"].is_null());
+    } else {
+        assert_eq!(hello["runeRev"], RUNE_BUILD_REV);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_long_socket_path_bind_connect_stale_replace_and_cleanup() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::protocol::{Method, hello_result};
+    use super::transport::InspectServer;
+    use super::unix::{bind_unix_listener, connect_unix_stream};
+
+    let root = std::env::temp_dir().join(format!(
+        "rune-insp-long-{}",
+        std::process::id()
+    ));
+    let deep_dir = root
+        .join("nested-checkout-alpha")
+        .join("workspace-deep-nesting-gamma")
+        .join("target")
+        .join("verify-long-unix-socket-server")
+        .join("scratch")
+        .join("runtime-beta");
+    std::fs::create_dir_all(&deep_dir).expect("create deep dir");
+    let long_sock = deep_dir.join("inspect.sock");
+    assert!(
+        long_sock.as_os_str().len() > 120,
+        "expected >120-byte socket path, got {} bytes",
+        long_sock.as_os_str().len()
+    );
+    std::fs::remove_file(&long_sock).ok();
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wakes_bg = Arc::clone(&wakes);
+    let server = InspectServer::bind(
+        &long_sock,
+        true,
+        Arc::new(move || {
+            wakes_bg.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .expect("bind >120-byte inspect socket");
+
+    let mode = std::fs::symlink_metadata(&long_sock)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "long-path socket must be owner-only 0600");
+
+    // Duplicate live bind on the same long path must fail.
+    assert!(InspectServer::bind(&long_sock, true, Arc::new(|| {})).is_err());
+
+    // Roundtrip `hello` over the >120-byte socket path.
+    let sock_clone = long_sock.clone();
+    let client = std::thread::spawn(move || {
+        let mut s = connect_unix_stream(&sock_clone).expect("connect >120-byte socket");
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"hello\"}\n")
+            .unwrap();
+        let mut resp = String::new();
+        BufReader::new(s).read_line(&mut resp).unwrap();
+        serde_json::from_str::<Value>(&resp).unwrap()
+    });
+
+    let deadline = crate::time::now() + Duration::from_secs(3);
+    let incoming = loop {
+        if let Some(req) = server.try_recv() {
+            break req;
+        }
+        assert!(crate::time::now() < deadline, "timed out waiting for hello");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(matches!(incoming.request.method, Method::Hello));
+    incoming.reply.send_ok(hello_result(Some("main"), vec![], 1));
+
+    let resp = client.join().unwrap();
+    assert_eq!(resp["id"], 7);
+    assert_eq!(resp["result"]["protocol"], super::PROTOCOL_NAME);
+    assert_eq!(resp["result"]["runeVersion"], super::RUNE_PKG_VERSION);
+
+    // Dropping server unblocks accept thread over the long path and unlinks the socket.
+    drop(server);
+    assert!(!long_sock.exists(), "long-path socket must be removed on drop");
+
+    // Stale socket at a >120-byte path is detected and replaced cleanly.
+    {
+        let _stale = bind_unix_listener(&long_sock).expect("bind stale long socket");
+    }
+    assert!(long_sock.exists());
+    let server2 = InspectServer::bind(&long_sock, true, Arc::new(|| {}))
+        .expect("replace stale long-path socket");
+    drop(server2);
+    assert!(!long_sock.exists());
+
+    // Regular file at a >120-byte path is refused.
+    std::fs::write(&long_sock, b"keep").unwrap();
+    assert!(InspectServer::bind(&long_sock, true, Arc::new(|| {})).is_err());
+    assert_eq!(std::fs::read(&long_sock).unwrap(), b"keep");
+
+    std::fs::remove_dir_all(&root).ok();
 }

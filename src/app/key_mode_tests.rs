@@ -17,7 +17,7 @@ fn settle(rt: &mut Runtime<Workspace>) {
 }
 
 /// The host's keymap with modes to nest, a once mode, an ordinary key and a long name.
-fn with_modes(ws: &mut Workspace, exclusive: bool) {
+pub(super) fn with_modes(ws: &mut Workspace, exclusive: bool) {
     let reply = KeymapResponse {
         bindings: vec![
             Binding::new(["ctrl+r"], "client.mode.enter").args(json!({"name":"resize"})),
@@ -71,7 +71,7 @@ fn with_modes(ws: &mut Workspace, exclusive: bool) {
 }
 
 /// A Ctrl chord as the window delivers it: a press on the physical key.
-fn ctrl(rt: &mut Runtime<Workspace>, code: Code, character: char) {
+pub(super) fn ctrl(rt: &mut Runtime<Workspace>, code: Code, character: char) {
     let ev = KeyEvent {
         key: Key::Command(character),
         mods: Mods {
@@ -344,7 +344,7 @@ fn a_toolbar_with_no_row_floats_the_mode_and_never_moves_the_terminal() {
         assert_eq!(chip_text(&rt).as_deref(), Some("resize"), "{toolbar:?}");
         let float = rect(&rt, "pending-sequence-float");
         let chip = rect(&rt, "mode-chip");
-        assert_eq!((float[0], float[1]), (10., 8.), "{toolbar:?}");
+        assert_eq!((float[0], float[1]), (8., 8.), "{toolbar:?}");
         assert_eq!(
             (chip[0], chip[1]),
             (float[0], float[1]),
@@ -754,8 +754,8 @@ fn a_new_local_keymap_ends_the_mode_at_that_change() {
 const WINDOW_LAYOUTS: [(&str, f32); 4] = [
     ("appmenu:close", 0.),
     ("appmenu:minimize,maximize,close", 72.),
-    ("close,minimize,maximize:appmenu", 74.),
-    ("close:minimize,maximize", 87.),
+    ("close,minimize,maximize:appmenu", 72.),
+    ("close:minimize,maximize", 85.),
 ];
 
 fn lay_out(ws: &mut Workspace, layout: &str) {
@@ -774,7 +774,11 @@ fn bar_controls_fit(rt: &Runtime<Workspace>, width: f32, note: &str) {
         "new-tab",
         "settings",
     ] {
-        assert!(has(rt, key), "{note}: {key} is drawn");
+        assert_eq!(
+            has(rt, key),
+            !rt.state.settings.interface.hide_toolbar_buttons,
+            "{note}: {key} follows Hide toolbar buttons"
+        );
     }
     assert!(
         rt.state.multi_server_enabled() || !has(rt, "workspace-split"),
@@ -798,6 +802,7 @@ fn bar_controls_fit(rt: &Runtime<Workspace>, width: f32, note: &str) {
         "commands",
         "new-tab",
         "settings",
+        "toolbar-divider",
         "minimize-app",
         "maximize-app",
         "close-app",
@@ -852,8 +857,8 @@ fn bar_controls_fit(rt: &Runtime<Workspace>, width: f32, note: &str) {
                 "{note}: the chip keeps room for its name: {chip:?}"
             );
             assert!(
-                chip[0] + chip[2] <= rect(rt, "settings")[0] + 0.5,
-                "{note}: the chip clears Settings: {chip:?}"
+                chip[0] + chip[2] <= drag[0] + 0.5,
+                "{note}: the chip clears the drag space: {chip:?}"
             );
             if has(rt, "pending-sequence") {
                 assert!(
@@ -865,7 +870,7 @@ fn bar_controls_fit(rt: &Runtime<Workspace>, width: f32, note: &str) {
     }
 }
 
-fn with_download(ws: &mut Workspace) {
+pub(super) fn with_download(ws: &mut Workspace) {
     let mut transfer = rex_rune::download::Transfer::new(
         1,
         "s".into(),
@@ -885,14 +890,17 @@ fn with_download(ws: &mut Workspace) {
 #[test]
 fn the_chip_row_keeps_the_controls_and_tab_arrows_at_640() {
     for (layout, reserve) in WINDOW_LAYOUTS {
-        chip_row_at_640(layout, reserve, false);
+        for hidden in [false, true] {
+            chip_row_at_640(layout, reserve, false, hidden);
+        }
     }
 }
 
 #[test]
 fn the_chip_row_keeps_split_workspace_and_every_window_button_at_640() {
     for (layout, reserve) in WINDOW_LAYOUTS {
-        chip_row_at_640(layout, reserve, true);
+        chip_row_at_640(layout, reserve, true, false);
+        chip_row_at_640(layout, reserve, true, true);
         // With no live chip, Split workspace has its place beside every layout's buttons.
         let (mut ws, _rx) = tabbed_workspace("split");
         lay_out(&mut ws, layout);
@@ -905,15 +913,58 @@ fn the_chip_row_keeps_split_workspace_and_every_window_button_at_640() {
     }
 }
 
-fn chip_row_at_640(layout: &str, reserve: f32, multi: bool) {
+#[test]
+fn hidden_toolbar_buttons_keep_the_workspace_menu_at_640() {
+    for (layout, _) in WINDOW_LAYOUTS {
+        let (mut ws, _rx) = tabbed_workspace("split");
+        lay_out(&mut ws, layout);
+        ws.settings.experimental.multi_server_workspaces = true;
+        ws.settings.interface.hide_toolbar_buttons = true;
+        let mut rt = runtime_at(ws, (640., 480.));
+        settle(&mut rt);
+        bar_controls_fit(&rt, 640., "Split workspace with app buttons hidden");
+        let [x, _, width, _] = rect(&rt, "workspace-split");
+        let split_end = x + width;
+        let at_right = rt.state.window_buttons.right.iter().next().is_some();
+        assert_eq!(has(&rt, "toolbar-divider"), at_right, "{layout}");
+        assert!(!has(&rt, "toolbar-divider-left"), "{layout}");
+        if at_right {
+            assert_eq!(rect(&rt, "toolbar-divider")[0], split_end + 6., "{layout}");
+        }
+        assert_eq!(
+            crate::app::window_controls::widths(&rt.state)[1] as f32,
+            640. - split_end,
+            "{layout}: the right budget matches the space after Split workspace"
+        );
+
+        click(&mut rt, "workspace-split");
+        assert!(
+            has(&rt, "menu-surface"),
+            "{layout}: the workspace menu opens"
+        );
+        assert!(
+            element_text(&rt, "menu-surface")
+                .iter()
+                .any(|text| text == "New workspace from this view"),
+            "{layout}: the menu shows New workspace from this view"
+        );
+    }
+}
+
+fn chip_row_at_640(layout: &str, reserve: f32, multi: bool, hidden: bool) {
     let (width, height) = (640., 480.);
+    let workspace = || {
+        let (mut ws, rx) = tabbed_workspace("split");
+        lay_out(&mut ws, layout);
+        ws.settings.experimental.multi_server_workspaces = multi;
+        ws.settings.interface.hide_toolbar_buttons = hidden;
+        with_modes(&mut ws, false);
+        (ws, rx)
+    };
 
     // A long mode alone: the arrows keep their whole hit areas inside the track.
     {
-        let (mut ws, _rx) = tabbed_workspace("split");
-        lay_out(&mut ws, layout);
-        ws.settings.experimental.multi_server_workspaces = multi;
-        with_modes(&mut ws, false);
+        let (ws, _rx) = workspace();
         let mut rt = runtime_at(ws, (width, height));
         settle(&mut rt);
         assert_eq!(
@@ -925,16 +976,15 @@ fn chip_row_at_640(layout: &str, reserve: f32, multi: bool) {
         settle(&mut rt);
         assert_eq!(chip_text(&rt).as_deref(), Some(LONG));
         bar_controls_fit(&rt, width, "a long mode");
-        assert!(has(&rt, "previous-tabs") && has(&rt, "next-tabs"));
+        if !hidden {
+            assert!(has(&rt, "previous-tabs") && has(&rt, "next-tabs"));
+        }
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
 
     // The failing combination: a long mode and a pending sequence together.
     {
-        let (mut ws, _rx) = tabbed_workspace("split");
-        lay_out(&mut ws, layout);
-        ws.settings.experimental.multi_server_workspaces = multi;
-        with_modes(&mut ws, false);
+        let (mut ws, _rx) = workspace();
         let (sender, _sent) = flume::unbounded();
         for block in ["block:b", "block:c"] {
             framed_terminal(&mut ws, block, &sender, b"$ cargo test\r\nok");
@@ -973,12 +1023,9 @@ fn chip_row_at_640(layout: &str, reserve: f32, multi: bool) {
     }
 
     // A long host name as well: the identity chip gives up its extra width first.
-    {
-        let (mut ws, _rx) = tabbed_workspace("split");
-        lay_out(&mut ws, layout);
-        ws.settings.experimental.multi_server_workspaces = multi;
+    if !hidden {
+        let (mut ws, _rx) = workspace();
         ws.settings.hosts[0].label = "a-long-host-name-on-the-identity-chip".into();
-        with_modes(&mut ws, false);
         let mut rt = runtime_at(ws, (width, height));
         settle(&mut rt);
         ctrl(&mut rt, Code::KeyR, 'r');
@@ -995,10 +1042,10 @@ fn chip_row_at_640(layout: &str, reserve: f32, multi: bool) {
         // its words, down to its icon and chevron, before any button leaves the window.
         let identity = rect(&rt, "identity")[2];
         if reserve == 0. && !multi {
-            assert!(identity >= 119.5, "the identity chip keeps its floor");
+            assert!(identity >= 111.5, "the identity chip keeps its floor");
         } else {
             assert!(
-                (67.5..=120.5).contains(&identity),
+                (63.5..=112.5).contains(&identity),
                 "{layout}: the identity chip gives up its words and no more: {identity}"
             );
         }
@@ -1007,10 +1054,7 @@ fn chip_row_at_640(layout: &str, reserve: f32, multi: bool) {
 
     // A download chip takes its room too, in its existing short narrow form.
     {
-        let (mut ws, _rx) = tabbed_workspace("split");
-        lay_out(&mut ws, layout);
-        ws.settings.experimental.multi_server_workspaces = multi;
-        with_modes(&mut ws, false);
+        let (mut ws, _rx) = workspace();
         with_download(&mut ws);
         let mut rt = runtime_at(ws, (width, height));
         settle(&mut rt);
@@ -1025,10 +1069,7 @@ fn chip_row_at_640(layout: &str, reserve: f32, multi: bool) {
 
     // With no mode the bar is what it was: a pending sequence still fits.
     {
-        let (mut ws, _rx) = tabbed_workspace("split");
-        lay_out(&mut ws, layout);
-        ws.settings.experimental.multi_server_workspaces = multi;
-        with_modes(&mut ws, false);
+        let (ws, _rx) = workspace();
         let mut rt = runtime_at(ws, (width, height));
         settle(&mut rt);
         assert!(!has(&rt, "mode-chip"));
@@ -1365,4 +1406,34 @@ fn painted_runtime(size: (f32, f32), unified_title: bool) -> Runtime<Workspace> 
     rt.on_key = Some(crate::app::input::on_key);
     settle(&mut rt);
     rt
+}
+
+#[test]
+fn a_long_mode_leaves_the_key_sequence_prefix_visible_at_minimum_and_zoom() {
+    for (size, scale, sidebar) in [
+        ((640., 480.), 1., false),
+        ((640., 480.), 1., true),
+        ((1024., 768.), 1.5, false),
+    ] {
+        let (mut ws, _rx) = tabbed_workspace("split");
+        ws.settings.ui_scale = scale;
+        ws.set_vertical_tabs(sidebar);
+        with_modes(&mut ws, false);
+        with_download(&mut ws);
+        let mut rt = runtime_at(ws, size);
+        settle(&mut rt);
+        ctrl(&mut rt, Code::KeyL, 'l');
+        ctrl(&mut rt, Code::KeyB, 'b');
+        settle(&mut rt);
+        assert_eq!(chip_text(&rt).as_deref(), Some(LONG));
+        let prefix = rect(&rt, "pending-sequence");
+        let word = rune::text::measure("Ctrl B …", &[], crate::app::theme::medium(11.5), None).0;
+        assert!(
+            prefix[2] >= (word + 16.) * scale - 0.5,
+            "{size:?}: {prefix:?} needs {word} + padding"
+        );
+        assert_eq!(has(&rt, "download-chip"), sidebar);
+        bar_controls_fit(&rt, size.0, "long mode and sequence prefix");
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
 }

@@ -86,11 +86,8 @@ fn all_and_online_apply_and_close_the_list() {
         rt.state.panel.as_ref().map(|p| &p.kind),
         Some(PanelKind::HostFilter)
     ));
-    assert_eq!(
-        rect(&rt, "menu-surface")[2],
-        260.,
-        "the list is 260 pt wide"
-    );
+    let [x, _, width, _] = rect(&rt, "menu-surface");
+    assert_eq!([x, width], [0., 236.], "flush to the default rail");
     assert_eq!(
         rt.state
             .entries()
@@ -445,7 +442,11 @@ fn a_200_pt_sidebar_and_a_640_by_480_window_keep_the_filter_legible_and_inside()
     click(&mut rt, "sidebar-host-filter");
     settle(&mut rt);
     let popover = rect(&rt, "menu-surface");
-    assert!((popover[2] - 260.).abs() < 1.);
+    assert_eq!([popover[0], popover[2]], [sidebar[0], 236.]);
+    let hit = rect(&rt, "host-filter-check:0");
+    let visual = rect(&rt, "host-filter-box:0");
+    assert_eq!(hit[2..], [28., 28.]);
+    assert_eq!(visual, [hit[0] + 5., hit[1] + 5., 18., 18.]);
     assert!(
         popover[0] >= 0.
             && popover[1] >= 0.
@@ -655,7 +656,7 @@ fn the_list_by_state_lists_every_host_whatever_the_filter() {
     ws.hosts[0].model.selected = Some("s0".into());
     ws.settings.sidebar_host_filter = selected(&[&endpoint(&ws, 0)]);
     ws.set_tab_position(rex_rune::settings::TabPosition::ByState);
-    assert!(ws.terminal_list());
+    assert!(ws.by_state());
     // The filter saved for the list by host hides nothing here.
     assert!((0..3).all(|index| ws.host_visible_in_sidebar(index)));
     assert!((0..3).all(|index| ws.hosts[index].prefetch.len() == 1));

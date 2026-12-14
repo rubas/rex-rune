@@ -340,11 +340,12 @@ fn terminal_blocks<'a>(
 
 /// A matching line's row: the program's glyph and the terminal's name, as the rows above have
 /// them, then the line in the terminal's font, each match in it marked as the find bar marks
-/// one.
+/// one. `key` is the row's list key ([`super::panel::Panel::entry_key`]).
 pub fn text_row(
     entry: &Entry,
     found: &TextMatch,
     index: usize,
+    key: String,
     surface: &str,
     selected: bool,
     on_press: impl Fn(&mut Workspace, &mut Tx) + 'static,
@@ -377,7 +378,7 @@ pub fn text_row(
         .shrink()
         .min_w(0.);
     row()
-        .key(format!("entry:{index}"))
+        .key(key)
         .role("menuitem")
         .label(format!("{}, {}", entry.label, found.line.text))
         .help_when_truncated(format!("{} · {}", entry.label, found.line.text))
@@ -393,13 +394,10 @@ pub fn text_row(
         })
         .cursor(Cursor::Pointer)
         .on_hover(move |s: &mut Workspace| {
-            // As every list row: the pointer owns the selection from here.
-            if s.rearrange.holding() {
-                return;
-            }
-            if let Some(p) = &mut s.panel {
-                p.selected = index;
-                p.row = None;
+            // As the finder's other rows: the pointer selects this row by its identity, so
+            // Enter runs it and a host wake follows it.
+            if !s.rearrange.holding() {
+                s.select_row(index);
             }
         })
         .on_press(on_press)

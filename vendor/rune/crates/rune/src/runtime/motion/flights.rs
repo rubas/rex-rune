@@ -11,6 +11,7 @@ impl tracks::MotionState {
     pub(in crate::runtime) fn capture_flights(
         &mut self,
         nodes: &[Node],
+        tables: &types::NodeTables,
         paint: &mut paint_state::PaintState,
         text: &mut TextSystem,
         scale: f32,
@@ -20,10 +21,10 @@ impl tracks::MotionState {
         tx: &mut Tx,
     ) {
         for (source, target) in tx.take_cold(|cold| &mut cold.text_flights) {
-            self.capture_text_flight(nodes, paint, text, scale, viewport, t, source, target);
+            self.capture_text_flight(nodes, tables, paint, text, scale, viewport, t, source, target);
         }
         for (source, target, gate) in tx.take_cold(|cold| &mut cold.launches) {
-            self.capture_launch(nodes, paint, scale, viewport, source, target, gate, tracing);
+            self.capture_launch(nodes, tables, paint, scale, viewport, source, target, gate, tracing);
         }
     }
 
@@ -71,6 +72,7 @@ impl tracks::MotionState {
     pub(in crate::runtime) fn land_flight(&mut self, scene: &mut Scene, id: NodeId, tracing: bool) {
         self.flying.retain(|f| f.0 != id);
         self.launches.keep(&self.flying, tracing);
+        self.flight_clips.keep(&self.flying);
         scene.land_path(id);
     }
 
@@ -91,13 +93,19 @@ impl tracks::MotionState {
         instant: bool,
         reduced_motion: bool,
         root_dy: f32,
+        scale: f32,
     ) {
-        let mut by_id: HashMap<Rc<str>, (usize, bool)> = HashMap::with_capacity_and_hasher(arrivals.len(), Default::default());
+        let mut by_id: HashMap<&str, (usize, bool, &Rc<str>)> =
+            HashMap::with_capacity_and_hasher(arrivals.len(), Default::default());
         for (key, i, arriving) in arrivals {
-            if by_id.insert(key.clone(), (*i, *arriving)).is_some() { self.warn_duplicate_match(commit, key); }
+            if by_id.insert(&**key, (*i, *arriving, key)).is_some() {
+                self.warn_duplicate_match(commit, key);
+            }
         }
-        let mut current: Vec<(Rc<str>, NodeId)> = by_id.iter().map(|(key, &(i, _))| (key.clone(), nodes[i].id)).collect();
-        current.sort_unstable_by_key(|(key, _)| by_id[key].0);
+        let mut ordered: Vec<(usize, &Rc<str>)> = by_id.values().map(|&(i, _, key)| (i, key)).collect();
+        ordered.sort_unstable_by_key(|&(i, _)| i);
+        let current: Vec<(Rc<str>, NodeId)> =
+            ordered.into_iter().map(|(i, key)| (Rc::clone(key), nodes[i].id)).collect();
         let old = std::mem::replace(&mut self.matched, current);
         // Under Reduce Motion the old one exits and the new one enters, each by its own
         // transition (a crossfade in place) and with the parents it leaves or enters with.
@@ -106,7 +114,7 @@ impl tracks::MotionState {
         let mut built_index: Option<HashMap<NodeId, usize>> = None;
         // Descendants first: matching an element unmounts its old subtree, matched ones included.
         for (key, from) in old.into_iter().rev() {
-            let Some(&(i, true)) = by_id.get(&key) else { continue };
+            let Some(&(i, true, _)) = by_id.get(&*key) else { continue };
             let to = nodes[i].id;
             let is_exiting = matches!(scene.phase(from), Some(PresencePhase::Exiting { .. }));
             if from == to || tree.node_index.contains_key(&from) || !scene.contains(from) || is_exiting { continue; }
@@ -116,10 +124,29 @@ impl tracks::MotionState {
             // on screen. They come from the last build, which a commit earlier in the same frame
             // (a glide's poll before the key that closes it) leaves in place, so look nodes up by id.
             let built = &*built_index.get_or_insert_with(|| tree.built_ids.iter().enumerate().map(|(k, &id)| (id, k)).collect());
+            let from_parent_built = std::iter::successors(tree.nodes[from_i].parent(), |&p| tree.nodes[p].parent())
+                .find_map(|p| built.get(&tree.nodes[p].id).copied());
             let from_parent_inh = tree.nodes[from_i].parent()
                 .and_then(|p| built.get(&tree.nodes[p].id).copied())
                 .and_then(|k| paint.inh_scratch.get(k))
                 .copied();
+            let (from_seen, from_override_stops, from_clip_stops) =
+                self.flight_clips.drawn_with_stops(from).unwrap_or_else(|| {
+                    let seen = if self.launches.flying(from) {
+                        flight_clip::Seen::UNCLIPPED
+                    } else {
+                        flight_clip::seen_of(from_parent_built, paint, scale)
+                    };
+                    (seen, None, None)
+                });
+            let from_stops = if flight_clip::has_stop_fade(from_seen.fade) {
+                from_override_stops
+                    .or_else(|| tree.has_fade_stops.then_some(tree.fade_stops))
+                    .or(from_clip_stops)
+                    .or_else(|| self.flight_clips.fade_stops())
+            } else {
+                None
+            };
             let row = built.get(&from).and_then(|&k| paint.row_dy.get(k)).copied().unwrap_or(0.0);
             let flight_anim: Anim = nodes[i]
                 .matched_motion
@@ -211,7 +238,14 @@ impl tracks::MotionState {
             }
             self.flying.retain(|f| f.0 != to);
             self.flying.push((to, nodes[i].local));
-            self.launches.unclip(to, tx.cold().is_some_and(|cold| cold.unclipped_flights) && !nodes[i].vis.flight_in_place);
+            let in_place = nodes[i].vis.flight_in_place;
+            let unclipped = tx.cold().is_some_and(|cold| cold.unclipped_flights) && !in_place;
+            self.launches.unclip(to, unclipped);
+            if !in_place && !unclipped {
+                self.flight_clips.set(to, from_seen, from_stops);
+            } else {
+                self.flight_clips.remove(to);
+            }
         }
     }
 
@@ -219,6 +253,7 @@ impl tracks::MotionState {
     pub(in crate::runtime) fn capture_text_flight(
         &mut self,
         nodes: &[Node],
+        tables: &types::NodeTables,
         paint: &mut paint_state::PaintState,
         text: &mut TextSystem,
         scale: f32,
@@ -230,8 +265,8 @@ impl tracks::MotionState {
         let Some((i, n)) = nodes.iter().enumerate().find(|(_, n)| crate::flight::selects(&source, &n.path, n.key.as_deref())) else { return };
         let (Some(spec), Some(laid), Some(r)) = (&n.text(), &n.text_layout(), paint.drawn.get(i)) else { return };
         if spec.redacted || spec.display_str(n.input.as_deref()).is_empty() { return; }
-        let (rect, origin) = text_extent(n, spec, laid.view(), *r, scale);
-        let clip = screen_clip_of(n.parent(), &paint.inh_scratch, &paint.turn_scratch).map(|v| v / scale);
+        let (rect, origin) = text_extent(tables.node_inset(n), spec, laid.view(), *r, scale);
+        let clip = screen_clip_of(n.parent(), &paint.inh_scratch, &paint.inh_clips, &paint.inh_cold, &paint.turn_scratch).map(|v| v / scale);
         let clip = [rect.x.max(clip[0]).max(0.0), rect.y.max(clip[1]).max(0.0),
             (rect.x + rect.w).min(clip[2]).min(viewport.0), (rect.y + rect.h).min(clip[3]).min(viewport.1)];
         if rect.w <= 0.0 || clip[2] <= clip[0] || clip[3] <= clip[1] { return; }
@@ -256,7 +291,7 @@ impl tracks::MotionState {
         // Colour glyphs live in the image atlas, which may move them before the flight ends.
         let glyphs = paint.glyph_scratch.iter().filter(|q| q.color == 0 && q.rect[1] < clip[3] * scale && q.rect[1] + q.rect[3] > clip[1] * scale)
             .map(|q| glyph(q, premul(color, 1.0, srgb), clip.map(|v| v * scale), [0.0; 4])).collect();
-        self.flights.push(TextFlight::new(source, target, rect, clip, glyphs, scale, t));
+        self.flights.push(TextFlight::new(source, target, rect, clip, glyphs, scale, t).with_outline_generation(text.atlas.outlines.generation()));
     }
 
     /// `Tx::launch`, before the commit: where the source's text starts on screen (on the source
@@ -265,6 +300,7 @@ impl tracks::MotionState {
     pub(in crate::runtime) fn capture_launch(
         &mut self,
         nodes: &[Node],
+        tables: &types::NodeTables,
         paint: &paint_state::PaintState,
         scale: f32,
         viewport: (f32, f32),
@@ -298,8 +334,8 @@ impl tracks::MotionState {
         let found = (i..nodes.len()).take_while(|&j| j == i || within(j)).find_map(|j| {
             let (Some(spec), Some(laid), Some(r)) = (&nodes[j].text(), &nodes[j].text_layout(), paint.drawn.get(j)) else { return None };
             if r[2] <= 0.0 || r[3] <= 0.0 { return None; }
-            let (_, origin) = text_extent(&nodes[j], spec, laid.view(), *r, scale);
-            let raw_clip = screen_clip_of(nodes[j].parent(), &paint.inh_scratch, &paint.turn_scratch).map(|v| v / scale);
+            let (_, origin) = text_extent(tables.node_inset(&nodes[j]), spec, laid.view(), *r, scale);
+            let raw_clip = screen_clip_of(nodes[j].parent(), &paint.inh_scratch, &paint.inh_clips, &paint.inh_cold, &paint.turn_scratch).map(|v| v / scale);
             let has_clip = raw_clip[0] > -1e4 || raw_clip[1] > -1e4 || raw_clip[2] < 1e4 || raw_clip[3] < 1e4;
             let from_clip = has_clip.then_some([
                 raw_clip[0].max(0.0),
@@ -379,7 +415,7 @@ impl tracks::MotionState {
             let rel = (i..nodes.len()).take_while(|&j| j == i || within(j)).find_map(|j| {
                 let (Some(spec), Some(laid)) = (&nodes[j].text(), &nodes[j].text_layout()) else { return None };
                 let r = nodes[j].target;
-                let (_, origin) = text_extent(&nodes[j], spec, laid.view(), [r[0], r[1], r[2] - r[0], r[3] - r[1]], scale);
+                let (_, origin) = text_extent(tree.tables.node_inset(&nodes[j]), spec, laid.view(), [r[0], r[1], r[2] - r[0], r[3] - r[1]], scale);
                 Some([origin[0] - t[0], origin[1] - t[1]])
             }).unwrap_or([0.0; 2]);
             // Scroll offsets live outside the scene: subtract the destination's. Under a still
@@ -423,6 +459,7 @@ impl tracks::MotionState {
             }
             self.flying.retain(|f| f.0 != to);
             self.flying.push((to, nodes[i].local));
+            self.flight_clips.remove(to);
             self.launches.launched_from(source, now);
             self.launches.push_trace(
                 tracing,
@@ -457,11 +494,16 @@ impl tracks::MotionState {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn warn_duplicate_match(&mut self, commit: &mut commit::CommitState, key: &Rc<str>) {
         let message = || format!("duplicate matched id {key:?}: the last element in tree order is matched; give each element its own id");
         commit.push_key_warning(message);
         #[cfg(debug_assertions)]
-        if self.matched_warned.insert(key.clone()) { eprintln!("rune: {}", message()); }
+        if !self.matched_warned.contains(key) {
+            self.matched_warned.insert(key.clone());
+            eprintln!("rune: {}", message());
+        }
     }
 }
 

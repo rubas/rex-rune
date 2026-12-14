@@ -71,8 +71,8 @@ fn folds_widths_into_media_rules_and_hides_what_a_width_lacks() {
 
 #[test]
 fn a_node_missing_at_a_wider_width_is_hidden_there() {
-    let narrow = vec![ExportNode { path: "0".into(), depth: 0, tag: "div", attrs: String::new(), inner: String::new(), decls: vec![], width: 100.0, text: false },
-        ExportNode { path: "0.1".into(), depth: 1, tag: "p", attrs: String::new(), inner: "x".into(), decls: vec![("color", "#fff".into())], width: 100.0, text: true }];
+    let narrow = vec![ExportNode { path: "0".into(), depth: 0, tag: "div", attrs: "".into(), inner: String::new(), decls: vec![], width: 100.0, text: false },
+        ExportNode { path: "0.1".into(), depth: 1, tag: "p", attrs: "".into(), inner: "x".into(), decls: vec![("color", "#fff".into())], width: 100.0, text: true }];
     let wide = vec![narrow[0].clone()];
     let (body, css) = page(&[(360.0, narrow), (800.0, wide)]);
     assert_eq!(body, "<div data-rune-static><p class=\"t a0 b0\">x</p></div>");
@@ -115,7 +115,7 @@ fn conic_gradient_css_export() {
         .iter()
         .flat_map(|n| n.decls.iter())
         .filter(|(k, _)| *k == "background")
-        .map(|(_, v)| v.as_str())
+        .map(|(_, v)| v.as_ref())
         .collect();
     assert_eq!(bgs, vec![
         "conic-gradient(from 0rad at 50% 50%,#ff0000 0%,#0000ff 100%)",
@@ -160,7 +160,7 @@ fn mono_tab_columns_exports_css_tab_size_only_for_non_default_mono() {
 #[test]
 fn an_image_source_set_gets_sizes_from_every_width() {
     let img = |w: f32| ExportNode { path: "0.0".into(), depth: 1, tag: "img", attrs: " src=\"a-640.avif\" srcset=\"a-640.avif 640w, a-1280.avif 1280w\"".into(), inner: String::new(), decls: vec![], width: w, text: false };
-    let root = ExportNode { path: "0".into(), depth: 0, tag: "div", attrs: String::new(), inner: String::new(), decls: vec![], width: 0.0, text: false };
+    let root = ExportNode { path: "0".into(), depth: 0, tag: "div", attrs: "".into(), inner: String::new(), decls: vec![], width: 0.0, text: false };
     let (body, css) = page(&[(360.0, vec![root.clone(), img(328.0)]), (1000.0, vec![root, img(500.0)])]);
     assert!(body.contains(" sizes=\"(min-width:1000px) 50vw,92vw\">"), "{body}");
     // The `height` attribute is the size it was laid out at; at any other width its class's
@@ -787,7 +787,7 @@ fn html_export_preserves_inert_layout_box_for_non_secure_text_fields() {
     assert_eq!(pos("below"), pos("field") + 1);
 
     let field = &base_nodes[pos("field")];
-    assert_eq!((field.tag, field.attrs.as_str(), field.inner.as_str(), field.text, field.width), ("div", " aria-hidden=\"true\"", "", false, 0.0));
+    assert_eq!((field.tag, &*field.attrs, field.inner.as_str(), field.text, field.width), ("div", " aria-hidden=\"true\"", "", false, 0.0));
     assert!(field.decls.contains(&("width", "200px".into())), "{:?}", field.decls);
     assert!(field.decls.contains(&("height", "40px".into())), "{:?}", field.decls);
     assert!(field.decls.contains(&("padding", "6px".into())), "{:?}", field.decls);
@@ -800,12 +800,12 @@ fn html_export_preserves_inert_layout_box_for_non_secure_text_fields() {
     assert!(auto_in.decls.contains(&("min-height", "34px".into())), "{:?}", auto_in.decls);
     assert!(auto_in.decls.contains(&("background", "radial-gradient(25% 50% at 50% 50%,#1a2030 0%,#2a2f3a 100%)".into())), "{:?}", auto_in.decls);
     assert!(base_nodes[pos("capped-in")].decls.contains(&("min-height", "12px".into())));
-    let zero_min_h: Vec<&str> = base_nodes[pos("zero-min")].decls.iter().filter(|(k, _)| *k == "min-height").map(|(_, v)| v.as_str()).collect();
+    let zero_min_h: Vec<&str> = base_nodes[pos("zero-min")].decls.iter().filter(|(k, _)| *k == "min-height").map(|(_, v)| v.as_ref()).collect();
     assert_eq!(zero_min_h, vec!["0"]);
     assert!(!base_nodes[pos("ratio-in")].decls.iter().any(|(k, _)| *k == "min-height"));
     assert!(base_nodes[pos("fit-in")].decls.contains(&("height", "fit-content".into())));
     assert!(base_nodes[pos("fit-in")].decls.contains(&("min-height", "20px".into())));
-    assert_eq!((base_nodes[pos("inline-in")].tag, base_nodes[pos("inline-in")].attrs.as_str()), ("span", " aria-hidden=\"true\""));
+    assert_eq!((base_nodes[pos("inline-in")].tag, &*base_nodes[pos("inline-in")].attrs), ("span", " aria-hidden=\"true\""));
 
     for omitted in ["sec-model", "sec-el", "sec-box", "in-sec", "hidden-in"] {
         assert!(!base_nodes.iter().any(|n| n.path.ends_with(omitted)), "{omitted} must stay omitted");
@@ -819,4 +819,82 @@ fn html_export_preserves_inert_layout_box_for_non_secure_text_fields() {
     }
     let opened = base_body.matches('<').count() - base_body.matches("</").count();
     assert_eq!(opened, base_body.matches("</").count(), "every element closes: {base_body}");
+}
+
+#[test]
+fn html_export_writes_align_content_justify_items_justify_self_and_grid_auto_flow() {
+    fn view(_: &(), _: &mut Cx<()>) -> El {
+        crate::col().key("root").w_full().role("main")
+            .child(
+                crate::row().key("wrap").size(100.0, 100.0).flex_wrap()
+                    .align_content(crate::AlignContent::SpaceBetween)
+                    .child(crate::el().size(40.0, 20.0)),
+            )
+            .child(
+                crate::el().key("g_col").w(200.0).equal_columns(2)
+                    .justify_items(crate::JustifyItems::Center)
+                    .grid_auto_flow(crate::GridAutoFlow::Column)
+                    .child(crate::el().key("item_end").size(40.0, 20.0).justify_self(crate::JustifySelf::End)),
+            )
+            .child(
+                crate::el().key("g_row_dense").w(200.0).equal_columns(2)
+                    .grid_auto_flow(crate::GridAutoFlow::RowDense)
+                    .child(crate::el().h(20.0)),
+            )
+            .child(
+                crate::el().key("g_col_dense").w(200.0).equal_columns(2)
+                    .grid_auto_flow(crate::GridAutoFlow::ColumnDense)
+                    .child(crate::el().h(20.0)),
+            )
+    }
+    let mut rt = Runtime::new((), view, (400.0, 300.0), Env::default());
+    rt.page_mode();
+    let nodes = taken(&mut rt, 400.0);
+    let decls = |key: &str| nodes.iter().find(|n| n.path.ends_with(key)).expect(key).decls.clone();
+    assert!(decls("wrap").contains(&("align-content", "space-between".into())), "{:?}", decls("wrap"));
+    assert!(decls("g_col").contains(&("justify-items", "center".into())), "{:?}", decls("g_col"));
+    assert!(decls("g_col").contains(&("grid-auto-flow", "column".into())), "{:?}", decls("g_col"));
+    assert!(decls("item_end").contains(&("justify-self", "end".into())), "{:?}", decls("item_end"));
+    assert!(decls("g_row_dense").contains(&("grid-auto-flow", "row dense".into())), "{:?}", decls("g_row_dense"));
+    assert!(decls("g_col_dense").contains(&("grid-auto-flow", "column dense".into())), "{:?}", decls("g_col_dense"));
+    assert!(!decls("root").iter().any(|(k, _)| matches!(*k, "align-content" | "justify-items" | "justify-self" | "grid-auto-flow")));
+}
+
+#[test]
+fn html_export_writes_intrinsic_and_minmax_grid_tracks() {
+    fn view(_: &(), _: &mut Cx<()>) -> El {
+        crate::col().key("root").w_full().role("main")
+            .child(
+                crate::el().key("intrinsic").w(400.0).h(200.0)
+                    .grid_columns(&[
+                        crate::GridTrack::auto(),
+                        crate::GridTrack::min_content(),
+                        crate::GridTrack::max_content(),
+                        crate::GridTrack::fit_content(200.0),
+                        crate::GridTrack::fr(1.5),
+                    ])
+                    .grid_rows(&[
+                        crate::GridTrack::minmax(crate::GridTrack::min_content(), crate::GridTrack::fr(1.0)),
+                        crate::GridTrack::minmax(crate::GridTrack::fixed(80.0), crate::GridTrack::max_content()),
+                        crate::GridTrack::minmax(crate::GridTrack::auto(), crate::GridTrack::fixed(160.0)),
+                        crate::GridTrack::fit_content(0.0),
+                    ])
+                    .child(crate::el().h(10.0)),
+            )
+    }
+    let mut rt = Runtime::new((), view, (500.0, 300.0), Env::default());
+    rt.page_mode();
+    let nodes = taken(&mut rt, 500.0);
+    let decls = nodes.iter().find(|n| n.path.ends_with("intrinsic")).expect("intrinsic").decls.clone();
+    assert!(
+        decls.contains(&("grid-template-columns", "auto min-content max-content fit-content(200px) 1.5fr".into())),
+        "{decls:?}"
+    );
+    assert!(
+        decls.contains(&(
+            "grid-template-rows",
+            "minmax(min-content,1fr) minmax(80px,max-content) minmax(auto,160px) fit-content(0)".into(),
+        )),
+        "{decls:?}"
+    );
 }

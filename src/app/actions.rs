@@ -1128,7 +1128,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 s.set_tab_muted(&target, muted);
             }
         }
-        Handler::HighlightTab if !s.terminal_list() => {
+        Handler::HighlightTab if !s.by_state() => {
             s.inform(super::tabs::HIGHLIGHT_ELSEWHERE);
         }
         Handler::HighlightTab => {
@@ -1170,8 +1170,16 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             if let Some(payloads) = args["key"].as_str().and_then(super::keys::synthesize)
                 && let Some(term) = s.active_terminal_mut()
             {
+                let live = term.status().live;
+                let mut typed = false;
                 for payload in payloads {
-                    term.send(Command::SendKey(payload));
+                    // As with the keyboard's own keys: a lock key is not typing, and a
+                    // release only follows its press. Both edges are sent either way.
+                    let types = payload["action"] == "press" && !super::keys::is_lock(&payload);
+                    typed |= term.try_send(Command::SendKey(payload)) && types;
+                }
+                if live && typed {
+                    s.typed_into_terminal();
                 }
             }
         }

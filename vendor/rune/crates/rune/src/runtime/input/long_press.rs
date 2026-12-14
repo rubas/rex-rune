@@ -21,6 +21,7 @@ struct ArmedMouse {
     slop: Option<f32>,
     press_mods: crate::Mods,
     activation: Option<crate::PressActivation>,
+    telemetry: Option<crate::el::PointerTelemetry>,
 }
 
 struct ArmedTouch {
@@ -72,6 +73,11 @@ impl LongPressState {
     #[inline]
     pub(super) fn has_active_drag(&self) -> bool {
         self.active_drag.is_some()
+    }
+
+    #[inline]
+    pub(super) fn active_drag_path(&self) -> Option<&str> {
+        self.active_drag.as_ref().map(|a| a.path.as_str())
     }
 
     #[inline]
@@ -309,15 +315,20 @@ impl RuntimeCore {
             slop,
             press_mods: self.kbd.held_mods,
             activation,
+            telemetry: self.scoped_pointer_telemetry(),
         });
     }
 
     /// Tracks pointer drift for an armed mouse/pen hold, cancelling permanently past the element's
     /// `El::click_slop` (or `CLICK_SLOP` when unset).
     pub(super) fn step_mouse_long_press_move(&mut self, x: f32, y: f32) {
+        let telemetry = self.scoped_pointer_telemetry();
         let Some(armed) = self.pointer.long_press.mouse_armed.as_mut() else { return };
         if press_run::within_drag_slop_of(armed.origin, (x, y), false, armed.slop) {
             armed.pos = (x, y);
+            if let Some(telemetry) = telemetry {
+                armed.telemetry = Some(telemetry);
+            }
         } else {
             self.pointer.long_press.mouse_armed = None;
         }
@@ -329,14 +340,21 @@ impl RuntimeCore {
             return;
         }
         let Some(armed) = self.pointer.long_press.mouse_armed.take() else { return };
-        let _ = self.fire_long_press_target(
-            &armed.path,
-            armed.pos,
-            false,
-            armed.press_mods,
-            armed.activation,
-            None,
-        );
+        let fire = |rt: &mut Self| {
+            let _ = rt.fire_long_press_target(
+                &armed.path,
+                armed.pos,
+                false,
+                armed.press_mods,
+                armed.activation,
+                None,
+            );
+        };
+        if let Some(telemetry) = armed.telemetry {
+            self.with_pointer_telemetry(telemetry, fire);
+        } else {
+            fire(self);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -352,6 +370,7 @@ impl RuntimeCore {
         press_mods: crate::Mods,
         velocity: [f32; 2],
         time: f64,
+        telemetry: crate::el::PointerTelemetry,
     ) -> Drag {
         let n = &self.tree.nodes[i];
         let r = n.target;
@@ -373,7 +392,7 @@ impl RuntimeCore {
             clicks: 1,
             cancelled,
             escaped,
-            rtl: n.flow == crate::el::Flow::Rtl,
+            rtl: n.flow() == crate::el::Flow::Rtl,
             touch,
             window: [x, y],
             screen: self.screen_at(x, y),
@@ -381,7 +400,7 @@ impl RuntimeCore {
             press_mods,
             velocity,
             time,
-            telemetry: self.pointer.current_telemetry_with_touch(touch),
+            telemetry,
         }
     }
 
@@ -447,6 +466,7 @@ impl RuntimeCore {
                 press_mods,
                 [0.0; 2],
                 down_time,
+                self.pointer.current_telemetry_with_touch(touch),
             );
             self.pointer.long_press.active_drag = Some(ActiveLongPressDrag {
                 path: target_path.to_string(),
@@ -467,16 +487,28 @@ impl RuntimeCore {
         Some(false)
     }
 
-    /// Emits `Phase::Move` for an active `on_long_press_drag` stream when `(x, y)` changed.
+    /// Emits `Phase::Move` for an active `on_long_press_drag` stream when `(x, y)` or stylus/touch
+    /// telemetry metrics changed.
     pub(super) fn step_long_press_drag_move(&mut self, x: f32, y: f32) {
-        let Some((path, origin, prev_pos, touch, press_mods, activation)) =
+        let Some((path, origin, prev_pos, touch, press_mods, activation, prev_telemetry)) =
             self.pointer.long_press.active_drag.as_ref().map(|a| {
-                (a.path.clone(), a.origin, a.pos, a.touch, a.last_drag.press_mods, a.activation)
+                (
+                    a.path.clone(),
+                    a.origin,
+                    a.pos,
+                    a.touch,
+                    a.last_drag.press_mods,
+                    a.activation,
+                    a.last_drag.telemetry,
+                )
             })
         else {
             return;
         };
-        if prev_pos == (x, y) {
+        let telemetry = self.pointer.drag_telemetry(prev_telemetry);
+        let telemetry_changed =
+            telemetry.metrics.is_some() && telemetry.metrics != prev_telemetry.metrics;
+        if prev_pos == (x, y) && !telemetry_changed {
             return;
         }
         let Some(i) = self.live_long_press_drag_index(&path) else {
@@ -490,7 +522,19 @@ impl RuntimeCore {
         } else {
             ([0.0; 2], self.event_time_for(touch))
         };
-        let d = self.build_long_press_drag(i, Phase::Move, origin, (x, y), touch, false, false, press_mods, velocity, time);
+        let d = self.build_long_press_drag(
+            i,
+            Phase::Move,
+            origin,
+            (x, y),
+            touch,
+            false,
+            false,
+            press_mods,
+            velocity,
+            time,
+            telemetry,
+        );
         if let Some(active) = self.pointer.long_press.active_drag.as_mut() {
             active.pos = (x, y);
             active.last_drag = d;
@@ -505,6 +549,7 @@ impl RuntimeCore {
         let live = self.live_long_press_drag_index(&active.path);
         let (event_time, runtime_now) = (self.pointer.touch.event_time.filter(|_| active.touch), self.input_clock());
         let time = active.vel.clock_for(event_time, runtime_now);
+        let telemetry = self.pointer.drag_telemetry(active.last_drag.telemetry);
         let d = match live {
             Some(i) => {
                 active.vel.record(event_time, runtime_now, x - active.origin.0, y - active.origin.1);
@@ -520,6 +565,7 @@ impl RuntimeCore {
                     active.last_drag.press_mods,
                     velocity,
                     time,
+                    telemetry,
                 )
             }
             None => {
@@ -537,6 +583,7 @@ impl RuntimeCore {
                     screen: self.screen_at(x, y),
                     velocity: [0.0; 2],
                     time,
+                    telemetry,
                     ..active.last_drag
                 }
             }
@@ -564,6 +611,7 @@ impl RuntimeCore {
         let pos = active.pos;
         let event_time = self.pointer.touch.event_time.filter(|_| active.touch);
         let time = active.vel.clock_for(event_time, self.input_clock());
+        let telemetry = self.pointer.drag_telemetry(active.last_drag.telemetry);
         let d = match live {
             Some(i) if self.tree.built || self.tree.built_ids.get(i) == Some(&self.tree.nodes[i].id) => {
                 self.build_long_press_drag(
@@ -577,6 +625,7 @@ impl RuntimeCore {
                     active.last_drag.press_mods,
                     [0.0; 2],
                     time,
+                    telemetry,
                 )
             }
             _ => {
@@ -593,6 +642,7 @@ impl RuntimeCore {
                     screen: self.screen_at(pos.0, pos.1),
                     velocity: [0.0; 2],
                     time,
+                    telemetry,
                     ..active.last_drag
                 }
             }

@@ -1,13 +1,16 @@
 //! System backdrop materials (`El::system_material`): the platform blurs what is behind the
 //! window under an element's rounded rect. On macOS a native view per material sits under the
-//! transparent Metal layer and moves in the same Core Animation transaction as the drawable,
-//! so the material, Rune's shadow and the content on top present together. Everywhere else,
-//! in opaque windows and in headless renders, the element's fill (or a neutral tint) stands in.
+//! transparent Metal layer or CPU `CALayer` and moves in the same Core Animation transaction as
+//! the frame, so the material, Rune's shadow and the content on top present together. Everywhere
+//! else, in opaque windows and in headless renders, the element's fill (or a neutral tint) stands
+//! in.
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]
 pub(crate) mod windows;
+#[cfg(test)]
+mod cpu_tests;
 #[cfg(test)]
 mod tests;
 
@@ -350,6 +353,39 @@ pub(crate) fn assign(views: &[(SystemMaterial, Option<NodeId>)], draws: &[(Syste
     out
 }
 
+/// Core Animation `zPosition` for the drawn UI layer (`CAMetalLayer` on Metal or
+/// `CoreAnimationSink`'s `CALayer` on CPU) so it always composites above `RuneMaterialHost`
+/// (`0.0`) and below `DotCycleLayers` (`1.5`) and `RuneNativeViewHost` (`2.0`).
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(crate) const CONTENT_LAYER_Z_POSITION: f64 = 1.0;
+
+/// Outcome of reconciling macOS native `El::system_material` views on a CPU-rendered (`CALayer`)
+/// window (`CpuFirst::Only` or no-Metal fallback).
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CpuMaterialUpdate {
+    /// Whether native material views are active for this frame.
+    pub(crate) active: bool,
+    /// Whether the caller must rebuild the current frame's instance stream after updating
+    /// `PaintState::set_native_materials(active)` (activating punch-through when materials appear,
+    /// or restoring fallback fills if native materials turn off while elements remain mounted).
+    pub(crate) rebuild: bool,
+}
+
+/// Pure transition rule for macOS native `El::system_material` on a CPU-rendered (`CALayer`)
+/// window.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(crate) const fn cpu_material_update(
+    was_active: bool,
+    transparent: bool,
+    found: bool,
+    mode: Mode,
+) -> CpuMaterialUpdate {
+    let active = transparent && found && !matches!(mode, Mode::Off);
+    let rebuild = if active { !was_active } else { was_active && found };
+    CpuMaterialUpdate { active, rebuild }
+}
+
 /// Consecutive unchanged frames before dropping `presentsWithTransaction` for static native
 /// materials. Long enough to avoid flip-flopping (and reacquiring drawables) when a material
 /// moves below the display refresh rate, short enough (~33 ms at 120 Hz) that sustained
@@ -469,6 +505,7 @@ pub(crate) struct PresentFlag {
     moving: bool,
     materials: bool,
     native_views: bool,
+    dot_cycles: bool,
     live: bool,
     launch: bool,
     written: bool,
@@ -499,6 +536,12 @@ impl PresentFlag {
         self.write()
     }
 
+    /// Core Animation `El::dot_cycle` layers synced with the drawable switched on or off.
+    pub(crate) fn dot_cycles(&mut self, on: bool) -> Option<bool> {
+        self.dot_cycles = on;
+        self.write()
+    }
+
     /// The user started or stopped dragging the window's edge. The value to write, when it changed.
     pub(crate) fn live(&mut self, on: bool) -> Option<bool> {
         self.live = on;
@@ -513,7 +556,7 @@ impl PresentFlag {
     }
 
     fn write(&mut self) -> Option<bool> {
-        let on = self.moving || self.materials || self.native_views || self.live || self.launch;
+        let on = self.moving || self.materials || self.native_views || self.dot_cycles || self.live || self.launch;
         (on != self.written).then(|| { self.written = on; on })
     }
 }

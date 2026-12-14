@@ -354,7 +354,7 @@ fn remote_guards_and_argument_checks_do_not_dispatch() {
         match field {
             "session" => p.request.session_id = Some("other".into()),
             "block" => p.request.block_id = Some("other".into()),
-            "typing" => ws.last_keypress = Some(Instant::now()),
+            "typing" => ws.last_terminal_input = Some(Instant::now()),
             "panel" => ws.perform(Intent::Settings, &mut rune::Tx::default()),
             "expired" => p.received -= Duration::from_secs(6),
             "epoch" => p.epoch = 1,
@@ -374,7 +374,7 @@ fn remote_guards_and_argument_checks_do_not_dispatch() {
                 },
             );
         }
-        ws.last_keypress = None;
+        ws.last_terminal_input = None;
         ws.panel = None;
     }
 }

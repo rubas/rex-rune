@@ -76,7 +76,7 @@ fn sd_continuous(px: f32, py: f32, rect: [f32; 4], r: f32) -> f32 {
     }
     let u = vy.atan2(vx) * (4.0 / std::f32::consts::PI) - 1.0;
     let u2 = u * u;
-    let g = 1.14602295 + u2 * (-0.37573161 + u2 * (0.30796609 - 0.07724354 * u2));
+    let g = 1.1460229 + u2 * (-0.37573161 + u2 * (0.30796609 - 0.07724354 * u2));
     (vx * vx + vy * vy).sqrt() - e * g
 }
 
@@ -89,9 +89,10 @@ fn first_shadow(instances: &[Instance]) -> Instance {
 
 #[test]
 fn size_invariants_and_cold_allocation() {
-    assert_eq!(std::mem::size_of::<El>(), 192, "El must remain 192 bytes");
-    assert_eq!(std::mem::size_of::<Node>(), 192, "Node must remain 192 bytes");
-    assert_eq!(std::mem::size_of::<Visual>(), 40, "Visual must remain 40 bytes");
+    assert_eq!(std::mem::size_of::<El>(), 160, "El must remain 160 bytes");
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(std::mem::size_of::<Node>(), 144, "Node must remain 144 bytes");
+    assert_eq!(std::mem::size_of::<Visual>(), 32, "Visual must remain 32 bytes");
     assert!(el().vis.cold.is_empty(), "plain el() must not allocate VisualCold");
     assert!(!el().vis.shadow_outside, "shadow_outside defaults to false");
     assert!(el().shadow_outside().vis.shadow_outside);
@@ -230,7 +231,9 @@ fn unfilled_shadow_outside_keeps_interior_white_and_outer_pixels_identical_cpu_a
             }
         }
         assert!(interior_checked > 20_000);
-        assert!(exterior_shadowed > 5_000, "{label}: shadow must still render outside the box");
+        // Linear-light blending onto `Rgba8UnormSrgb` gamma-lifts faint shadow tails closer to 255,
+        // yielding ~4,774 exterior pixels below 245 vs ~8,868 under sRGB blending.
+        assert!(exterior_shadowed > 4_000, "{label}: shadow must still render outside the box");
     };
 
     let mut rt_full = make_rt(false, true);

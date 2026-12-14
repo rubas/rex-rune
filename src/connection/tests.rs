@@ -21,6 +21,8 @@ mod independent_tab_tests;
 mod input_tests;
 #[path = "keymap_tests.rs"]
 mod keymap_tests;
+#[path = "launch_tests.rs"]
+mod launch_tests;
 #[path = "layout_drop_tests.rs"]
 mod layout_drop_tests;
 #[path = "navigation_tests.rs"]
@@ -44,6 +46,8 @@ mod session_close_tests;
 mod ssh_agent_tests;
 #[path = "status_sweep_tests.rs"]
 mod status_sweep_tests;
+#[path = "tailscale_tests.rs"]
+mod tailscale_tests;
 #[path = "texts_tests.rs"]
 mod texts_tests;
 #[path = "title_wake_tests.rs"]
@@ -2081,10 +2085,8 @@ async fn themes_go_only_to_blocks_this_client_may_theme_once_each() {
         host.commands
             .send(HostCommand::CreateSession {
                 label: None,
-                start: SessionStart {
-                    shell: None,
-                    directory: Some("/home/me/Work".into()),
-                },
+                shell: None,
+                cwd: Some("/home/me/Work".into()),
             })
             .unwrap();
         server.themes_until("session.create").await.1
@@ -2152,7 +2154,8 @@ async fn follow_server_declares_nothing_and_resets_what_it_declared() {
     host.commands
         .send(HostCommand::CreateSession {
             label: None,
-            start: SessionStart::default(),
+            shell: None,
+            cwd: None,
         })
         .unwrap();
     let created = server.themes_until("session.create").await.1;
@@ -2316,7 +2319,8 @@ async fn a_server_without_set_theme_is_told_once_and_never_again() {
     host.commands
         .send(HostCommand::CreateSession {
             label: None,
-            start: SessionStart::default(),
+            shell: None,
+            cwd: None,
         })
         .unwrap();
     let created = server.themes_until("session.create").await.1;
@@ -2396,17 +2400,33 @@ async fn a_worker_gets_its_search_whatever_the_control_connection_is_doing() {
     )]);
     assert!(forward_search(
         &workers,
+        "s",
         "b",
         &Command::Search("needle".into())
     ));
-    assert!(forward_search(&workers, "b", &Command::SearchStep(false)));
-    assert!(forward_search(&workers, "b", &Command::PromptStep(true)));
-    assert!(forward_search(&workers, "b", &Command::PromptStep(false)));
+    assert!(forward_search(
+        &workers,
+        "s",
+        "b",
+        &Command::SearchStep(false)
+    ));
+    assert!(forward_search(
+        &workers,
+        "s",
+        "b",
+        &Command::PromptStep(true)
+    ));
+    assert!(forward_search(
+        &workers,
+        "s",
+        "b",
+        &Command::PromptStep(false)
+    ));
     assert!(
-        forward_search(&workers, "gone", &Command::SearchStep(false)),
+        forward_search(&workers, "s", "gone", &Command::SearchStep(false)),
         "a closed pane's search goes nowhere, and needs no notice"
     );
-    assert!(!forward_search(&workers, "b", &Command::Reconnect));
+    assert!(!forward_search(&workers, "s", "b", &Command::Reconnect));
     assert!(matches!(
         received.try_recv(),
         Ok(DataCommand::Search(needle)) if needle == "needle"
@@ -2701,7 +2721,12 @@ async fn copy_mode_worker_round_trip_yank_generation_guard_and_auto_exit() {
                 visible_rows: None,
                 op: CopyModeOp::Begin,
             };
-            assert!(forward_search(&workers, "b", &Command::CopyMode(sample)));
+            assert!(forward_search(
+                &workers,
+                "s",
+                "b",
+                &Command::CopyMode(sample)
+            ));
             assert!(matches!(
                 fw_rx.try_recv(),
                 Ok(DataCommand::CopyMode(got)) if got == sample
@@ -4649,4 +4674,814 @@ fn sync_hold_tracker_stops_drain_when_first_or_burst_chunk_ends_update() {
     // Steady unheld chunks never report a finished synchronized update.
     assert!(!super::advance_sync_hold(&mut held, false));
     assert!(!held);
+}
+
+fn pane_resize(block: &str, cols: u16) -> HostCommand {
+    HostCommand::Terminal {
+        session: SESSION.into(),
+        block: block.into(),
+        command: Command::Resize(cols, 24, 9, 18),
+    }
+}
+
+fn pane_key(block: &str) -> HostCommand {
+    HostCommand::Terminal {
+        session: SESSION.into(),
+        block: block.into(),
+        command: Command::Key(json!({"key":"key_a","text":"a","action":"press","mods":""})),
+    }
+}
+
+#[test]
+fn interleaved_split_pane_resizes_coalesce_per_pane_up_to_that_panes_barrier() {
+    let (tx, rx) = flume::unbounded();
+    let mut deferred = VecDeque::new();
+    // [A1, B1, A2, B2, A3, Key(A), A4], with A1 already taken.
+    for command in [
+        pane_resize("block:b", 1),
+        pane_resize("block:a", 2),
+        pane_resize("block:b", 2),
+        pane_resize("block:a", 3),
+        pane_key("block:a"),
+        pane_resize("block:a", 4),
+    ] {
+        tx.send(command).unwrap();
+    }
+    let mut a = Command::Resize(1, 24, 9, 18);
+    coalesce_terminal_command(SESSION, "block:a", &mut a, &mut deferred, &rx);
+    assert!(matches!(a, Command::Resize(3, ..)), "A collapses to A3");
+
+    let HostCommand::Terminal {
+        session,
+        block,
+        mut command,
+    } = deferred.pop_front().unwrap()
+    else {
+        panic!("expected B1");
+    };
+    assert_eq!(block, "block:b");
+    assert!(matches!(command, Command::Resize(1, ..)));
+    let HostCommand::Terminal {
+        command: Command::Resize(2, ..),
+        ..
+    } = &deferred[0]
+    else {
+        panic!("B2 stays queued for B's own turn");
+    };
+    coalesce_terminal_command(&session, &block, &mut command, &mut deferred, &rx);
+    assert!(
+        matches!(command, Command::Resize(2, ..)),
+        "B collapses to B2"
+    );
+
+    // A's key and the resize after it keep their order.
+    assert!(matches!(
+        deferred.pop_front(),
+        Some(HostCommand::Terminal { block, command: Command::Key(_), .. }) if block == "block:a"
+    ));
+    assert!(matches!(
+        deferred.pop_front(),
+        Some(HostCommand::Terminal { block, command: Command::Resize(4, ..), .. }) if block == "block:a"
+    ));
+    assert!(deferred.is_empty() && rx.is_empty());
+}
+
+#[test]
+fn a_non_terminal_command_is_a_coalescing_barrier() {
+    let (tx, rx) = flume::unbounded();
+    let mut deferred = VecDeque::new();
+    tx.send(pane_resize("block:b", 1)).unwrap();
+    tx.send(HostCommand::RefreshSessions).unwrap();
+    tx.send(pane_resize("block:a", 2)).unwrap();
+    let mut a = Command::Resize(1, 24, 9, 18);
+    coalesce_terminal_command(SESSION, "block:a", &mut a, &mut deferred, &rx);
+    assert!(
+        matches!(a, Command::Resize(1, ..)),
+        "never crosses a session RPC"
+    );
+    assert!(matches!(
+        deferred.pop_front(),
+        Some(HostCommand::Terminal { block, command: Command::Resize(1, ..), .. }) if block == "block:b"
+    ));
+    assert!(matches!(
+        deferred.pop_front(),
+        Some(HostCommand::RefreshSessions)
+    ));
+    assert!(deferred.is_empty());
+    assert!(
+        matches!(
+            rx.try_recv(),
+            Ok(HostCommand::Terminal {
+                command: Command::Resize(2, ..),
+                ..
+            })
+        ),
+        "nothing past the barrier leaves the channel"
+    );
+}
+
+#[test]
+fn a_tracked_resize_is_not_dropped_for_a_later_untracked_one() {
+    let (tx, rx) = flume::unbounded();
+    let mut deferred = VecDeque::new();
+    tx.send(pane_resize("block:b", 1)).unwrap();
+    tx.send(pane_resize("block:a", 2)).unwrap();
+    let acks = InputAcks::default();
+    let (mut a, seq) = acks.track_reset(Command::Resize(1, 24, 9, 18));
+    assert!(seq.is_some());
+    coalesce_terminal_command(SESSION, "block:a", &mut a, &mut deferred, &rx);
+    assert!(
+        matches!(&a, Command::EchoReset(tracked) if matches!(tracked.0, Command::Resize(1, ..))),
+        "the receipt is kept"
+    );
+    assert!(matches!(
+        deferred.pop_front(),
+        Some(HostCommand::Terminal { block, .. }) if block == "block:b"
+    ));
+    assert!(matches!(
+        deferred.pop_front(),
+        Some(HostCommand::Terminal { block, command: Command::Resize(2, ..), .. }) if block == "block:a"
+    ));
+}
+
+fn terminal_view(
+    id: &str,
+    revision: u64,
+    blocks: &[(&str, Option<&str>)],
+) -> session::ViewResponse {
+    session::ViewResponse {
+        session_id: Some(id.into()),
+        revision,
+        active_window_id: Some("window:1".into()),
+        windows: vec![session::Window {
+            window_id: Some("window:1".into()),
+            layers: vec![session::Layer {
+                blocks: blocks
+                    .iter()
+                    .map(|(block, owner)| session::LayerBlock {
+                        block_id: Some((*block).into()),
+                        creator_name: Some(activity::TERMINAL.into()),
+                        owner: owner.map(str::to_owned),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn idle_worker(session: &str, size: Option<(u16, u16, u16, u16)>) -> PaneWorker {
+    PaneWorker {
+        session: session.into(),
+        commands: flume::unbounded().0,
+        task: tokio::spawn(async {}),
+        size,
+    }
+}
+
+fn test_shared(model: HostModel) -> Shared {
+    Shared {
+        wake: title_wake::HostWake::new(flume::unbounded().0),
+        model: Arc::new(Mutex::new(model)),
+    }
+}
+
+#[tokio::test]
+async fn reconnect_replays_only_owned_sizes_and_survives_refusals() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (resized_tx, resized) = flume::unbounded();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 10).await;
+        let mut seq = 0;
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let request: Value = serde_json::from_str(&text).unwrap();
+            seq += 1;
+            let block = request["payload"]["block_id"].as_str().unwrap().to_owned();
+            resized_tx.send(block.clone()).unwrap();
+            if block == "block:closed" {
+                send(
+                    &mut ws,
+                    json!({"type":"response","id":request["id"],
+                    "error":{"code":"not_found","message":"no such block","status":404}}),
+                )
+                .await;
+            } else {
+                reply(&mut ws, &request, seq, json!({})).await;
+            }
+        }
+    });
+    let mut control = transport::control(&endpoint, None).await.unwrap();
+    let shared = test_shared(HostModel {
+        client_id: "client:test".into(),
+        views: HashMap::from([(
+            SESSION.into(),
+            terminal_view(
+                SESSION,
+                1,
+                &[
+                    ("block:mine", Some("client:test")),
+                    ("block:closed", Some("client:test")),
+                    ("block:theirs", Some("client:other")),
+                    ("block:unowned", None),
+                ],
+            ),
+        )]),
+        ..Default::default()
+    });
+    let size = Some((80, 24, 9, 18));
+    let mut workers = HashMap::from([
+        ("block:mine".to_owned(), idle_worker(SESSION, size)),
+        ("block:closed".to_owned(), idle_worker(SESSION, size)),
+        ("block:theirs".to_owned(), idle_worker(SESSION, size)),
+        ("block:unowned".to_owned(), idle_worker(SESSION, size)),
+        ("block:gone".to_owned(), idle_worker(SESSION, size)),
+    ]);
+    replay_sizes(&mut control, &shared, &mut workers)
+        .await
+        .expect("a refused resize does not end the connection");
+    let mut sent: Vec<String> = resized.try_iter().collect();
+    sent.sort();
+    assert_eq!(
+        sent,
+        ["block:closed", "block:mine"],
+        "only owned panes resize"
+    );
+    assert_eq!(workers["block:mine"].size, size);
+    assert_eq!(
+        workers["block:closed"].size, None,
+        "the stale size is forgotten"
+    );
+    drop(control);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn reconnect_size_replay_still_fails_on_a_transport_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 10).await;
+        // The first request finds the socket gone.
+        let _ = ws.next().await;
+        drop(ws);
+    });
+    let mut control = transport::control(&endpoint, None).await.unwrap();
+    let shared = test_shared(HostModel {
+        client_id: "client:test".into(),
+        views: HashMap::from([(
+            SESSION.into(),
+            terminal_view(SESSION, 1, &[("block:mine", Some("client:test"))]),
+        )]),
+        ..Default::default()
+    });
+    let mut workers = HashMap::from([(
+        "block:mine".to_owned(),
+        idle_worker(SESSION, Some((80, 24, 9, 18))),
+    )]);
+    let error = replay_sizes(&mut control, &shared, &mut workers)
+        .await
+        .expect_err("a lost socket ends the connection");
+    assert!(
+        !matches!(
+            error.downcast_ref::<rexrs::Error>(),
+            Some(rexrs::Error::Api(_))
+        ),
+        "{error:#}"
+    );
+    server.await.unwrap();
+}
+
+#[test]
+fn a_transferred_windows_blocks_keep_their_metadata() {
+    let shared = test_shared(HostModel {
+        views: HashMap::from([
+            (
+                SESSION.into(),
+                terminal_view(SESSION, 1, &[("block:moved", None), ("block:closed", None)]),
+            ),
+            (
+                OTHER.into(),
+                terminal_view(OTHER, 1, &[("block:moved", None)]),
+            ),
+        ]),
+        titles: HashMap::from([
+            ("block:moved".into(), ("vim".into(), None)),
+            ("block:closed".into(), ("top".into(), None)),
+        ]),
+        ..Default::default()
+    });
+    let mut state = ControlState::default();
+    for block in ["block:moved", "block:closed"] {
+        state.ask(status_sweep::Kind::Title, block);
+    }
+    let mut sweep = status_sweep::Reader::default();
+    replace_view(
+        &shared,
+        &mut state,
+        &mut sweep,
+        SESSION,
+        terminal_view(SESSION, 2, &[]),
+    );
+    let model = shared.model.lock().unwrap();
+    assert!(
+        model.titles.contains_key("block:moved"),
+        "the moved block keeps its title"
+    );
+    assert!(
+        !model.titles.contains_key("block:closed"),
+        "a closed block is forgotten"
+    );
+    assert!(state.asked(status_sweep::Kind::Title, "block:moved"));
+    assert!(!state.asked(status_sweep::Kind::Title, "block:closed"));
+}
+
+#[tokio::test]
+async fn a_worker_follows_its_block_to_the_session_its_window_moved_to() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (sender, _commands) = flume::unbounded();
+            let shared = test_shared(HostModel {
+                sessions: [SESSION, OTHER]
+                    .map(|id| session::Session {
+                        session_id: id.into(),
+                        label: id.into(),
+                    })
+                    .into(),
+                // The old session's view has not been refreshed since the transfer.
+                views: HashMap::from([
+                    (
+                        SESSION.into(),
+                        terminal_view(SESSION, 1, &[("block:moved", None)]),
+                    ),
+                    (
+                        OTHER.into(),
+                        terminal_view(OTHER, 1, &[("block:moved", None)]),
+                    ),
+                ]),
+                selected: Some(OTHER.into()),
+                visible: true,
+                ..Default::default()
+            });
+            let mut workers =
+                HashMap::from([("block:moved".to_owned(), idle_worker(SESSION, None))]);
+            // Nothing listens here: the new worker's data stream just retries.
+            let endpoint = "http://127.0.0.1:9";
+            let state = ControlState::default();
+            reconcile(endpoint, &shared, &sender, &mut workers, &state, false);
+            assert_eq!(workers["block:moved"].session, OTHER);
+            let model = shared.model.lock().unwrap();
+            let pane = &model.terminals["block:moved"];
+            assert_eq!(pane.commands.session, OTHER);
+            assert_eq!(pane.model.lock().unwrap().session, OTHER);
+            drop(model);
+            // A second pass keeps the rebound worker.
+            let task = workers["block:moved"].task.id();
+            reconcile(endpoint, &shared, &sender, &mut workers, &state, false);
+            assert_eq!(workers["block:moved"].task.id(), task);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn transfer_window_refreshes_cached_destination_before_source_keeping_metadata() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 22).await;
+        let bootstrap = recv(&mut ws).await;
+        assert_eq!(bootstrap["method"], "session.bootstrap");
+        let mut initial = boot();
+        initial.attach_all.sessions.push(session::Session {
+            session_id: OTHER.into(),
+            label: "other".into(),
+        });
+        initial.selected_session.as_mut().unwrap().view =
+            terminal_view(SESSION, 1, &[("block:moved", None), ("block:closed", None)]);
+        reply(&mut ws, &bootstrap, 1, json!(initial)).await;
+
+        let mut transferred = false;
+        let mut refreshed_order = Vec::new();
+        for seq in 2.. {
+            let req = recv(&mut ws).await;
+            let method = req["method"].as_str().unwrap();
+            let id = req["payload"]["session_id"].as_str().unwrap_or(SESSION);
+            let response = match method {
+                "session.transfer_window" => {
+                    transferred = true;
+                    json!({"revision": seq, "to_revision": seq})
+                }
+                "session.attach" | "session.view" => {
+                    if transferred {
+                        refreshed_order.push(id.to_owned());
+                    }
+                    let view = if id == OTHER {
+                        if transferred {
+                            terminal_view(OTHER, seq, &[("block:moved", None)])
+                        } else {
+                            terminal_view(OTHER, 1, &[])
+                        }
+                    } else if transferred {
+                        terminal_view(SESSION, seq, &[])
+                    } else {
+                        terminal_view(SESSION, 1, &[("block:moved", None), ("block:closed", None)])
+                    };
+                    if method == "session.attach" {
+                        json!({"client_id": "client:test", "view": view})
+                    } else {
+                        json!(view)
+                    }
+                }
+                "com.superlogical.terminal.title" => {
+                    let block = req["payload"]["block_id"].as_str().unwrap_or("");
+                    let title = if block == "block:moved" { "vim" } else { "top" };
+                    json!({"title": title})
+                }
+                "com.superlogical.terminal.program_status" => json!({"records": []}),
+                "com.superlogical.terminal.process" => json!({}),
+                "test.done" => {
+                    reply(&mut ws, &req, seq, json!({})).await;
+                    break;
+                }
+                _ => json!({}),
+            };
+            reply(&mut ws, &req, seq, response).await;
+        }
+        refreshed_order
+    });
+
+    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+    connected(&host).await;
+    let epoch = host.model.lock().unwrap().connection_epoch;
+    // Cache destination view BEFORE the transfer (it does NOT contain block:moved yet).
+    host.commands
+        .send(HostCommand::FetchView {
+            id: 1,
+            epoch,
+            deadline: Instant::now() + Duration::from_secs(8),
+            session: OTHER.into(),
+        })
+        .unwrap();
+    until(&host, |m| {
+        m.views.contains_key(OTHER)
+            && m.titles.get("block:moved").map(|(t, _)| t.as_str()) == Some("vim")
+            && m.titles.get("block:closed").map(|(t, _)| t.as_str()) == Some("top")
+    })
+    .await;
+
+    host.commands
+        .send(HostCommand::LayoutDrop {
+            epoch,
+            operation: LayoutDrop::TransferWindow(session::TransferWindow::new(
+                SESSION, "w", OTHER,
+            )),
+        })
+        .unwrap();
+    host.commands
+        .send(HostCommand::Request {
+            method: "test.done".into(),
+            payload: json!({}),
+        })
+        .unwrap();
+    let order = tokio::time::timeout(Duration::from_secs(8), server)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        order.first().map(String::as_str),
+        Some(OTHER),
+        "cached destination must refresh before source"
+    );
+    let model = host.model.lock().unwrap();
+    assert_eq!(
+        model.titles.get("block:moved").map(|(t, _)| t.as_str()),
+        Some("vim"),
+        "moved block keeps its title across a real source-to-destination transfer"
+    );
+    assert!(
+        !model.titles.contains_key("block:closed"),
+        "a genuinely closed block is forgotten"
+    );
+}
+
+#[tokio::test]
+async fn two_visible_slots_listing_a_moved_block_converge_to_the_newer_destination_in_both_orders()
+{
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for order in [[SESSION, OTHER], [OTHER, SESSION]] {
+                let (sender, _commands) = flume::unbounded();
+                let shared = test_shared(HostModel {
+                    sessions: [SESSION, OTHER]
+                        .map(|id| session::Session {
+                            session_id: id.into(),
+                            label: id.into(),
+                        })
+                        .into(),
+                    // Stale source has a higher per-session revision (42) than the freshly
+                    // read destination (7), while the connection-wide `view_seq` proves the
+                    // destination view is fresher (20 > 10).
+                    views: HashMap::from([
+                        (
+                            SESSION.into(),
+                            terminal_view(SESSION, 42, &[("block:moved", None)]),
+                        ),
+                        (
+                            OTHER.into(),
+                            terminal_view(OTHER, 7, &[("block:moved", None)]),
+                        ),
+                    ]),
+                    visible: true,
+                    visible_windows: order
+                        .into_iter()
+                        .map(|s| VisibleWindow {
+                            session: s.into(),
+                            window: Some("window:1".into()),
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+                let mut workers =
+                    HashMap::from([("block:moved".to_owned(), idle_worker(SESSION, None))]);
+                let state = ControlState {
+                    attached: [SESSION.into(), OTHER.into()].into(),
+                    view_seq: HashMap::from([(SESSION.into(), 10), (OTHER.into(), 20)]),
+                    ..Default::default()
+                };
+                reconcile(
+                    "http://127.0.0.1:9",
+                    &shared,
+                    &sender,
+                    &mut workers,
+                    &state,
+                    false,
+                );
+                assert_eq!(workers["block:moved"].session, OTHER, "order {order:?}");
+                let task = workers["block:moved"].task.id();
+                reconcile(
+                    "http://127.0.0.1:9",
+                    &shared,
+                    &sender,
+                    &mut workers,
+                    &state,
+                    false,
+                );
+                assert_eq!(
+                    workers["block:moved"].task.id(),
+                    task,
+                    "destination worker must survive a second reconcile pass for order {order:?}"
+                );
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn queued_terminal_commands_from_old_session_are_ignored_after_rebind() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 22).await;
+        let req = recv(&mut ws).await;
+        assert_eq!(req["method"], "test.sentinel");
+        reply(&mut ws, &req, 2, json!({})).await;
+    });
+    let mut control = transport::control(&format!("http://{addr}"), None)
+        .await
+        .unwrap();
+    let shared = test_shared(HostModel::default());
+    let (data_tx, data_rx) = flume::unbounded();
+    let mut workers = HashMap::from([(
+        "block:moved".to_owned(),
+        PaneWorker {
+            session: OTHER.into(),
+            size: Some((80, 24, 640, 480)),
+            commands: data_tx,
+            task: tokio::spawn(std::future::pending()),
+        },
+    )]);
+    let mut state = ControlState::default();
+    let mut sweep = status_sweep::Reader::default();
+    let mut inputs = input::Queue::default();
+    let mut theme = None;
+    // Stale resize, scroll, and key addressed to the old SESSION must not touch the OTHER
+    // worker, enqueue input, or send an RPC to the server.
+    for command in [
+        Command::Resize(120, 40, 960, 800),
+        Command::Scroll(1),
+        Command::Key(json!({"key": "a"})),
+    ] {
+        handle_command(
+            HostCommand::Terminal {
+                session: SESSION.into(),
+                block: "block:moved".into(),
+                command,
+            },
+            &mut control,
+            &shared,
+            &mut workers,
+            &mut state,
+            &mut sweep,
+            &mut inputs,
+            &mut theme,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(workers["block:moved"].size, Some((80, 24, 640, 480)));
+    assert!(data_rx.try_recv().is_err());
+    assert_eq!(inputs.in_flight(), 0);
+    request(&mut control, "test.sentinel", json!({}))
+        .await
+        .unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn transfer_window_refreshes_cached_unattached_visible_slot_destination_before_source() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 22).await;
+        let mut calls = Vec::new();
+        for seq in 1u64..=3 {
+            let req = recv(&mut ws).await;
+            let method = req["method"].as_str().unwrap().to_owned();
+            let id = req["payload"]["session_id"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            calls.push((method.clone(), id.clone()));
+            let body = match method.as_str() {
+                "session.transfer_window" => json!({"revision": 2, "to_revision": 2}),
+                "session.view" => {
+                    assert_eq!(id, OTHER);
+                    json!(terminal_view(OTHER, 2, &[("block:moved", None)]))
+                }
+                "session.attach" => {
+                    assert_eq!(id, SESSION);
+                    json!({"client_id": "client:test", "view": terminal_view(SESSION, 2, &[])})
+                }
+                other => panic!("unexpected RPC {other}"),
+            };
+            reply(&mut ws, &req, seq, body).await;
+        }
+        calls
+    });
+    let mut control = transport::control(&format!("http://{addr}"), None)
+        .await
+        .unwrap();
+    let shared = test_shared(HostModel {
+        connection_epoch: 7,
+        sessions: [SESSION, OTHER]
+            .map(|id| session::Session {
+                session_id: id.into(),
+                label: id.into(),
+            })
+            .into(),
+        views: HashMap::from([
+            (
+                SESSION.into(),
+                terminal_view(SESSION, 1, &[("block:moved", None), ("block:closed", None)]),
+            ),
+            (OTHER.into(), terminal_view(OTHER, 1, &[])),
+        ]),
+        titles: HashMap::from([
+            ("block:moved".into(), ("vim".into(), None)),
+            ("block:closed".into(), ("top".into(), None)),
+        ]),
+        // Both sessions are visible slots, but OTHER has not attached yet.
+        visible: true,
+        visible_windows: [SESSION, OTHER]
+            .map(|s| VisibleWindow {
+                session: s.into(),
+                window: Some("window:1".into()),
+            })
+            .into(),
+        ..Default::default()
+    });
+    let mut workers = HashMap::new();
+    let mut state = ControlState::default();
+    state.attached.insert(SESSION.into());
+    let mut sweep = status_sweep::Reader::default();
+    let mut inputs = input::Queue::default();
+    let mut theme = None;
+
+    handle_command(
+        HostCommand::LayoutDrop {
+            epoch: 7,
+            operation: LayoutDrop::TransferWindow(session::TransferWindow::new(
+                SESSION, "window:1", OTHER,
+            )),
+        },
+        &mut control,
+        &shared,
+        &mut workers,
+        &mut state,
+        &mut sweep,
+        &mut inputs,
+        &mut theme,
+    )
+    .await
+    .unwrap();
+
+    let calls = server.await.unwrap();
+    assert_eq!(
+        calls,
+        vec![
+            ("session.transfer_window".into(), SESSION.into()),
+            ("session.view".into(), OTHER.into()),
+            ("session.attach".into(), SESSION.into()),
+        ],
+        "cached unattached visible slot destination must refresh via read-only session.view before source"
+    );
+    assert!(
+        !state.attached.contains(OTHER),
+        "read-only destination refresh must not attach OTHER"
+    );
+    let model = shared.model.lock().unwrap();
+    assert_eq!(
+        model.titles.get("block:moved").map(|(t, _)| t.as_str()),
+        Some("vim")
+    );
+    assert!(!model.titles.contains_key("block:closed"));
+}
+
+#[tokio::test]
+async fn disconnected_terminal_commands_from_old_session_are_ignored_after_rebind() {
+    let (data_tx, data_rx) = flume::unbounded();
+    let mut workers = HashMap::from([(
+        "block:moved".to_owned(),
+        PaneWorker {
+            session: OTHER.into(),
+            size: Some((80, 24, 640, 480)),
+            commands: data_tx,
+            task: tokio::spawn(std::future::pending()),
+        },
+    )]);
+    // Stale SESSION commands must not mutate the rebound OTHER worker in backoff or drop.
+    for in_backoff in [true, false] {
+        assert!(dispatch_disconnected_terminal(
+            &mut workers,
+            SESSION,
+            "block:moved",
+            Command::Search("needle".into()),
+            in_backoff,
+        ));
+    }
+    assert!(dispatch_disconnected_terminal(
+        &mut workers,
+        SESSION,
+        "block:moved",
+        Command::Resize(120, 40, 960, 800),
+        true,
+    ));
+    let clear_selection = crate::terminal::selection::Input {
+        generation: 0,
+        revision: 0,
+        phase: crate::terminal::selection::Phase::Clear,
+        at: (0, 0),
+        position: (0.0, 0.0),
+        geometry: crate::terminal::selection::Geometry {
+            cell_width: 8,
+            columns: 80,
+            padding_left: 0,
+            screen_height: 384,
+        },
+    };
+    assert!(dispatch_disconnected_terminal(
+        &mut workers,
+        SESSION,
+        "block:moved",
+        Command::Selection(clear_selection),
+        true,
+    ));
+    assert_eq!(workers["block:moved"].size, Some((80, 24, 640, 480)));
+    assert!(data_rx.try_recv().is_err());
+
+    // Matching OTHER session commands still reach the rebound worker.
+    assert!(dispatch_disconnected_terminal(
+        &mut workers,
+        OTHER,
+        "block:moved",
+        Command::Resize(100, 30, 800, 600),
+        true,
+    ));
+    assert!(dispatch_disconnected_terminal(
+        &mut workers,
+        OTHER,
+        "block:moved",
+        Command::Search("needle".into()),
+        false,
+    ));
+    assert_eq!(workers["block:moved"].size, Some((100, 30, 800, 600)));
+    assert!(matches!(data_rx.try_recv(), Ok(DataCommand::Search(_))));
 }

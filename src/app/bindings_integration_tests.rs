@@ -449,7 +449,15 @@ fn settings_shows_effective_sequences_sources_and_pending_chip_cancels() {
     });
     rt.frame(0.);
     let words: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-    assert!(words.iter().any(|s| s == "then"));
+    assert!(words.iter().any(|s| s == "›"));
+    assert!(
+        rt.elements().iter().any(|e| e
+            .label
+            .as_deref()
+            .is_some_and(|label| label.contains("Ctrl B, C"))
+            && e.path.contains("shortcut-keys:client.tab.new")),
+        "the accessible binding still names both chords"
+    );
     assert!(words.iter().any(|s| s == "shortcuts.json"));
     assert!(words.iter().any(|s| s == "Switch session"));
     assert!(words.iter().any(|s| s == "Not set"));
@@ -801,7 +809,7 @@ fn ctrl_and_a_digit_reach_the_terminal_unless_the_list_by_state_shows() {
             key(rt, Code::Digit1, ctrl(Key::Command('1')), down, false);
         }
     };
-    assert!(!rt.state.terminal_list());
+    assert!(!rt.state.by_state());
     tap(&mut rt);
     let keys = sent_keys(&sent);
     assert_eq!(keys.len(), 2, "{keys:?}");
@@ -810,7 +818,7 @@ fn ctrl_and_a_digit_reach_the_terminal_unless_the_list_by_state_shows() {
         assert_eq!(payload["mods"], "ctrl");
     }
     rt.update(|s, _| s.set_tab_position(rex_rune::settings::TabPosition::ByState));
-    assert!(rt.state.terminal_list());
+    assert!(rt.state.by_state());
     tap(&mut rt);
     assert!(sent_keys(&sent).is_empty());
     std::fs::remove_file(&rt.state.settings_path).ok();
@@ -1102,29 +1110,54 @@ fn send_key_uses_explicit_command_and_new_close_actions_ask() {
     let (mut ws, _) = tabbed_workspace("single");
     let (sender, sent) = flume::unbounded();
     live_terminal(&mut ws, "block:a", &sender);
+    overrides(
+        &mut ws,
+        json!([
+            {"keys":"ctrl+j","action":"pane.send_key","args":{"key":"ctrl+b"}},
+            {"keys":"ctrl+k","action":"pane.send_key","args":{"key":"[CapsLock]"}},
+            {"keys":"ctrl+u","action":"pane.send_key","args":{"key":"[NumLock]"}},
+        ]),
+    );
     let mut rt = runtime(ws);
-    rt.update(|s, tx| {
-        assert!(actions::run(
-            s,
-            "pane.send_key",
-            &json!({"key":"ctrl+b"}),
-            tx
-        ));
-    });
+    let send_keys = || {
+        sent.try_iter()
+            .filter_map(|c| match c {
+                HostCommand::Terminal {
+                    command: Command::SendKey(k),
+                    ..
+                } => Some(k),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    rt.key(ctrl(Key::Command('j')));
     rt.frame(0.);
-    let keys: Vec<_> = sent
-        .try_iter()
-        .filter_map(|c| match c {
-            HostCommand::Terminal {
-                command: Command::SendKey(k),
-                ..
-            } => Some(k),
-            _ => None,
-        })
-        .collect();
+    assert!(rt.state.last_terminal_input.take().is_some());
+    let keys = send_keys();
     assert_eq!(keys.len(), 2);
     assert_eq!(keys[0]["action"], "press");
     assert_eq!(keys[1]["action"], "release");
+    // A lock key is sent on both edges and, like the keyboard's own, is not typing.
+    for (shortcut, name) in [('k', "caps_lock"), ('u', "num_lock")] {
+        rt.key(ctrl(Key::Command(shortcut)));
+        rt.frame(0.);
+        let keys = send_keys();
+        assert_eq!(keys.len(), 2, "{name}");
+        for (key, action) in keys.iter().zip(["press", "release"]) {
+            assert_eq!(key["key"], name);
+            assert_eq!(key["action"], action, "{name}");
+        }
+        assert!(rt.state.last_terminal_input.is_none(), "{name}");
+    }
+    // A terminal that is not live was not typed into: the pause does not start.
+    rt.update(|s, _| {
+        s.last_terminal_input = None;
+        let term = s.active_terminal_mut().unwrap();
+        term.connection.model.lock().unwrap().control_connected = false;
+    });
+    rt.key(ctrl(Key::Command('j')));
+    rt.frame(0.);
+    assert!(rt.state.last_terminal_input.is_none());
     rt.update(|s, tx| {
         assert!(actions::run(s, "client.tab.close", &Value::Null, tx));
     });
@@ -1202,8 +1235,10 @@ fn lock_keys_reach_the_terminal_as_themselves_and_layout_switches_stay_local() {
         }
         assert!(rt.state.forwarded.is_empty(), "{code:?} as {logical:?}");
     }
-    // Switching a lock is not typing: the prompt idle clock and a focus history walk stay.
+    // Switching a lock is not typing: the prompt idle clock and a focus history walk stay,
+    // and remote navigation has no pause to wait out.
     assert!(rt.state.last_keypress.is_none());
+    assert!(rt.state.last_terminal_input.is_none());
     assert!(rt.state.focus_history.walk.is_some());
     // The layout switches are still the keyboard's alone.
     for (code, logical) in [

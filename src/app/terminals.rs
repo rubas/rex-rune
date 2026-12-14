@@ -92,36 +92,23 @@ pub fn running(activity: &TabActivity) -> bool {
     }
 }
 
-/// The list's sections, in the order it shows them: what waits for the person first, then
-/// what finished and what sits idle, then what runs on its own, and the background work last.
+/// Ready collects quiet terminals, new results and paused work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     NeedsYou,
-    Done,
-    Idle,
-    Paused,
+    Ready,
     Running,
-    /// Every terminal of a session labelled [`BACKGROUND`] that doesn't need the person.
     Background,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
-        Self::NeedsYou,
-        Self::Done,
-        Self::Idle,
-        Self::Paused,
-        Self::Running,
-        Self::Background,
-    ];
+    pub const ALL: [Self; 4] = [Self::NeedsYou, Self::Ready, Self::Running, Self::Background];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => "Needs you",
-            Self::Idle => "Idle",
+            Self::Ready => "Ready",
             Self::Running => "Running",
-            Self::Paused => "Paused",
-            Self::Done => "Done",
             Self::Background => "Background",
         }
     }
@@ -139,20 +126,19 @@ impl Section {
     /// Trouble, a question or an unseen bell needs the person, a paused or failed progress bar
     /// says so, and one that stopped running less than [`RUNNING_HOLD`] ago (`held`) stays
     /// in Running. A terminal whose activity isn't shown (muted, or Activity in tabs off) is
-    /// Idle, whatever its programs do.
+    /// Ready, whatever its programs do.
     fn by_activity(terminal: &Terminal, held: bool) -> Self {
         use TerminalProgress::{Error, Paused};
         if !terminal.shown {
-            return Self::Idle;
+            return Self::Ready;
         }
         match terminal.state {
             State::NeedsYou(_) | State::Error => Self::NeedsYou,
             _ if terminal.bell || matches!(terminal.progress, Some(Error(_))) => Self::NeedsYou,
-            _ if matches!(terminal.progress, Some(Paused(_))) => Self::Paused,
+            _ if matches!(terminal.progress, Some(Paused(_))) => Self::Ready,
             State::Working => Self::Running,
             _ if terminal.running || held => Self::Running,
-            State::Done { .. } => Self::Done,
-            State::Idle => Self::Idle,
+            State::Done { .. } | State::Idle => Self::Ready,
         }
     }
 }
@@ -327,8 +313,17 @@ impl Workspace {
                     muted: self.tab_muted(index, id),
                     highlighted: self.tab_highlighted(index, id),
                     background: session.label == BACKGROUND,
-                    section: Section::Idle,
+                    section: Section::Ready,
                 };
+                // An opener in another pane of this tab is not a parent tab.
+                if terminal
+                    .facts
+                    .opener
+                    .as_ref()
+                    .is_some_and(|b| terminal.blocks.contains(b))
+                {
+                    terminal.facts.opener = None;
+                }
                 terminal.section = Section::of(&terminal, self.running_held(index, id, now));
                 terminals.push(terminal);
             }
@@ -338,7 +333,7 @@ impl Workspace {
 
     /// Every terminal of every connected host, by state ([`by_state`]). What a host said
     /// before its connection dropped is not news, so an offline host's terminals are left
-    /// out; its machine row says it is offline.
+    /// out.
     pub fn terminals_by_state(&self, now: Instant) -> Vec<(Section, Vec<Listed>)> {
         let listed = (0..self.hosts.len())
             .filter(|&host| self.hosts[host].model.connected)
