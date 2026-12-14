@@ -3315,7 +3315,7 @@ async fn run_host(
             view_fetches.reset();
             let mut session_close_checks = session_close::Reader::default();
             // Dropping this connection also cancels its catalog reads.
-            let mut project_lists = futures_util::stream::FuturesUnordered::new();
+            let mut project_lists = tokio::task::JoinSet::new();
             let mut pace = tokio::time::interval(prefetch::PACE);
             pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut expiry = tokio::time::interval(Duration::from_millis(100));
@@ -3543,7 +3543,7 @@ async fn run_host(
                         tailscale_change.settle(shared, finished);
                     }
                     reply = hosts_reads.finished(), if !exclusive && hosts_reads.in_flight() => hosts::record(shared, reply),
-                    _ = futures_util::StreamExt::next(&mut project_lists), if !project_lists.is_empty() => {}
+                    _ = project_lists.join_next(), if !project_lists.is_empty() => {}
                     _ = directory_reads.finished(shared), if !exclusive && directory_reads.in_flight() => {}
                     answer = state.text_reads.finished(), if !exclusive && state.text_reads.in_flight() > 0 => {
                         state.text_reads.record(&mut control, shared, answer).await?;
@@ -3687,7 +3687,11 @@ async fn run_host(
                             }
                             continue;
                         }
-                        if exclusive || blocked_front || !inputs.admits(&command, shared) {
+                        // A catalog read uses its own socket and cannot overtake
+                        // input on this one. Launches still wait for ordered input.
+                        let catalog = matches!(&command, HostCommand::Project { request, .. }
+                            if matches!(**request, projects::Request::List(_)));
+                        if !catalog && (exclusive || blocked_front || !inputs.admits(&command, shared)) {
                             deferred_commands.push_back(command);
                             continue;
                         }
@@ -4011,7 +4015,7 @@ async fn run_host(
                                 continue;
                             }
                             if let projects::Request::List(reply) = *request {
-                                project_lists.push(projects::read_catalog(&endpoint, shared, reply));
+                                project_lists.spawn(projects::read_catalog(endpoint.clone(), shared.clone(), reply));
                                 continue;
                             }
                             state.prompts.expire(shared);

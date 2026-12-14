@@ -734,6 +734,32 @@ async fn prompt_offer_during_initial_bootstrap_is_accepted_when_spawned_enabled(
     server.await.unwrap();
 }
 
+async fn catalog_request(
+    listener: &TcpListener,
+    host: &HostConnection,
+    epoch: u64,
+) -> (
+    Ws,
+    Value,
+    flume::Receiver<projects::Reply<projects::Catalog>>,
+) {
+    let (send, receive) = flume::bounded(1);
+    command(
+        host,
+        HostCommand::Project {
+            epoch,
+            request: Box::new(projects::Request::List(send)),
+        },
+    );
+    let mut list = timeout(WAIT, accept(listener, "rex.control.v1"))
+        .await
+        .unwrap();
+    welcome(&mut list, 21).await;
+    let request = next(&mut list, "client.action").await;
+    assert_eq!(request["payload"]["args"], json!({"op":"list"}));
+    (list, request, receive)
+}
+
 // The server processes actions in order on one socket. A background
 // refresh must not hold up the user's next command or reset their connection.
 #[tokio::test]
@@ -742,20 +768,7 @@ async fn project_catalog_does_not_block_the_controls_or_disconnect_them_on_failu
     let (mut ws, boot) = boot_req(&listener, 21).await;
     boot_empty(&mut ws, &boot).await;
     let epoch = until(&host, |m| m.connected.then_some(m.connection_epoch)).await;
-    let (send, receive) = flume::bounded(1);
-    command(
-        &host,
-        HostCommand::Project {
-            epoch,
-            request: Box::new(projects::Request::List(send)),
-        },
-    );
-    let mut list = timeout(WAIT, accept(&listener, "rex.control.v1"))
-        .await
-        .unwrap();
-    welcome(&mut list, 21).await;
-    let request = next(&mut list, "client.action").await;
-    assert_eq!(request["payload"]["args"], json!({"op":"list"}));
+    let (list, _, receive) = catalog_request(&listener, &host, epoch).await;
     barrier(&host);
     pass_barrier(&mut ws).await;
     drop(list);
@@ -814,6 +827,27 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     );
     barrier(&host);
     until(&host, |m| (m.actions_in_flight == 1).then_some(())).await;
+    // Catalog reads also proceed when a launch holds the control queue.
+    let (mut list, req, receive) = catalog_request(&listener, &host, epoch).await;
+    error(
+        &mut list,
+        &req,
+        "bad_request",
+        "fatal: Cannot list projects",
+    )
+    .await;
+    assert_eq!(
+        timeout(WAIT, receive.recv_async())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err(),
+        "Cannot list projects"
+    );
+    assert!(matches!(
+        timeout(WAIT, list.next()).await.unwrap(),
+        Some(Ok(Message::Close(_)))
+    ));
     reply(
         &mut ws,
         &request,

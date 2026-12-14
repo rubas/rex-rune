@@ -1,9 +1,12 @@
 //! A host that offers the project_agent action can name its projects and start an
 //! agent without a shell or even an existing session. Neither request is replayed.
 use super::Shared;
+use crate::transport;
 use rexrs::api::client::Action;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::time::timeout;
 
 pub const ACTION: &str = "project_agent";
 /// Repository session names always contain an owner and a slash.
@@ -84,23 +87,25 @@ pub enum Request {
 // Rex orders actions on a socket. Use a short-lived discovery client on
 // the existing endpoint so scanning the server cannot stall typing or Start.
 pub(super) async fn read_catalog(
-    endpoint: &str,
-    shared: &Shared,
+    endpoint: String,
+    shared: Shared,
     reply: flume::Sender<Reply<Catalog>>,
 ) {
     let request = Request::List(reply);
-    let read = async {
-        let socket = crate::transport::socket(endpoint, "/api/control", "rex.control.v1").await?;
-        let mut client =
-            crate::transport::discovery_from_socket(socket, "Rex Rune (projects)").await?;
-        let response = client.call(request.action()).await?;
-        Ok::<_, anyhow::Error>(response.result.unwrap_or_default())
+    let open = async {
+        let socket = transport::socket(&endpoint, "/api/control", "rex.control.v1").await?;
+        transport::discovery_from_socket(socket, "Rex Rune (projects)").await
     };
-    let result = match tokio::time::timeout(super::actions::TIMEOUT, read).await {
-        Ok(result) => result.map_err(|e| e.to_string()),
-        Err(_) => Err("Loading projects timed out.".into()),
+    let mut client = match open.await {
+        Ok(client) => client,
+        Err(error) => return request.finish(&shared, Err(format!("{error:#}"))),
     };
-    request.finish(shared, result);
+    match timeout(super::actions::TIMEOUT, client.call(request.action())).await {
+        Ok(Ok(response)) => request.finish(&shared, Ok(response.result.unwrap_or_default())),
+        Ok(Err(error)) => request.failed(&shared, error),
+        Err(_) => request.finish(&shared, Err("Loading projects timed out.".into())),
+    }
+    let _ = timeout(Duration::from_secs(1), client.close()).await;
 }
 
 impl Request {
