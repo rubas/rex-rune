@@ -25,8 +25,8 @@ pub struct Queued {
     pub action: ClientAction,
 }
 
-/// A project request carries no session or pane. Only its caller should
-/// receive its result. Both kinds share Rex's ordered action queue.
+/// Project launches share the action queue but carry no session or pane.
+/// Catalog reads run separately and never enter this queue.
 pub(super) enum Target {
     Commands {
         generation: u64,

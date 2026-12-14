@@ -271,12 +271,12 @@ impl Workspace {
                 let bell = self.bell_on(index, id);
                 let state = State::of(&activity, unseen);
                 let shown = self.tab_activity_shown(index, id);
-                let facts = focused_block(window)
-                    .map(|b| model.facts(b))
-                    .unwrap_or_default();
+                let front = focused_block(window);
+                let facts = front.map(|b| model.facts(b)).unwrap_or_default();
+                let titled = default_title(window);
                 let name = row_name(
                     own_name(model, window, generated),
-                    default_title(window),
+                    titled,
                     &facts,
                     &session.label,
                 );
@@ -291,7 +291,7 @@ impl Workspace {
                         .filter_map(|b| b.block_id.clone())
                         .collect(),
                     facts,
-                    folder: focused_block(window).and_then(|b| model.directory_of(b)),
+                    folder: front.and_then(|b| model.directory_of(b)),
                     word: shown.then(|| tab_word(&activity, unseen, bell)).flatten(),
                     // The focused pane's, as the tab's activity has it.
                     program: PaneProgram {
@@ -325,6 +325,19 @@ impl Workspace {
                     terminal.facts.opener = None;
                 }
                 terminal.section = Section::of(&terminal, self.running_held(index, id, now));
+                // Running already shows the activity. Hide only a leading spinner
+                // from a program title, keeping custom labels and the title itself intact.
+                if terminal.section == Section::Running
+                    && titled
+                    && let Some(rest) = terminal
+                        .name
+                        .strip_prefix(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])
+                        .and_then(|s| s.strip_prefix(' '))
+                    && !rest.is_empty()
+                    && front.and_then(|b| model.title(b)) == Some(terminal.name.as_str())
+                {
+                    terminal.name.drain(..terminal.name.len() - rest.len());
+                }
                 terminals.push(terminal);
             }
         }

@@ -29,6 +29,7 @@ mod input;
 mod integrations;
 mod keycaps;
 mod keys;
+mod machine_icons;
 mod matching;
 mod navigation;
 mod notify;

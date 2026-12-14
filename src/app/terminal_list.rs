@@ -1,8 +1,8 @@
 //! The By state grid. Every visible terminal takes one line. Holding the shortcut
-//! modifier swaps the machine column for jump keys without moving the titles.
+//! modifier swaps the machine icons for jump keys without moving the titles.
 use super::{
     activity_list::{Presentation, elapsed},
-    matching,
+    machine_icons, matching,
     navigation::Visit,
     notify::NoteTarget,
     panel::{Entry, Intent, PanelKind},
@@ -26,6 +26,8 @@ const EDGE: f32 = 15.;
 const STEP: f32 = 20.;
 const RADIUS: f32 = 4.;
 const JUMPS: usize = 9;
+// One slot for the machine, jump hint and helper close button.
+const MACHINE_WIDTH: f32 = 20.;
 
 pub fn modifiers(s: &mut Workspace, mods: rune::Mods, tx: &mut Tx) {
     let command = rex_rune::keymap::command_key();
@@ -95,20 +97,6 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
             parents.insert((l.host, block.clone()), l.terminal.name.clone());
         }
     }
-    // Keep titles still when jump hints replace machine labels. Measure
-    // each host only once, regardless of how many tabs it has.
-    let max_width = super::sidebar::width(s) * 0.35;
-    let host_widths: Vec<_> = s
-        .settings
-        .hosts
-        .iter()
-        .map(|host| {
-            rune::text::measure(&host.label, &[], mono(11.).lh(16.), None)
-                .0
-                .ceil()
-                .clamp(56., max_width)
-        })
-        .collect();
     let mut numbers = 1..=JUMPS;
     s.arrange(listed)
         .into_iter()
@@ -131,7 +119,6 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
                     listed,
                     entry,
                     parent.map(String::as_str),
-                    host_widths[listed.host],
                     if open { numbers.next() } else { None },
                     a.entries.get(i + 1).is_some_and(|next| next.delegate),
                 ));
@@ -192,14 +179,14 @@ fn header(section: Section, open: bool) -> El {
         })
         .child(
             text(label)
-                .font(TextStyle::new(12., 600.).mono().lh(18.))
+                .font(medium(12.).lh(18.))
                 .color(rgb(rest))
                 .group_color(rgb(l.ink)),
         )
         .child(el().h(1.).grow(1.).fill(rgb(l.line)).inert())
-        .child(
+        .child(el().w(MACHINE_WIDTH).center().child(
             glyph(if open { &STEP_DOWN } else { &RIGHT }, 16., rgb(rest)).group_color(rgb(l.ink)),
-        )
+        ))
 }
 
 fn terminal_row(
@@ -207,7 +194,6 @@ fn terminal_row(
     listed: &Listed,
     entry: &terminal_rows::Entry,
     parent: Option<&str>,
-    host_width: f32,
     number: Option<usize>,
     more_children: bool,
 ) -> El {
@@ -285,7 +271,7 @@ fn terminal_row(
                 t.name.clone()
             })
             .key(format!("terminal-name:{id}"))
-            .font(mono(13.).lh(18.))
+            .font(TextStyle::new(13., 400.).lh(18.))
             .truncate()
             .shrink()
             .min_w(0.)
@@ -311,7 +297,7 @@ fn terminal_row(
     if t.shown && matches!(t.progress, Some(TerminalProgress::Paused(_))) {
         line = line.child(
             text("Paused")
-                .font(mono(11.))
+                .font(ui(11.))
                 .ml(6.)
                 .color(rgb(meta))
                 .group_color(rgb(lit)),
@@ -355,7 +341,7 @@ fn terminal_row(
         line = line.child(
             text(origin.to_owned())
                 .key(format!("terminal-origin:{id}"))
-                .font(mono(11.).lh(16.))
+                .font(ui(11.).lh(16.))
                 .ml(8.)
                 .max_w(super::sidebar::width(s) * 0.30)
                 .min_w(0.)
@@ -370,17 +356,26 @@ fn terminal_row(
         .and_then(|n| jump_hint(s, n));
     let mut tail = if let Some(shortcut) = hint {
         text(shortcut)
+            .font(mono(11.).lh(16.))
             .key(format!("terminal-jump:{id}"))
+            .align(rune::Align::Center)
+            .truncate()
             .color(rgb(if t.highlighted {
                 l.highlighted.jump
             } else {
                 l.jump
             }))
     } else {
-        text(machine.clone())
+        el().center().child(
+            glyph(
+                machine_icons::icon(s.settings.hosts[host].icon.as_deref()),
+                13.,
+                rgb(meta),
+            )
             .key(format!("terminal-machine:{id}"))
-            .color(rgb(meta))
-            .group_color(rgb(lit))
+            .help(machine.clone())
+            .group_color(rgb(lit)),
+        )
     };
     if t.facts.opener.is_some() {
         let (session, window) = (t.session.clone(), t.window.clone());
@@ -393,7 +388,12 @@ fn terminal_row(
             tail = tail.opacity(0.);
             line = line.child(
                 el().key(format!("terminal-close:{id}"))
-                    .pin(None, Some(0.), Some(EDGE - 5.), None)
+                    .pin(
+                        None,
+                        Some(0.),
+                        Some(EDGE - (ROW - MACHINE_WIDTH) * 0.5),
+                        None,
+                    )
                     .size(ROW, ROW)
                     .center()
                     .cursor(Cursor::Pointer)
@@ -413,14 +413,9 @@ fn terminal_row(
             }
         });
     }
-    line = line.child(el().grow(1.)).child(
-        tail.font(mono(11.).lh(16.))
-            .ml(6.)
-            .w(host_width)
-            .align(rune::Align::End)
-            .truncate()
-            .min_w(host_width),
-    );
+    line = line
+        .child(el().grow(1.))
+        .child(tail.ml(5.).w(MACHINE_WIDTH).min_w(MACHINE_WIDTH));
     let (rest, lift) = match (t.highlighted, selected) {
         (true, true) => (Some(rgb(l.highlighted.on)), rgb(l.highlighted.on)),
         (true, false) => (Some(rgb(l.highlighted.fill)), rgb(l.highlighted.hover)),

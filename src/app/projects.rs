@@ -7,27 +7,41 @@ use super::{
     notify::NoteTarget,
     panel::PanelKind,
     terminals::{Listed, Section},
-    workspace::{HostId, Workspace},
+    workspace::{HostId, HostState, Workspace},
 };
 use rex_rune::connection::{
     HostCommand, HostModel,
-    projects::{self, Agent, Catalog, Opened, Reply, Request},
+    projects::{self, Agent, Catalog, Opened, Reply, Request, Target},
 };
-use std::{
-    collections::{BTreeMap, HashMap},
-    time::Instant,
-};
+use std::{collections::BTreeMap, time::Instant};
 
 mod view;
 pub use view::{button, dialog};
 
 pub const ACTION: &str = "client.project.open";
 
-#[derive(Clone, Debug)]
-enum Listing {
-    Loading(flume::Receiver<Reply<Catalog>>),
-    Ready(Catalog),
+type CatalogReply = flume::Receiver<Reply<Catalog>>;
+
+/// Only a reply from this connection can be reused. The server checks
+/// the checkout and requested agent again before opening a window.
+pub(super) enum Listing {
+    Loading(CatalogReply),
+    Ready(Catalog, Option<CatalogReply>),
     Failed(String),
+}
+
+impl HostState {
+    fn project_listing(&self) -> Option<&Listing> {
+        let (epoch, listing) = self.projects.as_ref()?;
+        (*epoch == self.model.connection_epoch && available(&self.model)).then_some(listing)
+    }
+
+    fn catalog(&self) -> Option<&Catalog> {
+        match self.project_listing()? {
+            Listing::Ready(c, _) => Some(c),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +51,7 @@ enum Menu {
 }
 
 pub struct Launch {
-    project: String,
+    target: Target,
     host: HostId,
     agent: Agent,
     task: String,
@@ -54,8 +68,7 @@ enum LaunchState {
 
 #[derive(Clone, Debug)]
 pub struct Browser {
-    listings: HashMap<HostId, (u64, Listing)>,
-    selected: Option<String>,
+    selected: Option<Target>,
     host: Option<HostId>,
     agent: Agent,
     menu: Option<Menu>,
@@ -70,30 +83,30 @@ struct Task {
 }
 
 struct Project {
-    path: String,
+    target: Target,
     pinned: bool,
     tasks: Vec<Task>,
     rank: matching::Key,
 }
 
 impl Project {
+    fn new(target: Target, pinned: &[String]) -> Self {
+        Self {
+            pinned: matches!(&target, Target::Project(path) if pinned.contains(path)),
+            target,
+            tasks: Vec::new(),
+            rank: matching::UNLIT,
+        }
+    }
+
     fn name(&self) -> &str {
-        self.path.rsplit('/').next().unwrap_or(&self.path)
+        self.target.session().rsplit('/').next().unwrap()
     }
 }
 
 impl Browser {
-    fn loading(&self) -> bool {
-        self.listings
-            .values()
-            .any(|(_, l)| matches!(l, Listing::Loading(_)))
-    }
-
-    fn catalog(&self, host: HostId) -> Option<&Catalog> {
-        match &self.listings.get(&host)?.1 {
-            Listing::Ready(c) => Some(c),
-            _ => None,
-        }
+    fn catalog<'a>(&self, s: &'a Workspace) -> Option<&'a Catalog> {
+        s.hosts[s.host_index(self.host?)?].catalog()
     }
 
     /// The button, Return and the shortcut all check the same destination.
@@ -111,27 +124,27 @@ impl Browser {
         if !host.model.connected {
             return Err(format!("{label} is offline. Choose a server to reconnect."));
         }
-        let Some((epoch, listing)) = self.listings.get(&host.id) else {
+        let Some(listing) = host.project_listing() else {
             return Err(format!(
                 "{label} does not offer projects. Choose another server."
             ));
         };
-        if *epoch != host.model.connection_epoch
-            || s.project_launch.is_some()
-            || !available(&host.model)
-        {
+        if s.project_launch.is_some() {
             return Ok(None);
         }
         let catalog = match listing {
             Listing::Failed(error) => return Err(error.clone()),
             Listing::Loading(_) => return Ok(None),
-            Listing::Ready(catalog) => catalog,
+            Listing::Ready(catalog, _) => catalog,
         };
         let Some(project) = project else {
             return Ok(None);
         };
-        if !catalog.projects.contains(&project.path) {
-            return Err(format!("No checkout on {label}. Choose another server."));
+        if !catalog.offers(&project.target) {
+            return Err(match project.target {
+                Target::Project(_) => format!("No checkout on {label}. Choose another server."),
+                Target::NoProject => format!("{label} requires a project. Choose another server."),
+            });
         }
         if !catalog.agents.contains(&self.agent) {
             return Err(if catalog.agents.is_empty() {
@@ -145,7 +158,7 @@ impl Browser {
 
     fn index(&self, projects: &[Project]) -> Option<usize> {
         match &self.selected {
-            Some(id) => projects.iter().position(|p| &p.path == id),
+            Some(id) => projects.iter().position(|p| &p.target == id),
             None => (!projects.is_empty()).then_some(0),
         }
     }
@@ -153,30 +166,32 @@ impl Browser {
     fn selected<'a>(&self, projects: &'a [Project]) -> Option<&'a Project> {
         self.index(projects).map(|index| &projects[index])
     }
+}
 
-    fn projects(&self, s: &Workspace) -> Vec<Project> {
+impl Workspace {
+    fn project_rows(&self) -> Vec<Project> {
         let mut projects = BTreeMap::new();
-        for (_, listing) in self.listings.values() {
-            let Listing::Ready(catalog) = listing else {
-                continue;
-            };
+        let pins = &self.settings.pinned_projects;
+        for catalog in self.hosts.iter().filter_map(HostState::catalog) {
+            if catalog.without_project {
+                projects
+                    .entry(projects::NO_PROJECT)
+                    .or_insert_with(|| Project::new(Target::NoProject, pins));
+            }
             for path in &catalog.projects {
-                projects.entry(path.as_str()).or_insert_with(|| Project {
-                    path: path.clone(),
-                    pinned: s.settings.pinned_projects.contains(path),
-                    tasks: Vec::new(),
-                    rank: matching::UNLIT,
-                });
+                projects
+                    .entry(path.as_str())
+                    .or_insert_with(|| Project::new(Target::Project(path.clone()), pins));
             }
         }
-        for (section, rows) in s.terminals_by_state(Instant::now()) {
+        for (section, rows) in self.terminals_by_state(Instant::now()) {
             for Listed { host, terminal: t } in rows {
                 if t.facts.opener.is_some() || t.background {
                     continue;
                 }
-                let machine = &s.hosts[host];
-                let config = &s.settings.hosts[host];
-                let Some(catalog) = self.catalog(machine.id) else {
+                let machine = &self.hosts[host];
+                let config = &self.settings.hosts[host];
+                let Some(catalog) = machine.catalog() else {
                     continue;
                 };
                 let cwd = machine
@@ -228,12 +243,12 @@ impl Browser {
                     });
             }
         }
-        let query = s.query();
+        let query = self.query();
         let mut rows: Vec<_> = projects
             .into_values()
             .filter_map(|mut p| {
-                let name =
-                    matching::find(&query, p.name()).or_else(|| matching::find(&query, &p.path));
+                let name = matching::find(&query, p.name())
+                    .or_else(|| matching::find(&query, p.target.session()));
                 let rank = |t: &Task| {
                     matching::find(&query, &t.title)
                         .or_else(|| t.branch.as_ref().and_then(|b| matching::find(&query, b)))
@@ -248,7 +263,14 @@ impl Browser {
             })
             .collect();
         rows.sort_by(|a, b| {
-            let key = |p: &Project| (p.rank, !p.pinned, p.tasks.is_empty());
+            let key = |p: &Project| {
+                (
+                    p.target == Target::NoProject,
+                    p.rank,
+                    !p.pinned,
+                    p.tasks.is_empty(),
+                )
+            };
             key(a).cmp(&key(b)).then_with(|| a.name().cmp(b.name()))
         });
         rows
@@ -263,6 +285,9 @@ fn identify<'a>(
     repo: Option<&str>,
     session: Option<&str>,
 ) -> Option<&'a str> {
+    if catalog.without_project && session == Some(projects::NO_PROJECT) {
+        return Some(projects::NO_PROJECT);
+    }
     let paths = || catalog.projects.iter().map(String::as_str);
     if let Some(dir) = relative
         && let Some(path) =
@@ -317,7 +342,10 @@ impl Workspace {
         if let Some(launch) = &self.project_launch
             && matches!(launch.state, LaunchState::Starting { .. })
         {
-            self.inform(format!("Starting an agent for {}…", launch.project));
+            self.inform(match &launch.target {
+                Target::Project(path) => format!("Starting an agent for {path}…"),
+                Target::NoProject => "Starting an agent…".to_owned(),
+            });
             return;
         }
         let host = match &self.settings.project_host {
@@ -328,8 +356,7 @@ impl Workspace {
         // Reopen a failed background launch only on request, never resubmit it.
         let retry = self.project_launch.take();
         let browser = Browser {
-            listings: HashMap::new(),
-            selected: retry.as_ref().map(|d| d.project.clone()),
+            selected: retry.as_ref().map(|d| d.target.clone()),
             host: retry.as_ref().map(|d| d.host).or(host),
             agent: retry.as_ref().map_or(Agent::Codex, |d| d.agent),
             menu: None,
@@ -341,46 +368,57 @@ impl Workspace {
                 (
                     "Search",
                     "Find a project, agent or branch",
-                    retry.as_ref().map_or("", |d| d.project.as_str()),
+                    retry.as_ref().map_or("", |d| d.target.session()),
                 ),
                 (
                     "New task",
-                    "Start a new task…",
+                    "Add a task (optional)",
                     retry.as_ref().map_or("", |d| d.task.as_str()),
                 ),
             ],
         );
-        self.read_projects();
+        self.read_projects(true);
     }
 
-    fn read_projects(&mut self) -> bool {
+    // Fetch once when the action becomes available, then refresh on each
+    // open. Keep a usable list on screen while that same server replies.
+    fn read_projects(&mut self, refresh: bool) -> bool {
         let mut changed = false;
         for index in 0..self.hosts.len() {
-            let h = &self.hosts[index];
-            let id = h.id;
-            let epoch = h.model.connection_epoch;
-            let offered = available(&h.model);
-            let b = self.browser_mut().unwrap();
-            if !offered {
-                changed |= b.listings.remove(&id).is_some();
+            let host = &mut self.hosts[index];
+            let epoch = host.model.connection_epoch;
+            if !available(&host.model) {
+                changed |= host.projects.take().is_some();
                 continue;
             }
-            if let Some((known, listing)) = b.listings.get_mut(&id)
+            if let Some((known, listing)) = &mut host.projects
                 && *known == epoch
             {
-                if let Listing::Loading(rx) = listing
-                    && let Some(reply) = result(rx)
-                {
-                    *listing = match reply {
-                        Ok(c) => Listing::Ready(c),
-                        Err(e) => Listing::Failed(e),
-                    };
-                    changed = true;
+                if let Listing::Loading(rx) | Listing::Ready(_, Some(rx)) = listing {
+                    if let Some(reply) = result(rx) {
+                        match (listing, reply) {
+                            (slot, Ok(c)) => *slot = Listing::Ready(c, None),
+                            // A failed refresh doesn't invalidate this connection's
+                            // last successful list. Start still checks the checkout.
+                            (Listing::Ready(_, pending), Err(_)) => *pending = None,
+                            (slot, Err(e)) => *slot = Listing::Failed(e),
+                        }
+                        changed = true;
+                    }
+                    continue;
                 }
-                continue;
+                if !refresh {
+                    continue;
+                }
             }
             let (reply, rx) = flume::bounded(1);
-            b.listings.insert(id, (epoch, Listing::Loading(rx)));
+            let listing = match host.projects.take() {
+                Some((known, Listing::Ready(c, _))) if known == epoch => {
+                    Listing::Ready(c, Some(rx))
+                }
+                _ => Listing::Loading(rx),
+            };
+            host.projects = Some((epoch, listing));
             self.send(
                 index,
                 HostCommand::Project {
@@ -394,18 +432,18 @@ impl Workspace {
     }
 
     pub fn poll_projects(&mut self, tx: &mut rune::Tx) -> bool {
+        let changed = self.read_projects(false);
         let open = self.browser().is_some();
-        let changed = open && self.read_projects();
         let Some(Launch {
             state: LaunchState::Starting { epoch, receive },
             host,
             ..
         }) = self.project_launch.as_ref()
         else {
-            return changed;
+            return changed && open;
         };
         let Some(reply) = result(receive) else {
-            return changed;
+            return changed && open;
         };
         let host = self.host_index(*host).filter(|&i| {
             self.hosts[i].model.connected && self.hosts[i].model.connection_epoch == *epoch
@@ -418,10 +456,10 @@ impl Workspace {
                     self.select_window(i, tab.session_id, tab.window_id, tx);
                 } else {
                     let label = &self.settings.hosts[i].label;
-                    self.inform(format!(
-                        "Started an agent for {} on {label}.",
-                        launch.project
-                    ));
+                    self.inform(match launch.target {
+                        Target::Project(path) => format!("Started an agent for {path} on {label}."),
+                        Target::NoProject => format!("Started an agent on {label}."),
+                    });
                 }
                 if let Some(warning) = tab.warning {
                     self.warn(warning)
@@ -434,7 +472,7 @@ impl Workspace {
                 if open {
                     self.panel.as_mut().unwrap().error = Some(message);
                 } else {
-                    self.notify(format!("{} · {message}", launch.project));
+                    self.notify(format!("{} · {message}", launch.target.session()));
                     launch.state = LaunchState::Retry;
                     self.project_launch = Some(launch);
                 }
@@ -443,12 +481,12 @@ impl Workspace {
         true
     }
 
-    fn pick_project(&mut self, path: String, tx: &mut rune::Tx) {
+    fn pick_project(&mut self, target: Target, tx: &mut rune::Tx) {
         let Some(b) = self.browser_mut() else { return };
         b.menu = None;
-        b.selected = Some(path.clone());
+        tx.scroll_into_view(format!("project:{}", target.session()));
+        b.selected = Some(target);
         self.panel.as_mut().unwrap().error = None;
-        tx.scroll_into_view(format!("project:{path}"));
         tx.instant();
     }
 
@@ -460,7 +498,7 @@ impl Workspace {
             pins.push(path.clone());
         }
         self.save();
-        self.pick_project(path, tx);
+        self.pick_project(Target::Project(path), tx);
     }
 
     // A delayed server reply may add a higher-ranked project. Once someone has
@@ -468,14 +506,14 @@ impl Workspace {
     fn composing_project(&mut self) {
         let Some(b) = self.browser() else { return };
         if b.selected.is_none() {
-            let path = b.projects(self).into_iter().next().map(|p| p.path);
-            self.browser_mut().unwrap().selected = path;
+            let target = self.project_rows().into_iter().next().map(|p| p.target);
+            self.browser_mut().unwrap().selected = target;
         }
     }
 
     fn start_project(&mut self) {
         let Some(b) = self.browser() else { return };
-        let rows = b.projects(self);
+        let rows = self.project_rows();
         let Some(p) = b.selected(&rows) else { return };
         let Ok(Some(index)) = b.destination(self, Some(p)) else {
             return;
@@ -486,7 +524,7 @@ impl Workspace {
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
         let (reply, receive) = flume::bounded(1);
         self.project_launch = Some(Launch {
-            project: p.path.clone(),
+            target: p.target.clone(),
             host,
             agent,
             task: task.clone(),
@@ -498,7 +536,7 @@ impl Workspace {
             HostCommand::Project {
                 epoch,
                 request: Box::new(Request::Start {
-                    project: p.path.clone(),
+                    target: p.target.clone(),
                     agent,
                     task,
                     reply,

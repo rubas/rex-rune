@@ -1215,7 +1215,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         panel()
             .py(10.)
             .child(body)
-            .child(super::projects::button(s)),
+            .child(super::projects::button(s, width)),
     )
 }
 

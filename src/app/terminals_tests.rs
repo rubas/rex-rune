@@ -202,6 +202,26 @@ fn a_row_never_takes_the_servers_default_window_name() {
 }
 
 #[test]
+fn running_omits_the_program_spinner_but_preserves_personal_labels_and_other_states() {
+    let (mut ws, _rx) = fixture();
+    let block = "s-0-0";
+    let label = "⠋ Check search";
+    report(&mut ws, 0, block, title(label));
+    let row = |ws: &Workspace| find(&ws.terminals(0, Instant::now()), "s", 0).name.clone();
+    assert_eq!(row(&ws), label);
+    report(&mut ws, 0, block, status(ProgramState::Working, None));
+    for frame in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".chars() {
+        report(&mut ws, 0, block, title(&format!("{frame} Check search")));
+        assert_eq!(row(&ws), "Check search");
+    }
+    report(&mut ws, 0, block, title("⠏"));
+    assert_eq!(row(&ws), "⠏");
+    report(&mut ws, 0, block, title(label));
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[0].label = Some(label.into());
+    assert_eq!(row(&ws), label);
+}
+
+#[test]
 fn a_finish_out_of_sight_is_unseen_until_its_tab_is_in_front() {
     let (mut ws, _rx) = fixture();
     let state =
@@ -900,7 +920,7 @@ fn a_chevron_folds_helpers_but_an_alert_keeps_its_own_row() {
     let close = format!("terminal-close:{child}");
     assert!(
         !has(&rt, &close),
-        "a tap on the machine name must select the tab"
+        "a tap on the machine icon must select the tab"
     );
     let r = super::pane_verb_tests::rect(&rt, &format!("terminal-name:{child}"));
     rt.pointer_move(r[0] + 4., r[1] + 4.);
@@ -1503,10 +1523,18 @@ fn long_titles_keep_the_machine_column_and_check_centered() {
     let name = rect(&format!("terminal-name:1:{window}"));
     let host = rect(&format!("terminal-machine:1:{window}"));
     let short = rect(&format!("terminal-machine:0:{}", window_id("s", 0)));
-    assert!(
-        host[2] > short[2],
-        "a longer label gets more room: {host:?}, {short:?}"
+    assert_eq!(
+        host[2], short[2],
+        "host names must not take space from titles"
     );
+    assert!(host[2] <= 20.);
+    let key = format!("terminal:1:other:{window}");
+    let tab = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&key))
+        .unwrap();
+    assert!(tab.label.unwrap().contains("build-server"));
     assert!((mark[1] + mark[3] * 0.5 - name[1] - name[3] * 0.5).abs() < 0.5);
     assert!(
         name[0] + name[2] <= mark[0] && mark[0] + mark[2] <= host[0],

@@ -3,7 +3,7 @@ use super::*;
 use crate::app::tests::pane_verb_tests::{Camera, studio};
 use rex_rune::connection::{
     keymap::Snapshot,
-    projects::{self, Agent, Catalog, Request},
+    projects::{self, Agent, Catalog, Request, Target},
 };
 use rexrs::api::client::{InspectResponseAction, KeymapResponse};
 
@@ -85,6 +85,7 @@ fn reply(rx: &flume::Receiver<HostCommand>) {
             .map(String::from)
             .collect(),
             agents: vec![Agent::Codex, Agent::Claude, Agent::Agy],
+            without_project: true,
         }))
         .unwrap();
 }
@@ -106,8 +107,54 @@ fn ready(rt: &mut Runtime<Workspace>, rx: &[flume::Receiver<HostCommand>]) {
     settle(rt);
 }
 
+// The list may arrive before or after the shortcut. Neither the other
+// server nor a refresh should block Enter on a ready destination.
 #[test]
-fn project_search_resumes_the_exact_window_on_its_host() {
+fn enter_opens_an_empty_agent_without_waiting_for_unrelated_servers() {
+    for warm in [true, false] {
+        let (ws, rx) = projects();
+        let mut rt = runtime_at(ws, (800., 600.));
+        rt.update(|s, tx| {
+            s.poll_projects(tx);
+        });
+        if !warm {
+            rt.update(|s, _| s.open_projects());
+        }
+        reply(&rx[1]);
+        rt.update(|s, tx| {
+            s.poll_projects(tx);
+        });
+        if warm {
+            rt.update(|s, _| s.open_projects());
+        }
+        settle(&mut rt);
+        rt.ime(rune::Ime::Commit("editor".into()));
+        settle(&mut rt);
+        assert!(has(&rt, "project:team/editor"));
+        assert!(!keys(&rt, "agent:").is_empty());
+        if warm {
+            let Request::List(refresh) = request(&rx[1]) else {
+                panic!()
+            };
+            refresh.send(Err("Refresh failed".into())).unwrap();
+            rt.update(|s, tx| {
+                s.poll_projects(tx);
+            });
+            settle(&mut rt);
+            assert!(has(&rt, "project:team/editor"));
+        }
+        press(&mut rt, Key::Enter);
+        let Request::Start { target, task, .. } = request(&rx[1]) else {
+            panic!("Enter must start the highlighted project on its chosen host")
+        };
+        assert_eq!(target, Target::Project("team/editor".into()));
+        assert!(task.is_empty());
+        reply(&rx[0]);
+    }
+}
+
+#[test]
+fn clicking_a_search_result_resumes_the_exact_window_on_its_host() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (800., 600.));
     ready(&mut rt, &rx);
@@ -119,7 +166,8 @@ fn project_search_resumes_the_exact_window_on_its_host() {
     rt.ime(rune::Ime::Commit("sidebar-spacing".into()));
     settle(&mut rt);
     assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
-    press(&mut rt, Key::Enter);
+    let first = &keys(&rt, "agent:")[0];
+    click(&mut rt, first);
     assert!(rt.state.panel.is_none());
     assert_eq!(rt.state.active, 1);
     let destination = rx[1].try_iter().find_map(|cmd| match cmd {
@@ -161,7 +209,7 @@ fn new_task_prefers_the_configured_host_and_preserves_the_text_on_failure() {
     press(&mut rt, Key::Enter);
     press(&mut rt, Key::Enter);
     let Request::Start {
-        project,
+        target: Target::Project(project),
         agent,
         task: prompt,
         reply,
@@ -186,27 +234,45 @@ fn new_task_prefers_the_configured_host_and_preserves_the_text_on_failure() {
     assert_eq!(panel.inputs[1].text, task);
 }
 
-/// The selected checkout must not follow row zero while a second host loads.
+/// The selection must not follow row zero while a second host loads.
 #[test]
 fn catalog_order_never_redirects_a_task_or_replays_a_launch() {
-    for first in 0..2 {
-        for reconnect in [true, false] {
+    for (first, general) in [(0, false), (1, false), (0, true), (1, true)] {
+        for (warm, reconnect) in [(true, true), (true, false), (false, true), (false, false)] {
             let (mut ws, rx) = projects();
             ws.settings.pinned_projects = vec!["team/search".into()];
-            ws.open_projects();
             let mut rt = runtime_at(ws, (800., 600.));
+            // A warm catalog must follow the same ordering rules as a cold one.
+            rt.update(|s, tx| {
+                s.poll_projects(tx);
+            });
+            if !warm {
+                rt.update(|s, _| s.open_projects());
+            }
             let Request::List(list) = request(&rx[first]) else {
                 panic!()
             };
             list.send(Ok(Catalog {
                 projects: vec!["team/editor".into()],
                 agents: vec![Agent::Codex],
+                without_project: true,
             }))
             .unwrap();
             rt.update(|s, tx| {
                 s.poll_projects(tx);
             });
+            if warm {
+                rt.update(|s, _| s.open_projects());
+            }
             settle(&mut rt);
+            let expected = if general {
+                press(&mut rt, Key::Up);
+                settle(&mut rt);
+                assert!(!has(&rt, "project-pin"));
+                Target::NoProject
+            } else {
+                Target::Project("team/editor".into())
+            };
             press(&mut rt, Key::Tab);
             assert!(
                 focused(&rt)
@@ -221,9 +287,16 @@ fn catalog_order_never_redirects_a_task_or_replays_a_launch() {
                 s.poll_projects(tx);
             });
             settle(&mut rt);
+            if warm {
+                reply(&rx[first]);
+                rt.update(|s, tx| {
+                    s.poll_projects(tx);
+                });
+                settle(&mut rt);
+            }
             press(&mut rt, Key::Enter);
             let Request::Start {
-                project,
+                target,
                 task,
                 reply,
                 ..
@@ -232,8 +305,8 @@ fn catalog_order_never_redirects_a_task_or_replays_a_launch() {
                 panic!()
             };
             assert_eq!(
-                project, "team/editor",
-                "first {first}, reconnect {reconnect}"
+                target, expected,
+                "first {first}, warm {warm}, reconnect {reconnect}"
             );
             assert_eq!(task, "Fix the cursor");
             if reconnect {
@@ -267,6 +340,49 @@ fn catalog_order_never_redirects_a_task_or_replays_a_launch() {
 }
 
 #[test]
+fn no_project_lists_agents_and_only_starts_on_a_server_that_offers_it() {
+    let (mut ws, rx) = projects();
+    ws.hosts[0].model.sessions[0].label = projects::NO_PROJECT.into();
+    ws.open_projects();
+    let mut rt = runtime_at(ws, (800., 600.));
+    for (i, queue) in rx.iter().enumerate() {
+        let Request::List(list) = request(queue) else {
+            panic!()
+        };
+        list.send(Ok(Catalog {
+            projects: Vec::new(),
+            agents: vec![Agent::Codex],
+            without_project: i == 0,
+        }))
+        .unwrap();
+    }
+    rt.update(|s, tx| {
+        s.poll_projects(tx);
+    });
+    settle(&mut rt);
+    assert_eq!(keys(&rt, "project:"), ["project:No project"]);
+    assert!(!keys(&rt, "agent:").is_empty());
+    assert!(has(&rt, "project-error"));
+    click(&mut rt, "project:No project");
+    assert!(focused(&rt).is_some_and(|id| id.contains("project-task")));
+    press(&mut rt, Key::Enter);
+    assert!(
+        rx.iter()
+            .flat_map(|q| q.try_iter())
+            .all(|cmd| !matches!(cmd, HostCommand::Project { .. }))
+    );
+    click(&mut rt, "project-host");
+    let host = format!("project-server:{}", rt.state.hosts[0].id.0);
+    click(&mut rt, &host);
+    click(&mut rt, "project-start");
+    let Request::Start { target, task, .. } = request(&rx[0]) else {
+        panic!()
+    };
+    assert_eq!(target, Target::NoProject);
+    assert!(task.is_empty());
+}
+
+#[test]
 fn a_disconnected_default_cannot_send_a_draft_to_another_host() {
     let (mut ws, rx) = projects();
     ws.hosts[1].model.connected = false;
@@ -290,7 +406,12 @@ fn a_disconnected_default_cannot_send_a_draft_to_another_host() {
     let choice = format!("project-server:{}", rt.state.hosts[0].id.0);
     click(&mut rt, &choice);
     click(&mut rt, "project-start");
-    let Request::Start { project, task, .. } = request(&rx[0]) else {
+    let Request::Start {
+        target: Target::Project(project),
+        task,
+        ..
+    } = request(&rx[0])
+    else {
         panic!()
     };
     assert_eq!(project, "team/editor");
@@ -316,7 +437,11 @@ fn duplicate_names_keep_their_owner_when_pinned_and_started() {
     click(&mut rt, "project:studio/tools");
     assert!(keys(&rt, "agent:").is_empty());
     click(&mut rt, "project-start");
-    let Request::Start { project, .. } = request(&rx[1]) else {
+    let Request::Start {
+        target: Target::Project(project),
+        ..
+    } = request(&rx[1])
+    else {
         panic!()
     };
     assert_eq!(project, "studio/tools");
@@ -428,7 +553,12 @@ fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_f
             });
             settle(&mut rt);
             click(&mut rt, "project-start");
-            let Request::Start { project, task, .. } = request(&rx[1]) else {
+            let Request::Start {
+                target: Target::Project(project),
+                task,
+                ..
+            } = request(&rx[1])
+            else {
                 panic!()
             };
             assert_eq!(project, "team/search");

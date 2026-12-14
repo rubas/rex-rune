@@ -364,10 +364,12 @@ opens their terminals, and a failed read is retried after 1, 5 and then every 30
 seconds. **Top** keeps tabs in the toolbar.
 
 **Tab position → By state** opens the sidebar and lists every terminal of every
-connected machine by what it needs: **Needs you**, **Done**, **Idle**, **Paused**,
+connected machine by what it needs: **Needs you**, **Ready**,
 **Running** and **Background**, each left out when empty. Running and Background
 start folded and still show the terminal on screen; the sections you fold or open
 are saved. A brief gap between jobs keeps a terminal in Running for two seconds.
+The icon on the right identifies the machine. Hover for its name. In Running,
+the list hides a program's leading dot spinner so the title stays still.
 A tab's menu moves it to the machine's background session and back, and
 **Highlight in the sidebar** in its rename form marks its row. **Find a terminal**
 (`session.switch`, Ctrl K or Cmd K) matches a terminal's
@@ -376,10 +378,21 @@ shows.
 
 **Open project** at the bottom of By state searches connected servers that offer
 the `project_agent` action. Ctrl Shift O (Cmd Shift O on macOS) opens it in any
-layout. Search by project, branch or agent title. Enter resumes the first open
-agent shown. If there are none, Enter starts one. Tab moves to the new task
-field, where Enter starts a new agent. Ctrl Enter (Cmd Enter on macOS) starts
-a new agent directly from search.
+layout. Search by project, branch or agent title. Press Enter to open a fresh
+agent in the selected project, even if another agent is already there. You can
+give it a task once it opens or press Tab to add one before you start.
+To resume an existing agent, click its title or press Shift Tab from search,
+choose the agent with the arrow keys and press Enter.
+
+The client asks each connected server for its project list when it offers
+the action. Opening the browser refreshes each list over a short-lived
+connection so typing and launches can continue. If a refresh fails, you
+can keep using the last list until that server disconnects.
+
+If a server offers **No project**, click it below the project list or
+press Up from the first project with an empty search. Press Enter to start.
+New agents start in the server's work directory without creating a checkout
+or branch. You can resume them from the same list.
 
 Set `project_host` in `workspace.json` to a saved host label to choose the
 default for new agents. When unset, it follows the active host. A server
