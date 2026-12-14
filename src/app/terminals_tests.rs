@@ -897,7 +897,31 @@ fn a_chevron_folds_helpers_but_an_alert_keeps_its_own_row() {
         element_text(&rt, &format!("terminal-origin:{child}")),
         element_text(&rt, &format!("terminal-name:{parent}"))
     );
-    assert!(has(&rt, &format!("terminal-close:{child}")));
+    let close = format!("terminal-close:{child}");
+    assert!(
+        !has(&rt, &close),
+        "a tap on the machine name must select the tab"
+    );
+    let r = super::pane_verb_tests::rect(&rt, &format!("terminal-name:{child}"));
+    rt.pointer_move(r[0] + 4., r[1] + 4.);
+    settle(&mut rt);
+    assert!(has(&rt, &close));
+    rt.window_focus(false);
+    settle(&mut rt);
+    rt.window_focus(true);
+    settle(&mut rt);
+    // Rune sends pointer_leave on blur. The first move inside the same row restores it.
+    assert!(!has(&rt, &close));
+    rt.pointer_move(r[0] + 5., r[1] + 4.);
+    settle(&mut rt);
+    assert!(has(&rt, &close));
+    rt.pointer_move(700., 500.);
+    settle(&mut rt);
+    assert!(!has(&rt, &close));
+    // A sibling pane can supply an opener without creating a child tab.
+    rt.update(|ws, _| report(ws, 0, "other-0-1", fact("opener", "other-0-0", 7)));
+    settle(&mut rt);
+    assert!(!has(&rt, &format!("terminal-origin:{parent}")));
     assert!(!has(&rt, &format!("terminal-helpers:{parent}")));
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
@@ -1594,6 +1618,32 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
             );
         }
     }
+    rt.update(|s, tx| {
+        super::super::terminal_list::modifiers(
+            s,
+            rune::Mods {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+            tx,
+        )
+    });
+    settle(&mut rt);
+    assert!(numbers(&rt).is_empty());
+    rt.update(|s, tx| {
+        s.local_keymap = Default::default();
+        super::super::terminal_list::modifiers(
+            s,
+            rune::Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+            tx,
+        );
+    });
+    settle(&mut rt);
+    assert!(rt.state.show_terminal_keys && numbers(&rt).is_empty());
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

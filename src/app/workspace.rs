@@ -263,6 +263,8 @@ pub struct Workspace {
     pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
     /// The shortcut modifier temporarily replaces machine names with jump keys.
     pub show_terminal_keys: bool,
+    /// Only the helper under the pointer mounts a close button.
+    pub hovered_helper: Option<(HostId, String)>,
     /// The agents whose helpers the person listed under them in the list by state.
     pub helpers_open: std::collections::HashSet<(HostId, String)>,
     /// Tabs this client moved to another session, with the session they left, until another
@@ -537,6 +539,7 @@ impl Workspace {
             running_hold_ends: None,
             screen_terminal: None,
             show_terminal_keys: false,
+            hovered_helper: None,
             helpers_open: Default::default(),
             moving_tabs: HashMap::new(),
             activity_epochs: HashMap::new(),
