@@ -1,7 +1,11 @@
 //! Window-local visit history and sidebar-order navigation, adapted from joegoldin.
 //! Stable host ids keep removed hosts from retargeting a visit to another server.
 use super::{
+    activity::waiting_block,
+    notify::NoteTarget,
     terminal_list::Row,
+    terminal_search::PendingFind,
+    terminals::Listed,
     workspace::{HostId, Workspace},
 };
 use rex_rune::connection::HostCommand;
@@ -551,9 +555,13 @@ impl Workspace {
             || if direction < 0 { tabs.len() - 1 } else { 0 },
             |index| (index as isize + direction).rem_euclid(tabs.len() as isize) as usize,
         );
-        let visit = tabs[next].clone();
-        // Same-session focus remains immediate. Crossing sessions/hosts settles for
-        // 150 ms so key repeat never attaches every session passed along the way.
+        self.step_to(tabs[next].clone(), tx);
+    }
+
+    /// Go to `visit` as a key that steps through tabs does. Same-session focus remains
+    /// immediate. Crossing sessions/hosts settles for 150 ms so key repeat never attaches
+    /// every session passed along the way.
+    fn step_to(&mut self, visit: Visit, tx: &mut Tx) {
         let defer = self
             .navigation
             .pending
@@ -563,6 +571,66 @@ impl Workspace {
             || self.model().selected.as_ref() != Some(&visit.session);
         let origin = self.navigation.origin();
         self.begin_navigation(visit, origin, defer, TIMEOUT, tx);
+    }
+
+    /// `client.tab.next_waiting`: show the next terminal whose agent waits for the person
+    /// ([`Terminal::waiting`](super::terminals::Terminal::waiting)), in the list by state's
+    /// order across connected hosts, wrapping, or the first from anywhere else, and focus its
+    /// waiting pane. A repeat while switching goes on from where the last one is going.
+    /// Nothing happens while none waits.
+    pub fn next_waiting(&mut self, tx: &mut Tx) {
+        self.observe_navigation();
+        let waiting: Vec<(Row, String)> = self
+            .terminals_by_state(Instant::now())
+            .into_iter()
+            .flat_map(|(_, rows)| rows)
+            .filter(|l| l.terminal.waiting())
+            .filter_map(|Listed { host, terminal: t }| {
+                let model = &self.hosts[host].model;
+                let window = model
+                    .views
+                    .get(&t.session)?
+                    .windows
+                    .iter()
+                    .find(|w| w.window_id.as_deref() == Some(t.window.as_str()))?;
+                let block = waiting_block(model, window)?;
+                let row = Row {
+                    host: self.hosts[host].id,
+                    session: t.session,
+                    window: t.window,
+                };
+                Some((row, block))
+            })
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let current = match &self.navigation.pending {
+            Some(p) => Row::aimed(&p.visit),
+            None => self.row_on_screen(),
+        };
+        let at = current.as_ref().and_then(|c| {
+            waiting
+                .iter()
+                .position(|(r, _)| r.host == c.host && r.window == c.window)
+        });
+        let (row, block) = waiting[at.map_or(0, |i| (i + 1) % waiting.len())].clone();
+        if current.as_ref() != Some(&row) {
+            self.step_to(
+                Visit {
+                    host: row.host,
+                    session: row.session.clone(),
+                    window: Some(row.window.clone()),
+                },
+                tx,
+            );
+        }
+        let tab = NoteTarget {
+            host: row.host,
+            session: row.session,
+            window: Some(row.window),
+        };
+        self.pending_find = Some(PendingFind::new(tab, block, None));
     }
 }
 

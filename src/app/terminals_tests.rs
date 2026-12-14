@@ -3623,6 +3623,217 @@ fn a_matching_line_opens_no_find_bar_once_the_person_went_elsewhere() {
     assert_eq!(focus_requests(&rx), Vec::<Value>::new());
 }
 
+/// Both hosts by state, where two agents wait for an answer: host 1's first "other" tab asks
+/// for a permission in its split's back pane, and host 0's first "third" tab asks a question.
+/// Host 0's failed tests also need the person, but wait for no answer.
+fn two_waiting() -> (Workspace, Vec<flume::Receiver<HostCommand>>, rune::Tx) {
+    let (mut ws, rx, base) = by_state();
+    let mut tx = rune::Tx::default();
+    record(
+        &mut ws,
+        1,
+        "other-0-0",
+        (ProgramState::Blocked, "Allow the edit?"),
+        base,
+        120,
+    );
+    for (h, block, kind) in [
+        (1, "other-0-0", BlockedKind::Permission),
+        (0, "third-0-0", BlockedKind::Question),
+    ] {
+        let records = ws.hosts[h].model.activity.get_mut(block).unwrap();
+        records.values_mut().for_each(|r| r.kind = Some(kind));
+        ws.track_activity(h);
+    }
+    for h in 0..2 {
+        *ws.hosts[h].connection.model.lock().unwrap() = ws.hosts[h].model.clone();
+        ws.sync(h, &mut tx);
+    }
+    (ws, rx, tx)
+}
+
+/// What the client asked host `h` for since the last look: the tabs it went to and the panes
+/// it focused. It never types into a terminal.
+fn asked_of(rx: &flume::Receiver<HostCommand>) -> (Vec<(String, String)>, Vec<Value>) {
+    let (mut tabs, mut panes) = (Vec::new(), Vec::new());
+    for command in rx.try_iter() {
+        match command {
+            HostCommand::Navigate {
+                session,
+                window: Some(window),
+                ..
+            } => tabs.push((session, window)),
+            HostCommand::Request { method, payload } if method == "session.focus_block" => {
+                panes.push(payload["block_id"].clone())
+            }
+            HostCommand::Terminal { .. } => panic!("no input"),
+            _ => {}
+        }
+    }
+    (tabs, panes)
+}
+
+/// The tab a navigation is on its way to.
+fn heading_to(ws: &Workspace) -> Option<(crate::app::workspace::HostId, String)> {
+    let visit = &ws.navigation.pending.as_ref()?.visit;
+    Some((visit.host, visit.window.clone()?))
+}
+
+#[test]
+fn next_waiting_agent_goes_through_every_host_in_the_lists_order_to_the_waiting_pane() {
+    let (ws, rx, _tx) = two_waiting();
+    let (h0, h1) = (ws.hosts[0].id, ws.hosts[1].id);
+    let waiting: Vec<_> = ws
+        .terminals_by_state(Instant::now())
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .filter(|l| l.terminal.waiting())
+        .map(|l| (l.host, l.terminal.window))
+        .collect();
+    assert_eq!(
+        waiting,
+        [(1, window_id("other", 0)), (0, window_id("third", 0))],
+        "Needs you's order, without the failed tests"
+    );
+    let mut rt = runtime(ws);
+    rt.frame(1. / 60.);
+    // From a terminal outside the list: its first, on host 1. Repeats while it settles go on
+    // from there, and wrap.
+    ctrl_shift(&mut rt, 'j');
+    assert_eq!(heading_to(&rt.state), Some((h1, window_id("other", 0))));
+    ctrl_shift(&mut rt, 'j');
+    assert_eq!(heading_to(&rt.state), Some((h0, window_id("third", 0))));
+    ctrl_shift(&mut rt, 'j');
+    assert_eq!(heading_to(&rt.state), Some((h1, window_id("other", 0))));
+    assert_eq!(asked_of(&rx[0]), (vec![], vec![]));
+    assert_eq!(asked_of(&rx[1]), (vec![], vec![]), "settling");
+    // Only where the keys stopped is asked for.
+    rt.update(|s, tx| {
+        s.poll_navigation(Instant::now() + Duration::from_millis(200), tx);
+    });
+    let (tabs, panes) = asked_of(&rx[1]);
+    assert_eq!(tabs, [("other".to_owned(), window_id("other", 0))]);
+    assert!(panes.is_empty() && asked_of(&rx[0]) == (vec![], vec![]));
+    let arrived = Delivery::Arrived {
+        id: rt.state.navigation.pending.as_ref().unwrap().id,
+        session: "other".into(),
+        window: window_id("other", 0),
+    };
+    rt.update(|s, tx| deliver(s, 1, arrived, false, tx));
+    assert_eq!(rt.state.active, 1);
+    // On screen, its pane in front is done: the waiting pane behind it takes the focus, once.
+    rt.update(|s, tx| {
+        assert!(!s.poll_pending_find(Instant::now(), tx));
+        assert!(!s.poll_pending_find(Instant::now(), tx));
+    });
+    assert_eq!(asked_of(&rx[1]), (vec![], vec![json!("other-0-0")]));
+    rt.update(|s, tx| {
+        let shared = s.hosts[1].connection.model.clone();
+        let mut m = shared.lock().unwrap();
+        m.views.get_mut("other").unwrap().windows[0].focused_block_id = Some("other-0-0".into());
+        drop(m);
+        s.sync(1, tx);
+        assert!(s.poll_pending_find(Instant::now(), tx));
+        assert!(s.pending_find.is_none());
+    });
+    // From there, the next: back on host 0, whose one pane already has the focus.
+    ctrl_shift(&mut rt, 'j');
+    assert_eq!(heading_to(&rt.state), Some((h0, window_id("third", 0))));
+    rt.update(|s, tx| {
+        s.poll_navigation(Instant::now() + Duration::from_millis(200), tx);
+    });
+    let (tabs, _) = asked_of(&rx[0]);
+    assert_eq!(tabs, [("third".to_owned(), window_id("third", 0))]);
+    let arrived = Delivery::Arrived {
+        id: rt.state.navigation.pending.as_ref().unwrap().id,
+        session: "third".into(),
+        window: window_id("third", 0),
+    };
+    rt.update(|s, tx| {
+        deliver(s, 0, arrived, false, tx);
+        assert!(s.poll_pending_find(Instant::now(), tx));
+    });
+    assert_eq!(rt.state.active, 0);
+    assert_eq!(asked_of(&rx[0]), (vec![], vec![]));
+    assert!(rt.state.pending_find.is_none());
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn next_waiting_agent_passes_over_what_waits_for_no_answer() {
+    let (mut ws, rx, mut tx) = two_waiting();
+    let press = |ws: &mut Workspace, tx: &mut rune::Tx| {
+        assert!(crate::app::actions::run(
+            ws,
+            crate::app::actions::NEXT_WAITING,
+            &Value::Null,
+            tx
+        ));
+    };
+    // A bell, a failed run, a finish, a run or a pause is not an agent waiting; nor is a muted
+    // one, or one on a host that went offline.
+    let rung = (ws.hosts[1].id, window_id("s", 1));
+    ws.unseen_bells.insert(rung.clone());
+    ws.hosts[1].model.connected = false;
+    let third = crate::app::tabs::TabTarget {
+        host: 0,
+        session: "third".into(),
+        window: window_id("third", 0),
+        name: String::new(),
+    };
+    ws.set_tab_muted(&third, true);
+    let listed = ws.terminals_by_state(Instant::now());
+    assert_eq!(listed[0].0, Section::NeedsYou);
+    assert!(
+        listed
+            .iter()
+            .flat_map(|(_, r)| r)
+            .all(|l| !l.terminal.waiting())
+    );
+    press(&mut ws, &mut tx);
+    assert!(ws.navigation.pending.is_none() && ws.pending_find.is_none());
+    assert_eq!(asked_of(&rx[0]), (vec![], vec![]));
+    // A bell under Needs you is still not an agent waiting.
+    ws.hosts[1].model.connected = true;
+    let bell = ws
+        .terminals_by_state(Instant::now())
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .find(|l| (ws.hosts[l.host].id, l.terminal.window.clone()) == rung)
+        .unwrap();
+    assert_eq!(
+        (bell.terminal.section, bell.terminal.waiting()),
+        (Section::NeedsYou, false)
+    );
+    // The one left waiting, when on screen, keeps the screen.
+    ws.hosts[1].model.connected = false;
+    ws.set_tab_muted(&third, false);
+    press(&mut ws, &mut tx);
+    assert_eq!(
+        heading_to(&ws),
+        Some((ws.hosts[0].id, window_id("third", 0)))
+    );
+    ws.navigation.cancel();
+    ws.pending_find = None;
+    {
+        let m = &mut ws.hosts[0].model;
+        m.selected = Some("third".into());
+        m.views.get_mut("third").unwrap().active_window_id = Some(window_id("third", 0));
+        m.settle_tabs();
+    }
+    assert_eq!(
+        ws.row_on_screen().map(|r| r.window),
+        Some(window_id("third", 0))
+    );
+    press(&mut ws, &mut tx);
+    assert!(ws.navigation.pending.is_none());
+    assert!(
+        ws.pending_find.is_some(),
+        "its waiting pane takes the focus"
+    );
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
 /// The list's rows as it shows them: each section, then its rows' hosts and windows.
 fn listed_rows(ws: &Workspace) -> Vec<(Section, Vec<(usize, String)>)> {
     ws.terminals_by_state(Instant::now())

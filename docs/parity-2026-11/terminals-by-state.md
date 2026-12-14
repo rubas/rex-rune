@@ -112,6 +112,14 @@ machine it says No terminals open, with one action, New terminal, on the machine
   may have begun earlier".
 - **Ctrl Tab keeps the host and session order** in By state, as the list reorders itself
   while you step. It does step into the tabs of collapsed hosts, which this list shows.
+- **Ctrl Shift J goes to the next agent that waits** (`client.tab.next_waiting`, local
+  only, in every Tab position). It takes Needs you's order across connected hosts, but only
+  the terminals whose program is blocked on a question, a permission or a sign-in: errors,
+  bells and failed progress reports there wait for no answer, and muted terminals show no
+  activity. From a terminal outside that list it goes to the first, and it wraps. It steps
+  as Ctrl Tab does, so a repeat while it settles goes on from where the last one is going,
+  and once the terminal is on screen its waiting pane takes the focus, as a matching line in
+  Find a terminal does. It types nothing.
 - **Needs you holds errors too.** The five sections have no Error of their own, so failed
   runs and failed progress reports wait with the questions. The toolbar chip and the
   Activity list keep their narrower Needs you, so the chip can say "1 needs you" over a
@@ -270,6 +278,11 @@ In every palette a soft title sits between its details and an `INK` title.
   rows; `layout_drop_tests.rs`: the session made once with
   only its label for two queued moves, then both transfers, only on the captured epoch and
   API 22. The event-order property test runs with a background session on one host.
+- Next waiting agent: `next_waiting_agent_goes_through_every_host_in_the_lists_order_to_the_waiting_pane`
+  (Ctrl Shift J on two hosts: the first from outside the list, repeats while it settles, the
+  wrap, one navigation where the keys stop, the back pane of a split focused once, no input)
+  and `next_waiting_agent_passes_over_what_waits_for_no_answer` (errors, bells, muted and
+  offline terminals, nothing when none waits, and the terminal on screen kept).
 - Highlights: `a_highlighted_terminal_stands_out_where_it_is` (a double-click opens the rename
   form, its switch highlights on Save, nothing moves, numbers stay, what waits stays in Needs
   you, only highlighted rows and the row on screen have a fill, a relaunch keeps them,

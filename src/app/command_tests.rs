@@ -36,6 +36,7 @@ const IDS: &[&str] = &[
     "tab.previous",
     "tab.next_global",
     "tab.previous_global",
+    "tab.next_waiting",
     "focus_history.tab",
     "tab.highlight",
     "tab.mute",
