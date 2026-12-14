@@ -13,6 +13,8 @@ pub const HIGHLIGHT_TAB: &str = "client.tab.highlight";
 pub const OPEN_URL: &str = "client.url.open";
 pub const NEXT_GLOBAL: &str = "client.tab.next_global";
 pub const PREVIOUS_GLOBAL: &str = "client.tab.previous_global";
+/// Goes to the next terminal whose agent waits for the person, across connected hosts.
+pub const NEXT_WAITING: &str = "client.tab.next_waiting";
 pub const HISTORY_BACK: &str = "client.history.back";
 pub const HISTORY_FORWARD: &str = "client.history.forward";
 pub const FOCUS_HISTORY_REVERSE: &str = "client.focus_history.reverse";
@@ -50,6 +52,7 @@ enum Handler {
     PreviousTab,
     NextGlobal,
     PreviousGlobal,
+    NextWaiting,
     Back,
     Forward,
     FocusHistoryReverse,
@@ -145,6 +148,7 @@ specs! {
     "client.tab.previous" => PreviousTab,
     NEXT_GLOBAL => NextGlobal,
     PREVIOUS_GLOBAL => PreviousGlobal,
+    NEXT_WAITING => NextWaiting,
     HISTORY_BACK => Back,
     HISTORY_FORWARD => Forward,
     FOCUS_HISTORY_REVERSE => FocusHistoryReverse,
@@ -360,7 +364,7 @@ impl Spec {
             ZoomIn | ZoomOut | ZoomReset => Remote::Never(
                 "Only the person at this computer can change saved interface preferences.",
             ),
-            NextGlobal | PreviousGlobal | Back | Forward | GotoTerminal => {
+            NextGlobal | PreviousGlobal | NextWaiting | Back | Forward | GotoTerminal => {
                 Remote::Never("Use rex do session.select on the target host instead.")
             }
             FocusHistoryReverse => {
@@ -504,6 +508,7 @@ impl Spec {
                     | Handler::Scroll
                     | Handler::NextGlobal
                     | Handler::PreviousGlobal
+                    | Handler::NextWaiting
                     | Handler::FindNext
                     | Handler::FindPrevious
                     | Handler::FocusNextPane
@@ -528,6 +533,7 @@ impl Spec {
             Handler::PreviousTab => "Previous tab",
             Handler::NextGlobal => "Next tab across hosts",
             Handler::PreviousGlobal => "Previous tab across hosts",
+            Handler::NextWaiting => "Next waiting agent",
             Handler::Back => "Back in history",
             Handler::Forward => "Forward in history",
             Handler::FocusHistoryReverse => "Previous focus",
@@ -649,6 +655,7 @@ impl Spec {
             | Handler::PreviousTab
             | Handler::NextGlobal
             | Handler::PreviousGlobal
+            | Handler::NextWaiting
             | Handler::Back
             | Handler::Forward
             | Handler::FocusHistoryReverse
@@ -947,6 +954,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::PreviousTab => s.step_slot_tab(-1, tx),
         Handler::NextGlobal => s.cycle_tab(1, tx),
         Handler::PreviousGlobal => s.cycle_tab(-1, tx),
+        Handler::NextWaiting => s.next_waiting(tx),
         Handler::Back => s.navigate_history(-1, tx),
         Handler::Forward => s.navigate_history(1, tx),
         Handler::FocusHistoryReverse => {

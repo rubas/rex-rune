@@ -158,8 +158,8 @@ fn a_recorded_key_works_at_once_survives_a_restart_and_never_touches_shortcuts_j
     assert!(!has(&rt, "shortcut-save"), "nothing to save yet");
     assert!(status(&rt).contains("Backspace removes Ctrl Shift D;"));
 
-    ctrl_shift_key(&mut rt, 'j');
-    assert_eq!(typed(&rt), ["ctrl+shift+j"]);
+    ctrl_shift_key(&mut rt, 'o');
+    assert_eq!(typed(&rt), ["ctrl+shift+o"]);
     settle(&mut rt);
     let cap = rect(&rt, "shortcut-readout");
     let cancel = rect(&rt, "shortcut-cancel");
@@ -171,13 +171,13 @@ fn a_recorded_key_works_at_once_survives_a_restart_and_never_touches_shortcuts_j
     assert!(has(&rt, "shortcut-save"));
     // Nothing is in effect until it is saved.
     assert!(rt.state.settings.recorded_shortcuts.is_empty());
-    assert!(runs(&rt.state, &["ctrl+shift+j"]).is_none());
+    assert!(runs(&rt.state, &["ctrl+shift+o"]).is_none());
 
     press(&mut rt, Key::Enter);
     settle(&mut rt);
     assert!(rt.state.recorder.is_none());
     assert_eq!(
-        runs(&rt.state, &["ctrl+shift+j"]),
+        runs(&rt.state, &["ctrl+shift+o"]),
         Some(("pane.split".into(), json!({"direction": "right"})))
     );
     assert!(runs(&rt.state, &["ctrl+shift+d"]).is_none());
@@ -188,7 +188,7 @@ fn a_recorded_key_works_at_once_survives_a_restart_and_never_touches_shortcuts_j
     );
     let rows = rt.state.shortcut_rows();
     let split = row(&rows, "Split right");
-    assert_eq!(spelled(split), ["Ctrl Shift J"]);
+    assert_eq!(spelled(split), ["Ctrl Shift O"]);
     assert_eq!(
         split.notes,
         ["Recorded here", "Ctrl Shift D removed here"],
@@ -212,7 +212,7 @@ fn a_recorded_key_works_at_once_survives_a_restart_and_never_touches_shortcuts_j
         .collect();
     assert_eq!(layers, ["settings", RECORDED]);
     let recorded = &last.request.overrides[1];
-    assert_eq!(recorded.bindings[0].keys, ["ctrl+shift+j"]);
+    assert_eq!(recorded.bindings[0].keys, ["ctrl+shift+o"]);
     assert_eq!(recorded.removals[0].keys, ["ctrl+shift+d"]);
     assert_eq!(recorded.removals[0].action.as_deref(), Some("pane.split"));
 
@@ -223,7 +223,7 @@ fn a_recorded_key_works_at_once_survives_a_restart_and_never_touches_shortcuts_j
         rt.state.settings.recorded_shortcuts
     );
     assert_eq!(
-        runs(&again, &["ctrl+shift+j"]).map(|(action, _)| action),
+        runs(&again, &["ctrl+shift+o"]).map(|(action, _)| action),
         Some("pane.split".into())
     );
     assert!(runs(&again, &["ctrl+shift+d"]).is_none());
@@ -298,7 +298,7 @@ fn a_recorded_key_works_at_once_survives_a_restart_and_never_touches_shortcuts_j
         runs(&rt.state, &["ctrl+shift+d"]),
         Some(("pane.split".into(), json!({"direction": "right"})))
     );
-    assert!(runs(&rt.state, &["ctrl+shift+j"]).is_none());
+    assert!(runs(&rt.state, &["ctrl+shift+o"]).is_none());
     let saved: Value =
         serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap();
     assert!(saved.get("recorded_shortcuts").is_none());
@@ -312,7 +312,7 @@ fn the_recorded_key_runs_its_action_in_the_workspace_and_the_old_key_does_not() 
     let mut rt = open(ws);
     reach(&mut rt, "shortcut-key:pane.split:right:0");
     settle(&mut rt);
-    ctrl_shift_key(&mut rt, 'j');
+    ctrl_shift_key(&mut rt, 'o');
     click(&mut rt, "shortcut-save");
     settle(&mut rt);
     assert!(rt.state.recorder.is_none());
@@ -322,7 +322,7 @@ fn the_recorded_key_runs_its_action_in_the_workspace_and_the_old_key_does_not() 
 
     ctrl_shift_key(&mut rt, 'd');
     assert!(requests(&rx).is_empty(), "the old key is the terminal's");
-    ctrl_shift_key(&mut rt, 'j');
+    ctrl_shift_key(&mut rt, 'o');
     let sent = requests(&rx);
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "session.new_split");
@@ -330,7 +330,7 @@ fn the_recorded_key_runs_its_action_in_the_workspace_and_the_old_key_does_not() 
     assert_eq!(
         rt.state
             .shortcut_detail("pane.split", &json!({"direction": "right"})),
-        "Ctrl Shift J"
+        "Ctrl Shift O"
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
@@ -508,8 +508,8 @@ fn escape_cancel_and_a_press_elsewhere_leave_the_keymap_as_it_was() {
     for leave in leave {
         reach(&mut rt, "shortcut-key:pane.zoom:0");
         settle(&mut rt);
-        ctrl_shift_key(&mut rt, 'j');
-        assert_eq!(typed(&rt), ["ctrl+shift+j"]);
+        ctrl_shift_key(&mut rt, 'o');
+        assert_eq!(typed(&rt), ["ctrl+shift+o"]);
         leave(&mut rt);
         settle(&mut rt);
         assert!(rt.state.recorder.is_none());
@@ -576,7 +576,7 @@ fn remove_takes_a_key_off_its_action_and_recording_it_again_brings_the_default_b
     // rather than removed: the layer holds no trace of it.
     reach(&mut rt, "shortcut-key:client.tab.close:0");
     settle(&mut rt);
-    ctrl_shift_key(&mut rt, 'j');
+    ctrl_shift_key(&mut rt, 'o');
     press(&mut rt, Key::Enter);
     settle(&mut rt);
     assert_eq!(rt.state.settings.recorded_shortcuts.len(), 1);
@@ -660,7 +660,7 @@ fn a_key_an_input_method_is_composing_with_is_not_a_shortcut() {
             tx
         ));
     });
-    ctrl_shift_key(&mut rt, 'j');
+    ctrl_shift_key(&mut rt, 'o');
     assert!(typed(&rt).is_empty(), "the input method had the key");
     rt.update(|s, tx| {
         assert!(crate::app::input::on_ime(
@@ -669,8 +669,8 @@ fn a_key_an_input_method_is_composing_with_is_not_a_shortcut() {
             tx
         ));
     });
-    ctrl_shift_key(&mut rt, 'j');
-    assert_eq!(typed(&rt), ["ctrl+shift+j"]);
+    ctrl_shift_key(&mut rt, 'o');
+    assert_eq!(typed(&rt), ["ctrl+shift+o"]);
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -740,7 +740,7 @@ fn the_configuration_menu_copies_the_path_and_the_recordings_and_starts_empty() 
     // Export is a workspace.json fragment: removals keep their action and mode.
     reach(&mut rt, "shortcut-key:pane.split:right:0");
     settle(&mut rt);
-    ctrl_shift_key(&mut rt, 'j');
+    ctrl_shift_key(&mut rt, 'o');
     press(&mut rt, Key::Enter);
     settle(&mut rt);
     click(&mut rt, MENU);
@@ -752,7 +752,7 @@ fn the_configuration_menu_copies_the_path_and_the_recordings_and_starts_empty() 
         copied,
         json!({"recorded_shortcuts": [
             {"keys": ["ctrl+shift+d"], "action": "pane.split", "args": {"direction": "right"}, "remove": true},
-            {"keys": ["ctrl+shift+j"], "action": "pane.split", "args": {"direction": "right"}},
+            {"keys": ["ctrl+shift+o"], "action": "pane.split", "args": {"direction": "right"}},
         ]})
     );
     let parsed: rex_rune::settings::Settings = serde_json::from_value(copied).unwrap();
@@ -1237,13 +1237,13 @@ fn recorder_presses_repeats_releases_and_ime_never_leak_then_the_new_key_targets
     let mut rt = open(ws);
     reach(&mut rt, "shortcut-key:pane.split:right:0");
     let event = KeyEvent {
-        key: Key::Command('j'),
+        key: Key::Command('o'),
         mods: ctrl_shift_mods(),
     };
-    physical(&mut rt, Code::KeyJ, event.clone(), true, false);
-    physical(&mut rt, Code::KeyJ, event.clone(), true, true);
-    physical(&mut rt, Code::KeyJ, event.clone(), false, false);
-    assert_eq!(typed(&rt), ["ctrl+shift+j"]);
+    physical(&mut rt, Code::KeyO, event.clone(), true, false);
+    physical(&mut rt, Code::KeyO, event.clone(), true, true);
+    physical(&mut rt, Code::KeyO, event.clone(), false, false);
+    assert_eq!(typed(&rt), ["ctrl+shift+o"]);
     rt.update(|s, tx| {
         crate::app::input::on_ime(s, &rune::Ime::Preedit("に".into(), None, vec![]), tx);
         crate::app::input::on_ime(s, &rune::Ime::Commit("に".into()), tx);
@@ -1278,9 +1278,9 @@ fn recorder_presses_repeats_releases_and_ime_never_leak_then_the_new_key_targets
             Some("block:c".into());
     });
     let _ = requests(&host);
-    physical(&mut rt, Code::KeyJ, event.clone(), true, false);
-    physical(&mut rt, Code::KeyJ, event.clone(), true, true);
-    physical(&mut rt, Code::KeyJ, event, false, false);
+    physical(&mut rt, Code::KeyO, event.clone(), true, false);
+    physical(&mut rt, Code::KeyO, event.clone(), true, true);
+    physical(&mut rt, Code::KeyO, event, false, false);
     let calls = requests(&host);
     assert_eq!(calls.len(), 1, "a nonrepeating rebind runs once");
     assert_eq!(calls[0].2["cwd_from"], "block:c");
@@ -1362,7 +1362,7 @@ fn the_recorder_draws() {
         snap(&mut rt, "listening");
         press(&mut rt, Key::Text("a".into()));
         snap(&mut rt, "refused");
-        ctrl_shift_key(&mut rt, 'j');
+        ctrl_shift_key(&mut rt, 'o');
         snap(&mut rt, "typed");
         press(&mut rt, Key::Backspace);
         ctrl_key(&mut rt, 'k');

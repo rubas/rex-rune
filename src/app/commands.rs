@@ -707,6 +707,13 @@ impl Workspace {
                 "Previous tab across hosts",
                 actions::PREVIOUS_GLOBAL,
             ),
+            Command::action(
+                "tab.next_waiting",
+                G,
+                "Next waiting agent",
+                actions::NEXT_WAITING,
+            )
+            .keywords("needs you question approval permission blocked jump"),
             {
                 let blocked = self.focus_history_blocked();
                 let row = Command::new(

@@ -35,7 +35,7 @@ pub const GROUP: &str = "Matching lines";
 pub const ROW: f32 = 30.;
 /// What the list says while some terminals are still being read.
 pub const READING: &str = "Reading what the terminals show…";
-/// How long a find bar waits for the terminal a match opened to come on screen.
+/// How long a pane to focus waits for its terminal to come on screen.
 const FIND_WAIT: Duration = Duration::from_secs(10);
 
 /// A matching line, as its row draws it.
@@ -61,12 +61,33 @@ pub struct TextReads {
     asked: HashMap<HostId, (u64, HashSet<String>)>,
 }
 
-/// The find bar to open once the terminal a matching line opened is on screen.
+/// The pane to focus once the terminal a matching line or Next waiting agent opened is on
+/// screen, and the find bar to open there for a matching line.
 pub struct PendingFind {
-    target: TextTarget,
+    tab: NoteTarget,
+    block: String,
+    needle: Option<String>,
     /// The pane was asked to take focus in its tab.
     focus_asked: bool,
     deadline: Instant,
+}
+
+impl PendingFind {
+    /// Focus `block` of `tab` once it is on screen, and open its find bar on `needle` if any.
+    pub fn new(tab: NoteTarget, block: String, needle: Option<String>) -> Self {
+        Self {
+            tab,
+            block,
+            needle,
+            focus_asked: false,
+            deadline: Instant::now() + FIND_WAIT,
+        }
+    }
+
+    /// It already asked `block` of `tab` to take the focus, and opens no find bar.
+    pub fn asked_focus(&self, tab: &NoteTarget, block: &str) -> bool {
+        self.focus_asked && self.needle.is_none() && &self.tab == tab && self.block == block
+    }
 }
 
 /// What a search found in each text it read, for the search typed last.
@@ -240,21 +261,21 @@ impl Workspace {
     /// Enter on a matching line: its terminal, then its find bar on the search.
     pub(super) fn show_text_match(&mut self, target: TextTarget, tx: &mut Tx) {
         self.choose_activity(target.tab.clone(), tx);
-        self.pending_find = Some(PendingFind {
-            target,
-            focus_asked: false,
-            deadline: Instant::now() + FIND_WAIT,
-        });
+        self.pending_find = Some(PendingFind::new(
+            target.tab,
+            target.block,
+            Some(target.needle),
+        ));
     }
 
-    /// Open the find bar a matching line asked for once its terminal is on screen: its pane
-    /// takes the focus, and its find bar the search, at the newest match. A move elsewhere
-    /// first, or the deadline, drops it.
+    /// Focus the pane a matching line or Next waiting agent asked for once its terminal is on
+    /// screen, and for a matching line open its find bar on the search, at the newest match. A
+    /// move elsewhere first, or the deadline, drops it.
     pub fn poll_pending_find(&mut self, now: Instant, tx: &mut Tx) -> bool {
         let Some(pending) = &self.pending_find else {
             return false;
         };
-        let tab = &pending.target.tab;
+        let tab = &pending.tab;
         let ours = |row: &Row| row.host == tab.host && Some(&row.window) == tab.window.as_ref();
         let arrived = match &self.navigation.pending {
             Some(on_the_way) => Row::aimed(&on_the_way.visit).filter(ours).map(|_| false),
@@ -269,29 +290,32 @@ impl Workspace {
         if !arrived {
             return false;
         }
-        let target = pending.target.clone();
-        if self.model().focused() != Some(target.block.as_str()) {
+        let (host, block) = (tab.host, pending.block.clone());
+        if self.model().focused() != Some(block.as_str()) {
             if !pending.focus_asked {
-                self.request("session.focus_block", json!({"block_id": target.block}));
+                self.request("session.focus_block", json!({"block_id": block}));
                 if let Some(pending) = &mut self.pending_find {
                     pending.focus_asked = true;
                 }
             }
             return false;
         }
-        let key = (target.tab.host, target.block.clone());
-        let Some(term) = self.terminals.get_mut(&key) else {
+        let Some(needle) = pending.needle.clone() else {
+            self.pending_find = None;
+            return true;
+        };
+        let Some(term) = self.terminals.get_mut(&(host, block)) else {
             return false;
         };
         self.pending_find = None;
         term.clear_local_echo();
-        let mut edit = TextEdit::new(target.needle.as_str());
+        let mut edit = TextEdit::new(needle.as_str());
         edit.focused = true;
         term.search = Some(edit);
         // A search already open on this text keeps the match it is on: start it over, so it
         // selects the newest, the line the row showed.
         term.send(Command::Search(String::new()));
-        term.send(Command::Search(target.needle));
+        term.send(Command::Search(needle));
         true
     }
 }
