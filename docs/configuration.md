@@ -383,10 +383,10 @@ agent shown. If there are none, Enter starts one. Tab moves to the new task
 field, where Enter starts a new agent. Ctrl Enter (Cmd Enter on macOS) starts
 a new agent directly from search.
 
-If a server offers **No project**, select it below the project list or press
-Up from the first result. New agents start in the server's work directory
-without creating a checkout or branch. Existing agents in that session can
-be resumed just like those in a project.
+If a server offers **No project**, click it below the project list to type
+a task. With the search empty, press Up from the first project to select it.
+New agents start in the server's work directory without creating a checkout
+or branch. You can resume them from the same list.
 
 Set `project_host` in `workspace.json` to a saved host label to choose the
 default for new agents. When unset, it follows the active host. A server

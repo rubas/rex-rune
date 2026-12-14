@@ -274,7 +274,7 @@ fn project_list(s: &Workspace, b: &Browser, rows: &[Project], width: f32) -> El 
                     .px(8.)
                     .pt(6.)
                     .gap(6.)
-                    .child(el().h(1.).fill(border_subtle()))
+                    .child(el().h(1.).fill(rgb(list_inks().line)))
                     .child(item),
             );
         } else {
@@ -584,9 +584,7 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>) -> El {
     } else if let Some(p) = p.filter(|p| !p.tasks.is_empty()) {
         tasks(p, panel.inputs[0].focused && s.project_launch.is_none())
     } else {
-        let message = if p.is_some_and(|p| p.target == Target::NoProject) {
-            "Start in ~/Work"
-        } else if p.is_some() {
+        let message = if p.is_some() {
             "No open agents"
         } else if b.loading() {
             "Loading projects…"
