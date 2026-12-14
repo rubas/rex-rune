@@ -2550,8 +2550,8 @@ fn lone_slot_tabs_keep_their_host_and_actions_with_pins_and_sidebar_rows() {
 #[test]
 fn only_the_changed_slot_reveals_its_tab_after_resize_or_reorder() {
     let (mut ws, _rx) = two_hosts(true, (1280., 720.));
-    for index in 0..2 {
-        ws.hosts[index].model.views.insert(
+    for (index, machine) in ws.hosts.iter_mut().enumerate() {
+        machine.model.views.insert(
             format!("s{index}"),
             super::workspaces_tests::view_of(
                 &[
@@ -2938,8 +2938,8 @@ fn four_slots_keep_their_controls_beside_a_wide_sidebar_at_minimum_size() {
     let (mut ws, _rx) = two_hosts(true, (640., 480.));
     ws.sidebar.set_open(true);
     ws.sidebar.drag_to(360.);
-    for index in 0..2 {
-        ws.hosts[index].model.views.insert(
+    for (index, machine) in ws.hosts.iter_mut().enumerate() {
+        machine.model.views.insert(
             format!("s{index}"),
             super::workspaces_tests::view_of(&["w", "another"], index),
         );
@@ -3350,8 +3350,8 @@ fn lone_tab_reserves_the_full_status_before_optional_glyphs_and_duplicate_names(
             PaneDensity::Comfortable
         };
         ws.sidebar.set_open(false);
-        for host in 0..2 {
-            let model = &mut ws.hosts[host].model;
+        for (host, machine) in ws.hosts.iter_mut().enumerate() {
+            let model = &mut machine.model;
             model.sessions[0].label = "Example session with a long label".into();
             model.views.get_mut(&format!("s{host}")).unwrap().windows[0].label =
                 Some(model.sessions[0].label.clone());
