@@ -145,6 +145,17 @@ fn new_task_prefers_the_configured_host_and_preserves_the_text_on_failure() {
         "{:?}",
         focused(&rt)
     );
+    press(&mut rt, Key::Tab);
+    assert!(focused(&rt).unwrap().ends_with("/project-host"));
+    press(&mut rt, Key::Enter);
+    let current = format!("project-server:{}", rt.state.hosts[1].id.0);
+    assert!(
+        focused(&rt).unwrap().ends_with(&current),
+        "{:?} should keep {current}",
+        focused(&rt)
+    );
+    press(&mut rt, Key::Enter);
+    click(&mut rt, "project-task");
     let task = "A fix for 'quoted' text";
     rt.ime(rune::Ime::Commit(task.into()));
     press(&mut rt, Key::Enter);
@@ -362,4 +373,47 @@ fn shift_tab_and_arrows_reach_the_other_agent_without_starting_a_task() {
             .flat_map(|r| r.try_iter())
             .all(|cmd| !matches!(cmd, HostCommand::Project { .. }))
     );
+}
+
+#[test]
+fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_finishes() {
+    for success in [true, false] {
+        let (ws, rx) = projects();
+        let mut rt = runtime_at(ws, (800., 600.));
+        ready(&mut rt, &rx);
+        click(&mut rt, "project-start");
+        let Request::Start { reply, .. } = request(&rx[1]) else {
+            panic!()
+        };
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.panel.is_none());
+        click(&mut rt, "open-project");
+        assert!(rt.state.panel.is_none(), "a launch is still in progress");
+        let outcome = if success {
+            Ok(projects::Opened {
+                session_id: "new".into(),
+                window_id: "tab".into(),
+                warning: Some("Check the lock".into()),
+            })
+        } else {
+            Err("Fetch failed".into())
+        };
+        reply.send(outcome).unwrap();
+        rt.update(|s, tx| {
+            assert!(s.poll_projects(tx));
+        });
+        assert_eq!(rt.state.active, 0);
+        let message = if success {
+            "Check the lock"
+        } else {
+            "Fetch failed"
+        };
+        assert!(rt.state.notices.iter().any(|n| n.text == message));
+        assert!(rx.iter().flat_map(|q| q.try_iter()).all(|cmd| !matches!(
+            cmd,
+            HostCommand::Navigate { .. } | HostCommand::Project { .. }
+        )));
+        click(&mut rt, "open-project");
+        assert!(rt.state.panel.is_some());
+    }
 }

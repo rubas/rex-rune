@@ -36,8 +36,8 @@ enum Menu {
     Agent,
 }
 
-#[derive(Clone, Debug)]
-struct Launch {
+pub struct Launch {
+    project: String,
     host: HostId,
     epoch: u64,
     receive: flume::Receiver<Reply<Opened>>,
@@ -50,7 +50,6 @@ pub struct Browser {
     host: Option<HostId>,
     agent: Agent,
     menu: Option<Menu>,
-    launch: Option<Launch>,
 }
 
 struct Task {
@@ -108,7 +107,9 @@ impl Browser {
                 "{label} does not offer projects. Choose another server."
             ));
         };
-        if *epoch != host.model.connection_epoch || self.launch.is_some() || !available(&host.model)
+        if *epoch != host.model.connection_epoch
+            || s.project_launch.is_some()
+            || !available(&host.model)
         {
             return Ok(None);
         }
@@ -304,6 +305,10 @@ impl Workspace {
     }
 
     pub fn open_projects(&mut self) {
+        if let Some(launch) = &self.project_launch {
+            self.notify(format!("Starting an agent for {}…", launch.project));
+            return;
+        }
         let host = match &self.settings.project_host {
             Some(label) => self.settings.hosts.iter().position(|h| &h.label == label),
             None => Some(self.active),
@@ -315,7 +320,6 @@ impl Workspace {
             host,
             agent: Agent::Codex,
             menu: None,
-            launch: None,
         };
         self.open_panel(
             PanelKind::Projects(Box::new(browser)),
@@ -369,33 +373,43 @@ impl Workspace {
     }
 
     pub fn poll_projects(&mut self, tx: &mut rune::Tx) -> bool {
-        if self.browser().is_none() {
-            return false;
-        }
-        let changed = self.read_projects();
-        let Some(launch) = self.browser().unwrap().launch.as_ref() else {
+        let open = self.browser().is_some();
+        let changed = open && self.read_projects();
+        let Some(launch) = self.project_launch.as_ref() else {
             return changed;
         };
         let Some(reply) = result(&launch.receive) else {
             return changed;
         };
+        let launch = self.project_launch.take().unwrap();
         let host = self.host_index(launch.host).filter(|&i| {
             self.hosts[i].model.connected && self.hosts[i].model.connection_epoch == launch.epoch
         });
         match (host, reply) {
             (Some(i), Ok(tab)) => {
-                self.close_panel(tx);
-                self.select_window(i, tab.session_id, tab.window_id, tx);
+                if open {
+                    self.close_panel(tx);
+                    self.select_window(i, tab.session_id, tab.window_id, tx);
+                } else {
+                    let label = &self.settings.hosts[i].label;
+                    self.notify(format!(
+                        "Started an agent for {} on {label}.",
+                        launch.project
+                    ));
+                }
                 if let Some(warning) = tab.warning {
                     self.notify(warning)
                 }
             }
             (_, reply) => {
-                self.browser_mut().unwrap().launch = None;
-                self.panel.as_mut().unwrap().error =
-                    Some(reply.err().unwrap_or_else(|| {
-                        "The server reconnected. Check its open agents.".into()
-                    }));
+                let message = reply
+                    .err()
+                    .unwrap_or_else(|| "The server reconnected. Check its open agents.".into());
+                if open {
+                    self.panel.as_mut().unwrap().error = Some(message);
+                } else {
+                    self.notify(message);
+                }
             }
         }
         true
@@ -443,7 +457,8 @@ impl Workspace {
         let agent = b.agent;
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
         let (reply, receive) = flume::bounded(1);
-        self.browser_mut().unwrap().launch = Some(Launch {
+        self.project_launch = Some(Launch {
+            project: p.path.clone(),
             host,
             epoch,
             receive,

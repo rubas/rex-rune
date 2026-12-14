@@ -82,7 +82,7 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.alt {
-        if tx.key_repeat() || b.launch.is_some() || b.menu.is_some() {
+        if tx.key_repeat() || s.project_launch.is_some() || b.menu.is_some() {
             return true;
         }
         if task || keys::primary(ev.mods) {
@@ -145,7 +145,7 @@ fn field(s: &Workspace, i: usize) -> El {
         .height(38.)
         .plain()
         .width(None)
-        .read_only(s.browser().unwrap().launch.is_some())
+        .read_only(s.project_launch.is_some())
         .on_edit(move |s: &mut Workspace| s.edit_input(i))
         .on_key(key);
     if i == 0 {
@@ -356,7 +356,15 @@ fn menu_button(id: &'static str, label: &str, menu: Menu) -> El {
         if let Some(b) = s.browser_mut() {
             b.menu = (b.menu != Some(menu)).then_some(menu);
             if b.menu.is_some() && tx.focus_visible() {
-                tx.focus("project-options", true);
+                let current = match menu {
+                    Menu::Host => b.host.map(|id| format!("project-server:{}", id.0)),
+                    Menu::Agent => b
+                        .host
+                        .and_then(|host| b.catalog(host))
+                        .filter(|c| c.agents.contains(&b.agent))
+                        .map(|_| format!("project-agent:{}", agent_name(b.agent))),
+                };
+                tx.focus(current.unwrap_or_else(|| "project-options".into()), true);
             }
         }
     })
@@ -537,7 +545,7 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>) -> El {
     col = col.child(if let Some(menu) = b.menu {
         choices(s, b, menu, p)
     } else if let Some(p) = p.filter(|p| !p.tasks.is_empty()) {
-        tasks(p, panel.inputs[0].focused && b.launch.is_none())
+        tasks(p, panel.inputs[0].focused && s.project_launch.is_none())
     } else {
         let message = if p.is_some() {
             "No open agents"
@@ -555,7 +563,7 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>) -> El {
             .child(caption(message))
     });
     let destination = b.destination(s, p);
-    let busy = b.launch.is_some();
+    let busy = s.project_launch.is_some();
     let enabled = matches!(destination, Ok(Some(_)));
     let reason = destination.err();
     if let Some(error) = panel.error.as_ref().or(reason.as_ref()) {
@@ -637,7 +645,8 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
     let height = (viewport[1] - 36.).min(480.);
     let left = (width * 0.35).round();
     let header = row()
-        .px(12.)
+        .pl(7.)
+        .pr(12.)
         .gap(8.)
         .h(54.)
         .center_y()
@@ -664,7 +673,7 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
                 .continuous_corners()
                 .child(header)
                 .child(el().h(1.).fill(border_subtle()))
-                .child(if b.launch.is_some() {
+                .child(if s.project_launch.is_some() {
                     body.inert()
                 } else {
                     body
