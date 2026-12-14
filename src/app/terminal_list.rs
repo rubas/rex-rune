@@ -366,30 +366,29 @@ fn terminal_row(
             .color(rgb(meta))
             .group_color(rgb(lit))
     };
-    let helper = (s.hosts[host].id, t.window.clone());
-    if t.facts.opener.is_some()
-        && !s.show_terminal_keys
-        && s.hovered_helper.as_ref() == Some(&helper)
-    {
-        let (session, window) = (t.session.clone(), t.window.clone());
-        tail = tail.opacity(0.);
-        line = line.child(
-            el().key(format!("terminal-close:{id}"))
-                .pin(None, Some(0.), Some(EDGE - 5.), None)
-                .size(ROW, ROW)
-                .center()
-                .cursor(Cursor::Pointer)
-                .role("button")
-                .label("Close helper")
-                .help("Close helper")
-                .preserve_focus_on_press(true)
-                .on_press(move |s: &mut Workspace, tx: &mut Tx| {
-                    close_tab(s, host, &session, &window, tx)
-                })
-                .child(glyph(&CLOSE, 16., rgb(lit))),
-        );
-    }
     if t.facts.opener.is_some() {
+        let (session, window) = (t.session.clone(), t.window.clone());
+        let helper = (s.hosts[host].id, window.clone());
+        let close = rune::TxHandler::new(move |s: &mut Workspace, tx| {
+            close_tab(s, host, &session, &window, tx)
+        });
+        line = line.a11y_action_handler("close-helper", "Close helper", close.clone());
+        if !s.show_terminal_keys && s.hovered_helper.as_ref() == Some(&helper) {
+            tail = tail.opacity(0.);
+            line = line.child(
+                el().key(format!("terminal-close:{id}"))
+                    .pin(None, Some(0.), Some(EDGE - 5.), None)
+                    .size(ROW, ROW)
+                    .center()
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .label("Close helper")
+                    .help("Close helper")
+                    .preserve_focus_on_press(true)
+                    .on_press(close)
+                    .child(glyph(&CLOSE, 16., rgb(lit))),
+            );
+        }
         line = line.on_hover_change(move |s: &mut Workspace, inside, _| {
             if inside {
                 s.hovered_helper = Some(helper.clone());

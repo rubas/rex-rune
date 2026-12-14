@@ -1261,7 +1261,6 @@ impl Workspace {
             self.reload_shortcuts();
         } else {
             self.show_terminal_keys = false;
-            self.hovered_helper = None;
             self.bindings.consumed.clear();
             self.forwarded.clear();
             self.held_option = OptionSides::NEITHER;

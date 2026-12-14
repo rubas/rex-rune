@@ -904,6 +904,15 @@ fn a_chevron_folds_helpers_but_an_alert_keeps_its_own_row() {
     rt.pointer_move(r[0] + 4., r[1] + 4.);
     settle(&mut rt);
     assert!(has(&rt, &close));
+    rt.window_focus(false);
+    settle(&mut rt);
+    rt.window_focus(true);
+    settle(&mut rt);
+    // Rune sends pointer_leave on blur. The first move inside the same row restores it.
+    assert!(!has(&rt, &close));
+    rt.pointer_move(r[0] + 5., r[1] + 4.);
+    settle(&mut rt);
+    assert!(has(&rt, &close));
     rt.pointer_move(700., 500.);
     settle(&mut rt);
     assert!(!has(&rt, &close));
