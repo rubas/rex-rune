@@ -734,6 +734,45 @@ async fn prompt_offer_during_initial_bootstrap_is_accepted_when_spawned_enabled(
     server.await.unwrap();
 }
 
+// The server processes actions in order on one socket. A background
+// refresh must not hold up the user's next command or reset their connection.
+#[tokio::test]
+async fn project_catalog_does_not_block_the_controls_or_disconnect_them_on_failure() {
+    let (listener, host) = fixture().await;
+    let (mut ws, boot) = boot_req(&listener, 21).await;
+    boot_empty(&mut ws, &boot).await;
+    let epoch = until(&host, |m| m.connected.then_some(m.connection_epoch)).await;
+    let (send, receive) = flume::bounded(1);
+    command(
+        &host,
+        HostCommand::Project {
+            epoch,
+            request: Box::new(projects::Request::List(send)),
+        },
+    );
+    let mut list = timeout(WAIT, accept(&listener, "rex.control.v1"))
+        .await
+        .unwrap();
+    welcome(&mut list, 21).await;
+    let request = next(&mut list, "client.action").await;
+    assert_eq!(request["payload"]["args"], json!({"op":"list"}));
+    barrier(&host);
+    pass_barrier(&mut ws).await;
+    drop(list);
+    assert!(
+        timeout(WAIT, receive.recv_async())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    barrier(&host);
+    pass_barrier(&mut ws).await;
+    assert_eq!(host.model.lock().unwrap().connection_epoch, epoch);
+    drop(host);
+    close(&mut ws).await;
+}
+
 #[tokio::test]
 async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_sending_more() {
     let (listener, host) = fixture().await;

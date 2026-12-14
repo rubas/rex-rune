@@ -81,6 +81,28 @@ pub enum Request {
     },
 }
 
+// Rex orders actions on a socket. Use a short-lived discovery client on
+// the existing endpoint so scanning the server cannot stall typing or Start.
+pub(super) async fn read_catalog(
+    endpoint: &str,
+    shared: &Shared,
+    reply: flume::Sender<Reply<Catalog>>,
+) {
+    let request = Request::List(reply);
+    let read = async {
+        let socket = crate::transport::socket(endpoint, "/api/control", "rex.control.v1").await?;
+        let mut client =
+            crate::transport::discovery_from_socket(socket, "Rex Rune (projects)").await?;
+        let response = client.call(request.action()).await?;
+        Ok::<_, anyhow::Error>(response.result.unwrap_or_default())
+    };
+    let result = match tokio::time::timeout(super::actions::TIMEOUT, read).await {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(_) => Err("Loading projects timed out.".into()),
+    };
+    request.finish(shared, result);
+}
+
 impl Request {
     fn args(&self) -> Value {
         match self {

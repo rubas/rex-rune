@@ -396,10 +396,13 @@ impl Workspace {
             {
                 if let Listing::Loading(rx) | Listing::Ready(_, Some(rx)) = listing {
                     if let Some(reply) = result(rx) {
-                        *listing = match reply {
-                            Ok(c) => Listing::Ready(c, None),
-                            Err(e) => Listing::Failed(e),
-                        };
+                        match (listing, reply) {
+                            (slot, Ok(c)) => *slot = Listing::Ready(c, None),
+                            // A failed refresh doesn't invalidate this connection's
+                            // last successful list. Start still checks the checkout.
+                            (Listing::Ready(_, pending), Err(_)) => *pending = None,
+                            (slot, Err(e)) => *slot = Listing::Failed(e),
+                        }
                         changed = true;
                     }
                     continue;

@@ -385,11 +385,12 @@ To resume an existing agent, click its title or press Shift Tab from search,
 choose the agent with the arrow keys and press Enter.
 
 The client asks each connected server for its project list when it offers
-the action. Opening the browser refreshes the lists in the background.
-A slow server doesn't hold up a launch on another server.
+the action. Opening the browser refreshes each list over a short-lived
+connection so typing and launches can continue. If a refresh fails, you
+can keep using the last list until that server disconnects.
 
-If a server offers **No project**, click it below the project list to type
-a task. With the search empty, press Up from the first project to select it.
+If a server offers **No project**, click it below the project list or
+press Up from the first project with an empty search. Press Enter to start.
 New agents start in the server's work directory without creating a checkout
 or branch. You can resume them from the same list.
 

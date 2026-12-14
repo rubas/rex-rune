@@ -132,14 +132,23 @@ fn enter_opens_an_empty_agent_without_waiting_for_unrelated_servers() {
         settle(&mut rt);
         assert!(has(&rt, "project:team/editor"));
         assert!(!keys(&rt, "agent:").is_empty());
-        let refresh = warm.then(|| request(&rx[1]));
+        if warm {
+            let Request::List(refresh) = request(&rx[1]) else {
+                panic!()
+            };
+            refresh.send(Err("Refresh failed".into())).unwrap();
+            rt.update(|s, tx| {
+                s.poll_projects(tx);
+            });
+            settle(&mut rt);
+            assert!(has(&rt, "project:team/editor"));
+        }
         press(&mut rt, Key::Enter);
         let Request::Start { target, task, .. } = request(&rx[1]) else {
             panic!("Enter must start the highlighted project on its chosen host")
         };
         assert_eq!(target, Target::Project("team/editor".into()));
         assert!(task.is_empty());
-        assert_eq!(matches!(refresh, Some(Request::List(_))), warm);
         reply(&rx[0]);
     }
 }
