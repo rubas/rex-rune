@@ -345,7 +345,7 @@ impl Workspace {
                 ),
                 (
                     "New task",
-                    "What should the new agent do?",
+                    "Start a new task…",
                     retry.as_ref().map_or("", |d| d.task.as_str()),
                 ),
             ],

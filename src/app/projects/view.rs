@@ -2,13 +2,8 @@
 //! to the new-task field; a click on an existing agent never moves it.
 use super::*;
 use crate::app::{
-    dialogs, input,
-    keycaps::keycap,
-    panel::Intent,
-    platform::keys,
-    settings_kit::on_return,
-    theme::*,
-    widgets::{Pill, glyph, pill},
+    dialogs, input, keycaps::keycap, panel::Intent, platform::keys, settings_kit::on_return,
+    theme::*, widgets::glyph,
 };
 use rune::{Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::TextInput;
@@ -578,17 +573,26 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>) -> El {
                 .wrap(),
         );
     }
-    let start = pill(
+    let start = control(
         "project-start",
         if busy { "Starting…" } else { "New agent" },
-        Pill::Primary,
-        32.,
         |s, _| s.start_project(),
     )
-    .help(format!("New agent · {} Enter", keys::primary_name()));
+    .size(32., 32.)
+    .center()
+    .radius(16.)
+    .fill(rgb(accent()))
+    .focus_ring(2., 2., rgb(palette().focus_border))
+    .help(format!("Start agent · {} Enter", keys::primary_name()))
+    .child(glyph(
+        if busy { &PROJECT_CLOCK } else { &PROJECT_SEND },
+        20.,
+        rgb(on_accent()),
+    ));
     let actions = row()
-        .px(6.)
-        .pb(6.)
+        .pl(6.)
+        .pr(9.)
+        .pb(8.)
         .gap(2.)
         .center_y()
         .child(menu_button("project-host", host_name, Menu::Host))
@@ -599,15 +603,6 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>) -> El {
                 .map(|_| menu_button("project-tool", agent_name(b.agent), Menu::Agent)),
         )
         .child(el().grow(1.))
-        .children(
-            (enabled
-                && b.menu.is_none()
-                && (panel.inputs[1].focused
-                    || (panel.inputs[0].focused
-                        && p.is_some_and(|p| p.tasks.is_empty())
-                        && !b.loading())))
-            .then(|| keycap("Enter", false).mr(6.)),
-        )
         .child(if enabled {
             start
         } else {
@@ -620,20 +615,7 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>) -> El {
         .radius(9.)
         .continuous_corners()
         .focus_within_ring(1.5, -1.5, rgb(palette().focus_border))
-        .child(
-            row()
-                .h(48.)
-                .pl(7.)
-                .pr(12.)
-                .center_y()
-                .child(field(s, 1))
-                .children(
-                    (panel.inputs[0].focused
-                        && panel.inputs[1].text.is_empty()
-                        && b.menu.is_none())
-                    .then(|| keycap("Tab", false).help("Write a new task")),
-                ),
-        )
+        .child(row().h(46.).px(7.).center_y().child(field(s, 1)))
         .child(actions);
     col.child(composer)
 }

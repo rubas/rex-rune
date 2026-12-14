@@ -913,6 +913,11 @@ icon!(
     r#"path d="M10 5.5V10l3.25 2""#
 );
 icon!(
+    PROJECT_SEND,
+    "rex-project-send",
+    r#"path d="M10 16V4m-5.25 5.25L10 4l5.25 5.25""#
+);
+icon!(
     PROJECT_PIN,
     "rex-project-pin",
     r#"path d="m12 3 5 5-3.4.9-3.3 3.4.3 3.1-6-6 3.1.3 3.4-3.3zM7.5 12.5 3 17""#
