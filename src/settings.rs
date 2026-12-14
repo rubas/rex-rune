@@ -387,6 +387,12 @@ pub struct Settings {
     /// predates it still finds its tabs in the sidebar. Read through [`Settings::tab_position`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tabs_by_state: bool,
+    /// Saved host label to offer for new agents. A choice in the browser lasts one launch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_host: Option<String>,
+    /// Repository paths relative to the project root, shared across hosts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned_projects: Vec<String>,
     /// Folded sections still show the active terminal.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_you_folded: bool,
@@ -563,6 +569,8 @@ impl Default for Settings {
             interface: interface::InterfaceConfig::default(),
             vertical_tabs: false,
             tabs_by_state: false,
+            project_host: None,
+            pinned_projects: Vec::new(),
             needs_you_folded: false,
             ready_folded: false,
             running_folded: false,
@@ -867,8 +875,11 @@ type Identity = fn(&Value) -> Option<Value>;
 
 /// Lists merged item by item: `hosts` by endpoint, so another window's consent changes stay,
 /// `muted_tabs` and `highlighted_tabs` by endpoint and window, and `pinned_tabs` by their
-/// full target.
-const KEYED_LISTS: [(&str, Identity); 5] = [
+/// full target. Project pins use the same owner/repository path across all hosts.
+const KEYED_LISTS: [(&str, Identity); 6] = [
+    ("pinned_projects", |path| {
+        path.is_string().then(|| path.clone())
+    }),
     ("hosts", |host| {
         host.get("endpoint").filter(|e| e.is_string()).cloned()
     }),
@@ -2579,6 +2590,32 @@ mod tests {
         let saved = Settings::load(&path).unwrap();
         let endpoints: Vec<_> = saved.hosts.iter().map(|h| h.endpoint.as_str()).collect();
         assert_eq!(endpoints, [local.as_str(), E2]);
+    }
+
+    #[test]
+    fn project_pins_merge_between_windows_without_losing_the_other_owner() {
+        for swap in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("workspace.json");
+            let initial = Settings {
+                project_host: Some("studio".into()),
+                pinned_projects: vec!["team/editor".into()],
+                ..two_hosts()
+            };
+            initial.save(&path).unwrap();
+            let mut a = Settings::load(&path).unwrap();
+            let mut b = Settings::load(&path).unwrap();
+            a.pinned_projects.clear();
+            b.pinned_projects.push("tools/editor".into());
+            if swap {
+                std::mem::swap(&mut a, &mut b)
+            }
+            a.save_merged(&path).unwrap();
+            b.save_merged(&path).unwrap();
+            let saved = Settings::load(&path).unwrap();
+            assert_eq!(saved.pinned_projects, ["tools/editor"]);
+            assert_eq!(saved.project_host.as_deref(), Some("studio"));
+        }
     }
 
     #[test]

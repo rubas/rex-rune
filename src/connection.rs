@@ -31,6 +31,7 @@ mod input;
 pub mod ports;
 mod prefetch;
 mod program_resume;
+pub mod projects;
 pub mod quiet_close;
 mod report_seq;
 pub mod server_info;
@@ -1098,6 +1099,10 @@ pub enum ActionWindow {
 }
 
 pub enum HostCommand {
+    Project {
+        epoch: u64,
+        request: Box<projects::Request>,
+    },
     Close {
         kind: HumanClose,
         payload: Value,
@@ -3972,6 +3977,10 @@ async fn run_host(
                             state.text_reads.stop(shared);
                             continue;
                         }
+                        if let HostCommand::Project { epoch, request } = command {
+                            projects::send(&mut control, shared, epoch, *request).await?;
+                            continue;
+                        }
                         if let HostCommand::ListDir(request) = command {
                             directory_reads.start(&mut control, shared, *request).await?;
                             continue;
@@ -4204,6 +4213,10 @@ async fn run_host(
                             );
                         });
                     }
+                }
+                HostCommand::Project {request,..}=>{
+                    request.finish(Err("The server disconnected before it received the request.".into()));
+                    shared.wake.notify();
                 }
                 HostCommand::ListDir(request) => {
                     directory::finish(shared, &request, Err(directory::Failure::Disconnected))
@@ -5303,7 +5316,8 @@ async fn handle_command(
                 }
             }
         }
-        HostCommand::ListDir(_)
+        HostCommand::Project { .. }
+        | HostCommand::ListDir(_)
         | HostCommand::CheckEmptySession { .. }
         | HostCommand::Visibility(_)
         | HostCommand::VisibleWindows(_)
