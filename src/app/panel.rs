@@ -506,6 +506,7 @@ pub enum PanelKind {
     Activity,
     /// The list by state's find field: its terminals, filtered by the search field.
     Terminals,
+    Projects(Box<super::projects::Browser>),
     Ports(super::ports::Target),
     ProgramResume(super::program_resume::Target),
     Hosts(String),

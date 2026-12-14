@@ -1224,6 +1224,21 @@ fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
             "Retry connection",
             Intent::Retry,
         )
+    } else if s.by_state() && s.hosts.iter().any(|h| super::projects::available(&h.model)) {
+        let (title, detail) = if s.terminals_by_state(std::time::Instant::now()).is_empty() {
+            ("No open agents", "Choose a project to start a task.")
+        } else {
+            (
+                "Choose an agent",
+                "Select an agent in the sidebar or open a project.",
+            )
+        };
+        (
+            title,
+            detail.to_owned(),
+            "Open project",
+            Intent::ClientAction(super::projects::ACTION, serde_json::Value::Null),
+        )
     } else if s.by_state() {
         // The list by state never shows a session, so neither does this: with terminals on
         // some machine it asks for one, and with none it offers one here. An empty session

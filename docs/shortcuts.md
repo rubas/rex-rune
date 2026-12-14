@@ -24,6 +24,7 @@ program so it can handle its own selection.
 | --- | --- | --- |
 | Ctrl K | Search sessions across saved hosts; where the sidebar lists terminals by state, search terminals | `session.switch` |
 | Ctrl 1 to 9 | Where the sidebar lists terminals by state, go to the terminal with that number | `client.terminal.goto`, `{"index":1}` to `{"index":9}` |
+| Ctrl Shift O | Open a project or resume an agent across servers | `client.project.open` |
 | Ctrl Shift P | Search commands, sessions and current-session tabs | `client.palette.toggle` |
 | Ctrl Shift N / T | New session on the active host / new tab | `session.new` / `client.tab.new` |
 | Ctrl Shift D / Ctrl Alt D | Split right / down (left, up and best fit have no default key) | `pane.split`, `{"direction":"right"}` / `{"direction":"down"}` |

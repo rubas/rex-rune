@@ -1210,7 +1210,13 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     } else {
         body = body.child(list);
     }
-    frame(s, panel().py(10.).child(body))
+    frame(
+        s,
+        panel()
+            .py(10.)
+            .child(body)
+            .child(super::projects::button(s)),
+    )
 }
 
 /// The sidebar's resize edge, in the gutter beside it.

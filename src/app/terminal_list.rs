@@ -335,12 +335,19 @@ fn terminal_row(
                 .child(glyph(&CLOSE, 16., rgb(lit))),
         );
     }
+    // Keep the title still when the jump hint replaces a longer host name.
+    let tail_font = mono(11.).lh(16.);
+    let host_width = rune::text::measure(machine, &[], tail_font, None)
+        .0
+        .ceil()
+        .clamp(56., super::sidebar::width(s) * 0.35);
     line = line.child(el().grow(1.)).child(
-        tail.font(mono(11.).lh(16.))
+        tail.font(tail_font)
             .ml(6.)
-            .w(56.)
+            .w(host_width)
             .align(rune::Align::End)
-            .truncate(),
+            .truncate()
+            .min_w(host_width),
     );
     let (rest, lift) = match (t.highlighted, selected) {
         (true, true) => (Some(rgb(l.highlighted.on)), rgb(l.highlighted.on)),

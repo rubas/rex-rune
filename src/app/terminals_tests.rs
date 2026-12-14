@@ -1,6 +1,8 @@
 //! Every terminal of every session, opened or not, with its name, folder, program, state and
 //! how long it has been in that state.
 use super::*;
+#[path = "project_tests.rs"]
+mod project_tests;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
 use crate::app::terminal_list::Row;
@@ -1464,6 +1466,7 @@ fn a_workspace_lights_its_slots_tabs_while_a_navigation_is_on_its_way() {
 #[test]
 fn long_titles_keep_the_machine_column_and_check_centered() {
     let (mut ws, _rx, _base) = by_state();
+    ws.settings.hosts[1].label = "build-server".into();
     let window = window_id("other", 1);
     ws.unseen_done.insert((ws.hosts[1].id, window.clone()));
     ws.hosts[1].model.views.get_mut("other").unwrap().windows[1].label =
@@ -1475,6 +1478,11 @@ fn long_titles_keep_the_machine_column_and_check_centered() {
     let mark = rect(&format!("terminal-fresh:1:{window}"));
     let name = rect(&format!("terminal-name:1:{window}"));
     let host = rect(&format!("terminal-machine:1:{window}"));
+    let short = rect(&format!("terminal-machine:0:{}", window_id("s", 0)));
+    assert!(
+        host[2] > short[2],
+        "a longer label gets more room: {host:?}, {short:?}"
+    );
     assert!((mark[1] + mark[3] * 0.5 - name[1] - name[3] * 0.5).abs() < 0.5);
     assert!(
         name[0] + name[2] <= mark[0] && mark[0] + mark[2] <= host[0],
@@ -1910,8 +1918,10 @@ fn a_long_list_pins_background_below_the_scrolling_rows() {
         30,
     );
     ws.track_activity(0);
-    let mut rt = runtime_at(ws, (1024., 344.));
+    // Leave the same scrolling room above the fixed project button.
+    let mut rt = runtime_at(ws, (1024., 386.));
     settle(&mut rt);
+    let button = super::pane_verb_tests::rect(&rt, "open-project");
     let tops = |rt: &Runtime<Workspace>| {
         ["ready", "running", "background"]
             .map(|k| super::pane_verb_tests::rect(rt, &format!("terminal-section-header:{k}"))[1])
@@ -1925,6 +1935,8 @@ fn a_long_list_pins_background_below_the_scrolling_rows() {
     settle(&mut rt);
     assert!(tops(&rt)[2] < before[2]);
     assert!(rt.state.settings.background_unfolded);
+    assert_eq!(super::pane_verb_tests::rect(&rt, "open-project"), button);
+    assert!(after[2] + crate::app::terminal_list::ROW <= button[1]);
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

@@ -547,6 +547,13 @@ impl Workspace {
             )
             .keywords("change find go to"),
             Command::action(
+                super::projects::ACTION,
+                G,
+                "Open project…",
+                super::projects::ACTION,
+            )
+            .keywords("repository branch worktree agent"),
+            Command::action(
                 super::activity_list::ACTION,
                 G,
                 "Show activity…",

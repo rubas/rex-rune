@@ -50,6 +50,7 @@ mod popups;
 mod ports;
 mod program_icons;
 mod program_resume;
+mod projects;
 mod prompts;
 mod recorder;
 mod remote;
@@ -208,6 +209,9 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let open = match &s.panel {
         Some(panel) if matches!(panel.kind, panel::PanelKind::Fonts(_)) => {
             Some(font_picker::popup(s, viewport))
+        }
+        Some(panel) if matches!(panel.kind, panel::PanelKind::Projects(_)) => {
+            Some(projects::dialog(s, viewport))
         }
         Some(panel) if panel.is_list() => Some(popups::list_popup(s, viewport)),
         Some(panel) if matches!(panel.kind, panel::PanelKind::Downloads) => {
@@ -371,6 +375,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         || appearance_changed;
     // After the navigation, whose arrival opens a matching line's find bar.
     changed |= s.poll_pending_find(now, tx);
+    changed |= s.poll_projects(tx);
     changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);
     if let Some(panel) = &mut s.panel
         && std::mem::take(&mut panel.reveal)
