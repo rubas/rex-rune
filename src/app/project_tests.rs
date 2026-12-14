@@ -381,7 +381,10 @@ fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_f
         let (ws, rx) = projects();
         let mut rt = runtime_at(ws, (800., 600.));
         ready(&mut rt, &rx);
-        click(&mut rt, "project-start");
+        click(&mut rt, "project:team/search");
+        press(&mut rt, Key::Tab);
+        rt.ime(rune::Ime::Commit("Rebuild the index".into()));
+        press(&mut rt, Key::Enter);
         let Request::Start { reply, .. } = request(&rx[1]) else {
             panic!()
         };
@@ -406,7 +409,7 @@ fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_f
         let message = if success {
             "Check the lock"
         } else {
-            "Fetch failed"
+            "team/search · Fetch failed"
         };
         assert!(rt.state.notices.iter().any(|n| n.text == message));
         assert!(rx.iter().flat_map(|q| q.try_iter()).all(|cmd| !matches!(
@@ -414,6 +417,22 @@ fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_f
             HostCommand::Navigate { .. } | HostCommand::Project { .. }
         )));
         click(&mut rt, "open-project");
-        assert!(rt.state.panel.is_some());
+        let draft = &rt.state.panel.as_ref().unwrap().inputs[1].text;
+        if success {
+            assert!(draft.is_empty());
+        } else {
+            assert_eq!(draft, "Rebuild the index");
+            rx.iter().for_each(self::reply);
+            rt.update(|s, tx| {
+                s.poll_projects(tx);
+            });
+            settle(&mut rt);
+            click(&mut rt, "project-start");
+            let Request::Start { project, task, .. } = request(&rx[1]) else {
+                panic!()
+            };
+            assert_eq!(project, "team/search");
+            assert_eq!(task, "Rebuild the index");
+        }
     }
 }

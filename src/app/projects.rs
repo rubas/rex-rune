@@ -39,8 +39,17 @@ enum Menu {
 pub struct Launch {
     project: String,
     host: HostId,
-    epoch: u64,
-    receive: flume::Receiver<Reply<Opened>>,
+    agent: Agent,
+    task: String,
+    state: LaunchState,
+}
+
+enum LaunchState {
+    Starting {
+        epoch: u64,
+        receive: flume::Receiver<Reply<Opened>>,
+    },
+    Retry,
 }
 
 #[derive(Clone, Debug)]
@@ -305,8 +314,10 @@ impl Workspace {
     }
 
     pub fn open_projects(&mut self) {
-        if let Some(launch) = &self.project_launch {
-            self.notify(format!("Starting an agent for {}…", launch.project));
+        if let Some(launch) = &self.project_launch
+            && matches!(launch.state, LaunchState::Starting { .. })
+        {
+            self.inform(format!("Starting an agent for {}…", launch.project));
             return;
         }
         let host = match &self.settings.project_host {
@@ -314,19 +325,29 @@ impl Workspace {
             None => Some(self.active),
         }
         .map(|i| self.hosts[i].id);
+        // Reopen a failed background launch only on request, never resubmit it.
+        let retry = self.project_launch.take();
         let browser = Browser {
             listings: HashMap::new(),
-            selected: None,
-            host,
-            agent: Agent::Codex,
+            selected: retry.as_ref().map(|d| d.project.clone()),
+            host: retry.as_ref().map(|d| d.host).or(host),
+            agent: retry.as_ref().map_or(Agent::Codex, |d| d.agent),
             menu: None,
         };
         self.open_panel(
             PanelKind::Projects(Box::new(browser)),
             "Open project",
             &[
-                ("Search", "Find a project, agent or branch", ""),
-                ("New task", "What should the new agent do?", ""),
+                (
+                    "Search",
+                    "Find a project, agent or branch",
+                    retry.as_ref().map_or("", |d| d.project.as_str()),
+                ),
+                (
+                    "New task",
+                    "What should the new agent do?",
+                    retry.as_ref().map_or("", |d| d.task.as_str()),
+                ),
             ],
         );
         self.read_projects();
@@ -375,16 +396,21 @@ impl Workspace {
     pub fn poll_projects(&mut self, tx: &mut rune::Tx) -> bool {
         let open = self.browser().is_some();
         let changed = open && self.read_projects();
-        let Some(launch) = self.project_launch.as_ref() else {
+        let Some(Launch {
+            state: LaunchState::Starting { epoch, receive },
+            host,
+            ..
+        }) = self.project_launch.as_ref()
+        else {
             return changed;
         };
-        let Some(reply) = result(&launch.receive) else {
+        let Some(reply) = result(receive) else {
             return changed;
         };
-        let launch = self.project_launch.take().unwrap();
-        let host = self.host_index(launch.host).filter(|&i| {
-            self.hosts[i].model.connected && self.hosts[i].model.connection_epoch == launch.epoch
+        let host = self.host_index(*host).filter(|&i| {
+            self.hosts[i].model.connected && self.hosts[i].model.connection_epoch == *epoch
         });
+        let mut launch = self.project_launch.take().unwrap();
         match (host, reply) {
             (Some(i), Ok(tab)) => {
                 if open {
@@ -392,13 +418,13 @@ impl Workspace {
                     self.select_window(i, tab.session_id, tab.window_id, tx);
                 } else {
                     let label = &self.settings.hosts[i].label;
-                    self.notify(format!(
+                    self.inform(format!(
                         "Started an agent for {} on {label}.",
                         launch.project
                     ));
                 }
                 if let Some(warning) = tab.warning {
-                    self.notify(warning)
+                    self.warn(warning)
                 }
             }
             (_, reply) => {
@@ -408,7 +434,9 @@ impl Workspace {
                 if open {
                     self.panel.as_mut().unwrap().error = Some(message);
                 } else {
-                    self.notify(message);
+                    self.notify(format!("{} · {message}", launch.project));
+                    launch.state = LaunchState::Retry;
+                    self.project_launch = Some(launch);
                 }
             }
         }
@@ -460,8 +488,9 @@ impl Workspace {
         self.project_launch = Some(Launch {
             project: p.path.clone(),
             host,
-            epoch,
-            receive,
+            agent,
+            task: task.clone(),
+            state: LaunchState::Starting { epoch, receive },
         });
         self.panel.as_mut().unwrap().error = None;
         self.send(
