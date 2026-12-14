@@ -1,5 +1,5 @@
 //! client.action has a server-side 30-second budget, unlike ordinary control requests.
-use super::{Client, Shared};
+use super::{Client, Shared, projects};
 use anyhow::{Result, anyhow};
 use rexrs::api::{
     Method,
@@ -25,16 +25,23 @@ pub struct Queued {
     pub action: ClientAction,
 }
 
+/// A project request carries no session or pane. Only its caller should
+/// receive its result. Both kinds share Rex's ordered action queue.
+pub(super) enum Target {
+    Commands {
+        generation: u64,
+        session: Option<String>,
+        block: Option<String>,
+        tab: Option<TabWatch>,
+    },
+    Project(Box<projects::Request>),
+}
+
 struct Pending {
-    generation: u64,
-    session: Option<String>,
-    block: Option<String>,
+    target: Target,
     response: oneshot::Receiver<String>,
     timer: Pin<Box<Sleep>>,
     exclusive: bool,
-    /// A config action's session and the server's active tab before it ran, to show the tab
-    /// the action switched to.
-    tab: Option<TabWatch>,
 }
 
 /// A config action's session and the server's active tab when it was sent.
@@ -45,7 +52,9 @@ impl Pending {
         self.exclusive = false;
         // A prompt can stay open for minutes while other clients switch tabs: a change seen
         // when it finishes is no longer this action's to show.
-        self.tab = None;
+        if let Target::Commands { tab, .. } = &mut self.target {
+            *tab = None;
+        }
         let end = TokioInstant::from_std(deadline) + TIMEOUT;
         if end > self.timer.deadline() {
             self.timer.as_mut().reset(end);
@@ -74,24 +83,18 @@ impl Waits {
         &mut self,
         control: &mut Client,
         shared: &Shared,
-        generation: u64,
         request: Action,
+        target: Target,
         prompt_deadline: Option<Instant>,
-        tab: Option<TabWatch>,
     ) -> Result<()> {
-        let session = request.session_id.clone();
-        let block = request.block_id.clone();
         let timer = Box::pin(tokio::time::sleep(TIMEOUT));
         match control.transport().detach(Action::NAME, request).await {
             Ok(response) => {
                 let mut pending = Pending {
-                    generation,
-                    session,
-                    block,
+                    target,
                     response,
                     timer,
                     exclusive: true,
-                    tab,
                 };
                 if let Some(deadline) = prompt_deadline {
                     pending.promote(deadline);
@@ -101,7 +104,7 @@ impl Waits {
                 shared.update(|m| m.actions_in_flight = in_flight);
                 Ok(())
             }
-            Err(error) => action_error(shared, error),
+            Err(error) => action_error(shared, target, error),
         }
     }
 
@@ -129,17 +132,29 @@ impl Waits {
             .map_err(rexrs::Error::transport)?;
         let reply: ActionResponse = match crate::transport::detached_result(&text) {
             Ok(reply) => reply,
-            Err(error) => return action_error(shared, error).map(|()| None),
+            Err(error) => return action_error(shared, pending.target, error).map(|()| None),
+        };
+        let (generation, session, block, tab) = match pending.target {
+            Target::Project(request) => {
+                request.finish(shared, Ok(reply.result.unwrap_or_default()));
+                return Ok(None);
+            }
+            Target::Commands {
+                generation,
+                session,
+                block,
+                tab,
+            } => (generation, session, block, tab),
         };
         if reply.client_actions.is_empty() {
-            return Ok(pending.tab.filter(|_| self.0.is_empty()));
+            return Ok(tab.filter(|_| self.0.is_empty()));
         }
         shared.update(|m| {
             m.client_actions
                 .extend(reply.client_actions.into_iter().map(|action| Queued {
-                    generation: pending.generation,
-                    session: pending.session.clone(),
-                    block: pending.block.clone(),
+                    generation,
+                    session: session.clone(),
+                    block: block.clone(),
                     action,
                 }));
         });
@@ -147,15 +162,21 @@ impl Waits {
     }
 }
 
-fn action_error(shared: &Shared, error: rexrs::Error) -> Result<()> {
+fn action_error(shared: &Shared, target: Target, error: rexrs::Error) -> Result<()> {
+    // Request sizing, typed reply decoding and server refusals all leave the
+    // connection usable. Show the failure where the request originated.
     match error {
-        error @ (rexrs::Error::Json(_) | rexrs::Error::RequestTooLarge { .. }) => {
-            // Request sizing and typed reply decoding leave the transport usable.
-            shared.update(|m| m.notice = Some(format!("Rex client.action failed: {error}")));
-            Ok(())
-        }
-        error => Err(error.into()),
+        rexrs::Error::Json(_) | rexrs::Error::RequestTooLarge { .. } | rexrs::Error::Api(_) => (),
+        _ => return Err(error.into()),
     }
+    match target {
+        Target::Project(request) => request.failed(shared, error),
+        Target::Commands { .. } if error.api().is_some() => return Err(error.into()),
+        Target::Commands { .. } => {
+            shared.update(|m| m.notice = Some(format!("Rex client.action failed: {error}")))
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -167,20 +188,22 @@ mod tests {
         let now = TokioInstant::now();
         let (_send, response) = oneshot::channel();
         let mut waits = Waits(vec![Pending {
-            generation: 0,
-            session: None,
-            block: None,
+            target: Target::Commands {
+                generation: 0,
+                session: None,
+                block: None,
+                tab: Some(("session".into(), Some("tab".into()))),
+            },
             response,
             timer: Box::pin(tokio::time::sleep_until(now + TIMEOUT)),
             exclusive: true,
-            tab: Some(("session".into(), Some("tab".into()))),
         }]);
         assert!(waits.exclusive());
         let expected = now + Duration::from_secs(300) + TIMEOUT;
         waits.promote((now + Duration::from_secs(300)).into_std());
         assert!(!waits.exclusive());
         assert!(
-            waits.0[0].tab.is_none(),
+            matches!(waits.0[0].target, Target::Commands { tab: None, .. }),
             "a prompted action's tab change is not followed"
         );
         assert_eq!(waits.0[0].timer.deadline(), expected);

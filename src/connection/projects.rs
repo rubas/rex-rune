@@ -1,10 +1,7 @@
 //! A host that offers the project_agent action can name its projects and start an
 //! agent without a shell or even an existing session. Neither request is replayed.
-use super::{Client, Shared, actions::TIMEOUT};
-use rexrs::api::{
-    Method,
-    client::{Action, ActionResponse},
-};
+use super::Shared;
+use rexrs::api::client::Action;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -73,7 +70,22 @@ impl Request {
         }
     }
 
-    pub(super) fn finish(self, result: Reply<Value>) {
+    pub(super) fn action(&self) -> Action {
+        Action::new(ACTION).origin("palette").args(self.args())
+    }
+
+    pub(super) fn failed(self, shared: &Shared, error: rexrs::Error) {
+        let message = match error {
+            rexrs::Error::RequestTooLarge { .. } => {
+                "This task is too long for the server. Shorten it and try again.".into()
+            }
+            rexrs::Error::Api(api) => api.message().trim_start_matches("fatal: ").to_string(),
+            _ => error.to_string(),
+        };
+        self.finish(shared, Err(message));
+    }
+
+    pub(super) fn finish(self, shared: &Shared, result: Reply<Value>) {
         fn answer<T: DeserializeOwned>(tx: flume::Sender<Reply<T>>, result: Reply<Value>) {
             let _ = tx.send(result.and_then(|value| {
                 serde_json::from_value(value)
@@ -84,37 +96,6 @@ impl Request {
             Self::List(reply) => answer(reply, result),
             Self::Start { reply, .. } => answer(reply, result),
         }
-    }
-}
-
-/// These actions target no tab or pane. A fetch for a new worktree can take
-/// seconds, during which the connection must keep carrying terminal input.
-pub(super) async fn send(
-    control: &mut Client,
-    shared: &Shared,
-    epoch: u64,
-    request: Request,
-) -> rexrs::Result<()> {
-    if shared.model.lock().expect("host model").connection_epoch != epoch {
-        request.finish(Err("The connection changed. Reopen the project.".into()));
         shared.wake.notify();
-        return Ok(());
     }
-    let action = Action::new(ACTION).origin("palette").args(request.args());
-    let wait = control.transport().detach(Action::NAME, action).await?;
-    let wake = shared.wake.clone();
-    tokio::spawn(async move {
-        let result = match tokio::time::timeout(TIMEOUT, wait).await {
-            Ok(Ok(text)) => crate::transport::detached_result::<ActionResponse>(&text)
-                .map(|reply| reply.result.unwrap_or(Value::Null))
-                .map_err(|e| match e.api() {
-                    Some(error) => error.message().trim_start_matches("fatal: ").to_string(),
-                    None => e.to_string(),
-                }),
-            _ => Err("No reply from the server. Check open agents before trying again.".into()),
-        };
-        request.finish(result);
-        wake.notify();
-    });
-    Ok(())
 }

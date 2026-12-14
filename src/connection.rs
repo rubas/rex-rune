@@ -3761,17 +3761,13 @@ async fn run_host(
                             };
                             state.prompts.expire(shared);
                             let prompt_deadline = state.prompts.deadline();
-                            state
-                                .actions
-                                .start(
-                                    &mut control,
-                                    shared,
-                                    generation,
-                                    *request,
-                                    prompt_deadline,
-                                    tab,
-                                )
-                                .await?;
+                            let target = actions::Target::Commands {
+                                generation,
+                                session: request.session_id.clone(),
+                                block: request.block_id.clone(),
+                                tab,
+                            };
+                            state.actions.start(&mut control, shared, *request, target, prompt_deadline).await?;
                             continue;
                         }
                         if let HostCommand::SshAgent { socket, .. } = command {
@@ -3978,7 +3974,13 @@ async fn run_host(
                             continue;
                         }
                         if let HostCommand::Project { epoch, request } = command {
-                            projects::send(&mut control, shared, epoch, *request).await?;
+                            if shared.model.lock().expect("host model").connection_epoch != epoch {
+                                request.finish(shared, Err("The connection changed. Reopen the project.".into()));
+                                continue;
+                            }
+                            state.prompts.expire(shared);
+                            let action = request.action();
+                            state.actions.start(&mut control, shared, action, actions::Target::Project(request), state.prompts.deadline()).await?;
                             continue;
                         }
                         if let HostCommand::ListDir(request) = command {
@@ -4214,9 +4216,8 @@ async fn run_host(
                         });
                     }
                 }
-                HostCommand::Project {request,..}=>{
-                    request.finish(Err("The server disconnected before it received the request.".into()));
-                    shared.wake.notify();
+                HostCommand::Project { request, .. } => {
+                    request.finish(shared, Err("The server disconnected before it received the request.".into()));
                 }
                 HostCommand::ListDir(request) => {
                     directory::finish(shared, &request, Err(directory::Failure::Disconnected))
