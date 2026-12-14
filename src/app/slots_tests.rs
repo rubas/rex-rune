@@ -3645,8 +3645,8 @@ fn window_focus_loss_closes_every_context_menu_and_no_other_panel() {
 #[test]
 fn a_slot_rail_scrolled_away_by_hand_stays_put_through_title_and_mute_changes() {
     let (mut ws, _rx) = two_hosts(true, (1280., 720.));
-    for index in 0..2 {
-        ws.hosts[index].model.views.insert(
+    for (index, machine) in ws.hosts.iter_mut().enumerate() {
+        machine.model.views.insert(
             format!("s{index}"),
             super::workspaces_tests::view_of(
                 &[
@@ -3727,8 +3727,8 @@ fn a_slot_rail_scrolled_away_by_hand_stays_put_through_title_and_mute_changes() 
 #[test]
 fn a_slot_rail_follows_a_title_that_grows_shrinks_and_grows_again() {
     let (mut ws, _rx) = two_hosts(true, (1280., 720.));
-    for index in 0..2 {
-        ws.hosts[index].model.views.insert(
+    for (index, machine) in ws.hosts.iter_mut().enumerate() {
+        machine.model.views.insert(
             format!("s{index}"),
             super::workspaces_tests::view_of(
                 &[
