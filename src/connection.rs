@@ -5376,6 +5376,16 @@ async fn layout_drop(
             refresh_transfer_destination(control, shared, workers, state, sweep, &p.to_session_id)
                 .await?;
         }
+        // Read only for the move, as a prefetch reads it: not a session this client opened.
+        if !cached && read_destination {
+            shared.update(|m| {
+                if m.selected.as_deref() != Some(p.to_session_id.as_str())
+                    && m.views.contains_key(&p.to_session_id)
+                {
+                    m.background_views.insert(p.to_session_id.clone());
+                }
+            });
+        }
     }
     after_request(control, shared, workers, state, sweep, session.as_deref()).await?;
     if let (Some(session), Some(before)) = (&session, &before) {

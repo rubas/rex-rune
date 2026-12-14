@@ -247,8 +247,8 @@ impl Workspace {
         self.current_tab(self.model().window()?.window_id.as_deref()?)
     }
 
-    /// The element of the tab on screen (its pill, its pin, its sidebar row or its row by
-    /// state) and its place in the order, so it is revealed again after it moves.
+    /// The toolbar element of the tab on screen (its pill or its pin) and its place in the
+    /// order, so the toolbar reveals it again after it moves.
     pub fn active_tab_place(&self) -> Option<(String, usize)> {
         let model = self.model();
         let view = model.view()?;
@@ -258,10 +258,6 @@ impl Workspace {
         } else {
             model.active_window_id(session)?.to_owned()
         };
-        if self.by_state() {
-            // Its row in the list by state.
-            return Some((format!("terminal:{}:{session}:{id}", self.active), 0));
-        }
         if let Some(position) = self.shown_pin_index(self.active, session, &id) {
             return Some((format!("pinned-tab:{position}"), position));
         }

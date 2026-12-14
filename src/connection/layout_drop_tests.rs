@@ -224,5 +224,8 @@ async fn move_to_background_makes_its_session_once_and_transfers_the_tabs_there(
             revision == 22,
             "the new session is listed"
         );
+        // Its layout is read for the move and held as a background view, never opened.
+        assert_eq!(model.views.contains_key(THIRD), revision == 22);
+        assert_eq!(model.background_views.contains(THIRD), revision == 22);
     }
 }
