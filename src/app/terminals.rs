@@ -197,6 +197,14 @@ pub struct Terminal {
     pub section: Section,
 }
 
+impl Terminal {
+    /// Its agent waits for the person: a question, a permission or a sign-in, listed under
+    /// Needs you. Trouble, a bell or a failed progress bar there wait for no answer.
+    pub fn waiting(&self) -> bool {
+        self.section == Section::NeedsYou && matches!(self.state, State::NeedsYou(_))
+    }
+}
+
 /// A terminal on host `host`, as the list by state shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {
