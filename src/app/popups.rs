@@ -668,7 +668,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 i,
                 panel.entry_key(i, entry.id.as_deref()),
                 surface_id,
-                i == panel.selected && enabled,
+                enabled && selected == Some(i),
                 move |s: &mut Workspace, tx: &mut Tx| s.perform(action.clone(), tx),
             )
         } else if let Some(summary) = &entry.program_resume {

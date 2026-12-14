@@ -3218,10 +3218,8 @@ impl Workspace {
         let finder = matches!(panel.kind, PanelKind::Terminals);
         self.panel = Some(panel);
         let entries = self.entries();
-        let current = finder
-            .then(|| entries.iter().position(|e| e.current))
-            .flatten();
-        if let Some(first) = current.or_else(|| entries.iter().position(|e| e.enabled)) {
+        // The finder then opens on the terminal on screen (`find_terminals`).
+        if let Some(first) = entries.iter().position(|e| e.enabled) {
             if self.session_inspector_open() {
                 self.select_row(first);
             } else {

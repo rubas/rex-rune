@@ -4991,7 +4991,7 @@ async fn handle_command(
             {
                 return Ok(CommandEffect::None);
             }
-            layout_drop(control, shared, workers, state, sweep, operation).await?;
+            layout_drop(control, shared, workers, state, sweep, operation, false).await?;
         }
         HostCommand::TransferToLabelledSession {
             epoch,
@@ -5034,6 +5034,7 @@ async fn handle_command(
                 state,
                 sweep,
                 LayoutDrop::TransferWindow(transfer),
+                true,
             )
             .await?;
         }
@@ -5339,7 +5340,8 @@ async fn handle_command(
 }
 
 /// A layout drop that passed the worker's checks: its one request, then the views it changed
-/// read again.
+/// read again. A transfer's destination is read when cached, or always under `read_destination`
+/// (the background session, which the list by state shows even before it is cached).
 async fn layout_drop(
     control: &mut Client,
     shared: &Shared,
@@ -5347,6 +5349,7 @@ async fn layout_drop(
     state: &mut ControlState,
     sweep: &mut status_sweep::Reader,
     operation: LayoutDrop,
+    read_destination: bool,
 ) -> Result<()> {
     let (method, payload) = operation.wire();
     let session = payload["session_id"].as_str().map(str::to_owned);
@@ -5369,7 +5372,7 @@ async fn layout_drop(
             .expect("host model")
             .views
             .contains_key(&p.to_session_id);
-        if cached {
+        if cached || read_destination {
             refresh_transfer_destination(control, shared, workers, state, sweep, &p.to_session_id)
                 .await?;
         }

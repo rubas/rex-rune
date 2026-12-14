@@ -370,13 +370,10 @@ pub fn text_row(
         })
         .cursor(Cursor::Pointer)
         .on_hover(move |s: &mut Workspace| {
-            // As every list row: the pointer owns the selection from here.
-            if s.rearrange.holding() {
-                return;
-            }
-            if let Some(p) = &mut s.panel {
-                p.selected = index;
-                p.row = None;
+            // As the finder's other rows: the pointer selects this row by its identity, so
+            // Enter runs it and a host wake follows it.
+            if !s.rearrange.holding() {
+                s.select_row(index);
             }
         })
         .on_press(on_press)

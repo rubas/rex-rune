@@ -181,7 +181,7 @@ pub struct Drawn {
 /// The list by state: its sections, and the machines the sidebar pins under them. The rows of
 /// the open sections, what waits first, take the numbers 1 to 9 that Ctrl and the digit go to.
 pub fn list(s: &Workspace, now: Instant) -> (Vec<Drawn>, El) {
-    let width = s.sidebar.width();
+    let width = super::sidebar::width(s);
     let listed = s.terminals_by_state(now);
     let mut counts = vec![0; s.hosts.len()];
     for listed in listed.iter().flat_map(|(_, rows)| rows) {
@@ -945,11 +945,20 @@ impl Workspace {
             "Find a terminal",
             &[("", "Filter terminals…", "")],
         );
+        // In a split workspace every slot's terminal is lit: open on the keyboard slot's.
+        let keyboard = self
+            .slots
+            .in_workspace()
+            .then(|| self.row_on_screen())
+            .flatten();
         let on_screen = self.entries().iter().position(|e| match &e.action {
             Intent::ActivityTab(t) => self.host_index(t.host).is_some_and(|host| {
-                t.window
-                    .as_deref()
-                    .is_some_and(|window| self.lights(host, &t.session, window))
+                t.window.as_deref().is_some_and(|window| {
+                    self.lights(host, &t.session, window)
+                        && keyboard.as_ref().is_none_or(|row| {
+                            row.host == t.host && row.session == t.session && row.window == window
+                        })
+                })
             }),
             _ => false,
         });

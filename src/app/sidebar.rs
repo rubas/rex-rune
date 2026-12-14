@@ -35,19 +35,19 @@ pub(super) fn width(s: &Workspace) -> f32 {
     s.sidebar.width().min(max_width(s))
 }
 
-/// A host heads its sessions, or has a terminal count in Machines.
-pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>) -> El {
+/// A host heads its sessions.
+pub(super) fn host_header(s: &Workspace, index: usize) -> El {
     let config = &s.settings.hosts[index];
     let model = &s.hosts[index].model;
     let connected = model.connected;
-    let collapsed = terminals.is_none() && config.collapsed;
+    let collapsed = config.collapsed;
     let tone = rgb(if index == s.active && connected {
         ink()
     } else {
         muted_on_rail()
     });
-    // Keep exactly one creation path in an empty group. A collapsed group and
-    // a machine in By state have no inline New session row.
+    // Keep exactly one creation path in an empty group. A collapsed group has no inline
+    // New session row.
     let action = if !connected {
         Some(
             row()
@@ -71,7 +71,7 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
                 })
                 .child(text("Retry").font(medium(11.5)).color(rgb(ink()))),
         )
-    } else if collapsed || terminals.is_some() || !model.sessions.is_empty() {
+    } else if collapsed || !model.sessions.is_empty() {
         let label = format!("New session on {}", config.label);
         Some(chrome_button_in(
             format!("host-new-session:{index}"),
@@ -108,11 +108,10 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
     row()
         .key(format!("host:{index}"))
         .h(HOST_ROW)
-        .pl(if terminals.is_some() { 10. } else { 0. })
         .gap(4.)
         .center_y()
         .on_secondary_press(move |s: &mut Workspace, p, _| s.host_menu(index, (p.x, p.y)))
-        .children(terminals.is_none().then(|| {
+        .child(
             el().key(format!("host-disclosure:{index}"))
                 .role("button")
                 .label(if config.collapsed {
@@ -142,8 +141,8 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
                     if config.collapsed { &RIGHT } else { &CHEVRON },
                     13.,
                     rgb(muted_on_rail()),
-                ))
-        }))
+                )),
+        )
         .child(
             row()
                 .key(format!("host-label:{index}"))
@@ -169,19 +168,15 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
                     palette().surface_rail,
                 ))
                 .child(
-                    if terminals.is_some() {
-                        text(config.label.clone()).font(ui(12.5))
-                    } else {
-                        text(config.label.clone())
-                            .font(label_caps())
-                            .text_case(rune::TextCase::Uppercase)
-                    }
-                    .color(tone)
-                    .truncate()
-                    .help_when_truncated(config.label.clone())
-                    .grow(1.)
-                    .min_w(0.)
-                    .shrink(),
+                    text(config.label.clone())
+                        .font(label_caps())
+                        .text_case(rune::TextCase::Uppercase)
+                        .color(tone)
+                        .truncate()
+                        .help_when_truncated(config.label.clone())
+                        .grow(1.)
+                        .min_w(0.)
+                        .shrink(),
                 ),
         )
         .children(summary)
@@ -193,17 +188,6 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
                 .font(medium(10.5))
                 .color(rgb(muted_on_rail()))
         }))
-        .children(
-            terminals
-                .filter(|_| connected && !s.hosts[index].model.activity_reading)
-                .map(|count| {
-                    text(count.to_string())
-                        .key(format!("machine-count:{index}"))
-                        .label(count_words(count, "terminal"))
-                        .font(medium(10.5))
-                        .color(rgb(muted_on_rail()))
-                }),
-        )
         .children(action)
 }
 
@@ -891,7 +875,7 @@ fn sessions(s: &Workspace, mut list: El) -> (El, usize) {
         let mut group = col()
             .key(format!("group:{index}"))
             .gap(2.)
-            .child(host_header(s, index, None));
+            .child(host_header(s, index));
         if !config.collapsed {
             for (i, session) in host.model.sessions.iter().enumerate() {
                 let id = &session.session_id;

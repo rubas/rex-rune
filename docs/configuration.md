@@ -363,22 +363,16 @@ time, for expanded hosts while the sidebar shows tabs; it never attaches them or
 opens their terminals, and a failed read is retried after 1, 5 and then every 30
 seconds. **Top** keeps tabs in the toolbar.
 
-**Tab position → By state** opens the sidebar and groups tabs across connected
-machines. Each tab appears once, even with several panes. Look under **Needs you**
-for questions, errors or a bell you missed. **Idle**, **Running**, **Paused** and
-**Done** follow. The newest known state comes first in each group. Running shows
-three rows plus the current tab if it falls outside those three. **Show all** lasts
-for this window. A brief gap between jobs keeps a tab in Running for two seconds.
-Muting a tab or switching off Activity in tabs puts it in Idle without its report.
-
-The host filter applies to the list and to **Machines** below it. The current
-machine always stays visible. **Find a terminal** searches all connected machines,
-including hidden ones. It matches a tab's name, machine or displayed message,
-never the terminal's contents. The list fills in as the usual activity sweep
-reads layouts. A tab without a chosen name or cached title keeps its session
-name and tab number. When available, the focused pane's chosen label or the
-app reporting the visible activity comes first, as in **DB checks · Atlas tab 4**.
-Finding these names takes no extra requests.
+**Tab position → By state** opens the sidebar and lists every terminal of every
+connected machine by what it needs: **Needs you**, **Done**, **Idle**, **Paused**,
+**Running** and **Background**, each left out when empty. Running and Background
+start folded and still show the terminal on screen; the sections you fold or open
+are saved. A brief gap between jobs keeps a terminal in Running for two seconds.
+A tab's menu moves it to the machine's background session and back, and
+**Highlight in the sidebar** in its rename form marks its row. **Find a terminal**
+(`session.switch`, Ctrl K or Cmd K) matches a terminal's
+name, machine or message, and from two characters on also the lines its terminal
+shows.
 
 Closing the sidebar brings back the toolbar tabs and session search. Commands
 offers **List tabs by state** and **List tabs by session** to switch between the

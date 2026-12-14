@@ -116,7 +116,7 @@ pub(super) fn record(
     reply: Option<rexrs::Reply<Value>>,
 ) {
     let parse = match kind {
-        Kind::Status => return record_status(shared, state, session, block, reply),
+        Kind::Status => return record_status(shared, state, block, reply),
         Kind::Title => activity::parse_title,
         Kind::Process => activity::parse_process,
     };
@@ -152,7 +152,6 @@ pub(super) fn record(
 fn record_status(
     shared: &Shared,
     state: &mut ControlState,
-    session: &str,
     block: &str,
     reply: Option<rexrs::Reply<Value>>,
 ) {
@@ -174,11 +173,9 @@ fn record_status(
         }
     }
     shared.update(|m| {
-        if !m
-            .views
-            .get(session)
-            .is_some_and(|v| view_blocks(v).any(|b| b == block))
-        {
+        // A pane that closed while it was read is gone; one moved to another session's
+        // tab meanwhile is still listed, under that session.
+        if !m.views.values().any(|v| view_blocks(v).any(|b| b == block)) {
             return;
         }
         // Only now, with the reply about to be kept: a reply that is thrown away must
