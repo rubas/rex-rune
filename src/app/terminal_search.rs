@@ -83,6 +83,11 @@ impl PendingFind {
             deadline: Instant::now() + FIND_WAIT,
         }
     }
+
+    /// It only focuses `block` of `tab`, and opens no find bar.
+    pub fn focuses(&self, tab: &NoteTarget, block: &str) -> bool {
+        self.needle.is_none() && &self.tab == tab && self.block == block
+    }
 }
 
 /// What a search found in each text it read, for the search typed last.

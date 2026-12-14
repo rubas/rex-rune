@@ -580,26 +580,18 @@ impl Workspace {
     /// Nothing happens while none waits.
     pub fn next_waiting(&mut self, tx: &mut Tx) {
         self.observe_navigation();
-        let waiting: Vec<(Row, String)> = self
+        let waiting: Vec<(usize, Row)> = self
             .terminals_by_state(Instant::now())
             .into_iter()
             .flat_map(|(_, rows)| rows)
             .filter(|l| l.terminal.waiting())
-            .filter_map(|Listed { host, terminal: t }| {
-                let model = &self.hosts[host].model;
-                let window = model
-                    .views
-                    .get(&t.session)?
-                    .windows
-                    .iter()
-                    .find(|w| w.window_id.as_deref() == Some(t.window.as_str()))?;
-                let block = waiting_block(model, window)?;
+            .map(|Listed { host, terminal: t }| {
                 let row = Row {
                     host: self.hosts[host].id,
                     session: t.session,
                     window: t.window,
                 };
-                Some((row, block))
+                (host, row)
             })
             .collect();
         if waiting.is_empty() {
@@ -612,9 +604,16 @@ impl Workspace {
         let at = current.as_ref().and_then(|c| {
             waiting
                 .iter()
-                .position(|(r, _)| r.host == c.host && r.window == c.window)
+                .position(|(_, r)| r.host == c.host && r.window == c.window)
         });
-        let (row, block) = waiting[at.map_or(0, |i| (i + 1) % waiting.len())].clone();
+        let (host, row) = waiting[at.map_or(0, |i| (i + 1) % waiting.len())].clone();
+        let model = &self.hosts[host].model;
+        let Some(block) = model
+            .window_in(&row.session, Some(&row.window))
+            .and_then(|window| waiting_block(model, window))
+        else {
+            return;
+        };
         if current.as_ref() != Some(&row) {
             self.step_to(
                 Visit {
@@ -630,7 +629,14 @@ impl Workspace {
             session: row.session,
             window: Some(row.window),
         };
-        self.pending_find = Some(PendingFind::new(tab, block, None));
+        // A repeat on the tab on screen keeps the focus already asked for.
+        if !self
+            .pending_find
+            .as_ref()
+            .is_some_and(|p| p.focuses(&tab, &block))
+        {
+            self.pending_find = Some(PendingFind::new(tab, block, None));
+        }
     }
 }
 

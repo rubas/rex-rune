@@ -176,13 +176,14 @@ pub fn tab_activity(model: &HostModel, window: &session::Window) -> TabActivity 
     fold_activity(model, blocks(window), focused_block(window))
 }
 
-/// The pane of `window` whose program waits for the person: the one in front when it does,
-/// else the first in layout order.
+/// The pane of `window` whose program waits for the person: the pane of the record that
+/// speaks for the tab ([`tab_activity`]), so it is the question the tab's row shows.
 pub(super) fn waiting_block(model: &HostModel, window: &session::Window) -> Option<String> {
-    let waits = |block: &&str| pane_activity(model, block).state == ProgramState::Blocked;
-    focused_block(window)
-        .filter(waits)
-        .or_else(|| blocks(window).find(waits))
+    let records = |block: &str| model.activity.get(block).into_iter().flat_map(statuses);
+    let top =
+        deciding(blocks(window).flat_map(records)).filter(|r| r.state == ProgramState::Blocked)?;
+    blocks(window)
+        .find(|block| records(block).any(|r| std::ptr::eq(r, top)))
         .map(str::to_owned)
 }
 

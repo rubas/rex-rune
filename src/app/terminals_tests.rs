@@ -3624,21 +3624,28 @@ fn a_matching_line_opens_no_find_bar_once_the_person_went_elsewhere() {
 }
 
 /// Both hosts by state, where two agents wait for an answer: host 1's first "other" tab asks
-/// for a permission in its split's back pane, and host 0's first "third" tab asks a question.
-/// Host 0's failed tests also need the person, but wait for no answer.
+/// for a permission in its split's back pane, newer than the question in its pane in front,
+/// and host 0's first "third" tab asks a question. Host 0's failed tests also need the
+/// person, but wait for no answer.
 fn two_waiting() -> (Workspace, Vec<flume::Receiver<HostCommand>>, rune::Tx) {
     let (mut ws, rx, base) = by_state();
     let mut tx = rune::Tx::default();
-    record(
-        &mut ws,
-        1,
-        "other-0-0",
-        (ProgramState::Blocked, "Allow the edit?"),
-        base,
-        120,
-    );
+    for (block, message, ago) in [
+        ("other-0-0", "Allow the edit?", 120),
+        ("other-0-1", "Which branch?", 600),
+    ] {
+        record(
+            &mut ws,
+            1,
+            block,
+            (ProgramState::Blocked, message),
+            base,
+            ago,
+        );
+    }
     for (h, block, kind) in [
         (1, "other-0-0", BlockedKind::Permission),
+        (1, "other-0-1", BlockedKind::Question),
         (0, "third-0-0", BlockedKind::Question),
     ] {
         let records = ws.hosts[h].model.activity.get_mut(block).unwrap();
@@ -3721,12 +3728,30 @@ fn next_waiting_agent_goes_through_every_host_in_the_lists_order_to_the_waiting_
     };
     rt.update(|s, tx| deliver(s, 1, arrived, false, tx));
     assert_eq!(rt.state.active, 1);
-    // On screen, its pane in front is done: the waiting pane behind it takes the focus, once.
+    // On screen, the pane whose question the row shows takes the focus, once: the newer one,
+    // behind the pane in front that waits too.
     rt.update(|s, tx| {
         assert!(!s.poll_pending_find(Instant::now(), tx));
         assert!(!s.poll_pending_find(Instant::now(), tx));
     });
     assert_eq!(asked_of(&rx[1]), (vec![], vec![json!("other-0-0")]));
+    // While the only waiting tab, on screen, takes the focus, a repeat asks for nothing again.
+    let third = crate::app::tabs::TabTarget {
+        host: 0,
+        session: "third".into(),
+        window: window_id("third", 0),
+        name: String::new(),
+    };
+    rt.update(|s, _| {
+        s.set_tab_muted(&third, true);
+    });
+    ctrl_shift(&mut rt, 'j');
+    rt.update(|s, tx| {
+        assert!(s.navigation.pending.is_none());
+        assert!(!s.poll_pending_find(Instant::now(), tx));
+        s.set_tab_muted(&third, false);
+    });
+    assert_eq!(asked_of(&rx[1]), (vec![], vec![]));
     rt.update(|s, tx| {
         let shared = s.hosts[1].connection.model.clone();
         let mut m = shared.lock().unwrap();
@@ -3756,7 +3781,6 @@ fn next_waiting_agent_goes_through_every_host_in_the_lists_order_to_the_waiting_
     assert_eq!(rt.state.active, 0);
     assert_eq!(asked_of(&rx[0]), (vec![], vec![]));
     assert!(rt.state.pending_find.is_none());
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]
@@ -3831,7 +3855,6 @@ fn next_waiting_agent_passes_over_what_waits_for_no_answer() {
         ws.pending_find.is_some(),
         "its waiting pane takes the focus"
     );
-    std::fs::remove_file(&ws.settings_path).ok();
 }
 
 /// The list's rows as it shows them: each section, then its rows' hosts and windows.
