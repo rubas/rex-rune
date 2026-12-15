@@ -90,15 +90,56 @@ fn reply(rx: &flume::Receiver<HostCommand>) {
         .unwrap();
 }
 
+fn click_server(rt: &mut Runtime<Workspace>, index: usize) {
+    let id = rt.state.hosts[index].id;
+    click(rt, &format!("open-projects:{}", id.0));
+    settle(rt);
+}
+
+#[test]
+fn a_sidebar_icon_limits_projects_and_agents_to_one_server() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    click_server(&mut rt, 0);
+    assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
+    let Request::List(list) = request(&rx[0]) else {
+        panic!()
+    };
+    list.send(Ok(Catalog {
+        projects: vec!["team/editor".into()],
+        agents: vec![Agent::Codex],
+        without_project: false,
+    }))
+    .unwrap();
+    reply(&rx[1]);
+    rt.update(|s, tx| {
+        s.poll_projects(tx);
+    });
+    settle(&mut rt);
+    assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
+    assert_eq!(keys(&rt, "agent:").len(), 1);
+    press(&mut rt, Key::Enter);
+    let Request::Start { target, .. } = request(&rx[0]) else {
+        panic!()
+    };
+    assert_eq!(target, Target::Project("team/editor".into()));
+    assert!(
+        !rx[1]
+            .try_iter()
+            .any(|c| matches!(c, HostCommand::Project { .. }))
+    );
+}
+
 fn ready(rt: &mut Runtime<Workspace>, rx: &[flume::Receiver<HostCommand>]) {
     settle(rt);
-    click(rt, "open-project");
+    rt.update(|s, _| s.open_projects());
     assert!(
         matches!(
             rt.state.panel.as_ref().map(|p| &p.kind),
             Some(PanelKind::Projects(_))
         ),
-        "button did not open projects"
+        "Open project did not open the browser"
     );
     rx.iter().for_each(reply);
     rt.update(|s, tx| {
@@ -388,7 +429,7 @@ fn a_disconnected_default_cannot_send_a_draft_to_another_host() {
     ws.hosts[1].model.connected = false;
     let mut rt = runtime_at(ws, (640., 480.));
     settle(&mut rt);
-    click(&mut rt, "open-project");
+    click_server(&mut rt, 1);
     reply(&rx[0]);
     rt.update(|s, tx| {
         s.poll_projects(tx);
@@ -467,6 +508,17 @@ fn project_browser_draw() {
         click(&mut rt, "project-host");
         settle(&mut rt);
         camera.snap(&mut rt, if light { "servers-small" } else { "servers" });
+        rt.update(|s, tx| s.close_panel(tx));
+        settle(&mut rt);
+        click_server(&mut rt, 1);
+        camera.snap(
+            &mut rt,
+            if light {
+                "server-projects-small"
+            } else {
+                "server-projects"
+            },
+        );
     }
 }
 
@@ -515,7 +567,7 @@ fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_f
         };
         press(&mut rt, Key::Escape);
         assert!(rt.state.panel.is_none());
-        click(&mut rt, "open-project");
+        click_server(&mut rt, 1);
         assert!(rt.state.panel.is_none(), "a launch is still in progress");
         let outcome = if success {
             Ok(projects::Opened {
@@ -541,13 +593,24 @@ fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_f
             cmd,
             HostCommand::Navigate { .. } | HostCommand::Project { .. }
         )));
-        click(&mut rt, "open-project");
+        if !success {
+            // Another server must not take over the failed launch or discard its text.
+            click_server(&mut rt, 0);
+            assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
+            assert!(rt.state.panel.as_ref().unwrap().inputs[1].text.is_empty());
+            self::reply(&rx[0]);
+            rt.update(|s, tx| {
+                s.poll_projects(tx);
+            });
+            press(&mut rt, Key::Escape);
+        }
+        click_server(&mut rt, 1);
         let draft = &rt.state.panel.as_ref().unwrap().inputs[1].text;
         if success {
             assert!(draft.is_empty());
         } else {
             assert_eq!(draft, "Rebuild the index");
-            rx.iter().for_each(self::reply);
+            self::reply(&rx[1]);
             rt.update(|s, tx| {
                 s.poll_projects(tx);
             });

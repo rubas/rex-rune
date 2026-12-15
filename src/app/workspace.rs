@@ -147,6 +147,7 @@ pub struct Workspace {
     pub pending_pin: Option<super::pinned_tabs::PendingPin>,
     /// A server can finish a launch after the person dismisses the browser.
     pub project_launch: Option<super::projects::Launch>,
+    pub(super) project_drafts: Vec<super::projects::Draft>,
     pub focus_history: super::focus_history::State,
     /// The last key in the main view or edit of a terminal's search field, shortcuts and
     /// other keys that never reach a terminal included. `rex.ui` prompts wait for a pause
@@ -484,6 +485,7 @@ impl Workspace {
             pending_find: None,
             pending_pin: None,
             project_launch: None,
+            project_drafts: Vec::new(),
             focus_history: Default::default(),
             last_keypress: None,
             last_terminal_input: None,

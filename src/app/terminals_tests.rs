@@ -495,9 +495,6 @@ fn check(ws: &Workspace, run: usize) {
             assert_eq!(t.background, h == 1 && session == "third", "run {run}");
             let placed = match t.section {
                 Section::NeedsYou => needs_you,
-                // Only what needs the person leaves Background.
-                Section::Background => t.background && !needs_you,
-                _ if t.background => false,
                 Section::Running => {
                     !matches!(t.state, State::NeedsYou(_) | State::Error)
                         && (t.state == State::Working || t.running || held)
@@ -1508,7 +1505,7 @@ fn a_workspace_lights_its_slots_tabs_while_a_navigation_is_on_its_way() {
 }
 
 #[test]
-fn long_titles_keep_the_machine_column_and_check_centered() {
+fn long_titles_keep_the_machine_column_and_result_dot_centered() {
     let (mut ws, _rx, _base) = by_state();
     ws.settings.hosts[1].label = "build-server".into();
     let window = window_id("other", 1);
@@ -1904,8 +1901,6 @@ fn the_list_by_state_reads_the_sessions_of_collapsed_hosts_too() {
     std::fs::remove_file(&ws.settings_path).ok();
 }
 
-/// Host 0's third session is its background one: its question stays in Needs you, tagged
-/// Background, and its run leaves Running for Background, the list's last section, folded.
 fn with_background() -> (Workspace, Vec<flume::Receiver<HostCommand>>, Instant) {
     let (mut ws, rx, base) = by_state();
     ws.hosts[0].model.sessions[2].label = BACKGROUND.into();
@@ -1913,65 +1908,29 @@ fn with_background() -> (Workspace, Vec<flume::Receiver<HostCommand>>, Instant) 
 }
 
 #[test]
-fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
+fn background_tabs_follow_their_activity_and_fold_with_the_other_tabs() {
     let (mut ws, _rx, base) = with_background();
-    // Host 1's too, where it finished one and paused another.
     ws.hosts[1].model.sessions[2].label = BACKGROUND.into();
-    let listed = ws.terminals_by_state(base);
-    let ids = |section: Section| -> Vec<(usize, String)> {
-        listed
-            .iter()
-            .find(|(s, _)| *s == section)
-            .map(|(_, rows)| {
-                rows.iter()
-                    .map(|l| (l.host, l.terminal.window.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    assert_eq!(listed.last().unwrap().0, Section::Background);
-    assert_eq!(
-        ids(Section::Background),
-        [
-            (0, window_id("third", 1)),
-            (1, window_id("third", 0)),
-            (1, window_id("third", 1))
-        ]
-    );
-    assert!(ids(Section::NeedsYou).contains(&(0, window_id("third", 0))));
-    assert!(!ids(Section::Running).contains(&(0, window_id("third", 1))));
-
-    report(&mut ws, 0, "third-0-0", fact("model", "opus", 7));
+    for (host, expected) in [
+        (0, [Section::NeedsYou, Section::Running]),
+        (1, [Section::Ready, Section::Ready]),
+    ] {
+        let tasks = ws.terminals(host, base);
+        for (i, section) in expected.into_iter().enumerate() {
+            assert_eq!(find(&tasks, "third", i).section, section);
+        }
+    }
     let mut rt = runtime_at(ws, (1024., 1200.));
     settle(&mut rt);
-    let top = |rt: &Runtime<Workspace>, key: &str| super::pane_verb_tests::rect(rt, key)[1];
-    assert!(
-        top(&rt, "terminal-section-header:ready") < top(&rt, "terminal-section-header:background")
-            && top(&rt, "terminal-section-header:background") > 1100.,
-        "Background at the foot"
-    );
-    assert_eq!(
-        element_text(&rt, "terminal-section-header:background"),
-        ["Background"]
-    );
-    // Folded: its header alone.
     let run = format!("terminal:0:third:{}", window_id("third", 1));
+    assert!(has(&rt, &run));
+    click(&mut rt, "terminal-section-header:running");
+    settle(&mut rt);
     assert!(!has(&rt, &run));
     assert!(has(
         &rt,
         &format!("terminal-name:0:{}", window_id("third", 0))
     ));
-    // Its header unfolds it, a line a terminal, saves that, and folds it again.
-    click(&mut rt, "terminal-section-header:background");
-    settle(&mut rt);
-    assert!(has(&rt, &run));
-    assert!(rt.state.settings.background_unfolded);
-    let paused = format!("1:{}", window_id("third", 1));
-    assert!(has(&rt, &format!("terminal-name:{paused}")));
-    click(&mut rt, "terminal-section-header:background");
-    settle(&mut rt);
-    assert!(!has(&rt, &run));
-    // Folded, it keeps the terminal on screen.
     rt.update(|s, _| {
         let m = &mut s.hosts[0].model;
         m.selected = Some("third".into());
@@ -1979,43 +1938,32 @@ fn background_terminals_sit_folded_at_the_bottom_unless_they_need_you() {
         m.views.get_mut("third").unwrap().active_window_id = Some(window_id("third", 1));
     });
     settle(&mut rt);
-    assert!(rt.state.tab_in_front(0, "third", &window_id("third", 1)));
-    assert!(has(&rt, &run));
+    assert!(
+        has(&rt, &run),
+        "a folded section keeps the current terminal"
+    );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]
-fn a_long_list_pins_background_below_the_scrolling_rows() {
-    let (mut ws, _rx, base) = with_background();
-    record(
-        &mut ws,
-        0,
-        "s-0-0",
-        (ProgramState::Working, "Building"),
-        base,
-        30,
-    );
-    ws.track_activity(0);
-    // Leave the same scrolling room above the fixed project button.
+fn server_icons_stay_centred_below_the_scrolling_rows() {
+    use super::pane_verb_tests::rect;
+    let (ws, _rx, _) = with_background();
     let mut rt = runtime_at(ws, (1024., 386.));
     settle(&mut rt);
-    let button = super::pane_verb_tests::rect(&rt, "open-project");
-    let tops = |rt: &Runtime<Workspace>| {
-        ["ready", "running", "background"]
-            .map(|k| super::pane_verb_tests::rect(rt, &format!("terminal-section-header:{k}"))[1])
-    };
-    let before = tops(&rt);
+    let footer = rect(&rt, "project-servers");
+    let top = rect(&rt, "terminal-section-header:ready")[1];
     scroll_list(&mut rt, -10000.);
-    let after = tops(&rt);
-    assert!(after[0] < before[0], "the list scrolls");
-    assert_eq!(after[2], before[2], "Background stays put");
-    click(&mut rt, "terminal-section-header:background");
-    settle(&mut rt);
-    assert!(tops(&rt)[2] < before[2]);
-    assert!(rt.state.settings.background_unfolded);
-    assert_eq!(super::pane_verb_tests::rect(&rt, "open-project"), button);
-    assert!(after[2] + crate::app::terminal_list::ROW <= button[1]);
-    std::fs::remove_file(&rt.state.settings_path).ok();
+    assert!(rect(&rt, "terminal-section-header:ready")[1] < top);
+    assert_eq!(rect(&rt, "project-servers"), footer);
+    let [x, _, width, _] = footer;
+    let buttons = keys(&rt, "open-projects:");
+    assert_eq!(buttons.len(), 2);
+    let [first, ..] = rect(&rt, &buttons[0]);
+    let [last, _, size, _] = rect(&rt, &buttons[1]);
+    assert_eq!(first - x, x + width - last - size);
+    let [_, y, _, h] = rect(&rt, "sidebar-list");
+    assert!(y + h <= footer[1]);
 }
 
 fn entry_labels(ws: &Workspace, host: usize, session: &str, window: &str) -> Vec<(String, bool)> {
@@ -2247,10 +2195,6 @@ fn terminal_list_draw() {
     );
     settle(&mut rt);
     camera.snap(&mut rt, "terminal-list");
-    // Background unfolded, and a tab's menu, which moves it there.
-    click(&mut rt, "terminal-section-header:background");
-    settle(&mut rt);
-    camera.snap(&mut rt, "terminal-list-background");
     let row = format!("terminal:0:s:{}", window_id("s", 1));
     let [x, y, w, h] = super::pane_verb_tests::rect(&rt, &row);
     rt.update(|s, _| s.tab_menu(0, "s", &window_id("s", 1), (x + w * 0.6, y + h * 0.5)));
@@ -2735,7 +2679,7 @@ fn a_move_leaves_the_screen_to_the_next_row() {
     ws.tab_action(target, TabAction::ToBackground, &mut tx);
     assert!(ws.navigation.pending.is_none());
     assert_eq!(transfers(&rx[0]).len(), 1);
-    // Back out of Background, the list's last row, so the screen goes up.
+    // Back out of the background session.
     let (mut ws, rx, mut tx) = setup();
     let m = &mut ws.hosts[0].model;
     m.selected = Some("third".into());
@@ -3791,7 +3735,7 @@ fn a_highlight_lasts_until_its_terminal_closes() {
 }
 
 /// The list by state with two terminals highlighted, one of them waiting for you: on the dark
-/// palette and on a light one, 200 pt wide, overflowing with Running and Background open, and
+/// palette and on a light one, 200 pt wide, overflowing with Running open, and
 /// the rename form with its switch. Run individually with REX_TEST_SNAP_DIR.
 #[test]
 fn highlighted_terminals_draw() {
@@ -3820,7 +3764,6 @@ fn highlighted_terminals_draw() {
             .range(200., 360.)
             .with_width(width);
         ws.settings.running_folded = !open;
-        ws.settings.background_unfolded = open;
         // Busy also highlights the terminal on screen.
         let on_screen = (name == "busy").then_some((0, "s", 0));
         for (host, session, i) in [(0, "third", 0), (1, "other", 1)]

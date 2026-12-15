@@ -9,43 +9,46 @@ use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, row, 
 use rune_kit::TextInput;
 use std::{collections::HashSet, rc::Rc};
 
-pub fn button(s: &Workspace, width: f32) -> El {
-    let inks = list_inks();
-    let label = "Open project";
-    let shortcut = s.shortcut_detail(ACTION, &serde_json::Value::Null);
-    // As in session search, drop the hint before the label would be cut off.
-    let fit = !shortcut.is_empty()
-        && 2. * (7. + 8. + 8.)
-            + 17.
-            + rune::text::measure(label, &[], ui(13.), None).0
-            + rune::text::measure(&shortcut, &[], mono(11.), None).0
-            <= width;
-    row()
-        .key("open-project")
-        .h(36.)
-        .mt(6.)
-        .mx(7.)
-        .px(8.)
-        .center_y()
-        .gap(8.)
-        .radius(6.)
-        .fill(tint(0.045))
-        .hover(tint(0.07))
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .label(label)
-        .help(s.shortcut_help(label, ACTION))
-        .on_press(|s: &mut Workspace| s.open_projects())
-        .child(glyph(&FOLDER, 17., rgb(palette().accent_on_list)))
-        .child(
-            text(label)
-                .font(ui(13.))
-                .color(rgb(inks.ink))
-                .grow(1.)
-                .truncate()
-                .shrink(),
+pub fn server_buttons(s: &Workspace) -> El {
+    let buttons = s.hosts.iter().zip(&s.settings.hosts).map(|(host, config)| {
+        let id = host.id;
+        let (label, color) = if host.model.connected {
+            (
+                format!("Open projects on {}", config.label),
+                list_inks().ink,
+            )
+        } else {
+            (format!("{} offline", config.label), danger())
+        };
+        control(
+            format!("open-projects:{}", id.0),
+            label.clone(),
+            move |s, _| s.open_projects_on(Some(id)),
         )
-        .children(fit.then(|| text(shortcut).font(mono(11.)).color(rgb(inks.muted))))
+        .size(36., 36.)
+        .center()
+        .help(label)
+        .child(glyph(
+            machine_icons::icon(config.icon.as_deref()),
+            17.,
+            rgb(color),
+        ))
+    });
+    col()
+        .key("project-servers")
+        .mt(6.)
+        .px(8.)
+        .gap(5.)
+        .child(el().h(1.).mx(7.).fill(rgb(list_inks().line)))
+        // Let long server lists scroll after two rows, keeping room for terminals.
+        .child(
+            col()
+                .max_h(76.)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(row().flex_wrap().justify_center().gap(4.).children(buttons)),
+        )
 }
 
 fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -586,6 +589,7 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>) -> El {
         } else if s
             .hosts
             .iter()
+            .filter(|h| b.includes(h.id))
             .any(|h| matches!(h.project_listing(), Some(Listing::Loading(_))))
         {
             "Loading projects…"
