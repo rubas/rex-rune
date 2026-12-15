@@ -153,7 +153,7 @@ jobs:
           dpkg-deb --info dist/*.deb
           sudo apt-get install -y ./dist/*.deb
           test "$(dpkg-query -W -f='${db:Status-Abbrev}' rex-rune)" = 'ii '
-          if dpkg-query -W -f='${db:Status-Abbrev}' rex-linux 2>/dev/null | grep -q '^i'; then echo 'rex-linux is still installed'; exit 1; fi
+          if [[ $(dpkg-query -W -f='${db:Status-Abbrev}' rex-linux 2>/dev/null) == i* ]]; then echo 'rex-linux is still installed'; exit 1; fi
           test "$(/usr/bin/rex-rune --version)" = "rex-rune $version"
           test "$(readlink /usr/bin/rex-linux)" = rex-rune
           test "$(/usr/bin/rex-linux --version)" = "rex-linux $version"
@@ -442,7 +442,7 @@ jobs:
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           test "$GITHUB_REF_NAME" = "v$version"
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           github_access_token: ${{ github.token }}
           extra_nix_config: |
