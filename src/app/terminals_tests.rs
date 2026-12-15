@@ -840,7 +840,6 @@ fn automated_children_stay_under_the_caller_when_they_fail() {
         State::Error
     );
     click_delegates(&mut rt, &parent);
-    settle(&mut rt);
     assert!(has(&rt, &child_row));
     click_delegates(&mut rt, &parent);
     rt.update(|s, _| {
