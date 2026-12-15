@@ -6,7 +6,7 @@ use crate::app::{
     theme::*, widgets::glyph,
 };
 use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::TextInput;
+use rune_kit::{Spinner, TextInput};
 use std::{collections::HashSet, rc::Rc};
 
 pub fn server_buttons(s: &Workspace) -> El {
@@ -66,6 +66,9 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.cancel_panel(tx);
         return true;
     }
+    if s.project_launch.is_some() {
+        return true;
+    }
     let task = tx.focus_within("project-task");
     if ev.key == Key::Tab && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo) {
         let next = match (task, ev.mods.shift) {
@@ -83,7 +86,7 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.alt {
-        if tx.key_repeat() || s.project_launch.is_some() || b.menu.is_some() {
+        if tx.key_repeat() || b.menu.is_some() {
             return true;
         }
         s.start_project();
@@ -641,22 +644,35 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>) -> El {
                 .wrap(),
         );
     }
-    let start = control(
-        "project-start",
-        if busy { "Starting…" } else { "New agent" },
-        |s, _| s.start_project(),
-    )
-    .size(32., 32.)
-    .center()
-    .radius(16.)
-    .fill(rgb(accent()))
-    .focus_ring(2., 2., rgb(palette().focus_border))
-    .help("Start agent · Enter")
-    .child(glyph(
-        if busy { &PROJECT_CLOCK } else { &PROJECT_SEND },
-        20.,
-        rgb(on_accent()),
-    ));
+    let start = if busy {
+        row()
+            .key("project-starting")
+            .center_y()
+            .gap(8.)
+            .pr(6.)
+            .h(32.)
+            .child(caption("Starting…"))
+            .child(
+                Spinner::new()
+                    .size(20.)
+                    .color(rgb(palette().accent_on_list))
+                    .build(palette().kit()),
+            )
+    } else {
+        let button = control("project-start", "New agent", |s, _| s.start_project())
+            .size(32., 32.)
+            .center()
+            .radius(16.)
+            .fill(rgb(accent()))
+            .focus_ring(2., 2., rgb(palette().focus_border))
+            .help("Start agent · Enter")
+            .child(glyph(&PROJECT_SEND, 20., rgb(on_accent())));
+        if enabled {
+            button
+        } else {
+            button.opacity(0.45).inert()
+        }
+    };
     let actions = row()
         .pl(8.)
         .pr(9.)
@@ -670,11 +686,7 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>) -> El {
                 .map(|_| menu_button(s, b, Menu::Agent)),
         )
         .child(el().grow(1.))
-        .child(if enabled {
-            start
-        } else {
-            start.opacity(0.45).inert()
-        });
+        .child(start);
     let composer = rune::col()
         .key("project-composer")
         .fill(rgb(palette().surface_rail))

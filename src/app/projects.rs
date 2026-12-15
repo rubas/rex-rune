@@ -4,6 +4,7 @@
 use super::{
     activity::focused_block,
     matching,
+    navigation::{self, Visit},
     notify::NoteTarget,
     panel::PanelKind,
     terminals::{Listed, Section},
@@ -53,7 +54,12 @@ enum Menu {
 pub struct Launch {
     draft: Draft,
     epoch: u64,
-    receive: flume::Receiver<Reply<Opened>>,
+    state: LaunchState,
+}
+
+enum LaunchState {
+    Starting(flume::Receiver<Reply<Opened>>),
+    Opening { visit: Visit, deadline: Instant },
 }
 
 pub(super) struct Draft {
@@ -453,27 +459,79 @@ impl Workspace {
         changed
     }
 
+    pub(super) fn opening_project(&self) -> Option<&Visit> {
+        match &self.project_launch.as_ref()?.state {
+            LaunchState::Opening { visit, .. } => Some(visit),
+            _ => None,
+        }
+    }
+
     pub fn poll_projects(&mut self, tx: &mut rune::Tx) -> bool {
         let changed = self.read_projects(false);
         let open = self.browser().is_some();
         let Some(launch) = &self.project_launch else {
             return changed && open;
         };
-        let Some(reply) = result(&launch.receive) else {
+        // The launch reply names a tab before its view and input stream arrive.
+        // Keep the modal over the previous terminal until the new one owns input.
+        let receive = match &launch.state {
+            LaunchState::Starting(receive) => receive,
+            LaunchState::Opening { visit, deadline } => {
+                let now = Instant::now();
+                let current = self.hosts[self.active].id == visit.host
+                    && self.model().connected
+                    && self.model().connection_epoch == launch.epoch;
+                let arrived = self.current_visit().as_ref() == Some(visit);
+                let ready = arrived
+                    && self
+                        .active_terminal()
+                        .is_some_and(|term| term.status().live);
+                let pending = self
+                    .navigation
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| &p.visit == visit);
+                if open && current && (pending || arrived) && !ready && now < *deadline {
+                    tx.wake_after(*deadline - now);
+                    return changed;
+                }
+                self.project_launch = None;
+                if open {
+                    self.close_panel(tx);
+                    if !current || !ready {
+                        self.warn("The agent started. Check the sidebar to open it.");
+                    } else if self.option_choice {
+                        tx.focus(super::input::TERMINAL_FOCUS, false);
+                    }
+                }
+                return open;
+            }
+        };
+        let Some(reply) = result(receive) else {
             return changed && open;
         };
         let host = self.host_index(launch.draft.host).filter(|&i| {
             self.hosts[i].model.connected && self.hosts[i].model.connection_epoch == launch.epoch
         });
-        let draft = self.project_launch.take().unwrap().draft;
+        let mut launch = self.project_launch.take().unwrap();
         match (host, reply) {
             (Some(i), Ok(tab)) => {
                 if open {
-                    self.close_panel(tx);
-                    self.select_window(i, tab.session_id, tab.window_id, tx);
+                    self.observe_navigation();
+                    let visit = Visit {
+                        host: launch.draft.host,
+                        session: tab.session_id,
+                        window: Some(tab.window_id),
+                    };
+                    launch.state = LaunchState::Opening {
+                        visit: visit.clone(),
+                        deadline: Instant::now() + navigation::TIMEOUT,
+                    };
+                    self.project_launch = Some(launch);
+                    self.navigate_to(visit, tx);
                 } else {
                     let label = &self.settings.hosts[i].label;
-                    self.inform(match draft.target {
+                    self.inform(match launch.draft.target {
                         Target::Project(path) => format!("Started an agent for {path} on {label}."),
                         Target::NoProject => format!("Started an agent on {label}."),
                     });
@@ -489,6 +547,7 @@ impl Workspace {
                 if open {
                     self.panel.as_mut().unwrap().error = Some(message);
                 } else {
+                    let draft = launch.draft;
                     self.notify(format!("{} · {message}", draft.target.session()));
                     if self.host_index(draft.host).is_some() {
                         self.project_drafts.push(draft);
@@ -541,6 +600,7 @@ impl Workspace {
         let agent = b.agent;
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
         let (reply, receive) = flume::bounded(1);
+        self.browser_mut().unwrap().selected = Some(p.target.clone());
         self.project_drafts.retain(|d| d.host != host);
         self.project_launch = Some(Launch {
             draft: Draft {
@@ -550,7 +610,7 @@ impl Workspace {
                 task: task.clone(),
             },
             epoch,
-            receive,
+            state: LaunchState::Starting(receive),
         });
         self.panel.as_mut().unwrap().error = None;
         self.send(
