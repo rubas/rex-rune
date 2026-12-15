@@ -88,8 +88,8 @@ pub struct Drawn {
 
 pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
     let listed = s.terminals_by_state(now);
-    // Look up the opener before filtering the rows. An alert may belong to a
-    // terminal in a different section, even if it is folded.
+    // Look up the opener before filtering. A selected child stays visible
+    // even when the section containing its parent is folded.
     let mut parents = HashMap::new();
     for l in listed.iter().flat_map(|(_, rows)| rows) {
         for block in &l.terminal.blocks {
@@ -687,7 +687,6 @@ impl Workspace {
                     .collect();
                 let entries = arrange(
                     &rows,
-                    section != Section::NeedsYou,
                     |l| self.lights(l.host, &l.terminal.session, &l.terminal.window),
                     |l| {
                         self.helpers_open

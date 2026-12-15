@@ -18,8 +18,8 @@ order. Muting activity keeps a tab in Ready. An empty section disappears.
 Select a heading to fold it. The tab on screen stays visible. In a short window the whole list can scroll.
 
 A chevron beside a tab opens or folds its helpers. The opener is a pane ID on the same
-machine. Helpers in another section show their parent's name beside their own. A helper
-that needs attention gets its own row even when its parent is folded. Select the cross
+machine. The parent's activity sets its place. Expand it to see helper questions and
+errors. Helpers whose parent is missing appear in Ready. Select the cross
 on a helper to close its tab. Middle click, double click and the tab menu also work here.
 
 ## What programs tell it

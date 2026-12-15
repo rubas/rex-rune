@@ -9,7 +9,8 @@
 //! background work runs in its session labelled [`BACKGROUND`] and follows the same sections.
 use super::{
     activity::{
-        PaneProgram, TabActivity, default_title, focused_block, own_name, tab_activity, tab_word,
+        PaneProgram, TabActivity, default_title, focused_block, own_name, tab_activity, tab_facts,
+        tab_word,
     },
     workspace::Workspace,
 };
@@ -174,7 +175,9 @@ impl Terminal {
     /// Its agent waits for the person: a question, a permission or a sign-in, listed under
     /// Needs you. Trouble, a bell or a failed progress bar there wait for no answer.
     pub fn waiting(&self) -> bool {
-        self.section == Section::NeedsYou && matches!(self.state, State::NeedsYou(_))
+        self.facts.opener.is_none()
+            && self.section == Section::NeedsYou
+            && matches!(self.state, State::NeedsYou(_))
     }
 }
 
@@ -185,10 +188,24 @@ pub struct Listed {
     pub terminal: Terminal,
 }
 
-/// The list's sections in order, without empty ones: in each, the newest change first by its
-/// last update, the age the find field and the Activity list show; a terminal without one (a
-/// plain shell) goes last, in Rex's own order.
-pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
+/// Each family belongs to its root's section. Parents and children each sort
+/// newest first, with equal ages and unknown ones in the server's order.
+pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
+    // Resolve families before splitting the list. A child never promotes
+    // the parent or takes an alert row while its parent is missing.
+    if terminals.iter().any(|l| l.terminal.facts.opener.is_some()) {
+        for (i, root) in super::terminal_rows::roots(&terminals)
+            .into_iter()
+            .enumerate()
+        {
+            let parent = &terminals[root].terminal;
+            terminals[i].terminal.section = if parent.facts.opener.is_some() {
+                Section::Ready
+            } else {
+                parent.section
+            };
+        }
+    }
     let mut sections = Section::ALL.map(|section| (section, Vec::new()));
     for listed in terminals {
         // ALL is in declaration order.
@@ -198,8 +215,13 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
         .into_iter()
         .filter(|(_, rows)| !rows.is_empty())
         .map(|(section, mut rows)| {
-            // Stable, so equal ages and unknown ones keep the server's order.
-            rows.sort_by_key(|l| l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)));
+            // A short-lived viewer must not move its caller up the list.
+            rows.sort_by_key(|l| {
+                (
+                    l.terminal.facts.opener.is_some(),
+                    l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)),
+                )
+            });
             (section, rows)
         })
         .collect()
@@ -259,7 +281,7 @@ impl Workspace {
                 let state = State::of(&activity, unseen);
                 let shown = self.tab_activity_shown(index, id);
                 let front = focused_block(window);
-                let facts = front.map(|b| model.facts(b)).unwrap_or_default();
+                let facts = tab_facts(model, window);
                 let titled = default_title(window);
                 let name = row_name(
                     own_name(model, window, generated),
@@ -302,15 +324,6 @@ impl Workspace {
                     background: session.label == BACKGROUND,
                     section: Section::Ready,
                 };
-                // An opener in another pane of this tab is not a parent tab.
-                if terminal
-                    .facts
-                    .opener
-                    .as_ref()
-                    .is_some_and(|b| terminal.blocks.contains(b))
-                {
-                    terminal.facts.opener = None;
-                }
                 terminal.section = Section::of(&terminal, self.running_held(index, id, now));
                 // Running already shows the activity. Hide only a leading spinner
                 // from a program title, keeping custom labels and the title itself intact.
