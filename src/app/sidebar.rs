@@ -1081,8 +1081,7 @@ fn frame(s: &Workspace, panel: El) -> El {
         )
 }
 
-/// Leave Background at the foot. On overflow keep the two ends in sight
-/// only while there is still space to scroll through the other sections.
+/// Pin Needs you only when the other sections have room to scroll beneath it.
 fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     use super::terminal_list::{ROW, SECTION_GAP, key, list};
     const FADE: f32 = 16.;
@@ -1097,33 +1096,26 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .map_or(0., |[_, height]| height);
     let height = sections.iter().map(|d| d.height).sum::<f32>()
         + SECTION_GAP * sections.len().saturating_sub(1) as f32;
-    let extra = (room - height).max(0.);
     let overflow = room > 0. && height > room + 0.5;
-    let end_height = |section| {
-        sections
-            .iter()
-            .find(|d| d.section == section)
-            .map_or(0., |d| d.height + SECTION_GAP)
-    };
-    let mut above = end_height(Section::NeedsYou);
-    let mut below = end_height(Section::Background);
-    if !overflow || room - above - below < 2. * ROW + FADE {
-        above = 0.;
-        below = 0.;
-    }
+    let above = sections
+        .first()
+        .filter(|d| overflow && d.section == Section::NeedsYou)
+        .map(|d| d.height + SECTION_GAP)
+        .filter(|h| room - h >= 2. * ROW + FADE)
+        .unwrap_or_default();
     let mut content = col()
         .key("sidebar-content")
         .growth(GrowthSpec::default())
         .instant_entrances();
     for (i, d) in sections.into_iter().enumerate() {
-        let head = above > 0. && d.section == Section::NeedsYou;
-        let foot = below > 0. && d.section == Section::Background;
         let mut slot = col()
             .key(format!("terminal-slot:{}", key(d.section)))
             .fold_glide(FOLD)
             .fold_feather(0.);
-        if head || foot {
+        if i == 0 && above > 0. {
             slot = slot
+                .sticky_top(0.)
+                .pb(SECTION_GAP)
                 .preserve_focus_on_press(true)
                 .on_press(|_: &mut Workspace| {})
                 .child(
@@ -1133,27 +1125,12 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                         .fill(rgb(l.rail))
                         .inert(),
                 );
-        }
-        if head {
-            slot = slot.sticky_top(0.).pb(SECTION_GAP);
-        } else if foot {
-            slot = slot.sticky_bottom(0.).pt(SECTION_GAP).mt(FADE);
-        } else {
-            let gap = if i == 0 || (i == 1 && above > 0.) {
-                0.
-            } else {
-                SECTION_GAP
-            };
-            let pad = if d.section == Section::Background {
-                extra
-            } else {
-                0.
-            };
-            slot = slot.pt(gap + pad);
+        } else if i > 0 && !(i == 1 && above > 0.) {
+            slot = slot.pt(SECTION_GAP);
         }
         content = content.child(slot.child(d.el));
     }
-    if overflow && below == 0. {
+    if overflow {
         content = content.pb(FADE);
     }
     let mut list = col()
@@ -1166,9 +1143,9 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .child(content);
     let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
     // Fade out the scrolling rows above the foot.
-    let fade = |bottom: f32| {
-        col()
-            .pin(Some(0.), Some(bottom - FADE), Some(0.), None)
+    if overflow && room > 2. * CLEAR {
+        let fade = col()
+            .pin(Some(0.), Some(room - FADE), Some(0.), None)
             .h(FADE)
             .child(
                 el().key("sidebar-fade")
@@ -1186,12 +1163,10 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .on_press(|_: &mut Workspace| {})
                     .wheel_scrolls("sidebar-list")
                     .a11y_hidden(),
-            )
-    };
-    if overflow && room > 2. * CLEAR {
+            );
         let thumb = s.sidebar_fx.thumb.clone();
         let x = width - 3.;
-        let shown = room - above - below;
+        let shown = room - above;
         let track = shown - 2. * CLEAR;
         list = list.on_scroll_offset(move |p: ScrollPos| {
             let content = shown + p.max[1];
@@ -1199,7 +1174,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             let y = track * p.offset[1] / content.max(1.);
             thumb.set([x, above + CLEAR + y, 2., h]);
         });
-        body = body.child(list).child(fade(room - below)).child(
+        body = body.child(list).child(fade).child(
             el().absolute(0., 0.)
                 .size(2., 16.)
                 .radius(1.)
@@ -1215,7 +1190,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         panel()
             .py(10.)
             .child(body)
-            .child(super::projects::button(s, width)),
+            .child(super::projects::server_buttons(s)),
     )
 }
 

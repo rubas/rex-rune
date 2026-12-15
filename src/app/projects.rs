@@ -16,7 +16,7 @@ use rex_rune::connection::{
 use std::{collections::BTreeMap, time::Instant};
 
 mod view;
-pub use view::{button, dialog};
+pub use view::{dialog, server_buttons};
 
 pub const ACTION: &str = "client.project.open";
 
@@ -51,25 +51,23 @@ enum Menu {
 }
 
 pub struct Launch {
-    target: Target,
-    host: HostId,
-    agent: Agent,
-    task: String,
-    state: LaunchState,
+    draft: Draft,
+    epoch: u64,
+    receive: flume::Receiver<Reply<Opened>>,
 }
 
-enum LaunchState {
-    Starting {
-        epoch: u64,
-        receive: flume::Receiver<Reply<Opened>>,
-    },
-    Retry,
+pub(super) struct Draft {
+    target: Target,
+    pub(super) host: HostId,
+    agent: Agent,
+    task: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct Browser {
     selected: Option<Target>,
     host: Option<HostId>,
+    this_server_only: bool,
     agent: Agent,
     menu: Option<Menu>,
 }
@@ -105,6 +103,10 @@ impl Project {
 }
 
 impl Browser {
+    fn includes(&self, id: HostId) -> bool {
+        !self.this_server_only || self.host == Some(id)
+    }
+
     fn catalog<'a>(&self, s: &'a Workspace) -> Option<&'a Catalog> {
         s.hosts[s.host_index(self.host?)?].catalog()
     }
@@ -172,7 +174,13 @@ impl Workspace {
     fn project_rows(&self) -> Vec<Project> {
         let mut projects = BTreeMap::new();
         let pins = &self.settings.pinned_projects;
-        for catalog in self.hosts.iter().filter_map(HostState::catalog) {
+        let browser = self.browser().unwrap();
+        for catalog in self
+            .hosts
+            .iter()
+            .filter(|h| browser.includes(h.id))
+            .filter_map(HostState::catalog)
+        {
             if catalog.without_project {
                 projects
                     .entry(projects::NO_PROJECT)
@@ -190,6 +198,9 @@ impl Workspace {
                     continue;
                 }
                 let machine = &self.hosts[host];
+                if !browser.includes(machine.id) {
+                    continue;
+                }
                 let config = &self.settings.hosts[host];
                 let Some(catalog) = machine.catalog() else {
                     continue;
@@ -339,10 +350,12 @@ impl Workspace {
     }
 
     pub fn open_projects(&mut self) {
-        if let Some(launch) = &self.project_launch
-            && matches!(launch.state, LaunchState::Starting { .. })
-        {
-            self.inform(match &launch.target {
+        self.open_projects_on(None);
+    }
+
+    fn open_projects_on(&mut self, requested: Option<HostId>) {
+        if let Some(launch) = &self.project_launch {
+            self.inform(match &launch.draft.target {
                 Target::Project(path) => format!("Starting an agent for {path}…"),
                 Target::NoProject => "Starting an agent…".to_owned(),
             });
@@ -353,11 +366,16 @@ impl Workspace {
             None => Some(self.active),
         }
         .map(|i| self.hosts[i].id);
-        // Reopen a failed background launch only on request, never resubmit it.
-        let retry = self.project_launch.take();
+        // The shortcut restores the latest failure. A server icon only restores its own.
+        let retry = self
+            .project_drafts
+            .iter()
+            .rposition(|draft| requested.is_none_or(|id| id == draft.host))
+            .map(|i| self.project_drafts.remove(i));
         let browser = Browser {
             selected: retry.as_ref().map(|d| d.target.clone()),
-            host: retry.as_ref().map(|d| d.host).or(host),
+            host: requested.or(retry.as_ref().map(|d| d.host)).or(host),
+            this_server_only: requested.is_some(),
             agent: retry.as_ref().map_or(Agent::Codex, |d| d.agent),
             menu: None,
         };
@@ -385,6 +403,10 @@ impl Workspace {
     fn read_projects(&mut self, refresh: bool) -> bool {
         let mut changed = false;
         for index in 0..self.hosts.len() {
+            let refresh = refresh
+                && self
+                    .browser()
+                    .is_some_and(|b| b.includes(self.hosts[index].id));
             let host = &mut self.hosts[index];
             let epoch = host.model.connection_epoch;
             if !available(&host.model) {
@@ -434,21 +456,16 @@ impl Workspace {
     pub fn poll_projects(&mut self, tx: &mut rune::Tx) -> bool {
         let changed = self.read_projects(false);
         let open = self.browser().is_some();
-        let Some(Launch {
-            state: LaunchState::Starting { epoch, receive },
-            host,
-            ..
-        }) = self.project_launch.as_ref()
-        else {
+        let Some(launch) = &self.project_launch else {
             return changed && open;
         };
-        let Some(reply) = result(receive) else {
+        let Some(reply) = result(&launch.receive) else {
             return changed && open;
         };
-        let host = self.host_index(*host).filter(|&i| {
-            self.hosts[i].model.connected && self.hosts[i].model.connection_epoch == *epoch
+        let host = self.host_index(launch.draft.host).filter(|&i| {
+            self.hosts[i].model.connected && self.hosts[i].model.connection_epoch == launch.epoch
         });
-        let mut launch = self.project_launch.take().unwrap();
+        let draft = self.project_launch.take().unwrap().draft;
         match (host, reply) {
             (Some(i), Ok(tab)) => {
                 if open {
@@ -456,7 +473,7 @@ impl Workspace {
                     self.select_window(i, tab.session_id, tab.window_id, tx);
                 } else {
                     let label = &self.settings.hosts[i].label;
-                    self.inform(match launch.target {
+                    self.inform(match draft.target {
                         Target::Project(path) => format!("Started an agent for {path} on {label}."),
                         Target::NoProject => format!("Started an agent on {label}."),
                     });
@@ -472,9 +489,10 @@ impl Workspace {
                 if open {
                     self.panel.as_mut().unwrap().error = Some(message);
                 } else {
-                    self.notify(format!("{} · {message}", launch.target.session()));
-                    launch.state = LaunchState::Retry;
-                    self.project_launch = Some(launch);
+                    self.notify(format!("{} · {message}", draft.target.session()));
+                    if self.host_index(draft.host).is_some() {
+                        self.project_drafts.push(draft);
+                    }
                 }
             }
         }
@@ -523,12 +541,16 @@ impl Workspace {
         let agent = b.agent;
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
         let (reply, receive) = flume::bounded(1);
+        self.project_drafts.retain(|d| d.host != host);
         self.project_launch = Some(Launch {
-            target: p.target.clone(),
-            host,
-            agent,
-            task: task.clone(),
-            state: LaunchState::Starting { epoch, receive },
+            draft: Draft {
+                target: p.target.clone(),
+                host,
+                agent,
+                task: task.clone(),
+            },
+            epoch,
+            receive,
         });
         self.panel.as_mut().unwrap().error = None;
         self.send(
