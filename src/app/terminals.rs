@@ -114,9 +114,10 @@ impl Section {
     }
 
     /// Where a terminal goes: a background terminal sits in Background unless it needs the
-    /// person, so nothing that waits on them hides there; any other goes by its activity.
+    /// person. Automated viewers stay in Background until their caller is known.
     pub fn of(terminal: &Terminal, held: bool) -> Self {
         match Self::by_activity(terminal, held) {
+            _ if terminal.automated => Self::Background,
             Self::NeedsYou => Self::NeedsYou,
             _ if terminal.background => Self::Background,
             section => section,
@@ -153,6 +154,8 @@ pub struct Terminal {
     pub name: String,
     /// What the program in its pane in front says about itself.
     pub facts: Facts,
+    /// An automated viewer whose result goes back to the invoking agent.
+    pub automated: bool,
     /// Its panes, for the terminals their agents opened ([`Facts::opener`]).
     pub blocks: Vec<String>,
     /// The folder of its pane in front, short: `~/src/app`, `…/deep/folder`.
@@ -201,7 +204,17 @@ pub struct Listed {
 /// The list's sections in order, without empty ones: in each, the newest change first by its
 /// last update, the age the find field and the Activity list show; a terminal without one (a
 /// plain shell) goes last, in Rex's own order.
-pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
+pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
+    // The caller handles a delegated run's result. Keep the actual status for
+    // inspection, but group the viewer with its caller even after an error.
+    if terminals.iter().any(|l| l.terminal.automated) {
+        let roots = super::terminal_rows::roots(&terminals, |t| t.automated);
+        for (i, root) in roots.into_iter().enumerate() {
+            if i != root {
+                terminals[i].terminal.section = terminals[root].terminal.section;
+            }
+        }
+    }
     let mut sections = Section::ALL.map(|section| (section, Vec::new()));
     for listed in terminals {
         // ALL is in declaration order.
@@ -211,8 +224,13 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
         .into_iter()
         .filter(|(_, rows)| !rows.is_empty())
         .map(|(section, mut rows)| {
-            // Stable, so equal ages and unknown ones keep the server's order.
-            rows.sort_by_key(|l| l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)));
+            // A short-lived viewer must not move its caller up the list.
+            rows.sort_by_key(|l| {
+                (
+                    l.terminal.automated,
+                    l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)),
+                )
+            });
             (section, rows)
         })
         .collect()
@@ -290,6 +308,9 @@ impl Workspace {
                         .flat_map(|l| &l.blocks)
                         .filter_map(|b| b.block_id.clone())
                         .collect(),
+                    automated: activity.source.as_deref() == Some("delegate")
+                        && !matches!(state, State::NeedsYou(_))
+                        && facts.opener.is_some(),
                     facts,
                     folder: front.and_then(|b| model.directory_of(b)),
                     word: shown.then(|| tab_word(&activity, unseen, bell)).flatten(),
@@ -323,6 +344,7 @@ impl Workspace {
                     .is_some_and(|b| terminal.blocks.contains(b))
                 {
                     terminal.facts.opener = None;
+                    terminal.automated = false;
                 }
                 terminal.section = Section::of(&terminal, self.running_held(index, id, now));
                 // Running already shows the activity. Hide only a leading spinner

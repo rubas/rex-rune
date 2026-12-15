@@ -1,6 +1,5 @@
-//! Each family takes its newest member’s place. Questions and failures always
-//! keep their own rows, even when their parent is folded.
-use super::terminals::Listed;
+//! Related tabs fold under their agent. A question keeps its own row.
+use super::terminals::{Listed, Terminal};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,17 +24,8 @@ pub fn arrange(
     on_screen: impl Fn(&Listed) -> bool,
     open: impl Fn(&Listed) -> bool,
 ) -> Vec<Entry> {
-    if !fold {
-        return (0..rows.len())
-            .map(|index| Entry {
-                index,
-                delegate: false,
-                helpers: Helpers::None,
-            })
-            .collect();
-    }
     let mut entries = Vec::with_capacity(rows.len());
-    for (index, members) in families(rows) {
+    for (index, members) in families(rows, |t| fold || t.automated) {
         let expanded = !members.is_empty() && open(&rows[index]);
         let helpers = if members.is_empty() {
             Helpers::None
@@ -62,11 +52,9 @@ pub fn arrange(
     entries
 }
 
-/// Each family of `rows` as its root and its other members, in the order of each family's
-/// newest member. A member's agent is the terminal one of whose panes its opener names; the
-/// chain stops at a terminal whose opener isn't in the section, or where it runs in a circle,
-/// whose newest member is then the root.
-fn families(rows: &[Listed]) -> Vec<Family> {
+/// Follow opener links within a host. A missing opener ends the chain.
+/// In a cycle every member uses the first row in the cycle as its root.
+pub(super) fn roots(rows: &[Listed], groups: impl Fn(&Terminal) -> bool) -> Vec<usize> {
     let by_block: HashMap<(usize, &str), usize> = rows
         .iter()
         .enumerate()
@@ -78,6 +66,9 @@ fn families(rows: &[Listed]) -> Vec<Family> {
         })
         .collect();
     let agent = |i: usize| {
+        if !groups(&rows[i].terminal) {
+            return None;
+        }
         rows[i]
             .terminal
             .facts
@@ -87,20 +78,23 @@ fn families(rows: &[Listed]) -> Vec<Family> {
             .filter(|&a| a != i)
     };
     let root = |start: usize| {
-        let mut path = vec![start];
+        let mut path = Vec::new();
         let mut at = start;
         while let Some(next) = agent(at) {
+            path.push(at);
             if let Some(seen) = path.iter().position(|&p| p == next) {
                 return path[seen..].iter().copied().min().unwrap_or(next);
             }
-            path.push(next);
             at = next;
         }
         at
     };
+    (0..rows.len()).map(root).collect()
+}
+
+fn families(rows: &[Listed], groups: impl Fn(&Terminal) -> bool) -> Vec<Family> {
     let mut families: Vec<Family> = Vec::new();
-    for i in 0..rows.len() {
-        let r = root(i);
+    for (i, r) in roots(rows, groups).into_iter().enumerate() {
         match families.iter_mut().find(|(root, _)| *root == r) {
             Some((_, members)) if i != r => members.push(i),
             Some(_) => {}
@@ -132,6 +126,7 @@ mod tests {
                     opener: opener.map(|o| format!("block:{o}")),
                     ..Facts::default()
                 },
+                automated: false,
                 blocks: vec![format!("block:{id}")],
                 folder: None,
                 program: PaneProgram::default(),
@@ -207,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn under_needs_you_every_helper_keeps_its_own_row() {
+    fn under_needs_you_interactive_helpers_keep_their_own_rows() {
         // Newest first, even where a repository's oldest would join its newest.
         let rows = [
             row("a", Some("atlas"), Some("b")),

@@ -806,6 +806,81 @@ fn the_grid_groups_by_attention_and_keeps_the_selected_tab_visible() {
 }
 
 #[test]
+fn automated_children_stay_under_the_caller_when_they_fail() {
+    let (mut ws, _rx) = drawn_terminals();
+    let mut camera = super::pane_verb_tests::Camera::new();
+    let child = "s-1-0";
+    report(&mut ws, 1, child, title("Council"));
+    report(&mut ws, 1, child, fact("opener", "other-1-0", 7));
+    let mut rt =
+        super::pane_verb_tests::studio(ws, (900., 850.), Env::new(true, 1.), camera.is_some());
+    let child_row = format!("terminal:1:s:{}", window_id("s", 1));
+    let parent = format!("1:{}", window_id("other", 1));
+    let result = |state| BlockEvent::StatusChanged {
+        id: String::new(),
+        record: StatusRecord {
+            app: Some("delegate".into()),
+            state,
+            live: true,
+            ..Default::default()
+        },
+    };
+    rt.update(|s, _| report(s, 1, child, result(ProgramState::Working)));
+    settle(&mut rt);
+    let order = rt.state.shown_rows(Instant::now());
+    rt.update(|s, _| report(s, 1, child, result(ProgramState::Error)));
+    settle(&mut rt);
+    if let Some(c) = &mut camera {
+        c.snap(&mut rt, "automated-child");
+    }
+    assert!(!has(&rt, &child_row), "the failed child took its own row");
+    assert_eq!(order, rt.state.shown_rows(Instant::now()));
+    assert_eq!(
+        find(&rt.state.terminals(1, Instant::now()), "s", 1).state,
+        State::Error
+    );
+    click_delegates(&mut rt, &parent);
+    settle(&mut rt);
+    assert!(has(&rt, &child_row));
+    click_delegates(&mut rt, &parent);
+    rt.update(|s, _| {
+        report(
+            s,
+            1,
+            "other-1-0",
+            status(ProgramState::Blocked, Some(BlockedKind::Question)),
+        )
+    });
+    settle(&mut rt);
+    assert!(has(&rt, &format!("terminal-helpers:{parent}")));
+    assert!(!has(&rt, &child_row));
+    // A question needs its own row, even when a viewer reports it.
+    rt.update(|s, _| report(s, 1, child, result(ProgramState::Blocked)));
+    settle(&mut rt);
+    assert!(has(&rt, &child_row));
+    // Regardless of which report arrives first, a failed child never displaces
+    // the parent's question.
+    for child_first in [true, false] {
+        let (mut ws, _, _) = by_state();
+        report(&mut ws, 1, child, fact("opener", "other-1-0", 7));
+        for child_update in [child_first, !child_first] {
+            if child_update {
+                report(&mut ws, 1, child, result(ProgramState::Error));
+            } else {
+                report(&mut ws, 1, "other-1-0", status(ProgramState::Blocked, None));
+            }
+            if child_update || child_first {
+                assert!(
+                    !ws.shown_rows(Instant::now())
+                        .iter()
+                        .any(|row| row.host == ws.hosts[1].id && row.window == window_id("s", 1))
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_chevron_folds_helpers_but_an_alert_keeps_its_own_row() {
     let (mut ws, _rx, _base) = by_state();
     // Host 1's finished terminals, newest first: other 1, s 1, third 0, s 0 and other 0. The
