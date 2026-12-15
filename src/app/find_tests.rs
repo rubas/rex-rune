@@ -877,3 +877,15 @@ fn information_warning_and_error_use_distinct_symbols_and_keep_their_lifetimes()
         assert_eq!(rt.state.notices[i].sticky, sticky);
     }
 }
+
+#[test]
+fn tab_from_find_skips_the_sidebar_servers() {
+    let (mut rt, _pane) = single(two_alphas);
+    rt.update(|s, _| s.set_tab_position(rex_rune::settings::TabPosition::ByState));
+    settle(&mut rt);
+    ctrl_shift(&mut rt, 'f');
+    assert!(field_focused(&rt));
+    press(&mut rt, Key::Tab);
+    settle(&mut rt);
+    assert!(!focused(&rt).is_some_and(|key| key.contains("open-projects:")));
+}

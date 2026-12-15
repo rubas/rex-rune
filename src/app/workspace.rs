@@ -732,6 +732,7 @@ impl Workspace {
         self.activity_epochs.remove(&id);
         self.shared_hosts.last_reconciled.remove(&id);
         self.shared_hosts.last_host_id.remove(&id);
+        self.project_drafts.retain(|d| d.host != id);
         self.forget_host_prompts(id);
     }
 

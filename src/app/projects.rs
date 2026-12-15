@@ -58,7 +58,7 @@ pub struct Launch {
 
 pub(super) struct Draft {
     target: Target,
-    host: HostId,
+    pub(super) host: HostId,
     agent: Agent,
     task: String,
 }
@@ -490,8 +490,9 @@ impl Workspace {
                     self.panel.as_mut().unwrap().error = Some(message);
                 } else {
                     self.notify(format!("{} · {message}", draft.target.session()));
-                    self.project_drafts.retain(|d| d.host != draft.host);
-                    self.project_drafts.push(draft);
+                    if self.host_index(draft.host).is_some() {
+                        self.project_drafts.push(draft);
+                    }
                 }
             }
         }
@@ -540,6 +541,7 @@ impl Workspace {
         let agent = b.agent;
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
         let (reply, receive) = flume::bounded(1);
+        self.project_drafts.retain(|d| d.host != host);
         self.project_launch = Some(Launch {
             draft: Draft {
                 target: p.target.clone(),

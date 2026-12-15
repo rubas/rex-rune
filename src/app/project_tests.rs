@@ -119,10 +119,39 @@ fn a_sidebar_icon_limits_projects_and_agents_to_one_server() {
     settle(&mut rt);
     assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
     assert_eq!(keys(&rt, "agent:").len(), 1);
+    // Switch back from a project found only on the second server.
+    let switch = |rt: &mut Runtime<Workspace>, index: usize| {
+        click(rt, "project-host");
+        let id = rt.state.hosts[index].id;
+        click(rt, &format!("project-server:{}", id.0));
+        settle(rt);
+    };
+    switch(&mut rt, 1);
+    click(&mut rt, "project:team/search");
+    switch(&mut rt, 0);
+    assert_eq!(keys(&rt, "agent:").len(), 1);
+
+    switch(&mut rt, 1);
+    click(&mut rt, "project:team/search");
+    click(&mut rt, "project-task");
+    rt.ime(rune::Ime::Commit("Refresh the index".into()));
+    switch(&mut rt, 0);
+    assert_eq!(
+        element_text(&rt, "project-empty"),
+        ["Choose a project on this server"]
+    );
     press(&mut rt, Key::Enter);
-    let Request::Start { target, .. } = request(&rx[0]) else {
+    assert!(
+        !rx[0]
+            .try_iter()
+            .any(|c| matches!(c, HostCommand::Project { .. }))
+    );
+    click(&mut rt, "project:team/editor");
+    press(&mut rt, Key::Enter);
+    let Request::Start { target, task, .. } = request(&rx[0]) else {
         panic!()
     };
+    assert_eq!(task, "Refresh the index");
     assert_eq!(target, Target::Project("team/editor".into()));
     assert!(
         !rx[1]

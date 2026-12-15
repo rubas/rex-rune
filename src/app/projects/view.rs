@@ -25,6 +25,7 @@ pub fn server_buttons(s: &Workspace) -> El {
             label.clone(),
             move |s, _| s.open_projects_on(Some(id)),
         )
+        .tab_index(-1)
         .size(36., 36.)
         .center()
         .help(label)
@@ -138,6 +139,15 @@ fn field(s: &Workspace, i: usize) -> El {
         .on_edit(move |s: &mut Workspace| s.edit_input(i))
         .on_key(key);
     if i == 0 {
+        if let Some(browser) = s.browser()
+            && browser.this_server_only
+            && let Some(index) = browser.host.and_then(|id| s.host_index(id))
+        {
+            input = input.placeholder(format!(
+                "Search projects and agents on {}",
+                s.settings.hosts[index].label
+            ));
+        }
         input = input
             .autofocus()
             .leading_icon(&SEARCH)
@@ -492,10 +502,19 @@ fn choices(s: &Workspace, b: &Browser, menu: Menu, p: Option<&Project>) -> El {
                             s.read_projects(false);
                             return;
                         }
-                        let Some(b) = s.browser_mut() else { return };
+                        let Some(panel) = &mut s.panel else { return };
+                        let PanelKind::Projects(b) = &mut panel.kind else {
+                            return;
+                        };
+                        // Keep a typed task on its project until the person picks another.
+                        if b.this_server_only && panel.inputs[1].text.is_empty() {
+                            b.selected = b.selected.take().filter(|target| {
+                                s.hosts[index].catalog().is_some_and(|c| c.offers(target))
+                            });
+                        }
                         b.host = Some(id);
                         b.menu = None;
-                        s.panel.as_mut().unwrap().error = None;
+                        panel.error = None;
                     },
                 );
                 list = list.child(option(item, label, b.host == Some(id), status));
@@ -593,6 +612,8 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>) -> El {
             .any(|h| matches!(h.project_listing(), Some(Listing::Loading(_))))
         {
             "Loading projects…"
+        } else if b.selected.is_some() && b.this_server_only && b.catalog(s).is_some() {
+            "Choose a project on this server"
         } else if !s.query().is_empty() {
             "No matching projects or agents"
         } else {
