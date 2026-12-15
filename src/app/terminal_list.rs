@@ -71,7 +71,6 @@ pub fn key(section: Section) -> &'static str {
         Section::NeedsYou => "needs-you",
         Section::Ready => "ready",
         Section::Running => "running",
-        Section::Background => "background",
     }
 }
 
@@ -138,7 +137,6 @@ fn unfolded(s: &Workspace, section: Section) -> bool {
         Section::NeedsYou => !set.needs_you_folded,
         Section::Ready => !set.ready_folded,
         Section::Running => !set.running_folded,
-        Section::Background => set.background_unfolded,
     }
 }
 
@@ -148,7 +146,6 @@ fn header(section: Section, open: bool) -> El {
         Section::NeedsYou => l.amber,
         Section::Ready => l.sec,
         Section::Running => l.muted,
-        Section::Background => l.label,
     };
     let id = format!("terminal-section-header:{}", key(section));
     let label = section.label();
@@ -169,7 +166,6 @@ fn header(section: Section, open: bool) -> El {
                 Section::NeedsYou => &mut s.settings.needs_you_folded,
                 Section::Ready => &mut s.settings.ready_folded,
                 Section::Running => &mut s.settings.running_folded,
-                Section::Background => &mut s.settings.background_unfolded,
             };
             *flag = !*flag;
             s.save();
@@ -280,18 +276,16 @@ fn terminal_row(
         );
     if t.shown && matches!(t.state, State::Done { unseen: true }) {
         line = line.child(
-            glyph(
-                &CHECK,
-                16.,
-                rgb(if t.highlighted {
-                    l.highlighted.fresh
+            el().key(format!("terminal-fresh:{id}"))
+                .size(3., 3.)
+                .radius(1.5)
+                .ml(6.)
+                .fill(rgb(if t.highlighted {
+                    l.highlighted.grey
                 } else {
-                    l.fresh
-                }),
-            )
-            .key(format!("terminal-fresh:{id}"))
-            .ml(5.)
-            .help("New result"),
+                    l.muted
+                }))
+                .help("New result"),
         );
     }
     if t.shown && matches!(t.progress, Some(TerminalProgress::Paused(_))) {
@@ -429,14 +423,6 @@ fn terminal_row(
         line = line.fill(rest);
     }
     line = line.hover_fill(lift).hover_group_pointer();
-    if selected {
-        line = line.child(
-            el().pin(Some(0.), Some(0.), None, Some(0.))
-                .w(2.)
-                .fill(rgb(accent()))
-                .inert(),
-        );
-    }
     if entry.delegate {
         line = line
             .child(
@@ -469,12 +455,9 @@ fn close_tab(s: &mut Workspace, host: usize, session: &str, window: &str, tx: &m
     }
 }
 
-/// Where a terminal is, for Ctrl K: its machine; Background, for a background terminal that
-/// sits in another section; then the first line of its program's message, which can run to
-/// several lines and whose first says what it is about.
-fn said(machine: &str, t: &Terminal, section: Section) -> String {
-    let background =
-        (t.background && section != Section::Background).then_some(Section::Background.label());
+/// Find a terminal shows the machine, background session and first line of the message.
+fn said(machine: &str, t: &Terminal) -> String {
+    let background = t.background.then_some("Background");
     let message = t.message.as_deref().and_then(|m| m.lines().next());
     [Some(machine), background, message]
         .into_iter()
@@ -546,7 +529,7 @@ impl Workspace {
             .iter()
             .filter_map(|(section, Listed { host, terminal: t })| {
                 let (section, host) = (*section, *host);
-                let place = said(&self.settings.hosts[host].label, t, section);
+                let place = said(&self.settings.hosts[host].label, t);
                 let (word, tone) = t.word.clone().unzip();
                 let id = self.hosts[host].id;
                 let mut entry = Entry::new(

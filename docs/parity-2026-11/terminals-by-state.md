@@ -9,19 +9,17 @@ to see the first nine jump keys there. Press a digit while holding the key to sw
 
 | Section | What goes here |
 | --- | --- |
-| Needs you | Questions, errors, failed progress reports and unseen bells, even from Background |
-| Ready | Shells, paused work and finished runs. A check marks a new result until you read it. |
+| Needs you | Questions, errors, failed progress reports and unseen bells |
+| Ready | Shells, paused work and finished runs. A small dot marks a new result until you read it. |
 | Running | Active work in a quieter colour, without a program title's leading dot spinner. A short pause between updates keeps the tab in place for two seconds. |
-| Background | Other tabs from a session named `background` on their own machine |
 
 The newest change comes first within each section. Shells without a timestamp stay in server
-order. Muting activity keeps a tab in Ready or Background. An empty section disappears.
-Select a heading to fold it. Background starts folded at the foot of the sidebar. All
-sections keep the tab on screen visible. In a short window the whole list can scroll.
+order. Muting activity keeps a tab in Ready. An empty section disappears.
+Select a heading to fold it. The tab on screen stays visible. In a short window the whole list can scroll.
 
 A chevron beside a tab opens or folds its helpers. The opener is a pane ID on the same
-machine. Helpers in another section show their parent's name beside their own. A helper
-that needs attention gets its own row even when its parent is folded. Select the cross
+machine. The parent's activity sets its place. Expand it to see helper questions and
+errors. Helpers whose parent is missing appear in Ready. Select the cross
 on a helper to close its tab. Middle click, double click and the tab menu also work here.
 
 ## What programs tell it
@@ -39,10 +37,11 @@ with the program that was in front when it arrived as its `owner`. `Facts::of` d
 fact whose owner is no longer in the pane's foreground chain (`HostModel::foreground`), so
 a shell left behind by an agent doesn't keep the agent's model.
 
-Use the host menu or Settings to manage connections. Disconnected hosts leave the list.
+Click a server icon at the bottom to open its projects. When a server goes offline,
+its tabs leave the list and its icon turns red. Hover for the name and connection status.
 
 The list has no title and no find field. Ctrl K opens Find a terminal, a list of every
-terminal the sidebar lists, Running's and Background's folded ones too, under the same sections and newest
+terminal in the sidebar, including folded tabs, under the same sections and newest
 first, and starts on the terminal on screen. Its rows are Activity rows:
 glyph, name and the machine with the message under it, the word and the age on the right. Typing filters by the name, the machine or the
 message as the row shows it, and choosing a row opens that terminal on its own host, as an
@@ -113,12 +112,9 @@ machine it says No terminals open, with one action, New terminal, on the machine
 
 ## Background
 
-A host's background work runs in its session labelled `background`: agents that a scheduled
-job starts, and watchers a person sends there. Its terminals leave the sections above for
-Background, the last section.
-
-Background stays at the foot when there is room. Opening it reveals the tabs above that
-edge. A question or error moves up to Needs you as soon as it arrives.
+A machine's `background` session holds scheduled jobs and tabs you move there.
+They appear alongside other tabs in Needs you, Ready and Running. Search for
+Background in Find a terminal to see them together.
 
 - A tab's menu has Move to Background, after the moves within its session. It sends
   `session.transfer_window`, the transfer a drop onto a session row sends, to the host's first
@@ -130,7 +126,7 @@ edge. A question or error moves up to Needs you as soon as it arrives.
   host's first other session. Both need API 22, as the drop does. Only By state offers them;
   Top and Sidebar keep their menus. Moving the terminal on screen, to Background or back,
   first sends the screen to the row below it, else the row above, as its close would
-  (`Workspace::row_after`). In By state its old place is gone, and a host sends the source's
+  (`Workspace::row_after`). A host sends the source's
   layout before the destination's, so following it would look like a close for a moment.
   With no other row, the screen waits until the host lists the terminal in its new session
   and goes there (`Workspace::moved_to`).
@@ -139,7 +135,6 @@ edge. A question or error moves up to Needs you as soon as it arrives.
 
 - **Matched by label, exactly.** A second session labelled `background` is Background too,
   and Move to Background picks the first in Rex's order.
-- A progress report that says Paused leaves the tab in Background.
 - **Move back remembers per window.** The window records the last session selected on each
   host other than a background one, starting with the one it reopens there; without one it
   picks the host's first other session, and with none, Move back is off.

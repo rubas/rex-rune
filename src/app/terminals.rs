@@ -6,8 +6,7 @@
 //! nothing and marks nothing seen.
 //!
 //! The sidebar's list by state (By state tab position) sorts them into [`Section`]s. A host's
-//! background work runs in its session labelled [`BACKGROUND`]: its terminals sit in their own
-//! section at the bottom, unless they need the person.
+//! background work runs in its session labelled [`BACKGROUND`] and follows the same sections.
 use super::{
     activity::{
         PaneProgram, TabActivity, default_title, focused_block, own_name, tab_activity, tab_facts,
@@ -99,28 +98,16 @@ pub enum Section {
     NeedsYou,
     Ready,
     Running,
-    Background,
 }
 
 impl Section {
-    pub const ALL: [Self; 4] = [Self::NeedsYou, Self::Ready, Self::Running, Self::Background];
+    pub const ALL: [Self; 3] = [Self::NeedsYou, Self::Ready, Self::Running];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => "Needs you",
             Self::Ready => "Ready",
             Self::Running => "Running",
-            Self::Background => "Background",
-        }
-    }
-
-    /// Where a terminal goes: a background terminal sits in Background unless it needs the
-    /// person. Child tabs inherit their parent's section in `by_state`.
-    pub fn of(terminal: &Terminal, held: bool) -> Self {
-        match Self::by_activity(terminal, held) {
-            Self::NeedsYou => Self::NeedsYou,
-            _ if terminal.background => Self::Background,
-            section => section,
         }
     }
 
@@ -128,7 +115,7 @@ impl Section {
     /// says so, and one that stopped running less than [`RUNNING_HOLD`] ago (`held`) stays
     /// in Running. A terminal whose activity isn't shown (muted, or Activity in tabs off) is
     /// Ready, whatever its programs do.
-    fn by_activity(terminal: &Terminal, held: bool) -> Self {
+    pub fn of(terminal: &Terminal, held: bool) -> Self {
         use TerminalProgress::{Error, Paused};
         if !terminal.shown {
             return Self::Ready;
@@ -213,7 +200,7 @@ pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<L
         {
             let parent = &terminals[root].terminal;
             terminals[i].terminal.section = if parent.facts.opener.is_some() {
-                Section::Background
+                Section::Ready
             } else {
                 parent.section
             };

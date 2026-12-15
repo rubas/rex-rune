@@ -113,7 +113,6 @@ pub struct ListInks {
     pub label: u32,
     pub muted: u32,
     pub jump: u32,
-    pub fresh: u32,
     /// Needs you header.
     pub amber: u32,
     /// Child tab guides and section dividers.
@@ -136,7 +135,6 @@ pub struct HighlightInks {
     pub ink: u32,
     pub grey: u32,
     pub jump: u32,
-    pub fresh: u32,
 }
 
 impl ListInks {
@@ -210,7 +208,6 @@ impl ListInks {
                 })
         };
         let jump = held(spec.accent, &[rail, on, hovered]);
-        let fresh = held(spec.live, &[rail, on, hovered]);
         let ink_lit = held(lift(ink, None, rail, ink_step), &rows);
         let grey_lit = held(step(grey), &rows);
         let amber = held(
@@ -225,7 +222,6 @@ impl ListInks {
             sec: held(step(sec), &[hovered]),
             label: step(label),
             jump,
-            fresh,
             muted,
             amber,
             guide: over(ink, rail, guide),
@@ -238,7 +234,6 @@ impl ListInks {
                 ink: held_lit(ink_lit),
                 grey: held_lit(grey_lit),
                 jump: held_lit(jump),
-                fresh: held_lit(fresh),
             },
         }
     }
@@ -1191,9 +1186,7 @@ mod tests {
         let lit = [h.fill, h.hover, h.on];
         for (what, color, floor, grounds) in [
             ("jump key", l.jump, 4.5, &every[..]),
-            ("result", l.fresh, 3., &every[..]),
             ("highlighted jump key", h.jump, 4.5, &lit[..]),
-            ("highlighted result", h.fresh, 3., &lit[..]),
             ("highlighted ink", h.ink, 4.5, &lit[..]),
             ("the highlighted grey", h.grey, 4.5, &lit[..]),
             ("ink", l.ink, 4.5, &every[..]),
