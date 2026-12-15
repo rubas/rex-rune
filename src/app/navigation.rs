@@ -13,7 +13,7 @@ use rune::Tx;
 use std::time::{Duration, Instant};
 
 const SETTLE: Duration = Duration::from_millis(150);
-const TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Visit {
@@ -118,7 +118,7 @@ impl History {
 }
 
 impl Workspace {
-    fn current_visit(&self) -> Option<Visit> {
+    pub(super) fn current_visit(&self) -> Option<Visit> {
         let host = self.hosts.get(self.active)?;
         let session = host.model.selected.clone()?;
         host.model.view()?;
@@ -133,7 +133,13 @@ impl Workspace {
         let hosts = &self.hosts;
         // Sessions establish validity even when reconnect empties the view cache.
         // A loaded view also lets us prune closed windows and dedupe their neighbours.
+        // A launch can name its new tab before the first layout that contains it.
+        // Only the worker can reject that visit. An old list is not a close.
+        let opening = self.opening_project().cloned();
         self.navigation.retain(|v| {
+            if opening.as_ref() == Some(v) {
+                return true;
+            }
             hosts.iter().find(|h| h.id == v.host).is_some_and(|h| {
                 h.model.sessions.iter().any(|s| s.session_id == v.session)
                     && v.window.as_ref().is_none_or(|window| {
@@ -318,12 +324,16 @@ impl Workspace {
                 if self.slots.get(self.slots.focused).is_some_and(|slot| {
                     slot.host == visit.host && slot.session.as_ref() == Some(&visit.session)
                 }) {
-                    self.navigation.pending = None;
-                    self.visit_slot(self.slots.focused, visit, tx);
-                    self.commit_canvas();
-                    return;
+                    // Newly created tabs need the worker's view before binding the slot.
+                    if self.opening_project() != Some(&visit) {
+                        self.navigation.pending = None;
+                        self.visit_slot(self.slots.focused, visit, tx);
+                        self.commit_canvas();
+                        return;
+                    }
+                } else {
+                    self.exit_to_server(false, tx);
                 }
-                self.exit_to_server(false, tx);
             }
         }
         if self.ports_target().is_some_and(|target| {
@@ -391,6 +401,9 @@ impl Workspace {
             && self.slot_collision(self.slots.focused, &visit).is_none()
         {
             self.visit_slot(self.slots.focused, visit, tx);
+            if self.opening_project().is_some() {
+                self.commit_canvas();
+            }
         }
     }
 

@@ -329,10 +329,16 @@ fn catalog_order_never_redirects_a_task_or_replays_a_launch() {
                 rt.update(|s, tx| {
                     let id = s.navigation.pending.as_ref().unwrap().id;
                     s.observe_navigation();
-                    assert!(s.navigation.pending.is_none(), "tab is not listed yet");
+                    s.follow_screen(tx);
+                    assert_eq!(
+                        s.navigation.pending.as_ref().map(|p| p.id),
+                        Some(id),
+                        "stale sidebar redirected the launch"
+                    );
                     s.poll_projects(tx);
                     assert!(s.panel.is_some());
                     s.hosts[1].model.navigation_result = Some((id, false));
+                    s.observe_navigation();
                     s.poll_projects(tx);
                 });
                 assert!(rt.state.panel.is_none());
@@ -588,13 +594,28 @@ fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_f
 #[test]
 fn starting_an_agent_hands_the_keyboard_only_to_its_live_terminal() {
     for stream_first in [false, true] {
-        for mac in [false, true] {
+        for (mac, workspace) in [(false, false), (true, false), (false, true)] {
             let (mut ws, rx) = projects();
             ws.settings.project_host = None;
             ws.option_choice = mac;
+            ws.settings.experimental.multi_server_workspaces = workspace;
             let (old, previous) = flume::unbounded();
             live_terminal(&mut ws, "s-0-0", &old);
             let mut rt = runtime_at(ws, (800., 600.));
+            if workspace {
+                rt.update(|s, tx| {
+                    s.hosts[0]
+                        .model
+                        .views
+                        .get_mut("s")
+                        .unwrap()
+                        .windows
+                        .truncate(1);
+                    s.split_workspace(rex_rune::slots::SplitAxis::Horizontal, tx);
+                    s.focus_slot(s.slots.leaves[0].id, tx);
+                });
+                assert!(rt.state.slots.has_siblings());
+            }
             ready(&mut rt, &rx);
             rt.poll = Some(crate::app::poll);
             press(&mut rt, Key::Enter);
@@ -611,25 +632,37 @@ fn starting_an_agent_hands_the_keyboard_only_to_its_live_terminal() {
                 }))
                 .unwrap();
             settle(&mut rt);
+            assert!(
+                rt.state.panel.is_some(),
+                "workspace closed the picker early"
+            );
             let id = rt.state.navigation.pending.as_ref().unwrap().id;
+            rt.update(|s, tx| {
+                s.observe_navigation();
+                s.follow_screen(tx);
+            });
             let (new, started) = flume::unbounded();
             for stream in [stream_first, !stream_first] {
                 press(&mut rt, Key::Text("x".into()));
                 assert!(sent_keys(&previous).is_empty(), "typed into the old agent");
                 assert!(rt.state.panel.is_some());
-                rt.update(|s, _| {
+                rt.update(|s, tx| {
                     if stream {
                         live_terminal(s, "s-1-0", &new);
                     } else {
                         let model = &mut s.hosts[0].model;
-                        model.views.get_mut("s").unwrap().active_window_id = Some(window.clone());
+                        let layout = model.views.get_mut("s").unwrap();
+                        *layout = serde_json::from_value(view("s")).unwrap();
+                        layout.active_window_id = Some(window.clone());
                         model.navigation_result = Some((id, true));
+                        s.settle_slot_navigation(0, tx);
                         s.observe_navigation();
                     }
                 });
                 rt.frame(1. / 60.);
             }
             assert!(rt.state.panel.is_none());
+            assert_eq!(rt.state.slots.has_siblings(), workspace);
             if mac {
                 assert_eq!(
                     focused(&rt).as_deref(),

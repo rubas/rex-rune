@@ -759,10 +759,12 @@ impl Workspace {
                 .lock()
                 .expect("host model")
                 .clipboard = None;
-            if self.panel.is_some() {
-                self.close_panel(tx);
+            if self.opening_project().is_none() {
+                if self.panel.is_some() {
+                    self.close_panel(tx);
+                }
+                tx.blur();
             }
-            tx.blur();
         }
         self.navigation.cancel();
         self.active = host;

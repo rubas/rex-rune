@@ -4,9 +4,9 @@
 use super::{
     activity::focused_block,
     matching,
+    navigation::{self, Visit},
     notify::NoteTarget,
     panel::PanelKind,
-    terminal_list::Row,
     terminals::{Listed, Section},
     workspace::{HostId, HostState, Workspace},
 };
@@ -66,8 +66,7 @@ enum LaunchState {
     },
     Opening {
         epoch: u64,
-        tab: Row,
-        navigation: u64,
+        visit: Visit,
         deadline: Instant,
     },
     Retry,
@@ -438,6 +437,13 @@ impl Workspace {
         changed
     }
 
+    pub(super) fn opening_project(&self) -> Option<&Visit> {
+        match &self.project_launch.as_ref()?.state {
+            LaunchState::Opening { visit, .. } => Some(visit),
+            _ => None,
+        }
+    }
+
     pub fn poll_projects(&mut self, tx: &mut rune::Tx) -> bool {
         let changed = self.read_projects(false);
         let open = self.browser().is_some();
@@ -445,31 +451,25 @@ impl Workspace {
         // Keep the modal over the previous terminal until the new one owns input.
         if let Some(LaunchState::Opening {
             epoch,
-            tab,
-            navigation,
+            visit,
             deadline,
         }) = self.project_launch.as_ref().map(|launch| &launch.state)
         {
-            let model = self.model();
             let now = Instant::now();
-            let current = self.hosts[self.active].id == tab.host
-                && model.connected
-                && model.connection_epoch == *epoch;
-            let arrived = self.tab_in_front(self.active, &tab.session, &tab.window);
+            let current = self.hosts[self.active].id == visit.host
+                && self.model().connected
+                && self.model().connection_epoch == *epoch;
+            let arrived = self.current_visit().as_ref() == Some(visit);
             let ready = arrived
                 && self
                     .active_terminal()
                     .is_some_and(|term| term.status().live);
-            // A stale session list can prune the pending visit before the worker replies.
-            let waiting = match model.navigation_result {
-                Some((id, ok)) if id == *navigation => ok && arrived,
-                _ => self
-                    .navigation
-                    .pending
-                    .as_ref()
-                    .is_none_or(|p| p.id == *navigation),
-            };
-            if open && current && waiting && !ready && now < *deadline {
+            let pending = self
+                .navigation
+                .pending
+                .as_ref()
+                .is_some_and(|p| &p.visit == visit);
+            if open && current && (pending || arrived) && !ready && now < *deadline {
                 tx.wake_after(*deadline - now);
                 return changed;
             }
@@ -502,18 +502,19 @@ impl Workspace {
         match (host, reply) {
             (Some(i), Ok(tab)) => {
                 if open {
-                    self.select_window(i, tab.session_id, tab.window_id, tx);
-                    if let Some(pending) = &self.navigation.pending {
-                        launch.state = LaunchState::Opening {
-                            epoch: self.hosts[i].model.connection_epoch,
-                            tab: Row::aimed(&pending.visit).unwrap(),
-                            navigation: pending.id,
-                            deadline: pending.deadline,
-                        };
-                        self.project_launch = Some(launch);
-                    } else if self.browser().is_some() {
-                        self.close_panel(tx);
-                    }
+                    self.observe_navigation();
+                    let visit = Visit {
+                        host: launch.host,
+                        session: tab.session_id,
+                        window: Some(tab.window_id),
+                    };
+                    launch.state = LaunchState::Opening {
+                        epoch: self.hosts[i].model.connection_epoch,
+                        visit: visit.clone(),
+                        deadline: Instant::now() + navigation::TIMEOUT,
+                    };
+                    self.project_launch = Some(launch);
+                    self.navigate_to(visit, tx);
                 } else {
                     let label = &self.settings.hosts[i].label;
                     self.inform(match launch.target {
