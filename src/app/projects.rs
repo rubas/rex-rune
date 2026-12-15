@@ -6,6 +6,7 @@ use super::{
     matching,
     notify::NoteTarget,
     panel::PanelKind,
+    terminal_list::Row,
     terminals::{Listed, Section},
     workspace::{HostId, HostState, Workspace},
 };
@@ -62,6 +63,12 @@ enum LaunchState {
     Starting {
         epoch: u64,
         receive: flume::Receiver<Reply<Opened>>,
+    },
+    Opening {
+        epoch: u64,
+        tab: Row,
+        navigation: u64,
+        deadline: Instant,
     },
     Retry,
 }
@@ -340,7 +347,7 @@ impl Workspace {
 
     pub fn open_projects(&mut self) {
         if let Some(launch) = &self.project_launch
-            && matches!(launch.state, LaunchState::Starting { .. })
+            && !matches!(launch.state, LaunchState::Retry)
         {
             self.inform(match &launch.target {
                 Target::Project(path) => format!("Starting an agent for {path}…"),
@@ -434,6 +441,49 @@ impl Workspace {
     pub fn poll_projects(&mut self, tx: &mut rune::Tx) -> bool {
         let changed = self.read_projects(false);
         let open = self.browser().is_some();
+        // The launch reply names a tab before its view and input stream arrive.
+        // Keep the modal over the previous terminal until the new one owns input.
+        if let Some(LaunchState::Opening {
+            epoch,
+            tab,
+            navigation,
+            deadline,
+        }) = self.project_launch.as_ref().map(|launch| &launch.state)
+        {
+            let model = self.model();
+            let now = Instant::now();
+            let current = self.hosts[self.active].id == tab.host
+                && model.connected
+                && model.connection_epoch == *epoch;
+            let arrived = self.tab_in_front(self.active, &tab.session, &tab.window);
+            let ready = arrived
+                && self
+                    .active_terminal()
+                    .is_some_and(|term| term.status().live);
+            // A stale session list can prune the pending visit before the worker replies.
+            let waiting = match model.navigation_result {
+                Some((id, ok)) if id == *navigation => ok && arrived,
+                _ => self
+                    .navigation
+                    .pending
+                    .as_ref()
+                    .is_none_or(|p| p.id == *navigation),
+            };
+            if open && current && waiting && !ready && now < *deadline {
+                tx.wake_after(*deadline - now);
+                return changed;
+            }
+            self.project_launch = None;
+            if open {
+                self.close_panel(tx);
+                if !current || !ready {
+                    self.warn("The agent started. Check the sidebar to open it.");
+                } else if self.option_choice {
+                    tx.focus(super::input::TERMINAL_FOCUS, false);
+                }
+            }
+            return open;
+        }
         let Some(Launch {
             state: LaunchState::Starting { epoch, receive },
             host,
@@ -452,8 +502,18 @@ impl Workspace {
         match (host, reply) {
             (Some(i), Ok(tab)) => {
                 if open {
-                    self.close_panel(tx);
                     self.select_window(i, tab.session_id, tab.window_id, tx);
+                    if let Some(pending) = &self.navigation.pending {
+                        launch.state = LaunchState::Opening {
+                            epoch: self.hosts[i].model.connection_epoch,
+                            tab: Row::aimed(&pending.visit).unwrap(),
+                            navigation: pending.id,
+                            deadline: pending.deadline,
+                        };
+                        self.project_launch = Some(launch);
+                    } else if self.browser().is_some() {
+                        self.close_panel(tx);
+                    }
                 } else {
                     let label = &self.settings.hosts[i].label;
                     self.inform(match launch.target {
@@ -523,6 +583,7 @@ impl Workspace {
         let agent = b.agent;
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
         let (reply, receive) = flume::bounded(1);
+        self.browser_mut().unwrap().selected = Some(p.target.clone());
         self.project_launch = Some(Launch {
             target: p.target.clone(),
             host,

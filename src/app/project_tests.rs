@@ -322,8 +322,22 @@ fn catalog_order_never_redirects_a_task_or_replays_a_launch() {
             rt.update(|s, tx| {
                 s.poll_projects(tx);
             });
-            assert_eq!(rt.state.panel.is_some(), reconnect);
+            assert!(rt.state.panel.is_some());
+            assert_eq!(rt.state.navigation.pending.is_none(), reconnect);
             assert_eq!(rt.state.active, usize::from(!reconnect));
+            if !reconnect {
+                rt.update(|s, tx| {
+                    let id = s.navigation.pending.as_ref().unwrap().id;
+                    s.observe_navigation();
+                    assert!(s.navigation.pending.is_none(), "tab is not listed yet");
+                    s.poll_projects(tx);
+                    assert!(s.panel.is_some());
+                    s.hosts[1].model.navigation_result = Some((id, false));
+                    s.poll_projects(tx);
+                });
+                assert!(rt.state.panel.is_none());
+                assert!(rt.state.project_launch.is_none());
+            }
             assert_eq!(
                 rt.state.notices.iter().any(|n| n.text == "Check the lock"),
                 !reconnect
@@ -467,6 +481,10 @@ fn project_browser_draw() {
         click(&mut rt, "project-host");
         settle(&mut rt);
         camera.snap(&mut rt, if light { "servers-small" } else { "servers" });
+        press(&mut rt, Key::Escape);
+        click(&mut rt, "project-start");
+        settle(&mut rt);
+        camera.snap(&mut rt, if light { "starting-small" } else { "starting" });
     }
 }
 
@@ -563,6 +581,64 @@ fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_f
             };
             assert_eq!(project, "team/search");
             assert_eq!(task, "Rebuild the index");
+        }
+    }
+}
+
+#[test]
+fn starting_an_agent_hands_the_keyboard_only_to_its_live_terminal() {
+    for stream_first in [false, true] {
+        for mac in [false, true] {
+            let (mut ws, rx) = projects();
+            ws.settings.project_host = None;
+            ws.option_choice = mac;
+            let (old, previous) = flume::unbounded();
+            live_terminal(&mut ws, "s-0-0", &old);
+            let mut rt = runtime_at(ws, (800., 600.));
+            ready(&mut rt, &rx);
+            rt.poll = Some(crate::app::poll);
+            press(&mut rt, Key::Enter);
+            assert!(has(&rt, "project-starting"));
+            let Request::Start { reply, .. } = request(&rx[0]) else {
+                panic!()
+            };
+            let window = window_id("s", 1);
+            reply
+                .send(Ok(projects::Opened {
+                    session_id: "s".into(),
+                    window_id: window.clone(),
+                    warning: None,
+                }))
+                .unwrap();
+            settle(&mut rt);
+            let id = rt.state.navigation.pending.as_ref().unwrap().id;
+            let (new, started) = flume::unbounded();
+            for stream in [stream_first, !stream_first] {
+                press(&mut rt, Key::Text("x".into()));
+                assert!(sent_keys(&previous).is_empty(), "typed into the old agent");
+                assert!(rt.state.panel.is_some());
+                rt.update(|s, _| {
+                    if stream {
+                        live_terminal(s, "s-1-0", &new);
+                    } else {
+                        let model = &mut s.hosts[0].model;
+                        model.views.get_mut("s").unwrap().active_window_id = Some(window.clone());
+                        model.navigation_result = Some((id, true));
+                        s.observe_navigation();
+                    }
+                });
+                rt.frame(1. / 60.);
+            }
+            assert!(rt.state.panel.is_none());
+            if mac {
+                assert_eq!(
+                    focused(&rt).as_deref(),
+                    Some(crate::app::input::TERMINAL_FOCUS)
+                );
+            }
+            press(&mut rt, Key::Text("a".into()));
+            assert_eq!(sent_keys(&started).len(), 1);
+            assert!(sent_keys(&previous).is_empty());
         }
     }
 }
