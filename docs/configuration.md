@@ -62,9 +62,8 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   last non-maximized window size in points (`window_size`, saved after resizing
   settles for one second);
 - tab position (`vertical_tabs`, with `tabs_by_state` for By state; a client that predates
-  By state reads that as Sidebar), the sections By state folds (`done_folded`,
-  `idle_folded`, `paused_folded`, and `running_unfolded` and `background_unfolded` for the
-  two that start folded), pane density (`pane_density`: `"compact"` or
+  By state reads that as Sidebar), the sections By state folds (`needs_you_folded`,
+  `ready_folded` and `running_folded`), pane density (`pane_density`: `"compact"` or
   `"comfortable"`, the default), pane headers (`pane_header`: `"auto"`, the
   default, `"always"`, `"on_hover"` or `"hidden"`; an unknown value is Auto),
   horizontal pane padding (`pane_padding`: 0–32 pt, default 8 pt) and optional
@@ -364,10 +363,11 @@ opens their terminals, and a failed read is retried after 1, 5 and then every 30
 seconds. **Top** keeps tabs in the toolbar.
 
 **Tab position → By state** opens the sidebar and lists every terminal of every
-connected machine by what it needs: **Needs you**, **Ready**,
-**Running** and **Background**, each left out when empty. Running and Background
-start folded and still show the terminal on screen; the sections you fold or open
-are saved. A brief gap between jobs keeps a terminal in Running for two seconds.
+connected machine under **Needs you**, **Ready** or **Running**. Background
+tabs follow the same rules. A dot marks a new result until you open that tab.
+Empty sections disappear. Each heading remembers whether you folded it.
+The current tab stays visible.
+A brief gap between jobs keeps a terminal in Running for two seconds.
 The icon on the right identifies the machine. Hover for its name. In Running,
 the list hides a program's leading dot spinner so the title stays still.
 A tab's menu moves it to the machine's background session and back, and
@@ -376,16 +376,18 @@ A tab's menu moves it to the machine's background session and back, and
 name, machine or message, and from two characters on also the lines its terminal
 shows.
 
-**Open project** at the bottom of By state searches connected servers that offer
-the `project_agent` action. Ctrl Shift O (Cmd Shift O on macOS) opens it in any
-layout. Search by project, branch or agent title. Press Enter to open a fresh
+Click a server icon at the bottom of By state to browse that server's projects
+and agents. The icon turns red when the server is offline. Hover for its name.
+In any layout, **Open project** (Ctrl Shift O or Cmd Shift O on macOS)
+searches all connected servers that offer the `project_agent` action.
+Search by project, branch or agent title. Press Enter to open a fresh
 agent in the selected project, even if another agent is already there. You can
 give it a task once it opens or press Tab to add one before you start.
 To resume an existing agent, click its title or press Shift Tab from search,
 choose the agent with the arrow keys and press Enter.
 
 The client asks each connected server for its project list when it offers
-the action. Opening the browser refreshes each list over a short-lived
+the action. Opening the browser refreshes the lists in view over a short-lived
 connection so typing and launches can continue. If a refresh fails, you
 can keep using the last list until that server disconnects.
 

@@ -400,9 +400,6 @@ pub struct Settings {
     pub ready_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub running_folded: bool,
-    /// The list by state shows every Background terminal, not only the one on screen.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub background_unfolded: bool,
     pub pane_density: PaneDensity,
     pub pane_header: PaneHeader,
     pub pane_padding: f32,
@@ -574,7 +571,6 @@ impl Default for Settings {
             needs_you_folded: false,
             ready_folded: false,
             running_folded: false,
-            background_unfolded: false,
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),
             pane_padding: 8.,
