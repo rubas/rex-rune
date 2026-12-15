@@ -1,5 +1,5 @@
-//! Related tabs fold under their agent. A question keeps its own row.
-use super::terminals::{Listed, Terminal};
+//! Child tabs stay with the agent that opened them, including questions and failures.
+use super::terminals::Listed;
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,12 +20,11 @@ type Family = (usize, Vec<usize>);
 
 pub fn arrange(
     rows: &[Listed],
-    fold: bool,
     on_screen: impl Fn(&Listed) -> bool,
     open: impl Fn(&Listed) -> bool,
 ) -> Vec<Entry> {
     let mut entries = Vec::with_capacity(rows.len());
-    for (index, members) in families(rows, |t| fold || t.automated) {
+    for (index, members) in families(rows) {
         let expanded = !members.is_empty() && open(&rows[index]);
         let helpers = if members.is_empty() {
             Helpers::None
@@ -54,7 +53,7 @@ pub fn arrange(
 
 /// Follow opener links within a host. A missing opener ends the chain.
 /// In a cycle every member uses the first row in the cycle as its root.
-pub(super) fn roots(rows: &[Listed], groups: impl Fn(&Terminal) -> bool) -> Vec<usize> {
+pub(super) fn roots(rows: &[Listed]) -> Vec<usize> {
     let by_block: HashMap<(usize, &str), usize> = rows
         .iter()
         .enumerate()
@@ -66,9 +65,6 @@ pub(super) fn roots(rows: &[Listed], groups: impl Fn(&Terminal) -> bool) -> Vec<
         })
         .collect();
     let agent = |i: usize| {
-        if !groups(&rows[i].terminal) {
-            return None;
-        }
         rows[i]
             .terminal
             .facts
@@ -92,9 +88,9 @@ pub(super) fn roots(rows: &[Listed], groups: impl Fn(&Terminal) -> bool) -> Vec<
     (0..rows.len()).map(root).collect()
 }
 
-fn families(rows: &[Listed], groups: impl Fn(&Terminal) -> bool) -> Vec<Family> {
+fn families(rows: &[Listed]) -> Vec<Family> {
     let mut families: Vec<Family> = Vec::new();
-    for (i, r) in roots(rows, groups).into_iter().enumerate() {
+    for (i, r) in roots(rows).into_iter().enumerate() {
         match families.iter_mut().find(|(root, _)| *root == r) {
             Some((_, members)) if i != r => members.push(i),
             Some(_) => {}
@@ -126,7 +122,6 @@ mod tests {
                     opener: opener.map(|o| format!("block:{o}")),
                     ..Facts::default()
                 },
-                automated: false,
                 blocks: vec![format!("block:{id}")],
                 folder: None,
                 program: PaneProgram::default(),
@@ -157,7 +152,6 @@ mod tests {
     fn shown(rows: &[Listed], on_screen: &str, open: &str) -> Vec<Entry> {
         arrange(
             rows,
-            true,
             |l| l.terminal.session == on_screen,
             |l| l.terminal.session == open,
         )
@@ -202,22 +196,16 @@ mod tests {
     }
 
     #[test]
-    fn under_needs_you_interactive_helpers_keep_their_own_rows() {
-        // Newest first, even where a repository's oldest would join its newest.
-        let rows = [
-            row("a", Some("atlas"), Some("b")),
-            row("b", Some("beacon"), None),
-            row("c", Some("atlas"), None),
+    fn a_family_can_span_all_activity_states() {
+        let mut rows = [
+            row("a", None, Some("b")),
+            row("b", None, Some("c")),
+            row("c", None, None),
         ];
-        assert_eq!(
-            arrange(&rows, false, |_| false, |_| false),
-            [
-                entry(0, false, Helpers::None),
-                entry(1, false, Helpers::None),
-                entry(2, false, Helpers::None),
-            ]
-        );
-        assert_eq!(arrange(&[], false, |_| false, |_| false), []);
+        rows[0].terminal.section = Section::NeedsYou;
+        rows[1].terminal.section = Section::Running;
+        assert_eq!(roots(&rows), [2, 2, 2]);
+        assert!(shown(&[], "", "").is_empty());
     }
 
     #[test]

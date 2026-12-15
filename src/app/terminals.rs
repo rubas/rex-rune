@@ -10,7 +10,8 @@
 //! section at the bottom, unless they need the person.
 use super::{
     activity::{
-        PaneProgram, TabActivity, default_title, focused_block, own_name, tab_activity, tab_word,
+        PaneProgram, TabActivity, default_title, focused_block, own_name, tab_activity, tab_facts,
+        tab_word,
     },
     workspace::Workspace,
 };
@@ -114,10 +115,9 @@ impl Section {
     }
 
     /// Where a terminal goes: a background terminal sits in Background unless it needs the
-    /// person. Automated viewers stay in Background until their caller is known.
+    /// person. Child tabs inherit their parent's section in `by_state`.
     pub fn of(terminal: &Terminal, held: bool) -> Self {
         match Self::by_activity(terminal, held) {
-            _ if terminal.automated => Self::Background,
             Self::NeedsYou => Self::NeedsYou,
             _ if terminal.background => Self::Background,
             section => section,
@@ -154,8 +154,6 @@ pub struct Terminal {
     pub name: String,
     /// What the program in its pane in front says about itself.
     pub facts: Facts,
-    /// An automated viewer whose result goes back to the invoking agent.
-    pub automated: bool,
     /// Its panes, for the terminals their agents opened ([`Facts::opener`]).
     pub blocks: Vec<String>,
     /// The folder of its pane in front, short: `~/src/app`, `…/deep/folder`.
@@ -190,7 +188,9 @@ impl Terminal {
     /// Its agent waits for the person: a question, a permission or a sign-in, listed under
     /// Needs you. Trouble, a bell or a failed progress bar there wait for no answer.
     pub fn waiting(&self) -> bool {
-        self.section == Section::NeedsYou && matches!(self.state, State::NeedsYou(_))
+        self.facts.opener.is_none()
+            && self.section == Section::NeedsYou
+            && matches!(self.state, State::NeedsYou(_))
     }
 }
 
@@ -201,18 +201,22 @@ pub struct Listed {
     pub terminal: Terminal,
 }
 
-/// The list's sections in order, without empty ones: in each, the newest change first by its
-/// last update, the age the find field and the Activity list show; a terminal without one (a
-/// plain shell) goes last, in Rex's own order.
+/// Each family belongs to its root's section. Parents and children each sort
+/// newest first, with equal ages and unknown ones in the server's order.
 pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
-    // The caller handles a delegated run's result. Keep the actual status for
-    // inspection, but group the viewer with its caller even after an error.
-    if terminals.iter().any(|l| l.terminal.automated) {
-        let roots = super::terminal_rows::roots(&terminals, |t| t.automated);
-        for (i, root) in roots.into_iter().enumerate() {
-            if i != root {
-                terminals[i].terminal.section = terminals[root].terminal.section;
-            }
+    // Resolve families before splitting the list. A child never promotes
+    // the parent or takes an alert row while its parent is missing.
+    if terminals.iter().any(|l| l.terminal.facts.opener.is_some()) {
+        for (i, root) in super::terminal_rows::roots(&terminals)
+            .into_iter()
+            .enumerate()
+        {
+            let parent = &terminals[root].terminal;
+            terminals[i].terminal.section = if parent.facts.opener.is_some() {
+                Section::Background
+            } else {
+                parent.section
+            };
         }
     }
     let mut sections = Section::ALL.map(|section| (section, Vec::new()));
@@ -227,7 +231,7 @@ pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<L
             // A short-lived viewer must not move its caller up the list.
             rows.sort_by_key(|l| {
                 (
-                    l.terminal.automated,
+                    l.terminal.facts.opener.is_some(),
                     l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)),
                 )
             });
@@ -290,7 +294,7 @@ impl Workspace {
                 let state = State::of(&activity, unseen);
                 let shown = self.tab_activity_shown(index, id);
                 let front = focused_block(window);
-                let facts = front.map(|b| model.facts(b)).unwrap_or_default();
+                let facts = tab_facts(model, window);
                 let titled = default_title(window);
                 let name = row_name(
                     own_name(model, window, generated),
@@ -308,9 +312,6 @@ impl Workspace {
                         .flat_map(|l| &l.blocks)
                         .filter_map(|b| b.block_id.clone())
                         .collect(),
-                    automated: activity.source.as_deref() == Some("delegate")
-                        && !matches!(state, State::NeedsYou(_))
-                        && facts.opener.is_some(),
                     facts,
                     folder: front.and_then(|b| model.directory_of(b)),
                     word: shown.then(|| tab_word(&activity, unseen, bell)).flatten(),
@@ -336,16 +337,6 @@ impl Workspace {
                     background: session.label == BACKGROUND,
                     section: Section::Ready,
                 };
-                // An opener in another pane of this tab is not a parent tab.
-                if terminal
-                    .facts
-                    .opener
-                    .as_ref()
-                    .is_some_and(|b| terminal.blocks.contains(b))
-                {
-                    terminal.facts.opener = None;
-                    terminal.automated = false;
-                }
                 terminal.section = Section::of(&terminal, self.running_held(index, id, now));
                 // Running already shows the activity. Hide only a leading spinner
                 // from a program title, keeping custom labels and the title itself intact.

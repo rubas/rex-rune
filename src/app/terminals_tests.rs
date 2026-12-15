@@ -417,11 +417,28 @@ fn check(ws: &Workspace, run: usize) {
             rows.iter().all(|l| l.terminal.section == *section),
             "run {run}"
         );
-        let ages: Vec<Duration> = rows
+        let ages: Vec<_> = rows
             .iter()
-            .map(|l| l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)))
+            .map(|l| {
+                (
+                    l.terminal.facts.opener.is_some(),
+                    l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)),
+                )
+            })
             .collect();
-        assert!(ages.is_sorted(), "run {run}: newest first in {section:?}");
+        assert!(
+            ages.is_sorted(),
+            "run {run}: newest parents first in {section:?}"
+        );
+        for row in rows.iter().filter(|r| r.terminal.facts.opener.is_some()) {
+            // The random script's opener values are never real block IDs.
+            assert_eq!(
+                *section,
+                Section::Background,
+                "run {run}: {}",
+                row.terminal.name
+            );
+        }
     }
     for h in 0..2 {
         let model = &ws.hosts[h].model;
@@ -806,7 +823,7 @@ fn the_grid_groups_by_attention_and_keeps_the_selected_tab_visible() {
 }
 
 #[test]
-fn automated_children_stay_under_the_caller_when_they_fail() {
+fn children_stay_under_the_caller_even_for_errors_and_questions() {
     let (mut ws, _rx) = drawn_terminals();
     let mut camera = super::pane_verb_tests::Camera::new();
     let child = "s-1-0";
@@ -816,25 +833,19 @@ fn automated_children_stay_under_the_caller_when_they_fail() {
         super::pane_verb_tests::studio(ws, (900., 850.), Env::new(true, 1.), camera.is_some());
     let child_row = format!("terminal:1:s:{}", window_id("s", 1));
     let parent = format!("1:{}", window_id("other", 1));
-    let result = |state| BlockEvent::StatusChanged {
-        id: String::new(),
-        record: StatusRecord {
-            app: Some("delegate".into()),
-            state,
-            live: true,
-            ..Default::default()
-        },
-    };
-    rt.update(|s, _| report(s, 1, child, result(ProgramState::Working)));
+    let chip = |s: &Workspace| s.activity_chip().map(|c| c.breakdown());
+    let initial_chip = chip(&rt.state);
+    rt.update(|s, _| report(s, 1, child, status(ProgramState::Working, None)));
     settle(&mut rt);
     let order = rt.state.shown_rows(Instant::now());
-    rt.update(|s, _| report(s, 1, child, result(ProgramState::Error)));
+    rt.update(|s, _| report(s, 1, child, status(ProgramState::Error, None)));
     settle(&mut rt);
     if let Some(c) = &mut camera {
         c.snap(&mut rt, "automated-child");
     }
     assert!(!has(&rt, &child_row), "the failed child took its own row");
     assert_eq!(order, rt.state.shown_rows(Instant::now()));
+    assert_eq!(chip(&rt.state), initial_chip);
     assert_eq!(
         find(&rt.state.terminals(1, Instant::now()), "s", 1).state,
         State::Error
@@ -853,9 +864,14 @@ fn automated_children_stay_under_the_caller_when_they_fail() {
     settle(&mut rt);
     assert!(has(&rt, &format!("terminal-helpers:{parent}")));
     assert!(!has(&rt, &child_row));
-    // A question needs its own row, even when a viewer reports it.
-    rt.update(|s, _| report(s, 1, child, result(ProgramState::Blocked)));
+    // A child that asks a question stays folded even when its parent asks too.
+    let parent_chip = chip(&rt.state);
+    rt.update(|s, _| report(s, 1, child, status(ProgramState::Blocked, None)));
     settle(&mut rt);
+    assert!(!has(&rt, &child_row));
+    assert_eq!(chip(&rt.state), parent_chip);
+    assert!(!find(&rt.state.terminals(1, Instant::now()), "s", 1).waiting());
+    click_delegates(&mut rt, &parent);
     assert!(has(&rt, &child_row));
     // Regardless of which report arrives first, a failed child never displaces
     // the parent's question.
@@ -864,23 +880,21 @@ fn automated_children_stay_under_the_caller_when_they_fail() {
         report(&mut ws, 1, child, fact("opener", "other-1-0", 7));
         for child_update in [child_first, !child_first] {
             if child_update {
-                report(&mut ws, 1, child, result(ProgramState::Error));
+                report(&mut ws, 1, child, status(ProgramState::Error, None));
             } else {
                 report(&mut ws, 1, "other-1-0", status(ProgramState::Blocked, None));
             }
-            if child_update || child_first {
-                assert!(
-                    !ws.shown_rows(Instant::now())
-                        .iter()
-                        .any(|row| row.host == ws.hosts[1].id && row.window == window_id("s", 1))
-                );
-            }
+            assert!(
+                !ws.shown_rows(Instant::now())
+                    .iter()
+                    .any(|row| row.host == ws.hosts[1].id && row.window == window_id("s", 1))
+            );
         }
     }
 }
 
 #[test]
-fn a_chevron_folds_helpers_but_an_alert_keeps_its_own_row() {
+fn a_chevron_folds_helpers_in_every_section() {
     let (mut ws, _rx, _base) = by_state();
     // Host 1's finished terminals, newest first: other 1, s 1, third 0, s 0 and other 0. The
     // newest runs an agent in atlas that opened s 1; third 0 works in atlas too and other 0
@@ -978,7 +992,7 @@ fn a_chevron_folds_helpers_but_an_alert_keeps_its_own_row() {
     let rows = &rt.state.screen_terminal.as_ref().unwrap().rows;
     let at = rows.iter().position(|r| *r == row("other", 1)).unwrap();
     assert_eq!(rows[at + 1], row("s", 1));
-    // Under Needs you, a helper keeps its own row and its question, with no count.
+    // The child stays under the parent in Needs you, even for a question.
     rt.update(|ws, _| report(ws, 0, "third-0-0", fact("opener", "other-0-1", 7)));
     settle(&mut rt);
     assert_eq!(
@@ -987,10 +1001,10 @@ fn a_chevron_folds_helpers_but_an_alert_keeps_its_own_row() {
     );
     let child = format!("0:{}", window_id("third", 0));
     let parent = format!("0:{}", window_id("other", 0));
-    assert_eq!(
-        element_text(&rt, &format!("terminal-origin:{child}")),
-        element_text(&rt, &format!("terminal-name:{parent}"))
-    );
+    assert!(!has(&rt, &format!("terminal-name:{child}")));
+    click_delegates(&mut rt, &parent);
+    assert!(has(&rt, &format!("terminal-name:{child}")));
+    assert!(!has(&rt, &format!("terminal-origin:{child}")));
     let close = format!("terminal-close:{child}");
     assert!(
         !has(&rt, &close),
@@ -1016,7 +1030,7 @@ fn a_chevron_folds_helpers_but_an_alert_keeps_its_own_row() {
     rt.update(|ws, _| report(ws, 0, "other-0-1", fact("opener", "other-0-0", 7)));
     settle(&mut rt);
     assert!(!has(&rt, &format!("terminal-origin:{parent}")));
-    assert!(!has(&rt, &format!("terminal-helpers:{parent}")));
+    assert!(has(&rt, &format!("terminal-helpers:{parent}")));
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

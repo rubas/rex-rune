@@ -10,8 +10,8 @@ use super::{
 use rex_rune::connection::{
     DEFAULT_TAB_LABEL, HostModel,
     activity::{
-        BlockedKind, ProgramState, StatusRecord, TERMINAL as TERMINAL_CREATOR, TerminalProgress,
-        statuses,
+        BlockedKind, Facts, ProgramState, StatusRecord, TERMINAL as TERMINAL_CREATOR,
+        TerminalProgress, statuses,
     },
 };
 use rexrs::api::session;
@@ -178,6 +178,21 @@ pub fn tab_programs(model: &HostModel, window: &session::Window) -> Vec<PaneProg
 /// Fold a tab's records with Blocked > Error > Working > Done > Idle.
 pub fn tab_activity(model: &HostModel, window: &session::Window) -> TabActivity {
     fold_activity(model, blocks(window), focused_block(window))
+}
+
+/// A sibling pane is not a parent tab.
+pub(super) fn tab_facts(model: &HostModel, window: &session::Window) -> Facts {
+    let mut facts = focused_block(window)
+        .map(|b| model.facts(b))
+        .unwrap_or_default();
+    if facts
+        .opener
+        .as_deref()
+        .is_some_and(|opener| blocks(window).any(|b| b == opener))
+    {
+        facts.opener = None;
+    }
+    facts
 }
 
 /// The pane of `window` whose program waits for the person: the pane of the record that

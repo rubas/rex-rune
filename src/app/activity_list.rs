@@ -1,6 +1,6 @@
 //! A read-only index of already-known tab activity. No queries or subscriptions.
 use super::{
-    activity::{TabActivity, blocked_word, tab_activity},
+    activity::{TabActivity, blocked_word, tab_activity, tab_facts},
     notify::NoteTarget,
     panel::{Entry, Intent, PanelKind},
     program_icons::ProgramIcon,
@@ -353,6 +353,11 @@ impl Workspace {
                         .flat_map(move |view| {
                             view.windows.iter().filter_map(move |window| {
                                 let id = window.window_id.as_deref()?;
+                                if self.by_state()
+                                    && tab_facts(&host.model, window).opener.is_some()
+                                {
+                                    return None;
+                                }
                                 (!self.tab_muted(index, id)).then(|| {
                                     (
                                         index,
