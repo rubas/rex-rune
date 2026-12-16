@@ -69,6 +69,19 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.project_launch.is_some() {
         return true;
     }
+    // Rune handles Ctrl+V. Send the terminal shortcut to the focused field too.
+    if ev.is_command('v')
+        && keys::control(ev.mods)
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.logo
+        && !input::unnamed_chord(tx)
+    {
+        if !tx.key_repeat() {
+            tx.request_paste();
+        }
+        return true;
+    }
     let task = tx.focus_within("project-task");
     if ev.key == Key::Tab && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo) {
         let next = match (task, ev.mods.shift) {
@@ -165,11 +178,23 @@ fn field(s: &Workspace, i: usize) -> El {
                 }
             })
     } else {
-        input = input.on_focus_change(|s: &mut Workspace, focused, _: &mut Tx| {
-            if focused {
-                s.composing_project()
-            }
-        });
+        input = input
+            .on_input_paste(|s: &mut Workspace, content, _| {
+                // A single-line editor drops line breaks, joining adjacent words.
+                let breaks = ['\r', '\n', '\u{2028}', '\u{2029}'];
+                let text = content.text().trim_matches(breaks);
+                if !text.contains(breaks) {
+                    return false;
+                }
+                s.edit_input(1)
+                    .paste(&text.replace("\r\n", "\n").replace(breaks, " "));
+                true
+            })
+            .on_focus_change(|s: &mut Workspace, focused, _: &mut Tx| {
+                if focused {
+                    s.composing_project()
+                }
+            });
     }
     let input = input.build(palette().kit()).grow(1.).shrink().min_w(0.);
     if i == 0 {
