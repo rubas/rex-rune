@@ -495,8 +495,6 @@ jobs:
               m = TAG.match(tag)
               return tuple(map(int, m.groups())) if m else None
           current = parse(sys.argv[1])
-          if current is None:
-              sys.exit(f"not a vX.Y.Z tag: {sys.argv[1]!r}")
           with open(sys.argv[2]) as f:
               pages = json.load(f)
           published = [

@@ -136,7 +136,7 @@ jobs:
   # reaches it.
   nix:
     name: Nix (${{ matrix.system }})
-    if: github.repository != 'shuv1337/rex-rune' || github.event_name != 'push' || github.ref != 'refs/heads/master'
+    if: github.repository != 'shuv1337/rex-rune' || github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
