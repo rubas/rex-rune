@@ -257,10 +257,7 @@ fn pasting_in_project_search_and_task_waits_for_enter() {
         ready(&mut rt, &rx);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
-        for (i, value) in ["team/search", "Review 'café' and the search index"]
-            .into_iter()
-            .enumerate()
-        {
+        let paste = |rt: &mut Runtime<Workspace>, value| {
             clipboard.set_text(value);
             rt.key(KeyEvent {
                 key: Key::Command('v'),
@@ -270,13 +267,16 @@ fn pasting_in_project_search_and_task_waits_for_enter() {
                     ..Default::default()
                 },
             });
-            settle(&mut rt);
-            assert_eq!(rt.state.panel.as_ref().unwrap().inputs[i].text, value);
-            if i == 0 {
-                assert_eq!(keys(&rt, "project:"), ["project:team/search"]);
-                press(&mut rt, Key::Tab);
-            }
-        }
+            settle(rt);
+        };
+        paste(&mut rt, "team/search");
+        assert_eq!(keys(&rt, "project:"), ["project:team/search"]);
+        press(&mut rt, Key::Tab);
+        paste(&mut rt, "Review  'café'\r\nand the\nsearch index");
+        assert_eq!(
+            rt.state.panel.as_ref().unwrap().inputs[1].text,
+            "Review  'café' and the search index"
+        );
         assert!(rt.state.project_launch.is_none());
     }
 }

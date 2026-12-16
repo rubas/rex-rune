@@ -178,11 +178,23 @@ fn field(s: &Workspace, i: usize) -> El {
                 }
             })
     } else {
-        input = input.on_focus_change(|s: &mut Workspace, focused, _: &mut Tx| {
-            if focused {
-                s.composing_project()
-            }
-        });
+        input = input
+            .on_input_paste(|s: &mut Workspace, content, _| {
+                // A single-line editor drops line breaks, joining adjacent words.
+                let text = content.text();
+                let breaks = ['\r', '\n', '\u{2028}', '\u{2029}'];
+                if !text.contains(breaks) {
+                    return false;
+                }
+                s.edit_input(1)
+                    .paste(&text.replace("\r\n", "\n").replace(breaks, " "));
+                true
+            })
+            .on_focus_change(|s: &mut Workspace, focused, _: &mut Tx| {
+                if focused {
+                    s.composing_project()
+                }
+            });
     }
     let input = input.build(palette().kit()).grow(1.).shrink().min_w(0.);
     if i == 0 {
