@@ -272,7 +272,7 @@ fn pasting_in_project_search_and_task_waits_for_enter() {
         paste(&mut rt, "team/search");
         assert_eq!(keys(&rt, "project:"), ["project:team/search"]);
         press(&mut rt, Key::Tab);
-        paste(&mut rt, "Review  'café'\r\nand the\nsearch index");
+        paste(&mut rt, "\nReview  'café'\r\nand the\nsearch index\r\n");
         assert_eq!(
             rt.state.panel.as_ref().unwrap().inputs[1].text,
             "Review  'café' and the search index"

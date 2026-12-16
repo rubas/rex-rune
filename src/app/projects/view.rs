@@ -181,8 +181,8 @@ fn field(s: &Workspace, i: usize) -> El {
         input = input
             .on_input_paste(|s: &mut Workspace, content, _| {
                 // A single-line editor drops line breaks, joining adjacent words.
-                let text = content.text();
                 let breaks = ['\r', '\n', '\u{2028}', '\u{2029}'];
+                let text = content.text().trim_matches(breaks);
                 if !text.contains(breaks) {
                     return false;
                 }
