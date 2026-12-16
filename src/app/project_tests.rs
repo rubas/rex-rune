@@ -250,6 +250,38 @@ fn clicking_a_search_result_resumes_the_exact_window_on_its_host() {
 }
 
 #[test]
+fn pasting_in_project_search_and_task_waits_for_enter() {
+    for shift in [false, true] {
+        let (ws, rx) = projects();
+        let mut rt = runtime_at(ws, (800., 600.));
+        ready(&mut rt, &rx);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        for (i, value) in ["team/search", "Review 'café' and the search index"]
+            .into_iter()
+            .enumerate()
+        {
+            clipboard.set_text(value);
+            rt.key(KeyEvent {
+                key: Key::Command('v'),
+                mods: Mods {
+                    cmd: true,
+                    shift,
+                    ..Default::default()
+                },
+            });
+            settle(&mut rt);
+            assert_eq!(rt.state.panel.as_ref().unwrap().inputs[i].text, value);
+            if i == 0 {
+                assert_eq!(keys(&rt, "project:"), ["project:team/search"]);
+                press(&mut rt, Key::Tab);
+            }
+        }
+        assert!(rt.state.project_launch.is_none());
+    }
+}
+
+#[test]
 fn new_task_prefers_the_configured_host_and_preserves_the_text_on_failure() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (640., 480.));

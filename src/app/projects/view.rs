@@ -69,6 +69,18 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.project_launch.is_some() {
         return true;
     }
+    // Rune handles Ctrl+V. Send the terminal shortcut to the focused field too.
+    if ev.is_command('v')
+        && keys::control(ev.mods)
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.logo
+    {
+        if !tx.key_repeat() {
+            tx.request_paste();
+        }
+        return true;
+    }
     let task = tx.focus_within("project-task");
     if ev.key == Key::Tab && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo) {
         let next = match (task, ev.mods.shift) {
