@@ -75,6 +75,7 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && ev.mods.shift
         && !ev.mods.alt
         && !ev.mods.logo
+        && !input::unnamed_chord(tx)
     {
         if !tx.key_repeat() {
             tx.request_paste();
