@@ -102,6 +102,8 @@ mod tab_number_tests;
 mod tab_tests;
 #[path = "terminal_settings_tests.rs"]
 mod terminal_settings_tests;
+#[path = "terminals_tests.rs"]
+mod terminals_tests;
 #[path = "title_row_tests.rs"]
 mod title_row_tests;
 #[path = "titles_tests.rs"]

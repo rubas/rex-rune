@@ -1,5 +1,6 @@
 //! Selected-session reads and theme declarations, at most eight blocks per round.
 use super::*;
+use status_sweep::Kind;
 use std::{future::Future, pin::Pin, task::Poll};
 use tokio::{sync::oneshot, time::Sleep};
 
@@ -106,31 +107,31 @@ pub(super) async fn query_activity(
         (
             session,
             view_blocks(view)
-                .filter(|b| !state.queried.contains(b))
+                .filter(|b| Kind::ALL.into_iter().any(|kind| !state.asked(kind, b)))
                 .collect::<Vec<_>>(),
         )
     };
     for chunk in blocks.chunks(BLOCKS) {
         let mut pending = Vec::new();
         for block in chunk {
-            state.queried.insert(block.clone());
             let target = json!({"session_id":session,"block_id":block,"args":{}});
-            for name in ["program_status", "title", "process"] {
-                if name == "program_status" && !state.status_queried.insert(block.clone()) {
+            for kind in Kind::ALL {
+                // The background pass may have asked already; its reply comes there.
+                if !state.ask(kind, block) {
                     continue;
                 }
-                let method = format!("{}.{name}", activity::TERMINAL);
-                let budget = if name == "process" {
+                let budget = if kind == Kind::Process {
                     Duration::from_secs(1)
                 } else {
                     input::TIMEOUT
                 };
-                pending
-                    .push(Pending::send(control, (block, name), &method, &target, budget).await?);
+                pending.push(
+                    Pending::send(control, (block, kind), kind.method(), &target, budget).await?,
+                );
             }
         }
         while !pending.is_empty() {
-            let ((block, name), text) = next(&mut pending, control, shared, state, events).await?;
+            let ((block, kind), text) = next(&mut pending, control, shared, state, events).await?;
             let reply = match text
                 .as_deref()
                 .map(transport::detached_result_with_seq::<Value>)
@@ -142,37 +143,10 @@ pub(super) async fn query_activity(
             if invalidated(state, events, &session, block) {
                 continue;
             }
-            record(shared, state, &session, block, name, reply);
+            status_sweep::record(shared, state, &session, block, kind, reply);
         }
     }
     Ok(())
-}
-
-/// Take a selected pane's `program_status`, `title` or `process` read in Rex's order
-/// ([`report_seq`]): the reports queued behind it are handled after it, and only those
-/// newer than the read apply.
-pub(super) fn record(
-    shared: &Shared,
-    state: &mut ControlState,
-    session: &str,
-    block: &str,
-    name: &str,
-    reply: Option<rexrs::Reply<Value>>,
-) {
-    if name == "program_status" {
-        return status_sweep::record(shared, state, session, block, reply);
-    }
-    let Some(reply) = reply else {
-        return;
-    };
-    let seqs = state.report_seqs.entry(block.into()).or_default();
-    if name == "title" && seqs.title(reply.seq) {
-        shared.block_event(session, block.into(), activity::parse_title(&reply.value));
-    } else if name == "process" && seqs.process(reply.seq) {
-        shared.update(|m| {
-            m.apply_block_event(session, block.into(), activity::parse_process(&reply.value))
-        });
-    }
 }
 
 pub(super) async fn declare_themes(

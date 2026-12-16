@@ -68,6 +68,7 @@ mod tab_icons;
 mod tabs;
 mod term;
 mod terminal_page;
+mod terminals;
 mod theme;
 mod title_row;
 mod titles;

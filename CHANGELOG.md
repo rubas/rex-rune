@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Terminal names in every session:** The background pass that reads every session's program status once per connection now also reads each terminal's title and process, after all the statuses. Tabs of sessions you never opened show their terminal title (or generated program and folder) in the sidebar, the Activity list and desktop notifications instead of a default `Window 1a2b3c4d` label, and live events keep them current. A 40-session, 320-pane host takes 999 reads instead of 359; statuses arrive as fast as before, and the names follow in about 16 seconds at the existing 25 ms pacing. `Workspace::terminals` gathers each tab's name, folder, program, state and age for a sidebar that lists terminals. [Record](docs/parity-2026-11/terminal-inventory.md).
 - **Rex Server API 37:** Rex Rune negotiates revisions 0 through 37, including Rex `1.0.2-preview.1`. On API 33 and later, Undo Close sends `undoable_for_secs: 60` for a pane, tab or session a person closed, because those servers ignore the older `undoable` flag; servers on API 20 through 32 still get `undoable: true`. The vendored SDK is regenerated for revision 37 (Tailscale `outbound`, `terminal.input`, `layer_id`, `format.area`), and the new block event members are read without changing what the client does. [Compatibility record](docs/server-api37.md).
 
 ### Changed

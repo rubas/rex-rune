@@ -1,5 +1,5 @@
 //! Live reports and the reads that cross them on the wire, in the orders they can arrive in.
-use super::status_sweep_tests::{block_event, metadata, status, terminal_view};
+use super::status_sweep_tests::{block_event, status, terminal_view};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -50,11 +50,21 @@ async fn a_status_report_queued_before_an_attach_reply_is_kept() {
         let working = json!({"records":[{"id":"","state":"working"}]});
         reply(&mut ws, &request, 2, working).await;
         sent.send(()).unwrap();
+        // The pane's title and process are read once, by the pass or by the selection,
+        // whichever asks first.
+        let mut names = 0;
         // The person opens that session. Just before the server starts the attach, the
         // program asks a question: the report is queued ahead of the reply, and the reply's
         // seq covers it, but a view carries no program status.
-        let request = next(&mut ws).await;
-        assert_eq!(request["method"], "session.attach");
+        let request = loop {
+            let request = next(&mut ws).await;
+            if request["method"] == "session.attach" {
+                break request;
+            }
+            assert_eq!(request["payload"]["block_id"], "b");
+            reply(&mut ws, &request, 2, json!({})).await;
+            names += 1;
+        };
         let question = json!({"id":"","record":{"state":"blocked","kind":"question"}});
         send(
             &mut ws,
@@ -63,7 +73,11 @@ async fn a_status_report_queued_before_an_attach_reply_is_kept() {
         .await;
         let attached = json!({"client_id":"client:test","view":terminal_view(OTHER, &["b"])});
         reply(&mut ws, &request, 3, attached).await;
-        metadata(&mut ws, "b").await;
+        for _ in names..2 {
+            let request = next(&mut ws).await;
+            assert_eq!(request["payload"]["block_id"], "b");
+            reply(&mut ws, &request, 3, json!({})).await;
+        }
         send(&mut ws, progress_marker(4, OTHER, "b")).await;
         assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
     });
@@ -356,6 +370,15 @@ enum Ask {
 }
 
 impl Ask {
+    fn kind(self) -> status_sweep::Kind {
+        match self {
+            Ask::Status => status_sweep::Kind::Status,
+            Ask::Title => status_sweep::Kind::Title,
+            Ask::Process => status_sweep::Kind::Process,
+            Ask::View => unreachable!("a layout is not a pane's read"),
+        }
+    }
+
     /// The values a reply tells: `title`, `process` or the ids of status records.
     fn values(self) -> &'static [&'static str] {
         match self {
@@ -596,12 +619,12 @@ impl Host {
         self.next_id
     }
 
-    /// The paced arm of the host loop starts a background status read.
-    fn sweep_read(&mut self, server: &mut Server, block: String) {
-        if self.mode != Mode::Free || !self.state.status_queried.insert(block.clone()) {
+    /// The paced arm of the host loop starts a background read of a pane.
+    fn sweep_read(&mut self, server: &mut Server, block: String, ask: Ask) {
+        if self.mode != Mode::Free || !self.state.ask(ask.kind(), &block) {
             return;
         }
-        self.ask(server, block, Ask::Status, false);
+        self.ask(server, block, ask, false);
     }
 
     /// `attach`, `refresh` and `refresh_background`: a read of the session's layout the
@@ -630,11 +653,8 @@ impl Host {
         }
         let session = self.shared.model.lock().unwrap().selected.clone().unwrap();
         for block in blocks(&session) {
-            if !self.state.queried.insert(block.clone()) {
-                continue;
-            }
             for ask in [Ask::Status, Ask::Title, Ask::Process] {
-                if ask == Ask::Status && !self.state.status_queried.insert(block.clone()) {
+                if !self.state.ask(ask.kind(), &block) {
                     continue;
                 }
                 self.ask(server, block.clone(), ask, true);
@@ -722,17 +742,8 @@ impl Host {
         let (block, ask, _) = self.out.remove(&id).unwrap();
         let session = session_of(&block).to_owned();
         let reply = Some(rexrs::Reply { seq, value });
-        let name = match ask {
-            Ask::Status => "program_status",
-            Ask::Title => "title",
-            Ask::Process => "process",
-            Ask::View => unreachable!("the loop waits for a view"),
-        };
-        if batch {
-            batch::record(&self.shared, &mut self.state, &session, &block, name, reply);
-        } else {
-            status_sweep::record(&self.shared, &mut self.state, &session, &block, reply);
-        }
+        let kind = ask.kind();
+        status_sweep::record(&self.shared, &mut self.state, &session, &block, kind, reply);
         self.tell(told);
         if batch && !self.out.values().any(|(_, _, batch)| *batch) {
             self.mode = Mode::Free;
@@ -831,11 +842,12 @@ impl Host {
                     continue;
                 }
                 let held = self.held(block, what);
-                let read = if RECORDS.contains(what) {
-                    self.state.status_queried.contains(block)
-                } else {
-                    self.state.queried.contains(block)
+                let ask = match *what {
+                    "title" => Ask::Title,
+                    "process" => Ask::Process,
+                    _ => Ask::Status,
                 };
+                let read = self.state.asked(ask.kind(), block);
                 if read || held.is_some() {
                     let expected = present.then_some(*version);
                     assert_eq!(held, expected, "run {run} step {step}: {block} {what:?}");
@@ -869,7 +881,9 @@ async fn settle(
         if read && host.mode == Mode::Free {
             let panes: Vec<_> = server.panes.keys().cloned().collect();
             for block in panes {
-                host.sweep_read(server, block);
+                for ask in [Ask::Status, Ask::Title, Ask::Process] {
+                    host.sweep_read(server, block.clone(), ask);
+                }
             }
             host.batch(server);
         }
@@ -927,7 +941,8 @@ async fn reports_reads_and_layout_replies_in_any_order_never_go_back_and_end_as_
                 0..=2 => server.change(&mut rng),
                 3 | 4 => {
                     let block = blocks(session)[rng.below(3)].clone();
-                    host.sweep_read(&mut server, block);
+                    let ask = [Ask::Status, Ask::Title, Ask::Process][rng.below(3)];
+                    host.sweep_read(&mut server, block, ask);
                 }
                 5 | 6 => server.start_one(&mut rng),
                 7 if !server.asked.is_empty() => server.answer(rng.below(server.asked.len())),

@@ -145,14 +145,16 @@ class Proxy:
                 self.records.append(dict(time=time.monotonic(), connection=connection, direction=direction, bytes=size, message=message))
                 key = (connection, message.get("id"))
                 method = message.get("method", "")
-                if args.bench and direction == "sent" and str(message.get("id")).startswith("detached:") and (method == "session.view" or method.endswith(".program_status")):
+                if args.bench and direction == "sent" and str(message.get("id")).startswith("detached:") and swept(method):
                     if self.cpu_start is None:
                         self.cpu_start = cpu(server.pid)
                     self.sweep_pending.add(key)
                 if args.bench and direction == "received" and message.get("type") == "response" and key in self.sweep_pending:
                     self.sweep_pending.remove(key)
                     self.sweep_completed += 1
-                    if self.sweep_completed == 9 * (args.bench - 1):
+                    # Each unopened session's layout, and the status, title and process of all
+                    # eight panes of every session: the selected session's reads are detached too.
+                    if self.sweep_completed == (args.bench - 1) + 24 * args.bench:
                         self.cpu_end = cpu(server.pid)
             sniffer = Sniffer(observe)
             async def release(frame):
@@ -202,6 +204,11 @@ class Proxy:
         self.thread.join(5)
 
 
+def swept(method):
+    """A read of the background pass: a layout, or a pane's status, title or process."""
+    return method == "session.view" or method.endswith((".program_status", ".title", ".process"))
+
+
 def snapshot(sessions):
     views = [accept.api("session.view", session_id=s) for s in sessions]
     sizes = {b["block_id"]: accept.api("com.superlogical.terminal.size", session_id=s, block_id=b["block_id"])
@@ -225,7 +232,7 @@ def summary(records):
             request = pending.pop(key)
             method = request["message"].get("method", "")
             data = dict(method=method, sent=request["bytes"], received=r["bytes"], start=request["time"], end=r["time"], ms=1000 * (r["time"] - request["time"]))
-            if str(m.get("id")).startswith("detached:") and (method == "session.view" or method.endswith(".program_status")):
+            if str(m.get("id")).startswith("detached:") and swept(method):
                 sweeps.append(data)
             elif method == "session.view":
                 interactive.append(data)
@@ -356,7 +363,7 @@ try:
         assert len(boots) == 2
         assert all(m["payload"]["attach_session_ids"] == [sessions[0]] for m in boots)
         background = [m for m in requests if m.get("payload", {}).get("session_id") in sessions[1:]]
-        assert all(m["method"] in ("session.view", "com.superlogical.terminal.program_status") for m in background), background
+        assert all(swept(m["method"]) for m in background), background
         assert sum(m["method"].endswith(".program_status") and m["payload"]["block_id"] == block for m in requests) == 2
         result = dict(passed=True, sessions=3, blocked_before_connect=True, surfaces=["chip", "Activity list", "sidebar"],
                       reconnected_without_new_report=True, no_background_attach=True, notifications=calls,
