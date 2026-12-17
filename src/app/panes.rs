@@ -710,6 +710,13 @@ fn pane_card(
             };
             let uncapped_w = (rect[2] - 2. * base_side).max(0.);
             let pane_dims = [rect[2], rect[3]];
+            let max_cols_now = t
+                .status()
+                .owner
+                .then(|| s.effective_max_columns(&key))
+                .flatten();
+            let (extra_l, extra_r) = centered_column_padding(uncapped_w, m.cell.0, max_cols_now);
+            let is_capped = extra_l > 0. || extra_r > 0.;
             let grid = grid
                 // The terminal never animates: not its cells, colours or place, even while the
                 // card around it springs. The card clips it.
@@ -732,7 +739,8 @@ fn pane_card(
                     let old_corner = t.find.corner;
                     t.rect = r;
                     t.pane_size = Some(pane_dims);
-                    t.uncapped_width = Some(uncapped_w);
+                    t.pane_grid_rect = Some(r);
+                    t.capped = is_capped;
                     t.resize_if_owner(cell, max_cols);
                     let same_grid = old_grid == ((r[2] / cell.0).floor(), t.visible_rows(cell));
                     s.place_find(&k1);
@@ -1012,13 +1020,6 @@ fn pane_card(
                 };
                 pane_focus::veil(block, fill, inset, [crown, crown, radius, radius])
             });
-            // Only cap panes whose size this client owns; another owner's wider frame stays visible.
-            let max_cols = t
-                .status()
-                .owner
-                .then(|| s.effective_max_columns(&key))
-                .flatten();
-            let (extra_l, extra_r) = centered_column_padding(uncapped_w, m.cell.0, max_cols);
             let (side_l, side_r) = (base_side + extra_l, base_side + extra_r);
             let (body, top, lead, foot) = if fill == card() {
                 (col().w_full().pb(pad_y), pad_y, 0., pad_y)

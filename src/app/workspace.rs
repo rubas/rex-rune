@@ -976,8 +976,21 @@ impl Workspace {
         }
         self.terminals
             .retain(|(host, block), _| *host != id || model.terminals.contains_key(block));
-        self.full_width_panes
-            .retain(|(host, block)| *host != id || model.terminals.contains_key(block));
+        if model.connected && !model.views.is_empty() {
+            self.full_width_panes.retain(|(host, block)| {
+                *host != id
+                    || model.terminals.contains_key(block)
+                    || model.views.values().any(|view| {
+                        view.windows.iter().any(|w| {
+                            w.layers.iter().any(|l| {
+                                l.blocks
+                                    .iter()
+                                    .any(|b| b.block_id.as_deref() == Some(block.as_str()))
+                            })
+                        })
+                    })
+            });
+        }
         let endpoint = &self.settings.hosts[index].endpoint;
         let remembers = self.launch_endpoint.as_ref() != Some(endpoint);
         let changed_session =

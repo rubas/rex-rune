@@ -321,7 +321,10 @@ impl Workspace {
                 max_columns
             };
             term.last_size = None;
-            term.resize_if_owner(cell, cap);
+            // A capped pane's centred padding changes on the next frame and resizes once there.
+            if !term.capped || cap.is_none() {
+                term.resize_if_owner(cell, cap);
+            }
         }
         // Find also uses cell boundaries; unowned panes receive no resize reply to wake it.
         for key in self.terminals.keys().cloned().collect::<Vec<_>>() {

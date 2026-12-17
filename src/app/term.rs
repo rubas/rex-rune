@@ -55,8 +55,10 @@ pub struct Term {
     pub rect: [f32; 4],
     /// The pane card's full dimensions in window points, used by BestFit splits when capped.
     pub pane_size: Option<[f32; 2]>,
-    /// The pane's uncapped inner width in points (before max-column centring), for resizes.
-    pub uncapped_width: Option<f32>,
+    /// Last grid rect reported by the main pane view, restored when an overlay closes.
+    pub pane_grid_rect: Option<[f32; 4]>,
+    /// Whether the main pane's grid is currently narrowed by `terminal.max_columns`.
+    pub capped: bool,
     /// While this client owns a live pane, its frames stay hidden until one arrives at this
     /// grid's size.
     initial_size: InitialSize,
@@ -290,7 +292,8 @@ impl Term {
             last_size: None,
             rect: [0.; 4],
             pane_size: None,
-            uncapped_width: None,
+            pane_grid_rect: None,
+            capped: false,
             initial_size: InitialSize::default(),
             selection: None,
             selection_anchor: None,
@@ -847,12 +850,7 @@ impl Term {
         if self.rect[2] <= 0. || self.rect[3] <= 0. {
             return;
         }
-        let width = if max_cols.is_some() {
-            self.uncapped_width.unwrap_or(self.rect[2])
-        } else {
-            self.rect[2]
-        };
-        let mut cols = (width / cell.0).floor().clamp(1., 65535.) as u16;
+        let mut cols = (self.rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
         if let Some(cap) = max_cols {
             cols = cols.min(cap);
         }
@@ -3738,6 +3736,25 @@ mod tests {
         assert!(
             rex_rune::color::contrast(lifted_light, light_bg)
                 > rex_rune::color::contrast(light_fg, light_bg)
+        );
+
+        // Regression: with CellForeground selection background and Theme selection foreground,
+        // selection fill and glyph pass both use the resolved bold foreground so text stays visible.
+        let sel_colors = TermColors {
+            selection_fg: Some(lifted),
+            selection: SelectionLook {
+                foreground: rex_rune::settings::terminal::SelectionColor::Theme,
+                background: rex_rune::settings::terminal::SelectionColor::CellForeground,
+                rounded: false,
+            },
+            ..TermColors::default()
+        };
+        let resolved = RunStyle::resolved(&bold_dark, dark_bg, dark_bg, &m_on);
+        let (sel_bg, sel_fg) = selected_colors(&sel_colors, resolved.fg, dark_bg);
+        assert_eq!(sel_bg, lifted);
+        assert_ne!(
+            sel_bg, sel_fg,
+            "selected bold text must stay distinct from its fill"
         );
     }
 }

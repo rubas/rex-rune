@@ -466,6 +466,7 @@ impl Spec {
                 | Handler::WorkspaceEqualizeSplits
                 | Handler::PinTab
                 | Handler::GotoPinned
+                | Handler::ToggleFullWidth
                 | Handler::WorkspaceNew
                 | Handler::WorkspaceRename
                 | Handler::WorkspaceDelete
