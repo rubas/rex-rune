@@ -45,10 +45,23 @@ pub fn global_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if unnamed_chord(tx) {
         return take_unnamed_chord(s, ev, tx);
     }
-    dispatch(s, ev, tx, true)
+    dispatch(s, ev, tx, DispatchScope::GlobalOnly)
 }
 
-fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispatchScope {
+    All,
+    GlobalOnly,
+    OverlayOnly,
+}
+
+impl DispatchScope {
+    fn global_only(self) -> bool {
+        self != Self::All
+    }
+}
+
+fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope) -> bool {
     // No shortcut is a lock or layout-switch key's, and none waiting for its next key ends
     // on one. A focused field gets here through `global_key`, without `on_key`.
     if keyboard_state_key(&ev.key) {
@@ -102,21 +115,33 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) ->
     let in_mode = !s.bindings.modes.is_empty();
     s.bindings.mode_map = in_mode.then(|| super::bindings::mode_map(map, &s.bindings.modes, modes));
     let map = s.bindings.mode_map.as_ref().unwrap_or(map);
-    let in_copy = s.in_copy_mode();
+    let in_copy = s.overlay.is_none() && s.in_copy_mode();
     let listing = s.by_state();
+    let answer_stack = s.panel.is_none() && s.is_answer_stack_open();
+    let overlay_open = s.panel.is_none() && s.overlay.is_some();
     let term = s.active_terminal();
-    let searching = s.panel.is_none() && term.is_some_and(|t| t.search.is_some());
+    let searching = s.panel.is_none() && !overlay_open && term.is_some_and(|t| t.search.is_some());
     let has_selection = term.is_some_and(super::term::Term::has_selection);
+    let global_only = scope.global_only();
     let step = s.bindings.sequence.advance(map, input, |i| {
         let binding = &map.bindings[i].binding;
         if !in_mode && binding.mode.is_some() {
             return false;
         }
         if binding.action == "linux.mode.block" {
-            return !global_only;
+            return scope == DispatchScope::All;
         }
         // Only the list by state numbers rows; elsewhere its keys stay the terminal's.
         if binding.action == actions::GOTO_TERMINAL && !listing {
+            return false;
+        }
+        if matches!(
+            binding.action.as_str(),
+            super::overlay::ANSWER_STACK_NEXT
+                | super::overlay::ANSWER_STACK_PREV
+                | super::overlay::ANSWER_STACK_JUMP
+        ) && !answer_stack
+        {
             return false;
         }
         if binding
@@ -128,13 +153,20 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) ->
             return false;
         }
         match actions::classify(binding, server_actions) {
-            actions::Kind::Local(spec) => {
-                !global_only
-                    || spec.global()
-                    || searching && matches!(spec.name, "client.find.next" | "client.find.previous")
-            }
+            actions::Kind::Local(spec) => match scope {
+                DispatchScope::All => true,
+                DispatchScope::GlobalOnly => {
+                    spec.global()
+                        || searching
+                            && matches!(spec.name, "client.find.next" | "client.find.previous")
+                }
+                DispatchScope::OverlayOnly => {
+                    spec.global()
+                        || (overlay_open && actions::is_overlay_action(spec.name, answer_stack))
+                }
+            },
             actions::Kind::Forward | actions::Kind::Server { .. } => {
-                !global_only && !in_copy && model.connected
+                scope == DispatchScope::All && !in_copy && model.connected
             }
             actions::Kind::Skip => false,
         }
@@ -556,7 +588,7 @@ fn forward_lock_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
         ..Input::from_tx(ev, tx)
     }
     .identity();
-    let Some(target) = s.focused_block().map(|block| s.term_key(&block)) else {
+    let Some(target) = s.focused_key() else {
         return false;
     };
     if repeat
@@ -678,9 +710,19 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if s.overlay.is_some() {
+        s.last_keypress = Some(std::time::Instant::now());
+        if overlay_key(s, ev, tx, window_key) {
+            return true;
+        }
+        if window_key.is_some() {
+            return false;
+        }
+        return forward(s, ev, tx, Vec::new());
+    }
     // The main view consumes both shortcuts (including sequence prefixes) and PTY keys.
     s.last_keypress = Some(std::time::Instant::now());
-    if dispatch(s, ev, tx, false) {
+    if dispatch(s, ev, tx, DispatchScope::All) {
         return true;
     }
     // Unbound, these are the window's: Minimize, and Close if its shortcut was taken away.
@@ -730,6 +772,12 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
     let payload = keys::payload(ev, code, base, action);
     if payload.is_some() {
         s.clear_focus_history_walk();
+        if s.panel.is_none()
+            && s.overlay.is_some()
+            && s.active_terminal().is_some_and(|t| t.status().live)
+        {
+            s.claim_overlay_terminal();
+        }
     }
     let Some(term) = s.active_terminal_mut() else {
         return true;
@@ -846,11 +894,18 @@ pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
         // composition cancelled by the recorder) must never become terminal paste.
         return true;
     }
-    if s.in_copy_mode() {
+    if s.overlay.is_none() && s.in_copy_mode() {
         if let Some(term) = s.active_terminal_mut() {
             term.preedit.clear();
         }
         return true;
+    }
+    if let Ime::Commit(text) = ime
+        && !text.is_empty()
+        && s.overlay.is_some()
+        && s.active_terminal().is_some_and(|t| t.status().live)
+    {
+        s.claim_overlay_terminal();
     }
     let Some(term) = s.active_terminal_mut() else {
         return false;
@@ -880,4 +935,75 @@ pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
         Ime::Enabled | Ime::Select(_) => {}
     }
     true
+}
+
+fn overlay_matches_char(ev: &KeyEvent, tx: &Tx, wanted: char) -> bool {
+    match &ev.key {
+        Key::Command(c) => c.eq_ignore_ascii_case(&wanted),
+        Key::Text(t) => {
+            t.chars().count() == 1
+                && t.chars()
+                    .next()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(&wanted))
+        }
+        _ => tx
+            .key_base()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&wanted)),
+    }
+}
+
+fn overlay_key(
+    s: &mut Workspace,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    window_key: Option<super::platform::keys::WindowMenuKey>,
+) -> bool {
+    use super::platform::keys::{WindowMenuKey, modifiers_on};
+    let command = rex_rune::keymap::command_key();
+    let mods = modifiers_on(ev.mods, command);
+    let input = Input::from_tx(ev, tx);
+    let identity = input.identity();
+    if !input.repeat {
+        s.bindings.consumed.remove(&identity);
+    }
+    if input.repeat && s.bindings.consumed.get(&identity) == Some(&true) {
+        return true;
+    }
+    let shift_esc = ev.key == Key::Escape
+        && mods
+            == Modifiers {
+                shift: true,
+                ..Default::default()
+            };
+    let close_chord = window_key == Some(WindowMenuKey::Close)
+        || (!command
+            && mods
+                == Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                }
+            && overlay_matches_char(ev, tx, 'w'));
+    if shift_esc || close_chord {
+        s.bindings.consumed.insert(identity, true);
+        s.close_overlay(tx);
+        return true;
+    }
+    let promote_mods = if command {
+        Modifiers {
+            logo: true,
+            ..Default::default()
+        }
+    } else {
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        }
+    };
+    if ev.key == Key::Enter && mods == promote_mods {
+        s.bindings.consumed.insert(identity, true);
+        s.promote_overlay(tx);
+        return true;
+    }
+    dispatch(s, ev, tx, DispatchScope::OverlayOnly)
 }

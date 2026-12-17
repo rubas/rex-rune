@@ -177,6 +177,29 @@ fn navigate_target(
     }
 }
 
+fn open_rail_row(
+    s: &mut Workspace,
+    pin: Option<&PinnedTab>,
+    target: Option<&(usize, String, String)>,
+    active: bool,
+    tx: &mut Tx,
+) {
+    if pin.is_some() || active {
+        navigate_target(s, pin, target, tx);
+    } else if let Some((host, session, window)) = target
+        && let Some(h) = s.hosts.get(*host)
+    {
+        s.open_quick_preview(
+            super::overlay::Target {
+                host: h.id,
+                session: session.clone(),
+                window: window.clone(),
+            },
+            tx,
+        );
+    }
+}
+
 fn filter_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.clear_focus_history_walk();
     s.last_keypress = Some(Instant::now());
@@ -697,6 +720,7 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
 
     let nav_pin = item.pinned.clone();
     let nav_target = item.target.clone();
+    let is_active = item.active;
     let hover_key = row_key.clone();
     let mut e = col()
         .key(format!("focus-row:{row_key}"))
@@ -720,8 +744,10 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
             }
         })
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
-            navigate_target(s, nav_pin.as_ref(), nav_target.as_ref(), tx);
-            tx.blur();
+            open_rail_row(s, nav_pin.as_ref(), nav_target.as_ref(), is_active, tx);
+            if !s.is_quick_preview_open() {
+                tx.blur();
+            }
         });
 
     if item.active {

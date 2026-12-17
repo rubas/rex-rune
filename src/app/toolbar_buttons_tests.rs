@@ -154,10 +154,7 @@ fn activity_chip_keeps_its_entry_point_with_buttons_hidden() {
     settle(&mut rt);
     assert!(has(&rt, "activity-chip"));
     click(&mut rt, "activity-chip");
-    assert!(matches!(
-        rt.state.panel.as_ref().map(|panel| &panel.kind),
-        Some(PanelKind::Activity)
-    ));
+    assert!(rt.state.is_answer_stack_open());
 }
 
 fn add_tabs(ws: &mut Workspace, count: usize) {

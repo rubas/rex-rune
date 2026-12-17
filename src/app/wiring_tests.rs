@@ -24,7 +24,8 @@ fn sample_args(name: &str) -> Value {
         "client.tab.goto"
         | "client.terminal.goto"
         | crate::app::pinned_tabs::GOTO
-        | crate::app::slots::workspaces::GOTO => {
+        | crate::app::slots::workspaces::GOTO
+        | crate::app::overlay::ANSWER_STACK_JUMP => {
             json!({"index": 2})
         }
         "pane.send_key" => json!({"key": "ctrl+c"}),
@@ -472,4 +473,42 @@ fn the_merged_surfaces_draw() {
     settle(&mut rt);
     camera.snap(&mut rt, "merged-settings-about");
     done(rt);
+}
+
+#[test]
+fn overlay_actions_are_local_and_wired_with_next_waiting_preserved() {
+    let (ws, _) = tabbed_workspace("split");
+    for action in [
+        crate::app::overlay::ANSWER_STACK_TOGGLE,
+        crate::app::overlay::ANSWER_STACK_NEXT,
+        crate::app::overlay::ANSWER_STACK_PREV,
+        crate::app::overlay::ANSWER_STACK_JUMP,
+        crate::app::overlay::QUICK_PREVIEW_TOGGLE,
+    ] {
+        let spec = actions::find(action).expect(action);
+        assert!(matches!(spec.remote(), Remote::Never(_)), "{action}");
+        assert!(spec.requires_person(), "{action}");
+    }
+    assert!(
+        actions::find(crate::app::overlay::ANSWER_STACK_TOGGLE)
+            .unwrap()
+            .global()
+    );
+    assert!(actions::find(actions::NEXT_WAITING).is_some());
+    assert!(
+        ws.shortcut_chords(actions::NEXT_WAITING, &Value::Null)
+            .is_empty()
+    );
+    assert!(
+        !ws.shortcut_chords(crate::app::overlay::ANSWER_STACK_TOGGLE, &Value::Null)
+            .is_empty()
+    );
+    assert!(
+        !ws.shortcut_chords(crate::app::overlay::QUICK_PREVIEW_TOGGLE, &Value::Null)
+            .is_empty()
+    );
+    assert!(
+        !ws.shortcut_chords("client.project.open", &Value::Null)
+            .is_empty()
+    );
 }

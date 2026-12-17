@@ -365,9 +365,26 @@ fn focus_rail_groups_pinned_ready_and_working_without_heading_counts() {
         Some("Done  All 42 mail parser tests green across MIME fixtures")
     );
 
-    // Clicking a row navigates to that tab.
+    // Clicking a non-active Ready/Working row opens Quick-Work Preview Modal without mutating selected.
+    let active_before = (rt.state.active, rt.state.model().selected.clone());
     click(&mut rt, "focus-row:live:1:s:deploy");
     settle(&mut rt);
+    assert!(rt.state.is_quick_preview_open());
+    assert_eq!(
+        (rt.state.active, rt.state.model().selected.clone()),
+        active_before
+    );
+
+    // Ctrl+Enter promotes the previewed row into the workspace and dismisses the modal.
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt);
+    assert!(!rt.state.is_quick_preview_open());
     assert_eq!(rt.state.active, 1);
     assert_eq!(rt.state.model().selected.as_deref(), Some("s"));
     std::fs::remove_file(&rt.state.settings_path).ok();
@@ -518,6 +535,10 @@ fn focus_rail_hover_reveals_pin_on_line3_without_shifting_layout_or_changing_sel
     let new_pin_key = pinned_row_key(rt.state.settings.pinned_tabs.last().unwrap());
     assert!(has(&rt, &format!("focus-row:{new_pin_key}")));
     assert!(!has(&rt, &format!("focus-row:{key}")));
+    assert!(
+        !rt.state.is_quick_preview_open(),
+        "pin button must not open Quick Preview"
+    );
     assert_eq!(
         (
             rt.state.active,

@@ -437,7 +437,10 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
         ("mod+shift+w", Some("cmd+w"), "client.close"),
         ("ctrl+tab", None, "client.tab.next_global"),
         ("ctrl+shift+tab", None, "client.tab.previous_global"),
-        ("mod+shift+j", None, "client.tab.next_waiting"),
+        ("mod+shift+j", None, "client.answer_stack.toggle"),
+        ("mod+alt+]", None, "client.answer_stack.next"),
+        ("mod+alt+[", None, "client.answer_stack.prev"),
+        ("mod+alt+o", None, "client.quick_preview.toggle"),
         ("mod+shift+o", None, "client.project.open"),
         ("mod+pageup", None, "client.tab.previous"),
         ("mod+pagedown", None, "client.tab.next"),
@@ -527,6 +530,15 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
         bindings.push(
             Binding::new([format!("{primary}+{index}")], "client.terminal.goto")
                 .args(json!({"index": index})),
+        );
+    }
+    for index in 1..=3 {
+        bindings.push(
+            Binding::new(
+                [canonical(format!("{primary}+alt+{index}"))],
+                "client.answer_stack.jump",
+            )
+            .args(json!({"index": index})),
         );
     }
     // The layer's name is its source in every report and file: it stays what it was when
@@ -970,7 +982,7 @@ mod tests {
         let layer = defaults_on(false);
         assert_eq!(layer.name, "linux");
         assert!(layer.removals.is_empty());
-        assert_eq!(layer.bindings.len(), 51);
+        assert_eq!(layer.bindings.len(), 57);
         // The terminal font size actions have no default: Ctrl Alt + / - / 0 belong to the
         // program in the terminal until the user binds them.
         assert!(
@@ -987,7 +999,10 @@ mod tests {
             ("ctrl+alt+b", "client.sidebar.mode"),
             ("ctrl+tab", "client.tab.next_global"),
             ("ctrl+shift+tab", "client.tab.previous_global"),
-            ("ctrl+shift+j", "client.tab.next_waiting"),
+            ("ctrl+shift+j", "client.answer_stack.toggle"),
+            ("ctrl+alt+]", "client.answer_stack.next"),
+            ("ctrl+alt+[", "client.answer_stack.prev"),
+            ("ctrl+alt+o", "client.quick_preview.toggle"),
             ("ctrl+shift+o", "client.project.open"),
             ("ctrl+shift+f", "client.search"),
             ("ctrl+shift+x", "pane.copy_mode"),
@@ -1109,7 +1124,10 @@ mod tests {
             ("cmd+a", "pane.select_all"),
             ("ctrl+cmd+f", "client.full_screen.toggle"),
             ("ctrl+tab", "client.tab.next_global"),
-            ("shift+cmd+j", "client.tab.next_waiting"),
+            ("shift+cmd+j", "client.answer_stack.toggle"),
+            ("alt+cmd+]", "client.answer_stack.next"),
+            ("alt+cmd+[", "client.answer_stack.prev"),
+            ("alt+cmd+o", "client.quick_preview.toggle"),
             ("shift+cmd+o", "client.project.open"),
         ] {
             assert!(bound(keys, action, None), "{keys} {action}");

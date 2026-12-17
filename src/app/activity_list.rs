@@ -269,11 +269,22 @@ impl Workspace {
             self.focus_rail_refresh = None;
             None
         };
-        match (panel_tick, rail_tick) {
-            (None, None) => (false, None),
-            (Some((c, d)), None) | (None, Some((c, d))) => (c, Some(d)),
-            (Some((c1, d1)), Some((c2, d2))) => (c1 || c2, Some(d1.min(d2))),
-        }
+        let overlay_tick = if self.panel.is_none()
+            && let Some(overlay) = self.overlay.as_mut()
+        {
+            Some(tick(&mut overlay.activity_refresh))
+        } else {
+            None
+        };
+        [panel_tick, rail_tick, overlay_tick]
+            .into_iter()
+            .flatten()
+            .fold((false, None), |(changed, min_delay), (c, d)| {
+                (
+                    changed || c,
+                    Some(min_delay.map_or(d, |cur: Duration| cur.min(d))),
+                )
+            })
     }
 
     pub fn show_activity(&mut self) {

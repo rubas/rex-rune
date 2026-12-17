@@ -235,29 +235,42 @@ fn live_chip_click_is_local_preserves_latches_notes_focus_and_pane_geometry() {
         .unwrap();
     assert_eq!(chip.role, "button");
     assert_eq!(chip.label.as_deref(), Some("Activity: 1 needs you"));
-    assert_eq!(chip.help.as_deref(), Some("1 needs you · Show activity"));
+    assert_eq!(
+        chip.help.as_deref(),
+        Some("1 needs you · Answer waiting · Ctrl Shift J")
+    );
     click(&mut rt, "activity-chip");
+    settle(&mut rt);
+    assert!(rt.state.is_answer_stack_open());
+    assert!(rt.state.panel.is_none());
+    assert_eq!(rect(&rt, "pane:front"), pane);
+    assert_eq!(rect(&rt, "grid:front"), grid);
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt);
+    assert!(rt.state.overlay.is_none());
+    // Show activity command still opens the Activity list and focuses its filter field.
+    rt.update(|s, tx| {
+        actions::run(s, ACTION, &serde_json::Value::Null, tx);
+    });
     settle(&mut rt);
     assert!(matches!(
         rt.state.panel.as_ref().unwrap().kind,
         PanelKind::Activity
     ));
-    assert_eq!(rect(&rt, "pane:front"), pane);
-    assert_eq!(rect(&rt, "grid:front"), grid);
     let chip_focus = focused(&rt);
     assert!(chip_focus.is_some());
     press(&mut rt, Key::Text("b".into()));
     assert_eq!(
         rt.state.query(),
         "b",
-        "typing immediately filters after a chip click"
+        "typing immediately filters in Activity list"
     );
-    press(&mut rt, Key::Escape);
-    rt.update(|s, tx| {
-        actions::run(s, ACTION, &serde_json::Value::Null, tx);
-    });
-    settle(&mut rt);
-    assert_eq!(focused(&rt), chip_focus, "same field as Commands/action");
     press(&mut rt, Key::Escape);
     assert!(focused(&rt).is_none());
     wake(&mut rt, |s| state(s, 1, "error", ProgramState::Blocked));
@@ -273,9 +286,14 @@ fn live_chip_click_is_local_preserves_latches_notes_focus_and_pane_geometry() {
     assert_eq!(rect(&rt, "pane:front"), pane);
     assert_eq!(rect(&rt, "grid:front"), grid);
     for h in &hosts {
+        let non_overlay: Vec<_> = h
+            .try_iter()
+            .filter(|cmd| !matches!(cmd, HostCommand::OverlayWindow(_)))
+            .collect();
         assert!(
-            h.is_empty(),
-            "no host commands across appearance/click/disappearance"
+            non_overlay.is_empty(),
+            "no non-overlay host commands across appearance/click/disappearance ({})",
+            non_overlay.len()
         );
     }
     assert!(terminal.is_empty(), "no PTY input, resize or claim");
@@ -334,7 +352,7 @@ fn the_chip_has_one_label_and_waits_for_briefer_chips_in_a_narrow_window() {
                 .unwrap();
             assert_eq!(
                 chip.help.as_deref(),
-                Some("2 need you, 2 errors · Show activity · Ctrl Alt A")
+                Some("2 need you, 2 errors · Answer waiting · Ctrl Shift J")
             );
             assert_eq!(element_text(&rt, "activity-chip"), ["2 need you"]);
             assert_eq!(rect(&rt, "activity-chip-icon")[2..], [12., 12.]);

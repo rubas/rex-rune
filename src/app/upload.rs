@@ -39,19 +39,35 @@ impl Workspace {
     /// Upload `files` to `block` of the active session. The block is fixed now; later focus
     /// changes don't move where the paths are typed.
     pub fn upload(&mut self, block: &str, files: Vec<File>) {
-        let Some(session) = self.model().selected.clone() else {
-            return;
+        let (host, session) = if self.panel.is_none()
+            && let Some(target) = self.overlay_target()
+            && self
+                .overlay_focused_block()
+                .as_ref()
+                .map(|(_, b)| b.as_str())
+                == Some(block)
+        {
+            let Some(host) = self.host_index(target.host) else {
+                return;
+            };
+            (host, target.session)
+        } else {
+            let Some(session) = self.model().selected.clone() else {
+                return;
+            };
+            (self.active, session)
         };
-        let live = self
-            .terminals
-            .get(&self.term_key(block))
-            .is_some_and(|t| t.status().live);
+        let key = (self.hosts[host].id, block.to_owned());
+        let live = self.terminals.get(&key).is_some_and(|t| t.status().live);
         if !live {
             self.inform("Files can be uploaded only to a live terminal.");
             return;
         }
+        if self.panel.is_none() && self.overlay.is_some() {
+            self.claim_overlay_terminal();
+        }
         self.send(
-            self.active,
+            host,
             HostCommand::Upload {
                 session,
                 block: block.to_owned(),
@@ -85,14 +101,21 @@ impl Workspace {
     /// (`while_focused`); a pane menu's names its pane, focused or not, and reaches it as long
     /// as it is still a pane of that session. Either way nothing is pasted under a dialog.
     pub fn paste_into(&mut self, block: &str, while_focused: bool, tx: &mut Tx) {
-        if self.in_copy_mode() {
+        if self.overlay.is_none() && self.in_copy_mode() {
             return;
         }
         let asked = self.term_key(block);
         if !self.terminals.get(&asked).is_some_and(|t| t.status().live) {
             return;
         }
-        let session = self.model().selected.clone();
+        let session = if self.panel.is_none()
+            && let Some(target) = self.overlay_target()
+            && self.overlay_focused_block().as_ref() == Some(&asked)
+        {
+            Some(target.session)
+        } else {
+            self.model().selected.clone()
+        };
         tx.read_clipboard(move |s: &mut Workspace, content, tx| {
             if !s.paste_still_wanted(&asked, while_focused, &session) {
                 return;
@@ -101,11 +124,15 @@ impl Workspace {
                 let files = content.files().iter().cloned().map(File::path).collect();
                 s.upload(&asked.1, files);
             } else if !content.text().is_empty() {
-                if let Some(term) = s.terminals.get_mut(&asked) {
-                    let live = term.status().live;
-                    if term.try_send(Command::Paste(content.text().to_owned())) && live {
-                        s.typed_into_terminal();
-                    }
+                let live = s.terminals.get(&asked).is_some_and(|t| t.status().live);
+                if live && s.panel.is_none() && s.overlay.is_some() {
+                    s.claim_overlay_terminal();
+                }
+                if let Some(term) = s.terminals.get_mut(&asked)
+                    && term.try_send(Command::Paste(content.text().to_owned()))
+                    && live
+                {
+                    s.typed_into_terminal();
                 }
             } else if let Some(image) = content.image() {
                 s.upload(&asked.1, vec![File::bytes("clipboard.png", image.png())]);
@@ -139,18 +166,25 @@ impl Workspace {
         while_focused: bool,
         session: &Option<String>,
     ) -> bool {
+        if self.panel.is_some() {
+            return false;
+        }
+        if self.overlay.is_some() {
+            return while_focused
+                && self
+                    .overlay_target()
+                    .is_some_and(|t| t.host == asked.0 && Some(&t.session) == session.as_ref())
+                && self.focused_key().as_ref() == Some(asked);
+        }
         let still = self.hosts[self.active].id == asked.0
             && &self.model().selected == session
             && if while_focused {
-                self.focused_block()
-                    .map(|block| self.term_key(&block))
-                    .as_ref()
-                    == Some(asked)
+                self.focused_key().as_ref() == Some(asked)
             } else {
                 self.target(&asked.1)
                     .is_some_and(|t| self.target_exists(&t))
             };
-        still && self.panel.is_none() && !self.in_copy_mode()
+        still && !self.in_copy_mode()
     }
 }
 

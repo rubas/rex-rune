@@ -316,6 +316,8 @@ pub struct Workspace {
     pub downloads: super::downloads::Downloads,
     /// Arrival-ordered `rex.ui` prompt queue and modal drafts (kept outside `Panel`).
     pub prompts: super::prompts::PromptStore,
+    /// Live interactive terminal overlay (Answer Stack / Quick Preview), outside `Panel`.
+    pub overlay: Option<super::overlay::TerminalOverlay>,
 }
 
 /// Each horizontal strip owns its measurements and scroll position. Compare
@@ -592,6 +594,7 @@ impl Workspace {
             restart: Default::default(),
             downloads: Default::default(),
             prompts: Default::default(),
+            overlay: None,
         };
         // A window that opens with its default buttons has no change of theirs to reveal a
         // tab for.
@@ -869,8 +872,14 @@ impl Workspace {
         self.hosts.iter().position(|h| h.id == id)
     }
 
-    /// The key of `block`'s terminal on the active host.
+    /// The key of `block`'s terminal on the active host (or active overlay's host).
     pub fn term_key(&self, block: &str) -> (HostId, String) {
+        if self.panel.is_none()
+            && let Some((host_id, overlay_block)) = self.overlay_focused_block()
+            && overlay_block == block
+        {
+            return (host_id, block.to_owned());
+        }
         (self.hosts[self.active].id, block.to_owned())
     }
 
@@ -1189,6 +1198,7 @@ impl Workspace {
         if changed_session && self.hosts[index].model.selected.is_some() {
             self.save();
         }
+        self.sync_overlay(tx);
         self.follow_screen(tx);
         self.claim_visible();
         let cell = self.metrics().cell;
@@ -1786,19 +1796,29 @@ impl Workspace {
     }
 
     pub fn focused_block(&self) -> Option<String> {
+        if self.panel.is_none()
+            && let Some((_, block)) = self.overlay_focused_block()
+        {
+            return Some(block);
+        }
         self.model().focused().map(str::to_owned)
     }
 
     pub fn focused_key(&self) -> Option<(HostId, String)> {
+        if self.panel.is_none()
+            && let Some(key) = self.overlay_focused_block()
+        {
+            return Some(key);
+        }
         Some(self.term_key(self.model().focused()?))
     }
 
     pub fn active_terminal(&self) -> Option<&Term> {
-        self.terminals.get(&self.term_key(&self.focused_block()?))
+        self.terminals.get(&self.focused_key()?)
     }
 
     pub fn active_terminal_mut(&mut self) -> Option<&mut Term> {
-        let key = self.term_key(&self.focused_block()?);
+        let key = self.focused_key()?;
         self.terminals.get_mut(&key)
     }
 
