@@ -326,7 +326,10 @@ impl Spec {
             NextTab | PreviousTab | GotoTab | FocusPane | SelectSession => {
                 Remote::View { navigation: true }
             }
-            Sidebar | ZoomPane | ToggleFullWidth | Scroll => Remote::View { navigation: false },
+            Sidebar | ZoomPane | Scroll => Remote::View { navigation: false },
+            ToggleFullWidth => {
+                Remote::Never("Only the person at this computer can change a pane's reading width.")
+            }
             OpenUrl => Remote::OpenUrl,
             Paste => Remote::Never(
                 "Use rex send instead; remote actions cannot read this computer's clipboard.",

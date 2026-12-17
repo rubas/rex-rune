@@ -81,7 +81,9 @@ impl Workspace {
         let size = self
             .terminals
             .get(&(self.hosts[host].id, block.to_owned()))
-            .map_or([0.; 2], |term| [term.rect[2], term.rect[3]]);
+            .map_or([0.; 2], |term| {
+                term.pane_size.unwrap_or([term.rect[2], term.rect[3]])
+            });
         let (direction, side) = way.place(size);
         json!({"anchor_id":block,"direction":direction,"side":side,"layout":layout,"focus":true})
     }

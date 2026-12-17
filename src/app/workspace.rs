@@ -976,6 +976,8 @@ impl Workspace {
         }
         self.terminals
             .retain(|(host, block), _| *host != id || model.terminals.contains_key(block));
+        self.full_width_panes
+            .retain(|(host, block)| *host != id || model.terminals.contains_key(block));
         let endpoint = &self.settings.hosts[index].endpoint;
         let remembers = self.launch_endpoint.as_ref() != Some(endpoint);
         let changed_session =
@@ -1206,9 +1208,15 @@ impl Workspace {
         self.follow_screen(tx);
         self.claim_visible();
         let cell = self.metrics().cell;
-        for ((host, _), term) in self.terminals.iter_mut() {
-            if *host == id {
-                term.resize_if_owner(cell);
+        let max_columns = self.settings.terminal.max_columns();
+        for (key, term) in self.terminals.iter_mut() {
+            if key.0 == id {
+                let cap = if self.full_width_panes.contains(key) {
+                    None
+                } else {
+                    max_columns
+                };
+                term.resize_if_owner(cell, cap);
             }
         }
         self.sync_prefetch();
@@ -1511,10 +1519,11 @@ impl Workspace {
 
     pub fn refresh_terminal(&mut self, key: &(HostId, String)) {
         let cell = self.metrics().cell;
+        let max_cols = self.effective_max_columns(key);
         if let Some(term) = self.terminals.get_mut(key) {
             term.refresh();
             term.cache_images(self.images.as_ref());
-            term.resize_if_owner(cell);
+            term.resize_if_owner(cell, max_cols);
         }
         self.reconcile_copy_mode_wake(key);
         self.place_find(key);
@@ -3113,10 +3122,9 @@ impl Workspace {
                 request(self, "session.zoom_block", json!({"block_id":target.block}));
             }
             PaneAction::ToggleFullWidth => {
-                if let Some(host_id) = self.hosts.get(target.host).map(|h| h.id) {
-                    self.toggle_pane_full_width((host_id, target.block));
-                    tx.instant();
-                }
+                let host_id = self.hosts[target.host].id;
+                self.toggle_pane_full_width((host_id, target.block));
+                tx.instant();
             }
             PaneAction::Rename => {
                 let label = target.label.clone();

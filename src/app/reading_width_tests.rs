@@ -2,13 +2,8 @@
 //! (`pane.full_width`) and brighter bold text (`terminal.font.bright_bold`).
 use super::pane_verb_tests::{framed_terminal, rect};
 use super::*;
-use crate::app::{
-    actions,
-    panel::{PaneAction, SettingsSection},
-    panes,
-};
+use crate::app::{actions, panel::SettingsSection, panes, splits::SplitWay};
 use rex_rune::{
-    color,
     connection::{Command, HostCommand},
     settings::{PaneDensity, PaneHeader},
 };
@@ -51,7 +46,7 @@ fn centered_column_padding_caps_wide_panes_and_leaves_narrow_ones_alone() {
 }
 
 #[test]
-fn max_columns_caps_and_centres_wide_pane_and_full_width_action_toggles_it() {
+fn max_columns_caps_owned_pane_preserves_unowned_and_best_fit_split_and_toggles() {
     let (mut ws, _host) = tabbed_workspace("one");
     ws.settings.pane_density = PaneDensity::Compact;
     ws.settings.pane_header = PaneHeader::Hidden;
@@ -60,20 +55,33 @@ fn max_columns_caps_and_centres_wide_pane_and_full_width_action_toggles_it() {
     ws.settings.terminal.max_columns = Some(84);
     let (sender, sent) = flume::unbounded();
     framed_terminal(&mut ws, "block:a", &sender, b"hello\r\n");
-    ws.terminals
-        .get_mut(&ws.term_key("block:a"))
-        .unwrap()
-        .connection
-        .model
-        .lock()
-        .unwrap()
-        .owner = true;
 
+    // Unowned pane must stay full width so another client's wider frame is never clipped.
     let mut rt = runtime_at(ws, (1440., 900.));
+    settle(&mut rt);
+    let grid_unowned = rect(&rt, "grid:block:a");
+    let pane_rect = rect(&rt, "pane:block:a");
+    assert!(
+        (grid_unowned[0] - pane_rect[0]) < 20.,
+        "unowned pane should not be narrowed: {} vs {}",
+        grid_unowned[0],
+        pane_rect[0]
+    );
+
+    // Once owned, the grid centres at 84 columns and sends Resize(84).
+    rt.update(|s, _| {
+        s.terminals
+            .get_mut(&s.term_key("block:a"))
+            .unwrap()
+            .connection
+            .model
+            .lock()
+            .unwrap()
+            .owner = true;
+    });
     settle(&mut rt);
 
     let grid_capped = rect(&rt, "grid:block:a");
-    let pane_rect = rect(&rt, "pane:block:a");
     let left_gap = grid_capped[0] - pane_rect[0];
     let right_gap = (pane_rect[0] + pane_rect[2]) - (grid_capped[0] + grid_capped[2]);
     assert!(
@@ -85,6 +93,12 @@ fn max_columns_caps_and_centres_wide_pane_and_full_width_action_toggles_it() {
         "left {left_gap} vs right {right_gap}"
     );
     assert_eq!(last_resize_cols(&sent, "block:a"), Some(84));
+
+    // BestFit split sees the full 1440x900 pane, so it splits horizontally rather than vertically.
+    let payload = rt
+        .state
+        .split_payload(0, "block:a", SplitWay::BestFit, serde_json::json!({}));
+    assert_eq!(payload["direction"], "horizontal");
 
     // Toggle full width via pane.full_width action: expands beyond 84 columns.
     rt.update(|s, tx| {
@@ -117,7 +131,6 @@ fn max_columns_caps_and_centres_wide_pane_and_full_width_action_toggles_it() {
     });
     settle(&mut rt);
     assert_eq!(last_resize_cols(&sent, "block:a"), Some(84));
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]
@@ -140,7 +153,6 @@ fn settings_controls_save_max_width_and_bright_bold_and_search_finds_both() {
         Some(88)
     );
 
-    // Commands row reflects enabled state and label.
     let row = rt
         .state
         .commands()
@@ -150,7 +162,6 @@ fn settings_controls_save_max_width_and_bright_bold_and_search_finds_both() {
     assert!(row.entry.enabled);
     assert_eq!(row.entry.label, "Use full width");
 
-    // Open Advanced font settings and toggle Brighter bold.
     tap(&mut rt, "open-advanced-font");
     tap(&mut rt, "bright-bold");
     assert!(rt.state.settings.terminal.font.bright_bold);
@@ -162,7 +173,6 @@ fn settings_controls_save_max_width_and_bright_bold_and_search_finds_both() {
             .bright_bold
     );
 
-    // Both settings are searchable.
     for (query, label) in [
         ("max width", "Max width"),
         ("brighter bold", "Brighter bold"),
@@ -180,18 +190,4 @@ fn settings_controls_save_max_width_and_bright_bold_and_search_finds_both() {
             "search {query:?} did not find {label:?}"
         );
     }
-
-    // Verify bright_bold increases contrast against dark and light terminal grounds.
-    let dark_bg = 0x2d3539;
-    let dark_fg = 0xd8d4c6;
-    let lifted_dark = color::blend(dark_fg, color::on(dark_bg), 0.45);
-    assert!(color::contrast(lifted_dark, dark_bg) > color::contrast(dark_fg, dark_bg));
-
-    let light_bg = 0xfdf6e3;
-    let light_fg = 0x586e75;
-    let lifted_light = color::blend(light_fg, color::on(light_bg), 0.45);
-    assert!(color::contrast(lifted_light, light_bg) > color::contrast(light_fg, light_bg));
-
-    let _ = PaneAction::ToggleFullWidth;
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }

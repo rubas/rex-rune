@@ -163,7 +163,8 @@ fn metrics_card(s: &Workspace, inks: &Inks) -> El {
                 .label("Brighter bold")
                 .hide_label()
                 .on_toggle(|s: &mut Workspace| {
-                    s.edit_typography(|font| font.bright_bold = !font.bright_bold)
+                    s.settings.terminal.font.bright_bold = !s.settings.terminal.font.bright_bold;
+                    s.save();
                 })
                 .build(palette().kit())
                 .key("bright-bold"),
@@ -312,9 +313,15 @@ impl Workspace {
     /// terminal this client sizes is told the rows and columns it now has.
     pub fn resize_terminals(&mut self) {
         let cell = self.metrics().cell;
-        for term in self.terminals.values_mut() {
+        let max_columns = self.settings.terminal.max_columns();
+        for (key, term) in self.terminals.iter_mut() {
+            let cap = if self.full_width_panes.contains(key) {
+                None
+            } else {
+                max_columns
+            };
             term.last_size = None;
-            term.resize_if_owner(cell);
+            term.resize_if_owner(cell, cap);
         }
         // Find also uses cell boundaries; unowned panes receive no resize reply to wake it.
         for key in self.terminals.keys().cloned().collect::<Vec<_>>() {

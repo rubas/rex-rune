@@ -966,12 +966,13 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
     grid = grid
         .on_layout_tx(move |s: &mut Workspace, r, tx| {
             let cell = s.metrics().cell;
+            let max_cols = s.effective_max_columns(&k1);
             let Some(t) = s.terminals.get_mut(&k1) else {
                 return;
             };
             let old_grid = ((t.rect[2] / cell.0).floor(), t.visible_rows(cell));
             t.rect = r;
-            t.resize_if_owner(cell);
+            t.resize_if_owner(cell, max_cols);
             let same_grid = old_grid == ((r[2] / cell.0).floor(), t.visible_rows(cell));
             if same_grid {
                 tx.live_only();
