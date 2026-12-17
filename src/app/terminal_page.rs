@@ -496,18 +496,14 @@ fn padding_card(s: &Workspace) -> El {
     let (x, y) = s.settings.padding();
     let horizontal = padding_row("pane-padding", "Horizontal padding", x, false);
     let vertical = padding_row("pane-padding-y", "Vertical padding", y, true);
-    let max_width = max_width_row(s);
     if super::settings_view::page_width(s) < 420. {
-        card([horizontal, vertical, max_width])
+        card([horizontal, vertical])
     } else {
-        card([
-            row()
-                .w_full()
-                .center_y()
-                .child(horizontal.w(0.).grow(1.))
-                .child(vertical.w(0.).grow(1.)),
-            max_width,
-        ])
+        card([row()
+            .w_full()
+            .center_y()
+            .child(horizontal.w(0.).grow(1.))
+            .child(vertical.w(0.).grow(1.))])
     }
 }
 
@@ -564,6 +560,13 @@ pub fn terminal(s: &Workspace) -> El {
             ],
         ),
         cursor(s, &inks),
+        section(
+            "Reading width",
+            [
+                card([max_width_row(s)]),
+                footnote("Only panes this client owns resize. Use Commands or the pane menu to toggle full width per pane."),
+            ],
+        ),
         keyboard(s),
         selection(s, &inks),
         section(
