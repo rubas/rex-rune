@@ -195,6 +195,8 @@ pub fn title_row(s: &Workspace) -> El {
             title(s, merged(s), budget.title_shortfall)
                 .map(|title| title.mr(toolbar::GAP - budget.title_gap))
         })
+        .children(toolbar::ready_rail_pill(s))
+        .children(toolbar::autogrid_cap_switcher(s))
         .children(toolbar::live_chips(s, &budget))
         // Always some window to drag, outside the tabs.
         .child(

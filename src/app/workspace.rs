@@ -2053,7 +2053,7 @@ impl Workspace {
     /// Tabs are listed in the sidebar instead of the toolbar: Sidebar or By state tab
     /// position, and only while the sidebar is open.
     pub fn sidebar_tabs(&self) -> bool {
-        self.settings.vertical_tabs && self.sidebar.is_open()
+        self.settings.vertical_tabs && self.effective_sidebar_open()
     }
 
     /// The sidebar lists every terminal by state: By state tab position, sidebar open.
@@ -2164,6 +2164,10 @@ impl Workspace {
     pub fn toggle_sidebar(&mut self) {
         self.clear_focus_history_walk();
         self.cancel_rearrange();
+        if self.rail_auto_collapsed() {
+            self.slots.rail_peek = !self.slots.rail_peek;
+            return;
+        }
         self.sidebar.toggle();
         self.save();
     }
@@ -2470,11 +2474,7 @@ impl Workspace {
                 ),
             },
             Intent::Window(target, action) => self.tab_action(target, action, tx),
-            Intent::Zoom => {
-                if let Some(block) = self.focused_block() {
-                    self.request("session.zoom_block", json!({"block_id":block}));
-                }
-            }
+            Intent::Zoom => self.zoom_slot_or_pane(tx),
             Intent::Sidebar => self.toggle_sidebar(),
             Intent::Settings => {
                 self.cancel_slot_drag();

@@ -1400,7 +1400,7 @@ fn workspace_empty(s: &Workspace) -> El {
         .open_workspace()
         .map_or_else(|| "Workspace".to_owned(), |ws| ws.name.clone());
     let [_, _, w, h] = s.slots.area;
-    let sidebar = s.sidebar.is_open();
+    let sidebar = s.effective_sidebar_open();
     let id = s.slots.focused;
     let hint = if sidebar {
         "Drag a session or tab here from the sidebar, or choose one."
@@ -1502,7 +1502,11 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
     if s.slots.is_empty_canvas() {
         return area.child(workspace_empty(s));
     }
-    let mut area = area;
+    let mut area = if s.slots.is_auto_grid() && !s.slots.is_empty_canvas() {
+        area.fill(border_subtle())
+    } else {
+        area
+    };
     for (id, rect) in s.slot_rects() {
         let Some(cx) = s.slot_ctx(Some(id)) else {
             continue;
@@ -1582,6 +1586,20 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
                     .clip_rounded(0.)
                     .children(front)
             }));
+        let card = if matches!(s.rearrange.cue, Some(drag::Cue::SwapSlot(target)) if target == id) {
+            card.child(
+                el().key(format!("slot-drop-target:{}", id.0))
+                    .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .radius(radius)
+                    .continuous_corners()
+                    .border(2., rgb(accent()))
+                    .fill(rgb(accent()).alpha(0.10))
+                    .inert()
+                    .motion(STILL),
+            )
+        } else {
+            card
+        };
         let card = if cx.focused {
             pane_focus::watch(s, card)
         } else {
@@ -1959,7 +1977,18 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
                 .color(rgb(p.warning_on_chip))
         }))
         .child(actions);
-    s.rearrange.measure_header(header, id)
+    let slot_item = drag::Item::Slot(id);
+    let header = if s.rearrange.dimmed(&slot_item) {
+        header.opacity(drag::DIM)
+    } else {
+        header
+    };
+    let header = s.rearrange.measure_header(header, id);
+    if s.slots.in_workspace() && s.slot_rects().len() > 1 {
+        drag::attach(header, slot_item)
+    } else {
+        header
+    }
 }
 
 /// Only the bottom corners shared with the slot's outer frame are rounded.
