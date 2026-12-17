@@ -187,9 +187,14 @@ pub fn tile_spec(key: &str, surface: u32, dark: bool) -> TileSpec {
 pub fn tile(key: &str, size: f32) -> El {
     let p = palette();
     let spec = tile_spec(key, p.surface_rail, p.dark);
-    let glyph_size = (size * 0.65).round();
+    let glyph_size = if size <= 16. {
+        11.
+    } else {
+        (size * 0.65).round()
+    };
+    let radius = if size <= 16. { 4.5 } else { 6. };
     el().size(size, size)
-        .radius(6.)
+        .radius(radius)
         .continuous_corners()
         .fill(rgb(spec.bg))
         .border(1., rgb(spec.border))
