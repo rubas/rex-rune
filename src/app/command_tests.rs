@@ -38,6 +38,10 @@ const IDS: &[&str] = &[
     "tab.next_global",
     "tab.previous_global",
     "tab.next_waiting",
+    "answer_stack.toggle",
+    "answer_stack.next",
+    "answer_stack.prev",
+    "quick_preview.toggle",
     "focus_history.tab",
     "tab.highlight",
     "tab.mute",
@@ -421,7 +425,7 @@ fn a_search_is_one_list_with_the_best_match_first() {
     search(&mut ws, "quit");
     assert_eq!(labels(&ws), ["Close app"]);
     search(&mut ws, "view");
-    assert_eq!(labels(&ws).len(), 15, "every View command");
+    assert_eq!(labels(&ws).len(), 16, "every View command + Quick preview");
     // A shortcut is found as typed, not by its letters.
     search(&mut ws, "ctrl shift d");
     // The exact D shortcut ranks ahead of the Down prefix.

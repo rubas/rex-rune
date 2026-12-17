@@ -3433,13 +3433,23 @@ fn next_waiting_agent_goes_through_every_host_in_the_lists_order_to_the_waiting_
     );
     let mut rt = runtime(ws);
     rt.frame(1. / 60.);
+    let next_waiting = |rt: &mut Runtime<Workspace>| {
+        rt.update(|s, tx| {
+            assert!(crate::app::actions::run(
+                s,
+                crate::app::actions::NEXT_WAITING,
+                &Value::Null,
+                tx
+            ));
+        });
+    };
     // From a terminal outside the list: its first, on host 1. Repeats while it settles go on
     // from there, and wrap.
-    ctrl_shift(&mut rt, 'j');
+    next_waiting(&mut rt);
     assert_eq!(heading_to(&rt.state), Some((h1, window_id("other", 0))));
-    ctrl_shift(&mut rt, 'j');
+    next_waiting(&mut rt);
     assert_eq!(heading_to(&rt.state), Some((h0, window_id("third", 0))));
-    ctrl_shift(&mut rt, 'j');
+    next_waiting(&mut rt);
     assert_eq!(heading_to(&rt.state), Some((h1, window_id("other", 0))));
     assert_eq!(asked_of(&rx[0]), (vec![], vec![]));
     assert_eq!(asked_of(&rx[1]), (vec![], vec![]), "settling");
@@ -3474,7 +3484,7 @@ fn next_waiting_agent_goes_through_every_host_in_the_lists_order_to_the_waiting_
     rt.update(|s, _| {
         s.set_tab_muted(&third, true);
     });
-    ctrl_shift(&mut rt, 'j');
+    next_waiting(&mut rt);
     rt.update(|s, tx| {
         assert!(s.navigation.pending.is_none());
         assert!(!s.poll_pending_find(Instant::now(), tx));
@@ -3491,7 +3501,7 @@ fn next_waiting_agent_goes_through_every_host_in_the_lists_order_to_the_waiting_
         assert!(s.pending_find.is_none());
     });
     // From there, the next: back on host 0, whose one pane already has the focus.
-    ctrl_shift(&mut rt, 'j');
+    next_waiting(&mut rt);
     assert_eq!(heading_to(&rt.state), Some((h0, window_id("third", 0))));
     rt.update(|s, tx| {
         s.poll_navigation(Instant::now() + Duration::from_millis(200), tx);
