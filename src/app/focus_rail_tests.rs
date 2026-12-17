@@ -391,7 +391,7 @@ fn focus_rail_groups_pinned_ready_and_working_without_heading_counts() {
 }
 
 #[test]
-fn focus_rail_enforces_strict_four_column_alignment_and_zero_inline_host_text() {
+fn focus_rail_gives_summary_full_width_and_zero_inline_host_text() {
     let (mut ws, _rx) = focus_fixture();
     let p0 = pinned_row_key(&ws.settings.pinned_tabs[0]);
     let p1 = pinned_row_key(&ws.settings.pinned_tabs[1]);
@@ -409,25 +409,39 @@ fn focus_rail_enforces_strict_four_column_alignment_and_zero_inline_host_text() 
         "live:1:other:clippy",
     ];
 
-    let base_c1 = rect(&rt, &format!("focus-col1:{}", keys[0]));
-    let base_c2 = rect(&rt, &format!("focus-col2:{}", keys[0]));
-    let base_c3 = rect(&rt, &format!("focus-col3:{}", keys[0]));
-    let base_c4 = rect(&rt, &format!("focus-col4:{}", keys[0]));
-    assert_eq!(base_c1[2], 20.);
-    assert_eq!(base_c3[2], 16.);
-    assert_eq!(base_c4[2], 32.);
+    let base_row = rect(&rt, &format!("focus-row:{}", keys[0]));
+    let expected_inner_w = base_row[2] - 12.;
+    assert!(
+        expected_inner_w >= 210.,
+        "expected full ~216pt inner width, got {expected_inner_w}"
+    );
 
     for k in keys {
-        let c1 = rect(&rt, &format!("focus-col1:{k}"));
-        let c2 = rect(&rt, &format!("focus-col2:{k}"));
-        let c3 = rect(&rt, &format!("focus-col3:{k}"));
-        let c4 = rect(&rt, &format!("focus-col4:{k}"));
-        assert_eq!((c1[0], c1[2]), (base_c1[0], 20.), "{k} col1");
-        assert_eq!((c2[0], c2[2]), (base_c2[0], base_c2[2]), "{k} col2");
-        assert_eq!((c3[0], c3[2]), (base_c3[0], 16.), "{k} col3");
-        assert_eq!((c4[0], c4[2]), (base_c4[0], 32.), "{k} col4");
+        let row_r = rect(&rt, &format!("focus-row:{k}"));
+        let icon_r = rect(&rt, &format!("focus-icon:{k}"));
+        let line1_r = rect(&rt, &format!("focus-line1:{k}"));
+        let title_r = rect(&rt, &format!("focus-title:{k}"));
+        let sub_r = rect(&rt, &format!("focus-subtitle:{k}"));
 
-        // Pure title: zero inline host name words in Col 2 line 1.
+        assert_eq!((icon_r[2], icon_r[3]), (16., 16.), "{k} icon");
+        assert_eq!(
+            (line1_r[0], line1_r[2]),
+            (row_r[0] + 6., expected_inner_w),
+            "{k} line1"
+        );
+        assert_eq!(
+            (sub_r[0], sub_r[2]),
+            (row_r[0] + 6., expected_inner_w),
+            "{k} summary must span full inner row width"
+        );
+        assert!(
+            sub_r[2] > title_r[2] + 24.,
+            "{k} summary ({}) must be wider than title-only slot ({})",
+            sub_r[2],
+            title_r[2]
+        );
+
+        // Pure title: zero inline host name words in line 1.
         let title = element(&rt, &format!("focus-title:{k}")).text.unwrap();
         assert!(
             !title.contains("build-box") && !title.contains("local"),
@@ -435,16 +449,25 @@ fn focus_rail_enforces_strict_four_column_alignment_and_zero_inline_host_text() 
         );
     }
 
-    // Remote hosts show machine icon in Col 3; local hosts keep Col 3 empty.
+    // Remote rows carry the trailing machine glyph; local rows omit it without reserving blank space.
     assert!(has(&rt, &format!("focus-machine:{p0}")));
     assert!(!has(&rt, &format!("focus-machine:{p1}")));
     assert!(has(&rt, "focus-machine:live:1:s:deploy"));
     assert!(!has(&rt, "focus-machine:live:0:s:imap"));
+
+    let local_title = rect(&rt, "focus-title:live:0:s:imap");
+    let remote_title = rect(&rt, "focus-title:live:1:s:deploy");
+    assert!(
+        local_title[2] > remote_title[2] + 10.,
+        "local title ({}) should reclaim the remote-icon width ({})",
+        local_title[2],
+        remote_title[2]
+    );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]
-fn focus_rail_hover_reveals_pin_without_shifting_columns_or_changing_selection() {
+fn focus_rail_hover_reveals_pin_without_shifting_layout_or_changing_selection() {
     let (mut ws, _rx) = focus_fixture();
     let p0 = pinned_row_key(&ws.settings.pinned_tabs[0]);
     let p1 = pinned_row_key(&ws.settings.pinned_tabs[1]);
@@ -455,10 +478,11 @@ fn focus_rail_hover_reveals_pin_without_shifting_columns_or_changing_selection()
     let key = "live:0:s:imap";
     assert!(!has(&rt, &format!("focus-pin:{key}")));
     let before = [
-        rect(&rt, &format!("focus-col1:{key}")),
-        rect(&rt, &format!("focus-col2:{key}")),
-        rect(&rt, &format!("focus-col3:{key}")),
-        rect(&rt, &format!("focus-col4:{key}")),
+        rect(&rt, &format!("focus-row:{key}")),
+        rect(&rt, &format!("focus-line1:{key}")),
+        rect(&rt, &format!("focus-icon:{key}")),
+        rect(&rt, &format!("focus-title:{key}")),
+        rect(&rt, &format!("focus-subtitle:{key}")),
     ];
 
     let row_r = rect(&rt, &format!("focus-row:{key}"));
@@ -467,12 +491,16 @@ fn focus_rail_hover_reveals_pin_without_shifting_columns_or_changing_selection()
 
     assert!(has(&rt, &format!("focus-pin:{key}")));
     let after = [
-        rect(&rt, &format!("focus-col1:{key}")),
-        rect(&rt, &format!("focus-col2:{key}")),
-        rect(&rt, &format!("focus-col3:{key}")),
-        rect(&rt, &format!("focus-col4:{key}")),
+        rect(&rt, &format!("focus-row:{key}")),
+        rect(&rt, &format!("focus-line1:{key}")),
+        rect(&rt, &format!("focus-icon:{key}")),
+        rect(&rt, &format!("focus-title:{key}")),
+        rect(&rt, &format!("focus-subtitle:{key}")),
     ];
-    assert_eq!(before, after, "hovering must not shift any column");
+    assert_eq!(
+        before, after,
+        "hovering must not shift any row text or icon"
+    );
 
     // Clicking Pin preserves current active host/session/window while pinning.
     let active_before = (

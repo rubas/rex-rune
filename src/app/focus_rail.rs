@@ -1,5 +1,5 @@
 //! Status-first Focus Rail for the docked sidebar: segmented Focus | Minimal toggle,
-//! inline filter, PINNED / READY / WORKING sections, and 4-column aligned rows.
+//! inline filter, PINNED / READY / WORKING sections, and full-width text rows.
 use super::{
     activity_list::short_elapsed,
     machine_icons, project_icons,
@@ -19,10 +19,10 @@ use rune::{Cursor, El, Key, KeyEvent, Span, Tx, col, el, row, text};
 use rune_kit::TextInput;
 use std::{collections::HashSet, time::Instant};
 
-const COL_ICON: f32 = 20.;
-const COL_MACHINE: f32 = 16.;
-const COL_AGE: f32 = 32.;
-const ROW_GAP: f32 = 8.;
+const ICON_SLOT: f32 = 16.;
+const PROJECT_TILE: f32 = 16.;
+const LINE1_GAP: f32 = 6.;
+const META_GAP: f32 = 4.;
 const TOGGLE_HEIGHT: f32 = 26.;
 const FILTER_HEIGHT: f32 = 30.;
 
@@ -561,7 +561,7 @@ fn is_remote_host(s: &Workspace, host: usize) -> bool {
 fn section_heading(section: RailSection) -> El {
     row()
         .key(format!("focus-section-heading:{}", section.key()))
-        .px(8.)
+        .px(6.)
         .pt(6.)
         .pb(2.)
         .child(
@@ -585,6 +585,7 @@ fn subtitle_el(subtitle: &Subtitle, row_key: &str) -> El {
             };
             text(full.clone())
                 .key(format!("focus-subtitle:{row_key}"))
+                .w_full()
                 .font(ui(11.5))
                 .color(rgb(muted_on_rail()))
                 .spans([Span::new(0, prefix.len())
@@ -596,6 +597,7 @@ fn subtitle_el(subtitle: &Subtitle, row_key: &str) -> El {
         }
         Subtitle::Plain(line) => text(line.clone())
             .key(format!("focus-subtitle:{row_key}"))
+            .w_full()
             .font(ui(11.5))
             .color(rgb(muted_on_rail()))
             .truncate()
@@ -617,125 +619,119 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         palette().stale_on_rail
     };
 
-    // Col 1 (20pt fixed): Deterministic project icon tile.
-    let col1 = el()
-        .key(format!("focus-col1:{row_key}"))
-        .w(COL_ICON)
-        .min_w(COL_ICON)
-        .h(COL_ICON)
+    let icon = el()
+        .key(format!("focus-icon:{row_key}"))
+        .size(ICON_SLOT, ICON_SLOT)
+        .min_w(ICON_SLOT)
         .center()
-        .child(project_icons::tile(&item.project_key, COL_ICON));
+        .child(project_icons::tile(&item.project_key, PROJECT_TILE));
 
-    // Col 2 (grow 1, shrink, min_w 0): Pure title + clean status/summary.
-    let col2 = col()
-        .key(format!("focus-col2:{row_key}"))
+    let title = text(item.title.clone())
+        .key(format!("focus-title:{row_key}"))
+        .font(medium(12.5))
+        .color(rgb(title_color))
         .grow(1.)
         .shrink()
         .min_w(0.)
-        .gap(2.)
-        .child(
-            text(item.title.clone())
-                .key(format!("focus-title:{row_key}"))
-                .font(medium(12.5))
-                .color(rgb(title_color))
-                .truncate()
-                .help_when_truncated(item.title.clone()),
-        )
-        .child(subtitle_el(&item.subtitle, &row_key));
+        .wrap()
+        .max_lines(2)
+        .help_when_truncated(item.title.clone());
 
-    // Col 3 (16pt fixed): Crisp 13pt remote machine icon, or empty reserved 16pt slot for local.
-    let col3 = {
-        let slot = el()
-            .key(format!("focus-col3:{row_key}"))
-            .w(COL_MACHINE)
-            .min_w(COL_MACHINE)
-            .h(COL_ICON)
-            .center();
-        if let Some(host) = item.host.filter(|&h| is_remote_host(s, h)) {
+    let mut line1 = row()
+        .key(format!("focus-line1:{row_key}"))
+        .w_full()
+        .center_y()
+        .gap(LINE1_GAP)
+        .child(icon)
+        .child(title);
+
+    let remote_host = item.host.filter(|&h| is_remote_host(s, h));
+    let has_age = !item.age_text.is_empty();
+    if remote_host.is_some() || has_age {
+        // Reserve only the natural width of remote icon + age at rest, and fade it out on hover
+        // so swapping to the floating Pin/Unpin button never shifts the title or wraps differently.
+        let mut meta = row()
+            .key(format!("focus-meta:{row_key}"))
+            .center_y()
+            .gap(META_GAP);
+        if hovered {
+            meta = meta.opacity(0.).inert();
+        }
+        if let Some(host) = remote_host {
             let cfg = &s.settings.hosts[host];
-            slot.child(
+            meta = meta.child(
                 glyph(
                     machine_icons::icon(cfg.icon.as_deref()),
-                    13.,
+                    12.,
                     rgb(muted_on_rail()),
                 )
                 .key(format!("focus-machine:{row_key}"))
                 .help(cfg.label.clone()),
-            )
-        } else {
-            slot
+            );
         }
-    };
-
-    // Col 4 (32pt fixed, right-aligned): Elapsed age at rest; Pin/Unpin button on hover.
-    let col4 = {
-        let slot = row()
-            .key(format!("focus-col4:{row_key}"))
-            .w(COL_AGE)
-            .min_w(COL_AGE)
-            .h(COL_ICON)
-            .justify_end()
-            .center_y();
-        if hovered && (is_pinned || item.target.is_some()) {
-            let pin_action = item.pinned.clone();
-            let target_action = item.target.clone();
-            let pin_label = if is_pinned { "Unpin tab" } else { "Pin tab" };
-            let pin_tint = if is_pinned {
-                palette().accent_on_list
-            } else {
-                muted_on_rail()
-            };
-            slot.child(
-                el().key(format!("focus-pin:{row_key}"))
-                    .role("button")
-                    .label(pin_label)
-                    .help(pin_label)
-                    .size(24., 20.)
-                    .center()
-                    .radius(6.)
-                    .hover(tint(0.10))
-                    .press(tint(0.14))
-                    .cursor(Cursor::Pointer)
-                    .preserve_focus_on_press(true)
-                    .tab_index(-1)
-                    .on_press(move |s: &mut Workspace, tx: &mut Tx| {
-                        s.hovered_rail_row = None;
-                        if let Some(pin) = &pin_action {
-                            s.unpin_in_rail(pin);
-                        } else if let Some((host, session, window)) = &target_action
-                            && let Some(target) = s.tab_target(*host, session, window)
-                        {
-                            s.toggle_pin_in_rail(&target);
-                        }
-                        tx.blur();
-                    })
-                    .child(glyph(&PROJECT_PIN, 13., rgb(pin_tint))),
-            )
-        } else if !item.age_text.is_empty() {
-            slot.child(
+        if has_age {
+            meta = meta.child(
                 text(item.age_text.clone())
                     .key(format!("focus-age:{row_key}"))
-                    .font(ui(11.).features("'tnum' 1"))
+                    .font(ui(10.5).features("'tnum' 1"))
                     .color(rgb(muted_on_rail())),
-            )
-        } else {
-            slot
+            );
         }
-    };
+        line1 = line1.child(meta);
+    }
+
+    if hovered && (is_pinned || item.target.is_some()) {
+        let pin_action = item.pinned.clone();
+        let target_action = item.target.clone();
+        let pin_label = if is_pinned { "Unpin tab" } else { "Pin tab" };
+        let pin_tint = if is_pinned {
+            palette().accent_on_list
+        } else {
+            muted_on_rail()
+        };
+        line1 = line1.child(
+            el().key(format!("focus-pin:{row_key}"))
+                .pin(None, Some(-2.), Some(-2.), None)
+                .role("button")
+                .label(pin_label)
+                .help(pin_label)
+                .size(22., 20.)
+                .center()
+                .radius(6.)
+                .fill(rgb(palette().surface_rail))
+                .hover(tint(0.10))
+                .press(tint(0.14))
+                .cursor(Cursor::Pointer)
+                .preserve_focus_on_press(true)
+                .tab_index(-1)
+                .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+                    s.hovered_rail_row = None;
+                    if let Some(pin) = &pin_action {
+                        s.unpin_in_rail(pin);
+                    } else if let Some((host, session, window)) = &target_action
+                        && let Some(target) = s.tab_target(*host, session, window)
+                    {
+                        s.toggle_pin_in_rail(&target);
+                    }
+                    tx.blur();
+                })
+                .child(glyph(&PROJECT_PIN, 13., rgb(pin_tint))),
+        );
+    }
 
     let nav_pin = item.pinned.clone();
     let nav_target = item.target.clone();
     let is_active = item.active;
     let hover_key = row_key.clone();
-    let mut e = row()
+    let mut e = col()
         .key(format!("focus-row:{row_key}"))
         .role("tab")
         .focus_selected(item.active)
         .label(item.title.clone())
         .w_full()
-        .px(8.)
+        .px(6.)
         .py(6.)
-        .gap(ROW_GAP)
+        .gap(3.)
         .radius(8.)
         .continuous_corners()
         .cursor(Cursor::Pointer)
@@ -772,13 +768,13 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         e = e.hover(tint(if item.connected { 0.06 } else { 0.05 }));
     }
 
-    e.child(col1).child(col2).child(col3).child(col4)
+    e.child(line1).child(subtitle_el(&item.subtitle, &row_key))
 }
 
 /// Build the scrollable Focus Rail section list (`PINNED`, `READY`, `WORKING`).
 pub(super) fn list(s: &Workspace, now: Instant) -> El {
     let sections = collect_sections(s, now);
-    let mut content = col().key("sidebar-content").px(8.).gap(2.);
+    let mut content = col().key("sidebar-content").px(4.).gap(2.);
     if sections.is_empty() {
         let empty_text = if s.focus_rail_filter.text.trim().is_empty() {
             "No sessions yet"
@@ -802,7 +798,7 @@ pub(super) fn list(s: &Workspace, now: Instant) -> El {
             content = content.child(
                 el().key("focus-rail-working-divider")
                     .h(1.)
-                    .mx(8.)
+                    .mx(6.)
                     .my(6.)
                     .fill(border_subtle())
                     .inert(),
