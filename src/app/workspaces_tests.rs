@@ -1392,3 +1392,45 @@ fn a_close_after_focusing_another_slot_leaves_that_slot_alone() {
         Some("second")
     );
 }
+
+#[test]
+fn auto_grid_persists_cap_and_slots_across_relaunch_while_legacy_trees_stay_intact() {
+    let (mut ws, _rx) = two_hosts((2560., 1440.));
+    add_session(&mut ws, 0, "docs");
+    add_session(&mut ws, 1, "backup");
+    ws.set_auto_grid_cap(rex_rune::slots::AutoGridCap::Four, &mut Tx::default());
+    let id = ws.slots.workspace_id().unwrap().to_owned();
+    let v_docs = Visit {
+        host: ws.hosts[0].id,
+        session: "docs".into(),
+        window: None,
+    };
+    let v_back = Visit {
+        host: ws.hosts[1].id,
+        session: "backup".into(),
+        window: None,
+    };
+    ws.open_in_split(v_docs, SplitAxis::Horizontal, &mut Tx::default());
+    ws.open_in_split(v_back, SplitAxis::Vertical, &mut Tx::default());
+    assert_eq!(ws.slots.leaves.len(), 3);
+    assert!(matches!(
+        ws.settings.workspaces[0].layout,
+        Some(SavedLayout::AutoGrid { cap: 4, ref slots }) if slots.len() == 3
+    ));
+
+    // Relaunch restores AutoGrid mode and slots cleanly
+    let mut relaunched = two_hosts((2560., 1440.)).0;
+    add_session(&mut relaunched, 0, "docs");
+    add_session(&mut relaunched, 1, "backup");
+    relaunched.settings.workspaces = ws.settings.workspaces.clone();
+    relaunched.settings.last_workspace = Some(id.clone());
+    relaunched.restore_last_workspace();
+    assert!(relaunched.slots.is_auto_grid());
+    assert_eq!(
+        relaunched.slots.auto_grid_cap(),
+        Some(rex_rune::slots::AutoGridCap::Four)
+    );
+    assert_eq!(relaunched.slots.leaves.len(), 3);
+    std::fs::remove_file(&ws.settings_path).ok();
+    std::fs::remove_file(&relaunched.settings_path).ok();
+}

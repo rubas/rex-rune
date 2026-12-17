@@ -20,6 +20,8 @@ fn sample_args(name: &str) -> Value {
         "pane.move" | "pane.resize" => json!({"direction": "right"}),
         "client.mode.enter" => json!({"name":"resize"}),
         "pane.focus" => json!({"direction": "up"}),
+        crate::app::slots::SWAP_DIRECTION => json!({"direction": "right"}),
+        crate::app::slots::GRID_CAP => json!({"cap": 4}),
         "pane.scroll" => json!({"lines": 3}),
         "client.tab.goto"
         | "client.terminal.goto"
