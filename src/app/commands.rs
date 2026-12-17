@@ -43,7 +43,7 @@ pub const REPORT_ISSUE: &str = "client.issue.report";
 /// Registered actions with no row: each needs an argument Commands cannot ask for, or is
 /// the list itself.
 #[cfg(test)]
-pub const NOT_LISTED: [(&str, &str); 32] = [
+pub const NOT_LISTED: [(&str, &str); 33] = [
     (
         "pane.prompt_previous",
         "compatibility alias of an existing Commands row",
@@ -157,6 +157,10 @@ pub const NOT_LISTED: [(&str, &str); 32] = [
     ("pane.scroll", "needs a line count"),
     ("pane.send_key", "needs a key"),
     ("pane.actions", "opens the pane menu, whose rows are here"),
+    (
+        super::overlay::ANSWER_STACK_JUMP,
+        "needs a card number; Answer Stack shows 1–3",
+    ),
 ];
 
 /// The section of a group's destructive rows, after every other.
@@ -721,6 +725,36 @@ impl Workspace {
                 actions::NEXT_WAITING,
             )
             .keywords("needs you question approval permission blocked jump"),
+            Command::action(
+                "answer_stack.toggle",
+                G,
+                "Answer stack",
+                super::overlay::ANSWER_STACK_TOGGLE,
+            )
+            .keywords("needs you waiting overlay modal"),
+            Command::action(
+                "answer_stack.next",
+                G,
+                "Next waiting card",
+                super::overlay::ANSWER_STACK_NEXT,
+            )
+            .enabled(self.is_answer_stack_open())
+            .keywords("skip answer stack"),
+            Command::action(
+                "answer_stack.prev",
+                G,
+                "Previous waiting card",
+                super::overlay::ANSWER_STACK_PREV,
+            )
+            .enabled(self.is_answer_stack_open())
+            .keywords("answer stack"),
+            Command::action(
+                "quick_preview.toggle",
+                G,
+                "Quick preview",
+                super::overlay::QUICK_PREVIEW_TOGGLE,
+            )
+            .keywords("peek modal overlay terminal"),
             {
                 let blocked = self.focus_history_blocked();
                 let row = Command::new(

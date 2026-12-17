@@ -250,16 +250,20 @@ impl Workspace {
     /// find field opens. Returns a redraw and its next wake delay. No activity tracking,
     /// selection reveal, host command or scroll command belongs on this path.
     pub(super) fn refresh_activity_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
-        let Some(panel) = self
+        let slot = if let Some(panel) = self
             .panel
             .as_mut()
             .filter(|p| matches!(p.kind, PanelKind::Activity | PanelKind::Terminals))
-        else {
+        {
+            &mut panel.activity_refresh
+        } else if self.panel.is_none()
+            && let Some(overlay) = self.overlay.as_mut()
+        {
+            &mut overlay.activity_refresh
+        } else {
             return (false, None);
         };
-        let deadline = panel
-            .activity_refresh
-            .get_or_insert(now + Duration::from_secs(60));
+        let deadline = slot.get_or_insert(now + Duration::from_secs(60));
         let changed = now >= *deadline;
         if changed {
             *deadline = now + Duration::from_secs(60);

@@ -33,6 +33,7 @@ mod machine_icons;
 mod matching;
 mod navigation;
 mod notify;
+mod overlay;
 mod server_page;
 mod server_tailscale;
 mod sounds;
@@ -240,6 +241,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     root = root
         .children(s.rearrange.drop_cue(scale))
         .children(under)
+        .children(overlay::view(s, viewport, cx.env().scale * scale))
         .child(open.unwrap_or_else(popups::overlay))
         .children(over);
     let mut window = el()
@@ -442,11 +444,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     if s.settings.terminal.local_echo != rex_rune::settings::terminal::LocalEcho::Off {
-        let active = s
-            .window_focused
-            .then(|| s.focused_block())
-            .flatten()
-            .map(|id| s.term_key(&id));
+        let active = s.window_focused.then(|| s.focused_key()).flatten();
         for (key, term) in &mut s.terminals {
             if Some(key) != active.as_ref() || s.panel.is_some() || term.search.is_some() {
                 term.clear_local_echo();
