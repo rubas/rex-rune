@@ -54,15 +54,17 @@ pub(super) enum Item {
     Switcher(HostId, String),
     Tab(Rail, HostId, String, String),
     Pane(HostId, String, String),
+    Slot(SlotId),
 }
 
 impl Item {
-    fn host(&self) -> HostId {
+    fn host(&self) -> Option<HostId> {
         match *self {
             Self::Session(host, _)
             | Self::Switcher(host, _)
             | Self::Tab(_, host, ..)
-            | Self::Pane(host, ..) => host,
+            | Self::Pane(host, ..) => Some(host),
+            Self::Slot(_) => None,
         }
     }
 }
@@ -137,6 +139,7 @@ pub(super) enum Cue {
         session: String,
     },
     Swap(String),
+    SwapSlot(SlotId),
     /// A drop on the canvas, and the part of it that is lit.
     Canvas {
         target: DropTarget,
@@ -411,55 +414,62 @@ impl Workspace {
         if !panel || self.in_copy_mode() || self.drag_context() != g.foreground {
             return None;
         }
-        let host = self.host_index(g.item.host())?;
+        if let Item::Slot(id) = &g.item {
+            return (self.slots.in_workspace()
+                && self.slot_rects().len() > 1
+                && self.slot_rects().iter().any(|(slot, _)| slot == id))
+            .then_some(self.active);
+        }
+        let host_id = g.item.host()?;
+        let host = self.host_index(host_id)?;
         let model = &self.hosts[host].model;
         if !model.connected || g.epoch != model.connection_epoch {
             return None;
         }
-        let sidebar = self.sidebar.is_open()
+        let sidebar = self.effective_sidebar_open()
             && !self.settings.hosts[host].collapsed
             && self.host_visible_in_sidebar(host);
         let session_exists = |id: &str| model.sessions.iter().any(|s| s.session_id == id);
-        let valid = match &g.item {
-            Item::Tab(rail, _, session, id) => {
-                let shown = match rail {
-                    Rail::Toolbar => {
-                        !self.slots.in_workspace()
-                            && host == self.active
-                            && !self.sidebar_tabs()
-                            && model.selected.as_ref() == Some(session)
-                    }
-                    Rail::Slot(slot) => {
-                        self.slots.in_workspace()
-                            && self.slots.get(*slot).is_some_and(|slot| {
-                                slot.host == g.item.host() && slot.session.as_ref() == Some(session)
-                            })
-                    }
-                    Rail::Sidebar => sidebar && self.sidebar_tabs(),
-                    // The switcher lists sessions, never tabs.
-                    Rail::Switcher => false,
-                };
-                shown
-                    && session_exists(session)
-                    && model
-                        .views
-                        .get(session)
-                        .is_some_and(|v| v.windows.iter().any(|w| w.window_id.as_ref() == Some(id)))
-            }
-            Item::Session(_, id) => sidebar && session_exists(id),
-            Item::Switcher(_, id) => session_exists(id),
-            Item::Pane(_, window, id) => {
-                host == self.active
-                    && model.window().is_some_and(|w| {
-                        w.window_id.as_ref() == Some(window)
-                            && tiled_split(w)
-                            && layout::placements(w, None)
-                                .0
-                                .iter()
-                                .any(|p| &p.block == id && w.layers[p.layer_index].kind == "tiled")
-                    })
-            }
-        };
+        let valid =
+            match &g.item {
+                Item::Tab(rail, _, session, id) => {
+                    let shown = match rail {
+                        Rail::Toolbar => {
+                            !self.slots.in_workspace()
+                                && host == self.active
+                                && !self.sidebar_tabs()
+                                && model.selected.as_ref() == Some(session)
+                        }
+                        Rail::Slot(slot) => {
+                            self.slots.in_workspace()
+                                && self.slots.get(*slot).is_some_and(|slot| {
+                                    slot.host == host_id && slot.session.as_ref() == Some(session)
+                                })
+                        }
+                        Rail::Sidebar => sidebar && self.sidebar_tabs(),
+                        // The switcher lists sessions, never tabs.
+                        Rail::Switcher => false,
+                    };
+                    shown
+                        && session_exists(session)
+                        && model.views.get(session).is_some_and(|v| {
+                            v.windows.iter().any(|w| w.window_id.as_ref() == Some(id))
+                        })
+                }
+                Item::Session(_, id) => sidebar && session_exists(id),
+                Item::Switcher(_, id) => session_exists(id),
+                Item::Pane(_, window, id) => {
+                    host == self.active
+                        && model.window().is_some_and(|w| {
+                            w.window_id.as_ref() == Some(window)
+                                && tiled_split(w)
+                                && layout::placements(w, None).0.iter().any(|p| {
+                                    &p.block == id && w.layers[p.layer_index].kind == "tiled"
+                                })
+                        })
+                }
+                Item::Slot(_) => unreachable!("handled above"),
+            };
         valid.then_some(host)
     }
 
@@ -479,6 +489,19 @@ impl Workspace {
                     .is_some_and(|r| contains(r, point)))
         {
             return None;
+        }
+        if let Item::Slot(from) = &g.item {
+            return self
+                .slot_rects()
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| id != from)
+                .find(|&id| {
+                    self.rearrange
+                        .rect(Measure::Slot(id))
+                        .is_some_and(|r| contains(r, point))
+                })
+                .map(Cue::SwapSlot);
         }
         // Slot rails live *inside* the canvas. Even a no-op insertion or an
         // invalid transfer must consume the drop over the header.
@@ -593,10 +616,10 @@ impl Workspace {
     fn rail_destination(&self, g: &Gesture, host: usize, point: [f32; 2]) -> Option<Cue> {
         let state = &self.rearrange;
         let model = &self.hosts[host].model;
-        let host_id = g.item.host();
+        let host_id = g.item.host()?;
         let scale = self.ui_scale();
         let sidebar = state.rect(Measure::Rail(Rail::Sidebar)).filter(|_| {
-            self.sidebar.is_open()
+            self.effective_sidebar_open()
                 && !self.settings.hosts[host].collapsed
                 && self.host_visible_in_sidebar(host)
                 && point[1] >= super::toolbar_reveal::shown_height(self) * scale
@@ -715,6 +738,7 @@ impl Workspace {
                 (w.layers[pane.layer_index].kind == "tiled" && &pane.block != id)
                     .then_some(Cue::Swap(pane.block))
             }
+            Item::Slot(_) => None,
         }
     }
 
@@ -784,6 +808,10 @@ impl Workspace {
         let Some(target) = self.destination(&g, host, point) else {
             return;
         };
+        if let (Item::Slot(from), Cue::SwapSlot(to)) = (&g.item, &target) {
+            self.swap_slot_pair(*from, *to, tx);
+            return;
+        }
         if let Cue::Canvas { target, .. } = target {
             let visit = match g.item {
                 Item::Session(host, session) => Visit {
@@ -851,12 +879,18 @@ pub(super) fn attach(e: El, item: Item) -> El {
         match d.phase {
             Phase::Down => {
                 s.cancel_rearrange();
-                let Some(host) = s.host_index(item.host()) else {
-                    return;
+                let epoch = match item.host() {
+                    Some(host_id) => {
+                        let Some(host) = s.host_index(host_id) else {
+                            return;
+                        };
+                        s.hosts[host].model.connection_epoch
+                    }
+                    None => s.model().connection_epoch,
                 };
                 let gesture = Gesture {
                     item: item.clone(),
-                    epoch: s.hosts[host].model.connection_epoch,
+                    epoch,
                     foreground: s.drag_context(),
                     point: None,
                     hovers: pointer_in_window(tx),

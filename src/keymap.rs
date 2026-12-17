@@ -453,6 +453,8 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
         ("mod+shift+up", None, "client.prompt.previous"),
         ("mod+shift+down", None, "client.prompt.next"),
         ("mod+shift+r", None, "pane.reconnect"),
+        ("mod+alt+p", None, "client.tab.pin"),
+        ("mod+alt+w", None, "client.slot.tuck"),
         // Of an action's bindings the last is the one Commands and menus show: the main
         // block's key, not the numpad's.
         ("mod+[NumpadAdd]", None, "client.zoom.in"),
@@ -509,6 +511,13 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
             Binding::new(
                 [canonical(format!("{primary}+alt+{direction}"))],
                 "pane.focus",
+            )
+            .args(json!({"direction": direction})),
+        );
+        bindings.push(
+            Binding::new(
+                [canonical(format!("{primary}+alt+shift+{direction}"))],
+                "client.slot.swap_direction",
             )
             .args(json!({"direction": direction})),
         );
@@ -982,7 +991,7 @@ mod tests {
         let layer = defaults_on(false);
         assert_eq!(layer.name, "linux");
         assert!(layer.removals.is_empty());
-        assert_eq!(layer.bindings.len(), 57);
+        assert_eq!(layer.bindings.len(), 63);
         // The terminal font size actions have no default: Ctrl Alt + / - / 0 belong to the
         // program in the terminal until the user binds them.
         assert!(
@@ -1013,6 +1022,9 @@ mod tests {
             ("ctrl+0", "client.zoom.reset"),
             ("ctrl+shift+pageup", "client.tab.move"),
             ("ctrl+shift+pagedown", "client.tab.move"),
+            ("ctrl+alt+p", "client.tab.pin"),
+            ("ctrl+alt+w", "client.slot.tuck"),
+            ("ctrl+alt+shift+left", "client.slot.swap_direction"),
         ] {
             assert!(
                 layer

@@ -219,7 +219,7 @@ fn argument_words(args: &Value) -> String {
 }
 
 /// Presentation metadata from the existing schema, not another action registry.
-fn argument(spec: &actions::Spec) -> Option<(String, Vec<String>)> {
+fn argument(spec: &actions::Spec) -> Option<(String, Vec<Value>)> {
     let schema = spec.schema()?;
     let name = schema["required"][0]
         .as_str()
@@ -234,7 +234,8 @@ fn argument(spec: &actions::Spec) -> Option<(String, Vec<String>)> {
         .map(|values| {
             values
                 .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
+                .filter(|v| v.is_string() || v.is_i64() || v.is_u64())
+                .cloned()
                 .collect()
         })
         .unwrap_or_default();
@@ -750,7 +751,9 @@ impl Workspace {
         if !self.multi_server_enabled() {
             // A key someone bound still shows, so it can be found and removed.
             rows.retain(|row| {
-                !row.held.is_empty()
+                row.held
+                    .iter()
+                    .any(|held| held.binding.source.as_deref() != Some("linux"))
                     || !actions::find(&row.action).is_some_and(|spec| spec.is_experimental())
             });
         }

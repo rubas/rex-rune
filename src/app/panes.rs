@@ -132,7 +132,7 @@ fn header(
     let label = pane_name_in(s, cx, window, block);
     let activity = pane_activity(cx.model, block);
     let word = pane_word_of(s, cx.model, block);
-    let chip = pane_header::zoomed_chip(cx, window, block);
+    let chip = pane_header::zoomed_chip(s, cx, window, block);
     let id = block.to_owned();
     let menu_id = block.to_owned();
     let fade = pane_header::header_fades(s, focused, faded);
@@ -1404,7 +1404,7 @@ fn workspace_empty(s: &Workspace) -> El {
         .open_workspace()
         .map_or_else(|| "Workspace".to_owned(), |ws| ws.name.clone());
     let [_, _, w, h] = s.slots.area;
-    let sidebar = s.sidebar.is_open();
+    let sidebar = s.effective_sidebar_open();
     let id = s.slots.focused;
     let hint = if sidebar {
         "Drag a session or tab here from the sidebar, or choose one."
@@ -1506,7 +1506,11 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
     if s.slots.is_empty_canvas() {
         return area.child(workspace_empty(s));
     }
-    let mut area = area;
+    let mut area = if s.slots.is_auto_grid() && !s.slots.is_empty_canvas() {
+        area.fill(border_subtle())
+    } else {
+        area
+    };
     for (id, rect) in s.slot_rects() {
         let Some(cx) = s.slot_ctx(Some(id)) else {
             continue;
@@ -1586,6 +1590,20 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
                     .clip_rounded(0.)
                     .children(front)
             }));
+        let card = if matches!(s.rearrange.cue, Some(drag::Cue::SwapSlot(target)) if target == id) {
+            card.child(
+                el().key(format!("slot-drop-target:{}", id.0))
+                    .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .radius(radius)
+                    .continuous_corners()
+                    .border(2., rgb(accent()))
+                    .fill(rgb(accent()).alpha(0.10))
+                    .inert()
+                    .motion(STILL),
+            )
+        } else {
+            card
+        };
         let card = if cx.focused {
             pane_focus::watch(s, card)
         } else {
@@ -1758,19 +1776,27 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
     let width = cx.area[2];
     let merged = pane_header::merged_block(s, cx);
     let word = merged.and_then(|block| pane_word_of(s, cx.model, block));
+    let slot_zoom_chip = merged
+        .zip(cx.window)
+        .and_then(|(block, window)| pane_header::zoomed_chip(s, cx, window, block));
     let copying = cx.focused && merged.is_some_and(|block| s.copy_mode_on(&cx.key(block)));
     let strip = merged.and_then(|block| strip_in(s, cx, block, 260., m));
     let (tabs, tab_minimum) = super::tab_rail::slot_tabs(s, cx, id);
     let reconnecting = !cx.model.connected && width >= 202.;
+    let merged_buttons = if s.slots.zoomed == Some(id) || s.auto_grid_can_zoom() {
+        4
+    } else {
+        3
+    };
     let extra = if reconnecting {
         rune::text::measure("Reconnecting", &[], medium(11.5), None).0 + 3.
     } else if merged.is_some() {
-        // Three pane actions and the divider precede the slot controls.
-        pane_header::action_width(3)
+        // Pane actions and the divider precede the slot controls.
+        pane_header::action_width(merged_buttons)
             + 13.
             + pane_header::extras(
                 word.as_ref().map(|(word, _)| word.as_ref()),
-                false,
+                slot_zoom_chip.is_some(),
                 strip.is_some(),
                 260.,
             )
@@ -1926,6 +1952,7 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
         let progress = tab_progress(&pane_activity(cx.model, block))
             .filter(|_| s.settings.notifications.show_in_tabs);
         header
+            .children(slot_zoom_chip)
             .children(copying.then(|| copy_tag(block)))
             .children(
                 word.as_ref()
@@ -1963,7 +1990,18 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
                 .color(rgb(p.warning_on_chip))
         }))
         .child(actions);
-    s.rearrange.measure_header(header, id)
+    let slot_item = drag::Item::Slot(id);
+    let header = if s.rearrange.dimmed(&slot_item) {
+        header.opacity(drag::DIM)
+    } else {
+        header
+    };
+    let header = s.rearrange.measure_header(header, id);
+    if s.slots.in_workspace() && s.slot_rects().len() > 1 {
+        drag::attach(header, slot_item)
+    } else {
+        header
+    }
 }
 
 /// Only the bottom corners shared with the slot's outer frame are rounded.

@@ -1223,6 +1223,10 @@ impl Workspace {
         if self.slots.in_workspace() {
             let mut requests = Vec::new();
             for slot in &self.slots.leaves {
+                if self.slots.is_folded(slot.id) || self.slots.zoomed.is_some_and(|z| z != slot.id)
+                {
+                    continue;
+                }
                 let Some(cx) = self.slot_ctx(Some(slot.id)).filter(|cx| cx.model.connected) else {
                     continue;
                 };
@@ -2082,7 +2086,7 @@ impl Workspace {
     /// Tabs are listed in the sidebar instead of the toolbar: Sidebar or By state tab
     /// position, and only while the sidebar is open.
     pub fn sidebar_tabs(&self) -> bool {
-        self.settings.vertical_tabs && self.sidebar.is_open()
+        self.settings.vertical_tabs && self.effective_sidebar_open()
     }
 
     /// The sidebar lists every terminal by state: By state tab position, sidebar open.
@@ -2193,6 +2197,10 @@ impl Workspace {
     pub fn toggle_sidebar(&mut self) {
         self.clear_focus_history_walk();
         self.cancel_rearrange();
+        if self.rail_auto_collapsed() {
+            self.slots.rail_peek = !self.slots.rail_peek;
+            return;
+        }
         self.sidebar.toggle();
         self.save();
     }
@@ -2536,11 +2544,7 @@ impl Workspace {
                 ),
             },
             Intent::Window(target, action) => self.tab_action(target, action, tx),
-            Intent::Zoom => {
-                if let Some(block) = self.focused_block() {
-                    self.request("session.zoom_block", json!({"block_id":block}));
-                }
-            }
+            Intent::Zoom => self.zoom_slot_or_pane(tx),
             Intent::Sidebar => self.toggle_sidebar(),
             Intent::Settings => {
                 self.cancel_slot_drag();
@@ -3101,12 +3105,23 @@ impl Workspace {
                 )
             }
             PaneAction::Zoom => {
-                request(
-                    self,
-                    "session.focus_block",
-                    json!({"block_id":target.block}),
-                );
-                request(self, "session.zoom_block", json!({"block_id":target.block}));
+                let intra_tab_zoomed = self
+                    .model()
+                    .window()
+                    .is_some_and(rex_rune::layout::any_zoomed);
+                if self.slots.is_auto_grid()
+                    && !intra_tab_zoomed
+                    && (self.slots.zoomed.is_some() || self.auto_grid_can_zoom())
+                {
+                    self.zoom_slot_or_pane(tx);
+                } else {
+                    request(
+                        self,
+                        "session.focus_block",
+                        json!({"block_id":target.block}),
+                    );
+                    request(self, "session.zoom_block", json!({"block_id":target.block}));
+                }
             }
             PaneAction::Rename => {
                 let label = target.label.clone();

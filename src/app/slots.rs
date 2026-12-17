@@ -7,7 +7,10 @@ use super::{
 use rex_rune::{
     connection::{ActionWindow, HostCommand, HostModel, Visible, VisibleWindow},
     settings::workspaces::SavedSlot,
-    slots::{self, Direction, MAX_SLOTS, Rect, SlotId, SlotTree, SplitAxis},
+    slots::{
+        self, AUTO_GRID_MIN_CELL, AutoGridCap, Direction, MAX_SLOTS, Rect, SlotId, SlotTree,
+        SplitAxis,
+    },
 };
 use rexrs::api::session::Window;
 use rune::Tx;
@@ -23,9 +26,13 @@ pub const SPLIT_DOWN: &str = "client.workspace.split.down";
 pub const CLOSE_SPLIT: &str = "client.workspace.close_split";
 pub const SWAP_SLOTS: &str = "client.workspace.swap_slots";
 pub const EQUALIZE_SPLITS: &str = "client.workspace.equalize_splits";
+pub const SWAP_DIRECTION: &str = "client.slot.swap_direction";
+pub const TUCK: &str = "client.slot.tuck";
+pub const GRID_CAP: &str = "client.slot.grid_cap";
+pub const AUTO_COLLAPSE_WIDTH: f32 = 1440.;
 pub const DISABLED_NOTICE: &str =
     "Enable Multi-server workspaces in Settings → Experimental to use this.";
-pub const FULL_NOTICE: &str = "A workspace holds up to four slots.";
+pub const FULL_NOTICE: &str = "A workspace holds up to six slots.";
 const ALREADY_NOTICE: &str = "That session or tab is already open in this slot.";
 pub const SLOT_HEADER: f32 = 28.;
 pub const GAP: f32 = 6.;
@@ -49,8 +56,15 @@ pub enum ViewMode {
     /// back.
     #[default]
     Server,
-    /// A saved workspace by ID, drawn as one to four slots with their own headers.
+    /// A saved workspace by ID, drawn as one to six slots with their own headers.
     Workspace(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LayoutMode {
+    #[default]
+    Tree,
+    AutoGrid(AutoGridCap),
 }
 
 /// What a slot shows, checked in this order.
@@ -120,6 +134,10 @@ impl ViewportSlot {
 pub struct Slots {
     pub leaves: Vec<ViewportSlot>,
     pub tree: SlotTree,
+    pub mode: LayoutMode,
+    pub folded: Vec<SlotId>,
+    pub zoomed: Option<SlotId>,
+    pub rail_peek: bool,
     pub hovered_header: Option<SlotId>,
     pub focused: SlotId,
     pub area: Rect,
@@ -136,6 +154,10 @@ impl Default for Slots {
         Self {
             leaves: vec![ViewportSlot::vacant(SlotId(0), HostId(0))],
             tree: SlotTree::Leaf(SlotId(0)),
+            mode: LayoutMode::Tree,
+            folded: Vec::new(),
+            zoomed: None,
+            rail_peek: false,
             hovered_header: None,
             focused: SlotId(0),
             area: [0.; 4],
@@ -159,6 +181,18 @@ impl Slots {
     /// Slot chrome, `VisibleWindows` and requested ownership, even with one slot.
     pub fn in_workspace(&self) -> bool {
         matches!(self.view, ViewMode::Workspace(_))
+    }
+    pub fn is_auto_grid(&self) -> bool {
+        self.in_workspace() && matches!(self.mode, LayoutMode::AutoGrid(_))
+    }
+    pub fn auto_grid_cap(&self) -> Option<AutoGridCap> {
+        match self.mode {
+            LayoutMode::AutoGrid(cap) if self.in_workspace() => Some(cap),
+            _ => None,
+        }
+    }
+    pub fn is_folded(&self, id: SlotId) -> bool {
+        self.folded.contains(&id)
     }
     /// More than one slot: Swap, Equalize and dividers.
     pub fn has_siblings(&self) -> bool {
@@ -184,7 +218,38 @@ impl Slots {
     pub(super) fn get_mut(&mut self, id: SlotId) -> Option<&mut ViewportSlot> {
         self.leaves.iter_mut().find(|s| s.id == id)
     }
+    fn swap_auto_grid(&mut self, a: SlotId, b: SlotId) -> bool {
+        if a == b {
+            return false;
+        }
+        let Some(ia) = self.leaves.iter().position(|s| s.id == a) else {
+            return false;
+        };
+        let Some(ib) = self.leaves.iter().position(|s| s.id == b) else {
+            return false;
+        };
+        self.leaves.swap(ia, ib);
+        true
+    }
     fn remove(&mut self, id: SlotId) -> bool {
+        if self.is_auto_grid() {
+            if self.leaves.len() <= 1 {
+                return false;
+            }
+            let before = self.leaves.len();
+            self.leaves.retain(|s| s.id != id);
+            if self.leaves.len() == before {
+                return false;
+            }
+            self.folded.retain(|&f| f != id);
+            if self.zoomed == Some(id) || self.leaves.len() <= 1 {
+                self.zoomed = None;
+            }
+            if self.focused == id {
+                self.focused = self.leaves[0].id;
+            }
+            return true;
+        }
         if !self.tree.remove(id) {
             return false;
         }
@@ -386,12 +451,14 @@ impl Workspace {
             self.slots.has_siblings(),
             1,
         );
-        push(
-            "Equalize",
-            Intent::ClientAction(EQUALIZE_SPLITS, Value::Null),
-            self.slots.has_siblings(),
-            1,
-        );
+        if !self.slots.is_auto_grid() {
+            push(
+                "Equalize",
+                Intent::ClientAction(EQUALIZE_SPLITS, Value::Null),
+                self.slots.has_siblings(),
+                1,
+            );
+        }
         push("Switch session…", Intent::SlotPicker(menu.slot), true, 2);
         push("Close slot", Intent::CloseSlot(menu.slot), true, 2);
         if menu.pane.is_some() {
@@ -465,7 +532,28 @@ impl Workspace {
     }
 
     pub fn compact_slots(&self) -> bool {
-        self.settings.pane_density == rex_rune::settings::PaneDensity::Compact
+        self.slots.is_auto_grid()
+            || self.settings.pane_density == rex_rune::settings::PaneDensity::Compact
+    }
+
+    /// Whether the sidebar rail is auto-collapsed due to narrow Auto-Grid viewport.
+    pub fn rail_auto_collapsed(&self) -> bool {
+        self.slots.is_auto_grid() && (self.viewport[0] / self.ui_scale()) <= AUTO_COLLAPSE_WIDTH
+    }
+
+    pub fn effective_sidebar_open(&self) -> bool {
+        if self.rail_auto_collapsed() {
+            self.slots.rail_peek
+        } else {
+            self.sidebar.is_open()
+        }
+    }
+
+    pub fn toggle_rail_peek(&mut self, tx: &mut Tx) {
+        if self.rail_auto_collapsed() {
+            self.slots.rail_peek = !self.slots.rail_peek;
+            tx.instant();
+        }
     }
 
     /// A header reaching the top of the window keeps its controls below the
@@ -480,7 +568,13 @@ impl Workspace {
     }
 
     fn slot_gap(&self) -> f32 {
-        if self.compact_slots() { 2. } else { GAP }
+        if self.slots.is_auto_grid() {
+            1.
+        } else if self.compact_slots() {
+            2.
+        } else {
+            GAP
+        }
     }
 
     /// Where the slots go, in the pane area's own points: inset from its sides and bottom,
@@ -503,13 +597,44 @@ impl Workspace {
         ]
     }
 
+    fn auto_grid_base_rects(&self, cap: AutoGridCap) -> (Vec<(SlotId, Rect)>, Vec<SlotId>) {
+        let ids: Vec<SlotId> = self.slots.leaves.iter().map(|s| s.id).collect();
+        slots::auto_grid_rects(
+            &ids,
+            self.slot_bounds(),
+            self.slot_gap(),
+            cap.count(),
+            AUTO_GRID_MIN_CELL,
+        )
+    }
+
+    pub fn slot_rects_and_folded(&self) -> (Vec<(SlotId, Rect)>, Vec<SlotId>) {
+        if let Some(cap) = self.slots.auto_grid_cap() {
+            let (rects, folded) = self.auto_grid_base_rects(cap);
+            if let Some(zoomed) = self.slots.zoomed
+                && rects.len() > 1
+                && rects.iter().any(|(id, _)| *id == zoomed)
+            {
+                return (vec![(zoomed, self.slot_bounds())], folded);
+            }
+            return (rects, folded);
+        }
+        (
+            self.slots
+                .tree
+                .rects(self.slot_bounds(), self.slot_gap(), FLOOR),
+            Vec::new(),
+        )
+    }
+
     pub fn slot_rects(&self) -> Vec<(SlotId, Rect)> {
-        self.slots
-            .tree
-            .rects(self.slot_bounds(), self.slot_gap(), FLOOR)
+        self.slot_rects_and_folded().0
     }
 
     pub fn slot_dividers(&self) -> Vec<slots::Divider> {
+        if self.slots.is_auto_grid() {
+            return Vec::new();
+        }
         self.slots
             .tree
             .dividers(self.slot_bounds(), self.slot_gap(), FLOOR)
@@ -541,9 +666,37 @@ impl Workspace {
     }
 
     pub fn on_workspace_layout(&mut self, area: Rect) {
+        if (self.viewport[0] / self.ui_scale()) > AUTO_COLLAPSE_WIDTH {
+            self.slots.rail_peek = false;
+        }
         self.slots.area = area;
         if self.slots.in_workspace() {
             self.place_slots();
+            if self.slots.is_auto_grid() {
+                let mut refocused = false;
+                if self.slots.is_folded(self.slots.focused)
+                    && let Some((first_visible, _)) = self.slot_rects().into_iter().next()
+                {
+                    self.slots.focused = first_visible;
+                    if let Some(slot) = self.slots.get(first_visible).cloned() {
+                        self.area = slot.area;
+                        if let Some(host) = self.host_index(slot.host) {
+                            self.active = host;
+                            if let Some(session) = slot.session {
+                                self.hosts[host].model.selected = Some(session);
+                                self.hosts[host].model.foreground_window = slot.window;
+                            }
+                        }
+                    }
+                    self.clear_focus_history_walk();
+                    self.send_clipboard_focus();
+                    refocused = true;
+                }
+                self.send_slot_visibility();
+                if refocused {
+                    self.claim_visible();
+                }
+            }
         } else {
             self.area = area;
         }
@@ -551,7 +704,19 @@ impl Workspace {
 
     pub fn place_slots(&mut self) {
         let [x, y, ..] = self.slots.area;
-        for (id, mut rect) in self.slot_rects() {
+        if let Some(cap) = self.slots.auto_grid_cap() {
+            let (base_rects, _) = self.auto_grid_base_rects(cap);
+            if self.slots.zoomed.is_some_and(|z| {
+                base_rects.len() <= 1 || !base_rects.iter().any(|(id, _)| *id == z)
+            }) {
+                self.slots.zoomed = None;
+            }
+        } else {
+            self.slots.zoomed = None;
+        }
+        let (rects, folded) = self.slot_rects_and_folded();
+        self.slots.folded = folded;
+        for (id, mut rect) in rects {
             let header = self.slot_header_height(rect);
             rect[0] += x;
             rect[1] += y + header;
@@ -865,6 +1030,30 @@ impl Workspace {
     /// A new vacant slot on `beside`'s `direction` side, on the focused slot's host until it
     /// is bound.
     fn add_slot(&mut self, direction: Direction, beside: SlotId) -> Option<SlotId> {
+        if self.slots.is_auto_grid() {
+            if !self.slots.can_split() {
+                return None;
+            }
+            let id = self.slots.next_id();
+            let slot = ViewportSlot::vacant(id, self.hosts[self.active].id);
+            let pos = self
+                .slots
+                .leaves
+                .iter()
+                .position(|s| s.id == beside)
+                .map_or(self.slots.leaves.len(), |idx| match direction {
+                    Direction::Left | Direction::Up => idx,
+                    Direction::Right | Direction::Down => idx + 1,
+                });
+            self.slots.leaves.insert(pos, slot);
+            if let LayoutMode::AutoGrid(cap) = &mut self.slots.mode
+                && self.slots.leaves.len() > cap.count()
+            {
+                *cap = AutoGridCap::for_count(self.slots.leaves.len());
+            }
+            self.slots.zoomed = None;
+            return Some(id);
+        }
         let id = self.slots.next_id();
         if !self.slots.tree.split_side(beside, direction, id) {
             return None;
@@ -967,30 +1156,124 @@ impl Workspace {
         self.commit_canvas();
     }
 
+    /// Trade places between two slots (`a` and `b`), preserving tree or Auto-Grid mode.
+    pub fn swap_slot_pair(&mut self, a: SlotId, b: SlotId, tx: &mut Tx) {
+        if !self.require_multi_server() || !self.slots.has_siblings() {
+            return;
+        }
+        self.cancel_slot_input();
+        let swapped = if self.slots.is_auto_grid() {
+            self.slots.swap_auto_grid(a, b)
+        } else {
+            self.slots.tree.swap_leaves(a, b)
+        };
+        if swapped {
+            self.place_slots();
+            self.send_slot_visibility();
+            self.commit_canvas();
+            tx.instant();
+        }
+    }
+
     /// Trade places with the focused slot, or for the focused slot, with its neighbour.
     pub fn swap_workspace_slots(&mut self, from: SlotId, tx: &mut Tx) {
         if !self.require_multi_server() || !self.slots.has_siblings() {
             return;
         }
         let other = if from == self.slots.focused {
-            self.slots.tree.sibling_leaf(from).or_else(|| {
-                self.slots
-                    .leaves
-                    .iter()
-                    .map(|slot| slot.id)
-                    .find(|id| *id != from)
-            })
+            (!self.slots.is_auto_grid())
+                .then(|| self.slots.tree.sibling_leaf(from))
+                .flatten()
+                .or_else(|| {
+                    self.slots
+                        .leaves
+                        .iter()
+                        .map(|slot| slot.id)
+                        .find(|id| *id != from)
+                })
         } else {
             Some(self.slots.focused)
         };
-        let Some(other) = other else {
+        if let Some(other) = other {
+            self.swap_slot_pair(from, other, tx);
+        }
+    }
+
+    pub fn swap_slot_direction(&mut self, args: &Value, tx: &mut Tx) {
+        if !self.require_multi_server() || !self.slots.in_workspace() {
+            return;
+        }
+        let Some(dir) = args["direction"].as_str().and_then(Direction::parse) else {
             return;
         };
-        self.cancel_slot_input();
-        if self.slots.tree.swap_leaves(from, other) {
-            self.place_slots();
-            self.commit_canvas();
-            tx.instant();
+        let rects = self.slot_rects();
+        if rects.len() <= 1 {
+            return;
+        }
+        if let Some(target) = slots::neighbour(&rects, self.slots.focused, dir) {
+            self.swap_slot_pair(self.slots.focused, target, tx);
+        }
+    }
+
+    pub fn tuck_focused_slot(&mut self, tx: &mut Tx) {
+        if !self.require_multi_server() || !self.slots.in_workspace() {
+            return;
+        }
+        if self.slots.is_empty_canvas() {
+            return;
+        }
+        self.close_workspace_split(self.slots.focused, tx);
+    }
+
+    pub fn set_auto_grid_cap(&mut self, cap: AutoGridCap, tx: &mut Tx) {
+        if !self.require_multi_server() {
+            return;
+        }
+        if !self.slots.in_workspace() {
+            let layout = self.server_visit().map(|v| {
+                rex_rune::settings::workspaces::SavedLayout::AutoGrid {
+                    cap: cap.as_u8(),
+                    slots: vec![self.saved_slot_of(&v)],
+                }
+            });
+            self.create_workspace_layout(layout, 0, tx);
+            if self.slots.in_workspace() {
+                self.slots.mode = LayoutMode::AutoGrid(cap);
+                self.place_slots();
+                self.commit_canvas();
+            }
+            return;
+        }
+        self.slots.mode = LayoutMode::AutoGrid(cap);
+        self.slots.zoomed = None;
+        self.settle_workspace(false, tx);
+        self.commit_canvas();
+        tx.instant();
+    }
+
+    pub(super) fn auto_grid_can_zoom(&self) -> bool {
+        self.slots
+            .auto_grid_cap()
+            .is_some_and(|cap| self.auto_grid_base_rects(cap).0.len() > 1)
+    }
+
+    pub(super) fn zoom_slot_or_pane(&mut self, tx: &mut Tx) {
+        if let Some(cap) = self.slots.auto_grid_cap() {
+            let next = if self.slots.zoomed.is_some() {
+                None
+            } else {
+                (self.auto_grid_base_rects(cap).0.len() > 1).then_some(self.slots.focused)
+            };
+            if self.slots.zoomed.is_some() || next.is_some() {
+                self.slots.zoomed = next;
+                self.place_slots();
+                self.claim_visible();
+                tx.instant();
+                return;
+            }
+        }
+        if let Some(block) = self.focused_block() {
+            self.request("session.zoom_block", serde_json::json!({"block_id": block}));
         }
     }
 
@@ -1189,7 +1472,11 @@ impl Workspace {
             self.slots.focused = self.slots.leaves[0].id;
         }
         self.place_slots();
-        if refocus || gone {
+        let folded = self.slots.is_folded(self.slots.focused);
+        if folded && let Some((first_visible, _)) = self.slot_rects().into_iter().next() {
+            self.slots.focused = first_visible;
+        }
+        if refocus || gone || folded {
             self.cancel_slot_input();
             self.focus_slot_impl(self.slots.focused, true, tx);
         } else {
@@ -1465,7 +1752,7 @@ impl Workspace {
         (changed, focus)
     }
 
-    pub(super) fn send_slot_visibility(&mut self) {
+    pub(super) fn send_clipboard_focus(&mut self) {
         let active = self.hosts[self.active].id;
         if self.slots.clipboard_host != Some(active) {
             for index in 0..self.hosts.len() {
@@ -1476,6 +1763,10 @@ impl Workspace {
             self.send(self.active, HostCommand::ClipboardFocus(true));
             self.slots.clipboard_host = Some(active);
         }
+    }
+
+    pub(super) fn send_slot_visibility(&mut self) {
+        self.send_clipboard_focus();
         for index in 0..self.hosts.len() {
             let host = &self.hosts[index];
             let list: Vec<_> = self
@@ -1488,6 +1779,7 @@ impl Workspace {
                         .iter()
                         .filter(|s| s.id != self.slots.focused),
                 )
+                .filter(|s| !self.slots.is_folded(s.id))
                 .filter(|s| s.host == host.id)
                 .filter_map(|s| {
                     Some(VisibleWindow {

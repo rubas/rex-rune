@@ -153,7 +153,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         cx.titlebar_height(platform::chrome::TITLE_ROW * scale);
     }
     let mut body = row().key("body").grow(1.).w_full().min_h(0.);
-    if s.sidebar.is_open() {
+    if s.effective_sidebar_open() {
         body = body
             .child(sidebar::sidebar(s, cx))
             .child(sidebar::sidebar_edge(s));
@@ -399,7 +399,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     let reveal = (
         place,
         s.area[2].round() as i32,
-        s.sidebar.is_open(),
+        s.effective_sidebar_open(),
         s.bar_chips(),
         window_controls::widths(s),
     );
