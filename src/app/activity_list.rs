@@ -226,7 +226,7 @@ impl Workspace {
     /// rows show no ages; the find field's do, and redraw with the Activity list's. Returns a
     /// redraw and the delay to the next one.
     pub(super) fn poll_terminal_list(&mut self, now: Instant) -> (bool, Option<Duration>) {
-        if !self.by_state() {
+        if !self.by_state() && !self.focus_rail_active() {
             self.running_hold_ends = None;
             return (false, None);
         }
@@ -250,21 +250,30 @@ impl Workspace {
     /// find field opens. Returns a redraw and its next wake delay. No activity tracking,
     /// selection reveal, host command or scroll command belongs on this path.
     pub(super) fn refresh_activity_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
-        let Some(panel) = self
+        let tick = |slot: &mut Option<Instant>| {
+            let deadline = slot.get_or_insert(now + Duration::from_secs(60));
+            let changed = now >= *deadline;
+            if changed {
+                *deadline = now + Duration::from_secs(60);
+            }
+            (changed, deadline.saturating_duration_since(now))
+        };
+        let panel_tick = self
             .panel
             .as_mut()
             .filter(|p| matches!(p.kind, PanelKind::Activity | PanelKind::Terminals))
-        else {
-            return (false, None);
+            .map(|panel| tick(&mut panel.activity_refresh));
+        let rail_tick = if self.focus_rail_active() {
+            Some(tick(&mut self.focus_rail_refresh))
+        } else {
+            self.focus_rail_refresh = None;
+            None
         };
-        let deadline = panel
-            .activity_refresh
-            .get_or_insert(now + Duration::from_secs(60));
-        let changed = now >= *deadline;
-        if changed {
-            *deadline = now + Duration::from_secs(60);
+        match (panel_tick, rail_tick) {
+            (None, None) => (false, None),
+            (Some((c, d)), None) | (None, Some((c, d))) => (c, Some(d)),
+            (Some((c1, d1)), Some((c2, d2))) => (c1 || c2, Some(d1.min(d2))),
         }
-        (changed, Some(deadline.saturating_duration_since(now)))
     }
 
     pub fn show_activity(&mut self) {
