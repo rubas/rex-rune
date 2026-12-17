@@ -78,6 +78,7 @@ enum Handler {
     NewSession,
     Split,
     ZoomPane,
+    ToggleFullWidth,
     FocusPane,
     PaneActions,
     FloatPane,
@@ -180,6 +181,7 @@ specs! {
     "session.new" => NewSession,
     "pane.split" => Split,
     "pane.zoom" => ZoomPane,
+    "pane.full_width" => ToggleFullWidth,
     "pane.focus" => FocusPane,
     "pane.actions" => PaneActions,
     "pane.float" => FloatPane,
@@ -324,7 +326,7 @@ impl Spec {
             NextTab | PreviousTab | GotoTab | FocusPane | SelectSession => {
                 Remote::View { navigation: true }
             }
-            Sidebar | ZoomPane | Scroll => Remote::View { navigation: false },
+            Sidebar | ZoomPane | ToggleFullWidth | Scroll => Remote::View { navigation: false },
             OpenUrl => Remote::OpenUrl,
             Paste => Remote::Never(
                 "Use rex send instead; remote actions cannot read this computer's clipboard.",
@@ -588,6 +590,7 @@ impl Spec {
             Handler::NewSession => "New session",
             Handler::Split => "Split pane",
             Handler::ZoomPane => "Zoom pane",
+            Handler::ToggleFullWidth => "Toggle full width",
             Handler::FocusPane => "Focus pane",
             Handler::PaneActions => "Pane actions",
             Handler::FloatPane => "Float pane",
@@ -730,6 +733,7 @@ impl Spec {
             | Handler::CloseSession => "Create and close",
             Handler::Split
             | Handler::ZoomPane
+            | Handler::ToggleFullWidth
             | Handler::FocusPane
             | Handler::PaneActions
             | Handler::Download
@@ -1054,6 +1058,12 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
         }
         Handler::ZoomPane => s.perform(Intent::Zoom, tx),
+        Handler::ToggleFullWidth => {
+            if let Some(key) = s.focused_key() {
+                s.toggle_pane_full_width(key);
+                tx.instant();
+            }
+        }
         Handler::FocusPane => s.focus_direction(args, tx),
         Handler::PaneActions => {
             if let Some(block) = s.focused_block() {

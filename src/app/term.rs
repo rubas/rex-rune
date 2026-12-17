@@ -200,6 +200,7 @@ pub struct Metrics {
     /// Terminal → Advanced font settings → Render bold and italic).
     pub bold: bool,
     pub italic: bool,
+    pub bright_bold: bool,
     pub ligatures: bool,
     /// How far right of its cell's edge a glyph starts: half the character spacing, so the
     /// space added to a cell is shared between its two sides.
@@ -256,6 +257,7 @@ pub fn metrics_for(size: f32, font: &Typography) -> Metrics {
         px: 1.,
         bold: font.bold_italic.bold(),
         italic: font.bold_italic.italic(),
+        bright_bold: font.bright_bold,
         ligatures: font.ligatures_effective(),
         inset: spacing / 2.,
         leading: ((height - natural) / 2.).floor(),
@@ -1583,6 +1585,10 @@ fn row_pass(
         let mut style = RunStyle::of(&cells[col], frame_bg, body);
         style.bold &= m.bold;
         style.italic &= m.italic;
+        if m.bright_bold && style.bold && !style.faint {
+            let ground = ground_of(&cells[col], frame_bg, body);
+            style.fg = rex_rune::color::blend(style.fg, rex_rune::color::on(ground), 0.45);
+        }
         if sel.is_some_and(|(a, b)| (a..=b).contains(&col)) {
             let ground = ground_of(&cells[col], frame_bg, body);
             style.fg = selected_colors(colors, style.fg, ground).1;
@@ -2031,6 +2037,7 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
                 (
                     m.bold,
                     m.italic,
+                    m.bright_bold,
                     m.ligatures,
                     m.inset.to_bits(),
                     m.leading.to_bits(),

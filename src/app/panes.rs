@@ -1001,22 +1001,46 @@ fn pane_card(
                 };
                 pane_focus::veil(block, fill, inset, [crown, crown, radius, radius])
             });
-            let (body, top, side, lead, foot) = if fill == card() {
-                (col().w_full().px(pad_x).pb(pad_y), pad_y, pad_x, 0., pad_y)
+            let base_side = if fill == card() {
+                pad_x
             } else {
+                edge + (pad_x - edge).max(0.)
+            };
+            let (extra_l, extra_r) = centered_column_padding(
+                (rect[2] - 2. * base_side).max(0.),
+                m.cell.0,
+                s.effective_max_columns(&key),
+            );
+            let (body, top, side_l, side_r, lead, foot) = if fill == card() {
+                (
+                    col()
+                        .w_full()
+                        .pl(pad_x + extra_l)
+                        .pr(pad_x + extra_r)
+                        .pb(pad_y),
+                    pad_y,
+                    pad_x + extra_l,
+                    pad_x + extra_r,
+                    0.,
+                    pad_y,
+                )
+            } else {
+                let inner_pad = (pad_x - edge).max(0.);
                 (
                     col()
                         .self_stretch()
                         .mx(edge)
                         .mb(edge)
                         .mt(above)
-                        .px((pad_x - edge).max(0.))
+                        .pl(inner_pad + extra_l)
+                        .pr(inner_pad + extra_r)
                         .pb((pad_y - edge).max(0.))
                         .corners([crown, crown, radius, radius])
                         .continuous_corners()
                         .fill(rgb(fill)),
                     (pad_y - above).max(0.),
-                    edge + (pad_x - edge).max(0.),
+                    edge + inner_pad + extra_l,
+                    edge + inner_pad + extra_r,
                     above,
                     edge + (pad_y - edge).max(0.),
                 )
@@ -1029,7 +1053,7 @@ fn pane_card(
                     let above = if headed { height + clear } else { 0. } + lead + top;
                     let pane = find::Pane {
                         size: (
-                            (rect[2] - 2. * side).max(0.),
+                            (rect[2] - side_l - side_r).max(0.),
                             (rect[3] - above - foot).max(0.),
                         ),
                         cell: m.cell,
@@ -1038,7 +1062,7 @@ fn pane_card(
                     if let Some(stack) = toasts {
                         let [x, y, w, h] = pane.bar(t.find.corner);
                         stack.avoid([
-                            cx.area[0] + rect[0] + side + x,
+                            cx.area[0] + rect[0] + side_l + x,
                             cx.area[1] + rect[1] + above + y,
                             w,
                             h,
@@ -2382,4 +2406,23 @@ fn a_divider_drag_never_takes_a_ratio_from_an_empty_or_broken_span() {
         None,
         "moved overflows"
     );
+}
+
+/// Extra horizontal padding `(left, right)` that centres a terminal capped at `max_cols` inside
+/// a pane with `inner_w` points available. Splits and narrow panes get `(0., 0.)`.
+pub(super) fn centered_column_padding(
+    inner_w: f32,
+    cell_w: f32,
+    max_cols: Option<u16>,
+) -> (f32, f32) {
+    let Some(max_cols) = max_cols else {
+        return (0., 0.);
+    };
+    if cell_w <= 0. || inner_w <= 0. {
+        return (0., 0.);
+    }
+    let cap_w = (f32::from(max_cols) * cell_w).ceil();
+    let slack = (inner_w - cap_w).max(0.);
+    let left = (slack / 2.).floor();
+    (left, slack - left)
 }

@@ -120,6 +120,8 @@ pub struct Workspace {
     pub slot_drag: Option<super::slots::SlotDrag>,
     pub remote_dispatch: Option<HostId>,
     pub terminals: HashMap<(HostId, String), Term>,
+    /// Panes locally switched out of `terminal.max_columns` to use full pane width.
+    pub full_width_panes: HashSet<(HostId, String)>,
     pub panel: Option<Panel>,
     pub(super) ports_watch: Option<super::ports::Watch>,
     pub(super) program_resume_watch: Option<super::program_resume::Watch>,
@@ -472,6 +474,7 @@ impl Workspace {
             hosts: Vec::new(),
             active,
             terminals: HashMap::new(),
+            full_width_panes: HashSet::new(),
             panel: None,
             ports_watch: None,
             program_resume_watch: None,
@@ -737,6 +740,7 @@ impl Workspace {
             self.clear_focus_history_walk();
         }
         self.terminals.retain(|(host, _), _| *host != id);
+        self.full_width_panes.retain(|(host, _)| *host != id);
         self.claimed.retain(|(host, _)| *host != id);
         self.tab_states.retain(|(host, _), _| *host != id);
         self.unseen_done.retain(|(host, _)| *host != id);
@@ -3108,6 +3112,12 @@ impl Workspace {
                 );
                 request(self, "session.zoom_block", json!({"block_id":target.block}));
             }
+            PaneAction::ToggleFullWidth => {
+                if let Some(host_id) = self.hosts.get(target.host).map(|h| h.id) {
+                    self.toggle_pane_full_width((host_id, target.block));
+                    tx.instant();
+                }
+            }
             PaneAction::Rename => {
                 let label = target.label.clone();
                 self.open_panel(
@@ -4123,4 +4133,41 @@ fn window_title_leads_with_the_tab_then_names_session_and_host() {
         "lunar-basin · shuvdev"
     );
     assert_eq!(window_title(None, None, "shuvdev"), "Rex · shuvdev");
+}
+
+impl Workspace {
+    /// Effective column cap for a pane, or None when uncapped or locally in full-width mode.
+    pub fn effective_max_columns(&self, key: &(HostId, String)) -> Option<u16> {
+        if self.full_width_panes.contains(key) {
+            None
+        } else {
+            self.settings.terminal.max_columns()
+        }
+    }
+
+    pub fn is_pane_full_width(&self, key: &(HostId, String)) -> bool {
+        self.full_width_panes.contains(key)
+    }
+
+    /// Flip a pane between its configured `max_columns` reading width and full pane width.
+    pub fn toggle_pane_full_width(&mut self, key: (HostId, String)) {
+        if self.settings.terminal.max_columns().is_none() {
+            return;
+        }
+        if !self.full_width_panes.remove(&key) {
+            self.full_width_panes.insert(key);
+        }
+    }
+
+    /// Step the global `terminal.max_columns` cap and save.
+    pub fn step_max_columns(&mut self, direction: i16) {
+        let before = self.settings.terminal.max_columns;
+        self.settings.terminal.step_max_columns(direction);
+        if self.settings.terminal.max_columns != before {
+            if self.settings.terminal.max_columns().is_none() {
+                self.full_width_panes.clear();
+            }
+            self.save();
+        }
+    }
 }

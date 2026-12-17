@@ -868,6 +868,28 @@ impl Workspace {
             .keywords("maximize unzoom")
             .section(2),
         );
+        let full_width = self
+            .focused_key()
+            .is_some_and(|key| self.is_pane_full_width(&key));
+        let max_on = self.settings.terminal.max_columns().is_some();
+        rows.push(
+            pane(
+                "pane.full_width",
+                if full_width {
+                    "Use reading width"
+                } else {
+                    "Use full width"
+                },
+                PaneAction::ToggleFullWidth,
+            )
+            .detail(if max_on {
+                ""
+            } else {
+                "Set a max width in Settings"
+            })
+            .keywords("max width columns reading")
+            .section(2),
+        );
         // Floating layers: each row changes one thing on the pane's or tab's layer, and its hint
         // column says why when it can't. A minimized layer is listed by name here, so it can be
         // restored without its hidden pane's menu. Every verb is unbound by default; the pane

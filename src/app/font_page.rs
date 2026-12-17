@@ -50,6 +50,9 @@ pub fn summary(s: &Workspace) -> String {
     if font.bold_italic != BoldItalic::Both {
         parts.push(font.bold_italic.name().to_owned());
     }
+    if font.bright_bold {
+        parts.push("Brighter bold".to_owned());
+    }
     match s.settings.font_fallbacks.len() {
         0 => {}
         1 => parts.push("1 fallback".to_owned()),
@@ -151,6 +154,19 @@ fn metrics_card(s: &Workspace, inks: &Inks) -> El {
                     font.bold_italic = BoldItalic::ALL[i.min(BoldItalic::ALL.len() - 1)]
                 })
             },
+        ),
+        setting(
+            "Brighter bold",
+            "Lift bold text slightly toward higher contrast so headings stand out.",
+            Switch::new(font.bright_bold)
+                .flat()
+                .label("Brighter bold")
+                .hide_label()
+                .on_toggle(|s: &mut Workspace| {
+                    s.edit_typography(|font| font.bright_bold = !font.bright_bold)
+                })
+                .build(palette().kit())
+                .key("bright-bold"),
         ),
     ])
 }

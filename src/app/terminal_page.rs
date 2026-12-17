@@ -468,18 +468,46 @@ fn padding_row(key: &str, label: &str, value: f32, vertical: bool) -> El {
         .child(stepper(key, format!("{value} pt"), step(-1.), step(1.)).label(label.to_owned()))
 }
 
+fn max_width_row(s: &Workspace) -> El {
+    let value = match s.settings.terminal.max_columns() {
+        Some(cols) => format!("{cols} cols"),
+        None => "Off".to_owned(),
+    };
+    setting(
+        "Max width",
+        "Limit columns in wide panes and centre the terminal.",
+        stepper(
+            "max-columns",
+            value,
+            |s, tx| {
+                s.step_max_columns(-1);
+                tx.instant();
+            },
+            |s, tx| {
+                s.step_max_columns(1);
+                tx.instant();
+            },
+        )
+        .label("Max width"),
+    )
+}
+
 fn padding_card(s: &Workspace) -> El {
     let (x, y) = s.settings.padding();
     let horizontal = padding_row("pane-padding", "Horizontal padding", x, false);
     let vertical = padding_row("pane-padding-y", "Vertical padding", y, true);
+    let max_width = max_width_row(s);
     if super::settings_view::page_width(s) < 420. {
-        card([horizontal, vertical])
+        card([horizontal, vertical, max_width])
     } else {
-        card([row()
-            .w_full()
-            .center_y()
-            .child(horizontal.w(0.).grow(1.))
-            .child(vertical.w(0.).grow(1.))])
+        card([
+            row()
+                .w_full()
+                .center_y()
+                .child(horizontal.w(0.).grow(1.))
+                .child(vertical.w(0.).grow(1.)),
+            max_width,
+        ])
     }
 }
 
