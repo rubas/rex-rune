@@ -104,6 +104,8 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) ->
     let map = s.bindings.mode_map.as_ref().unwrap_or(map);
     let in_copy = s.in_copy_mode();
     let listing = s.by_state();
+    let multi_server = s.multi_server_enabled();
+    let in_workspace = s.slots.in_workspace();
     let term = s.active_terminal();
     let searching = s.panel.is_none() && term.is_some_and(|t| t.search.is_some());
     let has_selection = term.is_some_and(super::term::Term::has_selection);
@@ -117,6 +119,18 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) ->
         }
         // Only the list by state numbers rows; elsewhere its keys stay the terminal's.
         if binding.action == actions::GOTO_TERMINAL && !listing {
+            return false;
+        }
+        let is_builtin_default =
+            binding.source.is_none() || binding.source.as_deref() == Some("linux");
+        if is_builtin_default
+            && actions::find(&binding.action).is_some_and(|spec| spec.is_experimental())
+            && (!multi_server
+                || (matches!(
+                    binding.action.as_str(),
+                    super::slots::TUCK | super::slots::SWAP_DIRECTION
+                ) && !in_workspace))
+        {
             return false;
         }
         if binding

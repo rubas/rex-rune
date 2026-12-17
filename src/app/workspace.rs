@@ -1204,6 +1204,10 @@ impl Workspace {
         if self.slots.in_workspace() {
             let mut requests = Vec::new();
             for slot in &self.slots.leaves {
+                if self.slots.is_folded(slot.id) || self.slots.zoomed.is_some_and(|z| z != slot.id)
+                {
+                    continue;
+                }
                 let Some(cx) = self.slot_ctx(Some(slot.id)).filter(|cx| cx.model.connected) else {
                     continue;
                 };
@@ -3035,12 +3039,23 @@ impl Workspace {
                 )
             }
             PaneAction::Zoom => {
-                request(
-                    self,
-                    "session.focus_block",
-                    json!({"block_id":target.block}),
-                );
-                request(self, "session.zoom_block", json!({"block_id":target.block}));
+                let intra_tab_zoomed = self
+                    .model()
+                    .window()
+                    .is_some_and(rex_rune::layout::any_zoomed);
+                if self.slots.is_auto_grid()
+                    && !intra_tab_zoomed
+                    && (self.slots.zoomed.is_some() || self.auto_grid_can_zoom())
+                {
+                    self.zoom_slot_or_pane(tx);
+                } else {
+                    request(
+                        self,
+                        "session.focus_block",
+                        json!({"block_id":target.block}),
+                    );
+                    request(self, "session.zoom_block", json!({"block_id":target.block}));
+                }
             }
             PaneAction::Rename => {
                 let label = target.label.clone();

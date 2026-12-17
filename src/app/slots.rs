@@ -673,6 +673,7 @@ impl Workspace {
         if self.slots.in_workspace() {
             self.place_slots();
             if self.slots.is_auto_grid() {
+                let mut refocused = false;
                 if self.slots.is_folded(self.slots.focused)
                     && let Some((first_visible, _)) = self.slot_rects().into_iter().next()
                 {
@@ -681,12 +682,20 @@ impl Workspace {
                         self.area = slot.area;
                         if let Some(host) = self.host_index(slot.host) {
                             self.active = host;
-                            self.hosts[host].model.selected = slot.session;
-                            self.hosts[host].model.foreground_window = slot.window;
+                            if let Some(session) = slot.session {
+                                self.hosts[host].model.selected = Some(session);
+                                self.hosts[host].model.foreground_window = slot.window;
+                            }
                         }
                     }
+                    self.clear_focus_history_walk();
+                    self.send_clipboard_focus();
+                    refocused = true;
                 }
                 self.send_slot_visibility();
+                if refocused {
+                    self.claim_visible();
+                }
             }
         } else {
             self.area = area;
@@ -1242,6 +1251,12 @@ impl Workspace {
         tx.instant();
     }
 
+    pub(super) fn auto_grid_can_zoom(&self) -> bool {
+        self.slots
+            .auto_grid_cap()
+            .is_some_and(|cap| self.auto_grid_base_rects(cap).0.len() > 1)
+    }
+
     pub(super) fn zoom_slot_or_pane(&mut self, tx: &mut Tx) {
         if let Some(cap) = self.slots.auto_grid_cap() {
             let next = if self.slots.zoomed.is_some() {
@@ -1457,7 +1472,11 @@ impl Workspace {
             self.slots.focused = self.slots.leaves[0].id;
         }
         self.place_slots();
-        if refocus || gone {
+        let folded = self.slots.is_folded(self.slots.focused);
+        if folded && let Some((first_visible, _)) = self.slot_rects().into_iter().next() {
+            self.slots.focused = first_visible;
+        }
+        if refocus || gone || folded {
             self.cancel_slot_input();
             self.focus_slot_impl(self.slots.focused, true, tx);
         } else {
@@ -1733,7 +1752,7 @@ impl Workspace {
         (changed, focus)
     }
 
-    pub(super) fn send_slot_visibility(&mut self) {
+    pub(super) fn send_clipboard_focus(&mut self) {
         let active = self.hosts[self.active].id;
         if self.slots.clipboard_host != Some(active) {
             for index in 0..self.hosts.len() {
@@ -1744,6 +1763,10 @@ impl Workspace {
             self.send(self.active, HostCommand::ClipboardFocus(true));
             self.slots.clipboard_host = Some(active);
         }
+    }
+
+    pub(super) fn send_slot_visibility(&mut self) {
+        self.send_clipboard_focus();
         for index in 0..self.hosts.len() {
             let host = &self.hosts[index];
             let list: Vec<_> = self
