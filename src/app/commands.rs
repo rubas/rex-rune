@@ -25,7 +25,7 @@ use rex_rune::{
         HostCommand, UNDO_CLOSE_DISCONNECTED, UNDO_CLOSE_MIN_API_REVISION, UNDO_CLOSE_REQUIRES_API,
     },
     fuzzy, layers,
-    settings::{PaneDensity, TabPosition, workspaces::MAX_WORKSPACES},
+    settings::{PaneDensity, TabPosition, interface::SidebarMode, workspaces::MAX_WORKSPACES},
 };
 use rune::Tx;
 use serde_json::{Value, json};
@@ -1206,6 +1206,17 @@ impl Workspace {
                 "client.sidebar.toggle",
             )
             .keywords("toggle sessions"),
+            Command::action(
+                "view.sidebar_mode",
+                G,
+                if self.settings.interface.sidebar_mode == SidebarMode::Focus {
+                    "Use minimal sidebar"
+                } else {
+                    "Use focus sidebar"
+                },
+                super::actions::SIDEBAR_MODE,
+            )
+            .keywords("focus minimal rail mode sessions"),
             Command::new(
                 "view.tab_position",
                 G,
