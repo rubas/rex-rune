@@ -391,7 +391,7 @@ fn focus_rail_groups_pinned_ready_and_working_without_heading_counts() {
 }
 
 #[test]
-fn focus_rail_gives_summary_full_width_and_zero_inline_host_text() {
+fn focus_rail_gives_title_and_summary_full_width_with_line3_machine_and_age() {
     let (mut ws, _rx) = focus_fixture();
     let p0 = pinned_row_key(&ws.settings.pinned_tabs[0]);
     let p1 = pinned_row_key(&ws.settings.pinned_tabs[1]);
@@ -411,6 +411,7 @@ fn focus_rail_gives_summary_full_width_and_zero_inline_host_text() {
 
     let base_row = rect(&rt, &format!("focus-row:{}", keys[0]));
     let expected_inner_w = base_row[2] - 12.;
+    let expected_title_w = expected_inner_w - 16. - 6.;
     assert!(
         expected_inner_w >= 210.,
         "expected full ~216pt inner width, got {expected_inner_w}"
@@ -422,6 +423,9 @@ fn focus_rail_gives_summary_full_width_and_zero_inline_host_text() {
         let line1_r = rect(&rt, &format!("focus-line1:{k}"));
         let title_r = rect(&rt, &format!("focus-title:{k}"));
         let sub_r = rect(&rt, &format!("focus-subtitle:{k}"));
+        let line3_r = rect(&rt, &format!("focus-line3:{k}"));
+        let machine_r = rect(&rt, &format!("focus-machine:{k}"));
+        let age_r = rect(&rt, &format!("focus-age:{k}"));
 
         assert_eq!((icon_r[2], icon_r[3]), (16., 16.), "{k} icon");
         assert_eq!(
@@ -430,15 +434,34 @@ fn focus_rail_gives_summary_full_width_and_zero_inline_host_text() {
             "{k} line1"
         );
         assert_eq!(
+            (title_r[0], title_r[2]),
+            (row_r[0] + 6. + 16. + 6., expected_title_w),
+            "{k} title must get full remaining line1 width"
+        );
+        assert_eq!(
             (sub_r[0], sub_r[2]),
             (row_r[0] + 6., expected_inner_w),
             "{k} summary must span full inner row width"
         );
+        assert_eq!(
+            (line3_r[0], line3_r[2], line3_r[3]),
+            (row_r[0] + 6., expected_inner_w, 15.),
+            "{k} line3 footer geometry"
+        );
         assert!(
-            sub_r[2] > title_r[2] + 24.,
-            "{k} summary ({}) must be wider than title-only slot ({})",
-            sub_r[2],
-            title_r[2]
+            line3_r[1] >= sub_r[1] + sub_r[3],
+            "{k} line3 ({}) must sit below summary ({} + {})",
+            line3_r[1],
+            sub_r[1],
+            sub_r[3]
+        );
+        assert_eq!(
+            machine_r[0], line3_r[0],
+            "{k} machine icon anchors line3 left"
+        );
+        assert!(
+            age_r[0] >= machine_r[0] + machine_r[2] && age_r[1] >= line3_r[1],
+            "{k} age ({age_r:?}) sits beside machine icon ({machine_r:?}) on line3"
         );
 
         // Pure title: zero inline host name words in line 1.
@@ -448,26 +471,11 @@ fn focus_rail_gives_summary_full_width_and_zero_inline_host_text() {
             "{title}"
         );
     }
-
-    // Remote rows carry the trailing machine glyph; local rows omit it without reserving blank space.
-    assert!(has(&rt, &format!("focus-machine:{p0}")));
-    assert!(!has(&rt, &format!("focus-machine:{p1}")));
-    assert!(has(&rt, "focus-machine:live:1:s:deploy"));
-    assert!(!has(&rt, "focus-machine:live:0:s:imap"));
-
-    let local_title = rect(&rt, "focus-title:live:0:s:imap");
-    let remote_title = rect(&rt, "focus-title:live:1:s:deploy");
-    assert!(
-        local_title[2] > remote_title[2] + 10.,
-        "local title ({}) should reclaim the remote-icon width ({})",
-        local_title[2],
-        remote_title[2]
-    );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]
-fn focus_rail_hover_reveals_pin_without_shifting_layout_or_changing_selection() {
+fn focus_rail_hover_reveals_pin_on_line3_without_shifting_layout_or_changing_selection() {
     let (mut ws, _rx) = focus_fixture();
     let p0 = pinned_row_key(&ws.settings.pinned_tabs[0]);
     let p1 = pinned_row_key(&ws.settings.pinned_tabs[1]);
@@ -483,6 +491,9 @@ fn focus_rail_hover_reveals_pin_without_shifting_layout_or_changing_selection() 
         rect(&rt, &format!("focus-icon:{key}")),
         rect(&rt, &format!("focus-title:{key}")),
         rect(&rt, &format!("focus-subtitle:{key}")),
+        rect(&rt, &format!("focus-line3:{key}")),
+        rect(&rt, &format!("focus-machine:{key}")),
+        rect(&rt, &format!("focus-age:{key}")),
     ];
 
     let row_r = rect(&rt, &format!("focus-row:{key}"));
@@ -490,16 +501,25 @@ fn focus_rail_hover_reveals_pin_without_shifting_layout_or_changing_selection() 
     settle(&mut rt);
 
     assert!(has(&rt, &format!("focus-pin:{key}")));
+    let line3_r = rect(&rt, &format!("focus-line3:{key}"));
+    let pin_r = rect(&rt, &format!("focus-pin:{key}"));
+    assert!(
+        pin_r[1] >= line3_r[1] && pin_r[0] > rect(&rt, &format!("focus-age:{key}"))[0],
+        "pin button ({pin_r:?}) sits at right end of line3 ({line3_r:?})"
+    );
     let after = [
         rect(&rt, &format!("focus-row:{key}")),
         rect(&rt, &format!("focus-line1:{key}")),
         rect(&rt, &format!("focus-icon:{key}")),
         rect(&rt, &format!("focus-title:{key}")),
         rect(&rt, &format!("focus-subtitle:{key}")),
+        rect(&rt, &format!("focus-line3:{key}")),
+        rect(&rt, &format!("focus-machine:{key}")),
+        rect(&rt, &format!("focus-age:{key}")),
     ];
     assert_eq!(
         before, after,
-        "hovering must not shift any row text or icon"
+        "hovering must not shift any row element or height"
     );
 
     // Clicking Pin preserves current active host/session/window while pinning.

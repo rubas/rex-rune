@@ -1,5 +1,5 @@
 //! Status-first Focus Rail for the docked sidebar: segmented Focus | Minimal toggle,
-//! inline filter, PINNED / READY / WORKING sections, and full-width text rows.
+//! inline filter, PINNED / READY / WORKING sections, and 3-line full-width rows.
 use super::{
     activity_list::short_elapsed,
     machine_icons, project_icons,
@@ -22,7 +22,8 @@ use std::{collections::HashSet, time::Instant};
 const ICON_SLOT: f32 = 16.;
 const PROJECT_TILE: f32 = 16.;
 const LINE1_GAP: f32 = 6.;
-const META_GAP: f32 = 4.;
+const LINE3_HEIGHT: f32 = 15.;
+const META_GAP: f32 = 5.;
 const TOGGLE_HEIGHT: f32 = 26.;
 const FILTER_HEIGHT: f32 = 30.;
 
@@ -551,11 +552,25 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     sections
 }
 
-fn is_remote_host(s: &Workspace, host: usize) -> bool {
-    s.settings
-        .hosts
-        .get(host)
-        .is_some_and(|cfg| HostLocality::from_endpoint(&cfg.endpoint) != HostLocality::Local)
+fn host_meta<'a>(s: &'a Workspace, item: &'a RailRow) -> (&'static rune::Icon, &'a str) {
+    if let Some(cfg) = item.host.and_then(|h| s.settings.hosts.get(h)) {
+        let fallback = if HostLocality::from_endpoint(&cfg.endpoint) != HostLocality::Local {
+            "server"
+        } else {
+            "monitor"
+        };
+        let icon = machine_icons::icon(Some(cfg.icon.as_deref().unwrap_or(fallback)));
+        return (icon, cfg.label.as_str());
+    }
+    if let Some(pin) = &item.pinned {
+        let fallback = if HostLocality::from_endpoint(&pin.endpoint) != HostLocality::Local {
+            "server"
+        } else {
+            "monitor"
+        };
+        return (machine_icons::icon(Some(fallback)), pin.endpoint.as_str());
+    }
+    (machine_icons::icon(Some("monitor")), "local")
 }
 
 fn section_heading(section: RailSection) -> El {
@@ -637,7 +652,7 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .max_lines(2)
         .help_when_truncated(item.title.clone());
 
-    let mut line1 = row()
+    let line1 = row()
         .key(format!("focus-line1:{row_key}"))
         .w_full()
         .center_y()
@@ -645,41 +660,27 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .child(icon)
         .child(title);
 
-    let remote_host = item.host.filter(|&h| is_remote_host(s, h));
-    let has_age = !item.age_text.is_empty();
-    if remote_host.is_some() || has_age {
-        // Reserve only the natural width of remote icon + age at rest, and fade it out on hover
-        // so swapping to the floating Pin/Unpin button never shifts the title or wraps differently.
-        let mut meta = row()
-            .key(format!("focus-meta:{row_key}"))
-            .center_y()
-            .gap(META_GAP);
-        if hovered {
-            meta = meta.opacity(0.).inert();
-        }
-        if let Some(host) = remote_host {
-            let cfg = &s.settings.hosts[host];
-            meta = meta.child(
-                glyph(
-                    machine_icons::icon(cfg.icon.as_deref()),
-                    12.,
-                    rgb(muted_on_rail()),
-                )
+    let (machine_icon, machine_label) = host_meta(s, &item);
+    let mut line3 = row()
+        .key(format!("focus-line3:{row_key}"))
+        .w_full()
+        .h(LINE3_HEIGHT)
+        .center_y()
+        .gap(META_GAP)
+        .child(
+            glyph(machine_icon, 12., rgb(muted_on_rail()))
                 .key(format!("focus-machine:{row_key}"))
-                .help(cfg.label.clone()),
-            );
-        }
-        if has_age {
-            meta = meta.child(
-                text(item.age_text.clone())
-                    .key(format!("focus-age:{row_key}"))
-                    .font(ui(10.5).features("'tnum' 1"))
-                    .color(rgb(muted_on_rail())),
-            );
-        }
-        line1 = line1.child(meta);
+                .help(machine_label.to_owned()),
+        );
+    if !item.age_text.is_empty() {
+        line3 = line3.child(
+            text(item.age_text.clone())
+                .key(format!("focus-age:{row_key}"))
+                .font(ui(10.5).features("'tnum' 1"))
+                .color(rgb(muted_on_rail())),
+        );
     }
-
+    line3 = line3.child(el().grow(1.));
     if hovered && (is_pinned || item.target.is_some()) {
         let pin_action = item.pinned.clone();
         let target_action = item.target.clone();
@@ -689,16 +690,14 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         } else {
             muted_on_rail()
         };
-        line1 = line1.child(
+        line3 = line3.child(
             el().key(format!("focus-pin:{row_key}"))
-                .pin(None, Some(-2.), Some(-2.), None)
                 .role("button")
                 .label(pin_label)
                 .help(pin_label)
-                .size(22., 20.)
+                .size(22., LINE3_HEIGHT)
                 .center()
-                .radius(6.)
-                .fill(rgb(palette().surface_rail))
+                .radius(4.5)
                 .hover(tint(0.10))
                 .press(tint(0.14))
                 .cursor(Cursor::Pointer)
@@ -715,7 +714,7 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
                     }
                     tx.blur();
                 })
-                .child(glyph(&PROJECT_PIN, 13., rgb(pin_tint))),
+                .child(glyph(&PROJECT_PIN, 12., rgb(pin_tint))),
         );
     }
 
@@ -768,7 +767,9 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         e = e.hover(tint(if item.connected { 0.06 } else { 0.05 }));
     }
 
-    e.child(line1).child(subtitle_el(&item.subtitle, &row_key))
+    e.child(line1)
+        .child(subtitle_el(&item.subtitle, &row_key))
+        .child(line3)
 }
 
 /// Build the scrollable Focus Rail section list (`PINNED`, `READY`, `WORKING`).
