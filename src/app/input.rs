@@ -637,10 +637,8 @@ pub(super) fn unnamed_chord(tx: &Tx) -> bool {
     held.hyper() || held.xkb_meta()
 }
 
-/// Take a key of an [`unnamed_chord`]: no shortcut matches it and no terminal gets it. Its
-/// repeats and release stay here too, even once the modifier is let go. A key whose press
-/// was forwarded before the modifier went down keeps its release (`on_key_up`).
-fn take_unnamed_chord(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
+/// Mark `ev`'s press identity consumed so held repeats and key-up never leak to the PTY.
+pub(super) fn consume_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) {
     if !tx.key_repeat() {
         let identity = Input {
             repeat: false,
@@ -649,6 +647,13 @@ fn take_unnamed_chord(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
         .identity();
         s.bindings.consumed.insert(identity, true);
     }
+}
+
+/// Take a key of an [`unnamed_chord`]: no shortcut matches it and no terminal gets it. Its
+/// repeats and release stay here too, even once the modifier is let go. A key whose press
+/// was forwarded before the modifier went down keeps its release (`on_key_up`).
+fn take_unnamed_chord(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
+    consume_key(s, ev, tx);
     true
 }
 

@@ -430,6 +430,7 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
         ("mod+shift+p", None, "client.palette.toggle"),
         ("mod+,", None, "client.settings"),
         ("mod+shift+b", None, "client.sidebar.toggle"),
+        ("mod+alt+b", None, "client.sidebar.mode"),
         ("mod+alt+shift+t", None, "client.toolbar.toggle"),
         ("mod+shift+n", None, "session.new"),
         ("mod+shift+t", Some("cmd+t"), "client.tab.new"),
@@ -981,7 +982,7 @@ mod tests {
         let layer = defaults_on(false);
         assert_eq!(layer.name, "linux");
         assert!(layer.removals.is_empty());
-        assert_eq!(layer.bindings.len(), 56);
+        assert_eq!(layer.bindings.len(), 57);
         // The terminal font size actions have no default: Ctrl Alt + / - / 0 belong to the
         // program in the terminal until the user binds them.
         assert!(
@@ -995,6 +996,7 @@ mod tests {
             assert!(binding.source.is_none() && binding.mode.is_none());
         }
         for (key, action) in [
+            ("ctrl+alt+b", "client.sidebar.mode"),
             ("ctrl+tab", "client.tab.next_global"),
             ("ctrl+shift+tab", "client.tab.previous_global"),
             ("ctrl+shift+j", "client.answer_stack.toggle"),

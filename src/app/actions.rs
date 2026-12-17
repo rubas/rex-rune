@@ -22,6 +22,7 @@ pub const DOWNLOAD: &str = "pane.download";
 /// Goes to a row the list by state numbers; its keys do nothing elsewhere.
 pub const GOTO_TERMINAL: &str = "client.terminal.goto";
 pub const FULL_SCREEN: &str = "client.full_screen.toggle";
+pub const SIDEBAR_MODE: &str = "client.sidebar.mode";
 pub const UNDO_CLOSE: &str = "client.undo_close";
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,7 @@ enum Handler {
     Settings,
     Shortcuts,
     Sidebar,
+    SidebarMode,
     FullScreen,
     Close,
     UndoClose,
@@ -146,6 +148,7 @@ specs! {
     "client.settings" => Settings,
     super::recorder::EDIT => Shortcuts,
     "client.sidebar.toggle" => Sidebar,
+    SIDEBAR_MODE => SidebarMode,
     FULL_SCREEN => FullScreen,
     "client.close" => Close,
     SEARCH => Search,
@@ -373,7 +376,7 @@ impl Spec {
             | PaneActions | Shortcuts | Ports | Projects | ProgramResume => {
                 Remote::Never("Only the person at this computer can open dialogs and popups.")
             }
-            ZoomIn | ZoomOut | ZoomReset => Remote::Never(
+            SidebarMode | ZoomIn | ZoomOut | ZoomReset => Remote::Never(
                 "Only the person at this computer can change saved interface preferences.",
             ),
             NextGlobal | PreviousGlobal | NextWaiting | Back | Forward | GotoTerminal => {
@@ -552,6 +555,7 @@ impl Spec {
             Handler::Settings => "Settings",
             Handler::Shortcuts => "Change shortcuts",
             Handler::Sidebar => "Toggle sidebar",
+            Handler::SidebarMode => "Switch sidebar mode",
             Handler::FullScreen => "Toggle full screen",
             Handler::Close => "Close pane or tab",
             Handler::Search => "Search terminal",
@@ -659,6 +663,7 @@ impl Spec {
             | Handler::PairDevice
             | Handler::StopServer
             | Handler::Sidebar
+            | Handler::SidebarMode
             | Handler::FullScreen
             | Handler::ZoomIn
             | Handler::ZoomOut
@@ -959,6 +964,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::Settings => s.perform(Intent::Settings, tx),
         Handler::Shortcuts => s.open_shortcuts(tx),
         Handler::Sidebar => s.perform(Intent::Sidebar, tx),
+        Handler::SidebarMode => s.toggle_sidebar_mode(),
         Handler::PaneHeaders => s.toggle_pane_headers(),
         Handler::Toolbar => s.toggle_toolbar(),
         Handler::FullScreen => tx.toggle_full_screen(),

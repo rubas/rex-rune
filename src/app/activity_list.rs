@@ -226,7 +226,7 @@ impl Workspace {
     /// rows show no ages; the find field's do, and redraw with the Activity list's. Returns a
     /// redraw and the delay to the next one.
     pub(super) fn poll_terminal_list(&mut self, now: Instant) -> (bool, Option<Duration>) {
-        if !self.by_state() {
+        if !self.by_state() && !self.focus_rail_active() {
             self.running_hold_ends = None;
             return (false, None);
         }
@@ -250,25 +250,41 @@ impl Workspace {
     /// find field opens. Returns a redraw and its next wake delay. No activity tracking,
     /// selection reveal, host command or scroll command belongs on this path.
     pub(super) fn refresh_activity_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
-        let slot = if let Some(panel) = self
+        let tick = |slot: &mut Option<Instant>| {
+            let deadline = slot.get_or_insert(now + Duration::from_secs(60));
+            let changed = now >= *deadline;
+            if changed {
+                *deadline = now + Duration::from_secs(60);
+            }
+            (changed, deadline.saturating_duration_since(now))
+        };
+        let panel_tick = self
             .panel
             .as_mut()
             .filter(|p| matches!(p.kind, PanelKind::Activity | PanelKind::Terminals))
-        {
-            &mut panel.activity_refresh
-        } else if self.panel.is_none()
+            .map(|panel| tick(&mut panel.activity_refresh));
+        let rail_tick = if self.focus_rail_active() {
+            Some(tick(&mut self.focus_rail_refresh))
+        } else {
+            self.focus_rail_refresh = None;
+            None
+        };
+        let overlay_tick = if self.panel.is_none()
             && let Some(overlay) = self.overlay.as_mut()
         {
-            &mut overlay.activity_refresh
+            Some(tick(&mut overlay.activity_refresh))
         } else {
-            return (false, None);
+            None
         };
-        let deadline = slot.get_or_insert(now + Duration::from_secs(60));
-        let changed = now >= *deadline;
-        if changed {
-            *deadline = now + Duration::from_secs(60);
-        }
-        (changed, Some(deadline.saturating_duration_since(now)))
+        [panel_tick, rail_tick, overlay_tick]
+            .into_iter()
+            .flatten()
+            .fold((false, None), |(changed, min_delay), (c, d)| {
+                (
+                    changed || c,
+                    Some(min_delay.map_or(d, |cur: Duration| cur.min(d))),
+                )
+            })
     }
 
     pub fn show_activity(&mut self) {
