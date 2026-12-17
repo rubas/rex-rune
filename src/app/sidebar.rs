@@ -13,7 +13,10 @@ use super::{
     widgets::{SESSION_TILE, chrome_button, chrome_button_in, glyph, program_tile},
     workspace::Workspace,
 };
-use rex_rune::{connection::HostCommand, settings::HostFilter};
+use rex_rune::{
+    connection::HostCommand,
+    settings::{HostFilter, interface::SidebarMode},
+};
 use rune::{
     Cursor, Cx, Edge, El, GrowthSpec, PointerButton, ScrollPos, ScrollSpec, SpringPair, Transition,
     Tx, col, el, row, text,
@@ -927,16 +930,22 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     if s.by_state() {
         return by_state(s, cx);
     }
-    let mut list = col().key("sidebar-content").px(8.);
-    if s.multi_server_enabled() {
-        list = list.child(workspaces_group(s));
-    }
-    let (mut list, hidden) = sessions(s, list);
-    let total = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
-    if hidden > 0 {
-        list = list.child(hidden_hosts_note(s, hidden).mb(GROUP_GAP));
-    }
+    let focus = s.settings.interface.sidebar_mode == SidebarMode::Focus;
     let width = width(s);
+    let total: usize = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
+    let list = if focus {
+        super::focus_rail::list(s, std::time::Instant::now())
+    } else {
+        let mut list = col().key("sidebar-content").px(8.);
+        if s.multi_server_enabled() {
+            list = list.child(workspaces_group(s));
+        }
+        let (mut list, hidden) = sessions(s, list);
+        if hidden > 0 {
+            list = list.child(hidden_hosts_note(s, hidden).mb(GROUP_GAP));
+        }
+        list
+    };
     let [inner, viewport] = cx.layout_size("sidebar-list").unwrap_or_default();
     // Measure without the overflow hint so it can disappear when the list shrinks.
     let overflow = cx
@@ -953,9 +962,11 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         })
         .scroll_edge_fade(12.)
         .child(list);
-    scroller = s
-        .rearrange
-        .measure_rail(scroller, super::drag::Rail::Sidebar);
+    if !focus {
+        scroller = s
+            .rearrange
+            .measure_rail(scroller, super::drag::Rail::Sidebar);
+    }
     if overflow {
         scroller = scroller.on_scroll_offset(fx.watch(inner, viewport, |offset, max| {
             if offset < max - 1. {
@@ -971,9 +982,11 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .child(fx.thumb_el().key("sidebar-thumb").inert())
             .child(fx.hint_with_ink(muted_on_rail()).mt(8.));
     }
-    // One host keeps the quiet single-host default: no filter button, no filter. With more
-    // than one, the search chip and the filter button share the header.
-    let find = if s.hosts.len() > 1 {
+    let find = if focus {
+        super::focus_rail::filter_field(s)
+    } else if s.hosts.len() > 1 {
+        // One host keeps the quiet single-host default: no filter button, no filter. With more
+        // than one, the search chip and the filter button share the header.
         let room = (width - 16.).max(0.);
         row()
             .mx(8.)
@@ -989,21 +1002,17 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     } else {
         session_search(s, (width - 16.).max(0.)).mx(8.)
     };
+    let toggle_w = (width - 16. - 6. - 28.).max(80.);
     let mut panel = panel()
         .pt(8.)
         .gap(8.)
         .child(
             row()
                 .h(30.)
-                .pl(14.)
-                .pr(8.)
+                .px(8.)
+                .gap(6.)
                 .center_y()
-                .child(
-                    text("Sessions")
-                        .font(strong(13.))
-                        .color(rgb(ink()))
-                        .grow(1.),
-                )
+                .child(super::focus_rail::mode_toggle(s, toggle_w))
                 .child(chrome_button(
                     "new-session",
                     &PLUS,
@@ -1013,45 +1022,46 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 )),
         )
         .child(find);
-    panel = panel.child(area).child(
-        row()
-            .key("sidebar-footer")
-            .h(38.)
-            .child(
-                el().pin(Some(0.), Some(0.), Some(0.), None)
-                    .h(1.)
-                    .fill(border_subtle())
-                    .inert(),
-            )
-            .px(8.)
-            .center_y()
-            .justify_between()
-            .child(
-                row()
-                    .key("add-host")
-                    .role("button")
-                    .label("Add host")
-                    .h(28.)
-                    .px(8.)
-                    .gap(6.)
-                    .center_y()
-                    .radius(8.)
-                    .hover(tint(0.06))
-                    .cursor(Cursor::Pointer)
-                    .preserve_focus_on_press(true)
-                    .tab_index(-1)
-                    .on_press(|s: &mut Workspace, tx: &mut Tx| s.perform(Intent::AddHost, tx))
-                    .child(glyph(&PLUS, 14., rgb(muted_on_rail())))
-                    .child(text("Add host").font(ui(12.)).color(rgb(muted_on_rail()))),
-            )
-            .child(
-                text(count_words(total, "session"))
-                    .key("sidebar-session-count")
-                    .font(ui(11.))
-                    .color(rgb(muted_on_rail()))
-                    .pr(6.),
-            ),
-    );
+    let mut footer = row()
+        .key("sidebar-footer")
+        .h(38.)
+        .child(
+            el().pin(Some(0.), Some(0.), Some(0.), None)
+                .h(1.)
+                .fill(border_subtle())
+                .inert(),
+        )
+        .px(8.)
+        .center_y()
+        .justify_between()
+        .child(
+            row()
+                .key("add-host")
+                .role("button")
+                .label("Add host")
+                .h(28.)
+                .px(8.)
+                .gap(6.)
+                .center_y()
+                .radius(8.)
+                .hover(tint(0.06))
+                .cursor(Cursor::Pointer)
+                .preserve_focus_on_press(true)
+                .tab_index(-1)
+                .on_press(|s: &mut Workspace, tx: &mut Tx| s.perform(Intent::AddHost, tx))
+                .child(glyph(&PLUS, 14., rgb(muted_on_rail())))
+                .child(text("Add host").font(ui(12.)).color(rgb(muted_on_rail()))),
+        );
+    if !focus {
+        footer = footer.child(
+            text(count_words(total, "session"))
+                .key("sidebar-session-count")
+                .font(ui(11.))
+                .color(rgb(muted_on_rail()))
+                .pr(6.),
+        );
+    }
+    panel = panel.child(area).child(footer);
     frame(s, panel)
 }
 

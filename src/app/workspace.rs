@@ -269,6 +269,12 @@ pub struct Workspace {
     pub show_terminal_keys: bool,
     /// Only the helper under the pointer mounts a close button.
     pub hovered_helper: Option<(HostId, String)>,
+    /// Only the Focus Rail row under the pointer swaps its age for a Pin/Unpin button.
+    pub hovered_rail_row: Option<String>,
+    /// Inline filter text in the Focus Rail.
+    pub focus_rail_filter: TextEdit,
+    /// Next 60s elapsed-age refresh deadline while the Focus Rail is visible.
+    pub focus_rail_refresh: Option<std::time::Instant>,
     /// The agents whose helpers the person listed under them in the list by state.
     pub helpers_open: std::collections::HashSet<(HostId, String)>,
     /// Tabs this client moved to another session, with the session they left, until another
@@ -310,6 +316,8 @@ pub struct Workspace {
     pub downloads: super::downloads::Downloads,
     /// Arrival-ordered `rex.ui` prompt queue and modal drafts (kept outside `Panel`).
     pub prompts: super::prompts::PromptStore,
+    /// Live interactive terminal overlay (Answer Stack / Quick Preview), outside `Panel`.
+    pub overlay: Option<super::overlay::TerminalOverlay>,
 }
 
 /// Each horizontal strip owns its measurements and scroll position. Compare
@@ -555,6 +563,9 @@ impl Workspace {
             screen_terminal: None,
             show_terminal_keys: false,
             hovered_helper: None,
+            hovered_rail_row: None,
+            focus_rail_filter: TextEdit::new(""),
+            focus_rail_refresh: None,
             helpers_open: Default::default(),
             moving_tabs: HashMap::new(),
             activity_epochs: HashMap::new(),
@@ -583,6 +594,7 @@ impl Workspace {
             restart: Default::default(),
             downloads: Default::default(),
             prompts: Default::default(),
+            overlay: None,
         };
         // A window that opens with its default buttons has no change of theirs to reveal a
         // tab for.
@@ -860,8 +872,14 @@ impl Workspace {
         self.hosts.iter().position(|h| h.id == id)
     }
 
-    /// The key of `block`'s terminal on the active host.
+    /// The key of `block`'s terminal on the active host (or active overlay's host).
     pub fn term_key(&self, block: &str) -> (HostId, String) {
+        if self.panel.is_none()
+            && let Some((host_id, overlay_block)) = self.overlay_focused_block()
+            && overlay_block == block
+        {
+            return (host_id, block.to_owned());
+        }
         (self.hosts[self.active].id, block.to_owned())
     }
 
@@ -1180,6 +1198,7 @@ impl Workspace {
         if changed_session && self.hosts[index].model.selected.is_some() {
             self.save();
         }
+        self.sync_overlay(tx);
         self.follow_screen(tx);
         self.claim_visible();
         let cell = self.metrics().cell;
@@ -1781,19 +1800,29 @@ impl Workspace {
     }
 
     pub fn focused_block(&self) -> Option<String> {
+        if self.panel.is_none()
+            && let Some((_, block)) = self.overlay_focused_block()
+        {
+            return Some(block);
+        }
         self.model().focused().map(str::to_owned)
     }
 
     pub fn focused_key(&self) -> Option<(HostId, String)> {
+        if self.panel.is_none()
+            && let Some(key) = self.overlay_focused_block()
+        {
+            return Some(key);
+        }
         Some(self.term_key(self.model().focused()?))
     }
 
     pub fn active_terminal(&self) -> Option<&Term> {
-        self.terminals.get(&self.term_key(&self.focused_block()?))
+        self.terminals.get(&self.focused_key()?)
     }
 
     pub fn active_terminal_mut(&mut self) -> Option<&mut Term> {
-        let key = self.term_key(&self.focused_block()?);
+        let key = self.focused_key()?;
         self.terminals.get_mut(&key)
     }
 
@@ -2174,6 +2203,43 @@ impl Workspace {
         }
         self.sidebar.toggle();
         self.save();
+    }
+
+    /// Whether the docked Focus Rail is currently visible.
+    pub fn focus_rail_active(&self) -> bool {
+        self.sidebar.is_open()
+            && !self.by_state()
+            && self.settings.interface.sidebar_mode
+                == rex_rune::settings::interface::SidebarMode::Focus
+    }
+
+    /// Switch the docked sidebar between Focus and Minimal modes and persist.
+    pub fn set_sidebar_mode(&mut self, mode: rex_rune::settings::interface::SidebarMode) {
+        self.clear_focus_history_walk();
+        self.cancel_rearrange();
+        self.settings.interface.sidebar_mode = mode;
+        if mode == rex_rune::settings::interface::SidebarMode::Focus {
+            self.sidebar.set_open(true);
+            if self.by_state() {
+                self.settings
+                    .set_tab_position(rex_rune::settings::TabPosition::Sidebar);
+            }
+        }
+        self.save();
+    }
+
+    /// Flip between Focus and Minimal sidebar modes and ensure the sidebar is open.
+    pub fn toggle_sidebar_mode(&mut self) {
+        let next = if self.by_state()
+            || self.settings.interface.sidebar_mode
+                == rex_rune::settings::interface::SidebarMode::Minimal
+        {
+            rex_rune::settings::interface::SidebarMode::Focus
+        } else {
+            rex_rune::settings::interface::SidebarMode::Minimal
+        };
+        self.sidebar.set_open(true);
+        self.set_sidebar_mode(next);
     }
 
     pub fn perform(&mut self, action: Intent, tx: &mut Tx) {

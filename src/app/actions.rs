@@ -22,6 +22,7 @@ pub const DOWNLOAD: &str = "pane.download";
 /// Goes to a row the list by state numbers; its keys do nothing elsewhere.
 pub const GOTO_TERMINAL: &str = "client.terminal.goto";
 pub const FULL_SCREEN: &str = "client.full_screen.toggle";
+pub const SIDEBAR_MODE: &str = "client.sidebar.mode";
 pub const UNDO_CLOSE: &str = "client.undo_close";
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,7 @@ enum Handler {
     Settings,
     Shortcuts,
     Sidebar,
+    SidebarMode,
     FullScreen,
     Close,
     UndoClose,
@@ -56,6 +58,11 @@ enum Handler {
     NextGlobal,
     PreviousGlobal,
     NextWaiting,
+    AnswerStackToggle,
+    AnswerStackNext,
+    AnswerStackPrev,
+    AnswerStackJump,
+    QuickPreviewToggle,
     Back,
     Forward,
     FocusHistoryReverse,
@@ -144,6 +151,7 @@ specs! {
     "client.settings" => Settings,
     super::recorder::EDIT => Shortcuts,
     "client.sidebar.toggle" => Sidebar,
+    SIDEBAR_MODE => SidebarMode,
     FULL_SCREEN => FullScreen,
     "client.close" => Close,
     SEARCH => Search,
@@ -153,6 +161,11 @@ specs! {
     NEXT_GLOBAL => NextGlobal,
     PREVIOUS_GLOBAL => PreviousGlobal,
     NEXT_WAITING => NextWaiting,
+    super::overlay::ANSWER_STACK_TOGGLE => AnswerStackToggle,
+    super::overlay::ANSWER_STACK_NEXT => AnswerStackNext,
+    super::overlay::ANSWER_STACK_PREV => AnswerStackPrev,
+    super::overlay::ANSWER_STACK_JUMP => AnswerStackJump,
+    super::overlay::QUICK_PREVIEW_TOGGLE => QuickPreviewToggle,
     HISTORY_BACK => Back,
     HISTORY_FORWARD => Forward,
     FOCUS_HISTORY_REVERSE => FocusHistoryReverse,
@@ -372,11 +385,15 @@ impl Spec {
             | PaneActions | Shortcuts | Ports | Projects | ProgramResume => {
                 Remote::Never("Only the person at this computer can open dialogs and popups.")
             }
-            ZoomIn | ZoomOut | ZoomReset => Remote::Never(
+            SidebarMode | ZoomIn | ZoomOut | ZoomReset => Remote::Never(
                 "Only the person at this computer can change saved interface preferences.",
             ),
             NextGlobal | PreviousGlobal | NextWaiting | Back | Forward | GotoTerminal => {
                 Remote::Never("Use rex do session.select on the target host instead.")
+            }
+            AnswerStackToggle | AnswerStackNext | AnswerStackPrev | AnswerStackJump
+            | QuickPreviewToggle => {
+                Remote::Never("Only the person at this computer can open or navigate overlays.")
             }
             FocusHistoryReverse => {
                 Remote::Never("Only the person at this computer can step through focus history.")
@@ -441,6 +458,11 @@ impl Spec {
                 | Handler::CloseSession
                 | Handler::UndoClose
                 | Handler::FocusHistoryReverse
+                | Handler::AnswerStackToggle
+                | Handler::AnswerStackNext
+                | Handler::AnswerStackPrev
+                | Handler::AnswerStackJump
+                | Handler::QuickPreviewToggle
                 | Handler::WorkspaceSplitRight
                 | Handler::WorkspaceSplitDown
                 | Handler::WorkspaceCloseSplit
@@ -483,7 +505,7 @@ impl Spec {
     pub fn global(&self) -> bool {
         matches!(
             self.handler,
-            Handler::ZoomIn | Handler::ZoomOut | Handler::ZoomReset
+            Handler::ZoomIn | Handler::ZoomOut | Handler::ZoomReset | Handler::AnswerStackToggle
         )
     }
 
@@ -527,6 +549,11 @@ impl Spec {
                     | Handler::NextGlobal
                     | Handler::PreviousGlobal
                     | Handler::NextWaiting
+                    | Handler::AnswerStackToggle
+                    | Handler::AnswerStackNext
+                    | Handler::AnswerStackPrev
+                    | Handler::AnswerStackJump
+                    | Handler::QuickPreviewToggle
                     | Handler::FindNext
                     | Handler::FindPrevious
                     | Handler::FocusNextPane
@@ -543,6 +570,7 @@ impl Spec {
             Handler::Settings => "Settings",
             Handler::Shortcuts => "Change shortcuts",
             Handler::Sidebar => "Toggle sidebar",
+            Handler::SidebarMode => "Switch sidebar mode",
             Handler::FullScreen => "Toggle full screen",
             Handler::Close => "Close pane or tab",
             Handler::Search => "Search terminal",
@@ -552,6 +580,11 @@ impl Spec {
             Handler::NextGlobal => "Next tab across hosts",
             Handler::PreviousGlobal => "Previous tab across hosts",
             Handler::NextWaiting => "Next waiting agent",
+            Handler::AnswerStackToggle => "Answer stack",
+            Handler::AnswerStackNext => "Next waiting card",
+            Handler::AnswerStackPrev => "Previous waiting card",
+            Handler::AnswerStackJump => "Jump to waiting card",
+            Handler::QuickPreviewToggle => "Quick preview",
             Handler::Back => "Back in history",
             Handler::Forward => "Forward in history",
             Handler::FocusHistoryReverse => "Previous focus",
@@ -648,6 +681,7 @@ impl Spec {
             | Handler::PairDevice
             | Handler::StopServer
             | Handler::Sidebar
+            | Handler::SidebarMode
             | Handler::FullScreen
             | Handler::ZoomIn
             | Handler::ZoomOut
@@ -681,6 +715,11 @@ impl Spec {
             | Handler::NextGlobal
             | Handler::PreviousGlobal
             | Handler::NextWaiting
+            | Handler::AnswerStackToggle
+            | Handler::AnswerStackNext
+            | Handler::AnswerStackPrev
+            | Handler::AnswerStackJump
+            | Handler::QuickPreviewToggle
             | Handler::Back
             | Handler::Forward
             | Handler::FocusHistoryReverse
@@ -800,6 +839,9 @@ impl Spec {
             Handler::GotoPinned | Handler::WorkspaceGoto => {
                 ("index", json!({"type":"integer","minimum":1,"maximum":9}))
             }
+            Handler::AnswerStackJump => {
+                ("index", json!({"type":"integer","minimum":1,"maximum":3}))
+            }
             Handler::SendKey => ("key", json!({"type":"string"})),
             Handler::OpenUrl => ("url", json!({"type":"string"})),
             Handler::MoveTab => (
@@ -832,6 +874,7 @@ impl Spec {
                         | Handler::GotoTab
                         | Handler::GotoTerminal
                         | Handler::GotoPinned
+                        | Handler::AnswerStackJump
                         | Handler::WorkspaceGoto
                         | Handler::SendKey
                         | Handler::MoveTab
@@ -895,6 +938,9 @@ impl Spec {
             Handler::GotoPinned | Handler::WorkspaceGoto => {
                 object.len() == 1 && args["index"].as_u64().is_some_and(|n| (1..=9).contains(&n))
             }
+            Handler::AnswerStackJump => {
+                object.len() == 1 && args["index"].as_u64().is_some_and(|n| (1..=3).contains(&n))
+            }
             Handler::MoveTab => {
                 object.len() == 1
                     && matches!(
@@ -950,6 +996,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::Settings => s.perform(Intent::Settings, tx),
         Handler::Shortcuts => s.open_shortcuts(tx),
         Handler::Sidebar => s.perform(Intent::Sidebar, tx),
+        Handler::SidebarMode => s.toggle_sidebar_mode(),
         Handler::PaneHeaders => s.toggle_pane_headers(),
         Handler::Toolbar => s.toggle_toolbar(),
         Handler::FullScreen => tx.toggle_full_screen(),
@@ -1003,6 +1050,11 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::NextGlobal => s.cycle_tab(1, tx),
         Handler::PreviousGlobal => s.cycle_tab(-1, tx),
         Handler::NextWaiting => s.next_waiting(tx),
+        Handler::AnswerStackToggle => s.toggle_answer_stack(tx),
+        Handler::AnswerStackNext => s.answer_stack_step(1),
+        Handler::AnswerStackPrev => s.answer_stack_step(-1),
+        Handler::AnswerStackJump => s.answer_stack_jump(args["index"].as_u64().unwrap() as usize),
+        Handler::QuickPreviewToggle => s.toggle_quick_preview(tx),
         Handler::Back => s.navigate_history(-1, tx),
         Handler::Forward => s.navigate_history(1, tx),
         Handler::FocusHistoryReverse => {
@@ -1072,7 +1124,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         }
         Handler::CopyMode => s.enter_copy_mode(tx),
         Handler::Copy => {
-            if s.yank_copy_mode_selection() {
+            if s.overlay.is_none() && s.yank_copy_mode_selection() {
                 return true;
             }
             if let Some(text) = s
@@ -1396,6 +1448,7 @@ pub fn binding_title(binding: &rexrs::api::client::Binding) -> String {
         }
         "client.tab.goto" => format!("Go to tab {}", args["index"]),
         GOTO_TERMINAL => format!("Go to terminal {}", args["index"]),
+        super::overlay::ANSWER_STACK_JUMP => format!("Jump to waiting card {}", args["index"]),
         "pane.send_key" => format!("{title} · {}", args["key"].as_str().unwrap_or_default()),
         _ => title.into(),
     }
@@ -1493,6 +1546,19 @@ pub fn diagnose_compatibility(map: &mut rex_rune::keymap::Resolved) {
             });
         }
     }
+}
+
+pub fn is_overlay_action(name: &str, answer_stack: bool) -> bool {
+    matches!(
+        name,
+        super::overlay::QUICK_PREVIEW_TOGGLE | "pane.copy" | "pane.paste"
+    ) || (answer_stack
+        && matches!(
+            name,
+            super::overlay::ANSWER_STACK_NEXT
+                | super::overlay::ANSWER_STACK_PREV
+                | super::overlay::ANSWER_STACK_JUMP
+        ))
 }
 
 #[cfg(test)]

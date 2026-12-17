@@ -38,6 +38,8 @@ mod find_tests;
 mod floating_tests;
 #[path = "focus_history_tests.rs"]
 mod focus_history_tests;
+#[path = "focus_rail_tests.rs"]
+mod focus_rail_tests;
 #[path = "font_settings_tests.rs"]
 mod font_settings_tests;
 #[path = "header_fading_tests.rs"]
@@ -60,6 +62,8 @@ mod navigation_tests;
 mod nerd_symbols_tests;
 #[path = "notification_tests.rs"]
 mod notification_tests;
+#[path = "overlay_tests.rs"]
+mod overlay_tests;
 #[path = "pane_ergonomics_tests.rs"]
 mod pane_ergonomics_tests;
 #[path = "pane_focus_tests.rs"]

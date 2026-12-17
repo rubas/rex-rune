@@ -2100,6 +2100,17 @@ mod tests {
         assert!(saved.interface.tab_numbers);
         assert_eq!(saved.interface.pane_padding_vertical, Some(12.));
 
+        let mut c = Settings::load(&path).unwrap();
+        let mut d = Settings::load(&path).unwrap();
+        c.interface.sidebar_mode = interface::SidebarMode::Focus;
+        c.save_merged(&path).unwrap();
+        d.interface.focus_follows_mouse = true;
+        d.save_merged(&path).unwrap();
+        let merged = Settings::load(&path).unwrap();
+        assert_eq!(merged.interface.sidebar_mode, interface::SidebarMode::Focus);
+        assert!(merged.interface.focus_follows_mouse);
+        assert!(merged.interface.tab_numbers);
+
         let mut disk = json!({"ssh": {"agent": "one"}, "kept": 1})
             .as_object()
             .cloned()

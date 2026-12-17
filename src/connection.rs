@@ -626,6 +626,8 @@ pub struct HostModel {
     pub ssh_problem: Option<crate::ssh::Problem>,
     pub visible: bool,
     pub visible_windows: Vec<VisibleWindow>,
+    /// Non-mirroring live overlay stream target (Answer Stack / Quick Preview).
+    pub overlay_window: Option<VisibleWindow>,
     /// The selection from before workspace slots took over this host, which mirror the
     /// foreground slot into `selected`. Some while `visible_windows` is in use.
     pub pre_split_selected: Option<Option<String>>,
@@ -948,25 +950,30 @@ impl HostModel {
     }
 
     fn visible_targets(&self) -> Vec<(&str, &session::Window)> {
-        if !self.visible {
-            return Vec::new();
-        }
-        if self.visible_windows.is_empty() {
-            return self
-                .selected
+        let mut targets = if !self.visible {
+            Vec::new()
+        } else if self.visible_windows.is_empty() {
+            self.selected
                 .as_deref()
                 .zip(self.window())
                 .into_iter()
-                .collect();
+                .collect()
+        } else {
+            self.visible_windows
+                .iter()
+                .filter_map(|target| {
+                    let session = target.session.as_str();
+                    self.window_in(session, target.window.as_deref())
+                        .map(|window| (session, window))
+                })
+                .collect()
+        };
+        if let Some(overlay) = &self.overlay_window
+            && let Some(window) = self.window_in(&overlay.session, overlay.window.as_deref())
+        {
+            targets.push((overlay.session.as_str(), window));
         }
-        self.visible_windows
-            .iter()
-            .filter_map(|target| {
-                let session = target.session.as_str();
-                self.window_in(session, target.window.as_deref())
-                    .map(|window| (session, window))
-            })
-            .collect()
+        targets
     }
 
     pub fn block_on_screen(&self, session: &str, block: &str) -> bool {
@@ -1212,6 +1219,8 @@ pub enum HostCommand {
     },
     Visibility(bool),
     VisibleWindows(Visible),
+    /// Stream a transient overlay window without touching `selected` or workspace slots.
+    OverlayWindow(Option<VisibleWindow>),
     /// False for a visible host whose slot does not have workspace focus.
     ClipboardFocus(bool),
     /// Take size ownership of these blocks, as the native Rex clients do when they attach or
@@ -2310,7 +2319,10 @@ fn reconcile(
     }
     let mut wanted: HashMap<String, (&str, _, u64)> = HashMap::new();
     for (session_id, window) in model.visible_targets() {
-        if !model.visible_windows.is_empty() && !state.attached.contains(session_id) {
+        let is_selected_single = model.visible
+            && model.visible_windows.is_empty()
+            && model.selected.as_deref() == Some(session_id);
+        if !is_selected_single && !state.attached.contains(session_id) {
             continue;
         }
         // Per-session `view.revision` counters are independent across sessions; use the
@@ -2453,15 +2465,7 @@ fn apply_visibility(
             state.attach_restored_selection = false;
         }
     });
-    state.slot_attach_failed.retain(|id| {
-        shared
-            .model
-            .lock()
-            .expect("host model")
-            .visible_windows
-            .iter()
-            .any(|w| &w.session == id)
-    });
+    retain_slot_attach_failed(shared, state);
     ports::reconcile_selected(shared, state);
     program_resume::reconcile_selected(shared, state);
     state.prune(&shared.model.lock().expect("host model"));
@@ -2528,6 +2532,36 @@ fn mirror_visible_foreground(m: &mut HostModel, state: &ControlState) {
 /// The next session a visible host shows but has not attached: a slot's, or after a
 /// reconnect while split, the one view's selection restored from before the split (the
 /// bootstrap attached no selection then). Hidden hosts attach nothing eagerly.
+fn retain_slot_attach_failed(shared: &Shared, state: &mut ControlState) {
+    let m = shared.model.lock().expect("host model");
+    state.slot_attach_failed.retain(|id| {
+        m.visible_windows.iter().any(|w| &w.session == id)
+            || m.overlay_window.as_ref().is_some_and(|w| &w.session == id)
+    });
+}
+
+fn apply_overlay_window(
+    target: Option<VisibleWindow>,
+    endpoint: &str,
+    shared: &Shared,
+    sender: &flume::Sender<HostCommand>,
+    workers: &mut HashMap<String, PaneWorker>,
+    state: &mut ControlState,
+) {
+    let had_overlay = shared
+        .model
+        .lock()
+        .expect("host model")
+        .overlay_window
+        .is_some();
+    shared.update(|m| {
+        m.overlay_window = target;
+    });
+    retain_slot_attach_failed(shared, state);
+    state.prune(&shared.model.lock().expect("host model"));
+    reconcile(endpoint, shared, sender, workers, state, had_overlay);
+}
+
 fn next_slot_attach(m: &HostModel, state: &ControlState) -> Option<String> {
     let wanted = |id: &&String| {
         !state.attached.contains(*id)
@@ -2540,11 +2574,19 @@ fn next_slot_attach(m: &HostModel, state: &ControlState) -> Option<String> {
             .as_ref()
             .filter(|_| m.visible && state.attach_restored_selection)
             .filter(wanted)
-            .cloned();
+            .cloned()
+            .or_else(|| {
+                m.overlay_window
+                    .as_ref()
+                    .map(|w| &w.session)
+                    .filter(wanted)
+                    .cloned()
+            });
     }
     m.visible_windows
         .iter()
         .map(|w| &w.session)
+        .chain(m.overlay_window.iter().map(|w| &w.session))
         .find(wanted)
         .cloned()
 }
@@ -2589,6 +2631,9 @@ fn remove_session(
         }
         if m.selected.as_deref() == Some(id) {
             m.selected = None;
+        }
+        if m.overlay_window.as_ref().is_some_and(|w| w.session == id) {
+            m.overlay_window = None;
         }
         m.attached.remove(id);
     });
@@ -3369,7 +3414,10 @@ async fn run_host(
                     if let Some(id) = next {
                         let (foreground, restored) = {
                             let m = shared.model.lock().expect("host model");
-                            (m.visible_windows.first().is_some_and(|w| w.session == id), m.visible_windows.is_empty())
+                            (
+                                m.visible_windows.first().is_some_and(|w| w.session == id),
+                                m.visible_windows.is_empty() && m.selected.as_deref() == Some(id.as_str()),
+                            )
                         };
                         if restored {
                             state.attach_restored_selection = false;
@@ -3662,6 +3710,22 @@ async fn run_host(
                                 m.clipboard_background = !focused;
                                 m.clipboard = None;
                             });
+                            continue;
+                        }
+                        if let HostCommand::OverlayWindow(target) = command {
+                            if exclusive || blocked_front {
+                                deferred_commands.push_back(HostCommand::OverlayWindow(target));
+                            } else {
+                                apply_overlay_window(
+                                    target,
+                                    &endpoint,
+                                    shared,
+                                    &sender,
+                                    &mut workers,
+                                    &mut state,
+                                );
+                                metadata_due = true;
+                            }
                             continue;
                         }
                         if matches!(command, HostCommand::Visibility(_) | HostCommand::VisibleWindows(_)) {
@@ -4196,6 +4260,7 @@ async fn run_host(
                 HostCommand::Navigate { id, .. } => reject_navigation(shared, id),
                 HostCommand::Visibility(visible) => shared.update(|m| store_visibility(m, selected_visibility(visible))),
                 HostCommand::VisibleWindows(visible) => shared.update(|m| store_visibility(m, visible)),
+                HostCommand::OverlayWindow(target) => shared.update(|m| m.overlay_window = target),
                 HostCommand::ClipboardFocus(focused) => shared.update(|m| {
                     m.clipboard_background = !focused;
                     m.clipboard = None;
@@ -5362,6 +5427,7 @@ async fn handle_command(
         | HostCommand::CheckEmptySession { .. }
         | HostCommand::Visibility(_)
         | HostCommand::VisibleWindows(_)
+        | HostCommand::OverlayWindow(_)
         | HostCommand::ClipboardFocus(_)
         | HostCommand::Action { .. }
         | HostCommand::Prompts(_)

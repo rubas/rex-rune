@@ -33,14 +33,18 @@ fn same(a: &PinnedTab, b: &PinnedTab) -> bool {
 }
 
 impl Workspace {
-    fn pin_host(&self, pin: &PinnedTab) -> Option<usize> {
+    pub(super) fn pin_host(&self, pin: &PinnedTab) -> Option<usize> {
         self.settings
             .hosts
             .iter()
             .position(|h| h.endpoint == pin.endpoint)
     }
 
-    fn pin_window<'a>(&'a self, host: usize, pin: &PinnedTab) -> Option<(&'a str, &'a Window)> {
+    pub(super) fn pin_window<'a>(
+        &'a self,
+        host: usize,
+        pin: &PinnedTab,
+    ) -> Option<(&'a str, &'a Window)> {
         let model = &self.hosts[host].model;
         // A transfer preserves the window ID. Prefer the saved session while it still
         // lists that tab; otherwise look through the other listed sessions' cached views.
@@ -92,6 +96,11 @@ impl Workspace {
         self.pin_index(host, session, window)
     }
 
+    /// Saved pins exposed to the Focus Rail regardless of the multi-server workspace gate.
+    pub(super) fn focus_rail_pins(&self) -> &[PinnedTab] {
+        &self.settings.pinned_tabs
+    }
+
     pub fn pin_label(&self, target: &TabTarget) -> &'static str {
         if self
             .pin_index(target.host, &target.session, &target.window)
@@ -103,10 +112,7 @@ impl Workspace {
         }
     }
 
-    pub fn toggle_pin(&mut self, target: &TabTarget) {
-        if !self.require_multi_server() {
-            return;
-        }
+    fn toggle_pin_unchecked(&mut self, target: &TabTarget) {
         if let Some(index) = self.pin_index(target.host, &target.session, &target.window) {
             self.settings.pinned_tabs.remove(index);
         } else {
@@ -132,16 +138,37 @@ impl Workspace {
         self.save();
     }
 
-    pub fn unpin(&mut self, pin: &PinnedTab) {
+    pub fn toggle_pin(&mut self, target: &TabTarget) {
         if !self.require_multi_server() {
             return;
         }
+        self.toggle_pin_unchecked(target);
+    }
+
+    /// Toggle pin state from the Focus Rail even while multi-server workspaces are off.
+    pub(super) fn toggle_pin_in_rail(&mut self, target: &TabTarget) {
+        self.toggle_pin_unchecked(target);
+    }
+
+    fn unpin_unchecked(&mut self, pin: &PinnedTab) {
         let size = self.settings.pinned_tabs.len();
         self.settings.pinned_tabs.retain(|p| !same(p, pin));
         if self.settings.pinned_tabs.len() != size {
             self.reveal_tab_again = true;
             self.save();
         }
+    }
+
+    pub fn unpin(&mut self, pin: &PinnedTab) {
+        if !self.require_multi_server() {
+            return;
+        }
+        self.unpin_unchecked(pin);
+    }
+
+    /// Unpin a saved pin from the Focus Rail even while multi-server workspaces are off.
+    pub(super) fn unpin_in_rail(&mut self, pin: &PinnedTab) {
+        self.unpin_unchecked(pin);
     }
 
     pub fn pin_presentation(&self, pin: &PinnedTab) -> (String, Option<&'static str>, bool) {
@@ -240,6 +267,15 @@ impl Workspace {
         if !self.require_multi_server() {
             return;
         }
+        self.goto_pin_unchecked(pin, tx);
+    }
+
+    /// Navigate to a saved pin from the Focus Rail even while multi-server workspaces are off.
+    pub(super) fn goto_pin_in_rail(&mut self, pin: &PinnedTab, tx: &mut Tx) {
+        self.goto_pin_unchecked(pin, tx);
+    }
+
+    fn goto_pin_unchecked(&mut self, pin: &PinnedTab, tx: &mut Tx) {
         self.pending_pin = None;
         if !self.settings.pinned_tabs.iter().any(|p| same(p, pin)) {
             return;
@@ -355,7 +391,7 @@ impl Workspace {
                 {
                     self.inform("That pinned tab closed; showing its session.");
                 } else {
-                    self.goto_pin(&pending.pin, tx);
+                    self.goto_pin_unchecked(&pending.pin, tx);
                 }
             }
         }

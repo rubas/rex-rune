@@ -38,6 +38,10 @@ const IDS: &[&str] = &[
     "tab.next_global",
     "tab.previous_global",
     "tab.next_waiting",
+    "answer_stack.toggle",
+    "answer_stack.next",
+    "answer_stack.prev",
+    "quick_preview.toggle",
     "focus_history.tab",
     "tab.highlight",
     "tab.mute",
@@ -110,6 +114,7 @@ const IDS: &[&str] = &[
     "host.stop_server",
     "host.remove",
     "view.sidebar",
+    "view.sidebar_mode",
     "view.tab_position",
     "view.tabs_by_state",
     "view.pane_density",
@@ -421,7 +426,7 @@ fn a_search_is_one_list_with_the_best_match_first() {
     search(&mut ws, "quit");
     assert_eq!(labels(&ws), ["Close app"]);
     search(&mut ws, "view");
-    assert_eq!(labels(&ws).len(), 15, "every View command");
+    assert_eq!(labels(&ws).len(), 17, "every View command + Quick preview");
     // A shortcut is found as typed, not by its letters.
     search(&mut ws, "ctrl shift d");
     // The exact D shortcut ranks ahead of the Down prefix.
@@ -793,6 +798,7 @@ fn hints_are_the_effective_bindings() {
         ("pane.prompt_next", "Ctrl Shift Down"),
         ("pane.close_focused", "Ctrl Shift W"),
         ("view.sidebar", "Ctrl Shift B"),
+        ("view.sidebar_mode", "Ctrl Alt B"),
         // The main block's keys, not the numpad's.
         ("view.zoom.in", "Ctrl Plus"),
         ("view.zoom.out", "Ctrl -"),
@@ -1189,6 +1195,11 @@ fn view_commands_name_the_change_they_make() {
     assert!(ws.settings.vertical_tabs && ws.sidebar.is_open());
     assert_eq!(label(&ws, "view.tab_position"), "Show tabs in toolbar");
     assert_eq!(label(&ws, "view.sidebar"), "Hide sidebar");
+    assert_eq!(label(&ws, "view.sidebar_mode"), "Use focus sidebar");
+    choose(&mut ws, "view.sidebar_mode");
+    assert_eq!(label(&ws, "view.sidebar_mode"), "Use minimal sidebar");
+    choose(&mut ws, "view.sidebar_mode");
+    assert_eq!(label(&ws, "view.sidebar_mode"), "Use focus sidebar");
     choose(&mut ws, "view.tab_position");
     assert!(!ws.settings.vertical_tabs);
     assert_eq!(label(&ws, "view.tabs_by_state"), "List tabs by state");

@@ -1,0 +1,624 @@
+//! Headless UI, alignment, pinning, filtering, shortcut, age-refresh, and rendered snapshot checks
+//! for the Focus | Minimal sidebar toggle and 4-column Focus Rail.
+use super::pane_verb_tests::{Camera, framed_terminal, rect};
+use super::tab_icon_tests::element;
+use super::*;
+use crate::app::{actions, focus_rail::pinned_row_key};
+use rex_rune::connection::{
+    activity::{BlockedKind, ProgramState, StatusRecord, time::Age},
+    titles::Place,
+};
+use rex_rune::settings::{PinnedTab, TabPosition, interface::SidebarMode};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+fn settle(rt: &mut Runtime<Workspace>) {
+    for _ in 0..45 {
+        rt.frame(1. / 60.);
+    }
+}
+
+fn focus_fixture() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
+    let mut ws = workspace_hosts(2);
+    ws.window_focused = true;
+    ws.settings.notifications.system_notifications = false;
+    ws.settings.hosts[0].label = "local".into();
+    ws.settings.hosts[0].endpoint = "unix:///run/user/1000/rex.sock".into();
+    ws.settings.hosts[1].label = "build-box".into();
+    ws.settings.hosts[1].endpoint = "ssh://dev@build-box".into();
+    ws.settings.hosts[1].icon = Some("server".into());
+
+    let receivers = (0..2).map(|h| capture_host(&mut ws, h)).collect();
+    let now = Instant::now();
+
+    struct TabSeed<'a> {
+        session: &'a str,
+        window: &'a str,
+        label: &'a str,
+        dir: &'a str,
+        state: ProgramState,
+        kind: Option<BlockedKind>,
+        msg: Option<&'a str>,
+        secs: u64,
+        unseen: bool,
+    }
+
+    let seed = |session, window, label, dir, state, kind, msg, secs, unseen| TabSeed {
+        session,
+        window,
+        label,
+        dir,
+        state,
+        kind,
+        msg,
+        secs,
+        unseen,
+    };
+
+    let host0_tabs = [
+        seed(
+            "s",
+            "billing",
+            "Billing webhook",
+            "~/work/billing",
+            ProgramState::Idle,
+            None,
+            None,
+            1080,
+            false,
+        ),
+        seed(
+            "s",
+            "imap",
+            "Mail parser fix",
+            "~/work/mail-parser",
+            ProgramState::Done,
+            None,
+            Some("All 42 mail parser tests green across MIME fixtures"),
+            180,
+            true,
+        ),
+        seed(
+            "other",
+            "booking",
+            "Booking flow",
+            "~/work/booking",
+            ProgramState::Done,
+            None,
+            None,
+            660,
+            false,
+        ),
+    ];
+
+    let host1_tabs = [
+        seed(
+            "s",
+            "rail",
+            "Focus Rail Slice 1",
+            "~/work/rex-rune",
+            ProgramState::Done,
+            None,
+            Some("Slice 1 ready for review"),
+            120,
+            true,
+        ),
+        seed(
+            "s",
+            "deploy",
+            "Deploy prod",
+            "~/work/deploy",
+            ProgramState::Blocked,
+            Some(BlockedKind::Permission),
+            Some("Approve rollout to prod-eu"),
+            60,
+            false,
+        ),
+        seed(
+            "s",
+            "uptime",
+            "Uptime checks",
+            "~/work/uptime",
+            ProgramState::Idle,
+            None,
+            None,
+            1440,
+            false,
+        ),
+        seed(
+            "other",
+            "clippy",
+            "Cargo clippy",
+            "~/work/rex-rune",
+            ProgramState::Working,
+            None,
+            Some("Checking all targets on build-box"),
+            20,
+            false,
+        ),
+    ];
+
+    let populate = |ws: &mut Workspace, host: usize, rows: &[TabSeed<'_>]| {
+        let mut by_session: std::collections::BTreeMap<&str, Vec<Value>> =
+            std::collections::BTreeMap::new();
+        for r in rows {
+            by_session.entry(r.session).or_default().push(json!({
+                "window_id": r.window,
+                "label": r.label,
+                "focused_block_id": r.window,
+                "layers": [{
+                    "kind": "tiled",
+                    "layout": {"block_id": r.window},
+                    "blocks": [{"block_id": r.window}],
+                }]
+            }));
+        }
+        let host_id = ws.hosts[host].id;
+        let m = &mut ws.hosts[host].model;
+        m.connected = true;
+        m.activity_reading = true;
+        m.sessions = by_session.keys().map(|sid| session(sid)).collect();
+        m.selected = Some("s".into());
+        for (sid, windows) in by_session {
+            let active = windows[0]["window_id"].as_str().unwrap();
+            m.views.insert(
+                sid.into(),
+                serde_json::from_value(json!({
+                    "session_id": sid,
+                    "revision": 1,
+                    "active_window_id": active,
+                    "windows": windows,
+                }))
+                .unwrap(),
+            );
+        }
+        for r in rows {
+            m.places.insert(
+                r.window.into(),
+                Place {
+                    cwd: Some(r.dir.into()),
+                    home: Some("~".into()),
+                    shell: None,
+                },
+            );
+            m.activity.insert(
+                r.window.into(),
+                [(
+                    String::new(),
+                    StatusRecord {
+                        state: r.state,
+                        kind: r.kind,
+                        app: Some("claude".into()),
+                        msg: r.msg.map(Into::into),
+                        age: Some(Age {
+                            observed: now,
+                            initial: Duration::from_secs(r.secs),
+                            reported: false,
+                        }),
+                        live: true,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            );
+            if r.unseen {
+                ws.unseen_done.insert((host_id, r.window.into()));
+            }
+        }
+    };
+
+    populate(&mut ws, 0, &host0_tabs);
+    populate(&mut ws, 1, &host1_tabs);
+
+    // Pin two tabs while multi_server_workspaces stays false.
+    ws.settings.pinned_tabs = vec![
+        PinnedTab {
+            endpoint: ws.settings.hosts[1].endpoint.clone(),
+            session: "s".into(),
+            window: "rail".into(),
+            label: "Focus Rail Slice 1".into(),
+        },
+        PinnedTab {
+            endpoint: ws.settings.hosts[0].endpoint.clone(),
+            session: "s".into(),
+            window: "billing".into(),
+            label: "Billing webhook".into(),
+        },
+    ];
+
+    ws.sidebar.set_open(true);
+    (ws, receivers)
+}
+
+#[test]
+fn focus_minimal_toggle_switches_and_persists_while_preserving_terminal_focus() {
+    let (mut ws, _rx) = tabbed_workspace("single");
+    ws.sidebar.set_open(true);
+    assert_eq!(ws.settings.interface.sidebar_mode, SidebarMode::Minimal);
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+
+    assert!(has(&rt, "sidebar-mode-toggle"));
+    assert!(has(&rt, "sidebar-mode-focus"));
+    assert!(has(&rt, "sidebar-mode-minimal"));
+    assert!(has(&rt, "session:0:s"));
+    assert!(has(&rt, "session-search"));
+    assert!(has(&rt, "sidebar-session-count"));
+    assert!(!has(&rt, "focus-rail-filter"));
+
+    click(&mut rt, "sidebar-mode-focus");
+    settle(&mut rt);
+
+    assert_eq!(rt.state.settings.interface.sidebar_mode, SidebarMode::Focus);
+    assert_eq!(
+        relaunch(&rt.state).settings.interface.sidebar_mode,
+        SidebarMode::Focus
+    );
+    assert!(has(&rt, "focus-rail-filter"));
+    assert!(!has(&rt, "session:0:s"));
+    assert!(!has(&rt, "sidebar-session-count"));
+    assert_eq!(focused(&rt), None);
+
+    click(&mut rt, "sidebar-mode-minimal");
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.settings.interface.sidebar_mode,
+        SidebarMode::Minimal
+    );
+    assert_eq!(
+        relaunch(&rt.state).settings.interface.sidebar_mode,
+        SidebarMode::Minimal
+    );
+    assert!(has(&rt, "session:0:s"));
+    assert!(!has(&rt, "focus-rail-filter"));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn sidebar_mode_shortcut_and_actions_toggle_and_leave_by_state() {
+    let (ws, _rx) = tabbed_workspace("single");
+    let spec = actions::find(actions::SIDEBAR_MODE).unwrap();
+    assert_eq!(spec.title(), "Switch sidebar mode");
+    assert!(matches!(spec.remote(), actions::Remote::Never(_)));
+
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    assert!(!rt.state.sidebar.is_open());
+
+    let ctrl_alt_b = KeyEvent {
+        key: Key::Text("b".into()),
+        mods: Mods {
+            ctrl: !rex_rune::keymap::command_key(),
+            logo: rex_rune::keymap::command_key(),
+            alt: true,
+            ..Mods::default()
+        },
+    };
+    rt.key(ctrl_alt_b.clone());
+    settle(&mut rt);
+    assert!(rt.state.sidebar.is_open());
+    assert_eq!(rt.state.settings.interface.sidebar_mode, SidebarMode::Focus);
+
+    rt.key(ctrl_alt_b.clone());
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.settings.interface.sidebar_mode,
+        SidebarMode::Minimal
+    );
+
+    // Triggering Ctrl+Alt+B while in TabPosition::ByState exits ByState into Focus Rail.
+    rt.update(|s, _| s.set_tab_position(TabPosition::ByState));
+    settle(&mut rt);
+    assert!(rt.state.by_state());
+    rt.key(ctrl_alt_b);
+    settle(&mut rt);
+    assert!(!rt.state.by_state());
+    assert!(rt.state.focus_rail_active());
+    assert!(has(&rt, "focus-rail-filter"));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn focus_rail_groups_pinned_ready_and_working_without_heading_counts() {
+    let (mut ws, _rx) = focus_fixture();
+    assert!(!ws.multi_server_enabled());
+    assert!(ws.shown_pins().is_empty(), "toolbar shown_pins stays gated");
+    let p0 = pinned_row_key(&ws.settings.pinned_tabs[0]);
+    let p1 = pinned_row_key(&ws.settings.pinned_tabs[1]);
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+
+    // Headings are quiet small-caps with zero counts.
+    assert_eq!(
+        element_text(&rt, "focus-section-heading:pinned"),
+        ["Pinned"]
+    );
+    assert_eq!(element_text(&rt, "focus-section-heading:ready"), ["Ready"]);
+    assert_eq!(
+        element_text(&rt, "focus-section-heading:working"),
+        ["Working"]
+    );
+    assert!(has(&rt, "focus-rail-working-divider"));
+
+    // Pinned rows show even with multi_server_enabled == false, and are not duplicated in Ready.
+    assert!(has(&rt, &format!("focus-row:{p0}")));
+    assert!(has(&rt, &format!("focus-row:{p1}")));
+    assert!(!has(&rt, "focus-row:live:1:s:rail"));
+    assert!(!has(&rt, "focus-row:live:0:s:billing"));
+
+    // Ready ordering: NeedsYou (deploy) before Done (imap, booking) before Idle (uptime).
+    let deploy_y = rect(&rt, "focus-row:live:1:s:deploy")[1];
+    let imap_y = rect(&rt, "focus-row:live:0:s:imap")[1];
+    let booking_y = rect(&rt, "focus-row:live:0:other:booking")[1];
+    let uptime_y = rect(&rt, "focus-row:live:1:s:uptime")[1];
+    let working_y = rect(&rt, "focus-row:live:1:other:clippy")[1];
+    assert!(deploy_y < imap_y);
+    assert!(imap_y < booking_y);
+    assert!(booking_y < uptime_y);
+    assert!(uptime_y < working_y);
+
+    // Done item uses Done inline prefix on line 2 without trailing middot.
+    let done_sub = element(&rt, "focus-subtitle:live:0:s:imap");
+    assert_eq!(
+        done_sub.text.as_deref(),
+        Some("Done  All 42 mail parser tests green across MIME fixtures")
+    );
+
+    // Clicking a non-active Ready/Working row opens Quick-Work Preview Modal without mutating selected.
+    let active_before = (rt.state.active, rt.state.model().selected.clone());
+    click(&mut rt, "focus-row:live:1:s:deploy");
+    settle(&mut rt);
+    assert!(rt.state.is_quick_preview_open());
+    assert_eq!(
+        (rt.state.active, rt.state.model().selected.clone()),
+        active_before
+    );
+
+    // Ctrl+Enter promotes the previewed row into the workspace and dismisses the modal.
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt);
+    assert!(!rt.state.is_quick_preview_open());
+    assert_eq!(rt.state.active, 1);
+    assert_eq!(rt.state.model().selected.as_deref(), Some("s"));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn focus_rail_enforces_strict_four_column_alignment_and_zero_inline_host_text() {
+    let (mut ws, _rx) = focus_fixture();
+    let p0 = pinned_row_key(&ws.settings.pinned_tabs[0]);
+    let p1 = pinned_row_key(&ws.settings.pinned_tabs[1]);
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+
+    let keys = [
+        p0.as_str(),
+        p1.as_str(),
+        "live:1:s:deploy",
+        "live:0:s:imap",
+        "live:0:other:booking",
+        "live:1:s:uptime",
+        "live:1:other:clippy",
+    ];
+
+    let base_c1 = rect(&rt, &format!("focus-col1:{}", keys[0]));
+    let base_c2 = rect(&rt, &format!("focus-col2:{}", keys[0]));
+    let base_c3 = rect(&rt, &format!("focus-col3:{}", keys[0]));
+    let base_c4 = rect(&rt, &format!("focus-col4:{}", keys[0]));
+    assert_eq!(base_c1[2], 20.);
+    assert_eq!(base_c3[2], 16.);
+    assert_eq!(base_c4[2], 32.);
+
+    for k in keys {
+        let c1 = rect(&rt, &format!("focus-col1:{k}"));
+        let c2 = rect(&rt, &format!("focus-col2:{k}"));
+        let c3 = rect(&rt, &format!("focus-col3:{k}"));
+        let c4 = rect(&rt, &format!("focus-col4:{k}"));
+        assert_eq!((c1[0], c1[2]), (base_c1[0], 20.), "{k} col1");
+        assert_eq!((c2[0], c2[2]), (base_c2[0], base_c2[2]), "{k} col2");
+        assert_eq!((c3[0], c3[2]), (base_c3[0], 16.), "{k} col3");
+        assert_eq!((c4[0], c4[2]), (base_c4[0], 32.), "{k} col4");
+
+        // Pure title: zero inline host name words in Col 2 line 1.
+        let title = element(&rt, &format!("focus-title:{k}")).text.unwrap();
+        assert!(
+            !title.contains("build-box") && !title.contains("local"),
+            "{title}"
+        );
+    }
+
+    // Remote hosts show machine icon in Col 3; local hosts keep Col 3 empty.
+    assert!(has(&rt, &format!("focus-machine:{p0}")));
+    assert!(!has(&rt, &format!("focus-machine:{p1}")));
+    assert!(has(&rt, "focus-machine:live:1:s:deploy"));
+    assert!(!has(&rt, "focus-machine:live:0:s:imap"));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn focus_rail_hover_reveals_pin_without_shifting_columns_or_changing_selection() {
+    let (mut ws, _rx) = focus_fixture();
+    let p0 = pinned_row_key(&ws.settings.pinned_tabs[0]);
+    let p1 = pinned_row_key(&ws.settings.pinned_tabs[1]);
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+
+    let key = "live:0:s:imap";
+    assert!(!has(&rt, &format!("focus-pin:{key}")));
+    let before = [
+        rect(&rt, &format!("focus-col1:{key}")),
+        rect(&rt, &format!("focus-col2:{key}")),
+        rect(&rt, &format!("focus-col3:{key}")),
+        rect(&rt, &format!("focus-col4:{key}")),
+    ];
+
+    let row_r = rect(&rt, &format!("focus-row:{key}"));
+    rt.pointer_move(row_r[0] + 10., row_r[1] + 10.);
+    settle(&mut rt);
+
+    assert!(has(&rt, &format!("focus-pin:{key}")));
+    let after = [
+        rect(&rt, &format!("focus-col1:{key}")),
+        rect(&rt, &format!("focus-col2:{key}")),
+        rect(&rt, &format!("focus-col3:{key}")),
+        rect(&rt, &format!("focus-col4:{key}")),
+    ];
+    assert_eq!(before, after, "hovering must not shift any column");
+
+    // Clicking Pin preserves current active host/session/window while pinning.
+    let active_before = (
+        rt.state.active,
+        rt.state.model().selected.clone(),
+        rt.state.model().active_window_id("s").map(str::to_owned),
+    );
+    let pins_before = rt.state.settings.pinned_tabs.len();
+    click(&mut rt, &format!("focus-pin:{key}"));
+    settle(&mut rt);
+    assert_eq!(rt.state.settings.pinned_tabs.len(), pins_before + 1);
+    let new_pin_key = pinned_row_key(rt.state.settings.pinned_tabs.last().unwrap());
+    assert!(has(&rt, &format!("focus-row:{new_pin_key}")));
+    assert!(!has(&rt, &format!("focus-row:{key}")));
+    assert!(
+        !rt.state.is_quick_preview_open(),
+        "pin button must not open Quick Preview"
+    );
+    assert_eq!(
+        (
+            rt.state.active,
+            rt.state.model().selected.clone(),
+            rt.state.model().active_window_id("s").map(str::to_owned),
+        ),
+        active_before,
+        "pinning must not navigate away from active tab"
+    );
+
+    // Unpinning pinned[0] preserves pinned[1]'s stable key and clears stale hover.
+    let p0_row = rect(&rt, &format!("focus-row:{p0}"));
+    rt.pointer_move(p0_row[0] + 10., p0_row[1] + 10.);
+    settle(&mut rt);
+    assert!(has(&rt, &format!("focus-pin:{p0}")));
+    click(&mut rt, &format!("focus-pin:{p0}"));
+    rt.pointer_move(600., 300.);
+    settle(&mut rt);
+    assert!(!has(&rt, &format!("focus-row:{p0}")));
+    assert!(has(&rt, &format!("focus-row:{p1}")));
+    assert!(!has(&rt, &format!("focus-pin:{p1}")));
+    assert!(rt.state.hovered_rail_row.is_none());
+    assert!(has(&rt, "focus-row:live:1:s:rail"));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn focus_rail_filter_consumes_keys_without_pty_leak_and_escape_clears_then_blurs() {
+    let (mut ws, _rx) = focus_fixture();
+    let (sender, sent) = flume::unbounded();
+    framed_terminal(&mut ws, "billing", &sender, b"$ ");
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+
+    click(&mut rt, "focus-rail-filter");
+    assert!(focused(&rt).is_some_and(|p| p.ends_with("/focus-rail-filter/value/input")));
+
+    for key in [Key::Up, Key::Down, Key::Tab] {
+        press(&mut rt, key);
+        assert!(focused(&rt).is_some_and(|p| p.ends_with("/focus-rail-filter/value/input")));
+    }
+
+    for ch in "mail".chars() {
+        press(&mut rt, Key::Text(ch.to_string()));
+    }
+    settle(&mut rt);
+
+    assert!(has(&rt, "focus-row:live:0:s:imap"));
+    assert!(!has(&rt, "focus-row:live:1:other:clippy"));
+    assert!(!has(&rt, "focus-section-heading:pinned"));
+    assert!(!has(&rt, "focus-section-heading:working"));
+
+    // First Escape clears filter text while staying in the field.
+    press(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert!(rt.state.focus_rail_filter.text.is_empty());
+    assert!(focused(&rt).is_some_and(|p| p.ends_with("/focus-rail-filter/value/input")));
+
+    // Enter navigates to first matching row and blurs back to terminal without sending Enter to PTY.
+    for ch in "deploy".chars() {
+        press(&mut rt, Key::Text(ch.to_string()));
+    }
+    settle(&mut rt);
+    press(&mut rt, Key::Enter);
+    settle(&mut rt);
+    assert_eq!(focused(&rt), None);
+    assert_eq!(rt.state.active, 1);
+
+    // Second Escape from empty filter returns focus cleanly without leaking Escape to PTY.
+    click(&mut rt, "focus-rail-filter");
+    press(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert_eq!(focused(&rt), None);
+
+    assert!(
+        sent_keys(&sent).is_empty(),
+        "Focus Rail filter must never leak Up/Down/Tab/Enter/Escape into the terminal PTY"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn focus_rail_minute_refresh_schedules_and_clears_when_inactive() {
+    let (mut ws, _rx) = focus_fixture();
+    let t0 = Instant::now();
+    assert_eq!(ws.refresh_activity_at(t0), (false, None));
+
+    ws.set_sidebar_mode(SidebarMode::Focus);
+    let (changed, delay) = ws.refresh_activity_at(t0);
+    assert!(!changed);
+    assert_eq!(delay, Some(Duration::from_secs(60)));
+
+    let (changed, delay) = ws.refresh_activity_at(t0 + Duration::from_secs(60));
+    assert!(changed);
+    assert_eq!(delay, Some(Duration::from_secs(60)));
+
+    ws.set_sidebar_mode(SidebarMode::Minimal);
+    assert_eq!(
+        ws.refresh_activity_at(t0 + Duration::from_secs(61)),
+        (false, None)
+    );
+    assert!(ws.focus_rail_refresh.is_none());
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+#[test]
+fn focus_rail_before_and_after_draw() {
+    let Some(mut camera) = Camera::new() else {
+        return;
+    };
+    let (mut ws, _rx) = focus_fixture();
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(
+        &mut ws,
+        "billing",
+        &sender,
+        b"$ cargo test --locked --all-features\r\nrunning 128 tests\r\ntest result: ok. 128 passed; 0 failed\r\n$ ",
+    );
+    ws.settings.interface.sidebar_mode = SidebarMode::Minimal;
+    let mut rt = crate::app::fonts::test_runtime(ws, view, (1024., 700.), Env::new(true, 2.));
+    rt.on_key = Some(crate::app::input::on_key);
+    settle(&mut rt);
+    camera.snap(&mut rt, "focus-rail-before-minimal");
+
+    click(&mut rt, "sidebar-mode-focus");
+    settle(&mut rt);
+    camera.snap(&mut rt, "focus-rail-after-focus");
+
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}

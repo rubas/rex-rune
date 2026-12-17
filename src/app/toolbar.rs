@@ -657,6 +657,20 @@ pub(super) fn activity_chip(s: &Workspace) -> Option<El> {
     let summary = s.activity_chip_shown()?;
     let label = summary.label();
     let color = rgb(chip_ink(summary.tone()));
+    let needs_you = summary.needs_you;
+    let help = if needs_you {
+        format!(
+            "{} · {}",
+            summary.breakdown(),
+            s.shortcut_help("Answer waiting", super::overlay::ANSWER_STACK_TOGGLE)
+        )
+    } else {
+        format!(
+            "{} · {}",
+            summary.breakdown(),
+            s.shortcut_help("Show activity", super::activity_list::ACTION)
+        )
+    };
     Some(chip_press(chip(
         row()
             .key("activity-chip")
@@ -667,13 +681,14 @@ pub(super) fn activity_chip(s: &Workspace) -> Option<El> {
             .gap(4.)
             .center_y()
             .hover(tint(0.08))
-            .help(format!(
-                "{} · {}",
-                summary.breakdown(),
-                s.shortcut_help("Show activity", super::activity_list::ACTION)
-            ))
-            // The list's first field takes focus, just as it does from Commands.
-            .on_press(|s: &mut Workspace| s.show_activity_elsewhere())
+            .help(help)
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+                if needs_you {
+                    s.open_answer_stack(tx);
+                } else {
+                    s.show_activity_elsewhere();
+                }
+            })
             .child(
                 glyph(summary.icon(), 12., color)
                     .key("activity-chip-icon")

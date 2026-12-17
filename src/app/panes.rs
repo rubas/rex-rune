@@ -701,6 +701,10 @@ fn pane_card(
                 .instant_changes()
                 .motion(STILL)
                 .on_layout_tx(move |s: &mut Workspace, r, tx| {
+                    if s.panel.is_none() && s.overlay_focused_block().as_ref() == Some(&k1) {
+                        tx.live_only();
+                        return;
+                    }
                     let cell = s.metrics().cell;
                     let Some(t) = s.terminals.get_mut(&k1) else {
                         return;
@@ -2088,7 +2092,7 @@ fn slot_area(
             rect,
             m,
             state,
-            is_focus && s.panel.is_none(),
+            is_focus && s.panel.is_none() && s.overlay.is_none(),
             card_bleed,
             pane_focus::fades(fading, cx, current, &placement.block),
             toasts,
