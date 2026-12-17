@@ -38,6 +38,17 @@ pub enum CloseConfirm {
     Always,
 }
 
+/// Whether the docked sidebar shows the status-first Focus Rail or the classic host tree.
+/// Unknown future values safely keep the classic minimal tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarMode {
+    Focus,
+    #[default]
+    #[serde(other)]
+    Minimal,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InterfaceConfig {
@@ -48,6 +59,9 @@ pub struct InterfaceConfig {
         deserialize_with = "hide_toolbar_buttons"
     )]
     pub hide_toolbar_buttons: bool,
+    /// Focus Rail vs classic host tree in the docked sidebar.
+    #[serde(skip_serializing_if = "SidebarMode::is_default")]
+    pub sidebar_mode: SidebarMode,
     /// When closing a tab, pane or session asks first.
     #[serde(skip_serializing_if = "CloseConfirm::is_default")]
     pub close_confirm: CloseConfirm,
@@ -82,6 +96,12 @@ fn hide_toolbar_buttons<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, 
     Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
 }
 
+impl SidebarMode {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl CloseConfirm {
     fn is_default(&self) -> bool {
         *self == Self::default()
@@ -93,6 +113,7 @@ impl Default for InterfaceConfig {
         Self {
             toolbar: ToolbarBehavior::default(),
             hide_toolbar_buttons: false,
+            sidebar_mode: SidebarMode::default(),
             close_confirm: CloseConfirm::default(),
             tabs_fill_available_space: false,
             tab_numbers: false,
@@ -485,6 +506,39 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(&settings).unwrap()["interface"]["toolbar"],
                 word
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_mode_defaults_unknown_partial_and_disk_roundtrip() {
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({"interface": {"sidebar_mode": "minimal"}}),
+            json!({"interface": {"sidebar_mode": "future_mode"}}),
+            json!({"interface": {"sidebar_mode": "Focus"}}),
+        ] {
+            let settings: Settings = serde_json::from_value(value).unwrap();
+            assert_eq!(settings.interface.sidebar_mode, SidebarMode::Minimal);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for (mode, serialized) in [
+            (SidebarMode::Focus, Some("focus")),
+            (SidebarMode::Minimal, None),
+        ] {
+            let mut settings = Settings::default();
+            settings.interface.sidebar_mode = mode;
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().interface, settings.interface);
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                disk["interface"]
+                    .get("sidebar_mode")
+                    .and_then(|v| v.as_str()),
+                serialized
             );
         }
     }

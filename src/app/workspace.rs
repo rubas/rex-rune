@@ -269,6 +269,12 @@ pub struct Workspace {
     pub show_terminal_keys: bool,
     /// Only the helper under the pointer mounts a close button.
     pub hovered_helper: Option<(HostId, String)>,
+    /// Only the Focus Rail row under the pointer swaps its age for a Pin/Unpin button.
+    pub hovered_rail_row: Option<String>,
+    /// Inline filter text in the Focus Rail.
+    pub focus_rail_filter: TextEdit,
+    /// Next 60s elapsed-age refresh deadline while the Focus Rail is visible.
+    pub focus_rail_refresh: Option<std::time::Instant>,
     /// The agents whose helpers the person listed under them in the list by state.
     pub helpers_open: std::collections::HashSet<(HostId, String)>,
     /// Tabs this client moved to another session, with the session they left, until another
@@ -555,6 +561,9 @@ impl Workspace {
             screen_terminal: None,
             show_terminal_keys: false,
             hovered_helper: None,
+            hovered_rail_row: None,
+            focus_rail_filter: TextEdit::new(""),
+            focus_rail_refresh: None,
             helpers_open: Default::default(),
             moving_tabs: HashMap::new(),
             activity_epochs: HashMap::new(),
@@ -2166,6 +2175,43 @@ impl Workspace {
         self.cancel_rearrange();
         self.sidebar.toggle();
         self.save();
+    }
+
+    /// Whether the docked Focus Rail is currently visible.
+    pub fn focus_rail_active(&self) -> bool {
+        self.sidebar.is_open()
+            && !self.by_state()
+            && self.settings.interface.sidebar_mode
+                == rex_rune::settings::interface::SidebarMode::Focus
+    }
+
+    /// Switch the docked sidebar between Focus and Minimal modes and persist.
+    pub fn set_sidebar_mode(&mut self, mode: rex_rune::settings::interface::SidebarMode) {
+        self.clear_focus_history_walk();
+        self.cancel_rearrange();
+        self.settings.interface.sidebar_mode = mode;
+        if mode == rex_rune::settings::interface::SidebarMode::Focus {
+            self.sidebar.set_open(true);
+            if self.by_state() {
+                self.settings
+                    .set_tab_position(rex_rune::settings::TabPosition::Sidebar);
+            }
+        }
+        self.save();
+    }
+
+    /// Flip between Focus and Minimal sidebar modes and ensure the sidebar is open.
+    pub fn toggle_sidebar_mode(&mut self) {
+        let next = if self.by_state()
+            || self.settings.interface.sidebar_mode
+                == rex_rune::settings::interface::SidebarMode::Minimal
+        {
+            rex_rune::settings::interface::SidebarMode::Focus
+        } else {
+            rex_rune::settings::interface::SidebarMode::Minimal
+        };
+        self.sidebar.set_open(true);
+        self.set_sidebar_mode(next);
     }
 
     pub fn perform(&mut self, action: Intent, tx: &mut Tx) {
