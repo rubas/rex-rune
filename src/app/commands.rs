@@ -1160,7 +1160,7 @@ impl Workspace {
                 COLLAPSE_OTHER_HOSTS,
             )
             // It folds the sidebar's list, so there is nothing to see with the sidebar closed.
-            .enabled(self.sidebar.is_open() && self.other_hosts_expanded())
+            .enabled(self.effective_sidebar_open() && self.other_hosts_expanded())
             .keywords("sessions sidebar fold"),
             Command::action(
                 "host.stop_server",
@@ -1198,7 +1198,7 @@ impl Workspace {
             Command::action(
                 "view.sidebar",
                 G,
-                if self.sidebar.is_open() {
+                if self.effective_sidebar_open() {
                     "Hide sidebar"
                 } else {
                     "Show sidebar"
@@ -1302,7 +1302,46 @@ impl Workspace {
                     super::slots::CLOSE_SPLIT,
                 )
                 .enabled(self.slots.in_workspace() && !self.slots.is_empty_canvas()),
+                Command::action(
+                    "view.workspace.tuck",
+                    G,
+                    "Tuck active slot",
+                    super::slots::TUCK,
+                )
+                .enabled(self.slots.in_workspace() && !self.slots.is_empty_canvas())
+                .keywords("hide ready collapse"),
             ]);
+            for dir in ["left", "right", "up", "down"] {
+                rows.push(
+                    Command::new(
+                        format!("view.workspace.swap.{dir}"),
+                        G,
+                        format!("Swap slot {dir}"),
+                        Intent::ClientAction(
+                            super::slots::SWAP_DIRECTION,
+                            serde_json::json!({"direction": dir}),
+                        ),
+                    )
+                    .enabled(self.slots.in_workspace() && self.slot_rects().len() > 1),
+                );
+            }
+            for cap in rex_rune::slots::AutoGridCap::ALL {
+                let n = cap.as_u8();
+                rows.push(
+                    Command::new(
+                        format!("view.workspace.grid_cap.{n}"),
+                        G,
+                        format!("Auto-grid: {n} {}", if n == 1 { "slot" } else { "slots" }),
+                        Intent::ClientAction(super::slots::GRID_CAP, serde_json::json!({"cap": n})),
+                    )
+                    .detail(if self.slots.auto_grid_cap() == Some(cap) {
+                        "Current"
+                    } else {
+                        ""
+                    })
+                    .keywords("auto grid layout"),
+                );
+            }
             use super::slots::workspaces as ws;
             let open = self.slots.in_workspace();
             rows.extend([

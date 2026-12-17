@@ -39,6 +39,9 @@ enum Handler {
     WorkspaceCloseSplit,
     WorkspaceSwapSlots,
     WorkspaceEqualizeSplits,
+    SlotSwapDirection,
+    SlotTuck,
+    SlotGridCap,
     PinTab,
     GotoPinned,
     WorkspaceNew,
@@ -193,6 +196,9 @@ specs! {
     super::slots::CLOSE_SPLIT => WorkspaceCloseSplit,
     super::slots::SWAP_SLOTS => WorkspaceSwapSlots,
     super::slots::EQUALIZE_SPLITS => WorkspaceEqualizeSplits,
+    super::slots::SWAP_DIRECTION => SlotSwapDirection,
+    super::slots::TUCK => SlotTuck,
+    super::slots::GRID_CAP => SlotGridCap,
     super::pinned_tabs::PIN => PinTab,
     super::pinned_tabs::GOTO => GotoPinned,
     super::slots::workspaces::NEW => WorkspaceNew,
@@ -330,7 +336,10 @@ impl Spec {
             | WorkspaceSplitDown
             | WorkspaceCloseSplit
             | WorkspaceSwapSlots
-            | WorkspaceEqualizeSplits => {
+            | WorkspaceEqualizeSplits
+            | SlotSwapDirection
+            | SlotTuck
+            | SlotGridCap => {
                 Remote::Never("Only the person at this computer can rearrange workspace splits.")
             }
             PinTab | GotoPinned => {
@@ -437,6 +446,9 @@ impl Spec {
                 | Handler::WorkspaceCloseSplit
                 | Handler::WorkspaceSwapSlots
                 | Handler::WorkspaceEqualizeSplits
+                | Handler::SlotSwapDirection
+                | Handler::SlotTuck
+                | Handler::SlotGridCap
                 | Handler::PinTab
                 | Handler::GotoPinned
                 | Handler::WorkspaceNew
@@ -456,6 +468,9 @@ impl Spec {
                 | Handler::WorkspaceCloseSplit
                 | Handler::WorkspaceSwapSlots
                 | Handler::WorkspaceEqualizeSplits
+                | Handler::SlotSwapDirection
+                | Handler::SlotTuck
+                | Handler::SlotGridCap
                 | Handler::PinTab
                 | Handler::GotoPinned
                 | Handler::WorkspaceNew
@@ -581,6 +596,9 @@ impl Spec {
             Handler::WorkspaceCloseSplit => "Close workspace split",
             Handler::WorkspaceSwapSlots => "Swap workspace slots",
             Handler::WorkspaceEqualizeSplits => "Equalize workspace splits",
+            Handler::SlotSwapDirection => "Swap slot",
+            Handler::SlotTuck => "Tuck active slot",
+            Handler::SlotGridCap => "Set auto-grid capacity",
             Handler::PinTab => "Pin or unpin tab",
             Handler::GotoPinned => "Go to pinned tab",
             Handler::WorkspaceNew => "New workspace",
@@ -640,6 +658,9 @@ impl Spec {
             | Handler::WorkspaceCloseSplit
             | Handler::WorkspaceSwapSlots
             | Handler::WorkspaceEqualizeSplits
+            | Handler::SlotSwapDirection
+            | Handler::SlotTuck
+            | Handler::SlotGridCap
             | Handler::PinTab
             | Handler::WorkspaceNew
             | Handler::WorkspaceRename
@@ -765,10 +786,11 @@ impl Spec {
                 "direction",
                 json!({"type":"string","enum":SplitWay::ALL.map(SplitWay::arg)}),
             ),
-            Handler::FocusPane => (
+            Handler::FocusPane | Handler::SlotSwapDirection => (
                 "direction",
                 json!({"type":"string","enum":["left","right","up","down"]}),
             ),
+            Handler::SlotGridCap => ("cap", json!({"type":"integer","enum":[1, 2, 4, 6]})),
             Handler::Scroll => (
                 "lines",
                 json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX}),
@@ -804,6 +826,8 @@ impl Spec {
                         | Handler::OpenUrl
                         | Handler::Split
                         | Handler::FocusPane
+                        | Handler::SlotSwapDirection
+                        | Handler::SlotGridCap
                         | Handler::Scroll
                         | Handler::GotoTab
                         | Handler::GotoTerminal
@@ -835,7 +859,7 @@ impl Spec {
             }
             Handler::Split => object.len() == 1 && split_way(args).is_some(),
             Handler::OpenUrl => object.len() == 1 && args["url"].is_string(),
-            Handler::FocusPane => {
+            Handler::FocusPane | Handler::SlotSwapDirection => {
                 object.len() == 1
                     && matches!(
                         args["direction"].as_str(),
@@ -859,6 +883,14 @@ impl Spec {
                     && args["index"]
                         .as_u64()
                         .is_some_and(|n| n > 0 && usize::try_from(n).is_ok())
+            }
+            Handler::SlotGridCap => {
+                object.len() == 1
+                    && args["cap"]
+                        .as_u64()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .and_then(rex_rune::slots::AutoGridCap::from_u8)
+                        .is_some()
             }
             Handler::GotoPinned | Handler::WorkspaceGoto => {
                 object.len() == 1 && args["index"].as_u64().is_some_and(|n| (1..=9).contains(&n))
@@ -930,6 +962,17 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::WorkspaceCloseSplit => s.close_workspace_split(s.slots.focused, tx),
         Handler::WorkspaceSwapSlots => s.swap_workspace_slots(s.slots.focused, tx),
         Handler::WorkspaceEqualizeSplits => s.equalize_workspace_splits(tx),
+        Handler::SlotSwapDirection => s.swap_slot_direction(args, tx),
+        Handler::SlotTuck => s.tuck_focused_slot(tx),
+        Handler::SlotGridCap => {
+            if let Some(cap) = args["cap"]
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .and_then(rex_rune::slots::AutoGridCap::from_u8)
+            {
+                s.set_auto_grid_cap(cap, tx);
+            }
+        }
         Handler::PinTab => {
             if let Some(target) = s.active_tab() {
                 s.toggle_pin(&target);
@@ -1330,6 +1373,14 @@ pub fn binding_title(binding: &rexrs::api::client::Binding) -> String {
         },
         "pane.split" => format!("Split {}", direction()),
         "pane.focus" => format!("Focus pane {}", direction()),
+        super::slots::SWAP_DIRECTION => format!("Swap slot {}", direction()),
+        super::slots::GRID_CAP => {
+            let cap = args["cap"].as_u64().unwrap_or(4);
+            format!(
+                "Auto-grid: {cap} {}",
+                if cap == 1 { "slot" } else { "slots" }
+            )
+        }
         "client.tab.move" => format!("Move tab {}", direction()),
         "client.tab.mute" if args.as_object().is_some_and(|o| o.len() == 1) => {
             match args["muted"].as_bool() {

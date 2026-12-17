@@ -955,7 +955,7 @@ fn experimental(s: &Workspace) -> El {
                 ), row_frame(false).justify_end().child(create)]),
                 col().w_full().gap(6.).px(INSET).children([
                     ("create", "1. Create a workspace", "In the sidebar, press + beside Workspaces."),
-                    ("add", "2. Add sessions and tabs", "Drag a session or tab from the sidebar onto the workspace, or right-click it and choose Open in split. A workspace holds up to four."),
+                    ("add", "2. Add sessions and tabs", "Drag a session or tab from the sidebar onto the workspace, or right-click it and choose Open in split. A workspace holds up to six."),
                     ("back", "3. Return to one server", "Click any server or session in the sidebar. Your workspaces stay in the sidebar until you delete them."),
                 ].map(|(key, title, detail)| col().key(format!("experimental-howto-{key}")).gap(2.)
                     .child(text(title).font(medium(13.)).color(rgb(ink())))
