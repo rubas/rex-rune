@@ -378,6 +378,34 @@ fn a_snoozed_pin_stays_searchable_and_returns_to_its_place() {
 }
 
 #[test]
+fn focus_keeps_the_clock_on_the_newest_result_even_within_one_second() {
+    let (mut ws, _) = focus_fixture();
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    ws.settings.pinned_tabs.clear();
+    let now = Instant::now();
+    // Three results within a second, newest last in the hosts' session order.
+    for (host, tab, ms) in [(0, "booking", 200), (0, "imap", 100), (1, "rail", 0)] {
+        let records = ws.hosts[host].model.activity.get_mut(tab).unwrap();
+        records.get_mut("").unwrap().age = Some(Age {
+            observed: now,
+            initial: Duration::from_millis(ms),
+            reported: false,
+        });
+    }
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    let [x, y, w, h] = rect(&rt, "focus-row:live:1:s:rail");
+    let middle = rect(&rt, "focus-row:live:0:s:imap")[1];
+    let last = rect(&rt, "focus-row:live:0:other:booking")[1];
+    assert!(y < middle && middle < last, "{y}, {middle}, {last}");
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    settle(&mut rt);
+    click(&mut rt, "snooze:1:rail");
+    click(&mut rt, "entry:1");
+    assert!(rt.state.snooze(1, "rail").is_some());
+}
+
+#[test]
 fn focus_can_scroll_to_the_last_working_tab_above_snoozed() {
     let (mut ws, _) = focus_fixture();
     ws.settings.interface.sidebar_mode = SidebarMode::Focus;

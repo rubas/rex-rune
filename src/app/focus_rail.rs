@@ -17,7 +17,10 @@ use rex_rune::{
 };
 use rune::{Cursor, El, Key, KeyEvent, Span, Tx, col, el, row, text};
 use rune_kit::TextInput;
-use std::{collections::HashSet, time::Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 const ICON_SLOT: f32 = 16.;
 const PROJECT_TILE: f32 = 16.;
@@ -68,7 +71,7 @@ struct RailRow {
     snooze: Option<Snooze>,
     host: Option<usize>,
     age_text: String,
-    age_secs: Option<u64>,
+    age: Duration,
     active: bool,
     connected: bool,
     quiet: bool,
@@ -394,7 +397,7 @@ fn build_row(s: &Workspace, source: RowSource, row_key: String, now: Instant) ->
                 snooze: None,
                 host,
                 age_text: String::new(),
-                age_secs: None,
+                age: Duration::MAX,
                 active,
                 connected: false,
                 quiet: false,
@@ -438,7 +441,6 @@ fn build_live_row(
         } => prefix.clone(),
         Subtitle::Plain(text) => text.clone(),
     };
-    let age_secs = t.age.map(|a| a.elapsed(now).as_secs());
     let ready_rank = if t.section == Section::NeedsYou {
         0
     } else if matches!(t.state, State::Done { .. }) {
@@ -465,7 +467,7 @@ fn build_live_row(
         subtitle,
         host: Some(host),
         age_text,
-        age_secs,
+        age: t.age.map_or(Duration::MAX, |a| a.elapsed(now)),
         active,
         connected: model.connected,
         quiet: t.section == Section::Snoozed || (t.section == Section::Running && pinned.is_none()),
@@ -554,14 +556,9 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
         }
     }
 
-    ready_rows.sort_by_key(|r| {
-        (
-            r.ready_rank,
-            r.age_secs.is_none(),
-            r.age_secs.unwrap_or(u64::MAX),
-        )
-    });
-    working_rows.sort_by_key(|r| (r.age_secs.is_none(), r.age_secs.unwrap_or(u64::MAX)));
+    // Rounding to seconds makes near-simultaneous results trade places under the pointer.
+    ready_rows.sort_by_key(|r| (r.ready_rank, r.age));
+    working_rows.sort_by_key(|r| r.age);
 
     let query = fuzzy::fold(s.focus_rail_filter.text.trim());
     let matches_query = |r: &RailRow| query.is_empty() || r.search_blob.contains(&query);
