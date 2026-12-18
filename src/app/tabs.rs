@@ -813,8 +813,15 @@ impl Workspace {
                 self.set_tab_muted(&target, muted);
             }
             TabAction::SnoozeMenu => self.open_snooze_menu(target, tx),
-            TabAction::Snooze(when) => self.snooze_tab(&target, when),
-            TabAction::Unsnooze => self.unsnooze_tab(&target),
+            TabAction::Snooze(when) => {
+                self.snooze_tab(&target, when);
+                // The next click can open Snoozed as soon as the menu closes.
+                tx.instant();
+            }
+            TabAction::Unsnooze => {
+                self.unsnooze_tab(&target);
+                tx.instant();
+            }
             TabAction::Pin => self.toggle_pin(&target),
             TabAction::OpenInSplitRight | TabAction::OpenInSplitDown => {
                 let axis = if action == TabAction::OpenInSplitRight {

@@ -34,6 +34,10 @@ fn opening_the_duration_menu_near_the_bottom_never_slides_one_choice_over_anothe
     let last = rect(&rt, "entry:1");
     assert_eq!(first, last);
     click(&mut rt, "entry:1");
+    let header = "terminal-section-header:snoozed";
+    let first = rect(&rt, header);
+    settle(&mut rt);
+    assert_eq!(first, rect(&rt, header));
     assert!(
         rt.state
             .snooze(0, &window_id("s", 1))

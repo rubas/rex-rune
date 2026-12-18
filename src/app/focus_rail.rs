@@ -215,7 +215,9 @@ fn filter_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if s.focus_rail_filter.text.is_empty() {
                 tx.blur();
             } else {
+                // As when typing, the restored list should already be under the pointer.
                 s.focus_rail_filter.clear();
+                tx.instant();
             }
             true
         }
@@ -263,6 +265,7 @@ pub(super) fn filter_field(s: &Workspace) -> El {
             .on_action(|s: &mut Workspace, tx: &mut Tx| {
                 s.focus_rail_filter.clear();
                 tx.blur();
+                tx.instant();
             });
     }
     row().mx(8.).child(
@@ -831,7 +834,7 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .child(line3)
 }
 
-/// Build the scrollable Focus Rail section list (`PINNED`, `READY`, `WORKING`).
+/// Build the scrollable Focus Rail section list.
 pub(super) fn list(s: &Workspace, now: Instant) -> El {
     let sections = collect_sections(s, now);
     let mut content = col().key("sidebar-content").px(4.).gap(2.);

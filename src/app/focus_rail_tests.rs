@@ -348,6 +348,16 @@ fn a_snoozed_pin_stays_searchable_and_returns_to_its_place() {
     settle(&mut rt);
     assert!(has(&rt, &row));
     assert!(!has(&rt, "focus-section-heading:pinned"));
+    click(&mut rt, "focus-rail-filter");
+    press(&mut rt, Key::Escape);
+    rt.frame(1. / 60.);
+    let heading = "focus-section-heading:snoozed";
+    let first = rect(&rt, heading);
+    settle(&mut rt);
+    assert_eq!(first, rect(&rt, heading));
+    click(&mut rt, heading);
+    settle(&mut rt);
+    assert!(has(&rt, &row));
     secondary_click(&mut rt, &row);
     settle(&mut rt);
     choose(&mut rt, "Unsnooze tab");
