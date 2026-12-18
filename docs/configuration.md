@@ -91,7 +91,8 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   script prompt;
 - the activity and notification choices (`notifications`), the Activity popup's
   last view (`activity_view`: `"session"` or `"priority"`, the default, omitted
-  when saved), the tabs muted on this client (`muted_tabs`), automatic update
+  when saved), the tabs muted (`muted_tabs`), highlighted (`highlighted_tabs`)
+  or snoozed (`snoozed_tabs`) on this client, automatic update
   checks (`updates.check`, default `true`), automatic installation for eligible
   install.sh installs (`updates.install_automatically`, default `false`), the
   optional SSH agent socket (`ssh.agent`, omitted when System default), and
@@ -365,8 +366,8 @@ seconds. **Top** keeps tabs in the toolbar.
 **Tab position → By state** opens the sidebar and lists every terminal of every
 connected machine under **Needs you**, **Ready** or **Running**. Background
 tabs follow the same rules. A dot marks a new result until you open that tab.
-Empty sections disappear. Each heading remembers whether you folded it.
-The current tab stays visible.
+Empty sections disappear. Those three headings remember whether you folded
+them. The current tab stays visible.
 A brief gap between jobs keeps a terminal in Running for two seconds.
 The icon on the right identifies the machine. Hover for its name. In Running,
 the list hides a program's leading dot spinner so the title stays still.
@@ -375,6 +376,16 @@ A tab's menu moves it to the machine's background session and back, and
 (`session.switch`, Ctrl K or Cmd K) matches a terminal's
 name, machine or message, and from two characters on also the lines its terminal
 shows.
+
+In **By state** or **Focus**, right-click a ready tab and choose **Snooze tab…**.
+Choose **Until new activity** to bring it back when work resumes or a new result
+arrives. A timer keeps it aside for an hour, a day or a week, even across a
+restart. A question, error or unseen bell brings it back early either way.
+
+**Snoozed** starts folded. Open it or use **Find a terminal** to see the tab.
+Choose **Unsnooze tab** to bring it back now. Both actions are also in
+**Commands** for the current tab. Snoozing leaves the tab open and keeps your
+notification settings.
 
 Click a server icon at the bottom of By state to browse that server's projects
 and agents. The icon turns red when the server is offline. Hover for its name.
