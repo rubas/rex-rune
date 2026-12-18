@@ -19,6 +19,10 @@ cargo test --manifest-path vendor/rexrs/Cargo.toml --all-features
 cargo test --locked --manifest-path vendor/rune-accesskit-atspi-common/Cargo.toml
 ```
 
+On Linux hosts with many CPUs, the parallel socket tests can exhaust a soft
+limit of 1,024 open files. Raise it for this run only with
+`(ulimit -Sn 4096 && cargo test --locked --all-features)`.
+
 Requirements are listed in the README (Rust 1.99+, Zig 0.17.x for `ghostty-vt`, Linux graphics and input libraries, macOS with the Xcode command-line tools, or Windows MSVC with Visual Studio C++ Build Tools). `Cargo.lock` is committed; keep `--locked` working. `.github/workflows/ci.yml` runs the Linux checks above and builds the `x86_64-linux` Nix package without its check phase on every pull request into `master` or `terminal-sidebar`, and on pushes and manual runs runs the `x86_64-linux` and `aarch64-linux` Nix flake checks (pushes to `master` also push the final `./result` outputs to the `rex-rune` Cachix cache, and `release.yml` pins `v*` releases there from an isolated `cachix` environment; the manual `cachix-pin.yml` backfills or recovers a published release's push and pin), a macOS build with tests, and Windows MSVC builds with the full unit and headless UI suite, no-UI VT/keymap integration tests, Clippy, `--version` and `--help`. Native Windows UI and real server attachment have not been tested.
 
 Run `REX_TEST_SNAP_DIR` captures individually into a fresh directory. A single-colour

@@ -13,7 +13,10 @@ async fn wait_until_model(
                     return model.clone();
                 }
             }
-            let _ = host.wake.recv_async().await;
+            host.wake
+                .recv_async()
+                .await
+                .expect("host worker stopped before the expected model update");
         }
     })
     .await
