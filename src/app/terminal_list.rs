@@ -71,6 +71,7 @@ pub fn key(section: Section) -> &'static str {
         Section::NeedsYou => "needs-you",
         Section::Ready => "ready",
         Section::Running => "running",
+        Section::Snoozed => "snoozed",
     }
 }
 
@@ -137,6 +138,7 @@ fn unfolded(s: &Workspace, section: Section) -> bool {
         Section::NeedsYou => !set.needs_you_folded,
         Section::Ready => !set.ready_folded,
         Section::Running => !set.running_folded,
+        Section::Snoozed => s.snoozed_open,
     }
 }
 
@@ -145,7 +147,7 @@ fn header(section: Section, open: bool) -> El {
     let rest = match section {
         Section::NeedsYou => l.amber,
         Section::Ready => l.sec,
-        Section::Running => l.muted,
+        Section::Running | Section::Snoozed => l.muted,
     };
     let id = format!("terminal-section-header:{}", key(section));
     let label = section.label();
@@ -166,9 +168,12 @@ fn header(section: Section, open: bool) -> El {
                 Section::NeedsYou => &mut s.settings.needs_you_folded,
                 Section::Ready => &mut s.settings.ready_folded,
                 Section::Running => &mut s.settings.running_folded,
+                Section::Snoozed => &mut s.snoozed_open,
             };
             *flag = !*flag;
-            s.save();
+            if section != Section::Snoozed {
+                s.save();
+            }
             s.relist();
             tx.blur();
             tx.keep_on_screen(id.clone());
@@ -198,7 +203,7 @@ fn terminal_row(
     let l = list_inks();
     let machine = &s.settings.hosts[host].label;
     let selected = s.lights(host, &t.session, &t.window);
-    let quiet = t.section == Section::Running && !selected;
+    let quiet = matches!(t.section, Section::Running | Section::Snoozed) && !selected;
     let (title, meta, lit) = if t.highlighted {
         (l.highlighted.ink, l.highlighted.grey, l.highlighted.ink)
     } else if quiet {
@@ -215,6 +220,7 @@ fn terminal_row(
     let (menu_session, menu_window) = (session.clone(), window.clone());
     let label = [
         Some(t.name.as_str()),
+        t.wake.as_deref(),
         parent,
         t.facts.repo.as_deref(),
         Some(machine.as_str()),
@@ -288,12 +294,29 @@ fn terminal_row(
                 .help("New result"),
         );
     }
-    if t.shown && matches!(t.progress, Some(TerminalProgress::Paused(_))) {
+    // Keep at least two thirds of a narrow row for its name and controls.
+    let status = t
+        .wake
+        .as_deref()
+        .filter(|word| {
+            rune::text::measure(word, &[], ui(11.), None).0 <= super::sidebar::width(s) / 3.
+        })
+        .or_else(|| {
+            (t.shown && matches!(t.progress, Some(TerminalProgress::Paused(_)))).then_some("Paused")
+        });
+    if let Some(status) = status {
         line = line.child(
-            text("Paused")
-                .font(ui(11.))
+            text(status)
+                .key(format!("terminal-status:{id}"))
+                .font(ui(11.).lh(16.))
                 .ml(6.)
-                .color(rgb(meta))
+                // Centre the 16 pt line on the 18 pt name's baseline.
+                .mt(2.)
+                .color(rgb(if t.section == Section::Snoozed && !t.highlighted {
+                    l.muted
+                } else {
+                    meta
+                }))
                 .group_color(rgb(lit)),
         );
     }
@@ -530,11 +553,17 @@ impl Workspace {
             .filter_map(|(section, Listed { host, terminal: t })| {
                 let (section, host) = (*section, *host);
                 let place = said(&self.settings.hosts[host].label, t);
-                let (word, tone) = t.word.clone().unzip();
+                let (word, tone, age) = match &t.wake {
+                    Some(wake) => (wake.clone(), muted(), None),
+                    None => {
+                        let (word, tone) = t.word.clone().unzip();
+                        (word.unwrap_or_default(), tone.unwrap_or_else(muted), t.age)
+                    }
+                };
                 let id = self.hosts[host].id;
                 let mut entry = Entry::new(
                     t.name.clone(),
-                    word.unwrap_or_default(),
+                    word,
                     section.label(),
                     Intent::ActivityTab(NoteTarget {
                         host: id,
@@ -547,8 +576,8 @@ impl Workspace {
                 entry.activity = Some(Presentation {
                     icon: t.program.icon(),
                     place,
-                    tone: tone.unwrap_or_else(muted),
-                    elapsed: t.age.map(|age| elapsed(age, t.state.timed(), now)),
+                    tone,
+                    elapsed: age.map(|age| elapsed(age, t.state.timed(), now)),
                 });
                 Some((entry, key))
             })
@@ -801,7 +830,7 @@ impl Workspace {
 
     /// The person changed what the list shows: a close passes the screen on along its rows as
     /// they stand now.
-    fn relist(&mut self) {
+    pub(super) fn relist(&mut self) {
         let rows = self.listed_rows();
         if let Some(screen) = &mut self.screen_terminal {
             screen.rows = rows;

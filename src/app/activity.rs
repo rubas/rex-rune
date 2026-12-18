@@ -16,7 +16,10 @@ use rex_rune::connection::{
 };
 use rexrs::api::session;
 use rune::{El, Tx, el, row};
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabActivity {
@@ -393,6 +396,7 @@ impl Workspace {
             self.tab_states.retain(|(host, _), _| *host != id);
         }
         let mut now = HashMap::new();
+        let mut woken = HashSet::new();
         let mut notes = Vec::new();
         let mut seen_tabs = Vec::new();
         let model = &self.hosts[index].model;
@@ -419,11 +423,24 @@ impl Workspace {
                     && (done || (activity.live && state != ProgramState::Idle));
                 let shown = if done { ProgramState::Done } else { state };
                 let latch = news && !seen && shown == ProgramState::Done;
-                now.insert(key.clone(), (state, seen, latch));
+                if let Some(mark) = self.snooze(index, &window_id)
+                    && (super::snooze::urgent(&activity, self.unseen_bells.contains(&key))
+                        || (mark.until.is_none() && (news || super::terminals::running(&activity))))
+                {
+                    woken.insert(window_id.clone());
+                }
+                now.insert(key, (state, seen, latch));
                 if news && !seen {
                     notes.push((shown, session.clone(), window_id, activity));
                 }
             }
+        }
+        if !woken.is_empty() {
+            let endpoint = &self.settings.hosts[index].endpoint;
+            self.settings
+                .snoozed_tabs
+                .retain(|m| m.tab.endpoint != *endpoint || !woken.contains(&m.tab.window));
+            self.save();
         }
         for (key, (state, seen, latch)) in &now {
             if *latch {

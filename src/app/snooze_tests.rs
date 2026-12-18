@@ -1,0 +1,272 @@
+//! A snooze changes the list, leaving the tab and its unread result alone.
+use super::*;
+use crate::app::snooze::When;
+use std::time::SystemTime;
+
+fn choose(rt: &mut Runtime<Workspace>, label: &str) {
+    let index = rt
+        .state
+        .entries()
+        .iter()
+        .position(|e| e.enabled && e.label == label)
+        .unwrap_or_else(|| panic!("no enabled {label}"));
+    rt.update(|s, _| s.select_row(index));
+    press(rt, Key::Enter);
+    settle(rt);
+}
+
+#[test]
+fn opening_the_duration_menu_near_the_bottom_never_slides_one_choice_over_another() {
+    use crate::app::tests::pane_verb_tests::rect;
+    let (mut ws, _, _) = by_state();
+    ws.tab_menu(0, "s", &window_id("s", 1), (100., 260.));
+    let mut rt = runtime_at(ws, (640., 480.));
+    settle(&mut rt);
+    let index = rt
+        .state
+        .entries()
+        .iter()
+        .position(|e| e.label == "Snooze tab…")
+        .unwrap();
+    click(&mut rt, &format!("entry:{index}"));
+    let first = rect(&rt, "entry:1");
+    settle(&mut rt);
+    let last = rect(&rt, "entry:1");
+    assert_eq!(first, last);
+    click(&mut rt, "entry:1");
+    assert!(
+        rt.state
+            .snooze(0, &window_id("s", 1))
+            .unwrap()
+            .until
+            .is_some()
+    );
+}
+
+#[test]
+fn snooze_moves_only_the_chosen_tab_out_of_ready_and_finds_it_again() {
+    let (mut ws, rx, _) = by_state();
+    let window = window_id("other", 1);
+    ws.unseen_done.insert((ws.hosts[1].id, window.clone()));
+    let row = format!("terminal:1:other:{window}");
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    let before = rt.state.row_on_screen();
+    secondary_click(&mut rt, &row);
+    choose(&mut rt, "Snooze tab…");
+    choose(&mut rt, "Until new activity");
+    assert!(!has(&rt, &row));
+    assert!(has(&rt, &format!("terminal:0:other:{window}")));
+    assert!(rt.state.unseen_on(1, &window));
+    assert_eq!(rt.state.row_on_screen(), before);
+    assert!(
+        rt.state
+            .terminal_entries("Build")
+            .iter()
+            .any(|e| e.group == "Snoozed")
+    );
+    click(&mut rt, "terminal-section-header:snoozed");
+    settle(&mut rt);
+    secondary_click(&mut rt, &row);
+    choose(&mut rt, "Unsnooze tab");
+    assert!(has(&rt, &row));
+    assert!(!has(&rt, "terminal-section:snoozed"));
+    assert!(rt.state.unseen_on(1, &window));
+    assert!(rx.iter().all(|r| requests(r).is_empty()));
+}
+
+#[test]
+fn commands_snoozes_the_active_tab_without_losing_it_or_typing_into_it() {
+    let (mut ws, rx, _) = by_state();
+    let (sender, sent) = flume::unbounded();
+    super::super::pane_verb_tests::framed_terminal(&mut ws, "s-0-0", &sender, b"$ ");
+    let tab = ws.active_tab().unwrap();
+    ws.picker(false);
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    choose(&mut rt, "Snooze tab…");
+    assert_eq!(rt.state.panel.as_ref().unwrap().tab.as_ref(), Some(&tab));
+    choose(&mut rt, "For 1 day");
+    assert!(rt.state.snooze(tab.host, &tab.window).is_some());
+    assert_eq!(rt.state.active_tab(), Some(tab.clone()));
+    assert!(has(&rt, &format!("terminal:0:s:{}", tab.window)));
+    assert!(has(&rt, "terminal-section-header:snoozed"));
+    assert!(!rt.state.snoozed_open);
+    assert!(
+        !rt.state
+            .numbered_rows(Instant::now())
+            .iter()
+            .any(|r| { r.host == rt.state.hosts[0].id && r.window == tab.window })
+    );
+    rt.update(|s, _| s.picker(false));
+    settle(&mut rt);
+    choose(&mut rt, "Unsnooze tab");
+    assert!(rt.state.settings.snoozed_tabs.is_empty());
+    assert!(sent_keys(&sent).is_empty());
+    assert!(!rx.iter().any(|r| r.try_iter().any(|c| matches!(
+        c,
+        HostCommand::Navigate { .. } | HostCommand::Request { .. }
+    ))));
+}
+
+#[test]
+fn expiring_a_snooze_in_the_finder_keeps_the_same_selected_tab() {
+    let (mut ws, _, _) = by_state();
+    let target = ws.tab_target(0, "s", &window_id("s", 1)).unwrap();
+    ws.snooze_tab(&target, When::Hour);
+    ws.find_terminals();
+    let pick = ws
+        .entries()
+        .iter()
+        .position(|e| e.group == "Snoozed")
+        .unwrap();
+    ws.select_row(pick);
+    let id = ws.entries()[pick].id.clone();
+    assert!(
+        ws.expire_snoozes(ws.settings.snoozed_tabs[0].until.unwrap())
+            .0
+    );
+    let after = ws.panel.as_ref().unwrap().selected;
+    assert_ne!(after, pick);
+    assert_eq!(ws.entries()[after].id, id);
+    assert_eq!(ws.entries()[after].group, "Ready");
+}
+
+#[test]
+fn the_earliest_deadline_wakes_without_a_host_event_even_after_relaunch() {
+    let (mut ws, _, _) = by_state();
+    let before = SystemTime::now();
+    for (session, when) in [
+        ("s", When::Day),
+        ("other", When::Hour),
+        ("third", When::Activity),
+    ] {
+        let t = ws.tab_target(1, session, &window_id(session, 1)).unwrap();
+        ws.snooze_tab(&t, when);
+    }
+    let mut again = relaunch(&ws);
+    let end = |session| {
+        again
+            .snooze(1, &window_id(session, 1))
+            .unwrap()
+            .until
+            .unwrap()
+    };
+    let (hour, day) = (end("other"), end("s"));
+    assert!(hour >= before + Duration::from_hours(1));
+    assert!(day >= before + Duration::from_hours(24));
+    assert_eq!(
+        again.expire_snoozes(hour - Duration::from_secs(1)),
+        (false, Some(Duration::from_secs(1)))
+    );
+    assert_eq!(
+        again.expire_snoozes(hour),
+        (true, Some(day.duration_since(hour).unwrap()))
+    );
+    assert!(again.snooze(1, &window_id("other", 1)).is_none());
+    assert_eq!(
+        again.expire_snoozes(day + Duration::from_secs(1)),
+        (true, None)
+    );
+    assert_eq!(
+        again.expire_snoozes(day + Duration::from_secs(1)),
+        (false, None)
+    );
+    let saved = Settings::load(&ws.settings_path).unwrap().snoozed_tabs;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].tab.window, window_id("third", 1));
+}
+
+#[test]
+fn quiet_reconnects_keep_the_snooze_and_an_ordinary_run_only_wakes_activity_snoozes() {
+    for when in [When::Activity, When::Week] {
+        let (mut ws, _, _) = by_state();
+        let window = window_id("other", 1);
+        let t = ws.tab_target(1, "other", &window).unwrap();
+        ws.snooze_tab(&t, when);
+        ws.hosts[1].model.activity_epoch += 1;
+        report(&mut ws, 1, "other-1-0", title("The same work"));
+        assert!(ws.snooze(1, &window).is_some(), "a read-back is not news");
+        report(&mut ws, 1, "other-1-0", status(ProgramState::Working, None));
+        assert_eq!(ws.snooze(1, &window).is_none(), when == When::Activity);
+        report(&mut ws, 1, "other-1-0", status(ProgramState::Blocked, None));
+        assert!(ws.snooze(1, &window).is_none());
+        assert_eq!(
+            find(&ws.terminals(1, Instant::now()), "other", 1).section,
+            Section::NeedsYou
+        );
+        assert!(relaunch(&ws).settings.snoozed_tabs.is_empty());
+    }
+}
+
+#[test]
+fn a_bell_and_a_failed_progress_bar_wake_only_their_tabs() {
+    let (mut ws, _, _) = by_state();
+    for (h, session) in [(0, "s"), (1, "s"), (1, "other")] {
+        let tab = ws.tab_target(h, session, &window_id(session, 1)).unwrap();
+        ws.snooze_tab(&tab, When::Week);
+    }
+    ws.ring_bells(1, vec![("s".into(), "s-1-0".into())]);
+    ws.hosts[1]
+        .model
+        .progress
+        .insert("other-1-0".into(), TerminalProgress::Error(None));
+    ws.track_activity(1);
+    let rows = ws.terminals(1, Instant::now());
+    for session in ["s", "other"] {
+        assert_eq!(find(&rows, session, 1).section, Section::NeedsYou);
+        assert!(ws.snooze(1, &window_id(session, 1)).is_none());
+    }
+    assert!(ws.snooze(0, &window_id("s", 1)).is_some());
+    assert_eq!(relaunch(&ws).settings.snoozed_tabs.len(), 1);
+}
+
+#[test]
+fn helpers_follow_the_snoozed_parent_and_have_no_timer_of_their_own() {
+    let (mut ws, _) = drawn_terminals();
+    report(&mut ws, 1, "s-1-0", fact("opener", "other-1-0", 7));
+    let parent = ws.tab_target(1, "other", &window_id("other", 1)).unwrap();
+    let child = ws.tab_target(1, "s", &window_id("s", 1)).unwrap();
+    assert_eq!(ws.snooze_option(&child).2, Some("Snooze the parent tab"));
+    ws.snooze_tab(&parent, When::Activity);
+    let sections = ws.terminals_by_state(Instant::now());
+    let (_, rows) = sections
+        .iter()
+        .find(|(section, _)| *section == Section::Snoozed)
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].terminal.window, parent.window);
+    assert_eq!(rows[1].terminal.window, child.window);
+    assert!(rows[1].terminal.wake.is_none());
+}
+
+#[test]
+fn an_alert_before_during_or_after_the_menu_always_wins() {
+    for at in 0..3 {
+        for state in [ProgramState::Blocked, ProgramState::Error] {
+            let (mut ws, _, _) = by_state();
+            let w = window_id("s", 1);
+            let target = ws.tab_target(0, "s", &w).unwrap();
+            let mut tx = rune::Tx::default();
+            for step in 0..3 {
+                if at == step {
+                    report(&mut ws, 0, "s-1-0", status(state, None));
+                }
+                match step {
+                    0 => ws.open_snooze_menu(target.clone(), &mut tx),
+                    1 => ws.perform(
+                        Intent::Window(target.clone(), TabAction::Snooze(When::Day)),
+                        &mut tx,
+                    ),
+                    _ => {}
+                }
+            }
+            assert!(ws.snooze(0, &w).is_none());
+            assert!(ws.snooze_option(&target).2.is_some());
+            assert_eq!(
+                find(&ws.terminals(0, Instant::now()), "s", 1).section,
+                Section::NeedsYou
+            );
+        }
+    }
+}

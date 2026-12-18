@@ -136,6 +136,7 @@ mod tests {
                 highlighted: false,
                 background: false,
                 word: None,
+                wake: None,
                 section: Section::Ready,
             },
         }
