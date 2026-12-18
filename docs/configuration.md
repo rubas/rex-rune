@@ -377,18 +377,20 @@ A tab's menu moves it to the machine's background session and back, and
 name, machine or message, and from two characters on also the lines its terminal
 shows.
 
-In **By state** or **Focus**, right-click a ready tab and choose **Snooze tab…**.
-Choose **Until new activity** to bring it back when Rex reports work or a new
-result. Plain terminal output leaves it snoozed. A timer keeps it aside for an
-hour, a day or a week, even across a restart. A question, error or unseen bell
-from the tab or one of its helpers ends either snooze early unless you’ve muted
-the alert.
+In **By state** or **Focus**, hover over a ready tab and click the clock.
+Choose 1, 2, 4 or 8 hours, tomorrow at 09:00 local time, a day or a week.
+The timer survives a restart. **Until new activity** brings the tab back when
+Rex reports work or a new result. Plain terminal output leaves it snoozed.
+A question, error or unseen bell from the tab or one of its helpers ends
+either snooze early unless you’ve muted the alert.
 
-**Snoozed** starts folded. Open it, use **Find a terminal** in **By state**,
-or filter the sidebar in **Focus** to see the tab.
-Choose **Unsnooze tab** to bring it back now. Both actions are also in
-**Commands** for the current tab. Snoozing leaves the tab open and keeps your
-notification settings.
+**Snoozed** starts open at the bottom of the sidebar. The second line shows
+when the tab will wake. Click **Wake now** to bring it back without switching
+tabs. If you fold the section, you can still find the tab with **Find a
+terminal** in **By state** or the filter in **Focus**.
+
+The tab menu and **Commands** also offer **Snooze tab…** and **Wake now**.
+Snoozing leaves the tab open and keeps your notification settings.
 
 Click a server icon at the bottom of By state to browse that server's projects
 and agents. The icon turns red when the server is offline. Hover for its name.
