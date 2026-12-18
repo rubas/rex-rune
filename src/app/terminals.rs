@@ -176,6 +176,10 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    pub fn show_snooze_clock(&self) -> bool {
+        self.section == Section::Ready && self.facts.opener.is_none()
+    }
+
     /// Its agent waits for the person: a question, a permission or a sign-in, listed under
     /// Needs you. Trouble, a bell or a failed progress bar there wait for no answer.
     pub fn waiting(&self) -> bool {

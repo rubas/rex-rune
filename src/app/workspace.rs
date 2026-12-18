@@ -263,19 +263,19 @@ pub struct Workspace {
     pub last_sessions: HashMap<String, String>,
     /// When the next terminal that stopped running leaves the list's Running section.
     pub running_hold_ends: Option<std::time::Instant>,
-    /// Both sidebars start with Snoozed folded.
+    /// Both sidebars share the person's choice to show or fold Snoozed.
     pub snoozed_open: bool,
     /// The person's terminal while the sidebar lists terminals by state.
     pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
     /// The shortcut modifier temporarily replaces machine icons with jump keys.
     pub show_terminal_keys: bool,
-    /// Only the helper under the pointer mounts a close button.
-    pub hovered_helper: Option<(HostId, String)>,
-    /// Only the Focus Rail row under the pointer swaps its age for a Pin/Unpin button.
+    /// The row under the pointer can swap its machine icon for a tab action.
+    pub hovered_terminal: Option<(HostId, String)>,
+    /// Only the Focus row under the pointer shows pin and snooze controls.
     pub hovered_rail_row: Option<String>,
     /// Inline filter text in the Focus Rail.
     pub focus_rail_filter: TextEdit,
-    /// Next 60s elapsed-age refresh deadline while the Focus Rail is visible.
+    /// Next minute refresh for Focus ages or By state's local wake times.
     pub focus_rail_refresh: Option<std::time::Instant>,
     /// The agents whose helpers the person listed under them in the list by state.
     pub helpers_open: std::collections::HashSet<(HostId, String)>,
@@ -562,10 +562,10 @@ impl Workspace {
             unseen_bells: HashSet::new(),
             last_sessions: HashMap::new(),
             running_hold_ends: None,
-            snoozed_open: false,
+            snoozed_open: true,
             screen_terminal: None,
             show_terminal_keys: false,
-            hovered_helper: None,
+            hovered_terminal: None,
             hovered_rail_row: None,
             focus_rail_filter: TextEdit::new(""),
             focus_rail_refresh: None,

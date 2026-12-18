@@ -815,7 +815,7 @@ impl Workspace {
             TabAction::SnoozeMenu => self.open_snooze_menu(target, tx),
             TabAction::Snooze(when) => {
                 self.snooze_tab(&target, when);
-                // The next click can open Snoozed as soon as the menu closes.
+                // Put the row and Wake now in place as soon as the menu closes.
                 tx.instant();
             }
             TabAction::Unsnooze => {

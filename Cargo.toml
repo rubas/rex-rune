@@ -15,6 +15,7 @@ ui = [
     "dep:rune-theme-opencode",
     "dep:zbus",
     "dep:image",
+    "dep:jiff",
     "dep:notify",
     "dep:objc2",
     "dep:objc2-foundation",
@@ -58,6 +59,8 @@ gethostname = "1"
 icu_properties = "2"
 # Embedded desktop notification icon; no installed icon theme is required.
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+# Local calendar times for snoozed tabs, including days when the clocks change.
+jiff = { version = "1.1", optional = true }
 log = "0.4"
 # Follows the custom themes folder, so an edited theme file applies at once.
 notify = { version = "9", optional = true }

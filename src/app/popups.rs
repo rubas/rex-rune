@@ -1215,11 +1215,6 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             .child(super::program_resume::resume_footer(resume));
     }
     let mut surface = popup_frame(frame, surface);
-    // The shorter submenu can fit closer to the pointer than its clamped parent.
-    // Land its hit targets immediately, before a quick second click picks a duration.
-    if matches!(panel.kind, PanelKind::Snooze) {
-        surface = surface.instant_changes();
-    }
     // Keep the whole surface on screen: an estimate of its height bounds the anchor.
     let estimated = input_height
         + directory_extra
