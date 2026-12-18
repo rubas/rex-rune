@@ -326,6 +326,13 @@ fn a_helpers_new_question_wakes_the_family_without_changing_its_normal_group() {
         .find(|(section, _)| *section == Section::Ready)
         .unwrap();
     assert!(ready.iter().any(|t| t.terminal.window == parent.window));
+    // An unanswered question shouldn't let a timer appear to take, only to
+    // disappear again on the next host update.
+    assert_eq!(ws.snooze_option(&parent).2, Some("A helper needs you"));
+    ws.snooze_tab(&parent, When::Day);
+    assert!(ws.snooze(1, &parent.window).is_none());
+    report(&mut ws, 1, "s-1-0", status(ProgramState::Done, None));
+    assert!(ws.snooze_option(&parent).2.is_none());
 }
 
 #[test]

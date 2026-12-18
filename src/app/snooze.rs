@@ -1,9 +1,9 @@
 //! Keep a quiet tab out of Ready without moving it, muting it or marking it read.
 use super::{
-    activity::{TabActivity, tab_activity, tab_facts},
+    activity::TabActivity,
     panel::{Entry, Intent, PanelKind},
     tabs::{TabAction, TabTarget},
-    terminals::{Section, Terminal, running},
+    terminals::{Section, Terminal},
     workspace::Workspace,
 };
 use rex_rune::{
@@ -103,22 +103,37 @@ impl Workspace {
         if !self.by_state() && !self.focus_rail_active() {
             return Some("Only in By state or Focus");
         }
-        let Some(window) = self
-            .tab_window(target)
-            .filter(|_| self.hosts[target.host].model.connected)
+        if !self
+            .hosts
+            .get(target.host)
+            .is_some_and(|h| h.model.connected)
+        {
+            return Some("Tab unavailable");
+        }
+        let rows = self.terminals(target.host, std::time::Instant::now());
+        let Some(tab) = rows
+            .iter()
+            .find(|t| t.session == target.session && t.window == target.window)
         else {
             return Some("Tab unavailable");
         };
-        let model = &self.hosts[target.host].model;
-        if tab_facts(model, window).opener.is_some() {
+        if tab.facts.opener.is_some() {
             return Some("Snooze the parent tab");
         }
-        if !self.tab_activity_shown(target.host, &target.window) {
-            return None;
+        // A finished job can be set aside during the brief Running hold.
+        if Section::of(tab, false) != Section::Ready {
+            return Some("Only for ready tabs");
         }
-        let activity = tab_activity(model, window);
-        (urgent(&activity, self.bell_on(target.host, &target.window)) || running(&activity))
-            .then_some("Only for ready tabs")
+        let needs_you = |t: &Terminal| t.section == Section::NeedsYou && t.facts.opener.is_some();
+        if rows.iter().any(needs_you)
+            && super::terminal_rows::family_roots(&rows, |t| (target.host, t))
+                .into_iter()
+                .enumerate()
+                .any(|(i, root)| needs_you(&rows[i]) && rows[root].window == target.window)
+        {
+            return Some("A helper needs you");
+        }
+        None
     }
 
     pub(super) fn snooze_option(
