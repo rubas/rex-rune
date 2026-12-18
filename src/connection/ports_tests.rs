@@ -148,7 +148,10 @@ async fn wait_model(host: &HostConnection, pred: impl Fn(&HostModel) -> bool) ->
                     return m.clone();
                 }
             }
-            let _ = host.wake.recv_async().await;
+            host.wake
+                .recv_async()
+                .await
+                .expect("host worker stopped before the expected model update");
         }
     })
     .await

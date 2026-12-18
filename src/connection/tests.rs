@@ -197,7 +197,10 @@ fn selection_and_bootstrap_preserve_explicit_intent() {
 
 #[allow(clippy::result_large_err)] // tungstenite's callback fixes the error type.
 async fn accept(listener: &TcpListener, protocol: &str) -> WebSocketStream<TcpStream> {
-    let (tcp, _) = listener.accept().await.unwrap();
+    let (tcp, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .expect("host did not connect to the test server")
+        .unwrap();
     tokio_tungstenite::accept_hdr_async(
         tcp,
         |_: &_, mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
