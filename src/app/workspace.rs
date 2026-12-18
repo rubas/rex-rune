@@ -275,7 +275,7 @@ pub struct Workspace {
     pub hovered_rail_row: Option<String>,
     /// Inline filter text in the Focus Rail.
     pub focus_rail_filter: TextEdit,
-    /// Next 60s elapsed-age refresh deadline while the Focus Rail is visible.
+    /// Next minute refresh for Focus ages or By state's local wake times.
     pub focus_rail_refresh: Option<std::time::Instant>,
     /// The agents whose helpers the person listed under them in the list by state.
     pub helpers_open: std::collections::HashSet<(HostId, String)>,

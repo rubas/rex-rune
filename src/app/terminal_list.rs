@@ -396,7 +396,7 @@ fn terminal_row(
         )
     };
     let helper = t.facts.opener.is_some();
-    if helper || t.section == Section::Ready {
+    if helper || t.show_snooze_clock() {
         let hover_id = (s.hosts[host].id, t.window.clone());
         let hovered = !s.show_terminal_keys && s.hovered_terminal.as_ref() == Some(&hover_id);
         let action = if helper {

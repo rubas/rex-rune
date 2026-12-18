@@ -452,18 +452,17 @@ fn build_live_row(
         t.folder.as_deref().unwrap_or("")
     ));
     let active = row_active(s, host, &t.session, &t.window);
-    // Keep the original message searchable while the wake time occupies its line.
     let age_text = t.age.map(|a| short_elapsed(a, now)).unwrap_or_default();
     RailRow {
         row_key,
         project_key: proj_key,
-        title: t.name,
-        subtitle,
-        snooze: if t.section == Section::Ready && t.facts.opener.is_none() {
+        snooze: if t.show_snooze_clock() {
             Some(Snooze::Clock)
         } else {
             t.wake.map(|w| Snooze::Wake(w.into_owned()))
         },
+        title: t.name,
+        subtitle,
         host: Some(host),
         age_text,
         age_secs,

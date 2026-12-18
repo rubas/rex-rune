@@ -263,6 +263,8 @@ impl Workspace {
             .as_mut()
             .filter(|p| matches!(p.kind, PanelKind::Activity | PanelKind::Terminals))
             .map(|panel| tick(&mut panel.activity_refresh));
+        // Wake labels follow local time zone changes and count down in minutes
+        // when the system can't identify its zone.
         let rail_tick = if self.focus_rail_active()
             || (self.by_state() && self.settings.snoozed_tabs.iter().any(|s| s.until.is_some()))
         {
