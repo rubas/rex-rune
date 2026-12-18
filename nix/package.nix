@@ -26,7 +26,20 @@ let
     mkdir -p "$out"
     tar -xzf ${ghosttyArchive} --strip-components=1 -C "$out"
   '';
-  ghosttyDepArchives = (pkgs.zig.fetchDeps.override { inherit zig; }) {
+  # Retry the fetch in the same Zig cache, as scripts/prefetch-ghostty.py does.
+  zigForFetch =
+    pkgs.writeShellScriptBin "zig" ''
+      for delay in 5 15 45; do
+        ${zig}/bin/zig "$@" && exit 0
+        echo "Retrying the Zig package fetch in $delay seconds." >&2
+        sleep "$delay"
+      done
+      exec ${zig}/bin/zig "$@"
+    ''
+    // {
+      inherit (zig) version;
+    };
+  ghosttyDepArchives = (pkgs.zig.fetchDeps.override { zig = zigForFetch; }) {
     pname = "rex-rune-ghostty";
     version = "83fb956";
     src = ghosttyArchive;
