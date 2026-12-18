@@ -200,6 +200,59 @@ fn quiet_reconnects_keep_the_snooze_and_an_ordinary_run_only_wakes_activity_snoo
 }
 
 #[test]
+fn a_whole_turn_between_frames_wakes_a_snooze_but_a_repeated_result_does_not() {
+    for when in [When::Activity, When::Day] {
+        for draw_after_start in [false, true] {
+            let (mut ws, _, _) = by_state();
+            let tab = ws.tab_target(1, "s", &window_id("s", 1)).unwrap();
+            ws.snooze_tab(&tab, when);
+            let done = || status(ProgramState::Done, None);
+            report(&mut ws, 1, "s-1-0", done());
+            assert!(ws.snooze(1, &tab.window).is_some());
+            ws.hosts[1].model.apply_block_event(
+                "s",
+                "s-1-0".into(),
+                status(ProgramState::Working, None),
+            );
+            if draw_after_start {
+                ws.track_activity(1);
+            }
+            report(&mut ws, 1, "s-1-0", done());
+            assert_eq!(
+                ws.snooze(1, &tab.window).is_none(),
+                when == When::Activity,
+                "{when:?}, drew between reports: {draw_after_start}"
+            );
+            if when == When::Activity {
+                ws.snooze_tab(&tab, when);
+                ws.track_activity(1);
+                assert!(ws.snooze(1, &tab.window).is_some(), "one turn woke twice");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_progress_bar_between_snapshots_wakes_a_tab_only_once() {
+    let (mut ws, _rx, _) = by_state();
+    let tab = ws.tab_target(1, "s", &window_id("s", 1)).unwrap();
+    let shared = ws.hosts[1].connection.model.clone();
+    *shared.lock().unwrap() = ws.hosts[1].model.clone();
+    ws.snooze_tab(&tab, When::Activity);
+    {
+        let mut m = shared.lock().unwrap();
+        for p in [Some(TerminalProgress::Set(Some(5))), None] {
+            m.apply_block_event("s", "s-1-0".into(), BlockEvent::Progress(p));
+        }
+    }
+    ws.sync(1, &mut rune::Tx::default());
+    assert!(ws.snooze(1, &tab.window).is_none());
+    ws.snooze_tab(&tab, When::Activity);
+    ws.sync(1, &mut rune::Tx::default());
+    assert!(ws.snooze(1, &tab.window).is_some());
+}
+
+#[test]
 fn a_bell_and_a_failed_progress_bar_wake_only_their_tabs() {
     let (mut ws, _, _) = by_state();
     for (h, session) in [(0, "s"), (1, "s"), (1, "other")] {
@@ -238,6 +291,57 @@ fn helpers_follow_the_snoozed_parent_and_have_no_timer_of_their_own() {
     assert_eq!(rows[0].terminal.window, parent.window);
     assert_eq!(rows[1].terminal.window, child.window);
     assert!(rows[1].terminal.wake.is_none());
+    ws.set_sidebar_mode(rex_rune::settings::interface::SidebarMode::Focus);
+    let mut rt = runtime_at(ws, (1024., 1200.));
+    settle(&mut rt);
+    let row = format!("focus-row:live:1:s:{}", child.window);
+    assert!(!has(&rt, &row), "Focus kept the helper in Ready");
+    click(&mut rt, "focus-section-heading:snoozed");
+    settle(&mut rt);
+    assert!(rt.state.snoozed_open);
+    assert!(has(&rt, &row));
+}
+
+#[test]
+fn a_helpers_new_question_wakes_the_family_without_changing_its_normal_group() {
+    let (mut ws, _) = drawn_terminals();
+    report(&mut ws, 1, "s-1-0", fact("opener", "other-1-0", 7));
+    let parent = ws.tab_target(1, "other", &window_id("other", 1)).unwrap();
+    ws.snooze_tab(&parent, When::Day);
+    assert!(ws.snooze(1, &parent.window).is_some());
+    report(
+        &mut ws,
+        1,
+        "s-1-0",
+        status(ProgramState::Blocked, Some(BlockedKind::Question)),
+    );
+    assert!(ws.snooze(1, &parent.window).is_none());
+    let sections = ws.terminals_by_state(Instant::now());
+    let (_, ready) = sections
+        .iter()
+        .find(|(section, _)| *section == Section::Ready)
+        .unwrap();
+    assert!(ready.iter().any(|t| t.terminal.window == parent.window));
+}
+
+#[test]
+fn a_muted_or_hidden_run_in_ready_can_be_snoozed_without_alerting() {
+    for mute in [true, false] {
+        let (mut ws, _, _) = by_state();
+        let target = ws.tab_target(0, "third", &window_id("third", 1)).unwrap();
+        assert!(ws.snooze_option(&target).2.is_some());
+        if mute {
+            ws.set_tab_muted(&target, true);
+        } else {
+            ws.settings.notifications.show_in_tabs = false;
+        }
+        assert!(ws.snooze_option(&target).2.is_none());
+        ws.snooze_tab(&target, When::Day);
+        report(&mut ws, 0, "third-1-0", status(ProgramState::Error, None));
+        assert!(ws.snooze(0, &target.window).is_some());
+        ws.unsnooze_tab(&target);
+        assert_eq!(ws.tab_muted(0, &target.window), mute);
+    }
 }
 
 #[test]

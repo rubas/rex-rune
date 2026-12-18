@@ -86,8 +86,7 @@ impl State {
 /// says Paused then.
 pub fn running(activity: &TabActivity) -> bool {
     match activity.progress {
-        Some(TerminalProgress::Set(_) | TerminalProgress::Indeterminate) => true,
-        Some(TerminalProgress::Paused(_) | TerminalProgress::Error(_)) => false,
+        Some(p) => p.running(),
         None => activity.state == ProgramState::Working,
     }
 }

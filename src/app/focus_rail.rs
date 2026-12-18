@@ -482,7 +482,11 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     let mut terminals_by_host: Vec<Vec<Terminal>> = (0..s.hosts.len())
         .map(|host| {
             if s.hosts[host].model.connected {
-                s.terminals(host, now)
+                let mut rows = s.terminals(host, now);
+                for (i, _) in super::snooze::snoozed_helpers(host, &rows) {
+                    rows[i].section = Section::Snoozed;
+                }
+                rows
             } else {
                 Vec::new()
             }

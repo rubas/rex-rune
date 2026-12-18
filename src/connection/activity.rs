@@ -55,6 +55,10 @@ pub enum TerminalProgress {
 }
 
 impl TerminalProgress {
+    pub fn running(self) -> bool {
+        matches!(self, Self::Set(_) | Self::Indeterminate)
+    }
+
     /// Which report a tab shows when several of its terminals report: errors, then pauses,
     /// then progress.
     pub fn rank(self) -> u8 {

@@ -3,7 +3,7 @@ use super::{
     activity::{TabActivity, tab_activity, tab_facts},
     panel::{Entry, Intent, PanelKind},
     tabs::{TabAction, TabTarget},
-    terminals::running,
+    terminals::{Section, Terminal, running},
     workspace::Workspace,
 };
 use rex_rune::{
@@ -61,6 +61,19 @@ pub(super) fn urgent(activity: &TabActivity, bell: bool) -> bool {
         || matches!(activity.progress, Some(TerminalProgress::Error(_)))
 }
 
+/// Helpers in a snoozed conversation stay with its root even in Focus, which
+/// normally lists every tab independently. An alert on a helper can then wake it.
+pub(super) fn snoozed_helpers(host: usize, rows: &[Terminal]) -> Vec<(usize, usize)> {
+    if !rows.iter().any(|t| t.wake.is_some()) || !rows.iter().any(|t| t.facts.opener.is_some()) {
+        return Vec::new();
+    }
+    super::terminal_rows::family_roots(rows, |t| (host, t))
+        .into_iter()
+        .enumerate()
+        .filter(|&(i, root)| i != root && rows[root].section == Section::Snoozed)
+        .collect()
+}
+
 impl Workspace {
     pub(super) fn snooze_label(&self, host: usize, window: &str) -> Option<Cow<'static, str>> {
         let mark = self.snooze(host, window)?;
@@ -99,6 +112,9 @@ impl Workspace {
         let model = &self.hosts[target.host].model;
         if tab_facts(model, window).opener.is_some() {
             return Some("Snooze the parent tab");
+        }
+        if !self.tab_activity_shown(target.host, &target.window) {
+            return None;
         }
         let activity = tab_activity(model, window);
         (urgent(&activity, self.bell_on(target.host, &target.window)) || running(&activity))

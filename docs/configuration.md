@@ -378,11 +378,14 @@ name, machine or message, and from two characters on also the lines its terminal
 shows.
 
 In **By state** or **Focus**, right-click a ready tab and choose **Snooze tab…**.
-Choose **Until new activity** to bring it back when work resumes or a new result
-arrives. A timer keeps it aside for an hour, a day or a week, even across a
-restart. A question, error or unseen bell brings it back early either way.
+Choose **Until new activity** to bring it back when Rex reports work or a new
+result. Plain terminal output leaves it snoozed. A timer keeps it aside for an
+hour, a day or a week, even across a restart. A question, error or unseen bell
+from the tab or one of its helpers ends either snooze early unless you’ve muted
+the alert.
 
-**Snoozed** starts folded. Open it or use **Find a terminal** to see the tab.
+**Snoozed** starts folded. Open it, use **Find a terminal** in **By state**,
+or filter the sidebar in **Focus** to see the tab.
 Choose **Unsnooze tab** to bring it back now. Both actions are also in
 **Commands** for the current tab. Snoozing leaves the tab open and keeps your
 notification settings.

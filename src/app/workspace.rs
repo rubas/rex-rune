@@ -931,7 +931,9 @@ impl Workspace {
             let shared_writes = std::mem::take(&mut shared.shared_writes);
             let view_fetches = std::mem::take(&mut shared.view_fetches);
             let session_close_checks = std::mem::take(&mut shared.session_close_checks);
+            let work_started = std::mem::take(&mut shared.work_started);
             let mut cloned = shared.clone();
+            cloned.work_started = work_started;
             cloned.prompt_events.clear();
             (
                 cloned,
