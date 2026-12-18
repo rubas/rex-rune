@@ -790,7 +790,7 @@ impl Workspace {
             let (label, action, reason) = self.snooze_option(&target);
             rows.push(
                 Command::new("tab.snooze", G, label, Intent::Window(target, action))
-                    .keywords("snooze later wake restore ready")
+                    .keywords("snooze unsnooze later wake restore ready")
                     .blocked_by(reason),
             );
         }

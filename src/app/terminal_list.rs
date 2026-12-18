@@ -1,4 +1,4 @@
-//! The By state grid. Every visible terminal takes one line. Holding the shortcut
+//! The By state grid. Snoozed tabs have a second line for waking them. Holding the shortcut
 //! modifier swaps the machine icons for jump keys without moving the titles.
 use super::{
     activity_list::{Presentation, elapsed},
@@ -26,8 +26,12 @@ const EDGE: f32 = 15.;
 const STEP: f32 = 20.;
 const RADIUS: f32 = 4.;
 const JUMPS: usize = 9;
-// One slot for the machine, jump hint and helper close button.
+// The machine, jump hint and hover action share a slot.
 const MACHINE_WIDTH: f32 = 20.;
+
+fn row_height(t: &Terminal) -> f32 {
+    if t.wake.is_some() { 50. } else { ROW }
+}
 
 pub fn modifiers(s: &mut Workspace, mods: rune::Mods, tx: &mut Tx) {
     let command = rex_rune::keymap::command_key();
@@ -106,8 +110,10 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
                 .key(format!("terminal-section:{}", key(a.section)))
                 .instant_changes()
                 .child(header(a.section, open));
+            let mut height = ROW;
             for (i, entry) in a.entries.iter().enumerate() {
                 let listed = &a.rows[entry.index];
+                height += row_height(&listed.terminal);
                 let parent = listed
                     .terminal
                     .facts
@@ -126,7 +132,7 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
             Drawn {
                 section: a.section,
                 el: body,
-                height: ROW * (a.entries.len() + 1) as f32,
+                height,
             }
         })
         .collect()
@@ -239,7 +245,7 @@ fn terminal_row(
         .focus_selected(selected)
         .label(label.clone())
         .help(label)
-        .h(ROW)
+        .h(row_height(t))
         .pl(EDGE + if entry.delegate { STEP } else { 0. })
         .pr(EDGE)
         .center_y()
@@ -294,29 +300,24 @@ fn terminal_row(
                 .help("New result"),
         );
     }
-    // Keep at least two thirds of a narrow row for its name and controls.
-    let status = t
-        .wake
-        .as_deref()
-        .filter(|word| {
-            rune::text::measure(word, &[], ui(11.), None).0 <= super::sidebar::width(s) / 3.
-        })
-        .or_else(|| {
-            (t.shown && matches!(t.progress, Some(TerminalProgress::Paused(_)))).then_some("Paused")
-        });
-    if let Some(status) = status {
+    if let Some(wake) = &t.wake {
+        line = line.pb(24.).child(
+            super::snooze::wake_line(host, &t.session, &t.window, wake, t.highlighted).pin(
+                Some(EDGE),
+                None,
+                Some(EDGE - 6.),
+                Some(2.),
+            ),
+        );
+    } else if t.shown && matches!(t.progress, Some(TerminalProgress::Paused(_))) {
         line = line.child(
-            text(status)
+            text("Paused")
                 .key(format!("terminal-status:{id}"))
                 .font(ui(11.).lh(16.))
                 .ml(6.)
                 // Centre the 16 pt line on the 18 pt name's baseline.
                 .mt(2.)
-                .color(rgb(if t.section == Section::Snoozed && !t.highlighted {
-                    l.muted
-                } else {
-                    meta
-                }))
+                .color(rgb(meta))
                 .group_color(rgb(lit)),
         );
     }
@@ -394,24 +395,18 @@ fn terminal_row(
             .group_color(rgb(lit)),
         )
     };
-    if t.facts.opener.is_some() {
-        let (session, window) = (t.session.clone(), t.window.clone());
-        let helper = (s.hosts[host].id, window.clone());
-        let close = rune::TxHandler::new(move |s: &mut Workspace, tx| {
-            close_tab(s, host, &session, &window, tx)
-        });
-        line = line.a11y_action_handler("close-helper", "Close helper", close.clone());
-        if !s.show_terminal_keys && s.hovered_helper.as_ref() == Some(&helper) {
-            tail = tail.opacity(0.);
-            line = line.child(
+    let helper = t.facts.opener.is_some();
+    if helper || t.section == Section::Ready {
+        let hover_id = (s.hosts[host].id, t.window.clone());
+        let hovered = !s.show_terminal_keys && s.hovered_terminal.as_ref() == Some(&hover_id);
+        let action = if helper {
+            let (session, window) = (t.session.clone(), t.window.clone());
+            let close = rune::TxHandler::new(move |s: &mut Workspace, tx| {
+                close_tab(s, host, &session, &window, tx)
+            });
+            line = line.a11y_action_handler("close-helper", "Close helper", close.clone());
+            hovered.then(|| {
                 el().key(format!("terminal-close:{id}"))
-                    .pin(
-                        None,
-                        Some(0.),
-                        Some(EDGE - (ROW - MACHINE_WIDTH) * 0.5),
-                        None,
-                    )
-                    .size(ROW, ROW)
                     .center()
                     .cursor(Cursor::Pointer)
                     .role("button")
@@ -419,14 +414,21 @@ fn terminal_row(
                     .help("Close helper")
                     .preserve_focus_on_press(true)
                     .on_press(close)
-                    .child(glyph(&CLOSE, 16., rgb(lit))),
-            );
+                    .child(glyph(&CLOSE, 16., rgb(lit)))
+            })
+        } else {
+            hovered.then(|| super::snooze::clock(host, &t.session, &t.window, lit))
+        };
+        if let Some(action) = action {
+            tail = tail.opacity(0.);
+            let right = EDGE - (ROW - MACHINE_WIDTH) * 0.5;
+            line = line.child(action.pin(None, Some(0.), Some(right), None).size(ROW, ROW));
         }
         line = line.on_hover_change(move |s: &mut Workspace, inside, _| {
             if inside {
-                s.hovered_helper = Some(helper.clone());
-            } else if s.hovered_helper.as_ref() == Some(&helper) {
-                s.hovered_helper = None;
+                s.hovered_terminal = Some(hover_id.clone());
+            } else if s.hovered_terminal.as_ref() == Some(&hover_id) {
+                s.hovered_terminal = None;
             }
         });
     }

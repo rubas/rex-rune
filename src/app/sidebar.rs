@@ -933,8 +933,13 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let focus = s.settings.interface.sidebar_mode == SidebarMode::Focus;
     let width = width(s);
     let total: usize = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
-    let list = if focus {
-        super::focus_rail::list(s, std::time::Instant::now())
+    let (list, snoozed) = if focus {
+        // Leave a full multiline row, the overflow hint and the gap above Snoozed.
+        let dock = cx
+            .layout_size("focus-body")
+            .zip(cx.layout_size("focus-section:snoozed"))
+            .is_none_or(|([_, room], [_, height])| room - height >= 104. + 32. + 8.);
+        super::focus_rail::list(s, std::time::Instant::now(), dock)
     } else {
         let mut list = col().key("sidebar-content").px(8.);
         if s.multi_server_enabled() {
@@ -944,7 +949,7 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         if hidden > 0 {
             list = list.child(hidden_hosts_note(s, hidden).mb(GROUP_GAP));
         }
-        list
+        (list, None)
     };
     let [inner, viewport] = cx.layout_size("sidebar-list").unwrap_or_default();
     // Measure without the overflow hint so it can disappear when the list shrinks.
@@ -981,6 +986,17 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         area = area
             .child(fx.thumb_el().key("sidebar-thumb").inert())
             .child(fx.hint_with_ink(muted_on_rail()).mt(8.));
+    }
+    if focus {
+        area = col()
+            .key("focus-body")
+            .grow(1.)
+            .min_h(0.)
+            .gap(8.)
+            .child(area);
+        if let Some(group) = snoozed {
+            area = area.child(group.mx(4.).wheel_scrolls("sidebar-list"));
+        }
     }
     let find = if focus {
         super::focus_rail::filter_field(s)
@@ -1091,7 +1107,8 @@ fn frame(s: &Workspace, panel: El) -> El {
         )
 }
 
-/// Pin Needs you only when the other sections have room to scroll beneath it.
+/// Leave Snoozed at the foot. On overflow keep the two ends in sight
+/// only while there is still space to scroll through the other sections.
 fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     use super::terminal_list::{ROW, SECTION_GAP, key, list};
     const FADE: f32 = 16.;
@@ -1106,26 +1123,31 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .map_or(0., |[_, height]| height);
     let height = sections.iter().map(|d| d.height).sum::<f32>()
         + SECTION_GAP * sections.len().saturating_sub(1) as f32;
+    let extra = (room - height).max(0.);
     let overflow = room > 0. && height > room + 0.5;
-    let above = sections
-        .first()
-        .filter(|d| overflow && d.section == Section::NeedsYou)
-        .map(|d| d.height + SECTION_GAP)
-        .filter(|h| room - h >= 2. * ROW + FADE)
-        .unwrap_or_default();
+    let pinned = |section, available: f32| {
+        sections
+            .iter()
+            .find(|d| d.section == section)
+            .map(|d| d.height + SECTION_GAP)
+            .filter(|h| overflow && available - h >= 2. * ROW + FADE)
+            .unwrap_or_default()
+    };
+    let above = pinned(Section::NeedsYou, room);
+    let below = pinned(Section::Snoozed, room - above);
     let mut content = col()
         .key("sidebar-content")
         .growth(GrowthSpec::default())
         .instant_entrances();
     for (i, d) in sections.into_iter().enumerate() {
+        let head = above > 0. && d.section == Section::NeedsYou;
+        let foot = below > 0. && d.section == Section::Snoozed;
         let mut slot = col()
             .key(format!("terminal-slot:{}", key(d.section)))
             .fold_glide(FOLD)
             .fold_feather(0.);
-        if i == 0 && above > 0. {
+        if head || foot {
             slot = slot
-                .sticky_top(0.)
-                .pb(SECTION_GAP)
                 .preserve_focus_on_press(true)
                 .on_press(|_: &mut Workspace| {})
                 .child(
@@ -1135,12 +1157,25 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                         .fill(rgb(l.rail))
                         .inert(),
                 );
-        } else if i > 0 && !(i == 1 && above > 0.) {
-            slot = slot.pt(SECTION_GAP);
+        }
+        if head {
+            slot = slot.sticky_top(0.).pb(SECTION_GAP);
+        } else if foot {
+            slot = slot.sticky_bottom(0.).pt(SECTION_GAP).mt(FADE);
+        } else {
+            let mut gap = if i == 0 || (i == 1 && above > 0.) {
+                0.
+            } else {
+                SECTION_GAP
+            };
+            if d.section == Section::Snoozed {
+                gap += extra;
+            }
+            slot = slot.pt(gap);
         }
         content = content.child(slot.child(d.el));
     }
-    if overflow {
+    if overflow && below == 0. {
         content = content.pb(FADE);
     }
     let mut list = col()
@@ -1155,7 +1190,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     // Fade out the scrolling rows above the foot.
     if overflow && room > 2. * CLEAR {
         let fade = col()
-            .pin(Some(0.), Some(room - FADE), Some(0.), None)
+            .pin(Some(0.), Some(room - below - FADE), Some(0.), None)
             .h(FADE)
             .child(
                 el().key("sidebar-fade")
@@ -1176,7 +1211,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             );
         let thumb = s.sidebar_fx.thumb.clone();
         let x = width - 3.;
-        let shown = room - above;
+        let shown = room - above - below;
         let track = shown - 2. * CLEAR;
         list = list.on_scroll_offset(move |p: ScrollPos| {
             let content = shown + p.max[1];

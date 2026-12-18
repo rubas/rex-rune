@@ -1,5 +1,5 @@
 //! Status-first Focus Rail for the docked sidebar: segmented Focus | Minimal toggle,
-//! inline filter, PINNED / READY / WORKING sections, and 3-line full-width rows.
+//! inline filter, pinned, ready, working and snoozed tabs in full-width rows.
 use super::{
     activity_list::short_elapsed,
     machine_icons, project_icons,
@@ -65,6 +65,7 @@ struct RailRow {
     project_key: String,
     title: String,
     subtitle: Subtitle,
+    snooze: Option<Snooze>,
     host: Option<usize>,
     age_text: String,
     age_secs: Option<u64>,
@@ -75,6 +76,11 @@ struct RailRow {
     target: Option<(usize, String, String)>,
     ready_rank: u8,
     search_blob: String,
+}
+
+enum Snooze {
+    Clock,
+    Wake(String),
 }
 
 enum Subtitle {
@@ -385,6 +391,7 @@ fn build_row(s: &Workspace, source: RowSource, row_key: String, now: Instant) ->
                 project_key: proj_key,
                 title,
                 subtitle: Subtitle::Plain(subtitle_text),
+                snooze: None,
                 host,
                 age_text: String::new(),
                 age_secs: None,
@@ -446,18 +453,17 @@ fn build_live_row(
     ));
     let active = row_active(s, host, &t.session, &t.window);
     // Keep the original message searchable while the wake time occupies its line.
-    let (subtitle, age_text) = match t.wake {
-        Some(wake) => (Subtitle::Plain(wake.into_owned()), String::new()),
-        None => (
-            subtitle,
-            t.age.map(|a| short_elapsed(a, now)).unwrap_or_default(),
-        ),
-    };
+    let age_text = t.age.map(|a| short_elapsed(a, now)).unwrap_or_default();
     RailRow {
         row_key,
         project_key: proj_key,
         title: t.name,
         subtitle,
+        snooze: if t.section == Section::Ready && t.facts.opener.is_none() {
+            Some(Snooze::Clock)
+        } else {
+            t.wake.map(|w| Snooze::Wake(w.into_owned()))
+        },
         host: Some(host),
         age_text,
         age_secs,
@@ -632,7 +638,11 @@ fn section_heading(s: &Workspace, section: RailSection) -> El {
         .cursor(Cursor::Pointer)
         .center_y()
         .preserve_focus_on_press(true)
-        .on_press(|s: &mut Workspace| s.snoozed_open = !s.snoozed_open)
+        .on_press(|s: &mut Workspace, tx: &mut Tx| {
+            s.snoozed_open = !s.snoozed_open;
+            // Wake now must already be under the pointer as the section opens.
+            tx.instant();
+        })
         .child(el().grow(1.))
         .child(glyph(
             if s.snoozed_open { &STEP_DOWN } else { &RIGHT },
@@ -695,6 +705,12 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .center()
         .child(project_icons::tile(&item.project_key, PROJECT_TILE));
 
+    let wake = match (&item.snooze, &item.target) {
+        (Some(Snooze::Wake(label)), Some((host, session, window))) => {
+            Some(super::snooze::wake_line(*host, session, window, label, false).w_full())
+        }
+        _ => None,
+    };
     let title = text(item.title.clone())
         .key(format!("focus-title:{row_key}"))
         .font(medium(12.5))
@@ -702,9 +718,12 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .grow(1.)
         .shrink()
         .min_w(0.)
-        .wrap()
-        .max_lines(2)
         .help_when_truncated(item.title.clone());
+    let title = if wake.is_some() {
+        title.truncate()
+    } else {
+        title.wrap().max_lines(2)
+    };
 
     let line1 = row()
         .key(format!("focus-line1:{row_key}"))
@@ -715,26 +734,40 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .child(title);
 
     let (machine_icon, machine_label) = host_meta(s, &item);
-    let mut line3 = row()
-        .key(format!("focus-line3:{row_key}"))
-        .w_full()
-        .h(LINE3_HEIGHT)
-        .center_y()
-        .gap(META_GAP)
-        .child(
-            glyph(machine_icon, 12., rgb(muted_on_rail()))
-                .key(format!("focus-machine:{row_key}"))
-                .help(machine_label.to_owned()),
-        );
-    if !item.age_text.is_empty() {
-        line3 = line3.child(
-            text(item.age_text.clone())
-                .key(format!("focus-age:{row_key}"))
-                .font(ui(10.5).features("'tnum' 1"))
-                .color(rgb(muted_on_rail())),
-        );
-    }
-    line3 = line3.child(el().grow(1.));
+    let machine = glyph(machine_icon, 12., rgb(muted_on_rail()))
+        .key(format!("focus-machine:{row_key}"))
+        .help(machine_label.to_owned());
+    // Snoozed tabs use the end of the title line for the machine or pin.
+    let mut meta = if wake.is_some() {
+        let slot = el().size(22., ICON_SLOT).center();
+        if hovered { slot } else { slot.child(machine) }
+    } else {
+        let mut line = row()
+            .key(format!("focus-line3:{row_key}"))
+            .w_full()
+            .h(LINE3_HEIGHT)
+            .center_y()
+            .gap(META_GAP)
+            .child(machine);
+        if !item.age_text.is_empty() {
+            line = line.child(
+                text(item.age_text.clone())
+                    .key(format!("focus-age:{row_key}"))
+                    .font(ui(10.5).features("'tnum' 1"))
+                    .color(rgb(muted_on_rail())),
+            );
+        }
+        line = line.child(el().grow(1.));
+        if hovered
+            && matches!(item.snooze, Some(Snooze::Clock))
+            && let Some((host, session, window)) = &item.target
+        {
+            line = line.child(
+                super::snooze::clock(*host, session, window, muted_on_rail()).size(22., 22.),
+            );
+        }
+        line
+    };
     if hovered && (is_pinned || item.target.is_some()) {
         let pin_action = item.pinned.clone();
         let target_action = item.target.clone();
@@ -744,7 +777,7 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         } else {
             muted_on_rail()
         };
-        line3 = line3.child(
+        meta = meta.child(
             el().key(format!("focus-pin:{row_key}"))
                 .role("button")
                 .label(pin_label)
@@ -829,13 +862,17 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
             s.tab_menu(host, &session, &window, (p.x, p.y))
         });
     }
-    e.child(line1)
-        .child(subtitle_el(&item.subtitle, &row_key))
-        .child(line3)
+    if let Some(wake) = wake {
+        e.child(line1.child(meta)).child(wake)
+    } else {
+        e.child(line1)
+            .child(subtitle_el(&item.subtitle, &row_key))
+            .child(meta)
+    }
 }
 
-/// Build the scrollable Focus Rail section list.
-pub(super) fn list(s: &Workspace, now: Instant) -> El {
+/// The scrolling list and, when it fits, a separate Snoozed section below it.
+pub(super) fn list(s: &Workspace, now: Instant, dock_snoozed: bool) -> (El, Option<El>) {
     let sections = collect_sections(s, now);
     let mut content = col().key("sidebar-content").px(4.).gap(2.);
     if sections.is_empty() {
@@ -844,7 +881,7 @@ pub(super) fn list(s: &Workspace, now: Instant) -> El {
         } else {
             "No matching sessions"
         };
-        return content.child(
+        content = content.child(
             row().px(8.).py(12.).child(
                 text(empty_text)
                     .key("focus-rail-empty")
@@ -857,6 +894,9 @@ pub(super) fn list(s: &Workspace, now: Instant) -> El {
     let mut first_active = false;
     let total = sections.len();
     for (idx, (section, rows)) in sections.into_iter().enumerate() {
+        let foot = dock_snoozed
+            && section == RailSection::Snoozed
+            && s.focus_rail_filter.text.trim().is_empty();
         if section == RailSection::Working && idx > 0 {
             content = content.child(
                 el().key("focus-rail-working-divider")
@@ -866,7 +906,7 @@ pub(super) fn list(s: &Workspace, now: Instant) -> El {
                     .fill(border_subtle())
                     .inert(),
             );
-        } else if idx > 0 {
+        } else if idx > 0 && !foot {
             content = content.child(el().h(6.).inert());
         }
         let mut group = col()
@@ -879,9 +919,12 @@ pub(super) fn list(s: &Workspace, now: Instant) -> El {
         if idx + 1 == total {
             group = group.pb(8.);
         }
+        if foot {
+            return (content, Some(group));
+        }
         content = content.child(group);
     }
-    content
+    (content, None)
 }
 
 #[cfg(test)]

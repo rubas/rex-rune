@@ -341,6 +341,15 @@ fn a_snoozed_pin_stays_searchable_and_returns_to_its_place() {
     };
     choose(&mut rt, "Snooze tab…");
     choose(&mut rt, "Until new activity");
+    assert!(has(&rt, &row));
+    let heading = "focus-section-heading:snoozed";
+    let bottom = |key: &str| {
+        let [_, y, _, h] = rect(&rt, key);
+        y + h
+    };
+    assert_eq!(bottom("focus-section:snoozed"), bottom("focus-body"));
+    click(&mut rt, heading);
+    settle(&mut rt);
     assert!(!has(&rt, &row));
     assert!(has(&rt, "focus-section-heading:snoozed"));
     assert_eq!(rt.state.settings.pinned_tabs, pins);
@@ -351,20 +360,54 @@ fn a_snoozed_pin_stays_searchable_and_returns_to_its_place() {
     click(&mut rt, "focus-rail-filter");
     press(&mut rt, Key::Escape);
     rt.frame(1. / 60.);
-    let heading = "focus-section-heading:snoozed";
     let first = rect(&rt, heading);
     settle(&mut rt);
     assert_eq!(first, rect(&rt, heading));
     click(&mut rt, heading);
+    let wake = format!("wake:1:{}", pins[0].window);
+    let first = rect(&rt, &wake);
     settle(&mut rt);
+    assert_eq!(first, rect(&rt, &wake));
     assert!(has(&rt, &row));
-    secondary_click(&mut rt, &row);
+    click(&mut rt, &wake);
     settle(&mut rt);
-    choose(&mut rt, "Unsnooze tab");
     assert!(has(&rt, &row));
     assert!(has(&rt, "focus-section-heading:pinned"));
     assert!(!has(&rt, "focus-section-heading:snoozed"));
     assert_eq!(rt.state.settings.pinned_tabs, pins);
+}
+
+#[test]
+fn focus_can_scroll_to_the_last_working_tab_above_snoozed() {
+    let (mut ws, _) = focus_fixture();
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    let mut rt = runtime_at(ws, (640., 480.));
+    settle(&mut rt);
+    let pin = rt.state.settings.pinned_tabs[0].clone();
+    let key = format!("focus-row:{}", pinned_row_key(&pin));
+    let [x, y, w, h] = rect(&rt, &key);
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    settle(&mut rt);
+    click(&mut rt, &format!("snooze:1:{}", pin.window));
+    settle(&mut rt);
+    click(&mut rt, "entry:1");
+    settle(&mut rt);
+    let foot = rect(&rt, "focus-section:snoozed");
+    let [_, top, _, height] = rect(&rt, "sidebar-list");
+    assert!(top + height <= foot[1]);
+    let title = format!("focus-title:{}", pinned_row_key(&pin));
+    let name = rect(&rt, &title);
+    assert!(!has(&rt, &format!("focus-line3:{}", pinned_row_key(&pin))));
+    rt.pointer_move(name[0] + 2., name[1] + 5.);
+    settle(&mut rt);
+    assert_eq!(name, rect(&rt, &title));
+    assert!(has(&rt, &format!("focus-pin:{}", pinned_row_key(&pin))));
+    let [x, y, w, h] = rect(&rt, &key);
+    rt.wheel(x + w / 2., y + h / 2., -10000.);
+    settle(&mut rt);
+    assert_eq!(foot, rect(&rt, "focus-section:snoozed"));
+    let [_, y, _, h] = rect(&rt, "focus-section:working");
+    assert!(y + h <= top + height);
 }
 
 #[test]

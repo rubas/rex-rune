@@ -4,44 +4,71 @@ use super::{
     panel::{Entry, Intent, PanelKind},
     tabs::{TabAction, TabTarget},
     terminals::{Section, Terminal},
+    theme::*,
+    widgets::glyph,
     workspace::Workspace,
 };
+use jiff::{Timestamp, tz::TimeZone};
 use rex_rune::{
     connection::activity::{ProgramState, TerminalProgress},
     settings::{MarkedTab, SnoozedTab},
 };
-use rune::Tx;
+use rune::{Cursor, El, Tx, el, row, text};
 use std::{
     borrow::Cow,
     time::{Duration, SystemTime},
 };
 
+const WAKE_NOW: &str = "Wake now";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
     Activity,
-    Hour,
-    Day,
-    Week,
+    Hours(u64),
+    Tomorrow,
 }
 
 impl When {
-    fn until(self, now: SystemTime) -> Option<SystemTime> {
-        let hours = match self {
-            Self::Activity => return None,
-            Self::Hour => 1,
-            Self::Day => 24,
-            Self::Week => 7 * 24,
-        };
-        Some(now + Duration::from_hours(hours))
+    fn until(self, now: SystemTime) -> Result<Option<SystemTime>, jiff::Error> {
+        match self {
+            Self::Activity => Ok(None),
+            Self::Hours(hours) => Ok(Some(now + Duration::from_hours(hours))),
+            Self::Tomorrow => tomorrow_morning(now, &TimeZone::try_system()?).map(Some),
+        }
     }
+}
+
+fn tomorrow_morning(now: SystemTime, zone: &TimeZone) -> Result<SystemTime, jiff::Error> {
+    let tomorrow = zone
+        .to_datetime(Timestamp::try_from(now)?)
+        .date()
+        .tomorrow()?;
+    zone.to_timestamp(tomorrow.at(9, 0, 0, 0))?.try_into()
+}
+
+fn wake_time(now: SystemTime, end: SystemTime, zone: &TimeZone) -> Result<String, jiff::Error> {
+    let today = zone.to_datetime(Timestamp::try_from(now)?).date();
+    let wake = zone.to_datetime(Timestamp::try_from(end)?);
+    let format = if wake.date() == today {
+        "Today %H:%M"
+    } else if wake.date() == today.tomorrow()? {
+        "Tomorrow %H:%M"
+    } else {
+        "%d %b %H:%M"
+    };
+    Ok(wake.strftime(format).to_string())
 }
 
 pub fn entries(target: &TabTarget) -> Vec<Entry> {
     [
         ("Until new activity", When::Activity),
-        ("For 1 hour", When::Hour),
-        ("For 1 day", When::Day),
-        ("For 1 week", When::Week),
+        ("For 1 hour", When::Hours(1)),
+        ("For 2 hours", When::Hours(2)),
+        ("For 4 hours", When::Hours(4)),
+        ("For 8 hours", When::Hours(8)),
+        ("Tomorrow 09:00", When::Tomorrow),
+        ("For 1 day", When::Hours(24)),
+        ("For 1 week", When::Hours(168)),
     ]
     .into_iter()
     .map(|(label, when)| {
@@ -51,8 +78,80 @@ pub fn entries(target: &TabTarget) -> Vec<Entry> {
             "",
             Intent::Window(target.clone(), TabAction::Snooze(when)),
         )
+        .in_section(match when {
+            When::Activity => 0,
+            When::Hours(24 | 168) => 2,
+            _ => 1,
+        })
     })
     .collect()
+}
+
+fn button(host: usize, session: &str, window: &str, label: &'static str, action: TabAction) -> El {
+    let (session, window) = (session.to_owned(), window.to_owned());
+    el().role("button")
+        .label(label)
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .tab_index(-1)
+        .center()
+        .radius(5.)
+        .hover(tint(0.10))
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+            if let Some(target) = s.tab_target(host, &session, &window) {
+                s.perform(Intent::Window(target, action), tx);
+            }
+        })
+}
+
+pub(super) fn clock(host: usize, session: &str, window: &str, color: u32) -> El {
+    button(host, session, window, "Snooze tab", TabAction::SnoozeMenu)
+        .key(format!("snooze:{host}:{window}"))
+        .help("Snooze tab")
+        .child(glyph(&PROJECT_CLOCK, 15., rgb(color)))
+}
+
+pub(super) fn wake_line(
+    host: usize,
+    session: &str,
+    window: &str,
+    label: &str,
+    highlighted: bool,
+) -> El {
+    let (time, action) = if highlighted {
+        let lit = list_inks().highlighted;
+        (lit.grey, lit.jump)
+    } else {
+        (muted_on_rail(), palette().accent_on_list)
+    };
+    row()
+        .h(22.)
+        .center_y()
+        .gap(4.)
+        .child(
+            text(label.to_owned())
+                .key(format!("wake-time:{host}:{window}"))
+                .font(ui(11.5).features("'tnum' 1"))
+                .color(rgb(time))
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .truncate()
+                .help_when_truncated(label.to_owned()),
+        )
+        .child(
+            button(host, session, window, WAKE_NOW, TabAction::Unsnooze)
+                .key(format!("wake:{host}:{window}"))
+                .h(22.)
+                .px(6.)
+                .hover_group()
+                .child(
+                    text(WAKE_NOW)
+                        .font(medium(11.5))
+                        .color(rgb(action))
+                        .group_color(rgb(ink())),
+                ),
+        )
 }
 
 /// A timer can outlast an ordinary run. A question, failure or bell always comes first.
@@ -78,19 +177,16 @@ impl Workspace {
     pub(super) fn snooze_label(&self, host: usize, window: &str) -> Option<Cow<'static, str>> {
         let mark = self.snooze(host, window)?;
         let Some(end) = mark.until else {
-            return Some("Until new activity".into());
+            return Some("On new activity".into());
         };
-        let mins = end
-            .duration_since(SystemTime::now())
-            .unwrap_or_default()
-            .as_secs()
-            .div_ceil(60);
-        Some(match mins {
-            0 | 1 => "In <1m".into(),
-            2..60 => format!("In {mins}m").into(),
-            60..1440 => format!("In {}h", mins.div_ceil(60)).into(),
-            _ => format!("In {}d", mins.div_ceil(1440)).into(),
-        })
+        let now = SystemTime::now();
+        let label = TimeZone::try_system()
+            .and_then(|zone| wake_time(now, end, &zone))
+            .unwrap_or_else(|_| {
+                let remaining = end.duration_since(now).unwrap_or_default();
+                format!("In {} min", remaining.as_secs().div_ceil(60))
+            });
+        Some(label.into())
     }
 
     pub(super) fn snooze(&self, host: usize, window: &str) -> Option<&SnoozedTab> {
@@ -141,7 +237,7 @@ impl Workspace {
         target: &TabTarget,
     ) -> (&'static str, TabAction, Option<&'static str>) {
         if self.snooze(target.host, &target.window).is_some() {
-            ("Unsnooze tab", TabAction::Unsnooze, None)
+            (WAKE_NOW, TabAction::Unsnooze, None)
         } else {
             (
                 "Snooze tab…",
@@ -157,7 +253,13 @@ impl Workspace {
             self.inform(reason);
             return;
         }
-        let anchor = self.panel.as_ref().and_then(|p| p.anchor);
+        let anchor = match &self.panel {
+            Some(panel) => panel.anchor,
+            None => tx.press_point().map(|p| {
+                let scale = self.ui_scale();
+                (p.window_x / scale, p.window_y / scale)
+            }),
+        };
         if anchor.is_none() {
             // Commands is losing its text field. Keep Enter in the list instead of
             // letting Rune restore focus to a button behind it.
@@ -168,6 +270,9 @@ impl Workspace {
         panel.target = None;
         panel.tab = Some(target);
         panel.anchor = anchor;
+        // A quick second click should always hit the same time, whether the
+        // choices opened from the clock or replaced a taller tab menu.
+        tx.instant();
     }
 
     pub(super) fn snooze_tab(&mut self, target: &TabTarget, when: When) {
@@ -179,15 +284,18 @@ impl Workspace {
         if self.snooze(target.host, &target.window).is_some() {
             return;
         }
+        let Ok(until) = when.until(SystemTime::now()) else {
+            self.warn("Can't determine tomorrow's local time. Choose a duration instead.");
+            return;
+        };
         self.settings.snoozed_tabs.push(SnoozedTab {
             tab: MarkedTab {
                 endpoint: self.settings.hosts[target.host].endpoint.clone(),
                 session: target.session.clone(),
                 window: target.window.clone(),
             },
-            until: when.until(SystemTime::now()),
+            until,
         });
-        self.snoozed_open = false;
         self.save();
         self.relist();
     }
@@ -214,5 +322,29 @@ impl Workspace {
             self.restore_row_selection();
         }
         (changed, next.map(|end| end.duration_since(now).unwrap()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tomorrow_uses_the_next_local_date_and_its_own_utc_offset() {
+        let zone = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        let time = |s: &str| SystemTime::try_from(s.parse::<Timestamp>().unwrap()).unwrap();
+        for (start, expected) in [
+            ("2026-03-28T22:30:45Z", "2026-03-29T07:00:00Z"),
+            ("2026-10-24T21:30:45Z", "2026-10-25T08:00:00Z"),
+            ("2026-12-31T22:59:59Z", "2027-01-01T08:00:00Z"),
+            ("2026-12-31T23:00:00Z", "2027-01-02T08:00:00Z"),
+        ] {
+            let now = time(start);
+            let end = tomorrow_morning(now, &zone).unwrap();
+            assert_eq!(end, time(expected));
+            assert_eq!(wake_time(now, end, &zone).unwrap(), "Tomorrow 09:00");
+            let before = end - Duration::from_secs(1);
+            assert_eq!(wake_time(before, end, &zone).unwrap(), "Today 09:00");
+        }
     }
 }

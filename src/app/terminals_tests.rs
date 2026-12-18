@@ -3784,7 +3784,7 @@ fn a_highlight_lasts_until_its_terminal_closes() {
     // Moved by this client: the source's layout comes first, the destination's after it.
     let moved = window_id("s", 1);
     let target = ws.tab_target(0, "s", &moved).unwrap();
-    ws.snooze_tab(&target, crate::app::snooze::When::Day);
+    ws.snooze_tab(&target, crate::app::snooze::When::Hours(24));
     let id = ws.hosts[0].id;
     ws.moving_tabs.insert((id, moved.clone()), "s".into());
     // The host may answer something else first, its source's layout still listing the tab.
