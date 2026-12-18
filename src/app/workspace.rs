@@ -263,6 +263,8 @@ pub struct Workspace {
     pub last_sessions: HashMap<String, String>,
     /// When the next terminal that stopped running leaves the list's Running section.
     pub running_hold_ends: Option<std::time::Instant>,
+    /// Both sidebars start with Snoozed folded.
+    pub snoozed_open: bool,
     /// The person's terminal while the sidebar lists terminals by state.
     pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
     /// The shortcut modifier temporarily replaces machine icons with jump keys.
@@ -560,6 +562,7 @@ impl Workspace {
             unseen_bells: HashSet::new(),
             last_sessions: HashMap::new(),
             running_hold_ends: None,
+            snoozed_open: false,
             screen_terminal: None,
             show_terminal_keys: false,
             hovered_helper: None,
@@ -928,7 +931,9 @@ impl Workspace {
             let shared_writes = std::mem::take(&mut shared.shared_writes);
             let view_fetches = std::mem::take(&mut shared.view_fetches);
             let session_close_checks = std::mem::take(&mut shared.session_close_checks);
+            let work_started = std::mem::take(&mut shared.work_started);
             let mut cloned = shared.clone();
+            cloned.work_started = work_started;
             cloned.prompt_events.clear();
             (
                 cloned,

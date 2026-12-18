@@ -67,15 +67,17 @@ fn set_mark(marks: &mut Vec<MarkedTab>, endpoint: &str, target: &TabTarget, on: 
 /// connected host no longer lists its session; offline, the host's list says nothing about
 /// what ended. A tab that moved to another session keeps its mark there, and one in
 /// `moving` keeps it until the destination's layout lists it. Returns whether `marks` changed.
-fn forget_closed(
-    marks: &mut Vec<MarkedTab>,
+fn forget_closed<T>(
+    marks: &mut Vec<T>,
+    tab: impl Fn(&mut T) -> &mut MarkedTab,
     hosts: &[rex_rune::settings::Host],
     endpoint: &str,
     model: &rex_rune::connection::HostModel,
     moving: impl Fn(&str) -> bool,
 ) -> bool {
     let mut changed = false;
-    marks.retain_mut(|m| {
+    marks.retain_mut(|entry| {
+        let m = tab(entry);
         if !hosts.iter().any(|h| h.endpoint == m.endpoint) {
             changed = true;
             return false;
@@ -120,6 +122,9 @@ pub enum TabAction {
     Rename,
     /// Mute, or unmute a muted tab.
     Mute,
+    SnoozeMenu,
+    Snooze(super::snooze::When),
+    Unsnooze,
     Pin,
     /// A new workspace slot beside the focused one, showing this tab.
     OpenInSplitRight,
@@ -422,7 +427,7 @@ impl Workspace {
         true
     }
 
-    /// After host `index` changed: forget the muted and highlighted tabs that closed
+    /// After host `index` changed: forget the marked tabs that closed
     /// ([`forget_closed`]), and leave a panel whose tab closed.
     pub(super) fn sync_tabs(&mut self, index: usize, tx: &mut Tx) {
         let id = self.hosts[index].id;
@@ -443,6 +448,7 @@ impl Workspace {
         let endpoint = &hosts[index].endpoint;
         let muted = forget_closed(
             &mut self.settings.muted_tabs,
+            |m| m,
             hosts,
             endpoint,
             model,
@@ -450,12 +456,21 @@ impl Workspace {
         );
         let highlighted = forget_closed(
             &mut self.settings.highlighted_tabs,
+            |m| m,
             hosts,
             endpoint,
             model,
             moving,
         );
-        if muted || highlighted {
+        let snoozed = forget_closed(
+            &mut self.settings.snoozed_tabs,
+            |m| &mut m.tab,
+            hosts,
+            endpoint,
+            model,
+            moving,
+        );
+        if muted || highlighted || snoozed {
             self.save();
         }
         if self
@@ -492,6 +507,13 @@ impl Workspace {
             ("Rename tab…", TabAction::Rename, connected, 0),
             (self.mute_label(target), TabAction::Mute, count > 0, 0),
         ];
+        if self.by_state()
+            || self.focus_rail_active()
+            || self.snooze(target.host, &target.window).is_some()
+        {
+            let (label, action, reason) = self.snooze_option(target);
+            rows.push((label, action, reason.is_none(), 0));
+        }
         let multi = self.multi_server_enabled();
         if multi {
             let open = connected && self.slots.can_split();
@@ -789,6 +811,16 @@ impl Workspace {
             TabAction::Mute => {
                 let muted = !self.tab_muted(target.host, &target.window);
                 self.set_tab_muted(&target, muted);
+            }
+            TabAction::SnoozeMenu => self.open_snooze_menu(target, tx),
+            TabAction::Snooze(when) => {
+                self.snooze_tab(&target, when);
+                // The next click can open Snoozed as soon as the menu closes.
+                tx.instant();
+            }
+            TabAction::Unsnooze => {
+                self.unsnooze_tab(&target);
+                tx.instant();
             }
             TabAction::Pin => self.toggle_pin(&target),
             TabAction::OpenInSplitRight | TabAction::OpenInSplitDown => {

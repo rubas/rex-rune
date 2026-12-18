@@ -3,6 +3,8 @@
 use super::*;
 #[path = "project_tests.rs"]
 mod project_tests;
+#[path = "snooze_tests.rs"]
+mod snooze_tests;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
 use crate::app::terminal_list::Row;
@@ -512,6 +514,7 @@ fn check(ws: &Workspace, run: usize) {
                         && (t.state == State::Working || t.running || held)
                 }
                 Section::Ready => matches!(t.state, State::Done { .. } | State::Idle) && !held,
+                Section::Snoozed => false, // No person snoozed a tab in this run.
             };
             assert!(placed, "run {run}: {t:?} held {held}");
         }
@@ -2079,8 +2082,8 @@ fn a_tab_moves_to_background_and_back_by_its_menu() {
     // Beside the moves within its session.
     let labels = entry_labels(&ws, 0, "s", &window_id("s", 1));
     let place = labels.iter().position(|(l, _)| l == "Move to Background");
-    assert_eq!(place, Some(4), "{labels:?}");
-    assert!(labels[4].1);
+    assert_eq!(place, Some(5), "{labels:?}");
+    assert!(labels[5].1);
     // From a host with a background session and from one without: its worker finds the
     // session, or makes one (`layout_drop_tests.rs`).
     for (h, rx) in rx.iter().enumerate() {
@@ -3780,6 +3783,8 @@ fn a_highlight_lasts_until_its_terminal_closes() {
     };
     // Moved by this client: the source's layout comes first, the destination's after it.
     let moved = window_id("s", 1);
+    let target = ws.tab_target(0, "s", &moved).unwrap();
+    ws.snooze_tab(&target, crate::app::snooze::When::Day);
     let id = ws.hosts[0].id;
     ws.moving_tabs.insert((id, moved.clone()), "s".into());
     // The host may answer something else first, its source's layout still listing the tab.
@@ -3788,6 +3793,7 @@ fn a_highlight_lasts_until_its_terminal_closes() {
     let tab = take(&mut ws, "s", &moved);
     ws.sync_tabs(0, &mut tx);
     assert!(ws.tab_highlighted(0, &moved), "a move is not a close");
+    assert_eq!(ws.snooze(0, &moved).unwrap().tab.session, "s");
     ws.hosts[0]
         .model
         .views
@@ -3797,10 +3803,12 @@ fn a_highlight_lasts_until_its_terminal_closes() {
         .push(tab);
     ws.sync_tabs(0, &mut tx);
     assert!(ws.tab_highlighted(0, &moved) && ws.moving_tabs.is_empty());
+    assert_eq!(ws.snooze(0, &moved).unwrap().tab.session, "other");
     // Closed: no layout lists it any more.
     take(&mut ws, "other", &moved);
     ws.sync_tabs(0, &mut tx);
     assert!(!ws.tab_highlighted(0, &moved));
+    assert!(ws.snooze(0, &moved).is_none());
     assert!(ws.tab_highlighted(0, &window_id("other", 1)));
     // Offline, nothing ended; connected without its session, the session ended.
     let third = window_id("third", 1);

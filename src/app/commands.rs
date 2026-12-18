@@ -786,6 +786,14 @@ impl Workspace {
                     .blocked_by((!self.by_state()).then_some(super::tabs::HIGHLIGHT_ELSEWHERE)),
             );
         }
+        if let Some(target) = self.active_tab() {
+            let (label, action, reason) = self.snooze_option(&target);
+            rows.push(
+                Command::new("tab.snooze", G, label, Intent::Window(target, action))
+                    .keywords("snooze later wake restore ready")
+                    .blocked_by(reason),
+            );
+        }
         if let Some(entries) = self.tab_commands() {
             rows.extend(
                 [

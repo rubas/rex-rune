@@ -86,8 +86,7 @@ impl State {
 /// says Paused then.
 pub fn running(activity: &TabActivity) -> bool {
     match activity.progress {
-        Some(TerminalProgress::Set(_) | TerminalProgress::Indeterminate) => true,
-        Some(TerminalProgress::Paused(_) | TerminalProgress::Error(_)) => false,
+        Some(p) => p.running(),
         None => activity.state == ProgramState::Working,
     }
 }
@@ -98,16 +97,18 @@ pub enum Section {
     NeedsYou,
     Ready,
     Running,
+    Snoozed,
 }
 
 impl Section {
-    pub const ALL: [Self; 3] = [Self::NeedsYou, Self::Ready, Self::Running];
+    pub const ALL: [Self; 4] = [Self::NeedsYou, Self::Ready, Self::Running, Self::Snoozed];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => "Needs you",
             Self::Ready => "Ready",
             Self::Running => "Running",
+            Self::Snoozed => "Snoozed",
         }
     }
 
@@ -167,6 +168,9 @@ pub struct Terminal {
     pub background: bool,
     /// The word its tab shows after its name, and its colour ([`tab_word`]).
     pub word: Option<(Cow<'static, str>, u32)>,
+    /// When this tab will leave Snoozed. Children can follow a snoozed parent
+    /// without having a snooze of their own.
+    pub wake: Option<Cow<'static, str>>,
     /// Where the list by state puts it now.
     pub section: Section,
 }
@@ -322,6 +326,7 @@ impl Workspace {
                     muted: self.tab_muted(index, id),
                     highlighted: self.tab_highlighted(index, id),
                     background: session.label == BACKGROUND,
+                    wake: None,
                     section: Section::Ready,
                 };
                 terminal.section = Section::of(&terminal, self.running_held(index, id, now));
@@ -337,6 +342,12 @@ impl Workspace {
                     && front.and_then(|b| model.title(b)) == Some(terminal.name.as_str())
                 {
                     terminal.name.drain(..terminal.name.len() - rest.len());
+                }
+                if terminal.section != Section::NeedsYou
+                    && let Some(wake) = self.snooze_label(index, id)
+                {
+                    terminal.wake = Some(wake);
+                    terminal.section = Section::Snoozed;
                 }
                 terminals.push(terminal);
             }

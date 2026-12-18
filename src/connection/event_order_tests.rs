@@ -747,6 +747,16 @@ impl Host {
         let Some((event, told)) = self.events.pop_front() else {
             return;
         };
+        // Take a snapshot before this event. If a read already supplied the
+        // Working record, the live report must still reach the next snapshot.
+        let before = {
+            let mut model = self.shared.model.lock().unwrap();
+            model.work_started.clear();
+            told.first().and_then(|(block, id, _)| {
+                let held = model.activity.get(block)?.get(id)?;
+                Some((held.state, held.live))
+            })
+        };
         handle_event(
             event,
             control,
@@ -762,6 +772,21 @@ impl Host {
         .unwrap();
         for (block, what, (version, present)) in &told {
             if RECORDS.contains(&what.as_str()) {
+                let model = self.shared.model.lock().unwrap();
+                if *present
+                    && STATES[*version as usize % STATES.len()] == "working"
+                    && before != Some((activity::ProgramState::Working, true))
+                    && model
+                        .activity
+                        .get(block)
+                        .and_then(|r| r.get(what))
+                        .is_some_and(|r| r.state == activity::ProgramState::Working)
+                {
+                    assert!(
+                        model.work_started.contains(block),
+                        "{block} {what:?} {before:?}"
+                    );
+                }
                 let versions = self.reported.entry((block.clone(), what.clone()));
                 let versions = versions.or_default();
                 if *present {

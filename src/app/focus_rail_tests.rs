@@ -319,6 +319,55 @@ fn sidebar_mode_shortcut_and_actions_toggle_and_leave_by_state() {
 }
 
 #[test]
+fn a_snoozed_pin_stays_searchable_and_returns_to_its_place() {
+    let (mut ws, _) = focus_fixture();
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    let pins = ws.settings.pinned_tabs.clone();
+    let row = format!("focus-row:{}", pinned_row_key(&pins[0]));
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    secondary_click(&mut rt, &row);
+    settle(&mut rt);
+    assert!(has(&rt, "tab-target:rail"));
+    let choose = |rt: &mut Runtime<Workspace>, label: &str| {
+        let i = rt
+            .state
+            .entries()
+            .iter()
+            .position(|e| e.enabled && e.label == label)
+            .unwrap();
+        click(rt, &format!("entry:{i}"));
+        settle(rt);
+    };
+    choose(&mut rt, "Snooze tab…");
+    choose(&mut rt, "Until new activity");
+    assert!(!has(&rt, &row));
+    assert!(has(&rt, "focus-section-heading:snoozed"));
+    assert_eq!(rt.state.settings.pinned_tabs, pins);
+    rt.update(|s, _| s.focus_rail_filter.text = "ready for review".into());
+    settle(&mut rt);
+    assert!(has(&rt, &row));
+    assert!(!has(&rt, "focus-section-heading:pinned"));
+    click(&mut rt, "focus-rail-filter");
+    press(&mut rt, Key::Escape);
+    rt.frame(1. / 60.);
+    let heading = "focus-section-heading:snoozed";
+    let first = rect(&rt, heading);
+    settle(&mut rt);
+    assert_eq!(first, rect(&rt, heading));
+    click(&mut rt, heading);
+    settle(&mut rt);
+    assert!(has(&rt, &row));
+    secondary_click(&mut rt, &row);
+    settle(&mut rt);
+    choose(&mut rt, "Unsnooze tab");
+    assert!(has(&rt, &row));
+    assert!(has(&rt, "focus-section-heading:pinned"));
+    assert!(!has(&rt, "focus-section-heading:snoozed"));
+    assert_eq!(rt.state.settings.pinned_tabs, pins);
+}
+
+#[test]
 fn focus_rail_groups_pinned_ready_and_working_without_heading_counts() {
     let (mut ws, _rx) = focus_fixture();
     assert!(!ws.multi_server_enabled());

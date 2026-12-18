@@ -4,7 +4,7 @@
 //! report the server queued before it started the read. A layout read carries none of
 //! them and moves none of these floors. Reports, reads and layout reads can then be taken
 //! in any order, and the newest always wins.
-use super::activity::{BlockEvent, StatusRecord};
+use super::activity::{BlockEvent, ProgramState, StatusRecord};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Default)]
@@ -103,21 +103,25 @@ impl ReportSeqs {
     }
 }
 
-/// A live report that a read took in first: the record the read holds is still the
-/// report's news when it says the same.
-pub(super) fn confirm(records: Option<&mut BTreeMap<String, StatusRecord>>, change: &BlockEvent) {
-    if let (Some(records), BlockEvent::StatusChanged { id, record }) = (records, change)
-        && let Some(held) = records.get_mut(id)
-        && held.state == record.state
+/// Mark a record a read took in first as live. Only a report that still
+/// matches the record can confirm it.
+pub(super) fn confirm(
+    records: Option<&mut BTreeMap<String, StatusRecord>>,
+    id: &str,
+    state: ProgramState,
+) -> bool {
+    if let Some(held) = records.and_then(|r| r.get_mut(id))
+        && held.state == state
     {
         held.live = true;
+        return true;
     }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connection::activity::ProgramState;
 
     fn record(state: ProgramState, live: bool) -> StatusRecord {
         StatusRecord {
@@ -205,9 +209,9 @@ mod tests {
         seqs.status(3, &mut records, blocked());
         assert!(!records[""].live);
         // ...until the report it already holds arrives.
-        confirm(Some(&mut records), &changed("", ProgramState::Working));
+        assert!(!confirm(Some(&mut records), "", ProgramState::Working));
         assert!(!records[""].live, "a report of another state");
-        confirm(Some(&mut records), &changed("", ProgramState::Blocked));
+        assert!(confirm(Some(&mut records), "", ProgramState::Blocked));
         assert!(records[""].live);
         // A later read keeps the news when it agrees, and when it shows a change made
         // since: that change's own report is still on its way.

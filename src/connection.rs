@@ -686,6 +686,9 @@ pub struct HostModel {
     pub terminals: HashMap<String, Connection>,
     /// Each terminal block's OSC 7501 records, by record id (empty for the root record).
     pub activity: HashMap<String, BTreeMap<String, StatusRecord>>,
+    /// Blocks where work began since the UI last took a snapshot. A short run can
+    /// replace Done with Working and back to Done before the UI sees either update.
+    pub work_started: HashSet<String>,
     /// Each terminal block's foreground program, when the server named one.
     pub programs: HashMap<String, String>,
     /// The executable behind each block's foreground program (a script's interpreter), for
@@ -797,6 +800,15 @@ impl HostModel {
         match event {
             BlockEvent::StatusChanged { id, mut record } => {
                 let read = self.status_read.contains(&block);
+                if record.reports_work(&id)
+                    && self
+                        .activity
+                        .get(&block)
+                        .and_then(|r| r.get(&id))
+                        .is_none_or(|old| !old.live || old.state != record.state)
+                {
+                    self.work_started.insert(block.clone());
+                }
                 let records = self.activity.entry(block).or_default();
                 record.observe_at(records.get(&id), read, std::time::Instant::now());
                 records.insert(id, record);
@@ -865,6 +877,9 @@ impl HostModel {
                 }
             }
             BlockEvent::Progress(Some(progress)) => {
+                if progress.running() && !self.progress.get(&block).is_some_and(|p| p.running()) {
+                    self.work_started.insert(block.clone());
+                }
                 self.progress.insert(block, progress);
             }
             BlockEvent::Progress(None) => {
@@ -901,6 +916,7 @@ impl HostModel {
 
     fn forget_block(&mut self, block: &str) {
         self.activity.remove(block);
+        self.work_started.remove(block);
         self.status_read.remove(block);
         self.programs.remove(block);
         self.executables.remove(block);
@@ -3070,8 +3086,14 @@ async fn handle_event(
             let seqs = state.report_seqs.entry(block.clone()).or_default();
             if seqs.report(&mut change, event.seq) {
                 shared.block_event(id, block, change);
-            } else if matches!(change, BlockEvent::StatusChanged { .. }) {
-                shared.update(|m| report_seq::confirm(m.activity.get_mut(&block), &change));
+            } else if let BlockEvent::StatusChanged { id, record } = &change {
+                shared.update(|m| {
+                    if report_seq::confirm(m.activity.get_mut(&block), id, record.state)
+                        && record.reports_work(id)
+                    {
+                        m.work_started.insert(block);
+                    }
+                });
             }
             // Read-only, and allowed for any session once attach_all is active. The layout
             // read is left to the paced background reader, so it never holds this event up,
@@ -3226,6 +3248,7 @@ async fn run_host(
                 m.attached.clear();
                 // Reports made while disconnected were missed; the per-connection pass refills them.
                 m.activity.clear();
+                m.work_started.clear();
                 m.status_read.clear();
                 m.programs.clear();
                 m.executables.clear();

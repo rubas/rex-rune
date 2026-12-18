@@ -142,7 +142,12 @@ pub(super) fn popup_frame(frame: El, content: El) -> El {
 }
 
 fn submenu(action: &Intent) -> bool {
-    matches!(action, Intent::LayerMenu(_) | Intent::AddToWorkspaceMenu(_))
+    matches!(
+        action,
+        Intent::LayerMenu(_)
+            | Intent::AddToWorkspaceMenu(_)
+            | Intent::Window(_, super::tabs::TabAction::SnoozeMenu)
+    )
 }
 
 /// A press outside a list closes it; one opened from a Settings control goes back to Settings.
@@ -421,7 +426,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         } else if sessions {
             // Follow the measured identity chip through desktop layout changes.
             s.title_session[0]
-        } else if pane && !matches!(panel.kind, PanelKind::AddToWorkspace(_)) {
+        } else if pane && !matches!(panel.kind, PanelKind::AddToWorkspace(_) | PanelKind::Snooze) {
             vw - 450.
         } else {
             (vw - width) / 2.
@@ -523,6 +528,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         PanelKind::Host(_) => "host-menu",
         PanelKind::HostFilter => "host-filter",
         PanelKind::Window => "tab-menu",
+        PanelKind::Snooze => "snooze-menu",
         PanelKind::Pinned(_) => "pinned-tab-menu",
         PanelKind::SlotTarget(_) => "slot-target",
         PanelKind::SlotMenu(_) => "slot-menu",
@@ -1174,7 +1180,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             .children(ports.limits.map(super::ports::coverage_line))
             .child(hairline().key("ports-preamble-rule"));
     }
-    let mut results = el().w_full().min_h(0.).child(scroller);
+    let mut results = el().key("menu-results").w_full().min_h(0.).child(scroller);
     if overflow {
         results = results.child(fx.thumb_el());
     }
@@ -1209,6 +1215,11 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             .child(super::program_resume::resume_footer(resume));
     }
     let mut surface = popup_frame(frame, surface);
+    // The shorter submenu can fit closer to the pointer than its clamped parent.
+    // Land its hit targets immediately, before a quick second click picks a duration.
+    if matches!(panel.kind, PanelKind::Snooze) {
+        surface = surface.instant_changes();
+    }
     // Keep the whole surface on screen: an estimate of its height bounds the anchor.
     let estimated = input_height
         + directory_extra

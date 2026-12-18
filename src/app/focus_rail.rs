@@ -32,6 +32,7 @@ enum RailSection {
     Pinned,
     Ready,
     Working,
+    Snoozed,
 }
 
 impl RailSection {
@@ -40,6 +41,7 @@ impl RailSection {
             Self::Pinned => "pinned",
             Self::Ready => "ready",
             Self::Working => "working",
+            Self::Snoozed => "snoozed",
         }
     }
 
@@ -48,6 +50,7 @@ impl RailSection {
             Self::Pinned => "Pinned",
             Self::Ready => "Ready",
             Self::Working => "Working",
+            Self::Snoozed => "Snoozed",
         }
     }
 }
@@ -67,7 +70,7 @@ struct RailRow {
     age_secs: Option<u64>,
     active: bool,
     connected: bool,
-    working: bool,
+    quiet: bool,
     pinned: Option<PinnedTab>,
     target: Option<(usize, String, String)>,
     ready_rank: u8,
@@ -212,7 +215,9 @@ fn filter_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if s.focus_rail_filter.text.is_empty() {
                 tx.blur();
             } else {
+                // As when typing, the restored list should already be under the pointer.
                 s.focus_rail_filter.clear();
+                tx.instant();
             }
             true
         }
@@ -260,6 +265,7 @@ pub(super) fn filter_field(s: &Workspace) -> El {
             .on_action(|s: &mut Workspace, tx: &mut Tx| {
                 s.focus_rail_filter.clear();
                 tx.blur();
+                tx.instant();
             });
     }
     row().mx(8.).child(
@@ -384,7 +390,7 @@ fn build_row(s: &Workspace, source: RowSource, row_key: String, now: Instant) ->
                 age_secs: None,
                 active,
                 connected: false,
-                working: false,
+                quiet: false,
                 pinned: Some(pin),
                 target: None,
                 ready_rank: 2,
@@ -426,7 +432,6 @@ fn build_live_row(
         Subtitle::Plain(text) => text.clone(),
     };
     let age_secs = t.age.map(|a| a.elapsed(now).as_secs());
-    let age_text = t.age.map(|a| short_elapsed(a, now)).unwrap_or_default();
     let ready_rank = if t.section == Section::NeedsYou {
         0
     } else if matches!(t.state, State::Done { .. }) {
@@ -440,6 +445,14 @@ fn build_live_row(
         t.folder.as_deref().unwrap_or("")
     ));
     let active = row_active(s, host, &t.session, &t.window);
+    // Keep the original message searchable while the wake time occupies its line.
+    let (subtitle, age_text) = match t.wake {
+        Some(wake) => (Subtitle::Plain(wake.into_owned()), String::new()),
+        None => (
+            subtitle,
+            t.age.map(|a| short_elapsed(a, now)).unwrap_or_default(),
+        ),
+    };
     RailRow {
         row_key,
         project_key: proj_key,
@@ -450,7 +463,7 @@ fn build_live_row(
         age_secs,
         active,
         connected: model.connected,
-        working: t.section == Section::Running,
+        quiet: t.section == Section::Snoozed || (t.section == Section::Running && pinned.is_none()),
         pinned,
         target: Some((host, t.session, t.window)),
         ready_rank,
@@ -472,7 +485,11 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     let mut terminals_by_host: Vec<Vec<Terminal>> = (0..s.hosts.len())
         .map(|host| {
             if s.hosts[host].model.connected {
-                s.terminals(host, now)
+                let mut rows = s.terminals(host, now);
+                for (i, _) in super::snooze::snoozed_helpers(host, &rows) {
+                    rows[i].section = Section::Snoozed;
+                }
+                rows
             } else {
                 Vec::new()
             }
@@ -481,6 +498,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
 
     let mut pinned_keys = HashSet::new();
     let mut pinned_rows = Vec::new();
+    let mut snoozed_rows = Vec::new();
     for pin in s.focus_rail_pins() {
         let resolved = s.pin_host(pin).and_then(|host| {
             if !s.hosts[host].model.connected {
@@ -498,7 +516,15 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
             Some((host, terminal))
         });
         let row_key = pinned_row_key(pin);
-        pinned_rows.push(build_row(
+        let rows = if resolved
+            .as_ref()
+            .is_some_and(|(_, t)| t.section == Section::Snoozed)
+        {
+            &mut snoozed_rows
+        } else {
+            &mut pinned_rows
+        };
+        rows.push(build_row(
             s,
             RowSource::Pinned(pin.clone(), resolved),
             row_key,
@@ -514,13 +540,12 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
                 continue;
             }
             let row_key = format!("live:{host}:{}:{}", t.session, t.window);
-            let is_working = t.section == Section::Running;
-            let built = build_row(s, RowSource::Live(host, t), row_key, now);
-            if is_working {
-                working_rows.push(built);
-            } else {
-                ready_rows.push(built);
-            }
+            let rows = match t.section {
+                Section::Snoozed => &mut snoozed_rows,
+                Section::Running => &mut working_rows,
+                Section::NeedsYou | Section::Ready => &mut ready_rows,
+            };
+            rows.push(build_row(s, RowSource::Live(host, t), row_key, now));
         }
     }
 
@@ -538,6 +563,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     pinned_rows.retain(matches_query);
     ready_rows.retain(matches_query);
     working_rows.retain(matches_query);
+    snoozed_rows.retain(matches_query);
 
     let mut sections = Vec::new();
     if !pinned_rows.is_empty() {
@@ -548,6 +574,12 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     }
     if !working_rows.is_empty() {
         sections.push((RailSection::Working, working_rows));
+    }
+    if !snoozed_rows.is_empty() {
+        if !s.snoozed_open && query.is_empty() {
+            snoozed_rows.retain(|r| r.active);
+        }
+        sections.push((RailSection::Snoozed, snoozed_rows));
     }
     sections
 }
@@ -573,8 +605,8 @@ fn host_meta<'a>(s: &'a Workspace, item: &'a RailRow) -> (&'static rune::Icon, &
     (machine_icons::icon(Some("monitor")), "local")
 }
 
-fn section_heading(section: RailSection) -> El {
-    row()
+fn section_heading(s: &Workspace, section: RailSection) -> El {
+    let heading = row()
         .key(format!("focus-section-heading:{}", section.key()))
         .px(6.)
         .pt(6.)
@@ -584,7 +616,29 @@ fn section_heading(section: RailSection) -> El {
                 .font(label_caps())
                 .text_case(rune::TextCase::Uppercase)
                 .color(rgb(muted_on_rail())),
-        )
+        );
+    if section != RailSection::Snoozed || !s.focus_rail_filter.text.trim().is_empty() {
+        return heading;
+    }
+    heading
+        .role("button")
+        .label(if s.snoozed_open {
+            "Fold Snoozed"
+        } else {
+            "Show Snoozed"
+        })
+        .hover(tint(0.06))
+        .radius(6.)
+        .cursor(Cursor::Pointer)
+        .center_y()
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut Workspace| s.snoozed_open = !s.snoozed_open)
+        .child(el().grow(1.))
+        .child(glyph(
+            if s.snoozed_open { &STEP_DOWN } else { &RIGHT },
+            14.,
+            rgb(muted_on_rail()),
+        ))
 }
 
 fn subtitle_el(subtitle: &Subtitle, row_key: &str) -> El {
@@ -626,7 +680,7 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
     let is_pinned = item.pinned.is_some();
     let title_color = if item.active {
         ink()
-    } else if item.working && item.pinned.is_none() {
+    } else if item.quiet {
         palette().list.muted
     } else if item.connected || item.pinned.is_some() {
         palette().list.ink
@@ -767,12 +821,20 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         e = e.hover(tint(if item.connected { 0.06 } else { 0.05 }));
     }
 
+    if let Some((host, session, window)) = item.target {
+        if s.tab_targeted(host, &window) {
+            e = e.child(super::tabs::target_ring(&window, 8.));
+        }
+        e = e.on_secondary_press(move |s: &mut Workspace, p, _| {
+            s.tab_menu(host, &session, &window, (p.x, p.y))
+        });
+    }
     e.child(line1)
         .child(subtitle_el(&item.subtitle, &row_key))
         .child(line3)
 }
 
-/// Build the scrollable Focus Rail section list (`PINNED`, `READY`, `WORKING`).
+/// Build the scrollable Focus Rail section list.
 pub(super) fn list(s: &Workspace, now: Instant) -> El {
     let sections = collect_sections(s, now);
     let mut content = col().key("sidebar-content").px(4.).gap(2.);
@@ -810,7 +872,7 @@ pub(super) fn list(s: &Workspace, now: Instant) -> El {
         let mut group = col()
             .key(format!("focus-section:{}", section.key()))
             .gap(2.)
-            .child(section_heading(section));
+            .child(section_heading(s, section));
         for item in rows {
             group = group.child(rail_row(s, item, &mut first_active));
         }

@@ -37,6 +37,7 @@ mod notify;
 mod overlay;
 mod server_page;
 mod server_tailscale;
+mod snooze;
 mod sounds;
 pub use notify::notify_restart_failure;
 mod host_key;
@@ -358,6 +359,10 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     if let Some(delay) = next_hold {
         tx.wake_after(delay);
     }
+    let (snoozes_changed, next_snooze) = s.expire_snoozes(std::time::SystemTime::now());
+    if let Some(delay) = next_snooze {
+        tx.wake_after(delay);
+    }
     let remote_changed = s.poll_remote_navigation(now) | s.poll_remote_mutes(now);
     if let Some(delay) = s.next_remote_mute_deadline(now) {
         tx.wake_after(delay);
@@ -377,6 +382,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         || activity_changed
         || server_changed
         || holds_changed
+        || snoozes_changed
         || appearance_changed;
     // After the navigation, whose arrival opens a matching line's find bar.
     changed |= s.poll_pending_find(now, tx);

@@ -172,6 +172,7 @@ impl Intent {
             Self::Window(_, tab) => match tab {
                 TabAction::Rename => ("client.tab.rename", Value::Null),
                 TabAction::Mute => ("client.tab.mute", Value::Null),
+                TabAction::SnoozeMenu | TabAction::Snooze(_) | TabAction::Unsnooze => return None,
                 TabAction::Pin => (super::pinned_tabs::PIN, Value::Null),
                 // The target's tab, which the focused slot's may not be.
                 TabAction::OpenInSplitRight | TabAction::OpenInSplitDown => return None,
@@ -248,7 +249,7 @@ impl Intent {
                 | Intent::CloseWindow(_)
                 | Intent::Window(
                     _,
-                    TabAction::Rename | TabAction::CloseOthers | TabAction::Close
+                    TabAction::Rename | TabAction::SnoozeMenu | TabAction::CloseOthers | TabAction::Close
                 )
                 | Intent::Settings
                 | Intent::Updates
@@ -523,6 +524,7 @@ pub enum PanelKind {
     Host(usize),
     /// A tab's right-click menu; the tab is the panel's `tab`.
     Window,
+    Snooze,
     Form(Form),
     Settings,
     /// The terminal themes, filtered by the search field.
@@ -685,6 +687,7 @@ impl Panel {
             | PanelKind::Session
             | PanelKind::Host(_)
             | PanelKind::Window
+            | PanelKind::Snooze
             | PanelKind::Pinned(_)
             | PanelKind::SlotMenu(_)
             | PanelKind::WorkspaceSplitMenu
@@ -1317,6 +1320,9 @@ impl Workspace {
         }
         if let PanelKind::Host(host) = panel.kind {
             return self.host_entries(host);
+        }
+        if let (PanelKind::Snooze, Some(target)) = (&panel.kind, &panel.tab) {
+            return super::snooze::entries(target);
         }
         if let (PanelKind::Window, Some(target)) = (&panel.kind, &panel.tab) {
             let mut entries = self.tab_entries(target);

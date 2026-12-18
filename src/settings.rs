@@ -56,8 +56,7 @@ pub struct Host {
     pub icon: Option<String>,
 }
 
-/// A tab this client marks: muted, so it stays quiet, or highlighted, so it stands out in the
-/// list by state. Local to this client; the server and other clients never see it.
+/// A tab this client mutes, highlights or snoozes. The server never sees these marks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkedTab {
     /// The saved host's endpoint.
@@ -65,6 +64,16 @@ pub struct MarkedTab {
     pub session: String,
     /// The Rex window id, unique on its server.
     pub window: String,
+}
+
+/// A quiet tab set aside until new activity or, optionally, a deadline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnoozedTab {
+    #[serde(flatten)]
+    pub tab: MarkedTab,
+    /// A wall clock time so the snooze survives sleep and a restart. Write null for
+    /// activity so that choosing it in another window also replaces a timer on disk.
+    pub until: Option<std::time::SystemTime>,
 }
 
 pub const MAX_PINNED_TABS: usize = 9;
@@ -455,6 +464,8 @@ pub struct Settings {
     /// Tabs highlighted from their rename form, until unhighlighted or closed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub highlighted_tabs: Vec<MarkedTab>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub snoozed_tabs: Vec<SnoozedTab>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_tabs: Vec<PinnedTab>,
     #[serde(skip_serializing_if = "experimental::ExperimentalConfig::is_default")]
@@ -600,6 +611,7 @@ impl Default for Settings {
             prompt_cancel_cooldown: true,
             muted_tabs: Vec::new(),
             highlighted_tabs: Vec::new(),
+            snoozed_tabs: Vec::new(),
             pinned_tabs: Vec::new(),
             experimental: experimental::ExperimentalConfig::default(),
             workspaces: Vec::new(),
@@ -870,9 +882,9 @@ fn read_object(path: &Path) -> Result<Option<Map<String, Value>>> {
 type Identity = fn(&Value) -> Option<Value>;
 
 /// Lists merged item by item: `hosts` by endpoint, so another window's consent changes stay,
-/// `muted_tabs` and `highlighted_tabs` by endpoint and window, and `pinned_tabs` by their
+/// muted, highlighted and snoozed tabs by endpoint and window, and `pinned_tabs` by their
 /// full target. Project pins use the same owner/repository path across all hosts.
-const KEYED_LISTS: [(&str, Identity); 6] = [
+const KEYED_LISTS: [(&str, Identity); 7] = [
     ("pinned_projects", |path| {
         path.is_string().then(|| path.clone())
     }),
@@ -881,6 +893,7 @@ const KEYED_LISTS: [(&str, Identity); 6] = [
     }),
     ("muted_tabs", marked_identity),
     ("highlighted_tabs", marked_identity),
+    ("snoozed_tabs", marked_identity),
     ("pinned_tabs", pin_identity),
     ("workspaces", workspaces::identity),
 ];
@@ -1152,7 +1165,12 @@ fn merge_list(
     for (id, item) in on_disk {
         let mut item = item.clone();
         match (find(&base, &id), find(&next, &id)) {
-            (Some(_), None) => continue,
+            // An old timer expiring must not erase another window's newer choice.
+            (Some(old), None) => {
+                if key != "snoozed_tabs" || old.get("until") == item.get("until") {
+                    continue;
+                }
+            }
             (old, Some(new)) if old != Some(new) => match (old, new, &mut item) {
                 (Some(Value::Object(old)), Value::Object(new), Value::Object(item)) => {
                     merge_fields(item, old, new)
@@ -2623,6 +2641,38 @@ mod tests {
             assert_eq!(saved.pinned_projects, ["tools/editor"]);
             assert_eq!(saved.project_host.as_deref(), Some("studio"));
         }
+    }
+
+    #[test]
+    fn snoozes_merge_by_tab_and_expiry_only_removes_the_timer_it_saw() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let tab = |window: &str, until| SnoozedTab {
+            tab: MarkedTab {
+                endpoint: E1.into(),
+                session: "work".into(),
+                window: window.into(),
+            },
+            until,
+        };
+        two_hosts().save(&path).unwrap();
+        assert!(on_disk(&path).get("snoozed_tabs").is_none());
+        let load = || Settings::load(&path).unwrap();
+        let (mut a, mut b) = (load(), load());
+        a.snoozed_tabs
+            .push(tab("x", Some(std::time::SystemTime::now())));
+        a.save_merged(&path).unwrap();
+        let mut old = load();
+        b.snoozed_tabs.push(tab("y", None));
+        b.save_merged(&path).unwrap();
+        assert_eq!(load().snoozed_tabs.len(), 2);
+        b.snoozed_tabs.push(tab("x", None));
+        b.save_merged(&path).unwrap();
+        old.snoozed_tabs.clear();
+        old.save_merged(&path).unwrap();
+        let mut saved = load().snoozed_tabs;
+        saved.sort_by(|p, q| p.tab.window.cmp(&q.tab.window));
+        assert_eq!(saved, [tab("x", None), tab("y", None)]);
     }
 
     #[test]

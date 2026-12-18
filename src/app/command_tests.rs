@@ -44,6 +44,7 @@ const IDS: &[&str] = &[
     "quick_preview.toggle",
     "focus_history.tab",
     "tab.highlight",
+    "tab.snooze",
     "tab.mute",
     "tab.move_left",
     "tab.move_right",

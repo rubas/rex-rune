@@ -263,7 +263,9 @@ impl Workspace {
             .as_mut()
             .filter(|p| matches!(p.kind, PanelKind::Activity | PanelKind::Terminals))
             .map(|panel| tick(&mut panel.activity_refresh));
-        let rail_tick = if self.focus_rail_active() {
+        let rail_tick = if self.focus_rail_active()
+            || (self.by_state() && self.settings.snoozed_tabs.iter().any(|s| s.until.is_some()))
+        {
             Some(tick(&mut self.focus_rail_refresh))
         } else {
             self.focus_rail_refresh = None;
