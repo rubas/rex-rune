@@ -264,6 +264,22 @@ impl Workspace {
         {
             self.send(host, HostCommand::OverlayWindow(None));
         }
+        // Restore any pane whose rect the overlay replaced while open.
+        let cell = self.metrics().cell;
+        let max_columns = self.settings.terminal.max_columns();
+        for (key, term) in self.terminals.iter_mut() {
+            if let Some(grid_rect) = term.pane_grid_rect
+                && term.rect != grid_rect
+            {
+                let cap = if self.full_width_panes.contains(key) {
+                    None
+                } else {
+                    max_columns
+                };
+                term.rect = grid_rect;
+                term.resize_if_owner(cell, cap);
+            }
+        }
         if overlay.claimed
             && let Some(target) = overlay.front_target()
             && let Some(host) = self.host_index(target.host)
@@ -971,7 +987,8 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
             };
             let old_grid = ((t.rect[2] / cell.0).floor(), t.visible_rows(cell));
             t.rect = r;
-            t.resize_if_owner(cell);
+            t.capped = false;
+            t.resize_if_owner(cell, None);
             let same_grid = old_grid == ((r[2] / cell.0).floor(), t.visible_rows(cell));
             if same_grid {
                 tx.live_only();

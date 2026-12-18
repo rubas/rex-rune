@@ -63,6 +63,7 @@ const IDS: &[&str] = &[
     "pane.split.up",
     "pane.split.best_fit",
     "pane.zoom",
+    "pane.full_width",
     "pane.float",
     "pane.new_floating",
     "pane.minimize_layer",

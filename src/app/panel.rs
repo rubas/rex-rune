@@ -190,6 +190,7 @@ impl Intent {
             Self::Pane(_, pane) => match pane {
                 PaneAction::Split(way) => ("pane.split", json!({"direction":way.arg()})),
                 PaneAction::Zoom => ("pane.zoom", Value::Null),
+                PaneAction::ToggleFullWidth => ("pane.full_width", Value::Null),
                 PaneAction::Reconnect => ("pane.reconnect", Value::Null),
                 PaneAction::Download => (super::actions::DOWNLOAD, Value::Null),
                 PaneAction::Ports => (super::ports::ACTION, Value::Null),
@@ -371,6 +372,7 @@ impl LayerAction {
 pub enum PaneAction {
     Split(SplitWay),
     Zoom,
+    ToggleFullWidth,
     Rename,
     Close,
     Reconnect,
@@ -1412,12 +1414,27 @@ impl Workspace {
                     .filter(|way| *way != SplitWay::BestFit)
                     .map(|way| (way.label(), 1, PaneAction::Split(way))),
             );
-            rows.extend([
-                (
-                    if zoomed { "Restore pane" } else { "Zoom pane" },
+            rows.push((
+                if zoomed { "Restore pane" } else { "Zoom pane" },
+                1,
+                PaneAction::Zoom,
+            ));
+            if self.settings.terminal.max_columns().is_some() {
+                let full = self
+                    .hosts
+                    .get(target.host)
+                    .is_some_and(|h| self.is_pane_full_width(&(h.id, target.block.clone())));
+                rows.push((
+                    if full {
+                        "Use reading width"
+                    } else {
+                        "Use full width"
+                    },
                     1,
-                    PaneAction::Zoom,
-                ),
+                    PaneAction::ToggleFullWidth,
+                ));
+            }
+            rows.extend([
                 ("Rename pane…", 2, PaneAction::Rename),
                 ("Copy pane ID", 2, PaneAction::CopyId),
                 ("Download file…", 2, PaneAction::Download),

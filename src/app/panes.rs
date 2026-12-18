@@ -695,6 +695,28 @@ fn pane_card(
                     pane_header::touch_reveal(s, tx, top, pad_y);
                 });
             }
+            let (pad_x, pad_y) = s.settings.padding();
+            // The card draws a background of its own colour, edge included; any other sits
+            // inside the card's border, never over it.
+            let fill = t.body(&colors);
+            // Keep each inset distinct: the find bar and its apron share the grid's
+            // origin and available size, including a differently coloured body's border.
+            let (edge, radius) = if bleed { (0., 0.) } else { (1., radius - 1.) };
+            let (inner_pad, base_side) = if fill == card() {
+                (pad_x, pad_x)
+            } else {
+                let inner = (pad_x - edge).max(0.);
+                (inner, edge + inner)
+            };
+            let uncapped_w = (rect[2] - 2. * base_side).max(0.);
+            let pane_dims = [rect[2], rect[3]];
+            let max_cols_now = t
+                .status()
+                .owner
+                .then(|| s.effective_max_columns(&key))
+                .flatten();
+            let (extra_l, extra_r) = centered_column_padding(uncapped_w, m.cell.0, max_cols_now);
+            let is_capped = extra_l > 0. || extra_r > 0.;
             let grid = grid
                 // The terminal never animates: not its cells, colours or place, even while the
                 // card around it springs. The card clips it.
@@ -706,6 +728,7 @@ fn pane_card(
                         return;
                     }
                     let cell = s.metrics().cell;
+                    let max_cols = s.effective_max_columns(&k1);
                     let Some(t) = s.terminals.get_mut(&k1) else {
                         return;
                     };
@@ -715,7 +738,10 @@ fn pane_card(
                     let old_grid = ((t.rect[2] / cell.0).floor(), t.visible_rows(cell));
                     let old_corner = t.find.corner;
                     t.rect = r;
-                    t.resize_if_owner(cell);
+                    t.pane_size = Some(pane_dims);
+                    t.pane_grid_rect = Some(r);
+                    t.capped = is_capped;
+                    t.resize_if_owner(cell, max_cols);
                     let same_grid = old_grid == ((r[2] / cell.0).floor(), t.visible_rows(cell));
                     s.place_find(&k1);
                     if same_grid && s.terminals[&k1].find.corner == old_corner {
@@ -981,13 +1007,6 @@ fn pane_card(
                     true
                 })
                 .child(term::grid(&format!("g{block}"), t, m, look));
-            let (pad_x, pad_y) = s.settings.padding();
-            // The card draws a background of its own colour, edge included; any other sits
-            // inside the card's border, never over it.
-            let fill = t.body(&colors);
-            // Keep each inset distinct: the find bar and its apron share the grid's
-            // origin and available size, including a differently coloured body's border.
-            let (edge, radius) = if bleed { (0., 0.) } else { (1., radius - 1.) };
             // Under a header row the fill starts square, at the row; with none it has the
             // card's top corners too and stays inside the top border.
             let (above, crown) = if headed { (0., 0.) } else { (edge, radius) };
@@ -1001,8 +1020,9 @@ fn pane_card(
                 };
                 pane_focus::veil(block, fill, inset, [crown, crown, radius, radius])
             });
-            let (body, top, side, lead, foot) = if fill == card() {
-                (col().w_full().px(pad_x).pb(pad_y), pad_y, pad_x, 0., pad_y)
+            let (side_l, side_r) = (base_side + extra_l, base_side + extra_r);
+            let (body, top, lead, foot) = if fill == card() {
+                (col().w_full().pb(pad_y), pad_y, 0., pad_y)
             } else {
                 (
                     col()
@@ -1010,17 +1030,16 @@ fn pane_card(
                         .mx(edge)
                         .mb(edge)
                         .mt(above)
-                        .px((pad_x - edge).max(0.))
                         .pb((pad_y - edge).max(0.))
                         .corners([crown, crown, radius, radius])
                         .continuous_corners()
                         .fill(rgb(fill)),
                     (pad_y - above).max(0.),
-                    edge + (pad_x - edge).max(0.),
                     above,
                     edge + (pad_y - edge).max(0.),
                 )
             };
+            let body = body.pl(inner_pad + extra_l).pr(inner_pad + extra_r);
             // The grid and Find share one layout box, but the bar is not a child
             // of the grid's pointer target and cannot send mouse input to a program.
             let content = el().grow(1.).w_full().min_h(0.).child(grid);
@@ -1029,7 +1048,7 @@ fn pane_card(
                     let above = if headed { height + clear } else { 0. } + lead + top;
                     let pane = find::Pane {
                         size: (
-                            (rect[2] - 2. * side).max(0.),
+                            (rect[2] - side_l - side_r).max(0.),
                             (rect[3] - above - foot).max(0.),
                         ),
                         cell: m.cell,
@@ -1038,7 +1057,7 @@ fn pane_card(
                     if let Some(stack) = toasts {
                         let [x, y, w, h] = pane.bar(t.find.corner);
                         stack.avoid([
-                            cx.area[0] + rect[0] + side + x,
+                            cx.area[0] + rect[0] + side_l + x,
                             cx.area[1] + rect[1] + above + y,
                             w,
                             h,
@@ -2420,4 +2439,23 @@ fn a_divider_drag_never_takes_a_ratio_from_an_empty_or_broken_span() {
         None,
         "moved overflows"
     );
+}
+
+/// Extra horizontal padding `(left, right)` that centres a terminal capped at `max_cols` inside
+/// a pane with `inner_w` points available. Splits and narrow panes get `(0., 0.)`.
+pub(super) fn centered_column_padding(
+    inner_w: f32,
+    cell_w: f32,
+    max_cols: Option<u16>,
+) -> (f32, f32) {
+    let Some(max_cols) = max_cols else {
+        return (0., 0.);
+    };
+    if cell_w <= 0. || inner_w <= 0. {
+        return (0., 0.);
+    }
+    let cap_w = (f32::from(max_cols) * cell_w).ceil();
+    let slack = (inner_w - cap_w).max(0.);
+    let left = (slack / 2.).floor();
+    (left, slack - left)
 }

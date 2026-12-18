@@ -47,6 +47,7 @@ impl Workspace {
                 term.is_some_and(|t| t.status().live)
             }
             PaneAction::Zoom => self.pane_window(target).is_some_and(pane_header::can_zoom),
+            PaneAction::ToggleFullWidth => self.settings.terminal.max_columns().is_some(),
             PaneAction::Ports => {
                 target.host == self.active
                     && self.model().selected.as_ref() == Some(&target.session)

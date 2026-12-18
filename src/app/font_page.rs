@@ -50,6 +50,9 @@ pub fn summary(s: &Workspace) -> String {
     if font.bold_italic != BoldItalic::Both {
         parts.push(font.bold_italic.name().to_owned());
     }
+    if font.bright_bold {
+        parts.push("Brighter bold".to_owned());
+    }
     match s.settings.font_fallbacks.len() {
         0 => {}
         1 => parts.push("1 fallback".to_owned()),
@@ -151,6 +154,20 @@ fn metrics_card(s: &Workspace, inks: &Inks) -> El {
                     font.bold_italic = BoldItalic::ALL[i.min(BoldItalic::ALL.len() - 1)]
                 })
             },
+        ),
+        setting(
+            "Brighter bold",
+            "Lift bold text slightly toward higher contrast so headings stand out.",
+            Switch::new(font.bright_bold)
+                .flat()
+                .label("Brighter bold")
+                .hide_label()
+                .on_toggle(|s: &mut Workspace| {
+                    s.settings.terminal.font.bright_bold = !s.settings.terminal.font.bright_bold;
+                    s.save();
+                })
+                .build(palette().kit())
+                .key("bright-bold"),
         ),
     ])
 }
@@ -296,9 +313,18 @@ impl Workspace {
     /// terminal this client sizes is told the rows and columns it now has.
     pub fn resize_terminals(&mut self) {
         let cell = self.metrics().cell;
-        for term in self.terminals.values_mut() {
+        let max_columns = self.settings.terminal.max_columns();
+        for (key, term) in self.terminals.iter_mut() {
+            let cap = if self.full_width_panes.contains(key) {
+                None
+            } else {
+                max_columns
+            };
             term.last_size = None;
-            term.resize_if_owner(cell);
+            // A capped pane's centred padding changes on the next frame and resizes once there.
+            if !term.capped || cap.is_none() {
+                term.resize_if_owner(cell, cap);
+            }
         }
         // Find also uses cell boundaries; unowned panes receive no resize reply to wake it.
         for key in self.terminals.keys().cloned().collect::<Vec<_>>() {
