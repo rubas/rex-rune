@@ -12,7 +12,7 @@ use super::{
 };
 use rex_rune::connection::{
     HostCommand, HostModel,
-    projects::{self, Agent, Catalog, Opened, Reply, Request, Target},
+    projects::{self, Agent, Catalog, Effort, Opened, Reply, Request, Target},
 };
 use rex_rune::settings::project_history::{Choice, Draft, History};
 use std::{
@@ -54,6 +54,7 @@ impl HostState {
 enum Menu {
     Host,
     Agent,
+    Effort,
 }
 
 pub struct Pending {
@@ -148,6 +149,15 @@ impl Browser {
         s.hosts[s.host_index(self.host?)?]
             .catalog()
             .map(Arc::as_ref)
+    }
+
+    fn effort(&self, s: &Workspace) -> Option<Effort> {
+        let target = self.editing.as_ref()?;
+        (self.agent == Agent::Codex
+            && self
+                .catalog(s)
+                .is_some_and(|c| c.codex_effort && c.agents.contains(&Agent::Codex)))
+        .then(|| s.project_history.effort(target))
     }
 
     /// The button, Return and the shortcut all check the same destination.
@@ -436,13 +446,7 @@ fn identify<'a>(
 }
 
 pub(super) fn available(model: &HostModel) -> bool {
-    model.connected
-        && model.keymap.as_ref().is_some_and(|k| {
-            k.reply
-                .actions
-                .iter()
-                .any(|a| a.name == projects::ACTION && a.kind.as_deref() == Some("lua"))
-        })
+    model.offers_lua_action(projects::ACTION)
 }
 
 fn result<T>(rx: &flume::Receiver<Reply<T>>) -> Option<Reply<T>> {
@@ -881,6 +885,7 @@ impl Workspace {
         let host = self.hosts[index].id;
         let epoch = self.hosts[index].model.connection_epoch;
         let agent = b.agent;
+        let effort = b.effort(self);
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
         let (reply, receive) = flume::bounded(1);
         self.browser_mut().unwrap().selected = Some(p.target.clone());
@@ -916,6 +921,7 @@ impl Workspace {
                 request: Box::new(Request::Start {
                     target: p.target.clone(),
                     agent,
+                    effort,
                     task,
                     reply,
                 }),

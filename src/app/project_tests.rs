@@ -86,6 +86,7 @@ fn reply(rx: &flume::Receiver<HostCommand>) {
             .collect(),
             agents: vec![Agent::Codex, Agent::Claude, Agent::Agy],
             without_project: true,
+            codex_effort: true,
         }))
         .unwrap();
 }
@@ -109,6 +110,7 @@ fn scoped_projects() -> (Runtime<Workspace>, Vec<flume::Receiver<HostCommand>>) 
         projects: vec!["team/editor".into()],
         agents: vec![Agent::Codex],
         without_project: false,
+        codex_effort: false,
     }))
     .unwrap();
     reply(&rx[1]);
@@ -118,6 +120,7 @@ fn scoped_projects() -> (Runtime<Workspace>, Vec<flume::Receiver<HostCommand>>) 
     settle(&mut rt);
     assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
     assert_eq!(keys(&rt, "agent:").len(), 1);
+    assert!(!has(&rt, "project-effort"));
     (rt, rx)
 }
 
@@ -347,6 +350,7 @@ fn new_task_prefers_the_configured_host_and_preserves_the_text_on_failure() {
         target: Target::Project(project),
         agent,
         task: prompt,
+        effort: Some(projects::Effort::High),
         reply,
     } = request(&rx[1])
     else {
@@ -391,6 +395,7 @@ fn catalog_order_never_redirects_a_task_or_replays_a_launch() {
                 projects: vec!["team/editor".into()],
                 agents: vec![Agent::Codex],
                 without_project: true,
+                codex_effort: true,
             }))
             .unwrap();
             rt.update(|s, tx| {
@@ -508,6 +513,7 @@ fn no_project_lists_agents_and_only_starts_on_a_server_that_offers_it() {
             projects: Vec::new(),
             agents: vec![Agent::Codex],
             without_project: i == 0,
+            codex_effort: false,
         }))
         .unwrap();
     }
@@ -650,6 +656,9 @@ fn project_browser_draw() {
         rt.ime(rune::Ime::Commit("Keep the preview open while I edit. Refresh it when I save and show the latest changes without losing my place.".into()));
         settle(&mut rt);
         camera.snap(&mut rt, if light { "writing-small" } else { "writing" });
+        click(&mut rt, "project-effort");
+        settle(&mut rt);
+        camera.snap(&mut rt, if light { "effort-small" } else { "effort" });
         click(&mut rt, "project-host");
         settle(&mut rt);
         camera.snap(&mut rt, if light { "servers-small" } else { "servers" });
@@ -890,6 +899,10 @@ fn project_shortcuts_keep_the_field_and_launch_only_on_enter() {
         assert!(rt.state.project_launch.is_none());
     };
     rt.ime(rune::Ime::Commit("team/search".into()));
+    cycle(&mut rt, "l", false);
+    assert_eq!(element_text(&rt, "project-effort"), ["Extra high"]);
+    cycle(&mut rt, "L", true);
+    assert_eq!(element_text(&rt, "project-effort"), ["High"]);
     cycle(&mut rt, "s", false);
     assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
     cycle(&mut rt, "A", true);
@@ -921,6 +934,55 @@ fn project_shortcuts_keep_the_field_and_launch_only_on_enter() {
 }
 
 #[test]
+fn codex_effort_follows_the_project_and_keeps_the_task() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    ready(&mut rt, &rx);
+    press(&mut rt, Key::Tab);
+    rt.ime(rune::Ime::Commit("Check the sidebar".into()));
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Enter);
+    assert!(focused(&rt).unwrap().ends_with("project-effort"));
+    assert_eq!(element_text(&rt, "project-effort"), ["High"]);
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Escape);
+    assert_eq!(element_text(&rt, "project-effort"), ["High"]);
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    assert!(focused(&rt).unwrap().contains("project-task"));
+    assert_eq!(element_text(&rt, "project-effort"), ["Extra high"]);
+    click(&mut rt, "project:team/search");
+    assert_eq!(element_text(&rt, "project-effort"), ["High"]);
+    click(&mut rt, "project:team/editor");
+    assert_eq!(element_text(&rt, "project-effort"), ["Extra high"]);
+    press(&mut rt, Key::Escape);
+    rt.state.save();
+    let restored = relaunch(&rt.state);
+    assert_eq!(
+        restored
+            .project_history
+            .effort(&Target::Project("team/editor".into())),
+        projects::Effort::XHigh
+    );
+    ready(&mut rt, &rx);
+    press(&mut rt, Key::Enter);
+    let Request::Start {
+        agent: Agent::Codex,
+        task,
+        effort: Some(projects::Effort::XHigh),
+        ..
+    } = request(&rx[1])
+    else {
+        panic!()
+    };
+    assert_eq!(task, "Check the sidebar");
+}
+
+#[test]
 fn tab_and_enter_choose_a_server_and_an_agent_before_starting() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (1024., 700.));
@@ -946,7 +1008,14 @@ fn tab_and_enter_choose_a_server_and_an_agent_before_starting() {
     );
     assert!(rt.state.project_launch.is_none());
     press(&mut rt, Key::Enter);
-    let Request::Start { agent, task, .. } = request(&rx[0]) else {
+    assert!(!has(&rt, "project-effort"));
+    let Request::Start {
+        agent,
+        task,
+        effort: None,
+        ..
+    } = request(&rx[0])
+    else {
         panic!()
     };
     assert_eq!(agent, Agent::Claude);

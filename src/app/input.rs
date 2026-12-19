@@ -263,7 +263,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
                         s.bindings.consumed.insert(identity, true);
                     }
                     let prefix = binding.keys[..binding.keys.len() - 1].to_vec();
-                    forward(s, ev, tx, prefix)
+                    forward(s, ev, tx, prefix, false)
                 }
                 actions::Kind::Server { repeats } => {
                     if switching(s) {
@@ -778,10 +778,12 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if window_key.is_some() {
             return false;
         }
-        return forward(s, ev, tx, Vec::new());
+        return forward(s, ev, tx, Vec::new(), false);
     }
     // The main view consumes both shortcuts (including sequence prefixes) and PTY keys.
     s.last_keypress = Some(std::time::Instant::now());
+    // Dispatch can clear a sequence hint or leave a mode even on a key the PTY gets.
+    let plain = s.bindings.sequence.depth == 0 && s.bindings.modes.is_empty();
     if dispatch(s, ev, tx, DispatchScope::All) {
         return true;
     }
@@ -793,10 +795,16 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.in_copy_mode() {
         return s.copy_mode_key(ev, tx);
     }
-    forward(s, ev, tx, Vec::new())
+    forward(s, ev, tx, Vec::new(), plain)
 }
 
-fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -> bool {
+fn forward(
+    s: &mut Workspace,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    prefix: Vec<String>,
+    plain: bool,
+) -> bool {
     let code = tx.physical_key();
     let repeat = tx.key_repeat();
     let base = tx.key_base();
@@ -822,7 +830,8 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
     {
         return true;
     }
-    if tx.focused().is_some_and(|key| key != TERMINAL_FOCUS) {
+    let blur = tx.focused().is_some_and(|key| key != TERMINAL_FOCUS);
+    if blur {
         // Both unbound keys and explicit forward bindings return focus to the terminal.
         tx.blur();
     }
@@ -852,6 +861,11 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
     if !term.status().live {
         return true;
     }
+    let only_input = plain
+        && !blur
+        && term.selection.is_none()
+        && !term.selecting
+        && s.settings.terminal.local_echo == rex_rune::settings::terminal::LocalEcho::Off;
     term.clear_selection();
     if let Some(mut payload) = payload {
         if composes {
@@ -867,6 +881,10 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
         });
         s.last_keypress = Some(std::time::Instant::now());
         if accepted {
+            // The terminal worker wakes the view when output actually arrives.
+            if only_input && term.notice.is_none() {
+                tx.live_only();
+            }
             s.typed_into_terminal();
         }
         if accepted && !repeat {
@@ -913,7 +931,9 @@ pub fn on_key_up(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if held.composed {
             keys::option_composed(&mut payload);
         }
-        term.send(Command::Key(payload));
+        if term.try_send(Command::Key(payload)) {
+            tx.live_only();
+        }
     }
     true
 }

@@ -103,7 +103,8 @@ pub fn modifiers(s: &mut Workspace, mods: rune::Mods, tx: &mut Tx) {
             logo: command,
             ..Default::default()
         };
-    if s.show_terminal_keys == only_primary || !s.by_state() {
+    let stepped = !held.ctrl && s.finish_control_tab(tx);
+    if !stepped && (s.show_terminal_keys == only_primary || !s.by_state()) {
         tx.live_only();
     }
     s.show_terminal_keys = only_primary;
