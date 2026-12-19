@@ -1872,6 +1872,7 @@ impl HostConnection {
         Self::spawn_internal(
             endpoint,
             Startup {
+                kind: rexrs::ClientKind::App,
                 preferred,
                 create,
                 block,
@@ -1904,6 +1905,7 @@ impl HostConnection {
         Self::spawn_internal(
             endpoint,
             Startup {
+                kind: rexrs::ClientKind::App,
                 preferred,
                 create,
                 block,
@@ -1918,6 +1920,29 @@ impl HostConnection {
                 tunnel_dir: None,
             },
             visible,
+        )
+    }
+
+    /// Headless clients can't answer remote UI requests. Never offer them as prompt targets.
+    pub fn spawn_headless(endpoint: String, label: String) -> Self {
+        Self::spawn_internal(
+            endpoint,
+            Startup {
+                kind: rexrs::ClientKind::Other,
+                label,
+                preferred: None,
+                create: None,
+                block: None,
+                theme: None,
+                ssh_auth_sock: None,
+                prompts_enabled: false,
+                max_api_revision: transport::API_REVISION,
+                #[cfg(test)]
+                ssh_program: None,
+                #[cfg(test)]
+                tunnel_dir: None,
+            },
+            false,
         )
     }
 
@@ -3128,6 +3153,7 @@ async fn handle_event(
 
 /// What a host connection starts with.
 struct Startup {
+    kind: rexrs::ClientKind,
     label: String,
     preferred: Option<String>,
     create: Option<NewSession>,
@@ -3150,6 +3176,7 @@ async fn run_host(
     shared: &Shared,
 ) -> Result<()> {
     let Startup {
+        kind,
         mut preferred,
         mut create,
         block: mut initial_block,
@@ -3208,11 +3235,12 @@ async fn run_host(
                 }
                 None => configured.clone(),
             };
-            let mut control = transport::control_with_max_revision(
+            let mut control = transport::control_for_kind(
                 &endpoint,
                 token.as_deref(),
                 &label,
                 max_api_revision,
+                kind,
             )
             .await?;
             let identity = control.welcome().client.as_ref().context("Rex client identity")?;

@@ -7,8 +7,9 @@ use super::{
     theme::*,
     workspace::{HostId, Workspace},
 };
+pub use rex_rune::connection::titles::default_title;
 use rex_rune::connection::{
-    DEFAULT_TAB_LABEL, HostModel,
+    HostModel,
     activity::{
         BlockedKind, Facts, ProgramState, StatusRecord, TERMINAL as TERMINAL_CREATOR,
         TerminalProgress, statuses,
@@ -55,24 +56,6 @@ pub(super) fn focused_block(window: &session::Window) -> Option<&str> {
         .as_deref()
         .filter(|f| blocks(window).any(|b| b == *f))
         .or_else(|| blocks(window).next())
-}
-
-/// Whether a tab still has a default label, so it shows its program's title: no label, the
-/// label this client gives new tabs, or the one the server makes from the window's ID.
-pub fn default_title(window: &session::Window) -> bool {
-    let label = window.label.as_deref().filter(|l| !l.is_empty());
-    // The server's default uses the last eight ID characters. Match this window's
-    // own ID so an explicitly named "Window ..." on another window stays intact.
-    let generated = label
-        .and_then(|l| l.strip_prefix("Window "))
-        .is_some_and(|suffix| {
-            suffix.len() == 8
-                && window
-                    .window_id
-                    .as_deref()
-                    .is_some_and(|id| id.ends_with(suffix))
-        });
-    generated || label.is_none_or(|l| l == DEFAULT_TAB_LABEL)
 }
 
 /// What a tab calls itself: its chosen name, or for a default label, its focused program's
@@ -794,6 +777,7 @@ pub type TabStates = HashMap<(HostId, String), ProgramState>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rex_rune::connection::DEFAULT_TAB_LABEL;
 
     fn tab(id: &str, label: Option<&str>) -> (HostModel, session::Window) {
         let mut model = HostModel::default();

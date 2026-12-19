@@ -14,9 +14,12 @@ use super::{
     },
     workspace::Workspace,
 };
+#[cfg(test)]
+pub(super) use rex_rune::connection::titles::stands_in;
 use rex_rune::connection::{
     HostModel,
     activity::{BlockedKind, Facts, ProgramState, TerminalProgress, time::Age},
+    titles::row_name,
 };
 use std::{
     borrow::Cow,
@@ -233,39 +236,6 @@ pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<L
             (section, rows)
         })
         .collect()
-}
-
-/// Whether a tab's name only stands in for a title: the name of the model its agent runs on,
-/// or, while the name is its pane's terminal title (`titled`) and not a label someone chose, a
-/// shell's title, which says who runs it where (`me@pc:~/src`).
-pub(super) fn stands_in(name: &str, titled: bool, model: Option<&str>) -> bool {
-    let shell = titled
-        && name.split_once('@').is_some_and(|(user, place)| {
-            !user.is_empty()
-                && !user.contains(char::is_whitespace)
-                && place.split_once(':').is_some_and(|(host, _)| {
-                    !host.is_empty() && !host.contains(char::is_whitespace)
-                })
-        });
-    shell || model.is_some_and(|m| name.eq_ignore_ascii_case(m))
-}
-
-/// What a terminal's row is called: the tab's own name (`own`, a name someone chose or, under
-/// a default label, its program's terminal title: `titled`), unless that only stands in for a
-/// title ([`stands_in`]) and its agent gave one; while the tab has nothing but a default
-/// label, its agent's title, else its session's name. A default label, such as the "Window
-/// 6ec4a0f6" the server makes from the window's ID, never names a row: it tells terminals
-/// apart by nothing a person knows them by.
-pub(super) fn row_name(own: Option<String>, titled: bool, facts: &Facts, session: &str) -> String {
-    match (own, &facts.title) {
-        (Some(own), Some(title)) if stands_in(&own, titled, facts.model.as_deref()) => {
-            title.clone()
-        }
-        (Some(own), _) => own,
-        (None, Some(title)) => title.clone(),
-        (None, None) if !session.is_empty() => session.to_owned(),
-        (None, None) => "Terminal".to_owned(),
-    }
 }
 
 impl Workspace {
