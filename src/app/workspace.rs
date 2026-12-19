@@ -2305,8 +2305,8 @@ impl Workspace {
             | Intent::WorkspaceRow(..)
             | Intent::NewWorkspaceFromView
             | Intent::AddToWorkspace(..)
-            | Intent::AddToWorkspaceMenu(_)
-            | Intent::Window(_, super::tabs::TabAction::Pin) => true,
+            | Intent::AddToWorkspaceMenu(_) => true,
+            Intent::Window(_, super::tabs::TabAction::Pin) => !self.by_state(),
             // By name alone: arguments are checked later, after panels close.
             Intent::ClientAction(name, _) => {
                 super::actions::find(name).is_some_and(|spec| spec.is_experimental())

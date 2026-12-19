@@ -622,7 +622,7 @@ impl Workspace {
     pub fn next_waiting(&mut self, tx: &mut Tx) {
         self.observe_navigation();
         let waiting: Vec<(usize, Row)> = self
-            .terminals_by_state(Instant::now())
+            .sidebar_sections(Instant::now())
             .into_iter()
             .flat_map(|(_, rows)| rows)
             .filter(|l| l.terminal.waiting())

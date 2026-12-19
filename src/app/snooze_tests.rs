@@ -136,6 +136,7 @@ fn the_tab_menu_shows_every_quick_time_in_place_even_near_the_bottom() {
             "4h",
             "8h",
             "Tomorrow 09:00",
+            "Pin tab",
             "Close…"
         ]
     );
@@ -200,7 +201,8 @@ fn arrows_choose_a_time_and_a_disappearing_choice_never_becomes_close() {
         s.restore_row_selection();
     });
     let entries = rt.state.entries();
-    assert!(entries[2].danger);
+    assert_eq!(entries[2].label, "Pin tab");
+    assert!(entries[3].danger);
     assert_eq!(rt.state.highlighted_row(&entries), None);
     press(&mut rt, Key::Enter);
     assert!(
@@ -255,7 +257,7 @@ fn snooze_moves_only_the_chosen_tab_out_of_ready_and_finds_it_again() {
             .iter()
             .map(|e| e.label.as_str())
             .collect::<Vec<_>>(),
-        ["Rename…", "Wake now", "Close…"]
+        ["Rename…", "Wake now", "Pin tab", "Close…"]
     );
     click(&mut rt, "entry:Wake now");
     settle(&mut rt);

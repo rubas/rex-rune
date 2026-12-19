@@ -1639,6 +1639,7 @@ impl Workspace {
                 Intent::CreateOn(host, None) if *host == self.active => {
                     Some(("session.new", Value::Null))
                 }
+                Intent::Window(_, TabAction::Pin) if !self.multi_server_enabled() => None,
                 action => action.shortcut(),
             };
             if let Some((name, args)) = shortcut {
