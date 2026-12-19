@@ -60,7 +60,12 @@ def check_tab_menu(desk, window, config, sid, last_id, wait):
     desk.x("mousemove", "--window", window, NEXT_TAB_ARROW - 60, TAB_Y)
     desk.x("click", 3)
     desk.capture(window, "tab-menu")
-    desk.key("Return", "Escape")  # Open Rename and cancel without changing the tab.
+    desk.key("Return")
+    desk.type("Renamed tab")
+    desk.key("Return")
+    wait(lambda: any(w["window_id"] == last_id and w.get("label") == "Renamed tab"
+                     for w in api("session.view", session_id=sid)["windows"]),
+         "Rename did not change the last tab")
 
     def command(name):
         desk.key("ctrl+shift+p")
