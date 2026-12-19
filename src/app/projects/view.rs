@@ -115,6 +115,7 @@ impl Menu {
             },
             key: keymap::Key::Character(match self {
                 Menu::Host => 's',
+                Menu::Agent if mac => 'g', // Ctrl+A moves to the start of the line.
                 Menu::Agent => 'a',
             }),
         }
