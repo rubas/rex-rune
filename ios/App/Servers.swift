@@ -1,0 +1,109 @@
+import SwiftUI
+import NIOSSH
+
+extension Server {
+    static func profile(_ line: String) -> Server? {
+        let fields = line.split(whereSeparator: \.isWhitespace)
+        guard fields.count >= 3 else { return nil }
+        let login = fields[0].split(separator: "@", omittingEmptySubsequences: false)
+        guard login.count == 2, !login[0].isEmpty, !login[1].isEmpty else { return nil }
+        let key = fields[1...2].joined(separator: " ")
+        guard (try? NIOSSHPublicKey(openSSHPublicKey: key)) != nil else { return nil }
+        return Server(id: UUID(), address: String(login[1]), port: 22,
+                      username: String(login[0]), hostKey: key)
+    }
+}
+
+struct Servers: View {
+    @Environment(\.dismiss) private var dismiss
+    let workspace: Workspace
+    @State private var address = ""
+    @State private var username = ""
+    @State private var port = "22"
+    @State private var hostKey = ""
+    @State private var invalidProfile = false
+    @State private var publicKey: String?
+
+    private var canSave: Bool {
+        !username.isEmpty && !address.isEmpty && UInt16(port).map { $0 > 0 } == true &&
+            (try? NIOSSHPublicKey(openSSHPublicKey: hostKey)) != nil && publicKey != nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !workspace.servers.isEmpty {
+                    Section("Servers") {
+                        ForEach(workspace.servers) { server in
+                            LabeledContent(server.address) {
+                                Text(workspace.status[server.id]?.rawValue ?? "Offline")
+                            }
+                            .swipeActions {
+                                Button("Remove", role: .destructive) { workspace.remove(server) }
+                            }
+                        }
+                        Button("Reconnect") { workspace.connect() }
+                    }
+                }
+                if let publicKey {
+                    Section {
+                        ShareLink("Share SSH public key", item: publicKey)
+                        DisclosureGroup("Public key") {
+                            Text(publicKey).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    } footer: {
+                        Text("Authorize this key for the Rex Rune bridge on your server.")
+                    }
+                    Section("Add server") {
+                        PasteButton(payloadType: String.self) { lines in
+                            guard let line = lines.first, let profile = Server.profile(line) else {
+                                invalidProfile = true
+                                return
+                            }
+                            invalidProfile = false
+                            address = profile.address
+                            username = profile.username
+                            port = String(profile.port)
+                            hostKey = profile.hostKey
+                        }
+                        if invalidProfile {
+                            Text("Paste user@host followed by the server’s public SSH key.")
+                        }
+                        TextField("Host", text: $address)
+                            .keyboardType(.URL)
+                        TextField("Username", text: $username)
+                        TextField("SSH port", text: $port)
+                            .keyboardType(.numberPad)
+                        TextField("Server’s SSH public host key", text: $hostKey, axis: .vertical)
+                            .lineLimit(1...5)
+                        Button("Connect") {
+                            guard canSave, let port = Int(port) else { return }
+                            workspace.add(Server(id: UUID(), address: address, port: port,
+                                                 username: username, hostKey: hostKey))
+                            dismiss()
+                        }
+                        .disabled(!canSave || workspace.servers.contains {
+                            $0.address == address && $0.username == username && $0.port == Int(port)
+                        })
+                    }
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                } else {
+                    Text("Unlock your device to use its SSH key.")
+                }
+            }
+            .navigationTitle("Servers")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+            }
+            .task {
+                if let identity = try? Identity.load() {
+                    publicKey = String(openSSHPublicKey: identity.publicKey)
+                }
+            }
+        }
+    }
+}

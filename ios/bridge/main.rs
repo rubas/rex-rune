@@ -1,0 +1,384 @@
+//! SSH forced command. One local connection for discovery and Ghostty frames.
+//! No shell, listener, URL from the phone, creation, focus change or terminal resize.
+use anyhow::{Context, Result, ensure};
+use rex_rune::{
+    connection::{
+        Command, HostCommand, HostConnection, HostModel, VisibleWindow,
+        activity::{ProgramState, TERMINAL, statuses},
+        shut_down_hosts, wait_for_hosts,
+    },
+    terminal::Frame,
+    transport,
+};
+use rexrs::api::{
+    BlockMethod,
+    terminal::{Input, Part},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    io::{self, BufRead, Read, Write},
+    sync::Arc,
+    time::Duration,
+};
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Show { id: Option<String> },
+    Scroll { target: Target, older: bool },
+    Send { target: Target, text: String },
+    Key { target: Target, key: String },
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Clone)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    id: String,
+    host: u64,
+    stream: u64,
+}
+
+#[derive(Serialize, PartialEq)]
+struct Entry {
+    id: String,
+    #[serde(skip)]
+    window: VisibleWindow,
+    project: String,
+    title: String,
+    topic: String,
+    state: &'static str,
+    parent: Option<String>,
+}
+
+fn inventory(m: &HostModel) -> Vec<Entry> {
+    let mut entries = vec![];
+    for s in &m.sessions {
+        let Some(view) = m.views.get(&s.session_id) else {
+            continue;
+        };
+        for w in &view.windows {
+            for b in w
+                .layers
+                .iter()
+                .flat_map(|l| &l.blocks)
+                .filter(|b| b.creator_name.as_deref() == Some(TERMINAL))
+            {
+                let Some(id) = &b.block_id else { continue };
+                let facts = m.facts(id);
+                let dir = m
+                    .directory_of(id)
+                    .filter(|d| !matches!(d.as_str(), "~" | "" | "/"));
+                let project = facts
+                    .repo
+                    .or(dir.clone())
+                    .unwrap_or_else(|| s.label.clone());
+                let project = project
+                    .rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Terminal")
+                    .to_owned();
+                let title = facts
+                    .title
+                    .or_else(|| w.label.clone())
+                    .or_else(|| m.title(id).map(str::to_owned))
+                    .unwrap_or_else(|| project.clone());
+                let record = m
+                    .activity
+                    .get(id)
+                    .into_iter()
+                    .flat_map(statuses)
+                    .max_by_key(|r| r.state);
+                let state = match record.map(|r| r.state).unwrap_or_default() {
+                    ProgramState::Blocked | ProgramState::Error => "waiting",
+                    ProgramState::Working => "running",
+                    ProgramState::Done | ProgramState::Idle => "ready",
+                };
+                let topic = record
+                    .and_then(|r| r.msg.clone())
+                    .or_else(|| m.title(id).filter(|t| *t != title).map(str::to_owned))
+                    .or(dir)
+                    .unwrap_or_else(|| "Shell".into());
+                entries.push(Entry {
+                    id: id.clone(),
+                    window: VisibleWindow {
+                        session: s.session_id.clone(),
+                        window: w.window_id.clone(),
+                    },
+                    project,
+                    title,
+                    topic,
+                    state,
+                    parent: facts.opener,
+                });
+            }
+        }
+    }
+    entries
+}
+
+#[derive(Serialize)]
+struct Run {
+    text: String,
+    fg: u32,
+    bg: u32,
+    bold: bool,
+}
+
+fn rows(frame: &Frame) -> Vec<Vec<Run>> {
+    frame
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(y, cells)| {
+            let mut line: Vec<Run> = Vec::new();
+            for (x, c) in cells.iter().enumerate() {
+                if c.spacer_tail {
+                    continue;
+                }
+                let (fg, bg) = if frame.cursor == Some((x as u16, y as u16)) {
+                    (c.bg, frame.cursor_color)
+                } else {
+                    (c.fg, c.bg)
+                };
+                if !line
+                    .last()
+                    .is_some_and(|r| (r.fg, r.bg, r.bold) == (fg, bg, c.style.bold))
+                {
+                    line.push(Run {
+                        text: String::new(),
+                        fg,
+                        bg,
+                        bold: c.style.bold,
+                    });
+                }
+                line.last_mut()
+                    .unwrap()
+                    .text
+                    .push_str(if c.text.is_empty() { " " } else { &c.text });
+            }
+            line
+        })
+        .collect()
+}
+
+fn emit(value: impl Serialize) -> Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, &value)?;
+    writeln!(out)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn frame(host: &HostConnection, id: &str) -> Option<(Target, Arc<Frame>)> {
+    let m = host.model.lock().ok()?;
+    let pane = m.terminals.get(id)?.model.lock().ok()?;
+    if !m.connected || !pane.connected || !pane.control_connected {
+        return None;
+    }
+    let frame = pane.frame.clone()?;
+    if frame.stream_epoch != pane.stream_epoch {
+        return None;
+    }
+    Some((
+        Target {
+            id: id.into(),
+            host: m.connection_epoch,
+            stream: pane.stream_epoch,
+        },
+        frame,
+    ))
+}
+
+async fn send(
+    endpoint: &str,
+    host: &HostConnection,
+    entry: &Entry,
+    target: &Target,
+    parts: Vec<Part>,
+) -> Result<()> {
+    let socket = transport::socket(endpoint, "/api/control", "rex.control.v1").await?;
+    let mut client = transport::discovery_from_socket(socket, "Rex Rune iOS").await?;
+    client
+        .call(rexrs::api::session::Attach::new(
+            entry.window.session.clone(),
+        ))
+        .await?;
+    ensure!(
+        frame(host, &entry.id).is_some_and(|(live, _)| &live == target),
+        "stale pane"
+    );
+    let reply = client
+        .call(Input::new(parts).on(&entry.window.session, &entry.id))
+        .await?;
+    ensure!(reply.bytes_written > 0, "no input queued");
+    Ok(())
+}
+
+fn read_requests(out: flume::Sender<Request>) -> Result<()> {
+    let mut input = io::stdin().lock();
+    loop {
+        let mut bytes = vec![];
+        input
+            .by_ref()
+            .take(128 * 1024)
+            .read_until(b'\n', &mut bytes)?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        ensure!(bytes.last() == Some(&b'\n'), "invalid line");
+        out.send(serde_json::from_slice(&bytes)?)
+            .map_err(|_| anyhow::anyhow!("closed"))?;
+    }
+}
+
+fn main() -> Result<()> {
+    let endpoint = transport::local_endpoint();
+    ensure!(endpoint.starts_with("unix://"), "requires local socket");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let host = HostConnection::spawn_labeled(
+        endpoint.clone(),
+        None,
+        None,
+        None,
+        false,
+        None,
+        "iOS".into(),
+    );
+    let (tx, rx) = flume::bounded(1);
+    std::thread::spawn(move || {
+        let _ = read_requests(tx);
+    });
+    let mut showing: Option<String> = None;
+    let mut displayed: Option<(Target, Arc<Frame>)> = None;
+    let mut entries = Vec::new();
+    let mut connected = None;
+    let mut refresh = true;
+    loop {
+        if refresh {
+            let (online, complete, tasks) = {
+                let m = host.model.lock().expect("host");
+                let complete = m.activity_incomplete
+                    || m.sessions
+                        .iter()
+                        .all(|s| m.views.contains_key(&s.session_id));
+                (m.connected, complete, inventory(&m))
+            };
+            if connected != Some((online, complete)) || entries != tasks {
+                emit(json!({"online":online, "complete":complete, "tasks":tasks}))?;
+                entries = tasks;
+                connected = Some((online, complete));
+            }
+        }
+        let pane = showing.as_ref().and_then(|id| {
+            host.model
+                .lock()
+                .ok()?
+                .terminals
+                .get(id)
+                .map(|p| p.wake.clone())
+        });
+        let current = showing
+            .as_ref()
+            .and_then(|id| entries.iter().find(|e| &e.id == id));
+        let live = current.and_then(|e| frame(&host, &e.id));
+        match (&displayed, &live) {
+            (Some((old, f)), Some((new, g))) if old == new && Arc::ptr_eq(f, g) => {}
+            (_, Some((target, frame))) => {
+                emit(json!({"target":target,"rows":rows(frame),"bg":frame.bg}))?
+            }
+            (Some(_), None) => emit(json!({"paused":true}))?,
+            (None, None) => {}
+        }
+        displayed = live;
+        enum Event {
+            Host,
+            Pane,
+            Message(Result<Request, flume::RecvError>),
+        }
+        let select = flume::Selector::new()
+            .recv(&rx, Event::Message)
+            .recv(&host.wake, |_| Event::Host);
+        let event = if let Some(ch) = &pane {
+            select.recv(ch, |_| Event::Pane).wait()
+        } else {
+            select.wait()
+        };
+        refresh = matches!(event, Event::Host);
+        let Event::Message(req) = event else { continue };
+        let Ok(req) = req else { break };
+        let (target, parts) = match req {
+            Request::Show { id } => {
+                let target = id
+                    .as_ref()
+                    .and_then(|i| entries.iter().find(|e| &e.id == i));
+                showing = target.map(|e| e.id.clone());
+                host.commands
+                    .send(HostCommand::OverlayWindow(target.map(|e| e.window.clone())))
+                    .ok()
+                    .context("worker stopped")?;
+                displayed = None;
+                continue;
+            }
+            Request::Scroll { target, older } => {
+                if let Some((live, screen)) = &displayed
+                    && *live == target
+                    && let Some(connection) =
+                        host.model.lock().expect("host").terminals.get(&target.id)
+                {
+                    let lines = screen.cells.len() as isize;
+                    connection.commands.try_send(Command::Scroll(if older {
+                        -lines
+                    } else {
+                        lines
+                    }))?;
+                }
+                continue;
+            }
+            Request::Send { target, text } => {
+                ensure!(!text.is_empty(), "empty input");
+                (
+                    target,
+                    vec![Part::new().paste(text), Part::new().key("enter")],
+                )
+            }
+            Request::Key { target, key } => {
+                ensure!(
+                    matches!(
+                        key.as_str(),
+                        "enter"
+                            | "escape"
+                            | "tab"
+                            | "backspace"
+                            | "arrow_up"
+                            | "arrow_down"
+                            | "arrow_left"
+                            | "arrow_right"
+                            | "ctrl+c"
+                    ),
+                    "unsupported key"
+                );
+                (target, vec![Part::new().key(key)])
+            }
+        };
+        let accepted = current.filter(|e| e.id == target.id).is_some_and(|entry| {
+            runtime.block_on(async {
+                matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(8),
+                        send(&endpoint, &host, entry, &target, parts)
+                    )
+                    .await,
+                    Ok(Ok(()))
+                )
+            })
+        });
+        emit(json!({"accepted":accepted,"id":target.id}))?;
+    }
+    shut_down_hosts();
+    wait_for_hosts(Duration::from_secs(2));
+    Ok(())
+}
