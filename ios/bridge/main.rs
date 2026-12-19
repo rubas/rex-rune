@@ -12,6 +12,7 @@ use rex_rune::{
 };
 use rexrs::api::{
     BlockMethod,
+    session::Window,
     terminal::{Input, Part},
 };
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,17 @@ struct Entry {
     parent: Option<String>,
 }
 
+fn visible_terminals(window: &Window) -> impl Iterator<Item = &String> {
+    window.layers.iter().flat_map(move |layer| {
+        layer
+            .blocks
+            .iter()
+            .filter(|block| block.creator_name.as_deref() == Some(TERMINAL))
+            .filter_map(|block| block.block_id.as_ref())
+            .filter(move |id| rex_rune::layout::block_visible(window, layer, id))
+    })
+}
+
 fn inventory(m: &HostModel) -> Vec<Entry> {
     let mut entries = vec![];
     for s in &m.sessions {
@@ -58,13 +70,7 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
             continue;
         };
         for w in &view.windows {
-            for b in w
-                .layers
-                .iter()
-                .flat_map(|l| &l.blocks)
-                .filter(|b| b.creator_name.as_deref() == Some(TERMINAL))
-            {
-                let Some(id) = &b.block_id else { continue };
+            for id in visible_terminals(w) {
                 let facts = m.facts(id);
                 let dir = m
                     .directory_of(id)
@@ -200,11 +206,20 @@ async fn send(
 ) -> Result<()> {
     let socket = transport::socket(endpoint, "/api/control", "rex.control.v1").await?;
     let mut client = transport::discovery_from_socket(socket, "Rex Rune iOS").await?;
-    client
+    let attached = client
         .call(rexrs::api::session::Attach::new(
             entry.window.session.clone(),
         ))
         .await?;
+    ensure!(
+        attached
+            .view
+            .windows
+            .iter()
+            .any(|window| window.window_id == entry.window.window
+                && visible_terminals(window).any(|id| id == &entry.id)),
+        "pane is no longer visible"
+    );
     ensure!(
         frame(host, &entry.id).is_some_and(|(live, _)| &live == target),
         "stale pane"
@@ -239,15 +254,7 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let host = HostConnection::spawn_labeled(
-        endpoint.clone(),
-        None,
-        None,
-        None,
-        false,
-        None,
-        "iOS".into(),
-    );
+    let host = HostConnection::spawn_headless(endpoint.clone(), "iOS".into());
     let (tx, rx) = flume::bounded(1);
     std::thread::spawn(move || {
         let _ = read_requests(tx);
@@ -256,18 +263,24 @@ fn main() -> Result<()> {
     let mut displayed: Option<(Target, Arc<Frame>)> = None;
     let mut entries = Vec::new();
     let mut connected = None;
+    let mut overlay = None;
     let mut refresh = true;
     loop {
         if refresh {
-            let (online, complete, tasks) = {
+            let (online, complete, tasks, connecting) = {
                 let m = host.model.lock().expect("host");
-                let complete = m.activity_incomplete
+                let complete = m.activity_incomplete && !m.activity_reading
                     || m.sessions
                         .iter()
                         .all(|s| m.views.contains_key(&s.session_id));
-                (m.connected, complete, inventory(&m))
+                (
+                    m.connected,
+                    complete,
+                    inventory(&m),
+                    m.status == "Connecting…",
+                )
             };
-            if connected != Some((online, complete)) || entries != tasks {
+            if !connecting && (connected != Some((online, complete)) || entries != tasks) {
                 emit(json!({"online":online, "complete":complete, "tasks":tasks}))?;
                 entries = tasks;
                 connected = Some((online, complete));
@@ -284,12 +297,20 @@ fn main() -> Result<()> {
         let current = showing
             .as_ref()
             .and_then(|id| entries.iter().find(|e| &e.id == id));
+        let wanted = current.map(|e| e.window.clone());
+        if overlay != wanted {
+            host.commands
+                .send(HostCommand::OverlayWindow(wanted.clone()))
+                .ok()
+                .context("worker stopped")?;
+            overlay = wanted;
+        }
         let live = current.and_then(|e| frame(&host, &e.id));
         match (&displayed, &live) {
             (Some((old, f)), Some((new, g))) if old == new && Arc::ptr_eq(f, g) => {}
-            (_, Some((target, frame))) => {
-                emit(json!({"target":target,"rows":rows(frame),"bg":frame.bg}))?
-            }
+            (_, Some((target, frame))) => emit(
+                json!({"target":target,"rows":rows(frame),"bg":frame.bg,"cursor": frame.cursor, "cols": frame.cols}),
+            )?,
             (Some(_), None) => emit(json!({"paused":true}))?,
             (None, None) => {}
         }
@@ -316,10 +337,6 @@ fn main() -> Result<()> {
                     .as_ref()
                     .and_then(|i| entries.iter().find(|e| &e.id == i));
                 showing = target.map(|e| e.id.clone());
-                host.commands
-                    .send(HostCommand::OverlayWindow(target.map(|e| e.window.clone())))
-                    .ok()
-                    .context("worker stopped")?;
                 displayed = None;
                 continue;
             }

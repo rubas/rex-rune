@@ -57,7 +57,14 @@ def test(binary):
                     if predicate(message):
                         return message
                 raise AssertionError("Premature EOF")
-            tasks = receive(lambda m: len(m.get("tasks", [])) == 2)["tasks"]
+            initial = receive(lambda m: "online" in m)
+            assert initial["online"], "show connecting until Rex responds"
+            clients = [c["info"] for c in api("client.list")["clients"]
+                       if c.get("info", {}).get("label") == "iOS"]
+            assert [c["kind"] for c in clients] == ["other"]
+            tasks = initial["tasks"]
+            if len(tasks) != 2:
+                tasks = receive(lambda m: len(m.get("tasks", [])) == 2)["tasks"]
             assert {t["project"] for t in tasks} == {"Atlas", "Studio"}
             pane = tasks[1]["id"]
             send(op="show", id=pane)
