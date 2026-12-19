@@ -8,6 +8,7 @@ use super::{
     panes::divider_handle,
     tab_icons,
     tabs::{TabAction, muted_mark, number_digits, tab_number, target_ring},
+    terminal_list::Group,
     terminals::Section,
     theme::*,
     widgets::{SESSION_TILE, chrome_button, chrome_button_in, glyph, program_tile},
@@ -1107,6 +1108,72 @@ fn frame(s: &Workspace, panel: El) -> El {
         )
 }
 
+/// Rebuild only when the selected row crosses an edge of the visible strip.
+/// Center inside that strip so neither sticky section can cover the target.
+fn return_to_task(cx: &Cx<Workspace>, key: &str, name: &str, top: f32, bottom: f32) -> Option<El> {
+    let origin = cx.layout_with("sidebar-list", |r| r[1])?;
+    let above = cx.window_layout_with(key, move |r| {
+        let center = r[1] + r[3] / 2. - origin;
+        if center < top {
+            Some(true)
+        } else if center > bottom {
+            Some(false)
+        } else {
+            None
+        }
+    })??;
+    let center = cx.layout_with(key, |r| r[1] + r[3] / 2.)? - origin;
+    let offset = (center - (top + bottom) / 2.).max(0.);
+    let l = list_inks();
+    let label = format!("Back to {name}");
+    let button = row()
+        .key("return-to-task")
+        .h(30.)
+        .radius(8.)
+        .px(8.)
+        .gap(6.)
+        .center_y()
+        .role("button")
+        .label(label.clone())
+        .help(label.clone())
+        .fill(rgb(l.rail))
+        .border(1., rgb(l.guide))
+        .hover_group_pointer()
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .wheel_scrolls("sidebar-list")
+        .on_press(move |_: &mut Workspace, tx: &mut Tx| tx.scroll_to_y("sidebar-list", offset))
+        .child(
+            glyph(if above { &STEP_UP } else { &STEP_DOWN }, 16., rgb(l.sec))
+                .group_color(rgb(l.ink)),
+        )
+        .child(
+            text(label)
+                .font(medium(12.))
+                .color(rgb(l.ink))
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        );
+    Some(
+        col()
+            .pin(
+                Some(0.),
+                Some(if above { top } else { bottom - 42. }),
+                Some(0.),
+                None,
+            )
+            .h(42.)
+            .py(6.)
+            .px(super::terminal_list::INSET)
+            .fill(rgb(l.rail))
+            .wheel_scrolls("sidebar-list")
+            .preserve_focus_on_press(true)
+            .on_press(|_: &mut Workspace| {})
+            .child(button),
+    )
+}
+
 /// Leave Snoozed at the foot. On overflow keep the two ends in sight
 /// only while there is still space to scroll through the other sections.
 fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
@@ -1133,15 +1200,28 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .filter(|h| overflow && available - h >= 2. * ROW + FADE)
             .unwrap_or_default()
     };
-    let above = pinned(Section::NeedsYou, room);
-    let below = pinned(Section::Snoozed, room - above);
+    let top = if sections.first().is_some_and(|d| d.section == Group::Pinned) {
+        Group::Pinned
+    } else {
+        Group::Activity(Section::NeedsYou)
+    };
+    let above = pinned(top, room);
+    let below = pinned(Group::Activity(Section::Snoozed), room - above);
     let mut content = col()
         .key("sidebar-content")
         .growth(GrowthSpec::default())
         .instant_entrances();
+    let mut back = None;
     for (i, d) in sections.into_iter().enumerate() {
-        let head = above > 0. && d.section == Section::NeedsYou;
-        let foot = below > 0. && d.section == Section::Snoozed;
+        let head = above > 0. && d.section == top;
+        let foot = below > 0. && d.section == Group::Activity(Section::Snoozed);
+        if overflow
+            && !head
+            && !foot
+            && let Some((key, name)) = &d.current
+        {
+            back = return_to_task(cx, key, name, above, room - below - FADE);
+        }
         let mut slot = col()
             .key(format!("terminal-slot:{}", key(d.section)))
             .fold_glide(FOLD)
@@ -1168,7 +1248,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             } else {
                 SECTION_GAP
             };
-            if d.section == Section::Snoozed {
+            if d.section == Group::Activity(Section::Snoozed) {
                 gap += extra;
             }
             slot = slot.pt(gap);
@@ -1229,6 +1309,9 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         );
     } else {
         body = body.child(list);
+    }
+    if let Some(back) = back {
+        body = body.child(back);
     }
     frame(
         s,

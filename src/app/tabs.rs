@@ -503,6 +503,9 @@ impl Workspace {
                 }
             }
         }
+        if self.by_state() {
+            entries.push(item(self.pin_label(target), TabAction::Pin, connected).in_section(2));
+        }
         entries.push(
             item("Close…", TabAction::Close, connected)
                 .in_section(2)
@@ -750,6 +753,10 @@ impl Workspace {
             TabAction::Unsnooze => {
                 self.unsnooze_tab(&target);
                 tx.instant();
+            }
+            TabAction::Pin if self.by_state() => {
+                self.toggle_pin_in_rail(&target);
+                self.relist();
             }
             TabAction::Pin => self.toggle_pin(&target),
             TabAction::MoveLeft | TabAction::MoveRight => {

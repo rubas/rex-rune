@@ -423,7 +423,10 @@ pub struct Settings {
     pub pinned_projects: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub project_marks: Vec<ProjectMark>,
-    /// Folded sections still show the active terminal.
+    /// Pinned tasks start as a compact list. Needs you and Ready can also
+    /// omit their descriptions without hiding any tasks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned_expanded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_you_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -601,6 +604,7 @@ impl Default for Settings {
             project_host: None,
             pinned_projects: Vec::new(),
             project_marks: Vec::new(),
+            pinned_expanded: false,
             needs_you_folded: false,
             ready_folded: false,
             running_folded: false,

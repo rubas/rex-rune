@@ -1,11 +1,11 @@
-//! The By state grid. Snoozed tabs have a second line for waking them. Holding the shortcut
-//! modifier swaps the machine icons for jump keys without moving the titles.
+//! By state. Compact tasks keep their title and project. A subthread belongs to its parent.
 use super::{
     activity_list::{Presentation, elapsed},
-    machine_icons, matching,
+    matching,
     navigation::Visit,
     notify::NoteTarget,
     panel::{Entry, Intent, PanelKind},
+    project_icons,
     tabs::{TabAction, target_ring},
     terminal_rows::{self, Helpers, arrange},
     terminals::{Listed, Section, State, Terminal},
@@ -24,13 +24,69 @@ pub const SECTION_GAP: f32 = 12.;
 pub const ROW: f32 = 30.;
 const EDGE: f32 = 15.;
 const STEP: f32 = 20.;
-const RADIUS: f32 = 4.;
+const RADIUS: f32 = 8.;
 const JUMPS: usize = 9;
-// The machine, jump hint and hover action share a slot.
-const MACHINE_WIDTH: f32 = 20.;
+const MARK: f32 = 22.;
+pub(super) const INSET: f32 = 7.;
 
-fn row_height(t: &Terminal) -> f32 {
-    if t.wake.is_some() { 50. } else { ROW }
+struct TaskLayout<'a> {
+    topic: Option<&'a str>,
+    height: f32,
+    delegate: bool,
+    pinned: bool,
+    now: Instant,
+    selected: bool,
+}
+
+impl<'a> TaskLayout<'a> {
+    fn new(
+        t: &'a Terminal,
+        open: bool,
+        delegate: bool,
+        section: Group,
+        now: Instant,
+        selected: bool,
+    ) -> Self {
+        let topic = if !open || delegate || t.wake.is_some() {
+            None
+        } else {
+            [
+                t.message.as_deref(),
+                t.facts.title.as_deref(),
+                t.facts.repo.as_deref(),
+                t.folder.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|v| !v.is_empty() && *v != t.name)
+        };
+        let height = if delegate {
+            ROW
+        } else if t.wake.is_some() {
+            54.
+        } else if topic.is_some() {
+            78.
+        } else {
+            38.
+        };
+        Self {
+            topic,
+            height,
+            delegate,
+            pinned: section == Group::Pinned,
+            now,
+            selected,
+        }
+    }
+}
+
+fn mark(s: &Workspace, t: &Terminal, id: &str) -> El {
+    let key = t.facts.repo.as_ref().map_or_else(
+        || project_icons::project_key(t.folder.as_deref(), &t.session, &t.name),
+        Clone::clone,
+    );
+    project_icons::editable_mark(s, &key, MARK).key(format!("terminal-project:{id}"))
 }
 
 pub fn modifiers(s: &mut Workspace, mods: rune::Mods, tx: &mut Tx) {
@@ -70,35 +126,56 @@ fn jump_hint(s: &Workspace, n: usize) -> Option<String> {
     Some(format!("{symbol}{key}"))
 }
 
-pub fn key(section: Section) -> &'static str {
+/// Pinning changes placement only. It cannot change a terminal's activity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Pinned,
+    Activity(Section),
+}
+
+impl Group {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pinned => "Pinned",
+            Self::Activity(section) => section.label(),
+        }
+    }
+}
+
+pub fn key(section: Group) -> &'static str {
     match section {
-        Section::NeedsYou => "needs-you",
-        Section::Ready => "ready",
-        Section::Running => "running",
-        Section::Snoozed => "snoozed",
+        Group::Pinned => "pinned",
+        Group::Activity(Section::NeedsYou) => "needs-you",
+        Group::Activity(Section::Ready) => "ready",
+        Group::Activity(Section::Running) => "running",
+        Group::Activity(Section::Snoozed) => "snoozed",
     }
 }
 
 struct Arranged {
-    pub section: Section,
+    pub section: Group,
     pub rows: Vec<Listed>,
     pub entries: Vec<terminal_rows::Entry>,
 }
 
 pub struct Drawn {
-    pub section: Section,
+    pub section: Group,
     pub el: El,
     pub height: f32,
+    pub current: Option<(String, String)>,
 }
 
 pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
-    let listed = s.terminals_by_state(now);
+    let listed = s.sidebar_sections(now);
     // Look up the opener before filtering. A selected child stays visible
     // even when the section containing its parent is folded.
     let mut parents = HashMap::new();
-    for l in listed.iter().flat_map(|(_, rows)| rows) {
-        for block in &l.terminal.blocks {
-            parents.insert((l.host, block.clone()), l.terminal.name.clone());
+    let all = || listed.iter().flat_map(|(_, rows)| rows);
+    if all().any(|l| l.terminal.facts.opener.is_some()) {
+        for l in all() {
+            for block in &l.terminal.blocks {
+                parents.insert((l.host, block.clone()), l.terminal.name.clone());
+            }
         }
     }
     let mut numbers = 1..=JUMPS;
@@ -111,9 +188,16 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
                 .instant_changes()
                 .child(header(a.section, open));
             let mut height = ROW;
+            let mut current = None;
             for (i, entry) in a.entries.iter().enumerate() {
                 let listed = &a.rows[entry.index];
-                height += row_height(&listed.terminal);
+                let t = &listed.terminal;
+                let selected = s.lights(listed.host, &t.session, &t.window);
+                let layout = TaskLayout::new(t, open, entry.delegate, a.section, now, selected);
+                height += layout.height;
+                if selected {
+                    current = Some((row_key(listed), t.name.clone()));
+                }
                 let parent = listed
                     .terminal
                     .facts
@@ -123,9 +207,14 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
                 body = body.child(terminal_row(
                     s,
                     listed,
-                    entry,
+                    layout,
+                    entry.helpers,
                     parent.map(String::as_str),
-                    if open { numbers.next() } else { None },
+                    if open || compactable(a.section) {
+                        numbers.next()
+                    } else {
+                        None
+                    },
                     a.entries.get(i + 1).is_some_and(|next| next.delegate),
                 ));
             }
@@ -133,73 +222,89 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
                 section: a.section,
                 el: body,
                 height,
+                current,
             }
         })
         .collect()
 }
 
-fn unfolded(s: &Workspace, section: Section) -> bool {
+fn compactable(section: Group) -> bool {
+    matches!(
+        section,
+        Group::Pinned | Group::Activity(Section::NeedsYou | Section::Ready)
+    )
+}
+
+fn unfolded(s: &Workspace, section: Group) -> bool {
     let set = &s.settings;
     match section {
-        Section::NeedsYou => !set.needs_you_folded,
-        Section::Ready => !set.ready_folded,
-        Section::Running => !set.running_folded,
-        Section::Snoozed => s.snoozed_open,
+        Group::Pinned => set.pinned_expanded,
+        Group::Activity(Section::NeedsYou) => !set.needs_you_folded,
+        Group::Activity(Section::Ready) => !set.ready_folded,
+        Group::Activity(Section::Running) => !set.running_folded,
+        Group::Activity(Section::Snoozed) => s.snoozed_open,
     }
 }
 
-fn header(section: Section, open: bool) -> El {
+fn header(section: Group, open: bool) -> El {
     let l = list_inks();
     let rest = match section {
-        Section::NeedsYou => l.amber,
-        Section::Ready => l.sec,
-        Section::Running | Section::Snoozed => l.muted,
+        Group::Activity(Section::NeedsYou) => l.amber,
+        Group::Pinned | Group::Activity(Section::Ready) => l.sec,
+        Group::Activity(Section::Running | Section::Snoozed) => l.muted,
     };
     let id = format!("terminal-section-header:{}", key(section));
     let label = section.label();
+    let action = match (compactable(section), open) {
+        (true, true) => "Hide descriptions in",
+        (true, false) => "Show descriptions in",
+        (false, true) => "Fold",
+        (false, false) => "Show",
+    };
     row()
         .key(id.clone())
         .role("button")
-        .label(format!("{} {label}", if open { "Fold" } else { "Show" }))
+        .label(format!("{action} {label}"))
         .h(ROW)
         .px(EDGE)
         .gap(10.)
         .center_y()
-        .hover(rgb(ink()).alpha(l.hover))
         .hover_group_pointer()
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             let flag = match section {
-                Section::NeedsYou => &mut s.settings.needs_you_folded,
-                Section::Ready => &mut s.settings.ready_folded,
-                Section::Running => &mut s.settings.running_folded,
-                Section::Snoozed => &mut s.snoozed_open,
+                Group::Pinned => &mut s.settings.pinned_expanded,
+                Group::Activity(Section::NeedsYou) => &mut s.settings.needs_you_folded,
+                Group::Activity(Section::Ready) => &mut s.settings.ready_folded,
+                Group::Activity(Section::Running) => &mut s.settings.running_folded,
+                Group::Activity(Section::Snoozed) => &mut s.snoozed_open,
             };
             *flag = !*flag;
-            if section != Section::Snoozed {
+            if section != Group::Activity(Section::Snoozed) {
                 s.save();
             }
             s.relist();
             tx.blur();
             tx.keep_on_screen(id.clone());
         })
-        .child(
-            text(label)
-                .font(medium(12.).lh(18.))
-                .color(rgb(rest))
-                .group_color(rgb(l.ink)),
-        )
+        .child(text(label).font(medium(12.).lh(18.)).color(rgb(rest)))
         .child(el().h(1.).grow(1.).fill(rgb(l.line)).inert())
-        .child(el().w(MACHINE_WIDTH).center().child(
+        .child(el().w(MARK).center().child(
             glyph(if open { &STEP_DOWN } else { &RIGHT }, 16., rgb(rest)).group_color(rgb(l.ink)),
         ))
+}
+
+fn row_key(listed: &Listed) -> String {
+    let Listed { host, terminal: t } = listed;
+    format!("terminal:{host}:{}:{}", t.session, t.window)
 }
 
 fn terminal_row(
     s: &Workspace,
     listed: &Listed,
-    entry: &terminal_rows::Entry,
+    layout: TaskLayout,
+    helpers: Helpers,
     parent: Option<&str>,
     number: Option<usize>,
     more_children: bool,
@@ -208,14 +313,12 @@ fn terminal_row(
     let host = *host;
     let l = list_inks();
     let machine = &s.settings.hosts[host].label;
-    let selected = s.lights(host, &t.session, &t.window);
-    let quiet = matches!(t.section, Section::Running | Section::Snoozed) && !selected;
+    let selected = layout.selected;
+    let quiet = (layout.delegate || t.section == Section::Snoozed) && !selected;
     let (title, meta, lit) = if t.highlighted {
         (l.highlighted.ink, l.highlighted.grey, l.highlighted.ink)
     } else if quiet {
         (l.muted, l.muted, l.ink)
-    } else if selected {
-        (l.ink, l.jump, l.ink)
     } else {
         (l.ink, l.label, l.ink)
     };
@@ -224,6 +327,14 @@ fn terminal_row(
     let window = t.window.clone();
     let (rename_session, rename_window) = (session.clone(), window.clone());
     let (menu_session, menu_window) = (session.clone(), window.clone());
+    let duration = t.age.filter(|_| t.section == Section::Running).map(|age| {
+        let minutes = age.elapsed(layout.now).as_secs() / 60;
+        match minutes {
+            0 => "<1m".to_owned(),
+            1..60 => format!("{minutes}m"),
+            _ => format!("{}h", minutes / 60),
+        }
+    });
     let label = [
         Some(t.name.as_str()),
         t.wake.as_deref(),
@@ -231,6 +342,7 @@ fn terminal_row(
         t.facts.repo.as_deref(),
         Some(machine.as_str()),
         t.word.as_ref().map(|(word, _)| word.as_ref()),
+        duration.as_deref(),
         t.message.as_deref(),
         t.highlighted.then_some("Highlighted"),
         t.muted.then_some("Muted"),
@@ -239,16 +351,27 @@ fn terminal_row(
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ");
-    let mut line = row()
-        .key(format!("terminal:{host}:{}:{}", t.session, t.window))
+    let mut card = col()
+        .key(row_key(listed))
         .role("tab")
         .focus_selected(selected)
         .label(label.clone())
         .help(label)
-        .h(row_height(t))
-        .pl(EDGE + if entry.delegate { STEP } else { 0. })
-        .pr(EDGE)
-        .center_y()
+        .h(layout.height)
+        .mx(INSET)
+        .radius(RADIUS)
+        .continuous_corners()
+        .pl(EDGE - INSET + if layout.delegate { STEP } else { 0. })
+        .pr(EDGE - INSET)
+        .pt(if layout.delegate {
+            0.
+        } else if t.wake.is_some() {
+            5.
+        } else if layout.topic.is_some() {
+            9.
+        } else {
+            8.
+        })
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
         .pointer_buttons([PointerButton::Middle])
@@ -268,57 +391,98 @@ fn terminal_row(
         })
         .on_secondary_press(move |s: &mut Workspace, p, _| {
             s.tab_menu(host, &menu_session, &menu_window, (p.x, p.y))
+        });
+    let mut line = row()
+        .w_full()
+        .h(if layout.delegate { ROW } else { 22. })
+        .center_y();
+    let compact = layout.topic.is_none() && !layout.delegate && t.wake.is_none();
+    let hint = number
+        .filter(|_| s.show_terminal_keys)
+        .and_then(|n| jump_hint(s, n));
+    let icon = |hint: Option<&str>| match hint {
+        Some(shortcut) => el().size(MARK, MARK).center().child(
+            text(shortcut.to_owned())
+                .font(mono(11.).lh(16.))
+                .key(format!("terminal-jump:{id}"))
+                .color(rgb(if t.highlighted {
+                    l.highlighted.jump
+                } else {
+                    l.jump
+                })),
+        ),
+        None => mark(s, t, &id),
+    };
+    if compact {
+        line = line.child(icon(hint.as_deref()).mr(7.));
+    }
+    line = line.child(
+        text(if t.facts.opener.is_some() {
+            t.name
+                .strip_prefix("delegate · ")
+                .unwrap_or(&t.name)
+                .to_owned()
+        } else {
+            t.name.clone()
         })
-        .child(
-            text(if t.facts.opener.is_some() {
-                t.name
-                    .strip_prefix("delegate · ")
-                    .unwrap_or(&t.name)
-                    .to_owned()
-            } else {
-                t.name.clone()
-            })
-            .key(format!("terminal-name:{id}"))
-            .font(TextStyle::new(13., 400.).lh(18.))
-            .truncate()
-            .shrink()
-            .min_w(0.)
-            .color(rgb(title))
-            .group_color(rgb(lit)),
-        );
+        .key(format!("terminal-name:{id}"))
+        .font(
+            TextStyle::new(
+                if layout.delegate {
+                    12.5
+                } else if compact {
+                    14.
+                } else {
+                    15.
+                },
+                if selected {
+                    640.
+                } else if layout.delegate {
+                    480.
+                } else {
+                    560.
+                },
+            )
+            .lh(20.),
+        )
+        .truncate()
+        .shrink()
+        .min_w(0.)
+        .color(rgb(title))
+        .group_color(rgb(lit)),
+    );
     if t.shown && matches!(t.state, State::Done { unseen: true }) {
         line = line.child(
             el().key(format!("terminal-fresh:{id}"))
-                .size(3., 3.)
-                .radius(1.5)
+                .size(5., 5.)
+                .radius(2.5)
                 .ml(6.)
                 .fill(rgb(if t.highlighted {
                     l.highlighted.grey
                 } else {
-                    l.muted
+                    l.sec
                 }))
                 .help("New result"),
         );
     }
-    if let Some(wake) = &t.wake {
-        line = line.pb(24.).child(
-            super::snooze::wake_line(host, &t.session, &t.window, wake, t.highlighted).pin(
-                Some(EDGE),
-                None,
-                Some(EDGE - 6.),
-                Some(2.),
-            ),
-        );
-    } else if t.shown && matches!(t.progress, Some(TerminalProgress::Paused(_))) {
+    if t.shown && matches!(t.progress, Some(TerminalProgress::Paused(_))) && t.wake.is_none() {
         line = line.child(
             text("Paused")
                 .key(format!("terminal-status:{id}"))
                 .font(ui(11.).lh(16.))
                 .ml(6.)
-                // Centre the 16 pt line on the 18 pt name's baseline.
-                .mt(2.)
                 .color(rgb(meta))
                 .group_color(rgb(lit)),
+        );
+    }
+    if layout.pinned && t.section == Section::NeedsYou {
+        line = line.child(
+            el().key(format!("terminal-attention:{id}"))
+                .size(6., 6.)
+                .radius(3.)
+                .ml(6.)
+                .fill(rgb(l.amber))
+                .help("Needs you"),
         );
     }
     if t.muted {
@@ -329,8 +493,61 @@ fn terminal_row(
                 .help("Muted"),
         );
     }
-    if entry.helpers != Helpers::None {
-        let open = entry.helpers == Helpers::Open;
+    line = line.child(el().grow(1.));
+    if let Some(origin) = parent.filter(|_| !layout.delegate) {
+        line = line.child(
+            text(origin.to_owned())
+                .key(format!("terminal-origin:{id}"))
+                .font(ui(11.).lh(16.))
+                .ml(8.)
+                .max_w(super::sidebar::width(s) * 0.30)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .color(rgb(meta))
+                .group_color(rgb(lit)),
+        );
+    }
+    if (layout.delegate || t.wake.is_some()) && hint.is_some() {
+        line = line.child(icon(hint.as_deref()))
+    }
+    let helper = t.facts.opener.is_some();
+    if helper || t.show_snooze_clock() {
+        let hover_id = (s.hosts[host].id, t.window.clone());
+        let hovered = !s.show_terminal_keys && s.hovered_terminal.as_ref() == Some(&hover_id);
+        let action = if helper {
+            let (session, window) = (t.session.clone(), t.window.clone());
+            let close = rune::TxHandler::new(move |s: &mut Workspace, tx| {
+                close_tab(s, host, &session, &window, tx)
+            });
+            card = card.a11y_action_handler("close-helper", "Close helper", close.clone());
+            hovered.then(|| {
+                el().key(format!("terminal-close:{id}"))
+                    .center()
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .label("Close helper")
+                    .help("Close helper")
+                    .preserve_focus_on_press(true)
+                    .on_press(close)
+                    .child(glyph(&CLOSE, 16., rgb(lit)))
+            })
+        } else {
+            hovered.then(|| super::snooze::clock(host, &t.session, &t.window, lit))
+        };
+        if let Some(action) = action {
+            line = line.child(action.size(22., 22.));
+        }
+        card = card.on_hover_change(move |s: &mut Workspace, inside, _| {
+            if inside {
+                s.hovered_terminal = Some(hover_id.clone());
+            } else if s.hovered_terminal.as_ref() == Some(&hover_id) {
+                s.hovered_terminal = None;
+            }
+        });
+    }
+    if helpers != Helpers::None {
+        let open = helpers == Helpers::Open;
         let window = t.window.clone();
         let action = if open { "Fold helpers" } else { "Show helpers" };
         line = line.child(
@@ -338,7 +555,7 @@ fn terminal_row(
                 .role("button")
                 .label(action)
                 .help(action)
-                .size(25., ROW)
+                .size(20., 22.)
                 .center()
                 .preserve_focus_on_press(true)
                 .cursor(Cursor::Pointer)
@@ -355,86 +572,34 @@ fn terminal_row(
                 ),
         );
     }
-    if let Some(origin) = parent.filter(|_| !entry.delegate) {
-        line = line.child(
-            text(origin.to_owned())
-                .key(format!("terminal-origin:{id}"))
-                .font(ui(11.).lh(16.))
-                .ml(8.)
-                .max_w(super::sidebar::width(s) * 0.30)
-                .min_w(0.)
-                .shrink()
-                .truncate()
-                .color(rgb(meta))
-                .group_color(rgb(lit)),
+    card = card.child(line);
+    if let Some(topic) = layout.topic {
+        let copy = topic.replace(['\n', '\r', '\t'], " ");
+        card = card.child(
+            row()
+                .w_full()
+                .mt(4.)
+                .h(34.)
+                .center_y()
+                .gap(7.)
+                .child(icon(hint.as_deref()))
+                .child(
+                    text(copy)
+                        .key(format!("terminal-topic:{id}"))
+                        .font(ui(12.).lh(17.))
+                        .color(rgb(meta))
+                        .wrap()
+                        .max_lines(2)
+                        .min_w(0.)
+                        .grow(1.)
+                        .shrink(),
+                ),
+        );
+    } else if let Some(wake) = &t.wake {
+        card = card.child(
+            super::snooze::wake_line(host, &t.session, &t.window, wake, t.highlighted).w_full(),
         );
     }
-    let hint = number
-        .filter(|_| s.show_terminal_keys)
-        .and_then(|n| jump_hint(s, n));
-    let mut tail = if let Some(shortcut) = hint {
-        text(shortcut)
-            .font(mono(11.).lh(16.))
-            .key(format!("terminal-jump:{id}"))
-            .align(rune::Align::Center)
-            .truncate()
-            .color(rgb(if t.highlighted {
-                l.highlighted.jump
-            } else {
-                l.jump
-            }))
-    } else {
-        el().center().child(
-            glyph(
-                machine_icons::icon(s.settings.hosts[host].icon.as_deref()),
-                13.,
-                rgb(meta),
-            )
-            .key(format!("terminal-machine:{id}"))
-            .help(machine.clone())
-            .group_color(rgb(lit)),
-        )
-    };
-    let helper = t.facts.opener.is_some();
-    if helper || t.show_snooze_clock() {
-        let hover_id = (s.hosts[host].id, t.window.clone());
-        let hovered = !s.show_terminal_keys && s.hovered_terminal.as_ref() == Some(&hover_id);
-        let action = if helper {
-            let (session, window) = (t.session.clone(), t.window.clone());
-            let close = rune::TxHandler::new(move |s: &mut Workspace, tx| {
-                close_tab(s, host, &session, &window, tx)
-            });
-            line = line.a11y_action_handler("close-helper", "Close helper", close.clone());
-            hovered.then(|| {
-                el().key(format!("terminal-close:{id}"))
-                    .center()
-                    .cursor(Cursor::Pointer)
-                    .role("button")
-                    .label("Close helper")
-                    .help("Close helper")
-                    .preserve_focus_on_press(true)
-                    .on_press(close)
-                    .child(glyph(&CLOSE, 16., rgb(lit)))
-            })
-        } else {
-            hovered.then(|| super::snooze::clock(host, &t.session, &t.window, lit))
-        };
-        if let Some(action) = action {
-            tail = tail.opacity(0.);
-            let right = EDGE - (ROW - MACHINE_WIDTH) * 0.5;
-            line = line.child(action.pin(None, Some(0.), Some(right), None).size(ROW, ROW));
-        }
-        line = line.on_hover_change(move |s: &mut Workspace, inside, _| {
-            if inside {
-                s.hovered_terminal = Some(hover_id.clone());
-            } else if s.hovered_terminal.as_ref() == Some(&hover_id) {
-                s.hovered_terminal = None;
-            }
-        });
-    }
-    line = line
-        .child(el().grow(1.))
-        .child(tail.ml(5.).w(MACHINE_WIDTH).min_w(MACHINE_WIDTH));
     let (rest, lift) = match (t.highlighted, selected) {
         (true, true) => (Some(rgb(l.highlighted.on)), rgb(l.highlighted.on)),
         (true, false) => (Some(rgb(l.highlighted.fill)), rgb(l.highlighted.hover)),
@@ -445,14 +610,14 @@ fn terminal_row(
         (false, false) => (None, rgb(ink()).alpha(l.hover)),
     };
     if let Some(rest) = rest {
-        line = line.fill(rest);
+        card = card.fill(rest);
     }
-    line = line.hover_fill(lift).hover_group_pointer();
-    if entry.delegate {
-        line = line
+    card = card.hover_fill(lift).hover_group_pointer();
+    if layout.delegate {
+        card = card
             .child(
                 el().pin(
-                    Some(EDGE + 4.),
+                    Some(EDGE - INSET + 4.),
                     Some(0.),
                     None,
                     Some(if more_children { 0. } else { ROW / 2. }),
@@ -462,16 +627,16 @@ fn terminal_row(
                 .inert(),
             )
             .child(
-                el().absolute(EDGE + 4., ROW / 2.)
+                el().absolute(EDGE - INSET + 4., ROW / 2.)
                     .size(9., 1.)
                     .fill(rgb(l.guide))
                     .inert(),
             );
     }
     if s.tab_targeted(host, &t.window) {
-        line = line.child(target_ring(&t.window, RADIUS));
+        card = card.child(target_ring(&t.window, RADIUS));
     }
-    line
+    card
 }
 
 fn close_tab(s: &mut Workspace, host: usize, session: &str, window: &str, tx: &mut Tx) {
@@ -561,8 +726,8 @@ impl Workspace {
     /// terminals show ([`text_entries`](Workspace::text_entries)).
     pub fn terminal_entries(&self, query: &str) -> Vec<Entry> {
         let now = Instant::now();
-        let listed: Vec<(Section, Listed)> = self
-            .terminals_by_state(now)
+        let listed: Vec<(Group, Listed)> = self
+            .sidebar_sections(now)
             .into_iter()
             .flat_map(|(section, rows)| rows.into_iter().map(move |listed| (section, listed)))
             .collect();
@@ -688,10 +853,10 @@ impl Workspace {
         }
     }
 
-    /// Whether the list shows `listed` under `section`: every row, except that a folded
-    /// section shows only the terminal it lights, so the list never loses it.
-    fn row_shown(&self, section: Section, listed: &Listed) -> bool {
-        unfolded(self, section)
+    /// Running and Snoozed hide inactive rows. The other sections compact them.
+    fn row_shown(&self, section: Group, listed: &Listed) -> bool {
+        compactable(section)
+            || unfolded(self, section)
             || self.lights(
                 listed.host,
                 &listed.terminal.session,
@@ -726,8 +891,59 @@ impl Workspace {
             .cloned()
     }
 
-    /// Each section's shown rows of `listed` and how the list arranges them.
-    fn arrange(&self, listed: Vec<(Section, Vec<Listed>)>) -> Vec<Arranged> {
+    /// Move whole families before folding, in saved pin order. Keep the actual
+    /// status on each terminal for attention, snooze and search. Snooze wins
+    /// until the family wakes. Host indices disambiguate identical window ids.
+    fn sidebar_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
+        let mut sections: Vec<_> = self
+            .terminals_by_state(now)
+            .into_iter()
+            .map(|(section, rows)| (Group::Activity(section), rows))
+            .collect();
+        if self.settings.pinned_tabs.is_empty() {
+            return sections;
+        }
+        let mut pinned = Vec::new();
+        for (section, rows) in &mut sections {
+            if *section == Group::Activity(Section::Snoozed) {
+                continue;
+            }
+            let mut order: Vec<_> = rows
+                .iter()
+                .map(|l| self.pin_index(l.host, &l.terminal.session, &l.terminal.window))
+                .collect();
+            if order.iter().all(Option::is_none) {
+                continue;
+            }
+            let roots = terminal_rows::roots(rows);
+            for (i, root) in roots.iter().copied().enumerate() {
+                if let Some(index) = order[i] {
+                    order[root] = Some(order[root].map_or(index, |other| index.min(other)));
+                }
+            }
+            for (listed, root) in std::mem::take(rows).into_iter().zip(roots) {
+                if let Some(index) = order[root] {
+                    pinned.push((index, listed))
+                } else {
+                    rows.push(listed)
+                }
+            }
+        }
+        if !pinned.is_empty() {
+            pinned.sort_by_key(|(i, _)| *i);
+            sections.retain(|(_, rows)| !rows.is_empty());
+            sections.insert(
+                0,
+                (
+                    Group::Pinned,
+                    pinned.into_iter().map(|(_, row)| row).collect(),
+                ),
+            );
+        }
+        sections
+    }
+
+    fn arrange(&self, listed: Vec<(Group, Vec<Listed>)>) -> Vec<Arranged> {
         listed
             .into_iter()
             .map(|(section, rows)| {
@@ -766,18 +982,18 @@ impl Workspace {
 
     /// The list's rows in the order it shows them; folded helpers are not among them.
     pub(super) fn shown_rows(&self, now: Instant) -> Vec<Row> {
-        self.arrange(self.terminals_by_state(now))
+        self.arrange(self.sidebar_sections(now))
             .iter()
             .flat_map(|a| self.rows_of(a))
             .collect()
     }
 
-    /// The rows the list numbers, in its order: the open sections' rows, the card's first, up
-    /// to [`JUMPS`]. A folded section's terminal on screen takes no number.
+    /// Compact rows keep their numbers. A selection left in an otherwise
+    /// hidden section takes no number.
     pub(super) fn numbered_rows(&self, now: Instant) -> Vec<Row> {
-        self.arrange(self.terminals_by_state(now))
+        self.arrange(self.sidebar_sections(now))
             .iter()
-            .filter(|a| unfolded(self, a.section))
+            .filter(|a| compactable(a.section) || unfolded(self, a.section))
             .flat_map(|a| self.rows_of(a))
             .take(JUMPS)
             .collect()
