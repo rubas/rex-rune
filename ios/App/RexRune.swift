@@ -18,7 +18,6 @@ struct RexRune: App {
     var body: some Scene {
         WindowGroup {
             RootView(workspace: workspace)
-                .tint(.teal)
         }
         .onChange(of: phase, initial: true) { _, phase in
             if phase == .active { workspace.resume() }
@@ -29,11 +28,13 @@ struct RexRune: App {
 
 struct RootView: View {
     @State private var servers = false
+    @State private var columns: NavigationSplitViewVisibility = .automatic
     @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.colorScheme) private var scheme
     @Bindable var workspace: Workspace
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             Sidebar(workspace: workspace, split: width == .regular)
                 .overlay {
                     if workspace.terminals.isEmpty {
@@ -71,12 +72,17 @@ struct RootView: View {
                 .navigationBarTitleDisplayMode(.inline)
         } detail: {
             if let item = workspace.selected {
-                TerminalView(workspace: workspace, item: item)
+                TerminalView(workspace: workspace, item: item,
+                             showingTasks: width == .regular && columns != .detailOnly)
             } else {
                 ContentUnavailableView("Choose a task", systemImage: "terminal")
             }
         }
-        .navigationSplitViewStyle(.balanced)
+        .tint(scheme == .light && workspace.selection != nil ? Color(rgb: 0x00736c) : .teal)
+        .navigationSplitViewStyle(.prominentDetail)
+        .onChange(of: workspace.selection) { _, selection in
+            columns = selection == nil ? .all : .detailOnly
+        }
         .sheet(isPresented: $servers) { Servers(workspace: workspace) }
         .alert("Rex Rune", isPresented: Binding(get: { workspace.error != nil },
                                                          set: { if !$0 { workspace.error = nil } })) {

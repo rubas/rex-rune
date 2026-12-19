@@ -1,8 +1,8 @@
 # Rex Rune for iPhone and iPad
 
-Open an existing Rex terminal by task. On iPhone Duo the outer display shows the
-list or the selected terminal. Unfold to use them side by side. The app keeps the
-same selection, reply and connection when the available space changes.
+Open a task to give its terminal the whole screen. On iPhone Duo, unfold and
+tap the sidebar button to bring up the task list. Your selection, draft and
+connection stay in place when you fold the phone again.
 
 ## Set up the server
 
@@ -60,9 +60,10 @@ device, remove its own authorized key on every server after verifying its identi
 ## Using the terminal
 
 Send pastes the reply and presses Enter. The keyboard menu sends individual
-terminal keys. Scroll the visible grid in either direction. Page up and Page down
-in the task menu move through the bridge's scrollback. The server owns the
-grid size and colors. The phone shows text, bold and cursor color. Images,
+terminal keys. Scroll the grid in either direction. Use Page up and Page down
+to browse scrollback. On Duo these controls are on the right. Check More when
+the keyboard leaves less room. The server owns the grid size and colors.
+The phone shows text, bold and cursor color. Images,
 mouse reporting and a raw keystroke mode are outside this version.
 
 Pin and snooze are local to this app. Drafts stay in memory. Going into the

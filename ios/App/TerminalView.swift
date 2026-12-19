@@ -3,21 +3,13 @@ import SwiftUI
 struct TerminalView: View {
     @Bindable var workspace: Workspace
     let item: Terminal
+    let showingTasks: Bool
     @FocusState private var replying: Bool
+
+    private var background: UInt32 { workspace.frame?.bg ?? 0x181a21 }
 
     var body: some View {
         VStack(spacing: 0) {
-            if !replying {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(item.title).font(.title2.bold())
-                    if !item.topic.isEmpty {
-                        Text(item.topic).lineLimit(3)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
-            }
             if let frame = workspace.frame {
                 Screen(snapshot: frame)
                     .id(item.id)
@@ -35,47 +27,62 @@ struct TerminalView: View {
             }
             composer
         }
-        .navigationTitle(replying ? item.title : item.project == item.title ? "Terminal" : item.project)
-        .navigationSubtitle(item.host)
+        .background(Color(rgb: background).ignoresSafeArea())
+        .preferredColorScheme(Self.scheme(for: background))
+        .onChange(of: showingTasks) { _, visible in
+            if visible { replying = false }
+        }
+        .navigationTitle(item.title)
+        .navigationSubtitle("\(item.project) / \(item.host)")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Menu("Task actions", systemImage: "ellipsis") {
-                Section {
-                    Button("Page up", systemImage: "arrow.up.to.line") { workspace.scroll(item, older: true) }
-                    Button("Page down", systemImage: "arrow.down.to.line") { workspace.scroll(item, older: false) }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu("Terminal keys", systemImage: "keyboard") {
+                    ForEach(TerminalKey.allCases, id: \.self) { key in
+                        Button(key.label) { workspace.send(item, key: key) }
+                    }
+                    .disabled(workspace.isSample || workspace.frame == nil || busy)
                 }
-                .disabled(workspace.frame == nil)
-                TaskActions(workspace: workspace, item: item)
+                Button("Page up", systemImage: "arrow.up.to.line") { workspace.scroll(item, older: true) }
+                    .disabled(workspace.frame == nil)
+                Button("Page down", systemImage: "arrow.down.to.line") { workspace.scroll(item, older: false) }
+                    .disabled(workspace.frame == nil)
+                Menu("Task actions", systemImage: "ellipsis") {
+                    TaskActions(workspace: workspace, item: item)
+                }
             }
         }
     }
 
+    // The host owns the grid colours. Match system chrome to the background by
+    // choosing the higher of the black and white contrast ratios.
+    static func scheme(for rgb: UInt32) -> ColorScheme {
+        func linear(_ shift: Int) -> Double {
+            let channel = Double(rgb >> shift & 255) / 255
+            return channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+        return luminance + 0.05 > sqrt(1.05 * 0.05) ? .light : .dark
+    }
+
+    private var busy: Bool {
+        item.server.map { workspace.pending[$0] != nil } ?? false
+    }
+
     private var composer: some View {
-        let busy = item.server.map { workspace.pending[$0] != nil } ?? false
         let text = Binding(get: { workspace.drafts[item.id] ?? "" },
                            set: { workspace.drafts[item.id] = $0 })
         return HStack(alignment: .bottom, spacing: 8) {
-            Menu {
-                ForEach(TerminalKey.allCases, id: \.self) { key in
-                    Button(key.label) { workspace.send(item, key: key) }
-                }
-            } label: {
-                Image(systemName: "control")
-                    .font(.body.bold())
-                    .frame(width: 32, height: 32)
-                    .background(.tint.opacity(0.14), in: .circle)
-            }
-            .accessibilityLabel("Terminal keys")
-            .frame(minWidth: 44, minHeight: 44)
-            .disabled(workspace.isSample || workspace.frame == nil || busy)
-            TextField("Reply", text: text, axis: .vertical)
+            TextField("Reply", text: text, prompt: Text("Reply").foregroundStyle(Color.primary.opacity(0.7)),
+                      axis: .vertical)
                 .lineLimit(1...6)
                 .focused($replying)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 20))
+                .frame(minHeight: 44)
+                .background(.primary.opacity(0.1), in: .rect(cornerRadius: 22))
                 .id(item.id)
             Button("Send", systemImage: "arrow.up.circle.fill") { workspace.send(item) }
                 .labelStyle(.iconOnly).font(.title)
@@ -83,7 +90,7 @@ struct TerminalView: View {
                 .disabled(workspace.isSample || workspace.frame == nil || text.wrappedValue.isEmpty || busy)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 8)
+        .padding(.vertical, 4)
     }
 }
 
@@ -112,6 +119,7 @@ extension Color {
 }
 
 private struct Screen: View {
+    @Environment(\.horizontalSizeClass) private var width
     let snapshot: Snapshot
     @State private var position = ScrollPosition()
     @State private var viewport: ScrollGeometry?
@@ -121,7 +129,7 @@ private struct Screen: View {
             Text(content)
                 .fixedSize()
                 .textSelection(.enabled)
-                .padding(8)
+                .padding(ScrollGeometry.terminalPadding)
         }
         .scrollPosition($position)
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, next in
@@ -135,47 +143,54 @@ private struct Screen: View {
         .scrollDismissesKeyboard(.interactively)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .background(Color(rgb: snapshot.bg), ignoresSafeAreaEdges: [])
-        .clipShape(.rect(cornerRadius: 16))
-        .padding(.horizontal, 12)
         .transaction { $0.animation = nil }
     }
 
     // Move only when the cursor or viewport changes. A manual pan stays put.
     private func revealCursor() {
-        guard let viewport, let cursor = snapshot.cursor, cursor.count == 2,
-              let cols = snapshot.cols, cols > 0, !snapshot.rows.isEmpty else { return }
-        func offset(cell: Int, count: Int, length: CGFloat, start: CGFloat, visible: CGFloat) -> CGFloat {
-            let width = (length - 16) / CGFloat(count)
-            let left = CGFloat(cell) * width
-            return max(0, min(left, max(start, left + width + 16 - visible)))
-        }
-        let rect = viewport.visibleRect
-        let size = viewport.contentSize
-        let x = offset(cell: cursor[0], count: cols, length: size.width, start: rect.minX, visible: rect.width)
-        let y = offset(cell: cursor[1], count: snapshot.rows.count, length: size.height,
-                       start: rect.minY, visible: rect.height)
-        if abs(x - rect.minX) > 0.5 || abs(y - rect.minY) > 0.5 {
-            if cursor[1] == snapshot.rows.count - 1 && x == 0 {
-                position.scrollTo(edge: .bottom)
-            } else {
-                position.scrollTo(point: CGPoint(x: x, y: y))
-            }
+        if let offset = viewport?.terminalOffset(for: snapshot) {
+            position.scrollTo(point: offset)
         }
     }
 
     private var content: AttributedString {
+        let font = Font.system(width == .compact ? .callout : .body, design: .monospaced)
         var result = AttributedString()
         for (index, line) in snapshot.rows.enumerated() {
             if index > 0 { result += AttributedString("\n") }
             for run in line {
                 var part = AttributedString(run.text)
-                part.font = Font.system(.body, design: .monospaced).weight(run.bold ? .bold : .regular)
+                part.font = font.weight(run.bold ? .bold : .regular)
                 part.foregroundColor = Color(rgb: run.fg)
                 if run.bg != snapshot.bg { part.backgroundColor = Color(rgb: run.bg) }
                 result += part
             }
         }
         return result
+    }
+}
+
+extension ScrollGeometry {
+    static let terminalPadding: CGFloat = 8
+
+    func terminalOffset(for snapshot: Snapshot) -> CGPoint? {
+        guard let cursor = snapshot.cursor, cursor.count == 2,
+              let cols = snapshot.cols, cols > 0, !snapshot.rows.isEmpty else { return nil }
+        // visibleRect also spans the navigation bar and Duo's trailing toolbar.
+        // The grid must fit inside the unobscured container, even while typing.
+        let start = CGPoint(x: contentOffset.x + contentInsets.leading,
+                            y: contentOffset.y + contentInsets.top)
+        func offset(cell: Int, count: Int, length: CGFloat, start: CGFloat, visible: CGFloat) -> CGFloat {
+            let padding = Self.terminalPadding * 2
+            let width = (length - padding) / CGFloat(count)
+            let left = CGFloat(cell) * width
+            return max(0, min(left, max(start, left + width + padding - visible)))
+        }
+        let x = offset(cell: cursor[0], count: cols, length: contentSize.width,
+                       start: start.x, visible: containerSize.width)
+        let y = offset(cell: cursor[1], count: snapshot.rows.count, length: contentSize.height,
+                       start: start.y, visible: containerSize.height)
+        guard abs(x - start.x) > 0.5 || abs(y - start.y) > 0.5 else { return nil }
+        return CGPoint(x: x, y: y)
     }
 }
