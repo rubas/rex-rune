@@ -174,12 +174,8 @@ impl Intent {
                 TabAction::Mute => ("client.tab.mute", Value::Null),
                 TabAction::SnoozeMenu | TabAction::Snooze(_) | TabAction::Unsnooze => return None,
                 TabAction::Pin => (super::pinned_tabs::PIN, Value::Null),
-                // The target's tab, which the focused slot's may not be.
-                TabAction::OpenInSplitRight | TabAction::OpenInSplitDown => return None,
                 TabAction::MoveLeft => ("client.tab.move", json!({"direction":"left"})),
                 TabAction::MoveRight => ("client.tab.move", json!({"direction":"right"})),
-                // A new tab in the target's session, which the shortcut's may not be.
-                TabAction::New => return None,
                 // The list by state's own moves, which no shortcut names.
                 TabAction::ToBackground | TabAction::MoveBack => return None,
                 TabAction::CloseOthers => ("client.tab.close_others", Value::Null),
@@ -625,11 +621,13 @@ pub struct Panel {
 }
 
 impl Panel {
-    /// A finder row can move between pointer down and release. Give it a
-    /// stable key distinct from the same terminal in the rail.
+    /// A search result or tab action can move between press and release.
+    /// Keep a click attached to the item the pointer went down on.
     pub fn entry_key(&self, index: usize, id: Option<&str>) -> String {
-        if matches!(self.kind, PanelKind::Terminals | PanelKind::SlotTarget(_))
-            && let Some(id) = id
+        if matches!(
+            self.kind,
+            PanelKind::Terminals | PanelKind::SlotTarget(_) | PanelKind::Window
+        ) && let Some(id) = id
         {
             return format!("entry:{id}");
         }

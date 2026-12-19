@@ -1620,44 +1620,21 @@ fn the_switcher_opens_a_session_in_a_new_slot_and_keeps_its_keys() {
 }
 
 #[test]
-fn a_tab_menu_opens_its_tab_in_a_new_slot() {
-    let (mut rt, _rx) = fixture_at(true, (1024., 700.));
-    rt.update(|s, _| {
-        let view = s.hosts[0].model.views.get_mut("s0").unwrap();
-        let mut other = view.windows[0].clone();
-        other.window_id = Some("w2".into());
-        other.label = Some("Second".into());
-        view.windows.push(other);
-    });
+fn commands_pin_the_tab_without_growing_its_menu() {
+    let (mut rt, _) = fixture_at(true, (1024., 700.));
     frames(&mut rt);
     secondary_click(&mut rt, "tab:w");
-    let rows = menu(&rt);
-    for label in ["Pin tab", "Open in split right", "Open in split down"] {
-        assert!(rows.contains(&(label.to_owned(), true)), "{rows:?}");
-    }
-    choose(&mut rt, "Open in split right");
-    assert!(
-        !rt.state.slots.has_siblings(),
-        "the tab on screen is already here"
-    );
-    assert!(
-        rt.state
-            .notices
-            .iter()
-            .any(|n| n.text == "That session or tab is already open in this slot.")
-    );
-
-    secondary_click(&mut rt, "tab:w2");
-    choose(&mut rt, "Open in split down");
-    assert!(rt.state.slots.has_siblings());
-    assert_eq!(rt.state.slot_dividers()[0].axis, SplitAxis::Vertical);
-    let focused = rt.state.slots.get(rt.state.slots.focused).unwrap();
     assert_eq!(
-        (focused.session.as_deref(), focused.window.as_deref()),
-        (Some("s0"), Some("w2"))
+        menu(&rt),
+        ["Rename…", "Close…"].map(|label| (label.to_owned(), true))
     );
-    let first = rt.state.slots.get(SlotId(0)).unwrap();
-    assert_eq!(first.window.as_deref(), Some("w"));
+    press(&mut rt, Key::Escape);
+    rt.update(|s, _| s.picker(false));
+    choose(&mut rt, "Pin tab");
+    assert!(has(&rt, "pinned-tab:0"));
+    rt.update(|s, _| s.picker(false));
+    choose(&mut rt, "Unpin tab");
+    assert!(has(&rt, "tab:w"));
 }
 
 #[test]
@@ -2388,9 +2365,7 @@ fn experimental_off_refuses_slot_and_pin_intents_before_any_side_effect() {
         Intent::OpenInSplit(to, SplitAxis::Horizontal),
         Intent::SlotPicker(SlotId(0)),
         Intent::CloseSlot(SlotId(0)),
-        Intent::Window(tab.clone(), crate::app::tabs::TabAction::Pin),
-        Intent::Window(tab.clone(), crate::app::tabs::TabAction::OpenInSplitRight),
-        Intent::Window(tab, crate::app::tabs::TabAction::OpenInSplitDown),
+        Intent::Window(tab, crate::app::tabs::TabAction::Pin),
         Intent::ClientAction(slots::SPLIT_RIGHT, Value::Null),
         Intent::ClientAction(pinned_tabs::GOTO, json!({"index": 1})),
     ];

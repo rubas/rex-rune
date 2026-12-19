@@ -1235,8 +1235,7 @@ fn a_tabs_menu_and_middle_click_act_on_that_tab() {
     assert_eq!(panel.tab.as_ref().map(|t| t.window.as_str()), Some("split"));
     assert_eq!(panel.title, "dev");
     let labels: Vec<String> = rt.state.entries().into_iter().map(|e| e.label).collect();
-    assert_eq!(labels.first().map(String::as_str), Some("Rename tab…"));
-    assert_eq!(labels.last().map(String::as_str), Some("Close tab…"));
+    assert_eq!(labels, ["Rename…", "Close…"]);
     assert!(has(&rt, "menu-surface"));
     press(&mut rt, Key::Escape);
     assert!(rt.state.panel.is_none());

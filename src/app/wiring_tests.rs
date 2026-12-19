@@ -409,8 +409,9 @@ fn the_merged_surfaces_draw() {
             .position(|e| e.label == label)
             .unwrap_or_else(|| panic!("no {label}"));
         rt.update(|s, tx| {
-            s.panel.as_mut().unwrap().selected = index;
-            tx.scroll_into_view(format!("entry:{index}"));
+            s.select_row(index);
+            let panel = s.panel.as_ref().unwrap();
+            tx.scroll_into_view(panel.entry_key(index, s.entries()[index].id.as_deref()));
         });
     };
     let done = |rt: Runtime<Workspace>| {
@@ -421,7 +422,7 @@ fn the_merged_surfaces_draw() {
     secondary_click(&mut rt, "tab:split");
     settle(&mut rt);
     camera.snap(&mut rt, "merged-tab-menu");
-    select(&mut rt, "Close tab…");
+    select(&mut rt, "Close…");
     settle(&mut rt);
     camera.snap(&mut rt, "merged-tab-menu-close");
     done(rt);

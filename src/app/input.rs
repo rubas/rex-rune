@@ -302,6 +302,28 @@ pub fn list_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return rename_key(s, ev, tx);
     }
     match ev.key {
+        Key::Left | Key::Right
+            if s.panel
+                .as_ref()
+                .is_some_and(|p| matches!(p.kind, PanelKind::Window)) =>
+        {
+            let delta = if ev.key == Key::Left { -1 } else { 1 };
+            let entries = s.entries();
+            let hour = |i: usize| {
+                matches!(
+                    entries.get(i).and_then(super::panel::Entry::snooze_time),
+                    Some(super::snooze::When::Hours(_))
+                )
+            };
+            if let Some(i) = s.highlighted_row(&entries)
+                && hour(i)
+                && let Some(next) = i.checked_add_signed(delta)
+                && hour(next)
+            {
+                s.select_row_id(next, entries[next].id.as_deref());
+                tx.instant();
+            }
+        }
         Key::Up | Key::Down => {
             s.navigate_panel(if ev.key == Key::Up { -1 } else { 1 });
             tx.instant();

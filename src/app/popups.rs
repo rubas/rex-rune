@@ -1,5 +1,5 @@
 //! List popups: the session switcher, the host step, Commands and the pane and tab menus. No scrim;
-//! an outside press dismisses and is consumed.
+//! an outside press dismisses. A right-click on a different tab can open its menu directly.
 use super::{
     drag,
     input::{list_key, rename_key},
@@ -129,7 +129,9 @@ fn hairline() -> El {
 /// focus on the outer frame, the padding and clip on its contents.
 pub(super) fn popup_frame(frame: El, content: El) -> El {
     glass(frame.preserve_focus_on_press(true), 12., true)
-        .transition(pop_in())
+        .transition(no_presence())
+        .instant_changes()
+        .motion(STILL)
         .child(
             content
                 .w_full()
@@ -305,7 +307,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let sessions = matches!(panel.kind, PanelKind::Picker(true) | PanelKind::Hosts(_));
     let pane = panel.is_context_menu();
     let entries = s.entries();
-    let nested = pane && entries.iter().any(|entry| submenu(&entry.action));
+    let tab_menu = matches!(panel.kind, PanelKind::Window);
+    let nested = pane && !tab_menu && entries.iter().any(|entry| submenu(&entry.action));
     let commands = matches!(panel.kind, PanelKind::Picker(false));
     let moving = matches!(panel.kind, PanelKind::MovePane);
     let host_picker = matches!(panel.kind, PanelKind::SwitchHost | PanelKind::Hosts(_));
@@ -389,7 +392,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             })
             .fold(title, f32::max)
             .ceil()
-            .clamp(200., 260.)
+            .clamp(if tab_menu { 236. } else { 200. }, 260.)
     } else if matches!(panel.kind, PanelKind::ShortcutMenu) {
         280.
     } else if sessions && s.multi_server_enabled() {
@@ -433,7 +436,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         },
         top,
     ));
-    let follows_row = terminals || matches!(panel.kind, PanelKind::SlotTarget(_));
+    let follows_row = terminals || tab_menu || matches!(panel.kind, PanelKind::SlotTarget(_));
     let selected = if follows_row {
         s.highlighted_row(&entries)
     } else {
@@ -548,7 +551,15 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     // rows are matches, not a menu.
     let mut section = None;
     let grouped = s.query().is_empty();
-    for (i, entry) in entries.iter().enumerate() {
+    // A run of snooze choices shares a single block on screen, while
+    // each time remains a distinct menu item for the keyboard.
+    let mut index = 0;
+    for group in
+        entries.chunk_by(|a, b| tab_menu && a.snooze_time().is_some() && b.snooze_time().is_some())
+    {
+        let i = index;
+        index += group.len();
+        let entry = &group[0];
         if i == 1 && matches!(panel.kind, PanelKind::Directory(_)) {
             list = list.child(hairline().key("typed-path-rule"));
             y += 2.;
@@ -630,6 +641,14 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 y += SEPARATOR + 1.;
             }
             section = Some(entry.section);
+        }
+        if group.len() > 1 {
+            list = list.child(super::snooze::quick_times(panel, group, i, selected));
+            let bottom = y + super::snooze::QUICK_HEIGHT + 1.;
+            spans.push((y, bottom, Hidden::Other));
+            y = bottom;
+            list_rows += 1;
+            continue;
         }
         let action = entry.action.clone();
         let enabled = entry.enabled;
@@ -740,7 +759,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 Intent::SwitchHost(i) | Intent::CreateOn(i, _) if host_picker => Some(i),
                 _ => None,
             };
-            let cascade = submenu(&entry.action);
+            let cascade = !tab_menu && submenu(&entry.action);
             let mut r = list_row(
                 Row {
                     key: panel.entry_key(i, entry.id.as_deref()),
@@ -1085,7 +1104,10 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         .key("menu-surface")
         .role("menu")
         .w(width)
-        .max_h(vh - 16.);
+        .max_h(vh - 16.)
+        // Titles, separators and padding are inside the menu.
+        .on_press(|_: &mut Workspace| {})
+        .on_secondary_press(|_: &mut Workspace, _, _| {});
     let mut surface = col().key("menu-content").max_h(vh - 16.);
     if inspector
         || moving
@@ -1228,12 +1250,33 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let x = ax.clamp(8., (vw - width - 8.).max(8.));
     let y = ay.clamp(8., (vh - estimated - 8.).max(8.));
     // Over Settings when opened from one of its controls: the page stays where it was, inert.
-    let mut layer = if super::settings_kit::has_settings_ancestor(panel) {
+    let settings = super::settings_kit::has_settings_ancestor(panel);
+    let mut outside = dismiss_layer();
+    if pane && !settings && s.overlay.is_none() {
+        // Only the docked sidebar and toolbar can accept the same right-click.
+        // A terminal may send Shift+right-click to the running program.
+        let switch = || {
+            el().on_secondary_press(|s: &mut Workspace, _, tx| dismiss(s, tx))
+                .modal_secondary_repost(true)
+        };
+        if s.effective_sidebar_open() {
+            outside = outside.child(
+                switch()
+                    .pin(Some(0.), Some(0.), None, Some(0.))
+                    .w(super::sidebar::width(s)),
+            );
+        }
+        let bar = super::toolbar_reveal::row_height(s);
+        if bar > 0. {
+            outside = outside.child(switch().absolute(0., 0.).w_full().h(bar));
+        }
+    }
+    let mut layer = if settings {
         super::settings_view::settings_under(s, viewport)
     } else {
         overlay()
     }
-    .child(dismiss_layer());
+    .child(outside);
     // The page under the list is inert, so the control lost focus when the list opened. The
     // list holds the keyboard as a modal (its field, or the surface itself when it has none),
     // and this empty marker, removed with the list, hands focus back to the control: Rune

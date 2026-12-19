@@ -13,8 +13,7 @@ use super::{
 };
 use rex_rune::{
     connection::{
-        DEFAULT_TAB_LABEL, HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION,
-        quiet_close::Closing,
+        HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION, quiet_close::Closing,
     },
     settings::MarkedTab,
 };
@@ -126,15 +125,10 @@ pub enum TabAction {
     Snooze(super::snooze::When),
     Unsnooze,
     Pin,
-    /// A new workspace slot beside the focused one, showing this tab.
-    OpenInSplitRight,
-    OpenInSplitDown,
     /// One place toward the start of the session's tab order.
     MoveLeft,
     /// One place toward its end.
     MoveRight,
-    /// A new tab in the target's session.
-    New,
     /// To its host's background session, which this creates when the host has none.
     ToBackground,
     /// Out of the background session, to the one last in front on its host.
@@ -484,118 +478,53 @@ impl Workspace {
         }
     }
 
-    /// A tab's menu: Rename and Mute; with multi-server workspaces on, Pin and Open in split
-    /// right or down; Move left and right within its session, disabled at the ends, and where
-    /// the sidebar lists terminals by state, Move to Background or Move back; New tab; then
-    /// Close other tabs and Close, last. Mute is local, so it stays available on an offline
-    /// host.
+    /// Keep all the common snooze times on the tab itself. The clock and
+    /// Commands still open the full list.
     pub fn tab_entries(&self, target: &TabTarget) -> Vec<Entry> {
-        let connected = self.hosts[target.host].model.connected;
-        let (place, count) = self
-            .tab_order(target)
-            .map_or((0, 0), |(place, order)| (place, order.len()));
-        // The menu is the tab's own, so its rows needn't say "tab" to fit their shortcuts.
-        let (left, right) = if self.tabs_in_order_down_the_sidebar() {
-            ("Move up", "Move down")
-        } else {
-            ("Move left", "Move right")
+        let connected =
+            self.hosts[target.host].model.connected && self.tab_window(target).is_some();
+        let item = |label: &'static str, action, enabled| {
+            let mut entry = Entry::new(label, "", "", Intent::Window(target.clone(), action));
+            entry.enabled = enabled;
+            entry.id = Some(label.into());
+            entry
         };
-        let mut entries = Vec::new();
-        // Groups, safest first: the tab itself, where else it can show, its place, a new
-        // one, then what ends tabs.
-        let mut rows = vec![
-            ("Rename tab…", TabAction::Rename, connected, 0),
-            (self.mute_label(target), TabAction::Mute, count > 0, 0),
-        ];
-        if self.by_state()
-            || self.focus_rail_active()
-            || self.snooze(target.host, &target.window).is_some()
-        {
-            let (label, action, reason) = self.snooze_option(target);
-            rows.push((label, action, reason.is_none(), 0));
-        }
-        let multi = self.multi_server_enabled();
-        if multi {
-            let open = connected && self.slots.can_split();
-            rows.extend([
-                (self.pin_label(target), TabAction::Pin, count > 0, 0),
-                ("Open in split right", TabAction::OpenInSplitRight, open, 1),
-                ("Open in split down", TabAction::OpenInSplitDown, open, 1),
-            ]);
-        }
-        let after = u8::from(multi);
-        rows.extend([
-            (left, TabAction::MoveLeft, connected && place > 0, 1 + after),
-            (
-                right,
-                TabAction::MoveRight,
-                connected && place + 1 < count,
-                1 + after,
-            ),
-        ]);
-        // After the moves within its session.
-        if self.by_state() {
-            let model = &self.hosts[target.host].model;
-            let transfer = connected
-                && model
-                    .protocol
-                    .api_revision_at_least(TRANSFER_WINDOW_MIN_API_REVISION);
-            rows.push(if in_background(model, &target.session) {
-                let back = self.return_session(target.host).is_some();
-                (
-                    "Move back",
-                    TabAction::MoveBack,
-                    transfer && back,
-                    1 + after,
-                )
+        let mut entries = vec![item("Rename…", TabAction::Rename, connected)];
+        if self.snooze(target.host, &target.window).is_some() {
+            entries.push(item(super::snooze::WAKE_NOW, TabAction::Unsnooze, true));
+        } else if self.by_state() || self.focus_rail_active() {
+            if let Some(reason) = self.snooze_blocked(target) {
+                let mut snooze = item("Snooze", TabAction::SnoozeMenu, false);
+                snooze.detail = reason.into();
+                entries.push(snooze);
             } else {
-                (
-                    "Move to Background",
-                    TabAction::ToBackground,
-                    transfer,
-                    1 + after,
-                )
-            });
-        }
-        rows.extend([
-            ("New tab", TabAction::New, connected, 2 + after),
-            (
-                "Close other tabs…",
-                TabAction::CloseOthers,
-                connected && count > 1,
-                3 + after,
-            ),
-            ("Close tab…", TabAction::Close, connected, 3 + after),
-        ]);
-        for (label, action, enabled, section) in rows {
-            // On screen, New tab is the toolbar's: it starts in the focused pane's directory.
-            let intent = if action == TabAction::New && self.tab_on_screen(target) {
-                Intent::NewWindow
-            } else {
-                Intent::Window(target.clone(), action)
-            };
-            let mut entry = Entry::new(label, "", "", intent).in_section(section);
-            entry.enabled = enabled && count > 0;
-            entry.danger = matches!(action, TabAction::CloseOthers | TabAction::Close);
-            entries.push(entry);
-            if multi && action == TabAction::OpenInSplitDown {
-                let visit = super::navigation::Visit {
-                    host: self.hosts[target.host].id,
-                    session: target.session.clone(),
-                    window: Some(target.window.clone()),
-                };
-                let mut add = Entry::new(
-                    "Add to workspace…",
-                    "",
-                    "",
-                    Intent::AddToWorkspaceMenu(visit),
-                )
-                .in_section(1);
-                add.enabled = connected && count > 0;
-                entries.push(add);
+                for (label, _, time) in super::snooze::QUICK {
+                    entries.push(item(label, TabAction::Snooze(time), true).in_section(1));
+                }
             }
         }
+        entries.push(
+            item("Close…", TabAction::Close, connected)
+                .in_section(2)
+                .destructive(),
+        );
         entries
+    }
+
+    pub(super) fn background_action(&self, target: &TabTarget) -> Entry {
+        let model = &self.hosts[target.host].model;
+        let (label, action) = if in_background(model, &target.session) {
+            ("Move back", TabAction::MoveBack)
+        } else {
+            ("Move to Background", TabAction::ToBackground)
+        };
+        let mut entry = Entry::new(label, "", "", Intent::Window(target.clone(), action));
+        entry.enabled = model.connected
+            && model
+                .protocol
+                .api_revision_at_least(TRANSFER_WINDOW_MIN_API_REVISION)
+            && (action != TabAction::MoveBack || self.return_session(target.host).is_some());
+        entry
     }
 
     /// The tab actions Commands lists for the tab on screen, beside Rename tab and Close tab:
@@ -823,19 +752,6 @@ impl Workspace {
                 tx.instant();
             }
             TabAction::Pin => self.toggle_pin(&target),
-            TabAction::OpenInSplitRight | TabAction::OpenInSplitDown => {
-                let axis = if action == TabAction::OpenInSplitRight {
-                    rex_rune::slots::SplitAxis::Horizontal
-                } else {
-                    rex_rune::slots::SplitAxis::Vertical
-                };
-                let visit = super::navigation::Visit {
-                    host: self.hosts[target.host].id,
-                    session: target.session.clone(),
-                    window: Some(target.window.clone()),
-                };
-                self.open_in_split(visit, axis, tx);
-            }
             TabAction::MoveLeft | TabAction::MoveRight => {
                 let before = match action {
                     TabAction::MoveLeft => place.checked_sub(1),
@@ -851,21 +767,6 @@ impl Workspace {
                 self.tab_request(&target, "session.move_window", payload);
             }
             TabAction::ToBackground | TabAction::MoveBack => self.transfer_tab(&target, action, tx),
-            TabAction::New => {
-                let from = self
-                    .tab_window(&target)
-                    .and_then(|w| w.focused_block_id.clone());
-                let layout = self.new_terminal(target.host);
-                let payload =
-                    json!({"window_label": DEFAULT_TAB_LABEL, "layout": layout, "focus": true});
-                self.open_terminal(
-                    target.host,
-                    "session.new_window",
-                    payload,
-                    &target.session,
-                    from.as_deref(),
-                );
-            }
             TabAction::CloseOthers => {
                 let others: Vec<&String> =
                     order.iter().filter(|id| **id != target.window).collect();

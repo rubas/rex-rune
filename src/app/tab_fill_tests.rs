@@ -241,26 +241,9 @@ fn tab_fill_overflow_scroll_reveal_click_and_context_menu() {
             rt.state.panel.as_ref().unwrap().title,
             "a-very-long-project-name-and-terminal-7"
         );
-        assert!(
-            rt.state
-                .entries()
-                .iter()
-                .any(|e| e.label == "Move left" && e.enabled)
-        );
-        assert!(
-            rt.state
-                .entries()
-                .iter()
-                .any(|e| e.label == "Mute tab" && e.enabled)
-        );
-        let mute = rt
-            .state
-            .entries()
-            .iter()
-            .position(|e| e.label == "Mute tab")
-            .unwrap();
-        click(&mut rt, &format!("entry:{mute}"));
-        assert!(rt.state.tab_muted(0, "extra-7"));
+        click(&mut rt, "entry:Rename…");
+        assert!(rt.state.tab_targeted(0, "extra-7"));
+        press(&mut rt, Key::Escape);
         assert!(rt.state.panel.is_none());
         assert!(sent.is_empty() && rt.state.claimed.is_empty());
         let commands: Vec<_> = host.try_iter().collect();
@@ -273,19 +256,13 @@ fn tab_fill_overflow_scroll_reveal_click_and_context_menu() {
         rt.secondary_down(x + w / 2., y + h / 2.);
         rt.secondary_up(x + w / 2., y + h / 2.);
         rt.frame(1. / 60.);
-        let left = rt
-            .state
-            .entries()
-            .iter()
-            .position(|e| e.label == "Move left")
-            .unwrap();
-        click(&mut rt, &format!("entry:{left}"));
-        let commands: Vec<_> = host.try_iter().collect();
-        assert!(
-            matches!(&commands[..], [HostCommand::Request { method, payload }]
-            if method == "session.move_window" && payload["window_id"] == "extra-7"
-                && payload["before_window_id"] == "extra-6")
-        );
+        click(&mut rt, "entry:Close…");
+        assert!(matches!(
+            &rt.state.panel.as_ref().unwrap().kind,
+            PanelKind::Confirm { payload, .. } if payload["window_id"] == "extra-7"
+        ));
+        press(&mut rt, Key::Escape);
+        assert!(requests(&host).is_empty());
         assert!(sent.is_empty() && rt.state.claimed.is_empty());
         std::fs::remove_file(&rt.state.settings_path).ok();
     }

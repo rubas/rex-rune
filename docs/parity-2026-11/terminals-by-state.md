@@ -85,8 +85,8 @@ machine it says No terminals open, with one action, New terminal, on the machine
   find field's ages redraw once a minute with the Activity list's.
 - **Two windows, one position.** `tabs_by_state` and `vertical_tabs` merge as one value when
   windows save, so one window's Sidebar never keeps another's By state.
-- **The rows are not drag handles,** because the list orders itself. The tab menu's move rows
-  say Move left and Move right, the order the toolbar shows when the sidebar closes.
+- **The rows are not drag handles,** because the list orders itself. Move tab left and Move tab
+  right in Commands change the order in the toolbar when the sidebar closes.
 - **Ctrl K finds a terminal in By state.** `session.switch` opens Find a terminal while the
   list shows (`switch_or_find`), so Commands calls the row Find a terminal… and the empty
   workspace asks for a terminal. The session switcher
@@ -116,15 +116,15 @@ A machine's `background` session holds scheduled jobs and tabs you move there.
 They appear alongside other tabs in Needs you, Ready and Running. Search for
 Background in Find a terminal to see them together.
 
-- A tab's menu has Move to Background, after the moves within its session. It sends
+- Move to Background in Commands acts on the tab on screen. It sends
   `session.transfer_window`, the transfer a drop onto a session row sends, to the host's first
   session labelled `background`. The host's worker picks that session when the move's turn
   comes (`HostCommand::TransferToLabelledSession`), and when there is none it makes one with
   `session.create` and only the label, so two moves queued before the first one's session is
   listed share it. In Background the row says Move back instead, which moves the tab to the
   session last selected on its host (`Workspace::last_sessions`, kept per window), else to the
-  host's first other session. Both need API 22, as the drop does. Only By state offers them;
-  Top and Sidebar keep their menus. Moving the terminal on screen, to Background or back,
+  host's first other session. Both actions need API 22 and By state.
+  Moving the terminal on screen, to Background or back,
   first sends the screen to the row below it, else the row above, as its close would
   (`Workspace::row_after`). A host sends the source's
   layout before the destination's, so following it would look like a close for a moment.

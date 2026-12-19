@@ -119,23 +119,37 @@ fn choose(rt: &mut Runtime<Workspace>, label: &str) {
 }
 
 #[test]
-fn opening_the_duration_menu_near_the_bottom_never_slides_one_choice_over_another() {
+fn the_tab_menu_shows_every_quick_time_in_place_even_near_the_bottom() {
     let (mut ws, _, _) = by_state();
-    ws.tab_menu(0, "s", &window_id("s", 1), (100., 260.));
+    ws.tab_menu(0, "s", &window_id("s", 1), (500., 465.));
     let mut rt = runtime_at(ws, (640., 480.));
+    let first = rect(&rt, "entry:1h");
     settle(&mut rt);
-    let index = rt
-        .state
-        .entries()
-        .iter()
-        .position(|e| e.label == "Snooze tab…")
-        .unwrap();
-    click(&mut rt, &format!("entry:{index}"));
-    let first = rect(&rt, "entry:1");
-    settle(&mut rt);
-    let last = rect(&rt, "entry:1");
-    assert_eq!(first, last);
-    click(&mut rt, "entry:1");
+    assert_eq!(first, rect(&rt, "entry:1h"));
+    let entries = rt.state.entries();
+    assert_eq!(
+        entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(),
+        [
+            "Rename…",
+            "1h",
+            "2h",
+            "4h",
+            "8h",
+            "Tomorrow 09:00",
+            "Close…"
+        ]
+    );
+    let mut right = first[0];
+    for h in [1, 2, 4, 8] {
+        let [x, y, w, _] = rect(&rt, &format!("entry:{h}h"));
+        assert!(x >= right && y == first[1] && x + w <= 640.);
+        right = x + w;
+    }
+    let [x, y, w, h] = rect(&rt, "entry:Tomorrow 09:00");
+    assert_eq!((x, x + w), (first[0], right));
+    assert!(y >= first[1] + first[3] && y + h <= rect(&rt, "entry:Close…")[1]);
+    click(&mut rt, "entry:1h");
+    assert!(rt.state.panel.is_none());
     let header = "terminal-section-header:snoozed";
     let first = rect(&rt, header);
     settle(&mut rt);
@@ -150,6 +164,56 @@ fn opening_the_duration_menu_near_the_bottom_never_slides_one_choice_over_anothe
 }
 
 #[test]
+fn arrows_choose_a_time_and_a_disappearing_choice_never_becomes_close() {
+    let (mut ws, rx, _) = by_state();
+    let window = window_id("s", 1);
+    ws.tab_menu(0, "s", &window, (100., 260.));
+    let mut rt = runtime_at(ws, (640., 480.));
+    settle(&mut rt);
+    for key in [Key::Down, Key::Right, Key::Right, Key::Left] {
+        press(&mut rt, key);
+    }
+    let start = SystemTime::now();
+    press(&mut rt, Key::Enter);
+    let until = rt.state.snooze(0, &window).unwrap().until.unwrap();
+    let delay = Duration::from_hours(2);
+    assert!((start + delay..=SystemTime::now() + delay).contains(&until));
+
+    rt.update(|s, _| {
+        let tab = s.tab_target(0, "s", &window).unwrap();
+        s.unsnooze_tab(&tab);
+        s.tab_menu(0, "s", &window, (100., 260.));
+    });
+    settle(&mut rt);
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Right);
+    assert_eq!(rt.state.panel.as_ref().unwrap().selected, 2);
+    rt.update(|s, _| {
+        record(
+            s,
+            0,
+            "s-1-0",
+            (ProgramState::Working, "Compiling"),
+            Instant::now(),
+            1,
+        );
+        s.restore_row_selection();
+    });
+    let entries = rt.state.entries();
+    assert!(entries[2].danger);
+    assert_eq!(rt.state.highlighted_row(&entries), None);
+    press(&mut rt, Key::Enter);
+    assert!(
+        rt.state
+            .panel
+            .as_ref()
+            .is_none_or(|p| matches!(p.kind, PanelKind::Window))
+    );
+    assert!(rt.state.snooze(0, &window).is_none());
+    assert!(rx.iter().all(|r| requests(r).is_empty()));
+}
+
+#[test]
 fn snooze_moves_only_the_chosen_tab_out_of_ready_and_finds_it_again() {
     let (mut ws, rx, _) = by_state();
     let window = window_id("other", 1);
@@ -158,8 +222,10 @@ fn snooze_moves_only_the_chosen_tab_out_of_ready_and_finds_it_again() {
     let mut rt = runtime_at(ws, (1024., 900.));
     settle(&mut rt);
     let before = rt.state.row_on_screen();
-    secondary_click(&mut rt, &row);
-    choose(&mut rt, "Snooze tab…");
+    let [x, y, _, _] = rect(&rt, &format!("terminal-name:1:{window}"));
+    rt.pointer_move(x + 5., y + 6.);
+    settle(&mut rt);
+    click(&mut rt, &format!("snooze:1:{window}"));
     choose(&mut rt, "Until new activity");
     assert_eq!(
         element_text(&rt, &format!("wake-time:1:{window}")),
@@ -183,7 +249,16 @@ fn snooze_moves_only_the_chosen_tab_out_of_ready_and_finds_it_again() {
     settle(&mut rt);
     assert_eq!(first, rect(&rt, &wake));
     secondary_click(&mut rt, &row);
-    choose(&mut rt, "Wake now");
+    assert_eq!(
+        rt.state
+            .entries()
+            .iter()
+            .map(|e| e.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Rename…", "Wake now", "Close…"]
+    );
+    click(&mut rt, "entry:Wake now");
+    settle(&mut rt);
     assert!(has(&rt, &row));
     assert!(!has(&rt, "terminal-section:snoozed"));
     assert!(rt.state.unseen_on(1, &window));
