@@ -309,7 +309,7 @@ fn main() -> Result<()> {
         match (&displayed, &live) {
             (Some((old, f)), Some((new, g))) if old == new && Arc::ptr_eq(f, g) => {}
             (_, Some((target, frame))) => emit(
-                json!({"target":target,"rows":rows(frame),"bg":frame.bg,"cursor": frame.cursor, "cols": frame.cols}),
+                json!({"target":target,"rows":rows(frame),"bg":frame.bg,"cursor": frame.cursor_at, "cols": frame.cols}),
             )?,
             (Some(_), None) => emit(json!({"paused":true}))?,
             (None, None) => {}

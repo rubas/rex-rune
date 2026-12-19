@@ -74,6 +74,10 @@ def test(binary):
             send(op="send", target=target, text="echo $((137 * 43))")
             assert receive(lambda m: "accepted" in m)["accepted"]
             receive(lambda m: "5891" in str(m.get("rows")))
+            send(op="send", target=target, text=r"printf '\033[?25l'; seq 1 99; echo $((29 * 131))")
+            assert receive(lambda m: "accepted" in m)["accepted"]
+            hidden = receive(lambda m: "3799" in str(m.get("rows")))
+            assert hidden["cursor"] is not None, "keep the prompt in view when the cursor is hidden"
             for key in ("arrow_up", "arrow_down", "arrow_left", "arrow_right", "escape", "ctrl+c"):
                 send(op="key", target=target, key=key)
                 assert receive(lambda m: "accepted" in m)["accepted"], key
