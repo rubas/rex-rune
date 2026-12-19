@@ -4,10 +4,11 @@ Global tab navigation uses cached tab order without fetching extra views. A sess
 whose view is missing counts as one stop, and selecting it loads its tabs.
 Switches between sessions already open on this connection are immediate, even
 across hosts. Once you reach a session that needs attaching or has only a background
-view, Rex waits 150 ms after your last step before going to the final stop. This
-lets you hold the shortcut without attaching to every session you pass. The first
-stop can attach before key repeat begins. If you type while a jump is still
-pending, Rex skips that input and asks you to type it again once the tab opens.
+view, Rex waits up to 150 ms after your last step to let you skip past it.
+Releasing Control during Ctrl Tab or Ctrl Shift Tab ends that wait. The
+first stop can attach before key repeat begins. If you type
+while a jump is pending, Rex skips that input and asks you to type it again
+once the tab opens.
 
 In By state and Focus, press Ctrl K (Cmd K on macOS) and type part of a
 terminal name. Enter opens the highlighted result. Exact names win over
