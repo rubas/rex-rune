@@ -34,13 +34,38 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// A host's identity for this run. Indices shift when a host is removed; ids never repeat,
 /// so a late wake or a stored terminal can't land on another host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HostId(pub u64);
+
+/// One enqueued UI update per host. Like the worker's one-slot wake channel,
+/// this carries no data: sync reads the current snapshot and drains queued events.
+#[derive(Default)]
+pub(super) struct HostUpdates(Arc<AtomicBool>);
+
+impl HostUpdates {
+    pub(super) fn schedule(
+        &self,
+        id: HostId,
+    ) -> Option<impl FnOnce(&mut Workspace, &mut Tx) + Send + 'static> {
+        if self.0.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let queued = self.0.clone();
+        Some(move |s: &mut Workspace, tx: &mut Tx| {
+            // A change after the snapshot must be able to schedule its own sync.
+            queued.store(false, Ordering::Release);
+            s.sync_host(id, tx);
+        })
+    }
+}
 
 pub struct HostState {
     pub id: HostId,
@@ -705,8 +730,11 @@ impl Workspace {
         std::thread::Builder::new()
             .name(format!("rex-host-{}", id.0))
             .spawn(move || {
+                let updates = HostUpdates::default();
                 while receiver.recv().is_ok() {
-                    handle.update(move |s, tx| s.sync_host(id, tx));
+                    if let Some(sync) = updates.schedule(id) {
+                        handle.update(sync);
+                    }
                 }
             })
             .expect("host wake thread");
@@ -3265,13 +3293,6 @@ impl Workspace {
                 "",
             )],
         );
-        if sessions {
-            let selected = self.entries().iter().position(|e| e.current).unwrap_or(0);
-            // By its identity, as the keyboard leaves it: the highlight opens on the session
-            // on screen and stays on it if Rex reorders the list before a key is pressed.
-            self.select_row(selected);
-            self.panel.as_mut().unwrap().reveal = true;
-        }
     }
 
     pub fn open_panel(&mut self, kind: PanelKind, title: &str, fields: &[(&str, &str, &str)]) {
@@ -3328,26 +3349,8 @@ impl Workspace {
         } else {
             None
         };
-        let finder = matches!(panel.kind, PanelKind::Terminals);
         self.panel = Some(panel);
-        let entries = self.entries();
-        // The finder then opens on the terminal on screen (`find_terminals`).
-        if let Some(first) = entries.iter().position(|e| e.enabled) {
-            if self.session_inspector_open() {
-                self.select_row(first);
-            } else {
-                // The row it opens on is the keyboard's: a wake before the first key keeps
-                // Enter on it (`restore_row_selection`).
-                let row = entries[first]
-                    .id
-                    .as_deref()
-                    .map(|id| (first, id.to_owned()));
-                let panel = self.panel.as_mut().unwrap();
-                panel.selected = first;
-                panel.row = row;
-                panel.reveal |= finder;
-            }
-        }
+        self.choose_initial_row(true);
         self.refresh_session_inspector_watches();
         self.reconcile_prompts();
     }
@@ -3557,14 +3560,33 @@ impl Workspace {
             return;
         }
         self.read_terminal_texts();
-        let first = self.entries().iter().position(|e| e.enabled).unwrap_or(0);
-        if let Some(panel) = &mut self.panel {
-            panel.error = None;
-        }
-        self.select_row(first);
-        if let Some(panel) = &mut self.panel {
-            panel.reveal = true;
-        }
+        self.choose_initial_row(false);
+    }
+
+    /// Resolve the index and stable identity from one list. A host wake between
+    /// choosing a row and pressing Enter must never change the destination.
+    fn choose_initial_row(&mut self, opening: bool) {
+        let Some(panel) = &self.panel else { return };
+        let entries = self.entries();
+        let preferred = match panel.kind {
+            PanelKind::Terminals => self.terminal_choice(&entries),
+            PanelKind::Picker(true) if opening => entries.iter().position(|e| e.current),
+            _ => None,
+        };
+        let index = preferred
+            .or_else(|| entries.iter().position(|e| e.enabled))
+            .unwrap_or(0);
+        let inspector = self.session_inspector_open();
+        let panel = self.panel.as_mut().unwrap();
+        panel.reveal |= !opening
+            || (inspector && panel.selected != index)
+            || matches!(panel.kind, PanelKind::Terminals | PanelKind::Picker(true));
+        panel.selected = index;
+        panel.row = entries
+            .get(index)
+            .and_then(|e| e.id.as_deref())
+            .map(|id| (index, id.to_owned()));
+        panel.error = None;
     }
 
     /// The index in `entries` of the open list's highlighted row. A row with an identity is

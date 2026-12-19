@@ -1938,12 +1938,57 @@ fn ctrl_k_finds_the_terminals_of_the_list_by_state() {
     settle(&mut rt);
     assert_eq!(element_text(&rt, "session-search")[0], "Find a session");
     assert!(has(&rt, "sidebar-host-filter") && !has(&rt, "terminal-search"));
-    rt.key(ctrl_k);
+    rt.key(ctrl_k.clone());
     settle(&mut rt);
     assert!(open(&rt, false));
     assert_eq!(switch_row(&rt.state), "Switch session…");
     assert_eq!(rt.state.switch_session_help(), "Switch session · Ctrl K");
+
+    rt.update(|s, tx| {
+        s.close_panel(tx);
+        s.settings.interface.sidebar_mode = rex_rune::settings::interface::SidebarMode::Focus;
+    });
+    settle(&mut rt);
+    rt.key(ctrl_k);
+    settle(&mut rt);
+    assert!(open(&rt, true));
+    assert_eq!(switch_row(&rt.state), "Find a terminal…");
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn terminal_jump_prefers_a_name_to_a_more_urgent_hit_in_another_section() {
+    let (mut ws, _rx, _) = by_state();
+    ws.hosts[0].model.views.get_mut("third").unwrap().windows[0].label = Some("Builder".into());
+    ws.find_terminals();
+    for (query, expected) in [("buILd", "Build"), ("builde", "Builder")] {
+        ws.panel.as_mut().unwrap().inputs[0].text = query.into();
+        ws.query_changed();
+        let rows = ws.entries();
+        assert_eq!(rows[ws.highlighted_row(&rows).unwrap()].label, expected);
+    }
+}
+
+#[test]
+fn terminal_jump_returns_to_the_last_other_tab_across_hosts() {
+    let (mut ws, _rx, _) = by_state();
+    ws.observe_navigation();
+    ws.active = 1;
+    ws.hosts[1].model.selected = Some("s".into());
+    ws.observe_navigation();
+    ws.switch_or_find();
+    let chosen = |ws: &Workspace| {
+        let rows = ws.entries();
+        let index = ws.highlighted_row(&rows).unwrap();
+        let Intent::ActivityTab(tab) = &rows[index].action else {
+            panic!()
+        };
+        (tab.host, tab.window.clone())
+    };
+    assert_eq!(chosen(&ws), (ws.hosts[0].id, Some(window_id("s", 0))));
+    ws.hosts[0].model.connected = false;
+    ws.find_terminals();
+    assert_eq!(chosen(&ws), (ws.hosts[1].id, Some(window_id("s", 0))));
 }
 
 #[test]
@@ -3078,6 +3123,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
     // machine dropped mid-read, a list closed mid-read, a run that ended with lines, a
     // terminal whose name and text both match, and one whose message and text both match.
     let mut seen = [0usize; 8];
+    let mut combined = 0;
     const SEARCHES: [&str; 7] = ["error", "ok", "Zü", "TESTS", "rsync done", "xyz", "build"];
     for _ in 0..200 {
         let (mut ws, rx, _base) = by_state();
@@ -3097,19 +3143,33 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
         ws.find_terminals();
         // What each host's worker is still reading for the search it was last asked.
         let mut reading: Vec<Vec<String>> = vec![Vec::new(); 2];
+        let updates = [
+            crate::app::workspace::HostUpdates::default(),
+            crate::app::workspace::HostUpdates::default(),
+        ];
+        let mut queued = [None, None];
         let mut typed = String::new();
         let mut aim = SEARCHES[rng.below(SEARCHES.len())];
         let budget = 10 + rng.below(80);
         let mut step = 0;
         loop {
             step += 1;
+            assert!(step < 4096, "a closed or idle search must finish its reads");
             let acting = step <= budget;
             let busy = (0..2).any(|h| !rx[h].is_empty() || !reading[h].is_empty());
-            if !acting && !busy {
+            if !acting && !busy && queued.iter().all(Option::is_none) {
                 break;
             }
             let h = rng.below(2);
             let shared = ws.hosts[h].connection.model.clone();
+            let host = ws.hosts[h].id;
+            let mut wake = || {
+                if let Some(sync) = updates[h].schedule(host) {
+                    assert!(queued[h].replace(sync).is_none());
+                } else {
+                    combined += 1;
+                }
+            };
             match if acting {
                 rng.below(12)
             } else {
@@ -3168,7 +3228,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                             _ => {}
                         }
                     }
-                    ws.sync(h, &mut tx);
+                    wake();
                 }
                 // A read answers: the pane's text, or a failure for a pane gone meanwhile.
                 6..=8 => {
@@ -3195,7 +3255,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                             }
                         }
                     }
-                    ws.sync(h, &mut tx);
+                    wake();
                 }
                 // A pane's program exits, and its tab closes with its last pane.
                 9 => {
@@ -3227,7 +3287,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                         m.texts = Texts::default();
                         reading[h].clear();
                     }
-                    ws.sync(h, &mut tx);
+                    wake();
                 }
                 // The person closes the list and opens it again.
                 _ => {
@@ -3237,6 +3297,13 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                     ws.close_panel(&mut tx);
                     ws.find_terminals();
                     typed.clear();
+                }
+            }
+            for pending in &mut queued {
+                if (!acting || rng.below(3) == 0)
+                    && let Some(sync) = pending.take()
+                {
+                    sync(&mut ws, &mut tx);
                 }
             }
             if !checked_lines(&ws, &shown).is_empty() {
@@ -3274,6 +3341,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
             seen[5] += 1;
         }
     }
+    assert!(combined > 0, "host replies overlapped before the UI ran");
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 

@@ -42,8 +42,11 @@ its tabs leave the list and its icon turns red. Hover for the name and connectio
 
 The list has no title and no find field. Ctrl K opens Find a terminal, a list of every
 terminal in the sidebar, including folded tabs, under the same sections and newest
-first, and starts on the terminal on screen. Its rows are Activity rows:
-glyph, name and the machine with the message under it, the word and the age on the right. Typing filters by the name, the machine or the
+first. Enter returns to the previous available terminal. With no previous tab, the
+selection starts on the terminal on screen. Typing selects an exact name first,
+then a name starting with the query, without moving sections. The rows show
+the glyph, name and machine with the message below and the word and age on
+the right. Typing filters by the name, the machine or the
 message as the row shows it, and choosing a row opens that terminal on its own host, as an
 Activity row does. With nothing to list it says "No terminals on connected machines.", since
 an offline host's terminals are left out.
@@ -87,7 +90,7 @@ machine it says No terminals open, with one action, New terminal, on the machine
   windows save, so one window's Sidebar never keeps another's By state.
 - **The rows are not drag handles,** because the list orders itself. The tab menu's move rows
   say Move left and Move right, the order the toolbar shows when the sidebar closes.
-- **Ctrl K finds a terminal in By state.** `session.switch` opens Find a terminal while the
+- **Ctrl K finds a terminal in By state and Focus.** `session.switch` opens Find a terminal while the
   list shows (`switch_or_find`), so Commands calls the row Find a terminal… and the empty
   workspace asks for a terminal. The session switcher
   stays on the toolbar's session button, whose tooltip drops the key. Settings → Shortcuts

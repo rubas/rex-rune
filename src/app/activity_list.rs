@@ -95,17 +95,10 @@ pub(super) fn elapsed(age: Age, state: ProgramState, now: Instant) -> Elapsed {
 /// change choose a new age.
 fn tab_age(
     model: &HostModel,
-    session: &str,
-    id: &str,
+    window: &rexrs::api::session::Window,
     state: ProgramState,
     now: Instant,
 ) -> Option<Age> {
-    let window = model
-        .views
-        .get(session)?
-        .windows
-        .iter()
-        .find(|w| w.window_id.as_deref() == Some(id))?;
     window
         .layers
         .iter()
@@ -129,7 +122,7 @@ impl Workspace {
         let model = &host.model;
         let mut next = Vec::new();
         if model.connected {
-            for (session, view) in &model.views {
+            for view in model.views.values() {
                 for window in &view.windows {
                     let Some(window_id) = window.window_id.as_deref() else {
                         continue;
@@ -137,7 +130,7 @@ impl Workspace {
                     let activity = tab_activity(model, window);
                     let state = activity.state;
                     let running = running(&activity);
-                    let candidate = tab_age(model, session, window_id, state, now);
+                    let candidate = tab_age(model, window, state, now);
                     let key = (id, window_id.to_owned());
                     let previous = self
                         .activity_times
@@ -208,7 +201,10 @@ impl Workspace {
             .get(&(host.id, window.to_owned()))
             .filter(|t| t.epoch == host.model.activity_epoch && t.state == state)
             .map(|t| t.age)
-            .unwrap_or_else(|| tab_age(&host.model, session, window, state, now))
+            .unwrap_or_else(|| {
+                let tab = host.model.window_in(session, Some(window))?;
+                tab_age(&host.model, tab, state, now)
+            })
     }
 
     /// Whether tab `window` stopped running less than [`RUNNING_HOLD`] ago, so the list by

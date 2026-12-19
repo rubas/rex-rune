@@ -6,8 +6,13 @@ Switches between sessions already open on this connection are immediate, even
 across hosts. Once you reach a session that needs attaching or has only a background
 view, Rex waits 150 ms after your last step before going to the final stop. This
 lets you hold the shortcut without attaching to every session you pass. The first
-stop can attach before key repeat begins. During the wait there is no target
-preview, and typing still goes to the displayed pane.
+stop can attach before key repeat begins. If you type while a jump is still
+pending, Rex skips that input and asks you to type it again once the tab opens.
+
+In By state and Focus, press Ctrl K (Cmd K on macOS) and type part of a
+terminal name. Enter opens the highlighted result. Exact names win over
+prefixes, even across sections. With the search empty, Enter returns to the
+previous available terminal, including one on another machine. Esc cancels.
 
 Back/Forward history belongs to this window and survives reconnects. It skips
 unavailable targets. Commands also exposes these navigation actions. Remove the
@@ -22,7 +27,7 @@ program so it can handle its own selection.
 
 | Shortcut | Behavior | Action (and args where required) |
 | --- | --- | --- |
-| Ctrl K | Search sessions across saved hosts; where the sidebar lists terminals by state, search terminals | `session.switch` |
+| Ctrl K | Find a terminal in By state or Focus, or search sessions in other layouts | `session.switch` |
 | Ctrl 1 to 9 | Where the sidebar lists terminals by state, go to the terminal with that number | `client.terminal.goto`, `{"index":1}` to `{"index":9}` |
 | Ctrl Shift O | Open a project or resume an agent across servers | `client.project.open` |
 | Ctrl Shift P | Search commands, sessions and current-session tabs | `client.palette.toggle` |

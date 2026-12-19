@@ -119,32 +119,52 @@ impl Workspace {
                 }
             }
         };
-        let mut fresh = vec![Vec::new(); self.hosts.len()];
-        for (_, rows) in self.terminals_by_state(Instant::now()) {
-            for Listed { host, terminal } in rows {
-                let (id, model) = (self.hosts[host].id, &self.hosts[host].model);
-                if !model.connected {
+        // A text reply wakes the host too. Walk the actual layout once instead of
+        // rebuilding, sorting and looking up every terminal just to find new panes.
+        for host in 0..self.hosts.len() {
+            let machine = &self.hosts[host];
+            let model = &machine.model;
+            if !model.connected {
+                continue;
+            }
+            let (epoch, asked) = reads.asked.entry(machine.id).or_default();
+            if *epoch != model.activity_epoch {
+                *epoch = model.activity_epoch;
+                asked.clear();
+            }
+            let mut blocks = Vec::new();
+            for session in &model.sessions {
+                let Some(view) = model.views.get(&session.session_id) else {
                     continue;
-                }
-                let (epoch, asked) = reads.asked.entry(id).or_default();
-                if *epoch != model.activity_epoch {
-                    *epoch = model.activity_epoch;
-                    asked.clear();
-                }
-                for block in terminal_blocks(model, &terminal.session, &terminal.window) {
-                    if asked.insert(block.clone()) {
-                        fresh[host].push((terminal.session.clone(), block));
+                };
+                for block in view
+                    .windows
+                    .iter()
+                    .filter(|w| w.window_id.is_some())
+                    .flat_map(|w| &w.layers)
+                    .flat_map(|l| &l.blocks)
+                    .filter(|b| {
+                        b.creator_name.as_deref() == Some(rex_rune::connection::activity::TERMINAL)
+                    })
+                    .filter_map(|b| b.block_id.as_ref())
+                {
+                    if !asked.contains(block) {
+                        asked.insert(block.clone());
+                        blocks.push((session.session_id.clone(), block.clone()));
                     }
                 }
             }
-        }
-        let id = reads.id;
-        self.panel.as_mut().unwrap().text_reads = Some(reads);
-        for (host, blocks) in fresh.into_iter().enumerate() {
             if !blocks.is_empty() {
-                self.send(host, HostCommand::ReadTexts { id, blocks });
+                self.send(
+                    host,
+                    HostCommand::ReadTexts {
+                        id: reads.id,
+                        blocks,
+                    },
+                );
             }
         }
+        self.panel.as_mut().unwrap().text_reads = Some(reads);
     }
 
     /// The id of the list's search of what its terminals show, once it asked for reads.
@@ -177,8 +197,14 @@ impl Workspace {
         }
         let mut memo = self.text_memo.borrow_mut();
         if memo.needle != query {
+            // A literal miss stays a miss while typing more of the same query.
+            // Recheck hits for a newer line and backspacing for shorter matches.
+            if query.starts_with(&memo.needle) {
+                memo.lines.retain(|_, line| line.is_none());
+            } else {
+                memo.lines.clear();
+            }
             memo.needle = query.to_owned();
-            memo.lines.clear();
         }
         let mut entries = Vec::new();
         for Listed { host, terminal: t } in listed {
@@ -186,14 +212,14 @@ impl Workspace {
             if model.texts.id != id {
                 continue;
             }
-            let found = terminal_blocks(model, &t.session, &t.window).find_map(|block| {
-                let text = model.texts.read.get(&block)?;
+            let found = t.blocks.iter().find_map(|block| {
+                let text = model.texts.read.get(block)?;
                 let line = memo
                     .lines
                     .entry(text.serial)
                     .or_insert_with(|| text.find(query))
                     .clone()?;
-                Some((block, line))
+                Some((block.clone(), line))
             });
             let Some((block, line)) = found else {
                 continue;
@@ -318,24 +344,6 @@ impl Workspace {
         term.send(Command::Search(needle));
         true
     }
-}
-
-/// The terminal panes of `session`'s tab `window`, in layout order.
-fn terminal_blocks<'a>(
-    model: &'a rex_rune::connection::HostModel,
-    session: &str,
-    window: &'a str,
-) -> impl Iterator<Item = String> + 'a {
-    model
-        .views
-        .get(session)
-        .into_iter()
-        .flat_map(|view| &view.windows)
-        .filter(move |w| w.window_id.as_deref() == Some(window))
-        .flat_map(|w| &w.layers)
-        .flat_map(|l| &l.blocks)
-        .filter(|b| b.creator_name.as_deref() == Some(rex_rune::connection::activity::TERMINAL))
-        .filter_map(|b| b.block_id.clone())
 }
 
 /// A matching line's row: the program's glyph and the terminal's name, as the rows above have
