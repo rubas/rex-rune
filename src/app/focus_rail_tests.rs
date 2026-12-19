@@ -757,6 +757,50 @@ fn focus_rail_minute_refresh_schedules_and_clears_when_inactive() {
 }
 
 #[test]
+fn project_icon_can_be_cancelled_saved_and_reset() {
+    use rex_rune::settings::{ProjectArt, ProjectMark};
+    let (mut ws, _rx) = focus_fixture();
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    let key = format!("focus-icon:{}", pinned_row_key(&ws.settings.pinned_tabs[0]));
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    click(&mut rt, &key);
+    settle(&mut rt);
+    click(&mut rt, "shape:layers");
+    press(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert!(rt.state.panel.is_none());
+    assert!(rt.state.settings.project_marks.is_empty());
+    click(&mut rt, &key);
+    settle(&mut rt);
+    click(&mut rt, "shape:layers");
+    click(&mut rt, "hue:Violet");
+    click(&mut rt, "icon-save");
+    settle(&mut rt);
+    let saved = Settings::load(&rt.state.settings_path).unwrap();
+    assert_eq!(
+        saved.project_marks,
+        [ProjectMark {
+            project: "rex-rune".into(),
+            art: ProjectArt::Icon {
+                name: "layers".into(),
+                hue: 6
+            }
+        }]
+    );
+    click(&mut rt, &key);
+    settle(&mut rt);
+    click(&mut rt, "icon-reset");
+    click(&mut rt, "icon-save");
+    assert!(
+        Settings::load(&rt.state.settings_path)
+            .unwrap()
+            .project_marks
+            .is_empty()
+    );
+}
+
+#[test]
 fn focus_rail_before_and_after_draw() {
     let Some(mut camera) = Camera::new() else {
         return;
@@ -778,6 +822,20 @@ fn focus_rail_before_and_after_draw() {
     click(&mut rt, "sidebar-mode-focus");
     settle(&mut rt);
     camera.snap(&mut rt, "focus-rail-after-focus");
+
+    let first = pinned_row_key(&rt.state.settings.pinned_tabs[0]);
+    click(&mut rt, &format!("focus-icon:{first}"));
+    settle(&mut rt);
+    assert!(has(&rt, "icon-save"));
+    camera.snap(&mut rt, "project-icon");
+    click(&mut rt, "shape:layers");
+    click(&mut rt, "hue:Violet");
+    rt.pointer_move(1., 1.);
+    settle(&mut rt);
+    camera.snap(&mut rt, "project-icon-choice");
+    click(&mut rt, "icon-save");
+    settle(&mut rt);
+    camera.snap(&mut rt, "project-icon-saved");
 
     std::fs::remove_file(&rt.state.settings_path).ok();
 }

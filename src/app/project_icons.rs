@@ -1,8 +1,12 @@
-//! Deterministic per-project icons and palette-aware tinted tiles for the Focus Rail.
-//! Replaces repeating harness icons with distinct project symbols hashed from the normalized
-//! folder basename (or session/title fallback).
-use super::{theme::*, widgets::glyph};
-use rex_rune::color::{contrast, deepen, over};
+//! Project symbols and local logo overrides shared by the sidebar and project chooser.
+mod editor;
+pub use editor::{Editor, dialog, editable_mark};
+
+use super::{theme::*, widgets::glyph, workspace::Workspace};
+use rex_rune::{
+    color::{contrast, deepen},
+    settings::ProjectArt,
+};
 use rune::{El, Icon, el};
 
 macro_rules! icon {
@@ -23,9 +27,9 @@ icon!(
 icon!(
     CODE,
     "rex-proj-code",
-    r#"path d="m7 7-3 3 3 3""#,
-    r#"path d="m13 7 3 3-3 3""#,
-    r#"path d="m11 5.5-2 9""#
+    r#"path d="m6.5 6.5-3.5 3.5 3.5 3.5""#,
+    r#"path d="m13.5 6.5 3.5 3.5-3.5 3.5""#,
+    r#"path d="m11.25 4.25-2.5 11.5""#
 );
 icon!(
     CUBE,
@@ -52,9 +56,9 @@ icon!(
 icon!(
     LAYERS,
     "rex-proj-layers",
-    r#"path d="m10 4 6 3.25-6 3.25-6-3.25z""#,
-    r#"path d="m4 10.25 6 3.25 6-3.25""#,
-    r#"path d="m4 13.25 6 3.25 6-3.25""#
+    r#"path d="m10 3.5 6 3.25-6 3.25-6-3.25z""#,
+    r#"path d="m4 9.75 6 3.25 6-3.25""#,
+    r#"path d="m4 12.75 6 3.25 6-3.25""#
 );
 icon!(
     GLOBE,
@@ -77,10 +81,10 @@ icon!(
     r#"path d="M8.5 3.5v2.5m3-2.5v2.5m-3 8v2.5m3-2.5v2.5M3.5 8.5H6m-2.5 3H6m8-3h2.5m-2.5 3h2.5""#
 );
 icon!(
-    CRYSTAL,
-    "rex-proj-crystal",
-    r#"path d="M10 3.25 15.75 10 10 16.75 4.25 10z""#,
-    r#"path d="M10 6.75v6.5M6.75 10h6.5""#
+    CARD,
+    "rex-proj-card",
+    r#"rect x="3" y="4.5" width="14" height="11" rx="2""#,
+    r#"path d="M3 8h14M6 12h2.5""#
 );
 icon!(
     SHIELD,
@@ -90,37 +94,139 @@ icon!(
 icon!(
     BOOK,
     "rex-proj-book",
-    r#"path d="M5 4.25h8.5a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5v-8.5a1.5 1.5 0 0 1 1.5-1.5z""#,
-    r#"path d="M7 4.25v11.5""#,
-    r#"path d="M9.5 8h3.5m-3.5 3h2.5""#
+    r#"path d="M5.75 4.25h8.5a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5H5.75a1.5 1.5 0 0 1-1.5-1.5v-8.5a1.5 1.5 0 0 1 1.5-1.5z""#,
+    r#"path d="M8.25 4.25v11.5""#,
+    r#"path d="M11 8h2m-2 3h1""#
 );
 
-const ICONS: [&Icon; 12] = [
-    &FOLDER, &CODE, &CUBE, &COMPASS, &BRANCH, &LAYERS, &GLOBE, &DATABASE, &CPU, &CRYSTAL, &SHIELD,
-    &BOOK,
+icon!(
+    MAIL,
+    "rex-proj-mail",
+    r#"rect x="3" y="4.5" width="14" height="11" rx="2""#,
+    r#"path d="m3.5 5.5 6.5 5 6.5-5""#
+);
+icon!(
+    SEARCH,
+    "rex-proj-search",
+    r#"circle cx="8.5" cy="8.5" r="5.25""#,
+    r#"path d="m12.5 12.5 4 4""#
+);
+icon!(
+    TERMINAL,
+    "rex-proj-terminal",
+    r#"rect x="3" y="4.25" width="14" height="11.5" rx="2""#,
+    r#"path d="m6.5 7.75 2.5 2.25-2.5 2.25m4.5 0h2.5""#
+);
+
+icon!(
+    PHONE,
+    "rex-proj-phone",
+    r#"rect x="5.25" y="3" width="9.5" height="14" rx="2""#,
+    r#"path d="M8.75 14.5h2.5""#
+);
+const ICONS: [&Icon; 16] = [
+    &FOLDER, &CODE, &CUBE, &COMPASS, &BRANCH, &LAYERS, &GLOBE, &DATABASE, &CPU, &CARD, &SHIELD,
+    &BOOK, &MAIL, &SEARCH, &TERMINAL, &PHONE,
 ];
 
-/// Calm per-project hue pairs: `(dark_surface_hue, light_surface_hue)`.
-const HUES: [(u32, u32); 10] = [
-    (0x7cc4ff, 0x0369a1),
-    (0x5eead4, 0x0f766e),
-    (0x93c5fd, 0x1d4ed8),
-    (0xfbbf24, 0xb45309),
-    (0xff9e7a, 0xc2410c),
-    (0xfb7185, 0xbe123c),
-    (0xa78bfa, 0x6d28d9),
-    (0x9ccc9c, 0x3f6f3f),
-    (0x67e8f9, 0x0e7490),
-    (0x86efac, 0x15803d),
+const COLORS: [(&str, u32, u32); 8] = [
+    ("Blue", 0x7cc4ff, 0x0369a1),
+    ("Teal", 0x5eead4, 0x0f766e),
+    ("Indigo", 0x93a5ff, 0x394db8),
+    ("Amber", 0xfbbf24, 0xa85809),
+    ("Orange", 0xff9e7a, 0xc2410c),
+    ("Rose", 0xfb7185, 0xbe123c),
+    ("Violet", 0xc0a5ff, 0x7447a6),
+    ("Green", 0x86efac, 0x15803d),
 ];
 
-/// Resolved visual spec for a project tile on `surface`.
-#[derive(Clone, Copy, Debug)]
-pub struct TileSpec {
-    pub icon: &'static Icon,
-    pub bg: u32,
-    pub border: u32,
-    pub fg: u32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Symbol {
+    icon: usize,
+    hue: usize,
+}
+
+fn icon_name(icon: &Icon) -> &'static str {
+    icon.name.trim_start_matches("rex-proj-")
+}
+
+fn suggested(name: &str) -> Option<&'static Icon> {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .find_map(|part| {
+            Some(match part {
+                "rex" | "shell" | "terminal" | "cli" => &TERMINAL,
+                "editor" | "code" | "tools" | "sdk" => &CODE,
+                "studio" | "design" | "ui" => &LAYERS,
+                "inbox" | "email" | "mail" | "mailer" => &MAIL,
+                "ios" | "android" | "mobile" | "phone" => &PHONE,
+                "atlas" | "maps" | "map" => &COMPASS,
+                "db" | "database" | "storage" | "sql" | "data" => &DATABASE,
+                "website" | "web" | "site" | "app" => &GLOBE,
+                "billing" | "payment" | "payments" | "checkout" => &CARD,
+                "identity" | "id" | "auth" | "security" => &SHIELD,
+                "docs" | "documentation" | "notes" | "wiki" => &BOOK,
+                "search" | "index" => &SEARCH,
+                "deploy" | "ci" | "git" => &BRANCH,
+                "fleet" | "infra" | "server" | "servers" => &CPU,
+                "package" | "packages" | "build" => &CUBE,
+                _ => return None,
+            })
+        })
+}
+
+fn basename(key: &str) -> &str {
+    key.trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(key)
+}
+
+impl Symbol {
+    fn generate(key: &str) -> Self {
+        let name = basename(key).to_ascii_lowercase();
+        let h = mix64(hash_key(&name));
+        let icon = suggested(&name)
+            .and_then(|i| ICONS.iter().position(|item| item.name == i.name))
+            .unwrap_or((h % ICONS.len() as u64) as usize);
+        let hue = (mix64(h.rotate_right(17)) % COLORS.len() as u64) as usize;
+        Self { icon, hue }
+    }
+
+    fn read(art: &ProjectArt) -> Option<Self> {
+        let ProjectArt::Icon { name, hue } = art else {
+            return None;
+        };
+        let icon = ICONS.iter().position(|i| icon_name(i) == name)?;
+        COLORS.get(*hue)?;
+        Some(Self { icon, hue: *hue })
+    }
+
+    fn art(self) -> ProjectArt {
+        ProjectArt::Icon {
+            name: icon_name(ICONS[self.icon]).into(),
+            hue: self.hue,
+        }
+    }
+
+    fn color(self, surface: u32, dark: bool) -> u32 {
+        let (_, dark_hue, light_hue) = COLORS[self.hue];
+        let fg = deepen(if dark { dark_hue } else { light_hue }, None, surface, 4.5);
+        if contrast(fg, surface) >= 3. {
+            fg
+        } else {
+            rex_rune::color::on(surface)
+        }
+    }
+
+    fn draw(self, size: f32) -> El {
+        let p = palette();
+        let icon = ICONS[self.icon];
+        let fg = self.color(p.surface_rail, p.dark);
+        el().size(size, size)
+            .center()
+            .child(glyph(icon, size, rgb(fg)))
+    }
 }
 
 /// Normalize a project key from an optional directory path, falling back to session or title.
@@ -146,12 +252,9 @@ pub fn project_key(folder: Option<&str>, session: &str, title: &str) -> String {
 }
 
 fn hash_key(key: &str) -> u64 {
-    key.trim()
-        .to_ascii_lowercase()
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        })
+    key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 fn mix64(mut x: u64) -> u64 {
@@ -162,44 +265,43 @@ fn mix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Deterministic project icon and legible palette-aware tile colors (`contrast(fg, bg) >= 3.0`).
-pub fn tile_spec(key: &str, surface: u32, dark: bool) -> TileSpec {
-    let h = mix64(hash_key(key));
-    let icon = ICONS[(h % ICONS.len() as u64) as usize];
-    let hue_idx = (mix64(h.rotate_right(17)) % HUES.len() as u64) as usize;
-    let (dark_hue, light_hue) = HUES[hue_idx];
-    let hue = if dark { dark_hue } else { light_hue };
-    let bg = over(hue, surface, if dark { 0.16 } else { 0.13 });
-    let border = over(hue, surface, if dark { 0.30 } else { 0.25 });
-    let mut fg = deepen(hue, None, bg, 3.6);
-    if contrast(fg, bg) < 3.0 {
-        fg = rex_rune::color::on(bg);
-    }
-    TileSpec {
-        icon,
-        bg,
-        border,
-        fg,
-    }
+fn override_for<'a>(s: &'a Workspace, key: &str) -> Option<&'a ProjectArt> {
+    let lookup = |project: &str| {
+        s.settings
+            .project_marks
+            .iter()
+            .find(|item| item.project.eq_ignore_ascii_case(project))
+            .map(|item| &item.art)
+    };
+    lookup(key).or_else(|| {
+        let name = basename(key);
+        if name != key { lookup(name) } else { None }
+    })
 }
 
-/// Render a `size × size` deterministic tinted project tile for `key`.
+pub fn mark(s: &Workspace, key: &str, size: f32) -> El {
+    if let Some(art) = override_for(s, key) {
+        if let Some(symbol) = Symbol::read(art) {
+            return symbol.draw(size);
+        }
+        if let ProjectArt::Logo(data) = art {
+            let mut logos = s.project_logos.borrow_mut();
+            if let Some(pixels) = logos.get(key) {
+                return el().size(size, size).pixels(pixels);
+            }
+            if let Some(pixels) = editor::pixels(data) {
+                let image = el().size(size, size).pixels(&pixels);
+                logos.insert(key.to_owned(), pixels);
+                return image;
+            }
+        }
+    }
+    tile(key, size)
+}
+
+/// Generated mark in views that have no local preferences.
 pub fn tile(key: &str, size: f32) -> El {
-    let p = palette();
-    let spec = tile_spec(key, p.surface_rail, p.dark);
-    let glyph_size = if size <= 16. {
-        11.
-    } else {
-        (size * 0.65).round()
-    };
-    let radius = if size <= 16. { 4.5 } else { 6. };
-    el().size(size, size)
-        .radius(radius)
-        .continuous_corners()
-        .fill(rgb(spec.bg))
-        .border(1., rgb(spec.border))
-        .center()
-        .child(glyph(spec.icon, glyph_size, rgb(spec.fg)))
+    Symbol::generate(key).draw(size)
 }
 
 #[cfg(test)]
@@ -224,47 +326,26 @@ mod tests {
     }
 
     #[test]
-    fn tiles_are_deterministic_varied_and_legible_in_every_theme() {
-        let a = tile_spec("rex-rune", 0x001528, true);
-        let b = tile_spec("  REX-RUNE ", 0x001528, true);
-        assert_eq!(a.icon.name, b.icon.name);
-        assert_eq!((a.bg, a.border, a.fg), (b.bg, b.border, b.fg));
-
-        let mut seen_icons = HashSet::new();
-        let mut seen_bgs = HashSet::new();
-        for i in 0..64 {
-            let spec = tile_spec(&format!("project-{i}"), 0x001528, true);
-            seen_icons.insert(spec.icon.name);
-            seen_bgs.insert(spec.bg);
-        }
-        assert!(seen_icons.len() >= 8, "icons: {}", seen_icons.len());
-        assert!(seen_bgs.len() >= 8, "bgs: {}", seen_bgs.len());
-
-        for builtin in BUILTINS {
-            let p = super::super::theme::palette_of(&ChromeTheme::from_id(builtin.id));
-            for key in [
-                "rex-rune",
-                "atlas",
-                "mail-parser",
-                "deploy-cli",
-                "infra",
-                "docs",
-                "api",
-                "web",
-                "mobile",
-                "billing",
-                "auth",
-                "search",
-            ] {
-                let spec = tile_spec(key, p.surface_rail, p.dark);
-                let ratio = contrast(spec.fg, spec.bg);
-                assert!(
-                    ratio >= 3.0,
-                    "theme {} project {key}: contrast {ratio:.2} < 3.0 (fg {:06x} on bg {:06x})",
-                    builtin.id,
-                    spec.fg,
-                    spec.bg
-                );
+    fn symbols_are_recognizable_and_legible_in_every_theme() {
+        let name = |key| icon_name(ICONS[Symbol::generate(key).icon]);
+        assert_eq!(name("team/mail-app"), "mail");
+        assert_eq!(name("tools/Studio"), "layers");
+        assert_eq!(name("atlas"), "compass");
+        assert_eq!(name("Inbox"), "mail");
+        assert_eq!(Symbol::generate("team/Inbox"), Symbol::generate("Inbox"));
+        assert_eq!(name("rex-rune"), "terminal");
+        assert_eq!(Symbol::generate("rex-rune"), Symbol::generate(" REX-RUNE "));
+        let symbols: HashSet<_> = (0..64)
+            .map(|i| Symbol::generate(&format!("project-{i}")).icon)
+            .collect();
+        assert!(symbols.len() >= 8);
+        for theme in BUILTINS {
+            let p = super::super::theme::palette_of(&ChromeTheme::from_id(theme.id));
+            for hue in 0..COLORS.len() {
+                let s = Symbol { icon: 0, hue };
+                let c = s.color(p.surface_rail, p.dark);
+                assert!(contrast(c, p.surface_rail) >= 3., "{} {hue}", theme.id);
+                assert_eq!(Symbol::read(&s.art()), Some(s));
             }
         }
     }
