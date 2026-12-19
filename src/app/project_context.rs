@@ -134,7 +134,7 @@ fn link(key: &'static str, title: &str, icon: &'static Icon, url: String) -> El 
         .on_press(move |s: &mut Workspace| s.open_link(url.clone()))
 }
 
-fn running(s: &Workspace) -> Option<String> {
+fn running(s: &Workspace, compact: bool) -> Option<String> {
     let model = s.model();
     let window = model.window()?;
     let id = window.window_id.as_deref()?;
@@ -164,12 +164,15 @@ fn running(s: &Workspace) -> Option<String> {
     };
     Some(if age.reported {
         format!("Reported {time} ago")
+    } else if compact {
+        time
     } else {
         format!("Running {time}")
     })
 }
 
 pub(super) fn context(s: &Workspace, show_host: bool) -> El {
+    let compact = separate(s) && s.viewport[0] / s.ui_scale() - super::sidebar::width(s) < 540.;
     let model = s.model();
     let facts = model
         .window()
@@ -185,12 +188,7 @@ pub(super) fn context(s: &Workspace, show_host: bool) -> El {
         .map(|git| git.repo)
         .or(facts.repo.as_deref())
         .unwrap_or("Open project");
-    let key = github
-        .as_ref()
-        .map(|git| git.slug)
-        .or(facts.repo.as_deref())
-        .unwrap_or(name);
-    let mark = project_icons::mark(s, key, 22.);
+    let mark = project_icons::mark(s, facts.repo.as_deref().unwrap_or(name), 22.);
     let project = button("project-context-name", name, mark)
         .max_w(200.)
         .help("Open project")
@@ -225,12 +223,17 @@ pub(super) fn context(s: &Workspace, show_host: bool) -> El {
     bar = bar.child(el().grow(1.).min_w(8.));
     if show_host {
         let host = &s.settings.hosts[s.active].label;
-        bar = bar
-            .child(glyph(s.host_icon(s.active), 16., rgb(muted())))
-            .child(label(host).max_w(125.).help_when_truncated(host.clone()));
+        bar = bar.child(glyph(s.host_icon(s.active), 16., rgb(muted())).help(host.clone()));
+        if !compact {
+            bar = bar.child(label(host).max_w(125.).help_when_truncated(host.clone()));
+        }
     }
-    if let Some(time) = running(s) {
-        bar = bar.child(label(&time).key("project-runtime").ml(14.));
+    if let Some(time) = running(s, compact) {
+        bar = bar.child(
+            label(&time)
+                .key("project-runtime")
+                .ml(if compact { 2. } else { 14. }),
+        );
     }
     bar
 }

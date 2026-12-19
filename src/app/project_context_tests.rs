@@ -66,7 +66,7 @@ fn project_context_draw() {
         use rex_rune::settings::{ProjectArt, ProjectMark};
         s.settings.interface.toolbar = ToolbarBehavior::OnHover;
         s.settings.project_marks.push(ProjectMark {
-            project: "team/studio".into(),
+            project: "studio".into(),
             art: ProjectArt::Icon {
                 name: "layers".into(),
                 hue: 6,
@@ -147,6 +147,7 @@ fn narrow_project_bar_keeps_the_grid_still_on_toolbar_reveal() {
     let mut rt = runtime_at(ws, (640., 480.));
     settle(&mut rt);
     let grid = rect(&rt, "grid:s-0-0");
+    assert_eq!(element_text(&rt, "project-runtime"), ["12m"]);
     for key in [
         "project-context-name",
         "project-branch",
