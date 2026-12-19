@@ -187,7 +187,7 @@ impl Symbol {
         let name = basename(key).to_ascii_lowercase();
         let h = mix64(hash_key(&name));
         let icon = suggested(&name)
-            .and_then(|i| ICONS.iter().position(|item| item.name == i.name))
+            .and_then(|i| ICONS.iter().position(|item| std::ptr::eq(*item, i)))
             .unwrap_or((h % ICONS.len() as u64) as usize);
         let hue = (mix64(h.rotate_right(17)) % COLORS.len() as u64) as usize;
         Self { icon, hue }
@@ -265,33 +265,28 @@ fn mix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-fn override_for<'a>(s: &'a Workspace, key: &str) -> Option<&'a ProjectArt> {
-    let lookup = |project: &str| {
-        s.settings
-            .project_marks
-            .iter()
-            .find(|item| item.project.eq_ignore_ascii_case(project))
-            .map(|item| &item.art)
-    };
-    lookup(key).or_else(|| {
-        let name = basename(key);
-        if name != key { lookup(name) } else { None }
-    })
+// The chooser knows owner/repository, but a live task can report just the repository.
+fn override_for<'a>(s: &'a Workspace, key: &str) -> Option<&'a rex_rune::settings::ProjectMark> {
+    let name = basename(key);
+    s.settings
+        .project_marks
+        .iter()
+        .find(|item| item.project.eq_ignore_ascii_case(name))
 }
 
 pub fn mark(s: &Workspace, key: &str, size: f32) -> El {
-    if let Some(art) = override_for(s, key) {
-        if let Some(symbol) = Symbol::read(art) {
+    if let Some(item) = override_for(s, key) {
+        if let Some(symbol) = Symbol::read(&item.art) {
             return symbol.draw(size);
         }
-        if let ProjectArt::Logo(data) = art {
+        if let ProjectArt::Logo(data) = &item.art {
             let mut logos = s.project_logos.borrow_mut();
-            if let Some(pixels) = logos.get(key) {
+            if let Some(pixels) = logos.get(&item.project) {
                 return el().size(size, size).pixels(pixels);
             }
             if let Some(pixels) = editor::pixels(data) {
                 let image = el().size(size, size).pixels(&pixels);
-                logos.insert(key.to_owned(), pixels);
+                logos.insert(item.project.clone(), pixels);
                 return image;
             }
         }
