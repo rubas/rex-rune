@@ -39,9 +39,9 @@ def fixture():
                  method, json.dumps(args)], env=env, timeout=5))
         layout = {"block": {"flavor": "com.superlogical.terminal.shell",
                             "options": {"shell": "/bin/sh"}}}
-        for project, title in [("Atlas", "Search a folder"), ("Studio", "Review changes")]:
-            api("session.create", label=project, initial_windows=[
-                {"window_label": title, "layout": layout}])
+        api("session.create", label="Atlas", initial_windows=[{"layout": layout}])
+        api("session.create", label="Studio", initial_windows=[
+            {"window_label": "Window favorite", "layout": layout}])
         yield dict(env, REX_SERVER=endpoint), api
 
 
@@ -66,6 +66,7 @@ def test(binary):
             if len(tasks) != 2:
                 tasks = receive(lambda m: len(m.get("tasks", [])) == 2)["tasks"]
             assert {t["project"] for t in tasks} == {"Atlas", "Studio"}
+            assert {t["title"] for t in tasks} == {"Atlas", "Window favorite"}, tasks
             pane = tasks[1]["id"]
             send(op="show", id=pane)
             target = receive(lambda m: m.get("target", {}).get("id") == pane)["target"]

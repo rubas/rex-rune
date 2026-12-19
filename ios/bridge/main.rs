@@ -5,7 +5,9 @@ use rex_rune::{
     connection::{
         Command, HostCommand, HostConnection, HostModel, VisibleWindow,
         activity::{ProgramState, TERMINAL, statuses},
-        shut_down_hosts, wait_for_hosts,
+        shut_down_hosts,
+        titles::{default_title, row_name},
+        wait_for_hosts,
     },
     terminal::Frame,
     transport,
@@ -72,24 +74,38 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
         for w in &view.windows {
             for id in visible_terminals(w) {
                 let facts = m.facts(id);
-                let dir = m
-                    .directory_of(id)
-                    .filter(|d| !matches!(d.as_str(), "~" | "" | "/"));
-                let project = facts
-                    .repo
-                    .or(dir.clone())
-                    .unwrap_or_else(|| s.label.clone());
-                let project = project
+                let titled = default_title(w);
+                let own = if titled {
+                    m.title(id).map(str::to_owned)
+                } else {
+                    w.label.clone()
+                };
+                // The layout can arrive before the agent's name. Let each row appear
+                // as its status arrives, without waiting for the full host sweep.
+                if own.is_none()
+                    && facts.title.is_none()
+                    && m.activity_reading
+                    && !m.status_read.contains(id)
+                {
+                    continue;
+                }
+                let title = row_name(own, titled, &facts, &s.label);
+                let folder = m.places.get(id).and_then(|place| {
+                    place.cwd.as_deref().filter(|cwd| {
+                        !matches!(*cwd, "~" | "" | "/") && Some(*cwd) != place.home.as_deref()
+                    })
+                });
+                let path = facts.repo.as_deref().or(folder).unwrap_or(&s.label);
+                let root = path
+                    .split_once("/.claude/worktrees/")
+                    .map_or(path, |(repo, _)| repo);
+                let project = root
+                    .trim_end_matches('/')
                     .rsplit('/')
                     .next()
                     .filter(|s| !s.is_empty())
                     .unwrap_or("Terminal")
                     .to_owned();
-                let title = facts
-                    .title
-                    .or_else(|| w.label.clone())
-                    .or_else(|| m.title(id).map(str::to_owned))
-                    .unwrap_or_else(|| project.clone());
                 let record = m
                     .activity
                     .get(id)
@@ -101,11 +117,19 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                     ProgramState::Working => "running",
                     ProgramState::Done | ProgramState::Idle => "ready",
                 };
-                let topic = record
-                    .and_then(|r| r.msg.clone())
-                    .or_else(|| m.title(id).filter(|t| *t != title).map(str::to_owned))
-                    .or(dir)
-                    .unwrap_or_else(|| "Shell".into());
+                let topic = [
+                    record.and_then(|r| r.msg.as_deref()),
+                    record.and_then(|r| r.title.as_deref()),
+                    facts.title.as_deref(),
+                    m.title(id),
+                    Some(project.as_str()),
+                    m.programs.get(id).map(String::as_str),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|t| *t != title)
+                .unwrap_or("Shell")
+                .to_owned();
                 entries.push(Entry {
                     id: id.clone(),
                     window: VisibleWindow {
@@ -269,10 +293,11 @@ fn main() -> Result<()> {
         if refresh {
             let (online, complete, tasks, connecting) = {
                 let m = host.model.lock().expect("host");
-                let complete = m.activity_incomplete && !m.activity_reading
-                    || m.sessions
-                        .iter()
-                        .all(|s| m.views.contains_key(&s.session_id));
+                let complete = !m.activity_reading
+                    && (m.activity_incomplete
+                        || m.sessions
+                            .iter()
+                            .all(|s| m.views.contains_key(&s.session_id)));
                 (
                     m.connected,
                     complete,
@@ -398,4 +423,53 @@ fn main() -> Result<()> {
     shut_down_hosts();
     wait_for_hosts(Duration::from_secs(2));
     Ok(())
+}
+
+#[test]
+fn agent_rows_wait_for_the_name_and_preserve_renames() {
+    use rex_rune::connection::{activity::StatusRecord, titles::Place};
+    use rexrs::api::session::Session;
+    let mut model = HostModel {
+        activity_reading: true,
+        sessions: vec![Session {
+            session_id: "s".into(),
+            label: "Session".into(),
+        }],
+        ..Default::default()
+    };
+    let view = serde_json::from_value(json!({
+        "revision": 1,
+        "windows": [{
+            "window_id": "window:12345678",
+            "label": "Window 12345678",
+            "layers": [{"kind": "tiled", "blocks": [{"block_id": "b", "creator_name": TERMINAL}]}]
+        }]
+    }))
+    .unwrap();
+    model.views.insert("s".into(), view);
+    assert!(inventory(&model).is_empty());
+
+    model.places.insert(
+        "b".into(),
+        Place {
+            cwd: Some("/work/atlas/.claude/worktrees/wt-20260101-1234".into()),
+            ..Default::default()
+        },
+    );
+    model.activity.entry("b".into()).or_default().insert(
+        "rex-rune/title".into(),
+        StatusRecord {
+            title: Some("Review project search".into()),
+            ..Default::default()
+        },
+    );
+    let rows = inventory(&model);
+    assert_eq!(rows[0].title, "Review project search");
+    assert_eq!(rows[0].project, "atlas");
+    assert_eq!(rows[0].topic, "atlas");
+
+    model.views.get_mut("s").unwrap().windows[0].label = Some("Window 87654321".into());
+    let rows = inventory(&model);
+    assert_eq!(rows[0].title, "Window 87654321");
+    assert_eq!(rows[0].topic, "Review project search");
 }
