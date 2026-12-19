@@ -144,6 +144,17 @@ fn key(ws: &mut Workspace, ch: char) {
 }
 
 #[test]
+fn local_echo_draws_on_the_keypress_before_more_output() {
+    let mut p = Pane::new(LocalEcho::Always);
+    key(&mut p.ws, 'a');
+    p.server("a");
+    let mut rt = runtime(p.ws);
+    rt.check_live_only(false);
+    press(&mut rt, Key::Text("b".into()));
+    assert!(has(&rt, OVERLAY));
+}
+
+#[test]
 fn local_echo_inert_overlay_passes_drag_to_authoritative_grid() {
     for mode in [LocalEcho::Always, LocalEcho::Adaptive] {
         let mut p = Pane::new(mode);
