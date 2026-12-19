@@ -11,13 +11,15 @@ use rex_rune::settings::ProjectMark;
 use rune::{Cursor, Pixels, Tx, col, row, text};
 use std::sync::Arc;
 
+const CELL: f32 = 44.;
 const SIDE: u32 = 64;
 const BYTES: usize = (SIDE * SIDE * 4) as usize;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Editor {
     project: String,
     choice: Option<ProjectArt>,
+    preview: Option<Pixels>,
     reading: Option<Arc<()>>,
     error: Option<&'static str>,
 }
@@ -30,6 +32,10 @@ impl Editor {
             .unwrap_or_else(|| Symbol::generate(&self.project))
     }
     fn choose(&mut self, choice: Option<ProjectArt>) {
+        self.preview = match &choice {
+            Some(ProjectArt::Logo(data)) => pixels(data),
+            _ => None,
+        };
         self.choice = choice;
         self.reading = None;
         self.error = None;
@@ -37,7 +43,7 @@ impl Editor {
 }
 
 pub fn editable_mark(s: &Workspace, key: &str, size: f32) -> El {
-    let project = key.to_ascii_lowercase();
+    let project = basename(key).to_ascii_lowercase();
     let label = format!("Change icon for {key}");
     mark(s, key, size)
         .role("button")
@@ -49,12 +55,11 @@ pub fn editable_mark(s: &Workspace, key: &str, size: f32) -> El {
         .preserve_focus_on_press(true)
         .tab_index(-1)
         .on_press(move |s: &mut Workspace| {
-            let editor = Editor {
+            let mut editor = Editor {
                 project: project.clone(),
-                choice: override_for(s, &project).cloned(),
-                reading: None,
-                error: None,
+                ..Editor::default()
             };
+            editor.choose(override_for(s, &project).map(|m| m.art.clone()));
             s.open_panel(
                 PanelKind::ProjectIcon(Box::new(editor)),
                 "Project icon",
@@ -89,11 +94,9 @@ fn save(s: &mut Workspace, tx: &mut Tx) {
 }
 
 pub(super) fn pixels(data: &str) -> Option<Pixels> {
-    if data.len() != BYTES.div_ceil(3) * 4 {
-        return None;
-    }
-    let bytes = STANDARD.decode(data).ok()?;
-    (bytes.len() == BYTES).then(|| Pixels::from_shared(SIDE, SIDE, bytes.into()))
+    let mut bytes = vec![0; BYTES];
+    let len = STANDARD.decode_slice(data, &mut bytes).ok()?;
+    (len == BYTES).then(|| Pixels::from_shared(SIDE, SIDE, bytes.into()))
 }
 
 fn thumbnail(png: &[u8]) -> Result<String, &'static str> {
@@ -180,7 +183,7 @@ fn choice(
         .focusable(true)
         .focus_selected(selected)
         .focus_ring(1.5, -1.5, rgb(palette().focus_border))
-        .size(44., 44.)
+        .size(CELL, CELL)
         .radius(8.)
         .cursor(Cursor::Pointer)
         .hover(tint(0.07))
@@ -197,11 +200,7 @@ fn choice(
 pub fn dialog(s: &Workspace, e: &Editor, viewport: [f32; 2]) -> El {
     let symbol = e.symbol();
     let p = palette();
-    let logo = match &e.choice {
-        Some(ProjectArt::Logo(data)) => pixels(data),
-        _ => None,
-    };
-    let preview = match &logo {
+    let preview = match &e.preview {
         Some(pixels) => el().size(38., 38.).pixels(pixels),
         None => symbol.draw(38.),
     };
@@ -213,7 +212,7 @@ pub fn dialog(s: &Workspace, e: &Editor, viewport: [f32; 2]) -> El {
             row()
                 .center_y()
                 .gap(12.)
-                .child(preview)
+                .child(el().size(CELL, 38.).center().child(preview))
                 .child(
                     col()
                         .grow(1.)
@@ -250,7 +249,7 @@ pub fn dialog(s: &Workspace, e: &Editor, viewport: [f32; 2]) -> El {
                     choice(
                         format!("shape:{name}"),
                         name,
-                        logo.is_none() && symbol.icon == i,
+                        e.preview.is_none() && symbol.icon == i,
                         Symbol { icon: i, ..symbol }.draw(25.),
                         move |s| s.icon = i,
                     )
@@ -265,7 +264,7 @@ pub fn dialog(s: &Workspace, e: &Editor, viewport: [f32; 2]) -> El {
                     choice(
                         format!("hue:{name}"),
                         name,
-                        logo.is_none() && symbol.hue == hue,
+                        e.preview.is_none() && symbol.hue == hue,
                         el().size(20., 20.).radius(10.).fill(rgb(color)),
                         move |s| s.hue = hue,
                     )
@@ -327,10 +326,8 @@ mod tests {
                 let current = Arc::new(());
                 let stale = Arc::new(());
                 let mut e = Editor {
-                    project: "tool".into(),
-                    choice: None,
                     reading: Some(current.clone()),
-                    error: None,
+                    ..Editor::default()
                 };
                 if reset {
                     e.choose(None)
