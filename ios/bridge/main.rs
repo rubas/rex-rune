@@ -6,7 +6,7 @@ use rex_rune::{
         Command, HostCommand, HostConnection, HostModel, VisibleWindow,
         activity::{ProgramState, TERMINAL, statuses},
         shut_down_hosts,
-        titles::{default_title, row_name},
+        titles::{default_title, row_name, stands_in},
         wait_for_hosts,
     },
     terminal::Frame,
@@ -80,8 +80,8 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                 } else {
                     w.label.clone()
                 };
-                // The layout can arrive before the agent's name. Let each row appear
-                // as its status arrives, without waiting for the full host sweep.
+                // A layout can arrive before an agent's name. Hold the session-name
+                // fallback until a status read or the end of the discovery pass.
                 if own.is_none()
                     && facts.title.is_none()
                     && m.activity_reading
@@ -121,7 +121,8 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                     record.and_then(|r| r.msg.as_deref()),
                     record.and_then(|r| r.title.as_deref()),
                     facts.title.as_deref(),
-                    m.title(id),
+                    m.title(id)
+                        .filter(|t| !stands_in(t, true, facts.model.as_deref())),
                     Some(project.as_str()),
                     m.programs.get(id).map(String::as_str),
                 ]
@@ -462,6 +463,13 @@ fn agent_rows_wait_for_the_name_and_preserve_renames() {
             title: Some("Review project search".into()),
             ..Default::default()
         },
+    );
+    model.titles.insert(
+        "b".into(),
+        (
+            "dev@host: ~/atlas/.claude/worktrees/wt-20260101-1234".into(),
+            None,
+        ),
     );
     let rows = inventory(&model);
     assert_eq!(rows[0].title, "Review project search");
