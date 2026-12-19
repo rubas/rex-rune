@@ -885,3 +885,52 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     drop(host);
     close(&mut ws).await;
 }
+
+#[tokio::test]
+async fn server_usage_reads_once_off_the_control_connection_without_a_session() {
+    use rexrs::api::client::{InspectResponseAction, KeymapResponse};
+    let (listener, host) = fixture().await;
+    let (mut ws, boot) = boot_req(&listener, 21).await;
+    boot_empty(&mut ws, &boot).await;
+    let epoch = until(&host, |m| m.connected.then_some(m.connection_epoch)).await;
+    let reply_map = KeymapResponse {
+        actions: vec![InspectResponseAction::new(server_usage::ACTION).kind("lua")],
+        ..Default::default()
+    };
+    host.model.lock().unwrap().keymap = Some(Arc::new(keymap::Snapshot {
+        generation: 1,
+        resolved: crate::keymap::Resolved::from_server(&reply_map, &Default::default()),
+        reply: reply_map,
+    }));
+    let mut gate = server_usage::Reader::default();
+    {
+        let model = host.model.lock().unwrap();
+        assert!(!gate.start(&model, epoch + 1));
+        assert!(gate.start(&model, epoch));
+        assert!(!gate.start(&model, epoch));
+    }
+    command(&host, HostCommand::ReadServerUsage { epoch });
+    let mut probe = timeout(WAIT, accept(&listener, "rex.control.v1"))
+        .await
+        .unwrap();
+    welcome(&mut probe, 21).await;
+    let req = next(&mut probe, "client.action").await;
+    assert_eq!(
+        req["payload"],
+        json!({"action":"server_usage","args":{"op":"snapshot"}})
+    );
+    barrier(&host);
+    pass_barrier(&mut ws).await;
+    reply(
+        &mut probe,
+        &req,
+        11,
+        json!({"result":{"cpus":4,"load":0.75,"used":512,"total":1024}}),
+    )
+    .await;
+    let (_, usage) = until(&host, |m| m.server_usage).await;
+    assert_eq!(usage.used, 512);
+    assert_eq!(host.model.lock().unwrap().connection_epoch, epoch);
+    drop(host);
+    close(&mut ws).await;
+}

@@ -37,6 +37,7 @@ mod notify;
 mod overlay;
 mod server_page;
 mod server_tailscale;
+mod server_usage;
 mod snooze;
 mod sounds;
 pub use notify::notify_restart_failure;

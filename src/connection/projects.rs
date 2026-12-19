@@ -1,7 +1,6 @@
 //! A host that offers the project_agent action can name its projects and start an
 //! agent without a shell or even an existing session. Neither request is replayed.
 use super::Shared;
-use crate::transport;
 use rexrs::api::client::Action;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -92,11 +91,7 @@ pub(super) async fn read_catalog(
     reply: flume::Sender<Reply<Catalog>>,
 ) {
     let request = Request::List(reply);
-    let open = async {
-        let socket = transport::socket(&endpoint, "/api/control", "rex.control.v1").await?;
-        transport::discovery_from_socket(socket, "Rex Rune (projects)").await
-    };
-    let mut client = match open.await {
+    let mut client = match super::discovery(&endpoint, "Rex Rune (projects)").await {
         Ok(client) => client,
         Err(error) => return request.finish(&shared, Err(format!("{error:#}"))),
     };
