@@ -642,7 +642,7 @@ fn removing_or_moving_a_host_updates_saved_workspaces() {
 }
 
 #[test]
-fn session_and_tab_menus_open_in_splits_and_add_to_workspaces() {
+fn session_menus_and_tab_commands_add_to_workspaces() {
     let (mut ws, _rx) = two_hosts((1024., 700.));
     let tx = &mut Tx::default();
     ws.new_workspace(tx);
@@ -712,14 +712,10 @@ fn session_and_tab_menus_open_in_splits_and_add_to_workspaces() {
     let rows = menu(&rt);
     assert!(rows[1..4].iter().all(|(_, d, e)| d == "Offline" && !e));
 
-    // A tab menu offers it beside its split rows.
-    rt.update(|s, _| s.tab_menu(0, "s0", "w", (10., 10.)));
-    let labels: Vec<_> = menu(&rt).into_iter().map(|(l, ..)| l).collect();
-    let at = labels
-        .iter()
-        .position(|l| l == "Open in split down")
-        .unwrap();
-    assert_eq!(labels[at + 1], "Add to workspace…");
+    rt.update(|s, _| s.picker(false));
+    choose(&mut rt, "Add tab to workspace…");
+    assert!(matches!(&rt.state.panel.as_ref().unwrap().kind,
+        PanelKind::AddToWorkspace(visit) if visit.session == "s0" && visit.window.as_deref() == Some("w")));
 }
 
 #[test]

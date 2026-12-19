@@ -307,7 +307,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let sessions = matches!(panel.kind, PanelKind::Picker(true) | PanelKind::Hosts(_));
     let pane = panel.is_context_menu();
     let entries = s.entries();
-    let nested = pane && entries.iter().any(|entry| submenu(&entry.action));
+    let tab_menu = matches!(panel.kind, PanelKind::Window);
+    let nested = pane && !tab_menu && entries.iter().any(|entry| submenu(&entry.action));
     let commands = matches!(panel.kind, PanelKind::Picker(false));
     let moving = matches!(panel.kind, PanelKind::MovePane);
     let host_picker = matches!(panel.kind, PanelKind::SwitchHost | PanelKind::Hosts(_));
@@ -391,7 +392,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             })
             .fold(title, f32::max)
             .ceil()
-            .clamp(200., 260.)
+            .clamp(if tab_menu { 236. } else { 200. }, 260.)
     } else if matches!(panel.kind, PanelKind::ShortcutMenu) {
         280.
     } else if sessions && s.multi_server_enabled() {
@@ -435,7 +436,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         },
         top,
     ));
-    let follows_row = terminals || matches!(panel.kind, PanelKind::SlotTarget(_));
+    let follows_row = terminals || tab_menu || matches!(panel.kind, PanelKind::SlotTarget(_));
     let selected = if follows_row {
         s.highlighted_row(&entries)
     } else {
@@ -550,7 +551,15 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     // rows are matches, not a menu.
     let mut section = None;
     let grouped = s.query().is_empty();
-    for (i, entry) in entries.iter().enumerate() {
+    // A run of snooze choices shares a single block on screen, while
+    // each time remains a distinct menu item for the keyboard.
+    let mut index = 0;
+    for group in
+        entries.chunk_by(|a, b| tab_menu && a.snooze_time().is_some() && b.snooze_time().is_some())
+    {
+        let i = index;
+        index += group.len();
+        let entry = &group[0];
         if i == 1 && matches!(panel.kind, PanelKind::Directory(_)) {
             list = list.child(hairline().key("typed-path-rule"));
             y += 2.;
@@ -632,6 +641,14 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 y += SEPARATOR + 1.;
             }
             section = Some(entry.section);
+        }
+        if group.len() > 1 {
+            list = list.child(super::snooze::quick_times(group, i, selected));
+            let bottom = y + super::snooze::QUICK_HEIGHT + 1.;
+            spans.push((y, bottom, Hidden::Other));
+            y = bottom;
+            list_rows += 1;
+            continue;
         }
         let action = entry.action.clone();
         let enabled = entry.enabled;
@@ -742,7 +759,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 Intent::SwitchHost(i) | Intent::CreateOn(i, _) if host_picker => Some(i),
                 _ => None,
             };
-            let cascade = submenu(&entry.action);
+            let cascade = !tab_menu && submenu(&entry.action);
             let mut r = list_row(
                 Row {
                     key: panel.entry_key(i, entry.id.as_deref()),

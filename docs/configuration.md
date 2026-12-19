@@ -371,14 +371,17 @@ them. The current tab stays visible.
 A brief gap between jobs keeps a terminal in Running for two seconds.
 The icon on the right identifies the machine. Hover for its name. In Running,
 the list hides a program's leading dot spinner so the title stays still.
-A tab's menu moves it to the machine's background session and back, and
-**Highlight in the sidebar** in its rename form marks its row. **Find a terminal**
+Use **Commands → Move to Background** to move the current tab to the
+machine’s background session. **Move back** brings it out again.
+**Highlight in the sidebar** in the rename form marks the tab’s row. **Find a terminal**
 (`session.switch`, Ctrl K or Cmd K) matches a terminal's
 name, machine or message, and from two characters on also the lines its terminal
 shows.
 
-In **By state** or **Focus**, hover over a ready tab and click the clock.
-Choose 1, 2, 4 or 8 hours, tomorrow at 09:00 local time, a day or a week.
+In **By state** or **Focus**, right-click a ready tab and choose **1h**,
+**2h**, **4h**, **8h** or **Tomorrow 09:00** (local time). For a day, a
+week or **Until new activity**, hover over the tab and click its clock.
+**Commands → Snooze tab…** opens the full list for the current tab.
 The timer survives a restart. **Until new activity** brings the tab back when
 Rex reports work or a new result. Plain terminal output leaves it snoozed.
 A question, error or unseen bell from the tab or one of its helpers ends
@@ -389,7 +392,7 @@ when the tab will wake. Click **Wake now** to bring it back without switching
 tabs. If you fold the section, you can still find the tab with **Find a
 terminal** in **By state** or the filter in **Focus**.
 
-The tab menu and **Commands** also offer **Snooze tab…** and **Wake now**.
+The tab menu and **Commands** also offer **Wake now**.
 Snoozing leaves the tab open and keeps your notification settings.
 
 Click a server icon at the bottom of By state to browse that server's projects

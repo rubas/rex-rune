@@ -13,13 +13,13 @@ use rex_rune::{
     connection::activity::{ProgramState, TerminalProgress},
     settings::{MarkedTab, SnoozedTab},
 };
-use rune::{Cursor, El, Tx, el, row, text};
+use rune::{Cursor, El, Tx, col, el, row, text};
 use std::{
     borrow::Cow,
     time::{Duration, SystemTime},
 };
 
-const WAKE_NOW: &str = "Wake now";
+pub(super) const WAKE_NOW: &str = "Wake now";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
@@ -59,32 +59,88 @@ fn wake_time(now: SystemTime, end: SystemTime, zone: &TimeZone) -> Result<String
     Ok(wake.strftime(format).to_string())
 }
 
+impl Entry {
+    pub(super) fn snooze_time(&self) -> Option<When> {
+        match self.action {
+            Intent::Window(_, TabAction::Snooze(when)) => Some(when),
+            _ => None,
+        }
+    }
+}
+
+// The tab menu and the clock offer the same timers, with shorter labels
+// where the hours sit side by side.
+pub(super) const QUICK: [(&str, &str, When); 5] = [
+    ("1h", "For 1 hour", When::Hours(1)),
+    ("2h", "For 2 hours", When::Hours(2)),
+    ("4h", "For 4 hours", When::Hours(4)),
+    ("8h", "For 8 hours", When::Hours(8)),
+    ("Tomorrow 09:00", "Tomorrow 09:00", When::Tomorrow),
+];
+
+pub(super) const QUICK_HEIGHT: f32 = 90.;
+
+pub(super) fn quick_times(entries: &[Entry], start: usize, selected: Option<usize>) -> El {
+    let (fill, outline) = selection(false);
+    let mut hours = row().w_full().gap(4.).h(30.);
+    let mut block = col().w_full().px(9.).h(QUICK_HEIGHT).gap(4.).child(
+        row()
+            .h(22.)
+            .center_y()
+            .child(text("Snooze").font(ui(13.)).color(rgb(ink()))),
+    );
+    for (offset, entry) in entries.iter().enumerate() {
+        let index = start + offset;
+        let highlighted = selected == Some(index);
+        let action = entry.action.clone();
+        let label = entry.label.clone();
+        let button = row()
+            .key(format!("entry:{label}"))
+            .role("menuitem")
+            .label(format!("Snooze {label}"))
+            .focus_selected(highlighted)
+            .h(30.)
+            .center()
+            .radius(7.)
+            .continuous_corners()
+            .fill(if highlighted { fill } else { tint(0.055) })
+            .border(1., if highlighted { outline } else { tint(0.07) })
+            .cursor(Cursor::Pointer)
+            .preserve_focus_on_press(true)
+            .tab_index(-1)
+            .on_hover(move |s: &mut Workspace| s.select_row(index))
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| s.perform(action.clone(), tx))
+            .child(text(label).font(medium(12.)).color(rgb(ink())));
+        if entry.snooze_time() == Some(When::Tomorrow) {
+            block = block.child(hours).child(button.w_full());
+            break;
+        }
+        hours = hours.child(button.w(0.).grow(1.));
+    }
+    block
+}
+
 pub fn entries(target: &TabTarget) -> Vec<Entry> {
-    [
-        ("Until new activity", When::Activity),
-        ("For 1 hour", When::Hours(1)),
-        ("For 2 hours", When::Hours(2)),
-        ("For 4 hours", When::Hours(4)),
-        ("For 8 hours", When::Hours(8)),
-        ("Tomorrow 09:00", When::Tomorrow),
-        ("For 1 day", When::Hours(24)),
-        ("For 1 week", When::Hours(168)),
-    ]
-    .into_iter()
-    .map(|(label, when)| {
-        Entry::new(
-            label,
-            "",
-            "",
-            Intent::Window(target.clone(), TabAction::Snooze(when)),
-        )
-        .in_section(match when {
-            When::Activity => 0,
-            When::Hours(24 | 168) => 2,
-            _ => 1,
+    std::iter::once(("Until new activity", When::Activity))
+        .chain(QUICK.map(|(_, label, when)| (label, when)))
+        .chain([
+            ("For 1 day", When::Hours(24)),
+            ("For 1 week", When::Hours(168)),
+        ])
+        .map(|(label, when)| {
+            Entry::new(
+                label,
+                "",
+                "",
+                Intent::Window(target.clone(), TabAction::Snooze(when)),
+            )
+            .in_section(match when {
+                When::Activity => 0,
+                When::Hours(24 | 168) => 2,
+                _ => 1,
+            })
         })
-    })
-    .collect()
+        .collect()
 }
 
 fn button(host: usize, session: &str, window: &str, label: &'static str, action: TabAction) -> El {
@@ -195,7 +251,7 @@ impl Workspace {
         })
     }
 
-    fn snooze_blocked(&self, target: &TabTarget) -> Option<&'static str> {
+    pub(super) fn snooze_blocked(&self, target: &TabTarget) -> Option<&'static str> {
         if !self.by_state() && !self.focus_rail_active() {
             return Some("Only in By state or Focus");
         }
@@ -270,8 +326,7 @@ impl Workspace {
         panel.target = None;
         panel.tab = Some(target);
         panel.anchor = anchor;
-        // A quick second click should always hit the same time, whether the
-        // choices opened from the clock or replaced a taller tab menu.
+        // Keep the first click on the time shown as the clock opens.
         tx.instant();
     }
 

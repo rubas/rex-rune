@@ -329,18 +329,9 @@ fn a_snoozed_pin_stays_searchable_and_returns_to_its_place() {
     secondary_click(&mut rt, &row);
     settle(&mut rt);
     assert!(has(&rt, "tab-target:rail"));
-    let choose = |rt: &mut Runtime<Workspace>, label: &str| {
-        let i = rt
-            .state
-            .entries()
-            .iter()
-            .position(|e| e.enabled && e.label == label)
-            .unwrap();
-        click(rt, &format!("entry:{i}"));
-        settle(rt);
-    };
-    choose(&mut rt, "Snooze tab…");
-    choose(&mut rt, "Until new activity");
+    click(&mut rt, "entry:2h");
+    settle(&mut rt);
+    assert!(rt.state.panel.is_none());
     assert!(has(&rt, &row));
     let heading = "focus-section-heading:snoozed";
     let bottom = |key: &str| {

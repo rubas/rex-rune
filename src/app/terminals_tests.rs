@@ -2052,12 +2052,11 @@ fn server_icons_stay_centred_below_the_scrolling_rows() {
     assert!(y + h <= footer[1]);
 }
 
-fn entry_labels(ws: &Workspace, host: usize, session: &str, window: &str) -> Vec<(String, bool)> {
-    let target = ws.tab_target(host, session, window).unwrap();
-    ws.tab_entries(&target)
+fn background_command(ws: &Workspace) -> Option<(String, bool)> {
+    ws.commands()
         .into_iter()
-        .map(|e| (e.label.to_string(), e.enabled))
-        .collect()
+        .find(|cmd| cmd.id == "tab.background")
+        .map(|c| (c.entry.label, c.entry.enabled))
 }
 
 fn transfers(rx: &flume::Receiver<HostCommand>) -> Vec<HostCommand> {
@@ -2072,18 +2071,17 @@ fn transfers(rx: &flume::Receiver<HostCommand>) -> Vec<HostCommand> {
 }
 
 #[test]
-fn a_tab_moves_to_background_and_back_by_its_menu() {
+fn a_tab_moves_to_background_and_back_through_commands() {
     let (mut ws, rx, _base) = with_background();
     for machine in &mut ws.hosts {
         machine.model.protocol.api_revision = Some(22);
         machine.model.connection_epoch = 7;
     }
     let mut tx = rune::Tx::default();
-    // Beside the moves within its session.
-    let labels = entry_labels(&ws, 0, "s", &window_id("s", 1));
-    let place = labels.iter().position(|(l, _)| l == "Move to Background");
-    assert_eq!(place, Some(5), "{labels:?}");
-    assert!(labels[5].1);
+    assert_eq!(
+        background_command(&ws),
+        Some(("Move to Background".into(), true))
+    );
     // From a host with a background session and from one without: its worker finds the
     // session, or makes one (`layout_drop_tests.rs`).
     for (h, rx) in rx.iter().enumerate() {
@@ -2108,9 +2106,8 @@ fn a_tab_moves_to_background_and_back_by_its_menu() {
     }
     // In Background, Move back takes it to the session last in front on its host, else to
     // the host's first other session.
-    let labels = entry_labels(&ws, 0, "third", &window_id("third", 1));
-    assert!(labels.contains(&("Move back".into(), true)), "{labels:?}");
-    assert!(!labels.iter().any(|(l, _)| l == "Move to Background"));
+    ws.hosts[0].model.selected = Some("third".into());
+    assert_eq!(background_command(&ws), Some(("Move back".into(), true)));
     let back = |ws: &mut Workspace, tx: &mut rune::Tx| {
         let target = ws.tab_target(0, "third", &window_id("third", 1)).unwrap();
         ws.tab_action(target, TabAction::MoveBack, tx);
@@ -2136,18 +2133,15 @@ fn a_tab_moves_to_background_and_back_by_its_menu() {
     );
     // Below the transfer's API revision, both wait.
     ws.hosts[0].model.protocol.api_revision = Some(21);
-    let labels = entry_labels(&ws, 0, "s", &window_id("s", 1));
-    assert!(labels.contains(&("Move to Background".into(), false)));
-    // Top and Sidebar keep their menus.
+    assert_eq!(background_command(&ws), Some(("Move back".into(), false)));
+    ws.hosts[0].model.selected = Some("s".into());
+    assert_eq!(
+        background_command(&ws),
+        Some(("Move to Background".into(), false))
+    );
     for position in [TabPosition::Sidebar, TabPosition::Top] {
         ws.set_tab_position(position);
-        let labels = entry_labels(&ws, 0, "third", &window_id("third", 1));
-        assert!(
-            !labels
-                .iter()
-                .any(|(l, _)| l == "Move back" || l == "Move to Background"),
-            "{position:?}: {labels:?}"
-        );
+        assert_eq!(background_command(&ws), None, "{position:?}");
     }
     std::fs::remove_file(&ws.settings_path).ok();
 }

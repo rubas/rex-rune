@@ -2263,12 +2263,7 @@ impl Workspace {
             | Intent::NewWorkspaceFromView
             | Intent::AddToWorkspace(..)
             | Intent::AddToWorkspaceMenu(_)
-            | Intent::Window(
-                _,
-                super::tabs::TabAction::Pin
-                | super::tabs::TabAction::OpenInSplitRight
-                | super::tabs::TabAction::OpenInSplitDown,
-            ) => true,
+            | Intent::Window(_, super::tabs::TabAction::Pin) => true,
             // By name alone: arguments are checked later, after panels close.
             Intent::ClientAction(name, _) => {
                 super::actions::find(name).is_some_and(|spec| spec.is_experimental())
@@ -3467,10 +3462,12 @@ impl Workspace {
     pub fn navigate_panel(&mut self, delta: isize) {
         let entries = self.entries();
         if (self.session_inspector_open()
-            || self
-                .panel
-                .as_ref()
-                .is_some_and(|p| matches!(p.kind, PanelKind::Terminals | PanelKind::SlotTarget(_))))
+            || self.panel.as_ref().is_some_and(|p| {
+                matches!(
+                    p.kind,
+                    PanelKind::Terminals | PanelKind::SlotTarget(_) | PanelKind::Window
+                )
+            }))
             && let Some((_, id)) = self.panel.as_ref().and_then(|p| p.row.as_ref())
             && !entries.iter().any(|e| e.id.as_deref() == Some(id))
         {

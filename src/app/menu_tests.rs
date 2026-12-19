@@ -126,12 +126,8 @@ fn every_menu_separates_its_groups_and_ends_with_its_destructive_row() {
     press(&mut rt, Key::Escape);
 
     secondary_click(&mut rt, "tab:split");
-    assert_structured(&rt, "tab", "Close tab…");
-    assert_eq!(label_color(&mut rt, "Close tab…"), rgb(danger_on_popover()));
-    assert_eq!(
-        label_color(&mut rt, "Close other tabs…"),
-        rgb(danger_on_popover())
-    );
+    assert_structured(&rt, "tab", "Close…");
+    assert_eq!(label_color(&mut rt, "Close…"), rgb(danger_on_popover()));
     press(&mut rt, Key::Escape);
 
     secondary_click(&mut rt, "session:0:next");

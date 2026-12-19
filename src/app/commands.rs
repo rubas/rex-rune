@@ -682,14 +682,6 @@ impl Workspace {
                 "Rename tab…",
                 Intent::RenameWindow(id.clone()),
             ));
-            if self.multi_server_enabled() {
-                rows.push(Command::action(
-                    "tab.pin",
-                    G,
-                    "Pin or unpin tab",
-                    super::pinned_tabs::PIN,
-                ));
-            }
         }
         rows.extend(self.shown_pins().iter().enumerate().map(|(i, pin)| {
             let n = i + 1;
@@ -787,6 +779,33 @@ impl Workspace {
             );
         }
         if let Some(target) = self.active_tab() {
+            if self.by_state() {
+                rows.push(Command::row(
+                    "tab.background",
+                    G,
+                    self.background_action(&target),
+                ));
+            }
+            if self.multi_server_enabled() {
+                use super::tabs::TabAction;
+                rows.push(Command::new(
+                    "tab.pin",
+                    G,
+                    self.pin_label(&target),
+                    Intent::Window(target.clone(), TabAction::Pin),
+                ));
+                if let Some(visit) = self.current_visit() {
+                    rows.push(
+                        Command::new(
+                            "tab.workspace",
+                            G,
+                            "Add tab to workspace…",
+                            Intent::AddToWorkspaceMenu(visit),
+                        )
+                        .enabled(in_session),
+                    );
+                }
+            }
             let (label, action, reason) = self.snooze_option(&target);
             rows.push(
                 Command::new("tab.snooze", G, label, Intent::Window(target, action))
