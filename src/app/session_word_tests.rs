@@ -141,7 +141,7 @@ fn muted_tabs_and_the_activity_switch_keep_the_row_quiet() {
     report(&mut ws, "build", ProgramState::Error, None);
     assert_eq!(word(&ws).unwrap().0, "Needs input");
     // A muted tab says nothing; the next most pressing one does.
-    ws.settings.muted_tabs.push(rex_rune::settings::MutedTab {
+    ws.settings.muted_tabs.push(rex_rune::settings::MarkedTab {
         endpoint: ws.settings.hosts[0].endpoint.clone(),
         session: "other".into(),
         window: "agent".into(),
@@ -350,7 +350,7 @@ fn the_switcher_says_the_same_word_for_sessions_out_of_sight() {
     assert!(row.detail.ends_with("Session"), "{}", row.detail);
     // What silences the sidebar word silences this one.
     ws.picker(true);
-    ws.settings.muted_tabs.push(rex_rune::settings::MutedTab {
+    ws.settings.muted_tabs.push(rex_rune::settings::MarkedTab {
         endpoint: ws.settings.hosts[0].endpoint.clone(),
         session: "other".into(),
         window: "agent".into(),

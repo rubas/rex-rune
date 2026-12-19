@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::pixels::Pixels;
 
-#[test]
-fn gpu_pages_interleave_with_video_and_retained_springs() {
+#[cfg(feature = "media")] #[test]
+fn gpu_pages_interleave_with_video() {
     use crate::native_surface::{ByteFrame, ColorInfo, Format, NativeSurface, SurfaceFit};
     use crate::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
     use crate::{Cx, El, Env, Runtime, el};
@@ -31,9 +31,7 @@ fn gpu_pages_interleave_with_video_and_retained_springs() {
     rt.frame(0.0);
     assert_eq!(rt.images.pages.len(), 2);
     let Some(gpu) = Gpu::test_headless() else { return };
-    let zero = crate::gpu::springs::Track::constant(0.0);
-    let node = crate::gpu::springs::Node { x: zero, y: zero, opacity: crate::gpu::springs::Track::constant(1.0) };
-    let mut renderer = Renderer::with_springs(&gpu.device, OFFSCREEN_FORMAT, &[node], &vec![0; rt.instances.len()]);
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (8, 8));
     renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
     renderer.prepare_surfaces(&gpu.device, &gpu.queue, &rt.surfaces, (8, 8));
@@ -71,7 +69,7 @@ fn gpu_emoji_in_text_draws_in_colour() {
     let mut enc = gpu.device.create_command_encoder(&Default::default());
     renderer.draw(&mut enc, &target.view, [0.0, 0.0, 0.0, 1.0]);
     target.copy(&mut enc);
-    gpu.queue.submit([enc.finish()]);
+    renderer.submit(&gpu.queue, enc);
     let out = target.read(&gpu.device);
     if let Some(path) = std::env::var_os("RUNE_EMOJI_PNG") {
         crate::render::write_png(std::path::Path::new(&path), w, h, &out).unwrap();
@@ -109,7 +107,7 @@ fn an_image_over_its_fill_fades_into_a_soft_edge_like_a_flat_fill() {
     let mut enc = gpu.device.create_command_encoder(&Default::default());
     renderer.draw(&mut enc, &target.view, [0.0, 0.0, 0.0, 1.0]);
     target.copy(&mut enc);
-    gpu.queue.submit([enc.finish()]);
+    renderer.submit(&gpu.queue, enc);
     let out = target.read(&gpu.device);
     let px = |x: usize, y: usize| out[(y * 100 + x) * 4];
     let (image, flat): (Vec<u8>, Vec<u8>) = (0..24).map(|y| (px(20, y), px(70, y))).unzip();
@@ -149,7 +147,7 @@ fn gpu_static_mips_alpha_clip_and_page_order_match_pixels() {
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         renderer.draw(&mut enc, &target.view, [0.0, 0.0, 1.0, 1.0]);
         target.copy(&mut enc);
-        gpu.queue.submit([enc.finish()]);
+        renderer.submit(&gpu.queue, enc);
         target.read(&gpu.device)
     };
     let pixel = |out: &[u8], x: usize, y: usize| <[u8; 4]>::try_from(&out[(y * 8 + x) * 4..(y * 8 + x + 1) * 4]).unwrap();
@@ -210,7 +208,7 @@ fn gpu_draws_pixels_texel_for_texel_and_follows_new_frames() {
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         renderer.draw(&mut enc, &target.view, [0.0, 0.0, 0.0, 1.0]);
         target.copy(&mut enc);
-        gpu.queue.submit([enc.finish()]);
+        renderer.submit(&gpu.queue, enc);
         target.read(&gpu.device)
     };
     let out = draw(&mut rt);
@@ -251,11 +249,11 @@ fn gpu_shared_page_eviction_rest_shrink_and_reupload_draw_exact_pixels() {
     assert_eq!(images.pages.len(), 1);
     assert_eq!(renderer.images.len(), 1);
 
-    // rest() evicts dropped/unshown slots and shrinks page 0 from 1024x1024 to 1024x128.
+    // rest() evicts dropped/unshown slots and shrinks page 0 from 1024x1024 to start rows.
     images.rest();
     renderer.upload_images(&gpu.device, &gpu.queue, &mut images);
     let (tex, _) = renderer.images[0].as_ref().expect("page 0 texture stays live");
-    assert_eq!((tex.width(), tex.height()), (1024, 128));
+    assert_eq!((tex.width(), tex.height()), (1024, crate::pixels::IMAGE_PAGE_START_ROWS));
 
     // Returning image re-uploads on this frame alongside the intact persistent image.
     let ret_placed = images.place(&returning, [64.0; 2]).unwrap();
@@ -303,7 +301,7 @@ fn gpu_pixels_fit_letterboxes_and_fill_crops() {
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         renderer.draw(&mut enc, &target.view, [0.0, 0.0, 0.0, 1.0]);
         target.copy(&mut enc);
-        gpu.queue.submit([enc.finish()]);
+        renderer.submit(&gpu.queue, enc);
         target.read(&gpu.device)
     };
     let at = |out: &[u8], x: usize, y: usize| <[u8; 4]>::try_from(&out[(y * 4 + x) * 4..(y * 4 + x + 1) * 4]).unwrap();
@@ -395,7 +393,8 @@ fn gpu_empty_middle_shelf_page_drops_texture_on_upload() {
     assert_eq!(renderer.images.len(), 3);
     assert!(renderer.images.iter().all(Option::is_some), "all three pages have GPU textures");
 
-    // Next frame draws only page 2: page 1 frees its CPU buffer and upload_images drops its GPU texture.
+    // Drop page 1's handles and draw only page 2: page 1 frees its CPU buffer and upload_images drops its GPU texture.
+    drop(p1);
     assert_eq!(images.place(&p2, [64.0; 2]), Some(p2_placed));
     images.end_frame();
     renderer.upload_images(&gpu.device, &gpu.queue, &mut images);
@@ -412,7 +411,7 @@ fn gpu_empty_middle_shelf_page_drops_texture_on_upload() {
     images.end_frame();
     renderer.upload_images(&gpu.device, &gpu.queue, &mut images);
     let (tex, _) = renderer.images[1].as_ref().expect("reused page 1 recreated GPU texture");
-    assert_eq!((tex.width(), tex.height()), (1024, 128));
+    assert_eq!((tex.width(), tex.height()), (1024, crate::pixels::IMAGE_PAGE_START_ROWS));
 
     let inst = Instance {
         rect: [0.0, 0.0, 4.0, 4.0],
@@ -592,8 +591,8 @@ fn gpu_image_filter_nearest_keeps_crisp_blocks_and_mip_zero() {
     assert_eq!(imgs.len(), 2);
     assert_eq!([imgs[0].uv[2], imgs[0].uv[3]], [16.0, 16.0], "Linear uses 16x16 mip");
     assert_eq!([imgs[1].uv[2], imgs[1].uv[3]], [64.0, 64.0], "Nearest requests 64x64 mip 0");
-    assert_eq!(imgs[0].params[2] as u32, sc::IMAGE_FLAG_PREMULTIPLIED);
-    assert_eq!(imgs[1].params[2] as u32, sc::IMAGE_FLAG_PREMULTIPLIED | sc::IMAGE_FLAG_NEAREST);
+    assert_eq!(imgs[0].params[2] as u32, sc::IMAGE_FLAG_PREMULTIPLIED | sc::IMAGE_FLAG_OPAQUE);
+    assert_eq!(imgs[1].params[2] as u32, sc::IMAGE_FLAG_PREMULTIPLIED | sc::IMAGE_FLAG_OPAQUE | sc::IMAGE_FLAG_NEAREST);
     assert!(rt.images.has_slot(big.pixels(), 0));
     assert!(rt.images.has_slot(big.pixels(), 2));
 }

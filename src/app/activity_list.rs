@@ -1,15 +1,16 @@
 //! A read-only index of already-known tab activity. No queries or subscriptions.
 use super::{
-    activity::{TabActivity, blocked_word, tab_activity},
+    activity::{TabActivity, blocked_word, tab_activity, tab_facts},
     notify::NoteTarget,
     panel::{Entry, Intent, PanelKind},
     program_icons::ProgramIcon,
+    terminals::{RUNNING_HOLD, running},
     theme::{accent, danger, muted, warning},
     workspace::Workspace,
 };
 use rex_rune::connection::{
     HostModel,
-    activity::{ProgramState, time::Age},
+    activity::{ProgramState, TerminalProgress, time::Age},
 };
 use rex_rune::settings::ActivityView;
 use rune::Tx;
@@ -30,6 +31,10 @@ pub struct TabTime {
     epoch: u64,
     state: ProgramState,
     age: Option<Age>,
+    /// Its programs ran ([`running`]) when last seen.
+    running: bool,
+    /// When its programs stopped running, until they run again.
+    stopped: Option<Instant>,
 }
 
 pub struct Elapsed {
@@ -37,22 +42,31 @@ pub struct Elapsed {
     pub label: String,
 }
 
+/// An age as a row's corner shows it: `now`, `4m`, `2h`, `3d`.
+pub(super) fn short_elapsed(age: Age, now: Instant) -> String {
+    let seconds = age.elapsed(now).as_secs();
+    match seconds {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    }
+}
+
 pub(super) fn elapsed(age: Age, state: ProgramState, now: Instant) -> Elapsed {
     let seconds = age.elapsed(now).as_secs();
-    let (short, long) = if seconds < 60 {
-        ("now".into(), "less than a minute".into())
+    let short = short_elapsed(age, now);
+    let long = if seconds < 60 {
+        "less than a minute".into()
     } else {
-        let (n, unit, suffix) = if seconds < 3600 {
-            (seconds / 60, "minute", "m")
+        let (n, unit) = if seconds < 3600 {
+            (seconds / 60, "minute")
         } else if seconds < 86400 {
-            (seconds / 3600, "hour", "h")
+            (seconds / 3600, "hour")
         } else {
-            (seconds / 86400, "day", "d")
+            (seconds / 86400, "day")
         };
-        (
-            format!("{n}{suffix}"),
-            format!("{n} {unit}{}", if n == 1 { "" } else { "s" }),
-        )
+        format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
     };
     let state = match state {
         ProgramState::Blocked => "waiting",
@@ -81,23 +95,16 @@ pub(super) fn elapsed(age: Age, state: ProgramState, now: Instant) -> Elapsed {
 /// change choose a new age.
 fn tab_age(
     model: &HostModel,
-    session: &str,
-    id: &str,
+    window: &rexrs::api::session::Window,
     state: ProgramState,
     now: Instant,
 ) -> Option<Age> {
-    let window = model
-        .views
-        .get(session)?
-        .windows
-        .iter()
-        .find(|w| w.window_id.as_deref() == Some(id))?;
     window
         .layers
         .iter()
         .flat_map(|l| &l.blocks)
         .filter_map(|b| model.activity.get(b.block_id.as_deref()?))
-        .flat_map(|r| r.values())
+        .flat_map(rex_rune::connection::activity::statuses)
         .filter(|r| r.state == state)
         .map(|r| r.age)
         .collect::<Option<Vec<_>>>()?
@@ -115,13 +122,15 @@ impl Workspace {
         let model = &host.model;
         let mut next = Vec::new();
         if model.connected {
-            for (session, view) in &model.views {
+            for view in model.views.values() {
                 for window in &view.windows {
                     let Some(window_id) = window.window_id.as_deref() else {
                         continue;
                     };
-                    let state = tab_activity(model, window).state;
-                    let candidate = tab_age(model, session, window_id, state, now);
+                    let activity = tab_activity(model, window);
+                    let state = activity.state;
+                    let running = running(&activity);
+                    let candidate = tab_age(model, window, state, now);
                     let key = (id, window_id.to_owned());
                     let previous = self
                         .activity_times
@@ -145,12 +154,28 @@ impl Workspace {
                         Some(_) => candidate.map(|a| if a.reported { a } else { Age::live(now) }),
                         None => candidate,
                     };
+                    // The hold covers only the moment right after running: a pause, a question,
+                    // trouble or a bell out of sight shows at once, and ends it.
+                    let elsewhere = matches!(state, ProgramState::Blocked | ProgramState::Error)
+                        || matches!(
+                            activity.progress,
+                            Some(TerminalProgress::Paused(_) | TerminalProgress::Error(_))
+                        )
+                        || self.unseen_bells.contains(&key);
+                    let stopped = match previous {
+                        _ if running || elsewhere => None,
+                        Some(p) if p.running => Some(now),
+                        Some(p) => p.stopped,
+                        None => None,
+                    };
                     next.push((
                         key,
                         TabTime {
                             epoch: model.activity_epoch,
                             state,
                             age,
+                            running,
+                            stopped,
                         },
                     ));
                 }
@@ -176,27 +201,90 @@ impl Workspace {
             .get(&(host.id, window.to_owned()))
             .filter(|t| t.epoch == host.model.activity_epoch && t.state == state)
             .map(|t| t.age)
-            .unwrap_or_else(|| tab_age(&host.model, session, window, state, now))
+            .unwrap_or_else(|| {
+                let tab = host.model.window_in(session, Some(window))?;
+                tab_age(&host.model, tab, state, now)
+            })
     }
 
-    /// Returns a redraw and its next wake delay. No activity tracking, selection reveal,
-    /// host command or scroll command belongs on this path.
+    /// Whether tab `window` stopped running less than [`RUNNING_HOLD`] ago, so the list by
+    /// state keeps it in Running a moment longer.
+    pub(super) fn running_held(&self, index: usize, window: &str, now: Instant) -> bool {
+        let host = &self.hosts[index];
+        self.activity_times
+            .get(&(host.id, window.to_owned()))
+            .filter(|t| t.epoch == host.model.activity_epoch)
+            .and_then(|t| t.stopped)
+            .is_some_and(|stopped| now < stopped + RUNNING_HOLD)
+    }
+
+    /// While the list by state shows: a redraw when a terminal's moment in Running ends. Its
+    /// rows show no ages; the find field's do, and redraw with the Activity list's. Returns a
+    /// redraw and the delay to the next one.
+    pub(super) fn poll_terminal_list(&mut self, now: Instant) -> (bool, Option<Duration>) {
+        if !self.by_state() && !self.focus_rail_active() {
+            self.running_hold_ends = None;
+            return (false, None);
+        }
+        let held = self.running_hold_ends.is_some_and(|end| end <= now);
+        if held {
+            // A terminal left Running with no host event to say so: an open find field keeps
+            // the keyboard's row, as it does when a host wakes.
+            self.restore_row_selection();
+        }
+        self.running_hold_ends = self
+            .activity_times
+            .values()
+            .filter_map(|t| Some(t.stopped? + RUNNING_HOLD))
+            .filter(|end| *end > now)
+            .min();
+        let next = self.running_hold_ends.map(|end| end - now);
+        (held, next)
+    }
+
+    /// The minute redraw of the ages in the Activity list and in the list of terminals the
+    /// find field opens. Returns a redraw and its next wake delay. No activity tracking,
+    /// selection reveal, host command or scroll command belongs on this path.
     pub(super) fn refresh_activity_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
-        let Some(panel) = self
+        let tick = |slot: &mut Option<Instant>| {
+            let deadline = slot.get_or_insert(now + Duration::from_secs(60));
+            let changed = now >= *deadline;
+            if changed {
+                *deadline = now + Duration::from_secs(60);
+            }
+            (changed, deadline.saturating_duration_since(now))
+        };
+        let panel_tick = self
             .panel
             .as_mut()
-            .filter(|p| matches!(p.kind, PanelKind::Activity))
-        else {
-            return (false, None);
+            .filter(|p| matches!(p.kind, PanelKind::Activity | PanelKind::Terminals))
+            .map(|panel| tick(&mut panel.activity_refresh));
+        // Wake labels follow local time zone changes and count down in minutes
+        // when the system can't identify its zone.
+        let rail_tick = if self.focus_rail_active()
+            || (self.by_state() && self.settings.snoozed_tabs.iter().any(|s| s.until.is_some()))
+        {
+            Some(tick(&mut self.focus_rail_refresh))
+        } else {
+            self.focus_rail_refresh = None;
+            None
         };
-        let deadline = panel
-            .activity_refresh
-            .get_or_insert(now + Duration::from_secs(60));
-        let changed = now >= *deadline;
-        if changed {
-            *deadline = now + Duration::from_secs(60);
-        }
-        (changed, Some(deadline.saturating_duration_since(now)))
+        let overlay_tick = if self.panel.is_none()
+            && let Some(overlay) = self.overlay.as_mut()
+        {
+            Some(tick(&mut overlay.activity_refresh))
+        } else {
+            None
+        };
+        [panel_tick, rail_tick, overlay_tick]
+            .into_iter()
+            .flatten()
+            .fold((false, None), |(changed, min_delay), (c, d)| {
+                (
+                    changed || c,
+                    Some(min_delay.map_or(d, |cur: Duration| cur.min(d))),
+                )
+            })
     }
 
     pub fn show_activity(&mut self) {
@@ -215,6 +303,12 @@ impl Workspace {
         let selected = self.activity_selection();
         self.settings.activity_view = view;
         self.restore_activity_selection(selected);
+        // Regrouping changes row heights even when the same tab keeps its index.
+        if let Some(panel) = &mut self.panel
+            && matches!(panel.kind, PanelKind::Activity)
+        {
+            panel.reveal = true;
+        }
         self.save();
     }
 
@@ -279,6 +373,11 @@ impl Workspace {
                         .flat_map(move |view| {
                             view.windows.iter().filter_map(move |window| {
                                 let id = window.window_id.as_deref()?;
+                                if self.by_state()
+                                    && tab_facts(&host.model, window).opener.is_some()
+                                {
+                                    return None;
+                                }
                                 (!self.tab_muted(index, id)).then(|| {
                                     (
                                         index,
@@ -340,6 +439,7 @@ impl Workspace {
                     .entry((index, order))
                     .and_modify(|best: &mut u8| *best = (*best).min(rank))
                     .or_insert(rank);
+                entry.group_icon = Some(self.host_icon(index));
                 entry.group = place.clone();
                 entry.group_name = Some(place.clone());
                 entry.group_key = Some(format!("activity:{index}:{session}"));

@@ -14,6 +14,14 @@ pub(crate) enum FocusAsk {
     Return,
 }
 
+/// Deferred operation on the runtime's saved pre-menubar focus target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuReturnFocusOp {
+    Save,
+    Restore,
+    Clear,
+}
+
 /// A change to the text selection a handler asked for, carried out after its commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SelectRequest {
@@ -38,7 +46,14 @@ impl Tx {
     /// `ring` (`:focus-visible`). A text field focused through its model (`TextEdit::focused`)
     /// in the same change wins over it. Nothing happens when no such element shows.
     pub fn focus(&mut self, key: impl Into<String>, ring: bool) {
-        self.cold_mut().focus_to = Some((key.into(), ring, FocusAsk::Focus));
+        self.cold_mut().focus_to = Some((None, key.into(), ring, FocusAsk::Focus));
+    }
+
+    /// [`Tx::focus`] scoped to elements inside an ancestor keyed `scope` (matching
+    /// [`Tx::scroll_into_view_in`]), so repeated controls sharing a local key (such as a drag
+    /// handle keyed `"grip"` inside each row of a list) never collide across rows.
+    pub fn focus_in(&mut self, scope: impl Into<String>, key: impl Into<String>, ring: bool) {
+        self.cold_mut().focus_to = Some((Some(scope.into()), key.into(), ring, FocusAsk::Focus));
     }
 
     /// [`Tx::focus`] for an element that may not be shown yet: content still loading, a card that
@@ -48,7 +63,13 @@ impl Tx {
     /// the prompt). It's dropped when the user presses a key or a pointer button, or when another
     /// focus is asked for.
     pub fn focus_when_shown(&mut self, key: impl Into<String>, ring: bool) {
-        self.cold_mut().focus_to = Some((key.into(), ring, FocusAsk::WhenShown));
+        self.cold_mut().focus_to = Some((None, key.into(), ring, FocusAsk::WhenShown));
+    }
+
+    /// [`Tx::focus_when_shown`] scoped to elements inside an ancestor keyed `scope` (matching
+    /// [`Tx::focus_in`] and [`Tx::scroll_into_view_in`]).
+    pub fn focus_when_shown_in(&mut self, scope: impl Into<String>, key: impl Into<String>, ring: bool) {
+        self.cold_mut().focus_to = Some((Some(scope.into()), key.into(), ring, FocusAsk::WhenShown));
     }
 
     /// [`Tx::focus`] for focus a closing menu or popover hands back to its trigger, as a web
@@ -66,7 +87,7 @@ impl Tx {
         if !self.blur
             && self.cold().and_then(|cold| cold.focus_to.as_ref()).is_none_or(|(.., ask)| *ask == FocusAsk::Return)
         {
-            self.cold_mut().focus_to = Some((key.into(), ring, FocusAsk::Return));
+            self.cold_mut().focus_to = Some((None, key.into(), ring, FocusAsk::Return));
         }
     }
 
@@ -83,6 +104,37 @@ impl Tx {
     /// to its trigger with the ring.
     pub fn focus_visible(&self) -> bool {
         self.focus_visible
+    }
+
+    /// Latches or clears menu access-key underline cues for this window (read during view build
+    /// via `rune::runtime::keyboard_cues_visible`). Does not override Windows'
+    /// `SPI_GETKEYBOARDCUES` setting when always-on.
+    pub fn set_keyboard_cues(&mut self, visible: bool) {
+        self.cold_mut().keyboard_cues = Some(visible);
+    }
+
+    /// Whether menu access-key underline cues were latched via [`Self::set_keyboard_cues`] when
+    /// this event arrived (independent of Windows' `SPI_GETKEYBOARDCUES` always-on preference).
+    pub fn keyboard_cues_latched(&self) -> bool {
+        self.keyboard_cues_latched
+    }
+
+    /// Saves the currently focused element key so a later [`Self::restore_menu_return_focus`] can
+    /// hand focus back when dismissing an Alt/F10-activated menu bar.
+    pub fn save_menu_return_focus(&mut self) {
+        self.cold_mut().menu_return_focus = Some(MenuReturnFocusOp::Save);
+    }
+
+    /// Returns focus to the element saved by [`Self::save_menu_return_focus`] (with a keyboard
+    /// focus ring), or blurs if nothing was focused before or the saved element is gone. Ignored
+    /// when this transaction already issued an explicit [`Self::focus`] or [`Self::blur`].
+    pub fn restore_menu_return_focus(&mut self) {
+        self.cold_mut().menu_return_focus = Some(MenuReturnFocusOp::Restore);
+    }
+
+    /// Discards any saved pre-menubar focus target without moving focus.
+    pub fn clear_menu_return_focus(&mut self) {
+        self.cold_mut().menu_return_focus = Some(MenuReturnFocusOp::Clear);
     }
 
     /// Whether a key brought this change: a key handler, or a control that Return or Space

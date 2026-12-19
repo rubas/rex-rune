@@ -20,8 +20,16 @@ fn sample_args(name: &str) -> Value {
         "pane.move" | "pane.resize" => json!({"direction": "right"}),
         "client.mode.enter" => json!({"name":"resize"}),
         "pane.focus" => json!({"direction": "up"}),
+        crate::app::slots::SWAP_DIRECTION => json!({"direction": "right"}),
+        crate::app::slots::GRID_CAP => json!({"cap": 4}),
         "pane.scroll" => json!({"lines": 3}),
-        "client.tab.goto" => json!({"index": 2}),
+        "client.tab.goto"
+        | "client.terminal.goto"
+        | crate::app::pinned_tabs::GOTO
+        | crate::app::slots::workspaces::GOTO
+        | crate::app::overlay::ANSWER_STACK_JUMP => {
+            json!({"index": 2})
+        }
         "pane.send_key" => json!({"key": "ctrl+c"}),
         _ => Value::Null,
     }
@@ -29,7 +37,7 @@ fn sample_args(name: &str) -> Value {
 
 /// A two-chord sequence no default uses, different for each `index`.
 fn chord(index: usize) -> String {
-    const SECOND: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+    const SECOND: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     format!(
         "ctrl+alt+shift+f{}>{}",
         8 + index / SECOND.len(),
@@ -41,6 +49,7 @@ fn chord(index: usize) -> String {
 /// bound in shortcuts.json to its own sequence.
 fn all_bound() -> Workspace {
     let (mut ws, _host) = tabbed_workspace("split");
+    ws.settings.experimental.multi_server_workspaces = true;
     ws.hosts[0].model.protocol.api_revision = Some(20);
     let (sender, _sent) = flume::unbounded();
     super::pane_verb_tests::framed_terminal(&mut ws, "block:b", &sender, b"$ ");
@@ -400,8 +409,9 @@ fn the_merged_surfaces_draw() {
             .position(|e| e.label == label)
             .unwrap_or_else(|| panic!("no {label}"));
         rt.update(|s, tx| {
-            s.panel.as_mut().unwrap().selected = index;
-            tx.scroll_into_view(format!("entry:{index}"));
+            s.select_row(index);
+            let panel = s.panel.as_ref().unwrap();
+            tx.scroll_into_view(panel.entry_key(index, s.entries()[index].id.as_deref()));
         });
     };
     let done = |rt: Runtime<Workspace>| {
@@ -412,7 +422,7 @@ fn the_merged_surfaces_draw() {
     secondary_click(&mut rt, "tab:split");
     settle(&mut rt);
     camera.snap(&mut rt, "merged-tab-menu");
-    select(&mut rt, "Close tab…");
+    select(&mut rt, "Close…");
     settle(&mut rt);
     camera.snap(&mut rt, "merged-tab-menu-close");
     done(rt);
@@ -466,4 +476,42 @@ fn the_merged_surfaces_draw() {
     settle(&mut rt);
     camera.snap(&mut rt, "merged-settings-about");
     done(rt);
+}
+
+#[test]
+fn overlay_actions_are_local_and_wired_with_next_waiting_preserved() {
+    let (ws, _) = tabbed_workspace("split");
+    for action in [
+        crate::app::overlay::ANSWER_STACK_TOGGLE,
+        crate::app::overlay::ANSWER_STACK_NEXT,
+        crate::app::overlay::ANSWER_STACK_PREV,
+        crate::app::overlay::ANSWER_STACK_JUMP,
+        crate::app::overlay::QUICK_PREVIEW_TOGGLE,
+    ] {
+        let spec = actions::find(action).expect(action);
+        assert!(matches!(spec.remote(), Remote::Never(_)), "{action}");
+        assert!(spec.requires_person(), "{action}");
+    }
+    assert!(
+        actions::find(crate::app::overlay::ANSWER_STACK_TOGGLE)
+            .unwrap()
+            .global()
+    );
+    assert!(actions::find(actions::NEXT_WAITING).is_some());
+    assert!(
+        ws.shortcut_chords(actions::NEXT_WAITING, &Value::Null)
+            .is_empty()
+    );
+    assert!(
+        !ws.shortcut_chords(crate::app::overlay::ANSWER_STACK_TOGGLE, &Value::Null)
+            .is_empty()
+    );
+    assert!(
+        !ws.shortcut_chords(crate::app::overlay::QUICK_PREVIEW_TOGGLE, &Value::Null)
+            .is_empty()
+    );
+    assert!(
+        !ws.shortcut_chords("client.project.open", &Value::Null)
+            .is_empty()
+    );
 }

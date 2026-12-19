@@ -20,6 +20,7 @@ mod find;
 mod floating;
 mod floating_drag;
 mod focus_history;
+mod focus_rail;
 mod font_page;
 mod font_picker;
 mod font_size;
@@ -29,24 +30,32 @@ mod input;
 mod integrations;
 mod keycaps;
 mod keys;
+mod machine_icons;
 mod matching;
 mod navigation;
 mod notify;
+mod overlay;
 mod server_page;
+mod server_tailscale;
+mod snooze;
 mod sounds;
 pub use notify::notify_restart_failure;
 mod host_key;
 mod pair_device;
+mod pane_focus;
 mod pane_header;
 mod pane_moves;
 mod pane_verbs;
 mod panel;
 mod panes;
+mod pinned_tabs;
 pub(crate) mod platform;
 mod popups;
 mod ports;
 mod program_icons;
 mod program_resume;
+mod project_icons;
+mod projects;
 mod prompts;
 mod recorder;
 mod remote;
@@ -58,6 +67,7 @@ mod settings_view;
 mod shared_hosts;
 mod shortcuts_page;
 mod sidebar;
+mod slots;
 mod splits;
 mod sprites;
 mod ssh_agent;
@@ -65,9 +75,13 @@ mod ssh_install;
 mod ssh_setup;
 mod stats;
 mod tab_icons;
+mod tab_rail;
 mod tabs;
 mod term;
+mod terminal_list;
 mod terminal_page;
+mod terminal_rows;
+mod terminal_search;
 mod terminals;
 mod theme;
 mod title_row;
@@ -87,6 +101,28 @@ use theme::*;
 use workspace::Workspace;
 
 const APP_ICON: &[u8] = include_bytes!("../../resources/icons/256x256/apps/dev.shuv.rex-rune.png");
+
+/// The app id windows carry unless `--app-id` names another; the launcher's name and
+/// `StartupWMClass`.
+const APP_ID: &str = "dev.shuv.rex-rune";
+
+/// The app id for this launch: `requested` when a desktop can use it (not empty, no control
+/// characters, at most 255 bytes), else [`APP_ID`], saying why on `log`.
+fn app_id(requested: Option<&str>, log: &mut impl std::io::Write) -> String {
+    match requested {
+        None => APP_ID.into(),
+        Some(id) if !id.is_empty() && id.len() <= 255 && !id.chars().any(char::is_control) => {
+            id.into()
+        }
+        Some(id) => {
+            let _ = writeln!(
+                log,
+                "Ignoring --app-id {id:?}: it must be 1 to 255 bytes with no control characters. Using {APP_ID}."
+            );
+            APP_ID.into()
+        }
+    }
+}
 
 fn resize_band(e: ResizeEdge) -> El {
     let b = 6.;
@@ -118,13 +154,14 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         cx.titlebar_height(platform::chrome::TITLE_ROW * scale);
     }
     let mut body = row().key("body").grow(1.).w_full().min_h(0.);
-    if s.sidebar.is_open() {
+    if s.effective_sidebar_open() {
         body = body
-            .child(sidebar::sidebar(s, cx).pt(toolbar_reveal::top_margin(s)))
+            .child(sidebar::sidebar(s, cx))
             .child(sidebar::sidebar_edge(s));
     }
     // Device pixels per point, so terminal box drawing lands on whole pixels.
-    body = body.child(panes::area(s, cx.env().scale * scale));
+    let mut toasts = dialogs::toasts(s, viewport);
+    body = body.child(panes::area(s, cx.env().scale * scale, &mut toasts));
     let mut root = el()
         .key("root")
         .absolute(0., 0.)
@@ -147,7 +184,9 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             toolbar::toolbar(s)
         }
     };
-    if toolbar_reveal::shows_title_strip(s) {
+    if toolbar_reveal::shows_title_strip(s)
+        && toolbar_reveal::placement(s) == toolbar_reveal::Placement::None
+    {
         root = root.child(title_row::title_strip(s).absolute(0., 0.));
     }
     root = match toolbar_reveal::placement(s) {
@@ -156,15 +195,28 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         // The title strip draws them.
         toolbar_reveal::Placement::None if toolbar_reveal::shows_title_strip(s) => root,
         toolbar_reveal::Placement::None => {
-            root.children(toolbar::floating_status(s).map(toolbar_reveal::sequence_float))
+            root.children(toolbar::floating_status(s).map(|status| {
+                let status = if let Some(stack) = &toasts
+                    && s.settings.notice_position == rex_rune::settings::NoticePosition::TopRight
+                {
+                    status.max_w(stack.status_room())
+                } else {
+                    status
+                };
+                s.rearrange
+                    .measure_status(toolbar_reveal::sequence_float(status))
+            }))
         }
     };
-    if let Some(toasts) = dialogs::toasts(s) {
-        root = root.child(toasts);
+    if let Some(toasts) = toasts {
+        root = root.child(toasts.place(s, viewport));
     }
     let open = match &s.panel {
         Some(panel) if matches!(panel.kind, panel::PanelKind::Fonts(_)) => {
             Some(font_picker::popup(s, viewport))
+        }
+        Some(panel) if matches!(panel.kind, panel::PanelKind::Projects(_)) => {
+            Some(projects::dialog(s, viewport))
         }
         Some(panel) if panel.is_list() => Some(popups::list_popup(s, viewport)),
         Some(panel) if matches!(panel.kind, panel::PanelKind::Downloads) => {
@@ -190,7 +242,9 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         (s.rearrange.bar(scale), None)
     };
     root = root
+        .children(s.rearrange.drop_cue(scale))
         .children(under)
+        .children(overlay::view(s, viewport, cx.env().scale * scale))
         .child(open.unwrap_or_else(popups::overlay))
         .children(over);
     let mut window = el()
@@ -200,7 +254,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .tab_index(-1)
         .focusable(s.option_choice && s.panel.is_none())
         .no_focus_ring()
-        .on_key_preview(input::cancel_rearrange_escape)
+        .on_key_preview(input::cancel_drag_escape)
         // Take terminal keys before Rune's activation and traversal. This also
         // makes clicking the grid focus its keyboard-owning ancestor, not blur it.
         .on_key(|s: &mut Workspace, ev, tx| {
@@ -208,9 +262,10 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         })
         .on_physical_input(input::on_physical_input)
         .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
-        .on_press_tx(|s: &mut Workspace, tx: &mut Tx| {
+        .on_press(|s: &mut Workspace, tx: &mut Tx| {
             if s.panel.is_some()
                 || s.drag.is_some()
+                || s.slot_drag.is_some()
                 || s.layer_drag.is_some()
                 || s.rearrange.gesture.is_some()
             {
@@ -286,7 +341,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
 }
 
 fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
-    let appearance_changed = s.system_appearance(tx);
+    let appearance_changed = s.system_appearance(tx) | s.theme_files_changed(tx);
     let now = std::time::Instant::now();
     s.sync_option_layout();
     if s.option_choice && s.panel.is_none() && tx.focused().is_none() {
@@ -298,6 +353,14 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     }
     let (server_changed, next_server) = s.refresh_server_at(now);
     if let Some(delay) = next_server {
+        tx.wake_after(delay);
+    }
+    let (holds_changed, next_hold) = s.poll_terminal_list(now);
+    if let Some(delay) = next_hold {
+        tx.wake_after(delay);
+    }
+    let (snoozes_changed, next_snooze) = s.expire_snoozes(std::time::SystemTime::now());
+    if let Some(delay) = next_snooze {
         tx.wake_after(delay);
     }
     let remote_changed = s.poll_remote_navigation(now) | s.poll_remote_mutes(now);
@@ -318,12 +381,20 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         || toolbar_changed
         || activity_changed
         || server_changed
+        || holds_changed
+        || snoozes_changed
         || appearance_changed;
+    // After the navigation, whose arrival opens a matching line's find bar.
+    changed |= s.poll_pending_find(now, tx);
+    changed |= s.poll_projects(tx);
     changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);
     if let Some(panel) = &mut s.panel
         && std::mem::take(&mut panel.reveal)
     {
-        tx.scroll_into_view(format!("entry:{}", panel.selected));
+        tx.scroll_into_view(panel.entry_key(
+            panel.selected,
+            panel.row.as_ref().map(|(_, id)| id.as_str()),
+        ));
         changed = true;
     }
     // Reveal the active tab after selection, resize, sidebar and window-button changes, and
@@ -334,19 +405,20 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     let reveal = (
         place,
         s.area[2].round() as i32,
-        s.sidebar.is_open(),
+        s.effective_sidebar_open(),
         s.bar_chips(),
         window_controls::widths(s),
     );
     let again = std::mem::take(&mut s.reveal_tab_again);
     if reveal != s.last_tab || again {
         if let Some(id) = &tab {
-            tx.scroll_into_view(format!("tab:{id}"));
+            tx.scroll_into_view(id.clone());
         }
         s.reveal_tab_again = reveal != s.last_tab;
         s.last_tab = reveal;
         changed = true;
     }
+    changed |= s.reveal_slot_tabs(tx);
     if s.expire_notices() {
         changed = true;
     }
@@ -380,11 +452,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     if s.settings.terminal.local_echo != rex_rune::settings::terminal::LocalEcho::Off {
-        let active = s
-            .window_focused
-            .then(|| s.focused_block())
-            .flatten()
-            .map(|id| s.term_key(&id));
+        let active = s.window_focused.then(|| s.focused_key()).flatten();
         for (key, term) in &mut s.terminals {
             if Some(key) != active.as_ref() || s.panel.is_some() || term.search.is_some() {
                 term.clear_local_echo();
@@ -439,7 +507,8 @@ pub fn run(
     let size = options.startup_size(&settings);
     let (family, fallbacks) = options.fonts(&settings);
     let fonts = fonts::launch(family, fallbacks);
-    rune::set_app_id("dev.shuv.rex-rune");
+    // Before any window exists: Rune keeps the first id it is given.
+    rune::set_app_id(app_id(options.app_id.as_deref(), &mut std::io::stderr()));
     if let Err(error) = rune::set_app_icon(APP_ICON) {
         eprintln!("Could not load the Rex window icon: {error}");
     }
@@ -490,11 +559,13 @@ pub fn run(
         })
         .args(rune_args)
         .chrome(platform::chrome::FRAME)
-        .window_options(rune::WindowOptions {
-            borderless: platform::chrome::OWN_FRAME,
-            min_size: Some((640., 480.)),
-            ..Default::default()
-        })
+        .window_options(
+            rune::WindowOptions::default()
+                .borderless(platform::chrome::OWN_FRAME)
+                .min_size((640., 480.)),
+        )
+        .on_quit(|s, _| s.save_project_draft())
+        .on_modifiers(terminal_list::modifiers)
         .on_ime(input::on_ime)
         .srgb_blend(true);
     if let Some(titlebar) = platform::chrome::TITLEBAR {

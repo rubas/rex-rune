@@ -12,7 +12,7 @@
 use super::{
     actions::{self, Kind},
     commands::Run,
-    keycaps::{Chords, keycaps, spell},
+    keycaps::{Chords, spell},
     panel::Intent,
     recorder::{self, Recorder},
     settings_kit::{
@@ -219,7 +219,7 @@ fn argument_words(args: &Value) -> String {
 }
 
 /// Presentation metadata from the existing schema, not another action registry.
-fn argument(spec: &actions::Spec) -> Option<(String, Vec<String>)> {
+fn argument(spec: &actions::Spec) -> Option<(String, Vec<Value>)> {
     let schema = spec.schema()?;
     let name = schema["required"][0]
         .as_str()
@@ -234,7 +234,8 @@ fn argument(spec: &actions::Spec) -> Option<(String, Vec<String>)> {
         .map(|values| {
             values
                 .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
+                .filter(|v| v.is_string() || v.is_i64() || v.is_u64())
+                .cloned()
                 .collect()
         })
         .unwrap_or_default();
@@ -747,6 +748,15 @@ impl Workspace {
     /// Every row of Settings → Shortcuts for the host on screen.
     pub fn shortcut_rows(&self) -> Vec<Row> {
         let mut rows = self.keymap_rows();
+        if !self.multi_server_enabled() {
+            // A key someone bound still shows, so it can be found and removed.
+            rows.retain(|row| {
+                row.held
+                    .iter()
+                    .any(|held| held.binding.source.as_deref() != Some("linux"))
+                    || !actions::find(&row.action).is_some_and(|spec| spec.is_experimental())
+            });
+        }
         note_removals(
             &mut rows,
             &self.settings.shortcut_file.overrides.layer.removals,
@@ -806,6 +816,7 @@ pub fn filter_field(s: &Workspace, inset: f32) -> El {
         .leading_icon_size(14.)
         .text_style(ui(13.))
         .height(FIELD)
+        .plain()
         .on_edit(|s: &mut Workspace| &mut s.shortcut_filter)
         // The results start at the top of the page, wherever it was scrolled to.
         .on_change(|_: &mut Workspace, tx: &mut Tx| tx.scroll_to_y(SCROLL, 0.))
@@ -822,11 +833,20 @@ pub fn filter_field(s: &Workspace, inset: f32) -> El {
         .px(inset)
         .gap(8.)
         .child(
-            field
-                .build(palette().kit())
-                .key("shortcut-filter")
-                .grow(1.)
-                .min_w(0.),
+            super::settings_kit::search_box(
+                "shortcut-filter-box",
+                FIELD,
+                field.build(palette().kit()).key("shortcut-filter"),
+            )
+            .w(0.)
+            .grow(1.)
+            .min_w(0.),
+        )
+        .child(
+            rune::el()
+                .pin(Some(0.), None, Some(0.), Some(0.))
+                .h(1.)
+                .fill(border_subtle()),
         )
         .child(recorder::menu_button())
 }
@@ -835,19 +855,15 @@ pub fn filter_field(s: &Workspace, inset: f32) -> El {
 /// binding of it on the right as the same keycaps, one under another. Each binding is a
 /// button that records another in its place, and a row with none has Record shortcut. The
 /// row `recording` is on shows the recorder instead, and what its keys would do.
-fn row_el(found: &Row, recording: Option<&(Recorder, recorder::Verdict)>) -> El {
+fn row_el(found: &Row, recording: Option<&(Recorder, recorder::Verdict)>, narrow: bool) -> El {
     let id = found.id();
     if let Some((recorder, verdict)) = recording.filter(|(recorder, _)| recorder.row == id) {
-        let (status, warn) = recorder.status(verdict);
-        let status = text(status)
-            .key("shortcut-recording-status")
-            .font(ui(11.5))
-            .color(rgb(if warn { warning() } else { muted() }))
-            .wrap();
         // The recorder beside the name, and what it says on a line of its own: the words
         // keep their width whatever the recorder shows.
         return col()
             .key(format!("shortcut:{id}"))
+            .modal_tx(true, Workspace::cancel_recording)
+            .on_key(recorder::key)
             .w_full()
             .px(INSET)
             .py(6.)
@@ -859,17 +875,18 @@ fn row_el(found: &Row, recording: Option<&(Recorder, recorder::Verdict)>) -> El 
                     .center_y()
                     .child(
                         text(found.title.clone())
+                            .key("shortcut-recording-title")
                             .font(ui(13.))
                             .color(rgb(ink()))
                             .truncate()
                             .help_when_truncated(found.title.clone())
                             .grow(1.)
                             .shrink()
-                            .min_w(96.),
+                            .min_w(180.),
                     )
-                    .child(recorder::control(recorder).key(format!("shortcut-keys:{id}"))),
+                    .child(recorder::control(recorder, narrow)),
             )
-            .child(status);
+            .child(recorder::status_line(recorder, verdict));
     }
     let mut notes = found.notes.clone();
     // The pointer's way to run it, which the keys' place said until it could take a key.
@@ -882,9 +899,9 @@ fn row_el(found: &Row, recording: Option<&(Recorder, recorder::Verdict)>) -> El 
         col().gap(4.).items_end().label(said.join(" or ")).children(
             found.keys.iter().enumerate().map(|(index, chords)| {
                 if found.recordable {
-                    recorder::key_button(&id, index, &found.title, chords)
+                    recorder::key_button(&id, index, &found.title, chords, narrow)
                 } else {
-                    keycaps(chords, false)
+                    recorder::binding_hint(chords, narrow)
                 }
             }),
         )
@@ -896,11 +913,16 @@ fn row_el(found: &Row, recording: Option<&(Recorder, recorder::Verdict)>) -> El 
         // Words, not a control: the action needs an argument no key recorded here gives.
         text("Not set")
             .font(ui(12.))
-            .color(rgb(muted()))
+            .color(rgb(muted_on_card_inset()))
             .label("Not set")
     };
-    row_frame(!detail.is_empty())
-        .help(found.action.clone())
+    let row = row_frame(!detail.is_empty());
+    let row = if found.keys.iter().any(|chords| chords.len() > 1) {
+        row.py(4.)
+    } else {
+        row
+    };
+    row.help(found.action.clone())
         .key(format!("shortcut:{id}"))
         .child(words(&found.title, &detail))
         .child(keys.key(format!("shortcut-keys:{id}")))
@@ -913,7 +935,7 @@ fn problems_and_files(s: &Workspace, sections: &mut Vec<El>) {
         let problem = |words: String| {
             text(words)
                 .font(ui(11.5))
-                .color(rgb(warning()))
+                .color(rgb(warning_on_tint()))
                 .wrap()
                 .grow(1.)
                 .shrink()
@@ -957,7 +979,7 @@ fn problems_and_files(s: &Workspace, sections: &mut Vec<El>) {
             text(path.clone())
                 .key(key.to_owned())
                 .font(mono(11.))
-                .color(rgb(muted()))
+                .color(rgb(muted_on_card_inset()))
                 .selectable(true)
                 .truncate_middle()
                 .help_when_truncated(path)
@@ -1002,7 +1024,8 @@ pub fn page(s: &Workspace) -> El {
     let recording = s
         .recording()
         .map(|recorder| (recorder.clone(), recorder.verdict(&all)));
-    let row_el = |row: &Row| row_el(row, recording.as_ref());
+    let narrow = s.viewport[0] / s.ui_scale() < 720.;
+    let row_el = |row: &Row| row_el(row, recording.as_ref(), narrow);
     let found = listing(all, &query);
     let mut sections = Vec::new();
     if query.is_empty() {

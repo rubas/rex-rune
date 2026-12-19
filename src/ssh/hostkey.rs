@@ -314,6 +314,7 @@ async fn trust_with(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::ssh::fake_tool;
     use std::{fs, os::unix::fs::PermissionsExt};
 
     struct Fixture {
@@ -328,14 +329,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let home = dir.path();
             let script = |name: &str, body: &str| {
-                let path = home.join(name);
-                fs::write(
-                    &path,
-                    format!("#!/bin/sh\ncd '{}'\n{body}\n", home.display()),
+                fake_tool::write(
+                    &home.join(name),
+                    &format!("#!/bin/sh\ncd '{}'\n{body}\n", home.display()),
                 )
-                .unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-                path
             };
             let ssh = script(
                 "ssh",
@@ -350,6 +347,13 @@ if [ -f deny_after_append ] && grep -qs 'ssh-ed25519 cGlu' known; then
   echo 'fixture: Permission denied (publickey).' >&2; exit 255
 fi
 if [ -f recognized ] && grep -qs 'ssh-ed25519 cGlu' .ssh/known_hosts known; then
+  if [ -f gateway ]; then
+    for last in "$@"; do :; done
+    if [ "$last" = "rex server status --json --autostart=false" ]; then
+      echo '{"endpoint":"unix:///run/rex/server.sock"}'; exit 0
+    fi
+    echo "exec request failed on channel 0" >&2; exit 255
+  fi
   echo 'none tester'; exit 0
 fi
 echo 'No ED25519 host key is known for fixture and you have requested strict checking.' >&2
@@ -402,6 +406,22 @@ esac"#,
         async fn trust(&self, offer: &Offer) -> Result<()> {
             trust_with(offer, &self.tools(), self.dir.path(), None).await
         }
+    }
+
+    #[tokio::test]
+    async fn first_trust_rechecks_a_gateway_without_a_shell() {
+        let f = Fixture::new();
+        let known = f.dir.path().join("known");
+        f.config(known.to_str().unwrap(), "");
+        for flag in ["recognized", "gateway"] {
+            fs::write(f.dir.path().join(flag), "").unwrap();
+        }
+        let offer = f.offer().await.unwrap();
+        f.trust(&offer).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(known).unwrap(),
+            "[parsed.example]:2201 ssh-ed25519 cGlu\n"
+        );
     }
 
     #[tokio::test]
@@ -536,18 +556,15 @@ esac"#,
         fs::write(f.dir.path().join("recognized"), "").unwrap();
         let sock_log = f.dir.path().join("sock.log");
         let args_log = f.dir.path().join("args.log");
-        let wrapped = f.dir.path().join("ssh-wrapped");
-        fs::write(
-            &wrapped,
-            format!(
+        let wrapped = fake_tool::write(
+            &f.dir.path().join("ssh-wrapped"),
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"${{SSH_AUTH_SOCK-UNSET}}\" >> '{}'\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
                 sock_log.display(),
                 args_log.display(),
                 f.ssh.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&wrapped, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let tools = Tools {
             ssh: wrapped.as_os_str(),
             keyscan: f.scan.as_os_str(),

@@ -68,6 +68,10 @@ fn alternate_scroll_uses_ordered_arrow_pairs_in_both_directions_and_ownership_st
             });
             wheel(&mut rt, lines, false);
             assert_arrows(&commands(&sent), key, lines.abs() as usize);
+            assert!(
+                rt.state.last_terminal_input.is_none(),
+                "a wheel turn is not typing, even as arrow keys"
+            );
         }
     }
 }
@@ -81,6 +85,7 @@ fn mouse_reporting_takes_priority_over_alternate_scroll() {
     for command in commands {
         assert!(matches!(command, Command::Wheel(p) if p["delta_y"] == -1));
     }
+    assert!(rt.state.last_terminal_input.is_none());
 }
 
 #[test]

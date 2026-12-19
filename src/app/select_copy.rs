@@ -34,7 +34,9 @@ impl Workspace {
         else {
             return;
         };
-        if key.0 != self.hosts[self.active].id || yank.text.is_empty() {
+        let overlay_host =
+            self.panel.is_none() && self.overlay_target().is_some_and(|t| t.host == key.0);
+        if (!overlay_host && key.0 != self.hosts[self.active].id) || yank.text.is_empty() {
             return;
         }
         if self.primary_selection() {
@@ -51,7 +53,12 @@ impl Workspace {
         else {
             return;
         };
-        if !self.window_focused || self.panel.is_some() || key.0 != self.hosts[self.active].id {
+        let overlay_host =
+            self.panel.is_none() && self.overlay_target().is_some_and(|t| t.host == key.0);
+        if !self.window_focused
+            || self.panel.is_some()
+            || (!overlay_host && key.0 != self.hosts[self.active].id)
+        {
             return;
         }
         if self.primary_selection() {
@@ -98,8 +105,9 @@ impl Workspace {
             if let Some(term) = s.terminals.get_mut(&asked)
                 && term.status().live
                 && !term.tracking()
+                && term.try_send(Command::Paste(text))
             {
-                term.send(Command::Paste(text));
+                s.typed_into_terminal();
             }
         };
         #[cfg(test)]

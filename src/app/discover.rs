@@ -319,12 +319,14 @@ impl Workspace {
         let (Intent::AddMachine(index) | Intent::MachineForm(index)) = action else {
             return None;
         };
-        let words = self.machine_words(self.discovery.candidates.get(*index)?);
-        let tone = if selected {
-            rgb(ink()).alpha(0.75)
+        let candidate = self.discovery.candidates.get(*index)?;
+        let words = self.machine_words(candidate);
+        let listeners = matches!(&candidate.probe, Some(Probe::Rex { reason: None, listeners, .. }) if !listeners.is_empty());
+        let tone = rgb(if selected {
+            muted_on_selected()
         } else {
-            rgb(muted())
-        };
+            muted_on_popover()
+        });
         // What the machine calls itself gets only the room the other columns leave, and
         // fades out rather than ending in an ellipsis that would read as the status's.
         let mut columns = row().grow(1.).shrink().gap(8.).center_y().child(
@@ -340,7 +342,12 @@ impl Workspace {
         // The group's heading already says a machine is offline.
         let mut line = String::new();
         let mut trouble = Vec::new();
-        for (word, is_trouble) in words.status.iter().filter(|_| words.group != OFFLINE) {
+        for (word, is_trouble) in words
+            .status
+            .iter()
+            .take(if listeners { 1 } else { words.status.len() })
+            .filter(|_| words.group != OFFLINE)
+        {
             if !line.is_empty() {
                 line.push_str(" · ");
             }
@@ -358,6 +365,18 @@ impl Workspace {
                     .spans(trouble)
                     .truncate()
                     .help_when_truncated(line),
+            );
+        }
+        if listeners {
+            columns = columns.child(
+                row()
+                    .key(format!("machine-listeners:{index}"))
+                    .h(18.)
+                    .px(6.)
+                    .center()
+                    .radius(6.)
+                    .fill(tint(0.08))
+                    .child(text("Listeners").font(medium(10.5)).color(rgb(ink()))),
             );
         }
         columns = columns.child(
@@ -444,6 +463,9 @@ impl Workspace {
         match &self.discovery.scan {
             Scan::Idle | Scan::Scanning => "Looking at your tailnet…".into(),
             Scan::Unavailable(words) => words.clone(),
+            Scan::Ready if self.query().is_empty() => {
+                "No other machines found on your tailnet.".into()
+            }
             Scan::Ready => "No machine by that name on your tailnet.".into(),
         }
     }
@@ -488,7 +510,9 @@ impl Workspace {
             prompts: true,
             collapsed: false,
             shell: None,
+            session_directory: None,
             shared: None,
+            icon: None,
         };
         let back = self.settings_back();
         self.close_panel(tx);
@@ -601,6 +625,15 @@ impl Workspace {
     /// Save `host`, make it the active one and connect. Nothing happens for an endpoint the
     /// workspace already has; it is selected instead.
     pub fn add_host(&mut self, host: Host, tx: &mut Tx) {
+        // The host a person adds is shown in one server's view, never behind a workspace
+        // slot that shows another host.
+        self.leave_for_server(tx);
+        self.add_host_as(host, true, tx);
+    }
+
+    /// Saves and connects `host`, and puts it in front when `show`; a passive addition (a
+    /// shared host's write finishing under an open workspace) keeps the focused slot's host.
+    pub(super) fn add_host_as(&mut self, host: Host, show: bool, tx: &mut Tx) {
         self.navigation.cancel();
         if let Some(existing) = self
             .settings
@@ -608,11 +641,16 @@ impl Workspace {
             .iter()
             .position(|h| h.endpoint == host.endpoint)
         {
-            self.active = existing;
+            if show {
+                self.active = existing;
+            }
         } else {
             self.settings.hosts.push(host);
-            self.active = self.settings.hosts.len() - 1;
-            self.connect_host(self.active, false);
+            let index = self.settings.hosts.len() - 1;
+            self.connect_host(index, false);
+            if show {
+                self.active = index;
+            }
         }
         self.update_visibility();
         self.save();

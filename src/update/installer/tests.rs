@@ -1,4 +1,5 @@
 use super::*;
+use crate::ssh::fake_tool;
 use std::net::TcpListener;
 use std::sync::{
     Arc,
@@ -497,14 +498,28 @@ fn interrupt(layout: &InstallLayout, replaced: usize, running_test_binary: bool)
     }
 }
 
+/// The updater copies and renames standalone binaries. Only the install
+/// child opens the executable for writing, so sibling tests cannot inherit it.
+fn write_standalone_tool(path: &Path, body: &str) {
+    let script = fake_tool::write_body(path, body);
+    assert!(
+        Command::new("install")
+            .arg("-m755")
+            .arg(script)
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 #[test]
 fn manual_install_repair_supersedes_interrupted_update() {
     let (_temp, temp) = temp_dir();
     let layout = layout(&temp);
     interrupt(&layout, 5, false);
     let repair = temp.join("repair-binary");
-    fs::write(&repair, b"#!/bin/sh\necho 'rex-rune 99.0.0'\n").unwrap();
-    fs::set_permissions(&repair, fs::Permissions::from_mode(0o755)).unwrap();
+    write_standalone_tool(&repair, "#!/bin/sh\necho 'rex-rune 99.0.0'\n");
     assert!(
         Command::new("bash")
             .arg(concat!(
@@ -765,8 +780,7 @@ fn recovery_subprocess() {
 fn binary_version_has_deadline_and_glibc_is_checked_before_install() {
     let (_temp, temp) = temp_dir();
     let binary = temp.join("hang");
-    fs::write(&binary, b"#!/bin/sh\nwhile :; do :; done\n").unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    fake_tool::write(&binary, "#!/bin/sh\nwhile :; do :; done\n");
     let start = Instant::now();
     let error = binary_version(&binary, Duration::from_millis(60)).unwrap_err();
     assert!(error.to_string().contains("timed out"));
@@ -864,6 +878,108 @@ fn interrupted_transaction_is_recoverable_and_completed_one_is_kept() {
             .iter()
             .all(|v| v.as_deref() == Some(b"new"))
     );
+}
+
+#[test]
+fn only_a_newer_verified_install_at_the_running_path_offers_restart() {
+    let (_tmp, root) = temp_dir();
+    let layout = layout(&root);
+    let deleted = layout.binary.with_file_name("rex-rune (deleted)");
+    let status = |exe: &Path, version| status_at(&layout, Some(exe), version);
+    let unmanaged = InstallStatus::Channel(InstallChannel::Unmanaged);
+    assert_eq!(
+        status(&layout.binary, "0.7.3"),
+        InstallStatus::Channel(InstallChannel::Tarball)
+    );
+    for exe in [&layout.binary, &deleted] {
+        assert_eq!(
+            status(exe, "0.7.2"),
+            InstallStatus::Restart(Installed {
+                binary: layout.binary.clone(),
+                version: "0.7.3".into()
+            })
+        );
+        assert_eq!(status(exe, "0.7.10"), unmanaged);
+    }
+    assert_eq!(status(&deleted, "0.7.3"), unmanaged);
+    assert_eq!(
+        status(&root.join("other/rex-rune (deleted)"), "0.7.2"),
+        unmanaged
+    );
+    fs::write(&layout.binary, b"custom replacement").unwrap();
+    assert_eq!(status(&deleted, "0.7.2"), unmanaged);
+    assert_eq!(status(&layout.binary, "0.7.3"), unmanaged);
+}
+
+#[test]
+fn desktop_launch_without_the_custom_bin_setting_can_restart_but_never_write_there() {
+    let (_tmp, root) = temp_dir();
+    let layout = layout(&root);
+    let bin = layout.local.join("custom-bin/rex-rune");
+    fs::create_dir(bin.parent().unwrap()).unwrap();
+    fs::rename(&layout.binary, &bin).unwrap();
+    let mut receipt: InstallReceipt =
+        serde_json::from_slice(&fs::read(layout.receipt()).unwrap()).unwrap();
+    receipt.path = bin.to_string_lossy().into();
+    fs::write(layout.receipt(), serde_json::to_vec(&receipt).unwrap()).unwrap();
+    fs::remove_dir(layout.binary.parent().unwrap()).unwrap();
+
+    let deleted = bin.with_file_name("rex-rune (deleted)");
+    assert_eq!(
+        status_at(&layout, Some(&bin), "0.7.3"),
+        InstallStatus::Channel(InstallChannel::ManualTarball)
+    );
+    assert_eq!(
+        status_at(&layout, Some(&deleted), "0.7.2"),
+        InstallStatus::Restart(Installed {
+            binary: bin,
+            version: "0.7.3".into()
+        })
+    );
+}
+
+#[test]
+fn stale_click_returns_the_disk_version_before_any_install_work() {
+    let (_tmp, root) = temp_dir();
+    let layout = layout(&root);
+    let deleted = layout.binary.with_file_name("rex-rune (deleted)");
+    let config = CheckConfig {
+        current_version: "0.7.1".into(),
+        manifest_url: "invalid:".into(),
+        state_path: root.join("state.json"),
+        ..CheckConfig::default()
+    };
+    let live = status_at(&layout, Some(&deleted), &config.current_version);
+    let installed = install_checked(live, &config, "0.7.2", |_| {
+        panic!("unexpected install work")
+    })
+    .unwrap();
+    assert_eq!(installed.binary, layout.binary);
+    assert_eq!(installed.version, "0.7.3");
+    assert!(!config.state_path.exists());
+}
+
+#[test]
+fn restart_requires_a_valid_version_and_the_exact_receipted_file() {
+    let (_tmp, root) = temp_dir();
+    let layout = layout(&root);
+    let deleted = layout.binary.with_file_name("rex-rune (deleted)");
+    let status = || status_at(&layout, Some(&deleted), "0.7.2");
+    let unmanaged = InstallStatus::Channel(InstallChannel::Unmanaged);
+    let mut receipt: InstallReceipt =
+        serde_json::from_slice(&fs::read(layout.receipt()).unwrap()).unwrap();
+    receipt.version = "invalid".into();
+    fs::write(layout.receipt(), serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert_eq!(status(), unmanaged);
+    let other = root.join("other");
+    fs::copy(&layout.binary, &other).unwrap();
+    receipt.version = "0.7.3".into();
+    receipt.path = other.to_string_lossy().into();
+    fs::write(layout.receipt(), serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert_eq!(status(), unmanaged);
+    fs::remove_file(&layout.binary).unwrap();
+    std::os::unix::fs::symlink(other, &layout.binary).unwrap();
+    assert_eq!(status(), unmanaged);
 }
 
 #[test]
@@ -1012,8 +1128,7 @@ fn legacy_install(temp: &Path) -> (PathBuf, PathBuf) {
     let (bin, data) = (temp.join(".local/bin"), temp.join(".local/share"));
     fs::create_dir_all(&bin).unwrap();
     let binary = bin.join("rex-linux");
-    fs::write(&binary, b"#!/bin/sh\necho 'rex-linux 99.0.0'\n").unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    write_standalone_tool(&binary, "#!/bin/sh\necho 'rex-linux 99.0.0'\n");
     let legacy = |path: &str| data.join(path.replace("rex-rune", "rex-linux"));
     for (path, _) in INSTALL_FILES {
         if path.is_empty() {
@@ -1048,10 +1163,7 @@ fn assert_migrated(temp: &Path, data: &Path) {
         b"rex-linux 99.0.0\n",
         "the old name still starts it"
     );
-    assert!(verify_install_receipt(
-        &data.join("rex-rune/install.json"),
-        &new
-    ));
+    assert!(verified_install_receipt(&data.join("rex-rune/install.json"), &new).is_some());
     assert_eq!(
         fs::metadata(data.join("rex-rune/install.json"))
             .unwrap()

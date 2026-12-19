@@ -15,13 +15,118 @@ impl OverlayFrame<'_> {
         ) else {
             return false;
         };
-        let ok = crate::window::reblend_core(&live.surface, gpu, &mut live.config, renderer, &mut live.alpha, self.app.rt_mut(), Some(&mut self.core.meter));
+        let ok = crate::window::reblend_core(&live.surface, gpu, &mut live.config, renderer, &mut live.alpha, self.app.rt_mut(), &mut self.core.wide_color_depth, Some(&mut self.core.meter));
+        if ok && crate::window::is_wide_color_config(&live.config) {
+            self.core.wide_color_blend = if self.app.rt().srgb_blend() { crate::WideColorBlend::Srgb } else { crate::WideColorBlend::Linear };
+        }
         live.reset_damage();
         #[cfg(target_os = "windows")]
         live.slot.reconfigured(ok);
         #[cfg(target_os = "macos")]
         if ok { let _ = live.hidden_drawable.step(crate::window::HiddenDrawableEvent::Configured); }
         ok
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::overlay) fn frame_needs_copy_src(&self) -> bool {
+        let Some(live) = self.core.surface.live() else { return false };
+        let rt = self.app.rt();
+        crate::window::frame_needs_drawable_copy_src(
+            &rt.instances,
+            (live.config.width, live.config.height),
+            self.app.has_compositor(),
+            rt.has_pending_frame_captures(),
+            live.alpha.is_some(),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_copy_src_before_acquire(&mut self) -> bool {
+        let Some(gpu) = self.core.gpu.as_ref() else { return true };
+        let rt = self.app.rt();
+        let has_compositor = self.app.has_compositor();
+        let Some((live, copy_src)) = self.core.surface.live_and_copy_src_mut() else { return true };
+        let size = (live.config.width, live.config.height);
+        let has_alpha = live.alpha.is_some();
+        match crate::window::sync_metal_copy_src_before_acquire(
+            &live.surface,
+            gpu,
+            &mut live.config,
+            copy_src,
+            || crate::window::frame_needs_drawable_copy_src(&rt.instances, size, has_compositor, rt.has_pending_frame_captures(), has_alpha),
+            Some(&mut self.core.meter),
+        ) {
+            Ok(true) => {
+                live.reset_damage();
+                let effects = live.hidden_drawable.step(crate::window::HiddenDrawableEvent::Configured);
+                debug_assert!(effects.is_empty());
+                true
+            }
+            Ok(false) => true,
+            Err(error) => {
+                let msg = format!("could not reconfigure an overlay Metal surface for COPY_SRC: {error}");
+                eprintln!("rune: {msg}");
+                rune_core::diagnostic::emit(
+                    rune_core::diagnostic::DiagnosticSubsystem::Overlay,
+                    rune_core::diagnostic::DiagnosticSeverity::Degraded,
+                    rune_core::diagnostic::DiagnosticCode::OverlayFeatureFallback,
+                    Some(self.core.name),
+                    &msg,
+                );
+                false
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::overlay) fn needs_copy_src_upgrade(&self) -> bool {
+        self.core.gpu.as_ref().is_some_and(|gpu| gpu.backend() == wgpu::Backend::Metal)
+            && self.core.surface.copy_src().is_some_and(crate::window::MetalCopySrc::needs_post_step_check)
+            && self.frame_needs_copy_src()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::overlay) fn upgrade_copy_src(&mut self) -> bool {
+        let (Some((live, copy_src)), Some(gpu)) = (self.core.surface.live_and_copy_src_mut(), self.core.gpu.as_ref()) else {
+            return false;
+        };
+        match crate::window::upgrade_metal_copy_src(&live.surface, gpu, &mut live.config, copy_src, Some(&mut self.core.meter)) {
+            Ok(true) => {
+                live.reset_damage();
+                let effects = live.hidden_drawable.step(crate::window::HiddenDrawableEvent::Configured);
+                debug_assert!(effects.is_empty());
+                true
+            }
+            Ok(false) => true,
+            Err(error) => {
+                let msg = format!("could not upgrade an overlay Metal surface for COPY_SRC: {error}");
+                eprintln!("rune: {msg}");
+                rune_core::diagnostic::emit(
+                    rune_core::diagnostic::DiagnosticSubsystem::Overlay,
+                    rune_core::diagnostic::DiagnosticSeverity::Degraded,
+                    rune_core::diagnostic::DiagnosticCode::OverlayFeatureFallback,
+                    Some(self.core.name),
+                    &msg,
+                );
+                false
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::overlay) fn record_copy_src_usage(&mut self) {
+        self.used_copy_src = self.core.surface.copy_src().is_some_and(crate::window::MetalCopySrc::tracks_presented)
+            && self.frame_needs_copy_src();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::overlay) fn settle_copy_src(&mut self) {
+        let used = self.used_copy_src;
+        if let Some((_, copy_src)) = self.core.surface.live_and_copy_src_mut()
+            && (used || !self.prewarm)
+        {
+            copy_src.note_presented(used);
+        }
     }
 }
 
@@ -199,28 +304,63 @@ fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
         }
         frame::Turn::Draw => if !overlay.prewarm { overlay.core.backoff_step(crate::window::BackoffEvent::Lapsed); },
     }
-    // The swap chain still holds a frame the compositor hasn't shown: this one draws when it
-    // has room, built from what changed by then (`slot`). A lost GPU never signals its waitable
-    // object, so clear any wait and let `acquire` drop the dead surface.
+    let urgent = overlay.app.rt_mut().take_urgent_frame();
+    // Win11 compositor-clock pacing gates 1 present per vblank tick BEFORE checking `slot`
+    // so skipped wakes never touch the swap-chain semaphore, while `slot` bounds GPU queue depth.
+    // A lost GPU never signals its waitable object, so clear any wait and let `acquire` drop it.
     #[cfg(target_os = "windows")]
-    if let Some(wake) = overlay.core.slot_wake.clone() && let Some(live) = overlay.core.surface.live_mut() {
+    let (win32_quiet_ok, win32_quiet_deferred) = if let Some(live) = overlay.core.surface.live_mut() {
         if overlay.core.gpu.as_ref().is_some_and(|gpu| gpu.is_lost()) {
+            live.compositor_pace.stop();
             live.slot.reset();
-        } else if live.slot.take_surface(&live.surface, move || wake()) == Take::Later {
-            // The registered wait asks for this frame (`WakeEvent::FrameSlot`): not a miss,
-            // and no timer of its own to turn the loop with (`waits_for_slot`).
-            return Gate::Skip;
+            (true, false)
+        } else {
+            if urgent && !overlay.prewarm {
+                live.compositor_pace.admit_once();
+            }
+            let gate_now = crate::time::now();
+            let usable = live.compositor_pace.is_enabled_and_usable();
+            let quiet_deferred = timer
+                && !overlay.prewarm
+                && overlay.core.quiet.presented().is_some()
+                && live.compositor_pace.defers_start(gate_now);
+            if !overlay.prewarm && !quiet_deferred && usable {
+                let hz = live
+                    .backing
+                    .window()
+                    .and_then(|w| w.current_monitor())
+                    .and_then(|m| m.refresh_rate_millihertz())
+                    .map(|mhz| mhz as f64 / 1000.0);
+                let adm = live.compositor_pace.claim_frame(false, gate_now, hz);
+                if matches!(
+                    adm,
+                    rune_present::pacing::compositor_clock::CompositorAdmission::Wait(skip)
+                        if skip != rune_present::pacing::compositor_clock::CompositorSkip::Fallback
+                ) {
+                    return Gate::Skip;
+                }
+            }
+            if overlay.core.slot_wake.is_some()
+                && live.slot.take_surface(&live.surface) == Take::Later
+            {
+                live.compositor_pace.unclaim_frame();
+                // The registered wait asks for this frame (`WakeEvent::FrameSlot`): not a miss,
+                // and no timer of its own to turn the loop with (`waits_for_slot`).
+                return Gate::Skip;
+            }
+            (!usable || quiet_deferred, quiet_deferred)
         }
-    }
+    } else {
+        (true, false)
+    };
     #[cfg(target_os = "macos")]
     { overlay.presume = !overlay.prewarm && overlay.core.prime.presumes(); }
-    let urgent = overlay.app.rt_mut().take_urgent_frame();
     let (Some(live), Some(renderer)) = (overlay.core.surface.live_mut(), overlay.core.renderer.as_ref()) else {
         return Gate::Skip;
     };
     #[cfg(target_os = "macos")]
     if urgent && !overlay.prewarm && let Some(pacing) = live.pacing.as_mut() { pacing.admit_once(); }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = urgent;
     // Only a timer woke the resting overlay: build the frame first, and take neither a
     // drawable nor a display tick when it draws what's on screen. The link, stopped, would
@@ -229,9 +369,13 @@ fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
         && timer && !overlay.prewarm && !overlay.app.has_compositor()
         && !overlay.app.rt().has_pending_input()
         && !overlay.app.rt().has_pending_after_presented()
-        && renderer.srgb_blend() == overlay.app.rt().srgb_blend();
+        && renderer.srgb_blend() == overlay.app.rt().srgb_blend()
+        && !(overlay.core.wide_color_depth != overlay.app.rt().wide_color_depth()
+            && crate::window::is_wide_color_config(&live.config));
     #[cfg(target_os = "macos")]
     let quiet = quiet && live.pacing.as_ref().is_none_or(|p| p.defers_start(crate::time::now()));
+    #[cfg(target_os = "windows")]
+    let quiet = quiet && win32_quiet_ok;
     #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
     let quiet = quiet && !live.materials.native();
     if quiet {
@@ -241,19 +385,39 @@ fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
     // `window/host/draw.rs` so a Wait never discards a frame `quiet_step` already stepped.
     #[cfg(target_os = "macos")]
     {
-        let opportunity = if overlay.prewarm { None } else { live.pacing.as_mut().map(|p| p.next_frame()) };
+        let opportunity = if !overlay.prewarm && live.pacing.is_some() {
+            let Backing::Window(window) = &live.backing;
+            Some(crate::platform::display_link::DisplayLink::next_frame_slot(&mut live.pacing, window, |_| {}))
+        } else {
+            None
+        };
         let Some(target) = frame::claim(opportunity, || live.settle()) else { return Gate::Skip };
         overlay.target = target;
         overlay.paced = live.pacing.as_ref().is_some_and(|p| p.paced());
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        if win32_quiet_deferred && live.compositor_pace.is_enabled_and_usable() {
+            let hz = live
+                .backing
+                .window()
+                .and_then(|w| w.current_monitor())
+                .and_then(|m| m.refresh_rate_millihertz())
+                .map(|mhz| mhz as f64 / 1000.0);
+            live.compositor_pace
+                .begin_unpaced_or_resize_frame(crate::time::now(), hz);
+        }
+        live.settle();
+        overlay.paced = live.compositor_pace.paced();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         live.settle();
         overlay.paced = false;
     }
     let first_surface_frame = !live.presented_once;
     #[cfg(target_os = "macos")]
-    let native_blocking = overlay.presume || live.materials.native();
+    let native_blocking = overlay.presume || live.materials.native() || live.native_views.requires_sync();
     #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
     let native_blocking = live.materials.native();
     #[cfg(not(any(target_os = "macos", all(target_os = "windows", feature = "windows-system-material"))))]
@@ -268,7 +432,11 @@ fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
 
 #[inline]
 fn needs_reblend(overlay: &OverlayFrame<'_>) -> bool {
-    overlay.core.renderer.as_ref().is_some_and(|r| r.srgb_blend() != overlay.app.rt().srgb_blend())
+    let rt = overlay.app.rt();
+    let srgb = overlay.core.renderer.as_ref().is_some_and(|r| r.srgb_blend() != rt.srgb_blend());
+    let depth = overlay.core.wide_color_depth != rt.wide_color_depth()
+        && overlay.core.surface.live().is_some_and(|live| crate::window::is_wide_color_config(&live.config));
+    srgb || depth
 }
 
 
@@ -280,6 +448,11 @@ fn reblend(overlay: &mut OverlayFrame<'_>) -> bool { overlay.reblend_surface() }
 fn step_quiet(overlay: &mut OverlayFrame<'_>) -> StepInfo {
     let now = crate::time::now();
     overlay.now = Some(now);
+    if let (Some(gpu), Some(renderer)) = (overlay.core.gpu.as_ref(), overlay.core.renderer.as_mut())
+        && crate::frame::host_step::flush_element_shader_statuses(renderer, gpu, overlay.app.rt_mut())
+    {
+        overlay.core.dirty = true;
+    }
     #[cfg(target_os = "macos")]
     if let Some(live) = overlay.core.surface.live() {
         overlay.app.rt_mut().paint.set_native_materials(live.materials.native());
@@ -288,7 +461,12 @@ fn step_quiet(overlay: &mut OverlayFrame<'_>) -> StepInfo {
     if let Some(live) = overlay.core.surface.live() {
         overlay.app.rt_mut().paint.set_windows_acrylic_materials(live.materials.native());
     }
-    let (animating, dt) = overlay.app.clock_advance(&mut overlay.core.clock, now, false);
+    let (animating, dt) = crate::runtime::RuntimeCore::with_passive_shape_mode_in(
+        overlay,
+        |o| o.app.rt_mut(),
+        crate::el::PassiveShapeMode::Hold,
+        |o| o.app.clock_advance(&mut o.core.clock, now, false),
+    );
     StepInfo { runtime_animating: animating, animating, dt, update_ms: 0.0, presents_at: None }
 }
 
@@ -303,7 +481,11 @@ fn is_unchanged(overlay: &mut OverlayFrame<'_>, info: &StepInfo) -> bool {
         let now = overlay.now.unwrap_or_else(crate::time::now);
         live.pacing.as_ref().map(|p| p.tick_after(now))
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    let next_tick = live
+        .compositor_pace
+        .next_tick(overlay.now.unwrap_or_else(crate::time::now));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let next_tick = None;
     presented.unchanged_core(overlay.app.rt(), &live.config, info.animating, next_tick)
 }
@@ -311,20 +493,50 @@ fn is_unchanged(overlay: &mut OverlayFrame<'_>, info: &StepInfo) -> bool {
 
 #[inline]
 fn on_unchanged(overlay: &mut OverlayFrame<'_>, _info: &StepInfo) {
+    overlay.app.rt_mut().restore_unchanged_upload_prefix();
+    #[cfg(target_os = "windows")]
+    if let Some(live) = overlay.core.surface.live_mut() {
+        live.compositor_pace.unclaim_frame();
+    }
     overlay.more = overlay.core.unchanged_frame(overlay.app);
+    #[cfg(target_os = "windows")]
+    if !overlay.more
+        && let Some(live) = overlay.core.surface.live_mut()
+    {
+        live.compositor_pace.coast_immediate();
+    }
 }
 
 
 #[inline]
 fn on_quiet_will_draw(overlay: &mut OverlayFrame<'_>) {
+    overlay.app.rt_mut().repaint_dirty_versioned_shapes();
     if let Some(live) = overlay.core.surface.live_mut() {
         #[cfg(target_os = "macos")]
         {
-            if let Some(pacing) = live.pacing.as_mut() { let _ = pacing.next_frame(); }
+            if live.pacing.is_some() {
+                let Backing::Window(window) = &live.backing;
+                crate::platform::display_link::DisplayLink::start_deferred_slot(&mut live.pacing, window);
+            }
             live.settle();
             overlay.paced = live.pacing.as_ref().is_some_and(|p| p.paced());
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            if live.compositor_pace.is_enabled_and_usable() {
+                let hz = live
+                    .backing
+                    .window()
+                    .and_then(|w| w.current_monitor())
+                    .and_then(|m| m.refresh_rate_millihertz())
+                    .map(|mhz| mhz as f64 / 1000.0);
+                live.compositor_pace
+                    .begin_unpaced_or_resize_frame(crate::time::now(), hz);
+            }
+            live.settle();
+            overlay.paced = live.compositor_pace.paced();
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             live.settle();
             overlay.paced = false;
@@ -343,7 +555,7 @@ fn acquire(overlay: &mut OverlayFrame<'_>) -> Acquire<wgpu::SurfaceTexture> {
     }
     #[cfg(target_os = "macos")]
     overlay.core.restore_hidden_drawable();
-    let (Some(live), Some(gpu)) = (overlay.core.surface.live(), overlay.core.gpu.as_ref()) else {
+    let (Some(live), Some(_gpu)) = (overlay.core.surface.live(), overlay.core.gpu.as_ref()) else {
         return Acquire::Missed(crate::window::Missed::Unconfigured);
     };
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
@@ -362,6 +574,13 @@ fn acquire(overlay: &mut OverlayFrame<'_>) -> Acquire<wgpu::SurfaceTexture> {
             return Acquire::Missed(crate::window::Missed::Occluded);
         }
     }
+    #[cfg(target_os = "macos")]
+    if !overlay.sync_copy_src_before_acquire() {
+        return Acquire::Missed(crate::window::Missed::Unconfigured);
+    }
+    let (Some(live), Some(gpu)) = (overlay.core.surface.live(), overlay.core.gpu.as_ref()) else {
+        return Acquire::Missed(crate::window::Missed::Unconfigured);
+    };
     // wgpu checks the panel's occlusion itself before it hands out a drawable.
     #[cfg(target_os = "macos")]
     let _shown = if overlay.presume { crate::platform::macos::PresumeShown::new(&live.surface) } else { None };
@@ -398,6 +617,12 @@ fn step_runtime(overlay: &mut OverlayFrame<'_>) -> StepInfo {
     #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
     if let Some(live) = overlay.core.surface.live() {
         overlay.app.rt_mut().paint.set_windows_acrylic_materials(live.materials.native());
+    }
+    if let (Some(gpu), Some(renderer)) = (overlay.core.gpu.as_ref(), overlay.core.renderer.as_mut())
+        && crate::frame::host_step::flush_element_shader_statuses(renderer, gpu, overlay.app.rt_mut())
+    {
+        overlay.only_loops = false;
+        overlay.core.dirty = true;
     }
     let stepped = frame::step_runtime_core(
         overlay.app,

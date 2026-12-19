@@ -84,17 +84,7 @@ impl Shared {
             return;
         };
         let mut m = self.model.lock().expect("host model");
-        let visible = m.visible
-            && m.selected.as_deref() == Some(session)
-            && m.window().is_some_and(|w| {
-                w.layers.iter().any(|layer| {
-                    layer
-                        .blocks
-                        .iter()
-                        .any(|b| b.block_id.as_ref() == Some(&block))
-                        && crate::layout::block_visible(w, layer, &block)
-                })
-            });
+        let visible = m.block_on_screen(session, &block);
         if m.set_title(block, text, owner) {
             self.wake.title_changed(visible, Instant::now());
         }

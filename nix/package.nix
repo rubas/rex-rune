@@ -26,7 +26,20 @@ let
     mkdir -p "$out"
     tar -xzf ${ghosttyArchive} --strip-components=1 -C "$out"
   '';
-  ghosttyDepArchives = (pkgs.zig.fetchDeps.override { inherit zig; }) {
+  # Retry the fetch in the same Zig cache, as scripts/prefetch-ghostty.py does.
+  zigForFetch =
+    pkgs.writeShellScriptBin "zig" ''
+      for delay in 5 15 45; do
+        ${zig}/bin/zig "$@" && exit 0
+        echo "Retrying the Zig package fetch in $delay seconds." >&2
+        sleep "$delay"
+      done
+      exec ${zig}/bin/zig "$@"
+    ''
+    // {
+      inherit (zig) version;
+    };
+  ghosttyDepArchives = (pkgs.zig.fetchDeps.override { zig = zigForFetch; }) {
     pname = "rex-rune-ghostty";
     version = "83fb956";
     src = ghosttyArchive;
@@ -55,7 +68,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "rex-rune";
-  version = "0.16.4";
+  version = "0.20.1";
   src = lib.cleanSourceWith {
     src = lib.cleanSource ../.;
     # Keep local build trees out of `path:` builds.
@@ -73,7 +86,7 @@ rustPlatform.buildRustPackage {
     lockFile = ../Cargo.lock;
     outputHashes = {
       # All Rune git packages, including the registry patches, share this checkout.
-      "rune-kit-0.0.1" = "sha256-9xoHCjamQGCISwbJxu+N2z/JcrhT5OqEoKAPgdpnCHw=";
+      "rune-kit-0.0.1" = "sha256-ulS/70Qz9IdzEhPjNZSmgtwQOUr9l1k248r6Y1AT938=";
     };
   };
   nativeBuildInputs = [
@@ -110,6 +123,25 @@ rustPlatform.buildRustPackage {
       python3 scripts/connection-only-smoke.py
   '';
 
+  # rune-paint's build script reads six WGSL shaders from ../rune-render/src/shaders in Rune's
+  # checkout. In the flat vendor tree, stage them inside rune-paint as upstream's
+  # scripts/publish-crates.sh does. cargoDepsCopy is set until cargoSetupPostPatchHook.
+  postPatch = ''
+    vendor="''${cargoDepsCopy:?}"
+    paint="$vendor/rune-paint-0.0.1"
+    shaders="$vendor/rune-render-0.0.1/src/shaders"
+    for dir in "$paint" "$shaders"; do
+      if [ ! -d "$dir" ]; then
+        echo "Missing Rune shader staging directory: $dir. Check the vendored Rune layout in nix/package.nix." >&2
+        exit 1
+      fi
+    done
+    mkdir -p "$paint/shaders"
+    for shader in clip shader outline layer_blur backdrop_blur backdrop_composite; do
+      cp "$shaders/$shader.wgsl" "$paint/shaders/"
+    done
+  '';
+
   # Cargo's Ghostty build must not fetch sources or Zig packages in the sandbox.
   GHOSTTY_SOURCE_DIR = ghosttySource;
   GHOSTTY_ZIG_SYSTEM_DIR = ghosttyDeps;
@@ -133,6 +165,7 @@ rustPlatform.buildRustPackage {
     wrapProgram "$out/bin/rex-rune" \
       --prefix PATH : ${lib.makeBinPath [ fontconfig ]} \
       --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibraries}
+    install -Dm644 resources/lucide/LICENSE "$out/share/licenses/rex-rune/Lucide-LICENSE"
     # The command's name before the rename, for scripts and key bindings that start it.
     ln -s rex-rune "$out/bin/rex-linux"
   '';

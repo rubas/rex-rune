@@ -20,7 +20,7 @@ impl OverlayCore {
     /// before the view moves into the panel; elsewhere without one (`parked`).
     pub(in crate::overlay) fn window(&mut self, app: &mut dyn OverlayApp, event_loop: &ActiveEventLoop) -> Option<()> {
         let mut attrs = self.base_window_attributes(true).with_visible(false);
-        if let Some(p) = position(event_loop, self.at, &self.options) {
+        if let Some(p) = position(event_loop, self.at, &self.options, self.pointer_edge) {
             attrs = attrs.with_position(p);
         }
         #[cfg(x11)]
@@ -57,14 +57,7 @@ impl OverlayCore {
         crate::window::displays::track(&window);
         #[cfg(target_os = "macos")]
         crate::native_menu::adopt_standard_view();
-        #[cfg(all(target_os = "linux", feature = "dbus"))]
-        crate::platform::portal_appearance::follow(&window);
-        #[cfg(all(target_os = "linux", not(feature = "dbus")))]
-        crate::platform::preferences::follow_fallback(&window);
-        crate::platform::text_scale::follow(&window);
-        crate::platform::accent::follow(&window);
-        crate::platform::scroll_bars::follow(&window);
-        self.dark = window.theme().map_or_else(|| crate::platform::preferences::desktop_dark(&window).unwrap_or(true), |t| t == winit::window::Theme::Dark);
+        self.dark = crate::platform::preferences::window_dark(&window, None);
         app.rt_mut().set_system_dark(self.dark);
         if self.cursor.is_none() { self.cursor = Some(crate::cursor::os::OsCursor::new()); }
         // The surface first: on macOS it binds winit's view and its layer, which then move
@@ -74,7 +67,11 @@ impl OverlayCore {
         #[cfg(target_os = "macos")]
         {
             let wake = crate::sync::lock_unpoisoned(&self.shared.wake).clone();
-            self.panel = Some(crate::platform::macos::Panel::adopt(&window, self.at, self.interactive, &self.options, self.macos_color_space, self.wide_color, wake)?);
+            let Some(panel) = crate::platform::macos::Panel::adopt(&window, self.at, self.interactive, &self.options, self.pointer_edge, self.macos_color_space, self.wide_color, wake) else {
+                crate::overlay::surface::clear_detached_render_tier(app.rt_mut());
+                return None;
+            };
+            self.panel = Some(panel);
             let panel = self.panel.as_ref().unwrap();
             if let Some(level) = self.macos_level { panel.set_level(level); }
             let native = (Some(panel.window_number()), crate::OverlayCapabilities::placed(
@@ -88,7 +85,13 @@ impl OverlayCore {
             #[cfg(x11)]
             {
                 let wake = crate::sync::lock_unpoisoned(&self.shared.wake).clone();
-                self.x11 = crate::platform::x11::overlay::InputWindow::new(&window, wake, self.options.input.resolved(self.interactive), self.options.follow_pointer, self.options.keys);
+                self.x11 = crate::platform::x11::overlay::InputWindow::new(
+                    &window,
+                    wake,
+                    self.options.input.resolved(self.interactive),
+                    crate::input::pointer_observer::FollowMode::from_options(&self.options),
+                    self.options.keys,
+                );
                 if self.options.input == OverlayInput::Regions && self.x11.is_none() { return None; }
                 self.x11_drag_window = crate::platform::x11::drag_source::WindowGuard::register(&window);
                 crate::sync::lock_unpoisoned(&self.shared.native).1 = crate::OverlayCapabilities::placed(

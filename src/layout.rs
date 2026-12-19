@@ -27,6 +27,66 @@ pub fn with_cwd(layout: &mut Value, cwd: &str) {
     }
 }
 
+/// [`shell_layout`] whose terminal runs `command` (a program and its arguments, as given)
+/// instead of an interactive shell when it is not empty, and starts in `cwd` when one is set.
+/// `hold` keeps the terminal open after the command exits; a shell stays open anyway.
+pub fn terminal_layout(
+    shell: Option<&str>,
+    theme: Option<&SetTheme>,
+    command: &[String],
+    cwd: Option<&str>,
+    hold: bool,
+) -> Value {
+    let mut layout = shell_layout(shell, theme);
+    if !command.is_empty() {
+        layout["block"]["options"]["command"] = json!(command);
+        if hold {
+            layout["block"]["options"]["exit"] = json!({"on_completion": false});
+        }
+    }
+    if let Some(cwd) = cwd {
+        with_cwd(&mut layout, cwd);
+    }
+    layout
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_layout_adds_only_what_it_is_given() {
+    let theme = SetTheme::new().background("#001528");
+    assert_eq!(
+        terminal_layout(Some("zsh"), Some(&theme), &[], None, false),
+        shell_layout(Some("zsh"), Some(&theme))
+    );
+    assert_eq!(
+        terminal_layout(None, None, &[], None, true),
+        shell_layout(None, None),
+        "an interactive shell stays open without being held"
+    );
+    let command = ["nano", "a b", "-x", "--", "--y"].map(String::from);
+    assert_eq!(
+        terminal_layout(
+            Some("fish"),
+            Some(&theme),
+            &command,
+            Some("/srv/app"),
+            false
+        ),
+        json!({"block":{"flavor":"com.superlogical.terminal.shell","options":{
+            "shell":"fish","theme":{"background":"#001528"},
+            "command":["nano","a b","-x","--","--y"],"cwd":"/srv/app"}}})
+    );
+    assert_eq!(
+        terminal_layout(None, None, &command[..1], None, true),
+        json!({"block":{"flavor":"com.superlogical.terminal.shell","options":{
+            "command":["nano"],"exit":{"on_completion":false}}}})
+    );
+    assert_eq!(
+        terminal_layout(None, None, &[], Some("/srv/app"), false),
+        json!({"block":{"flavor":"com.superlogical.terminal.shell","options":{"cwd":"/srv/app"}}})
+    );
+}
+
 #[cfg(test)]
 #[test]
 fn with_cwd_keeps_the_shell_and_theme_and_leaves_splits_alone() {
@@ -92,13 +152,22 @@ impl Divider {
 /// The block zoomed over the entire window (in front of every layer).
 ///
 /// Covers both legacy API 0-20 zoom (`tiled_zoomed_block_id` is absent) and API 21 floating
-/// layer zoom (`zoomed_block_id` differs from `tiled_zoomed_block_id`).
+/// layer zoom (`zoomed_block_id` differs from `tiled_zoomed_block_id`). Returns `None` if the
+/// named block does not exist in a non-minimized layer.
 pub fn full_window_zoom(window: &Window) -> Option<&str> {
-    if window.zoomed_block_id != window.tiled_zoomed_block_id {
-        window.zoomed_block_id.as_deref()
-    } else {
-        None
+    full_window_zoom_layer(window).map(|(block, _)| block)
+}
+
+/// [`full_window_zoom`]'s block and the index of the non-minimized layer that holds it.
+fn full_window_zoom_layer(window: &Window) -> Option<(&str, usize)> {
+    if window.zoomed_block_id == window.tiled_zoomed_block_id {
+        return None;
     }
+    let block = window.zoomed_block_id.as_deref()?;
+    let layer_index = window.layers.iter().position(|layer| {
+        layer.state.as_deref() != Some("minimized") && layer_contains(layer, block)
+    })?;
+    Some((block, layer_index))
 }
 
 fn node_contains(node: &ViewLayoutNode, block: &str) -> bool {
@@ -174,16 +243,7 @@ pub fn block_visible(window: &Window, layer: &Layer, block: &str) -> bool {
 }
 
 pub fn placements(window: &Window, drag: Option<(&str, f64)>) -> (Vec<Placement>, Vec<Divider>) {
-    if let Some(block) = full_window_zoom(window) {
-        let layer_index = window
-            .layers
-            .iter()
-            .position(|l| {
-                l.blocks
-                    .iter()
-                    .any(|b| b.block_id.as_deref() == Some(block))
-            })
-            .unwrap_or(0);
+    if let Some((block, layer_index)) = full_window_zoom_layer(window) {
         return (
             vec![Placement {
                 block: block.to_owned(),
@@ -823,5 +883,62 @@ mod tests {
         min_tiled.layers[0].state = Some("minimized".into());
         min_tiled.tiled_zoomed_block_id = Some("t1".into());
         assert_eq!(tiled_zoom(&min_tiled), None);
+    }
+
+    #[test]
+    fn stale_or_minimized_full_window_zoom_falls_back_to_the_layers() {
+        let base: Window = serde_json::from_value(json!({"layers":[
+            {"kind":"tiled","bounds":[0,0,1,1],
+             "layout":{"split":{"direction":"horizontal","ratio":0.5,
+                "before":{"block_id":"t1"},"after":{"block_id":"t2"}}}},
+            {"kind":"floating","state":"minimized","bounds":[0.05,0.05,0.4,0.4],
+             "layout":{"block_id":"hidden"}},
+            {"kind":"floating","bounds":[0.2,0.15,0.6,0.6],
+             "layout":{"block_id":"f1"}}
+        ]}))
+        .unwrap();
+
+        // A removed block (legacy or beside an API 21 tiled zoom) or one only in a minimized
+        // floating layer zooms nothing: every visible layer draws as if unzoomed.
+        for zoomed in ["gone", "hidden"] {
+            for tiled in [None, Some("t1")] {
+                let mut window = base.clone();
+                window.zoomed_block_id = Some(zoomed.into());
+                window.tiled_zoomed_block_id = tiled.map(str::to_owned);
+                assert_eq!(full_window_zoom(&window), None);
+                assert!(!is_zoomed(&window, zoomed));
+                assert_eq!(tiled_zoom(&window), tiled);
+                assert_eq!(any_zoomed(&window), tiled.is_some());
+                let (panes, dividers) = placements(&window, None);
+                let blocks: Vec<(&str, usize)> = panes
+                    .iter()
+                    .map(|p| (p.block.as_str(), p.layer_index))
+                    .collect();
+                if tiled.is_some() {
+                    assert_eq!(blocks, [("t1", 0), ("f1", 2)]);
+                    assert!(dividers.is_empty());
+                } else {
+                    assert_eq!(blocks, [("t1", 0), ("t2", 0), ("f1", 2)]);
+                    assert_eq!(dividers.len(), 1);
+                }
+                assert!(block_visible(&window, &window.layers[0], "t1"));
+                assert!(block_visible(&window, &window.layers[2], "f1"));
+                assert!(!block_visible(&window, &window.layers[1], "hidden"));
+            }
+        }
+
+        // A zoomed block named only by the layout tree (no `blocks` list) is still found, with
+        // the index of the layer that holds it.
+        let mut float_zoom = base.clone();
+        float_zoom.zoomed_block_id = Some("f1".into());
+        assert_eq!(full_window_zoom(&float_zoom), Some("f1"));
+        let (panes, dividers) = placements(&float_zoom, None);
+        assert_eq!(panes.len(), 1);
+        assert_eq!((panes[0].block.as_str(), panes[0].layer_index), ("f1", 2));
+        assert!(dividers.is_empty());
+        let mut legacy = base.clone();
+        legacy.zoomed_block_id = Some("t2".into());
+        assert_eq!(full_window_zoom(&legacy), Some("t2"));
+        assert_eq!(placements(&legacy, None).0[0].layer_index, 0);
     }
 }

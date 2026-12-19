@@ -1,4 +1,5 @@
-//! A system tray icon with a flat menu: StatusNotifierItem and `com.canonical.dbusmenu` over
+//! A system tray icon with a native menu (including nested submenus and display-only shortcut
+//! hints): StatusNotifierItem and `com.canonical.dbusmenu` over
 //! zbus on Linux, `NSStatusBar` / `NSStatusItem` on macOS, and `Shell_NotifyIcon` on its own
 //! hidden top-level window on Windows. By default a primary click sends [`TrayEvent::Activate`]
 //! and a secondary click (or Control-click on macOS, or keyboard `WM_CONTEXTMENU` on Windows)
@@ -19,8 +20,22 @@
 //! host currently displays it. On Windows, if initial registration fails while Explorer is
 //! unavailable, the hidden top-level window stays alive and registers automatically once
 //! `TaskbarCreated` arrives. The Linux backend needs the default `dbus` feature.
+use std::path::PathBuf;
 #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows"))]
 use std::sync::Arc;
+
+use crate::Shortcut;
+
+/// Maximum submenu nesting depth honored across all tray backends.
+///
+/// Depth `0` is the root menu; a submenu at depth `MAX_SUBMENU_DEPTH` renders empty and omits
+/// deeper descendants. `16` keeps `com.canonical.dbusmenu`'s `(ia{sv}av)` wire layout within the
+/// D-Bus specification's container nesting limits (32 struct/array, 64 total).
+#[cfg_attr(
+    not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows", test)),
+    allow(dead_code)
+)]
+pub(super) const MAX_SUBMENU_DEPTH: usize = 16;
 
 #[cfg(all(target_os = "linux", feature = "dbus"))]
 #[path = "tray/sni.rs"]
@@ -32,11 +47,26 @@ mod native;
 #[path = "tray/win32.rs"]
 mod native;
 #[cfg(any(all(target_os = "linux", feature = "dbus"), test))]
+#[path = "tray/dbusmenu.rs"]
+mod dbusmenu;
+#[cfg(any(all(target_os = "linux", feature = "dbus"), test))]
+use dbusmenu::{DBUSMENU_ROOT, DbusMenu, DbusMenuValue};
+#[cfg(any(all(target_os = "linux", feature = "dbus"), test))]
+pub(crate) use dbusmenu::dbusmenu_shortcut;
+#[cfg(test)]
+use dbusmenu::dbusmenu_label;
+#[cfg(any(all(target_os = "linux", feature = "dbus"), test))]
 #[path = "tray/sni_state.rs"]
 mod sni_state;
 #[cfg(any(target_os = "windows", test))]
 #[path = "tray/win32_state.rs"]
 mod win32_state;
+#[cfg(any(target_os = "macos", test))]
+#[path = "tray/file_drop.rs"]
+mod file_drop;
+
+mod handle;
+mod item;
 
 #[path = "tray/icon.rs"]
 mod icon;
@@ -60,60 +90,47 @@ pub enum TrayItem {
     /// Drawn with a native checkmark on macOS (`NSMenuItem.state`), Windows (`MF_CHECKED`), and
     /// Linux (`com.canonical.dbusmenu` `toggle-type = "checkmark"`, `toggle-state = 0 | 1`).
     Check { id: String, label: String, enabled: bool, checked: bool },
+    /// A titled submenu holding nested [`TrayItem`] entries. Picking an enabled descendant emits
+    /// that item's `id` in [`TrayEvent::Menu`]; disabling a submenu prevents any descendant from
+    /// firing. Nesting beyond the backend depth bound (`16` levels) renders an empty submenu.
+    ///
+    /// Drawn with a child `NSMenu` on macOS, `AppendMenuW(MF_POPUP)` on Windows, and
+    /// `com.canonical.dbusmenu` `children-display = "submenu"` on Linux.
+    Submenu { label: String, enabled: bool, items: Vec<TrayItem> },
+    /// An [`Action`](Self::Action) or [`Check`](Self::Check) paired with a display-only keyboard
+    /// shortcut hint set via [`TrayItem::key_equivalent`].
+    ///
+    /// Kept as a separate `#[non_exhaustive]` variant so existing `TrayItem::Action` and
+    /// `TrayItem::Check` struct literals and exhaustive patterns stay source-compatible.
+    #[non_exhaustive]
+    KeyEquivalent { item: Box<TrayItem>, shortcut: Shortcut },
     Separator,
 }
-impl TrayItem {
-    pub fn action(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self::Action { id: id.into(), label: label.into(), enabled: true }
-    }
 
-    /// Creates an enabled checkable menu item with initial `checked` state.
-    ///
-    /// ```
-    /// use rune::TrayItem;
-    ///
-    /// let item = TrayItem::check("hud", "Show HUD", true);
-    /// assert!(matches!(item, TrayItem::Check { enabled: true, checked: true, .. }));
-    /// ```
-    pub fn check(id: impl Into<String>, label: impl Into<String>, checked: bool) -> Self {
-        Self::Check { id: id.into(), label: label.into(), enabled: true, checked }
-    }
-
-    /// Sets whether an [`Action`](Self::Action) or [`Check`](Self::Check) item can be picked.
-    /// Leaves [`Separator`](Self::Separator) unchanged.
-    ///
-    /// ```
-    /// use rune::TrayItem;
-    ///
-    /// let item = TrayItem::check("hud", "Show HUD", true).enabled(false);
-    /// assert!(matches!(item, TrayItem::Check { enabled: false, checked: true, .. }));
-    /// ```
-    pub fn enabled(self, enabled: bool) -> Self {
-        match self {
-            Self::Action { id, label, .. } => Self::Action { id, label, enabled },
-            Self::Check { id, label, checked, .. } => Self::Check { id, label, enabled, checked },
-            Self::Separator => Self::Separator,
-        }
-    }
-
-    /// Sets the checked state of a menu item, converting [`Action`](Self::Action) into
-    /// [`Check`](Self::Check) while keeping its id, label, and enabled state. Leaves
-    /// [`Separator`](Self::Separator) unchanged.
-    ///
-    /// ```
-    /// use rune::TrayItem;
-    ///
-    /// let item = TrayItem::check("mute", "Mute", false).checked(true);
-    /// assert!(matches!(item, TrayItem::Check { checked: true, .. }));
-    /// ```
-    pub fn checked(self, checked: bool) -> Self {
-        match self {
-            Self::Action { id, label, enabled } | Self::Check { id, label, enabled, .. } => {
-                Self::Check { id, label, enabled, checked }
-            }
-            Self::Separator => Self::Separator,
-        }
-    }
+#[cfg_attr(
+    not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows", test)),
+    allow(dead_code)
+)]
+pub(super) enum ResolvedTrayItem<'a> {
+    Action {
+        id: &'a str,
+        label: &'a str,
+        enabled: bool,
+        shortcut: Option<&'a Shortcut>,
+    },
+    Check {
+        id: &'a str,
+        label: &'a str,
+        enabled: bool,
+        checked: bool,
+        shortcut: Option<&'a Shortcut>,
+    },
+    Submenu {
+        label: &'a str,
+        enabled: bool,
+        items: &'a [TrayItem],
+    },
+    Separator,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +154,10 @@ pub enum TrayEvent {
     /// transitions between pending and registered (for example after `TaskbarCreated`). Never
     /// emitted on macOS, where [`Tray::host_shown`] is `Some(true)` from construction.
     HostChanged(bool),
+    /// Local files or folders dropped onto the tray icon (macOS opt-in via
+    /// [`TraySpec::accept_file_drops`]). Emitted once per accepted drop without activating the app,
+    /// opening a window, or reading file contents.
+    FilesDropped(Vec<PathBuf>),
 }
 
 #[derive(Clone, Debug)]
@@ -150,6 +171,8 @@ pub struct TraySpec {
     pub(crate) icon: TrayIcon,
     pub(crate) menu: Vec<TrayItem>,
     pub(crate) menu_on_primary_click: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) accept_file_drops: bool,
 }
 impl TraySpec {
     pub fn new(id: impl Into<String>, title: impl Into<String>, icon: TrayIcon) -> Self {
@@ -161,6 +184,7 @@ impl TraySpec {
             icon,
             menu: Vec::new(),
             menu_on_primary_click: false,
+            accept_file_drops: false,
         }
     }
     pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self { self.tooltip = tooltip.into(); self }
@@ -176,6 +200,12 @@ impl TraySpec {
     /// [`TrayEvent::Activate`].
     pub fn menu_on_primary_click(mut self, enabled: bool) -> Self {
         self.menu_on_primary_click = enabled;
+        self
+    }
+    /// Opts into accepting local file drops on the tray icon (macOS only), emitting
+    /// [`TrayEvent::FilesDropped`]. Off by default; unsupported (no-op) on other platforms.
+    pub fn accept_file_drops(mut self, enabled: bool) -> Self {
+        self.accept_file_drops = enabled;
         self
     }
 }
@@ -211,195 +241,6 @@ pub(crate) fn remove_all() {
     native::remove_all();
 }
 
-impl Tray {
-    pub fn new(spec: TraySpec, on_event: impl Fn(TrayEvent) + Send + Sync + 'static) -> Result<Self, TrayError> {
-        validate_icon(&spec.icon)?;
-        #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows"))]
-        { native::Native::new(spec, Arc::new(on_event)).map(|native| Self { native }) }
-        #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows")))]
-        { let _ = (spec, on_event); Err(TrayError::Unsupported) }
-    }
-    pub fn set_menu(&self, menu: Vec<TrayItem>) {
-        #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows"))]
-        self.native.set_menu(menu);
-        #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows")))]
-        let _ = menu;
-    }
-    pub fn set_tooltip(&self, tooltip: impl Into<String>) {
-        #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows"))]
-        self.native.set_tooltip(tooltip.into());
-        #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows")))]
-        let _ = tooltip;
-    }
-
-    /// Updates the tray item's accessibility label without adding visible text beside the icon.
-    ///
-    /// Pass an empty string to clear it. Callable from any thread.
-    ///
-    /// - macOS: updates `NSStatusBarButton`'s `accessibilityLabel` (passing `None` when empty)
-    ///   and keeps the icon image's `accessibilityDescription` in sync across future
-    ///   [`Tray::set_icon`] calls.
-    /// - Windows: used as the notification icon's tooltip text (which Narrator reads) while
-    ///   [`Tray::set_tooltip`] is empty; a non-empty tooltip takes precedence.
-    /// - Linux StatusNotifierItem and other platforms: no-op (hosts read `Title` and `ToolTip`).
-    ///
-    /// ```no_run
-    /// use rune::{Tray, TrayIcon, TraySpec};
-    ///
-    /// let icon = TrayIcon::rgba(32, 32, vec![255; 32 * 32 * 4]).template(true);
-    /// let tray = Tray::new(TraySpec::new("dev.rune.app", "App", icon), |_| {}).unwrap();
-    /// tray.set_accessibility_label("Agent unavailable");
-    /// ```
-    pub fn set_accessibility_label(&self, label: impl Into<String>) {
-        #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows"))]
-        self.native.set_accessibility_label(label.into());
-        #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows")))]
-        let _ = label;
-    }
-
-    /// Replaces the tray icon while running, without recreating the tray item.
-    ///
-    /// Validates that `icon` holds `width × height × 4` RGBA bytes (and non-zero dimensions on
-    /// macOS and Windows) before updating the platform backend.
-    ///
-    /// ```no_run
-    /// use rune::{Tray, TrayIcon, TraySpec};
-    ///
-    /// let icon = TrayIcon::rgba(32, 32, vec![255; 32 * 32 * 4]);
-    /// let tray = Tray::new(TraySpec::new("dev.rune.app", "App", icon), |_| {}).unwrap();
-    /// let alert = TrayIcon::rgba(32, 32, vec![255, 64, 64, 255].repeat(32 * 32));
-    /// tray.set_icon(alert).unwrap();
-    /// ```
-    pub fn set_icon(&self, icon: TrayIcon) -> Result<(), TrayError> {
-        validate_icon(&icon)?;
-        #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows"))]
-        { self.native.set_icon(icon) }
-        #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows")))]
-        { let _ = icon; Ok(()) }
-    }
-
-    /// Updates the Freedesktop icon theme name (`IconName`) on Linux StatusNotifierItem hosts
-    /// and emits `NewIcon`. Pass an empty string to fall back to the pixel icon set by
-    /// [`TraySpec::new`] or [`Tray::set_icon`]. No-op on macOS, Windows, and other platforms.
-    ///
-    /// ```no_run
-    /// use rune::{Tray, TrayIcon, TraySpec};
-    ///
-    /// let icon = TrayIcon::rgba(16, 16, vec![255; 16 * 16 * 4]);
-    /// let tray = Tray::new(TraySpec::new("dev.rune.app", "App", icon), |_| {}).unwrap();
-    /// tray.set_icon_name("network-transmit-receive-symbolic");
-    /// ```
-    pub fn set_icon_name(&self, name: impl Into<String>) {
-        #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows"))]
-        self.native.set_icon_name(name.into());
-        #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows")))]
-        let _ = name;
-    }
-
-    /// Updates the tray item's live title text.
-    ///
-    /// - macOS: sets the `NSStatusBarButton` title beside the icon using the menu-bar font with
-    ///   monospaced digits; an empty string returns the button to icon-only.
-    /// - Linux: updates the StatusNotifierItem `Title` property and emits `NewTitle`.
-    /// - Windows and other platforms: no-op.
-    ///
-    /// ```no_run
-    /// use rune::{Tray, TrayIcon, TraySpec};
-    ///
-    /// let icon = TrayIcon::rgba(32, 32, vec![255; 32 * 32 * 4]).template(true);
-    /// let tray = Tray::new(TraySpec::new("dev.rune.app", "App", icon), |_| {}).unwrap();
-    /// tray.set_title("42%");
-    /// ```
-    pub fn set_title(&self, title: impl Into<String>) {
-        #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows"))]
-        self.native.set_title(title.into());
-        #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows")))]
-        let _ = title;
-    }
-
-    /// Holds the tray item's pressed highlight, for apps that open their own popover window
-    /// from [`TrayEvent::Activate`] and want the item to look active until it closes.
-    ///
-    /// - macOS: calls `NSStatusBarButton::highlight` on the main thread (dispatching to the main
-    ///   queue off it) and sets it again after [`Tray::set_icon`], [`Tray::set_title`] and clicks
-    ///   (primary clicks, context menus, and empty-menu right-clicks), which would otherwise clear
-    ///   it. Called on the main thread, it also applies
-    ///   the latest value once more on the next main-queue turn, so a call from the
-    ///   [`TrayEvent::Activate`] callback outlasts the button's own unhighlight when its click
-    ///   tracking ends.
-    /// - Windows, Linux and other platforms: no-op.
-    ///
-    /// ```no_run
-    /// use rune::{Tray, TrayIcon, TraySpec};
-    ///
-    /// let icon = TrayIcon::rgba(32, 32, vec![255; 32 * 32 * 4]).template(true);
-    /// let tray = Tray::new(TraySpec::new("dev.rune.app", "App", icon), |_| {}).unwrap();
-    /// tray.set_highlighted(true); // popover opened
-    /// tray.set_highlighted(false); // popover closed
-    /// ```
-    pub fn set_highlighted(&self, highlighted: bool) {
-        #[cfg(target_os = "macos")]
-        self.native.set_highlighted(highlighted);
-        #[cfg(not(target_os = "macos"))]
-        let _ = highlighted;
-    }
-
-    /// Returns the tray icon's screen bounding rectangle as `[x, y, width, height]` in physical
-    /// desktop pixels (top-left origin, matching [`AppHandle::set_position`](crate::AppHandle::set_position)
-    /// and [`Display::position`](crate::Display::position)), or `None` when unavailable.
-    ///
-    /// - macOS: converts the `NSStatusBarButton` frame to physical desktop pixels on the main
-    ///   thread (off the main thread, returns the last main-thread reading without blocking).
-    /// - Windows: queries `Shell_NotifyIconGetRect`.
-    /// - Linux StatusNotifierItem and other platforms: returns `None`.
-    ///
-    /// ```no_run
-    /// use rune::{Tray, TrayIcon, TraySpec};
-    ///
-    /// let icon = TrayIcon::rgba(32, 32, vec![255; 32 * 32 * 4]);
-    /// let tray = Tray::new(TraySpec::new("dev.rune.app", "App", icon), |_| {}).unwrap();
-    /// if let Some([x, y, w, h]) = tray.rect() {
-    ///     let _ = (x, y, w, h);
-    /// }
-    /// ```
-    pub fn rect(&self) -> Option<[i32; 4]> {
-        #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows"))]
-        { self.native.rect() }
-        #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows")))]
-        { None }
-    }
-
-    /// Returns whether a system tray host is currently showing the icon, or `None` while unknown.
-    ///
-    /// - Linux (`dbus` feature): `None` until the initial `org.kde.StatusNotifierWatcher`
-    ///   registration and `IsStatusNotifierHostRegistered` query completes, then `Some(true)` when
-    ///   a watcher is on the session bus with a registered host and `Some(false)` otherwise.
-    ///   Subsequent changes also fire [`TrayEvent::HostChanged`].
-    /// - Windows: `Some(true)` once `Shell_NotifyIconW(NIM_ADD, ...)` succeeds, or `Some(false)`
-    ///   while waiting for Explorer (`TaskbarCreated`). Transitions fire [`TrayEvent::HostChanged`].
-    /// - macOS: always `Some(true)` (the `NSStatusItem` is registered synchronously in
-    ///   [`Tray::new`]).
-    /// - Other platforms: `None`.
-    ///
-    /// ```no_run
-    /// use rune::{Tray, TrayIcon, TraySpec};
-    ///
-    /// let icon = TrayIcon::rgba(32, 32, vec![255; 32 * 32 * 4]);
-    /// let tray = Tray::new(TraySpec::new("dev.rune.app", "App", icon), |_| {}).unwrap();
-    /// if tray.host_shown() == Some(false) {
-    ///     // No tray host is showing the icon; keep a window open as fallback.
-    /// }
-    /// ```
-    pub fn host_shown(&self) -> Option<bool> {
-        #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "windows"))]
-        { self.native.host_shown() }
-        #[cfg(target_os = "macos")]
-        { Some(true) }
-        #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "macos", target_os = "windows")))]
-        { None }
-    }
-}
-
 /// Escapes a tray menu label so Win32 `AppendMenuW` shows it literally: `&` would underline the
 /// next character as a mnemonic, `\t` would start a right-aligned shortcut column, and `\0`
 /// would truncate the wide string.
@@ -417,160 +258,44 @@ pub(super) fn win32_menu_label(label: &str) -> String {
     out
 }
 
-/// Escapes a tray menu label so `com.canonical.dbusmenu` shows it literally: a single `_` marks
-/// a keyboard mnemonic and is stripped by tray hosts unless doubled.
-#[cfg_attr(not(any(all(target_os = "linux", feature = "dbus"), test)), allow(dead_code))]
-pub(super) fn dbusmenu_label(label: &str) -> String {
-    let mut out = String::with_capacity(label.len());
-    for c in label.chars() {
-        match c {
-            '_' => out.push_str("__"),
-            '\0' => {}
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-#[cfg_attr(not(any(all(target_os = "linux", feature = "dbus"), test)), allow(dead_code))]
-pub(super) const DBUSMENU_ROOT: i32 = 0;
-
-#[cfg_attr(not(any(all(target_os = "linux", feature = "dbus"), test)), allow(dead_code))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum DbusMenuValue {
-    StaticStr(&'static str),
-    Str(String),
-    Bool(bool),
-    Int(i32),
-}
-
-#[cfg_attr(not(any(all(target_os = "linux", feature = "dbus"), test)), allow(dead_code))]
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum DbusMenuKey {
-    Action(String, usize),
-    Check(String, usize),
-    Separator(usize),
-}
-
-#[cfg_attr(not(any(all(target_os = "linux", feature = "dbus"), test)), allow(dead_code))]
-struct DbusMenuEntry {
-    id: i32,
-    key: DbusMenuKey,
-    item: TrayItem,
-}
-
-/// Assigns `com.canonical.dbusmenu` item ids that stay stable for items kept across updates and
-/// never reuse an id for another item or kind (KDE Plasma's `libdbusmenu-qt` keeps an existing
-/// id's separator/action type across `LayoutUpdated`).
-#[cfg_attr(not(any(all(target_os = "linux", feature = "dbus"), test)), allow(dead_code))]
-pub(super) struct DbusMenu {
-    entries: Vec<DbusMenuEntry>,
-    next_id: i32,
-    revision: u32,
-}
-
-#[cfg_attr(not(any(all(target_os = "linux", feature = "dbus"), test)), allow(dead_code))]
-impl DbusMenu {
-    pub(super) fn new(items: Vec<TrayItem>) -> Self {
-        let mut menu = Self { entries: Vec::new(), next_id: 1, revision: 1 };
-        menu.assign(items);
-        menu
-    }
-
-    pub(super) fn update(&mut self, items: Vec<TrayItem>) -> u32 {
-        self.assign(items);
-        self.revision = self.revision.wrapping_add(1);
-        if self.revision == 0 { self.revision = 1; }
-        self.revision
-    }
-
-    pub(super) fn revision(&self) -> u32 { self.revision }
-
-    pub(super) fn is_empty(&self) -> bool { self.entries.is_empty() }
-
-    pub(super) fn ids(&self) -> impl Iterator<Item = i32> + '_ {
-        self.entries.iter().map(|entry| entry.id)
-    }
-
-    pub(super) fn action_id(&self, id: i32) -> Option<&str> {
-        if id <= DBUSMENU_ROOT { return None; }
-        match &self.entries.iter().find(|entry| entry.id == id)?.item {
-            TrayItem::Action { id, enabled: true, .. }
-            | TrayItem::Check { id, enabled: true, .. } => Some(id.as_str()),
-            _ => None,
-        }
-    }
-
-    pub(super) fn properties(&self, id: i32) -> Vec<(&'static str, DbusMenuValue)> {
-        if id == DBUSMENU_ROOT {
-            return vec![("children-display", DbusMenuValue::StaticStr("submenu"))];
-        }
-        if id < DBUSMENU_ROOT { return Vec::new(); }
-        match self.entries.iter().find(|entry| entry.id == id).map(|entry| &entry.item) {
-            Some(TrayItem::Action { label, enabled, .. }) => vec![
-                ("type", DbusMenuValue::StaticStr("standard")),
-                ("label", DbusMenuValue::Str(dbusmenu_label(label))),
-                ("enabled", DbusMenuValue::Bool(*enabled)),
-            ],
-            Some(TrayItem::Check { label, enabled, checked, .. }) => vec![
-                ("type", DbusMenuValue::StaticStr("standard")),
-                ("label", DbusMenuValue::Str(dbusmenu_label(label))),
-                ("enabled", DbusMenuValue::Bool(*enabled)),
-                ("toggle-type", DbusMenuValue::StaticStr("checkmark")),
-                ("toggle-state", DbusMenuValue::Int(if *checked { 1 } else { 0 })),
-            ],
-            Some(TrayItem::Separator) => vec![("type", DbusMenuValue::StaticStr("separator"))],
-            None => Vec::new(),
-        }
-    }
-
-    fn assign(&mut self, items: Vec<TrayItem>) {
-        let mut previous: std::collections::HashMap<DbusMenuKey, i32> =
-            self.entries.drain(..).map(|entry| (entry.key, entry.id)).collect();
-        let mut action_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        let mut check_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        let mut separators = 0usize;
-        let mut assigned_ids: Vec<i32> = Vec::with_capacity(items.len());
-        let mut entries = Vec::with_capacity(items.len());
-        for item in items {
-            let key = match &item {
-                TrayItem::Action { id, .. } => {
-                    let count = action_counts.entry(id.clone()).or_insert(0);
-                    let key = DbusMenuKey::Action(id.clone(), *count);
-                    *count += 1;
-                    key
+/// Formats a Win32 tray menu label with an optional right-aligned shortcut hint after `\t`.
+/// The base label escapes `&`, `\t`, and `\0` via [`win32_menu_label`]; the shortcut text uses
+/// `Shortcut::menu_keycaps().join("+")` (matching `native_menu::win32::format_item_label`),
+/// with interior NULs stripped.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(super) fn win32_menu_label_with_shortcut(label: &str, shortcut: Option<&Shortcut>) -> String {
+    let mut base = win32_menu_label(label);
+    if let Some(shortcut) = shortcut {
+        let caps = shortcut.menu_keycaps();
+        let mut wrote_any = false;
+        for (i, cap) in caps.iter().enumerate() {
+            if i > 0 {
+                if !wrote_any {
+                    base.push('\t');
+                    wrote_any = true;
                 }
-                TrayItem::Check { id, .. } => {
-                    let count = check_counts.entry(id.clone()).or_insert(0);
-                    let key = DbusMenuKey::Check(id.clone(), *count);
-                    *count += 1;
-                    key
+                base.push('+');
+            }
+            if !cap.contains('\0') {
+                if !cap.is_empty() {
+                    if !wrote_any {
+                        base.push('\t');
+                        wrote_any = true;
+                    }
+                    base.push_str(cap);
                 }
-                TrayItem::Separator => {
-                    let key = DbusMenuKey::Separator(separators);
-                    separators += 1;
-                    key
+            } else {
+                for ch in cap.chars().filter(|&c| c != '\0') {
+                    if !wrote_any {
+                        base.push('\t');
+                        wrote_any = true;
+                    }
+                    base.push(ch);
                 }
-            };
-            let id = match previous.remove(&key) {
-                Some(existing) => existing,
-                None => self.alloc_id(&previous, &assigned_ids),
-            };
-            assigned_ids.push(id);
-            entries.push(DbusMenuEntry { id, key, item });
-        }
-        self.entries = entries;
-    }
-
-    fn alloc_id(&mut self, previous: &std::collections::HashMap<DbusMenuKey, i32>, assigned: &[i32]) -> i32 {
-        loop {
-            let id = self.next_id;
-            self.next_id = if id == i32::MAX { 1 } else { id + 1 };
-            if !assigned.contains(&id) && !previous.values().any(|&old| old == id) {
-                return id;
             }
         }
     }
+    base
 }
 
 /// Encodes `text` as UTF-16 code units fitting in `max_units` without splitting a surrogate pair

@@ -114,6 +114,7 @@ fn close_tab(host: &HostConnection, session: &str, window: &str) -> Result<()> {
         kind: HumanClose::Tab,
         payload: json!({"session_id":session,"window_id":window}),
         epoch: None,
+        undo_for_secs: None,
     })?;
     Ok(())
 }
@@ -141,7 +142,11 @@ fn main() -> Result<()> {
     let a = HostConnection::spawn(
         endpoint.clone(),
         None,
-        Some(("tabs".into(), Some("/bin/sh".into()))),
+        Some(rex_rune::connection::NewSession {
+            label: Some("tabs".into()),
+            shell: Some("/bin/sh".into()),
+            ..Default::default()
+        }),
         None,
         true,
         None,

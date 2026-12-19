@@ -125,6 +125,10 @@ pub fn sample(key: &str, sample: &Sample<'_>, m: &Metrics, colors: &TermColors) 
                     selected_on(y + 1),
                 )
             }),
+            cursor: sample
+                .cursor
+                .filter(|&((_, line), _)| m.ligatures && line == y)
+                .map(|((col, _), _)| col),
             ..Marks::default()
         };
         grid = grid.child(
@@ -159,7 +163,7 @@ pub fn sample(key: &str, sample: &Sample<'_>, m: &Metrics, colors: &TermColors) 
                 fg: colors.cursor_text.unwrap_or(ground),
                 ..RunStyle::of(cell, ground, ground)
             };
-            grid = grid.child(glyph_run(cell.text.clone(), style, at.0, at.1, m));
+            grid = grid.child(glyph_run(cell.text.clone(), style, at.0, at.1, false, m));
         }
     }
     grid

@@ -10,6 +10,7 @@ allows HTTP solely for the loopback fixture, never in the production installer.
 import functools
 import hashlib
 import http.server
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +21,9 @@ import threading
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = (ROOT / "packaging/install/install.sh").read_text()
 REPO = "https://github.com/shuv1337/rex-rune"
+spec = importlib.util.spec_from_file_location("minisign_compat", ROOT / "scripts/minisign-compat.py")
+minisign_compat = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(minisign_compat)
 
 
 def run(args, **kwargs):
@@ -135,7 +139,8 @@ os.execv("/usr/bin/curl", ["curl", *args])
         keys = root / "keys"
         keys.mkdir()
         for name in ("ci", "backup", "unknown"):
-            checked(["minisign", "-G", "-W", "-p", str(keys / f"{name}.pub"), "-s", str(keys / f"{name}.key")])
+            checked(["minisign", "-G", *minisign_compat.generate_args(),
+                     "-W", "-p", str(keys / f"{name}.pub"), "-s", str(keys / f"{name}.key")])
         values = {n: (keys / f"{n}.pub").read_text().splitlines()[1] for n in ("ci", "backup", "unknown")}
         source = SOURCE
         replacements = [(REPO, url)] + [
@@ -190,7 +195,8 @@ os.execv("/usr/bin/curl", ["curl", *args])
         def sign(version="0.5.2", key="ci", comment=None):
             path = site / "releases/download" / f"v{version}" / "SHA256SUMS"
             # The signing product id stayed rex-linux through the rename.
-            checked(["minisign", "-S", "-s", str(keys / f"{key}.key"), "-m", str(path), "-t", comment or f"rex-linux v{version} SHA256SUMS"])
+            checked(["minisign", "-S", "-s", str(keys / f"{key}.key"), "-m", str(path),
+                     "-x", f"{path}.minisig", "-t", comment or f"rex-linux v{version} SHA256SUMS"])
 
         sign("0.5.1")
         sign()
@@ -255,7 +261,9 @@ os.execv("/usr/bin/curl", ["curl", *args])
         for verifier in (False, True):
             invoke(fixture, ("--version", "0.5.2"), ok=False, mini_sign=verifier)
         # Legacy unprehashed Ed signatures must be rejected identically.
-        checked(["minisign", "-S", "-l", "-s", str(keys / "ci.key"), "-m", str(release / "SHA256SUMS"), "-t", "rex-linux v0.5.2 SHA256SUMS"])
+        sums = release / "SHA256SUMS"
+        checked(["minisign", "-S", "-l", "-s", str(keys / "ci.key"), "-m", str(sums),
+                 "-x", f"{sums}.minisig", "-t", "rex-linux v0.5.2 SHA256SUMS"])
         for verifier in (False, True):
             invoke(fixture, ok=False, mini_sign=verifier)
         # The new name in a trusted comment is not a release signature at all.

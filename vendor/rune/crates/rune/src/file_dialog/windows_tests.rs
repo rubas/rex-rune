@@ -127,13 +127,41 @@ fn format_directory_normalizes_slashes_and_rejects_empty_or_nul() {
 }
 
 #[test]
+fn encode_wide_label_encodes_utf16_nul_terminated_and_rejects_blank_or_nul() {
+    assert_eq!(encode_wide_label(None), None);
+    assert_eq!(encode_wide_label(Some("")), None);
+    assert_eq!(encode_wide_label(Some("   \t\n")), None);
+    assert_eq!(encode_wide_label(Some("bad\0label")), None);
+
+    let ascii = encode_wide_label(Some("Export")).expect("ASCII label");
+    assert_eq!(ascii.last(), Some(&0));
+    assert_eq!(String::from_utf16(&ascii[..ascii.len() - 1]).unwrap(), "Export");
+
+    let localized = encode_wide_label(Some("保存する:")).expect("CJK label");
+    assert_eq!(localized.last(), Some(&0));
+    assert_eq!(String::from_utf16(&localized[..localized.len() - 1]).unwrap(), "保存する:");
+
+    let surrogate = encode_wide_label(Some("Export 📁")).expect("surrogate-pair label");
+    assert_eq!(surrogate.last(), Some(&0));
+    assert_eq!(String::from_utf16(&surrogate[..surrogate.len() - 1]).unwrap(), "Export 📁");
+
+    let opts = FileDialogOptions::new()
+        .confirm_label("Öffnen")
+        .name_field_label("Dateiname:");
+    let ok = encode_wide_label(opts.confirm_label.as_deref()).unwrap();
+    let field = encode_wide_label(opts.name_field_label.as_deref()).unwrap();
+    assert_eq!(String::from_utf16(&ok[..ok.len() - 1]).unwrap(), "Öffnen");
+    assert_eq!(String::from_utf16(&field[..field.len() - 1]).unwrap(), "Dateiname:");
+}
+
+#[test]
 fn dialog_future_wakes_and_delivers_outcome() {
     struct FlagWaker(AtomicBool);
     impl Wake for FlagWaker {
         fn wake(self: Arc<Self>) { self.0.store(true, Ordering::SeqCst); }
     }
 
-    let slot = Arc::new(Mutex::new(Slot { result: None, waker: None }));
+    let slot = Arc::new(Mutex::new(Slot::new()));
     let mut fut = DialogFuture::from_slot(Arc::clone(&slot));
     let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
     let waker = Waker::from(Arc::clone(&flag));
@@ -149,4 +177,92 @@ fn dialog_future_wakes_and_delivers_outcome() {
         Poll::Ready(Ok(DialogAnswer::Single(Some(path)))) => assert_eq!(path, PathBuf::from("movie.srt")),
         other => panic!("unexpected poll result: {other:?}"),
     }
+}
+
+#[test]
+fn resolve_filter_index_maps_one_based_com_indices_and_rejects_invalid_values() {
+    let contiguous = [0usize, 1, 2];
+    assert_eq!(resolve_filter_index(0, &contiguous), None);
+    assert_eq!(resolve_filter_index(1, &contiguous), Some(0));
+    assert_eq!(resolve_filter_index(2, &contiguous), Some(1));
+    assert_eq!(resolve_filter_index(3, &contiguous), Some(2));
+    assert_eq!(resolve_filter_index(4, &contiguous), None);
+    assert_eq!(resolve_filter_index(u32::MAX, &contiguous), None);
+    assert_eq!(resolve_filter_index(1, &[]), None);
+}
+
+#[test]
+fn format_filters_indexed_preserves_original_indices_across_skipped_entries() {
+    let options = FileDialogOptions::new()
+        .filter("Empty", &[])
+        .filter("HRT", &["hrt"])
+        .filter("MIME only", &["image/png", "image/*"])
+        .filter("NCZ", &["ncz"])
+        .filter("Broken MIME", &["image/"])
+        .filter("DXF", &["dxf"]);
+
+    let indexed = format_filters_indexed(&options);
+    assert_eq!(
+        indexed,
+        vec![
+            (1, "HRT".to_owned(), "*.hrt".to_owned()),
+            (3, "NCZ".to_owned(), "*.ncz".to_owned()),
+            (5, "DXF".to_owned(), "*.dxf".to_owned()),
+        ]
+    );
+    let original_indices: Vec<usize> = indexed.iter().map(|(i, _, _)| *i).collect();
+    assert_eq!(resolve_filter_index(0, &original_indices), None);
+    assert_eq!(resolve_filter_index(1, &original_indices), Some(1));
+    assert_eq!(resolve_filter_index(2, &original_indices), Some(3));
+    assert_eq!(resolve_filter_index(3, &original_indices), Some(5));
+    assert_eq!(resolve_filter_index(4, &original_indices), None);
+}
+
+#[test]
+fn dialog_future_delivers_saved_choice_and_cancellation() {
+    let slot = Arc::new(Mutex::new(Slot::new()));
+    let mut fut = DialogFuture::from_slot(Arc::clone(&slot));
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let expected = SaveFileChoice { path: PathBuf::from("drawing.dxf"), filter_index: Some(2) };
+    complete_slot(&slot, Ok(DialogAnswer::Saved(Some(expected.clone()))));
+    match Pin::new(&mut fut).poll(&mut cx) {
+        Poll::Ready(Ok(answer)) => assert_eq!(answer.into_save_choice(), Some(expected)),
+        other => panic!("unexpected poll result: {other:?}"),
+    }
+
+    let cancel_slot = Arc::new(Mutex::new(Slot::new()));
+    let mut cancel_fut = DialogFuture::from_slot(Arc::clone(&cancel_slot));
+    complete_slot(&cancel_slot, Ok(DialogAnswer::Saved(None)));
+    match Pin::new(&mut cancel_fut).poll(&mut cx) {
+        Poll::Ready(Ok(answer)) => {
+            assert_eq!(answer.clone().into_save_choice(), None);
+            assert_eq!(answer.into_single(), None);
+        }
+        other => panic!("unexpected poll result: {other:?}"),
+    }
+}
+
+#[test]
+fn dropping_dialog_future_marks_slot_cancelled_and_skips_completed_slots() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+
+    let slot = Arc::new(Mutex::new(super::Slot::new()));
+    let fut = super::DialogFuture::from_slot(Arc::clone(&slot));
+    drop(fut);
+    assert!(
+        crate::sync::lock_unpoisoned(&slot).cancelled,
+        "dropping a pending Windows DialogFuture must mark cancellation so the STA worker closes or skips Show"
+    );
+    // Once a slot already has a result, completing and dropping the future must not set cancelled.
+    let done_slot = Arc::new(Mutex::new(super::Slot::new()));
+    super::complete_slot(&done_slot, Ok(crate::file_dialog::DialogAnswer::Single(None)));
+    let mut done_fut = super::DialogFuture::from_slot(Arc::clone(&done_slot));
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    assert!(matches!(Pin::new(&mut done_fut).poll(&mut cx), Poll::Ready(Ok(_))));
+    drop(done_fut);
+    assert!(!crate::sync::lock_unpoisoned(&done_slot).cancelled);
 }

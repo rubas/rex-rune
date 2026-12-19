@@ -14,6 +14,7 @@ use fill::{Fill, FillEffect, FillEvent};
 
 /// Pending window commit computed during `measure` or `remount`, finalized into the
 /// container's committed state only when `RuntimeCore::apply` commits the pass.
+#[derive(Clone)]
 pub(crate) struct StagedWindow {
     seen_version: u64,
     desired_keys: Vec<String>,
@@ -24,6 +25,7 @@ pub(crate) struct StagedWindow {
 }
 
 /// Per-container state for an `El::virtual_items` node at a tree path.
+#[derive(Clone)]
 pub(crate) struct ItemContainer {
     pub(crate) source: Rc<dyn crate::VirtualItems>,
     seen_version: Option<u64>,
@@ -77,10 +79,11 @@ fn path_is_inside_item(focused_path: &str, item_path: &str) -> bool {
 fn dedupe_keys(
     raw: Vec<String>,
     path: &str,
-    key_warnings: &mut Option<Vec<String>>,
+    key_diagnostics: &mut crate::input::key_diagnostics::KeyDiagnostics,
 ) -> (Vec<String>, HashSet<String>) {
-    let mut keys = Vec::with_capacity(raw.len());
-    let mut set = HashSet::with_capacity_and_hasher(raw.len(), Default::default());
+    let sibling_count = raw.len();
+    let mut keys = Vec::with_capacity(sibling_count);
+    let mut set = HashSet::with_capacity_and_hasher(sibling_count, Default::default());
     let mut duplicates = Vec::new();
     for key in raw {
         if set.insert(key.clone()) {
@@ -89,15 +92,15 @@ fn dedupe_keys(
             let message = format!(
                 "duplicate virtual item key {key:?} under {path:?}; give items unique keys"
             );
-            duplicates.push(crate::input::key_diagnostics::Duplicate { key, message });
+            duplicates.push(crate::input::key_diagnostics::DuplicateKey {
+                key,
+                parent_path: path.to_owned(),
+                sibling_count,
+                message,
+            });
         }
     }
-    if !duplicates.is_empty() {
-        match key_warnings.as_mut() {
-            Some(out) => out.extend(duplicates.into_iter().map(|d| d.message)),
-            None => crate::input::key_diagnostics::warn_once(&duplicates),
-        }
-    }
+    key_diagnostics.record_duplicates(duplicates);
     (keys, set)
 }
 
@@ -105,7 +108,7 @@ pub(crate) fn build_item_el(
     source: &dyn crate::VirtualItems,
     path: &str,
     key: &str,
-    key_warnings: &mut Option<Vec<String>>,
+    key_diagnostics: &mut crate::input::key_diagnostics::KeyDiagnostics,
 ) -> El {
     let tag = crate::memo::virtual_row_tag(path, key);
     let mut item = crate::memo::in_virtual_row(tag, || source.build(key)).key(key.to_owned());
@@ -113,11 +116,8 @@ pub(crate) fn build_item_el(
     if crate::input::key_diagnostics::clean(&item) {
         return item;
     }
-    let duplicates = crate::input::key_diagnostics::repair_at(&mut item, &format!("{path}/{key}"));
-    match key_warnings.as_mut() {
-        Some(out) => out.extend(duplicates.into_iter().map(|d| d.message)),
-        None => crate::input::key_diagnostics::warn_once(&duplicates),
-    }
+    let duplicates = crate::input::key_diagnostics::repair_at(&mut item, &[path, "/", key].concat());
+    key_diagnostics.record_duplicates(duplicates);
     item
 }
 
@@ -190,13 +190,13 @@ impl ItemContainer {
         force_refresh: bool,
         force_all: bool,
         focused_path: Option<&str>,
-        key_warnings: &mut Option<Vec<String>>,
+        key_diagnostics: &mut crate::input::key_diagnostics::KeyDiagnostics,
         virtual_culled: &mut HashSet<String>,
     ) -> &StagedWindow {
         let ver = self.source.version();
         let need_keys = force_refresh || self.seen_version != Some(ver);
         let (desired_keys, desired_set, mut pending) = if need_keys {
-            let (keys, set) = dedupe_keys(self.source.keys(), path, key_warnings);
+            let (keys, set) = dedupe_keys(self.source.keys(), path, key_diagnostics);
             let mut entering: Vec<String> = keys
                 .iter()
                 .filter(|k| !self.mounted_set.contains(k.as_str()))
@@ -208,7 +208,7 @@ impl ItemContainer {
                     .enumerate()
                     .map(|(idx, k)| (self.source.mount_priority(&k), idx, k))
                     .collect();
-                scored.sort_by(|a, b| priority_cmp(a.0, b.0).then_with(|| a.1.cmp(&b.1)));
+                scored.sort_unstable_by(|a, b| priority_cmp(a.0, b.0).then_with(|| a.1.cmp(&b.1)));
                 entering = scored.into_iter().map(|(_, _, k)| k).collect();
             }
             (keys, set, entering)
@@ -269,9 +269,9 @@ impl ItemContainer {
         })
     }
 
-    fn commit_staged(&mut self) {
+    fn commit_staged(&mut self) -> bool {
         let Some(s) = self.staged.take() else {
-            return;
+            return false;
         };
         self.seen_version = Some(s.seen_version);
         self.desired_keys = s.desired_keys;
@@ -279,16 +279,21 @@ impl ItemContainer {
         self.mounted_set = s.next_mounted.into_iter().collect();
         self.pending = s.next_pending;
         self.pinned_unlisted = s.pinned_unlisted;
+        true
     }
 }
 
 impl VirtualItemsState {
     #[inline]
     pub(in crate::runtime) fn rest(&mut self) {
-        let cap = (self.containers.len().saturating_mul(2)).max(16);
-        if self.containers.capacity() > cap {
-            self.containers.shrink_to(cap);
+        use crate::runtime::rest::{shrink_map, shrink_set, shrink_vec};
+        for c in self.containers.values_mut() {
+            shrink_vec(&mut c.desired_keys, 16);
+            shrink_set(&mut c.desired_set, 16);
+            shrink_set(&mut c.mounted_set, 16);
+            shrink_vec(&mut c.pending, 8);
         }
+        shrink_map(&mut self.containers, 16);
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -312,7 +317,7 @@ impl VirtualItemsState {
         source: Rc<dyn crate::VirtualItems>,
         force_all: bool,
         focused_path: Option<&str>,
-        key_warnings: &mut Option<Vec<String>>,
+        key_diagnostics: &mut crate::input::key_diagnostics::KeyDiagnostics,
         virtual_culled: &mut HashSet<String>,
     ) -> Vec<El> {
         let mut force_refresh = false;
@@ -330,11 +335,11 @@ impl VirtualItemsState {
             }
         };
         let source = entry.source.clone();
-        let staged = entry.stage_window(path, force_refresh, force_all, focused_path, key_warnings, virtual_culled);
+        let staged = entry.stage_window(path, force_refresh, force_all, focused_path, key_diagnostics, virtual_culled);
         staged
             .next_mounted
             .iter()
-            .map(|key| build_item_el(&*source, path, key, key_warnings))
+            .map(|key| build_item_el(&*source, path, key, key_diagnostics))
             .collect()
     }
 
@@ -351,10 +356,10 @@ impl VirtualItemsState {
     pub(in crate::runtime) fn plan_remounts(
         &mut self,
         nodes: &[Node],
-        path_ids: &HashMap<String, rune_motion::NodeId>,
+        path_ids: &HashMap<crate::runtime::types::NodePath, rune_motion::NodeId>,
         node_index: &crate::runtime::NodeIndex,
         focused_path: Option<&str>,
-        key_warnings: &mut Option<Vec<String>>,
+        key_diagnostics: &mut crate::input::key_diagnostics::KeyDiagnostics,
         virtual_culled: &mut HashSet<String>,
         mut include: impl FnMut(&str) -> bool,
     ) -> Vec<ItemsPlan> {
@@ -363,32 +368,32 @@ impl VirtualItemsState {
             if !include(path) {
                 continue;
             }
-            let container_id = path_ids[path];
+            let container_id = path_ids[path.as_str()];
             let old_idx = node_index[&container_id];
             let mut subtree_end = old_idx + 1;
             while subtree_end < nodes.len()
-                && nodes[subtree_end].parent.is_some_and(|p| p >= old_idx)
+                && nodes[subtree_end].parent().is_some_and(|p| p >= old_idx)
             {
                 subtree_end += 1;
             }
             let mut mounted_items = HashMap::default();
             let mut cur = old_idx + 1;
             while cur < subtree_end {
-                debug_assert_eq!(nodes[cur].parent, Some(old_idx));
+                debug_assert_eq!(nodes[cur].parent(), Some(old_idx));
                 let mut item_end = cur + 1;
                 while item_end < subtree_end
-                    && nodes[item_end].parent.is_some_and(|p| p >= cur)
+                    && nodes[item_end].parent().is_some_and(|p| p >= cur)
                 {
                     item_end += 1;
                 }
                 if let Some(k) = &nodes[cur].key {
-                    mounted_items.insert(k.clone(), (cur, item_end));
+                    mounted_items.insert(k.to_string(), (cur, item_end));
                 }
                 cur = item_end;
             }
 
             let source = entry.source.clone();
-            let staged = entry.stage_window(path, false, false, focused_path, key_warnings, virtual_culled);
+            let staged = entry.stage_window(path, false, false, focused_path, key_diagnostics, virtual_culled);
             plans.push(ItemsPlan {
                 path: path.clone(),
                 old_idx,
@@ -402,11 +407,40 @@ impl VirtualItemsState {
         plans
     }
 
-    /// Commits staged window state for all containers after `apply` succeeds.
-    pub(crate) fn commit_staged(&mut self) {
+    /// Commits staged window state for all containers after `apply` succeeds, returning whether
+    /// at least one container committed a staged window.
+    pub(crate) fn commit_staged(&mut self) -> bool {
+        let mut committed = false;
         for entry in self.containers.values_mut() {
-            entry.commit_staged();
+            committed |= entry.commit_staged();
         }
+        committed
+    }
+
+    /// Snapshots containers matching `matches` so an isolated `RetainedRegion` splice can roll
+    /// back newly mounted or source-replaced `virtual_items` containers atomically on fallback.
+    pub(in crate::runtime) fn snapshot_under(
+        &self,
+        mut matches: impl FnMut(&str) -> bool,
+    ) -> Vec<(String, ItemContainer)> {
+        self.containers
+            .iter()
+            .filter(|(p, _)| matches(p.as_str()))
+            .map(|(p, c)| (p.clone(), c.clone()))
+            .collect()
+    }
+
+    /// Restores containers matching `matches` from a prior [`Self::snapshot_under`].
+    pub(in crate::runtime) fn restore_under(
+        &mut self,
+        mut matches: impl FnMut(&str) -> bool,
+        saved: Vec<(String, ItemContainer)>,
+    ) {
+        self.containers.retain(|p, _| !matches(p.as_str()));
+        for (p, c) in saved {
+            self.containers.insert(p, c);
+        }
+        self.clear_staged();
     }
 
     /// Drops any unapplied staged window state (e.g., on retry or fallback).
@@ -437,9 +471,9 @@ impl VirtualItemsState {
             };
             if let Some(mut i) = focused_idx {
                 let mut found = None;
-                while let Some(p) = nodes[i].parent {
+                while let Some(p) = nodes[i].parent() {
                     if nodes[p].path == *path {
-                        found = nodes[i].key.clone();
+                        found = nodes[i].key.as_deref().map(str::to_owned);
                         break;
                     }
                     i = p;

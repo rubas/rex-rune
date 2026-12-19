@@ -379,6 +379,9 @@ fn runtime_switch_slider_custom_actions_and_inline_links_work_end_to_end() {
             .link(Link::new(6..10, "docs"))
             .on_link(|s: &mut AppState, _id, _| s.link_clicked = true);
 
+        let para = text("Read the Guide now").key("intro").role("paragraph").link(Link::new(9..14, "guide"))
+            .on_link(|s: &mut AppState, _id, _| s.link_clicked = true).a11y_action("next", "Next page", |s: &mut AppState, _| s.archived = true);
+
         col()
             .size(393.0, 852.0)
             .gap(12.0)
@@ -387,6 +390,7 @@ fn runtime_switch_slider_custom_actions_and_inline_links_work_end_to_end() {
             .child(slider)
             .child(card)
             .child(rich)
+            .child(para)
     }
 
     let (waker, wakes) = counting_waker();
@@ -513,6 +517,14 @@ fn runtime_switch_slider_custom_actions_and_inline_links_work_end_to_end() {
     assert!(adapter.receive(rt.core_mut(), "Demo"));
     rt.frame(5.0 / 60.0);
     assert!(rt.state.link_clicked);
+
+    // 5. Paragraph with inline link keeps full prose, STATIC_TEXT, custom actions, and its link.
+    let p_idx = adapter.elements().iter().position(|e| e.identifier.as_deref() == Some("intro")).expect("paragraph");
+    let p_el = &adapter.elements()[p_idx];
+    assert_eq!((p_el.role, p_el.label.as_deref()), (Role::Paragraph, Some("Read the Guide now")));
+    assert!(p_el.traits.contains(IosTraits::STATIC_TEXT));
+    assert_eq!(p_el.custom_actions.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["Next page"]);
+    assert_eq!((adapter.elements()[p_idx + 1].role, adapter.elements()[p_idx + 1].label.as_deref()), (Role::Link, Some("Guide")));
 }
 
 #[test]
@@ -939,4 +951,48 @@ fn checked_enum_maps_through_runtime_into_ios_element_values() {
         .expect("tab");
     assert!(tab.traits.contains(IosTraits::BUTTON));
     assert!(tab.traits.contains(IosTraits::SELECTED));
+}
+
+#[test]
+fn settings_refresh_propagates_increased_contrast_and_reduced_transparency() {
+    use crate::platform::preferences::test_overrides;
+
+    let (waker, wakes) = counting_waker();
+    let mut rt = Runtime::new((), |_: &(), _| el().size(200.0, 100.0), (200.0, 100.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+
+    let mut adapter = IosAdapter::new(waker);
+    let _c_guard = test_overrides::set_contrast(None, true);
+    let _t_guard = test_overrides::set_reduced_transparency(true);
+    let _b_guard = test_overrides::set_bold_text(true);
+    let _s_guard = test_overrides::set_button_shapes(true);
+    let _d_guard = test_overrides::set_differentiate_without_color(true);
+    let _i_guard = test_overrides::set_invert_colors(true);
+
+    adapter.request_settings_refresh();
+    assert!(wakes.load(Ordering::SeqCst) >= 1);
+    let queued = adapter.receive(rt.core_mut(), "Settings");
+    assert!(queued);
+    assert!(rt.core().system_increased_contrast());
+    assert!(rt.core().host.system_reduced_transparency());
+    assert!(rt.core().bold_text());
+    assert!(rt.core().button_shapes());
+    assert!(rt.core().differentiate_without_color());
+    assert!(rt.core().invert_colors());
+
+    rt.frame(0.0);
+    let _c_off = test_overrides::set_contrast(None, false);
+    let _t_off = test_overrides::set_reduced_transparency(false);
+    let _b_off = test_overrides::set_bold_text(false);
+    let _s_off = test_overrides::set_button_shapes(false);
+    let _d_off = test_overrides::set_differentiate_without_color(false);
+    let _i_off = test_overrides::set_invert_colors(false);
+    adapter.request_settings_refresh();
+    assert!(adapter.receive(rt.core_mut(), "Settings"));
+    assert!(!rt.core().system_increased_contrast());
+    assert!(!rt.core().host.system_reduced_transparency());
+    assert!(!rt.core().bold_text());
+    assert!(!rt.core().button_shapes());
+    assert!(!rt.core().differentiate_without_color());
+    assert!(!rt.core().invert_colors());
 }

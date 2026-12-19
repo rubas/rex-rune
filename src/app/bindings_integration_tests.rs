@@ -37,6 +37,87 @@ fn ctrl(key: Key) -> KeyEvent {
     }
 }
 
+fn navigation_sessions(rx: &flume::Receiver<HostCommand>) -> Vec<String> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            HostCommand::Navigate { session, .. } => Some(session),
+            _ => None,
+        })
+        .collect()
+}
+
+fn across_sessions(active: &str) -> (Runtime<Workspace>, flume::Receiver<HostCommand>) {
+    let (mut ws, rx) = tabbed_workspace(active);
+    ws.hosts[0]
+        .model
+        .sessions
+        .extend([session("other"), session("last")]);
+    let size = (1024., 700.);
+    let mut rt = rune::App::new(AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: crate::app::fonts::TEST_FAMILIES,
+        on_key: Some(crate::app::input::on_window_key),
+        ..AppSpec::new("Rex", size, placeholder, view)
+    })
+    .init(move || ws)
+    .on_modifiers(crate::app::terminal_list::modifiers)
+    .headless_runtime(size, Env::new(true, 1.));
+    rt.frame(0.);
+    (rt, rx)
+}
+
+#[test]
+fn control_tab_dispatches_only_the_last_step_on_control_release() {
+    for (start, backwards, target) in [("split", false, "last"), ("single", true, "other")] {
+        let (mut rt, rx) = across_sessions(start);
+        let mut tab = ctrl(Key::Tab);
+        tab.mods.shift = backwards;
+        key(&mut rt, Code::Tab, tab.clone(), true, false);
+        key(&mut rt, Code::Tab, tab.clone(), true, true);
+        if !backwards {
+            key(&mut rt, Code::Tab, tab, false, false);
+        }
+        // Let go of Shift without letting go of Control.
+        rt.physical_input(PhysicalInput::Modifiers(ctrl(Key::Tab).mods));
+        rt.frame(0.);
+        assert!(navigation_sessions(&rx).is_empty());
+        let pending = rt.state.navigation.pending.as_ref().unwrap();
+        let at = pending.dispatch_at.unwrap();
+
+        rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+        rt.frame(0.);
+        assert_eq!(navigation_sessions(&rx), [target]);
+        if backwards {
+            let released = KeyEvent {
+                key: Key::Tab,
+                mods: Mods::default(),
+            };
+            key(&mut rt, Code::Tab, released, false, false);
+        }
+        rt.update(|s, tx| assert!(!s.poll_navigation(at, tx)));
+        assert!(navigation_sessions(&rx).is_empty());
+    }
+}
+
+#[test]
+fn control_release_ignores_cancelled_and_unrelated_steps() {
+    for replace in [false, true] {
+        let (mut rt, rx) = across_sessions("split");
+        key(&mut rt, Code::Tab, ctrl(Key::Tab), true, false);
+        rt.update(|s, tx| {
+            assert!(s.navigation.pending.is_some());
+            s.navigation.cancel();
+            if replace {
+                s.cycle_tab(1, tx);
+            }
+        });
+        rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+        rt.frame(0.);
+        assert!(navigation_sessions(&rx).is_empty());
+        assert_eq!(rt.state.navigation.pending.is_some(), replace);
+    }
+}
+
 fn server_map(
     ws: &mut Workspace,
     bindings: Vec<rexrs::api::client::Binding>,
@@ -231,6 +312,95 @@ fn forward_wins_over_local_and_sequence_echoes_original_prefix_with_release() {
 }
 
 #[test]
+fn plain_terminal_keys_wait_for_output_to_rebuild_the_view() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    let (sender, sent) = flume::unbounded();
+    pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
+    let mut rt = polled_runtime(ws);
+    rt.check_live_only(false);
+    // Let the initial tab reveal finish before counting key-triggered rebuilds.
+    for _ in 0..8 {
+        rt.frame(1. / 60.);
+    }
+    let x = Key::Text("x".into());
+    let before = rt.present_view_commits();
+    hold(&mut rt, Code::KeyX, &x);
+    assert_eq!(sent_keys(&sent).len(), 3);
+    assert_eq!(rt.present_view_commits(), before);
+
+    // A failed send has to show the notice without any output to wake us.
+    drop(sent);
+    key(&mut rt, Code::KeyX, plain(x), true, false);
+    assert!(
+        element_text(&rt, "toasts")
+            .iter()
+            .any(|text| text.starts_with("Input not sent"))
+    );
+}
+
+#[test]
+fn terminal_control_chords_follow_the_layout_on_every_edge() {
+    let (mut ws, _) = tabbed_workspace("single");
+    let (sender, sent) = flume::unbounded();
+    live_terminal(&mut ws, "block:a", &sender);
+    let mut rt = runtime(ws);
+    // Off macOS nothing holds focus here, so no `on_physical_input` sees these keys: the
+    // character comes from the logical key alone.
+    assert!(focused(&rt).is_none());
+    // As Rune reports Control off macOS.
+    let control = Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::default()
+    };
+    let ctrl_shift = Mods {
+        shift: true,
+        ..control
+    };
+    // (physical key, logical key, mods, base, layout text, wire name, text sent)
+    for (code, logical, mods, base, typed, name, expected) in [
+        (Code::KeyU, 'l', control, 'l', "l", "key_u", "l"),
+        (Code::KeyX, 'c', control, 'c', "c", "key_x", "c"),
+        (Code::Minus, '_', ctrl_shift, '-', "_", "minus", "_"),
+        (Code::Digit1, '!', ctrl_shift, '1', "!", "digit_1", "!"),
+        // Russian Ctrl+С right after: Rune's US stand-in carries no layout text.
+        (Code::KeyC, 'c', control, 'с', "с", "key_c", ""),
+    ] {
+        let event = KeyEvent {
+            key: Key::Command(logical),
+            mods,
+        };
+        for (pressed, repeat) in [(true, false), (true, true), (false, false)] {
+            rt.physical_key_input(
+                PhysicalInput::Key {
+                    key: code,
+                    mods,
+                    pressed,
+                    repeat,
+                    text: pressed.then(|| typed.to_owned()),
+                    consumed_mods: Mods::default(),
+                },
+                event.clone(),
+                Some(base),
+            );
+            rt.frame(1. / 60.);
+        }
+        let keys = sent_keys(&sent);
+        assert_eq!(keys.len(), 3, "{name}");
+        for (key, (action, text)) in
+            keys.iter()
+                .zip([("press", expected), ("repeat", expected), ("release", "")])
+        {
+            assert_eq!(key["key"], name);
+            assert_eq!(key["action"], action, "{name}");
+            assert_eq!(key["text"], text, "{name} {action}");
+            assert_eq!(key["consumed_mods"], "", "{name} {action}");
+            assert_eq!(key["unshifted_codepoint"], base as u32, "{name} {action}");
+        }
+    }
+}
+
+#[test]
 fn result_actions_are_classified_and_absent_args_are_omitted() {
     use rexrs::api::client::{Binding, InspectResponseAction};
     let (mut ws, rx) = tabbed_workspace("single");
@@ -387,7 +557,15 @@ fn settings_shows_effective_sequences_sources_and_pending_chip_cancels() {
     });
     rt.frame(0.);
     let words: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-    assert!(words.iter().any(|s| s == "then"));
+    assert!(words.iter().any(|s| s == "›"));
+    assert!(
+        rt.elements().iter().any(|e| e
+            .label
+            .as_deref()
+            .is_some_and(|label| label.contains("Ctrl B, C"))
+            && e.path.contains("shortcut-keys:client.tab.new")),
+        "the accessible binding still names both chords"
+    );
     assert!(words.iter().any(|s| s == "shortcuts.json"));
     assert!(words.iter().any(|s| s == "Switch session"));
     assert!(words.iter().any(|s| s == "Not set"));
@@ -726,6 +904,34 @@ fn check_copy_chord(letter: char, code: Code, wire: &str, bindings: Value) {
     assert!(requests(&host).is_empty(), "only the local copy should run");
 }
 
+/// Ctrl and a digit go to a row the list by state numbers; without that list they are the
+/// terminal's.
+#[test]
+fn ctrl_and_a_digit_reach_the_terminal_unless_the_list_by_state_shows() {
+    let (mut ws, _rx) = tabbed_workspace("single");
+    let (sender, sent) = flume::unbounded();
+    live_terminal(&mut ws, "block:a", &sender);
+    let mut rt = runtime(ws);
+    let tap = |rt: &mut Runtime<Workspace>| {
+        for down in [true, false] {
+            key(rt, Code::Digit1, ctrl(Key::Command('1')), down, false);
+        }
+    };
+    assert!(!rt.state.by_state());
+    tap(&mut rt);
+    let keys = sent_keys(&sent);
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    for (payload, edge) in keys.iter().zip(["press", "release"]) {
+        assert_eq!(payload["action"], edge);
+        assert_eq!(payload["mods"], "ctrl");
+    }
+    rt.update(|s, _| s.set_tab_position(rex_rune::settings::TabPosition::ByState));
+    assert!(rt.state.by_state());
+    tap(&mut rt);
+    assert!(sent_keys(&sent).is_empty());
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
 #[test]
 fn caps_remapped_to_escape_forwards_both_edges_to_the_terminal() {
     let (mut ws, _rx) = tabbed_workspace("single");
@@ -785,7 +991,8 @@ fn unbound_ctrl_tab_press_and_release_are_forwarded() {
                 event: &ctrl(Key::Tab),
                 code: Some(Code::Tab),
                 base: None,
-                repeat: false
+                repeat: false,
+                alt_graph: false,
             }
             .identity()
         )
@@ -813,6 +1020,7 @@ fn prefixes_repeats_and_failed_tails_do_not_leak_or_retry() {
     let mut rt = runtime(ws);
     key(&mut rt, Code::KeyB, ctrl(Key::Command('b')), true, false);
     assert_eq!(rt.state.bindings.sequence.depth, 1);
+    assert!(has(&rt, "pending-sequence"));
     key(&mut rt, Code::KeyB, ctrl(Key::Command('b')), true, true);
     key(&mut rt, Code::KeyB, ctrl(Key::Command('b')), false, false);
     assert!(sent_keys(&sent).is_empty());
@@ -830,6 +1038,7 @@ fn prefixes_repeats_and_failed_tails_do_not_leak_or_retry() {
         rt.state.panel.is_none(),
         "failed tail is not retried as Settings"
     );
+    assert!(!has(&rt, "pending-sequence"));
     assert_eq!(sent_keys(&sent).len(), 1);
     key(&mut rt, Code::KeyB, ctrl(Key::Command('b')), true, false);
     key(
@@ -1011,29 +1220,54 @@ fn send_key_uses_explicit_command_and_new_close_actions_ask() {
     let (mut ws, _) = tabbed_workspace("single");
     let (sender, sent) = flume::unbounded();
     live_terminal(&mut ws, "block:a", &sender);
+    overrides(
+        &mut ws,
+        json!([
+            {"keys":"ctrl+j","action":"pane.send_key","args":{"key":"ctrl+b"}},
+            {"keys":"ctrl+k","action":"pane.send_key","args":{"key":"[CapsLock]"}},
+            {"keys":"ctrl+u","action":"pane.send_key","args":{"key":"[NumLock]"}},
+        ]),
+    );
     let mut rt = runtime(ws);
-    rt.update(|s, tx| {
-        assert!(actions::run(
-            s,
-            "pane.send_key",
-            &json!({"key":"ctrl+b"}),
-            tx
-        ));
-    });
+    let send_keys = || {
+        sent.try_iter()
+            .filter_map(|c| match c {
+                HostCommand::Terminal {
+                    command: Command::SendKey(k),
+                    ..
+                } => Some(k),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    rt.key(ctrl(Key::Command('j')));
     rt.frame(0.);
-    let keys: Vec<_> = sent
-        .try_iter()
-        .filter_map(|c| match c {
-            HostCommand::Terminal {
-                command: Command::SendKey(k),
-                ..
-            } => Some(k),
-            _ => None,
-        })
-        .collect();
+    assert!(rt.state.last_terminal_input.take().is_some());
+    let keys = send_keys();
     assert_eq!(keys.len(), 2);
     assert_eq!(keys[0]["action"], "press");
     assert_eq!(keys[1]["action"], "release");
+    // A lock key is sent on both edges and, like the keyboard's own, is not typing.
+    for (shortcut, name) in [('k', "caps_lock"), ('u', "num_lock")] {
+        rt.key(ctrl(Key::Command(shortcut)));
+        rt.frame(0.);
+        let keys = send_keys();
+        assert_eq!(keys.len(), 2, "{name}");
+        for (key, action) in keys.iter().zip(["press", "release"]) {
+            assert_eq!(key["key"], name);
+            assert_eq!(key["action"], action, "{name}");
+        }
+        assert!(rt.state.last_terminal_input.is_none(), "{name}");
+    }
+    // A terminal that is not live was not typed into: the pause does not start.
+    rt.update(|s, _| {
+        s.last_terminal_input = None;
+        let term = s.active_terminal_mut().unwrap();
+        term.connection.model.lock().unwrap().control_connected = false;
+    });
+    rt.key(ctrl(Key::Command('j')));
+    rt.frame(0.);
+    assert!(rt.state.last_terminal_input.is_none());
     rt.update(|s, tx| {
         assert!(actions::run(s, "client.tab.close", &Value::Null, tx));
     });
@@ -1111,8 +1345,10 @@ fn lock_keys_reach_the_terminal_as_themselves_and_layout_switches_stay_local() {
         }
         assert!(rt.state.forwarded.is_empty(), "{code:?} as {logical:?}");
     }
-    // Switching a lock is not typing: the prompt idle clock and a focus history walk stay.
+    // Switching a lock is not typing: the prompt idle clock and a focus history walk stay,
+    // and remote navigation has no pause to wait out.
     assert!(rt.state.last_keypress.is_none());
+    assert!(rt.state.last_terminal_input.is_none());
     assert!(rt.state.focus_history.walk.is_some());
     // The layout switches are still the keyboard's alone.
     for (code, logical) in [
@@ -1491,4 +1727,156 @@ fn a_key_held_with_hyper_or_a_separate_meta_is_not_the_bare_key() {
         key(&mut rt, Code::KeyX, bare("x"), true, false);
         assert!(rt.state.panel.is_some(), "{held:?}");
     }
+}
+
+/// Send a native press with the key's unmodified layout character, as a real keyboard does.
+fn key_with_base(
+    rt: &mut Runtime<Workspace>,
+    code: Code,
+    event: KeyEvent,
+    base: Option<char>,
+    pressed: bool,
+    repeat: bool,
+) {
+    rt.physical_key_input(
+        PhysicalInput::Key {
+            key: code,
+            mods: event.mods,
+            pressed,
+            repeat,
+            text: None,
+            consumed_mods: Mods::default(),
+        },
+        event,
+        base,
+    );
+    rt.frame(1. / 60.);
+}
+
+fn alt_graph(rt: &mut Runtime<Workspace>, held: bool) {
+    rt.physical_key_input(
+        PhysicalInput::Key {
+            key: Code::AltRight,
+            mods: Mods::default(),
+            pressed: held,
+            repeat: false,
+            text: None,
+            consumed_mods: Mods::default(),
+        },
+        KeyEvent {
+            key: Key::Modifier {
+                modifier: rune::Modifier::AltGraph,
+                pressed: held,
+            },
+            mods: Mods::default(),
+        },
+        None,
+    );
+    rt.set_key_modifier_state(rune::KeyModifierState::default().with_alt_graph(held));
+    rt.frame(1. / 60.);
+}
+
+#[test]
+fn a_higher_layout_level_runs_its_own_shortcut_284() {
+    let (mut ws, _rx) = tabbed_workspace("single");
+    overrides(
+        &mut ws,
+        json!([
+            {"keys": "ctrl+space>[", "action": "pane.copy_mode"},
+            {"keys": "ctrl+space>e", "action": "client.settings"}
+        ]),
+    );
+    let (sender, _sent) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
+    let mut rt = runtime(ws);
+    let space = || KeyEvent {
+        key: Key::Text(" ".into()),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    };
+    // de(neo_qwertz): Ctrl+Space then Mod3+E, which types `[` while `e` is its base key.
+    key(&mut rt, Code::Space, space(), true, false);
+    key(&mut rt, Code::Space, space(), false, false);
+    alt_graph(&mut rt, true);
+    key_with_base(
+        &mut rt,
+        Code::KeyE,
+        KeyEvent {
+            key: Key::Text("[".into()),
+            mods: Mods::default(),
+        },
+        Some('e'),
+        true,
+        false,
+    );
+    assert!(rt.state.in_copy_mode(), "Ctrl+Space>[ runs copy mode");
+    assert!(rt.state.panel.is_none(), "Ctrl+Space>[ is not Ctrl+Space>e");
+    // The plain key still spells its own shortcut.
+    rt.update(|s, _| s.exit_copy_mode());
+    rt.frame(1. / 60.);
+    assert!(!rt.state.in_copy_mode());
+    alt_graph(&mut rt, false);
+    key(&mut rt, Code::Space, space(), true, false);
+    key(&mut rt, Code::Space, space(), false, false);
+    key_with_base(
+        &mut rt,
+        Code::KeyE,
+        KeyEvent {
+            key: Key::Text("e".into()),
+            mods: Mods::default(),
+        },
+        Some('e'),
+        true,
+        false,
+    );
+    assert!(rt.state.panel.is_some(), "Ctrl+Space>e runs Settings");
+    assert!(!rt.state.in_copy_mode(), "Ctrl+Space>e is not Ctrl+Space>[");
+}
+
+#[test]
+fn recording_a_higher_layout_level_spells_its_own_character_284() {
+    let (mut ws, _rx) = tabbed_workspace("single");
+    ws.perform(Intent::Settings, &mut rune::Tx::default());
+    ws.open_section(crate::app::panel::SettingsSection::Shortcuts);
+    ws.record_shortcut("client.settings", None, &mut rune::Tx::default());
+    let mut rt = runtime(ws);
+    key(
+        &mut rt,
+        Code::Space,
+        KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+        },
+        true,
+        false,
+    );
+    alt_graph(&mut rt, true);
+    key_with_base(
+        &mut rt,
+        Code::KeyE,
+        KeyEvent {
+            key: Key::Text("[".into()),
+            mods: Mods::default(),
+        },
+        Some('e'),
+        true,
+        false,
+    );
+    let spells = |rt: &Runtime<Workspace>| -> String {
+        rt.state
+            .recorder
+            .as_ref()
+            .expect("recording")
+            .chords
+            .iter()
+            .map(rex_rune::keymap::Chord::spelling)
+            .collect::<Vec<_>>()
+            .join(">")
+    };
+    assert_eq!(spells(&rt), "ctrl+space>[");
 }

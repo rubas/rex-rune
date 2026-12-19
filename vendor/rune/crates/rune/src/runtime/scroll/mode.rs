@@ -301,12 +301,12 @@ impl XMotion {
         let XFrame { spring, dt, catch_up, scale, land_wheel } = frame;
         let before = *offset;
         let (moving, source, by_hand) = match *self {
-            XMotion::Glide { v, aim, direct } => {
+            XMotion::Glide { v, aim, direct, snap } => {
                 let mut glide = Some(v);
                 let spring = spring.unwrap_or(crate::tok::motion::GLIDE);
                 let moving = scroll_offset::glide_axis(spring, offset, &mut glide, aim.min(max), dt);
-                *self = glide.map_or(XMotion::Rest, |v| XMotion::Glide { v, aim, direct });
-                let src = if direct { crate::ScrollSource::Direct } else { crate::ScrollSource::Programmatic };
+                *self = glide.map_or(XMotion::Rest, |v| XMotion::Glide { v, aim, direct, snap });
+                let src = if direct { crate::ScrollSource::Direct } else if snap { crate::ScrollSource::Momentum } else { crate::ScrollSource::Programmatic };
                 (moving, src, direct)
             }
             XMotion::Momentum(v) if v.abs() > 1.0 => {
@@ -324,9 +324,13 @@ impl XMotion {
                 curve.follow(*offset);
                 if curve.target() > max { curve.retarget(max, scale); }
                 if land_wheel { curve.advance(f64::INFINITY, false) } else { curve.advance(f64::from(dt), catch_up) }
-                *offset = scroll_wheel::on_grid_or_end(curve.value(), max, scale);
-                curve.applied(*offset);
                 let done = curve.done();
+                *offset = if done {
+                    scroll_wheel::on_grid_or_end(curve.value(), max, scale)
+                } else {
+                    curve.value().clamp(0.0, max)
+                };
+                curve.applied(*offset);
                 *self = if done { XMotion::Rest } else { XMotion::Wheel(curve) };
                 (!done, crate::ScrollSource::Direct, true)
             }
@@ -334,6 +338,31 @@ impl XMotion {
         };
         let source = ((*offset - before).abs() > 1e-6).then_some(source);
         XStepped { moving, source, by_hand }
+    }
+
+    /// Steps a `Tx::fling` horizontal coast with touch-parity `TOUCH_END_COAST_VEL` stop cutoff
+    /// and elastic rubber-band rebound (`scroll_touch::rebound`).
+    pub(in crate::runtime) fn step_elastic(
+        &mut self,
+        offset: &mut f64,
+        max: f64,
+        dt: f32,
+        allow_rubber: bool,
+        instant: bool,
+    ) -> XStepped {
+        let v0 = match *self {
+            XMotion::Momentum(v) => v,
+            _ => 0.0,
+        };
+        let (next_v, moving, source, _) =
+            scroll_fling::step_elastic_coast(offset, v0, max, dt, allow_rubber, instant);
+        *self = if next_v != 0.0 {
+            XMotion::Momentum(next_v)
+        } else {
+            XMotion::Rest
+        };
+        let source = (source != crate::ScrollSource::None).then_some(source);
+        XStepped { moving, source, by_hand: false }
     }
 }
 

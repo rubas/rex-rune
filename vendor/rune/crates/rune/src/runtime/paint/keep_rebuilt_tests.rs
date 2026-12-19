@@ -187,11 +187,11 @@ fn paint_keep_copies_rebuilt_unchanged_nodes_without_memo() {
 
     for k in ["toolbar", "btn_save", "btn_icon", "btn_label", "thumb", "trunc_title", "status", "status_text"] {
         let i = idx_of(&strict, k);
-        assert!(strict.core().paint.keep.clean[i], "rebuilt unchanged node {k:?} must be clean");
+        assert!(strict.core().paint.keep.scan_flag(i, SCAN_CLEAN), "rebuilt unchanged node {k:?} must be clean");
     }
-    assert!(!strict.core().paint.keep.clean[idx_of(&strict, "badge_shape")], "freshly allocated Shape must repaint");
-    assert!(!strict.core().paint.keep.clean[idx_of(&strict, "counter_text")], "changed counter_text must repaint");
-    assert!(!strict.core().paint.keep.clean[idx_of(&strict, "body")], "parent of changed node must repaint");
+    assert!(!strict.core().paint.keep.scan_flag(idx_of(&strict, "badge_shape"), SCAN_CLEAN), "freshly allocated Shape must repaint");
+    assert!(!strict.core().paint.keep.scan_flag(idx_of(&strict, "counter_text"), SCAN_CLEAN), "changed counter_text must repaint");
+    assert!(!strict.core().paint.keep.scan_flag(idx_of(&strict, "body"), SCAN_CLEAN), "parent of changed node must repaint");
 
     let toolbar_i = idx_of(&strict, "toolbar");
     let toolbar_len = strict.core().paint.keep.end[toolbar_i] as usize - toolbar_i;
@@ -408,12 +408,12 @@ fn paint_keep_repaints_rebuilt_nodes_on_every_change_kind() {
         assert_paint_matches(&copy, &fresh, label);
         if strict.core().paint.keep.on {
             assert!(
-                !strict.core().paint.keep.clean[idx_of(&strict, changed_key)],
+                !strict.core().paint.keep.scan_flag(idx_of(&strict, changed_key), SCAN_CLEAN),
                 "{label}: changed node {changed_key:?} must repaint",
             );
             if expect_anchor_clean {
                 assert!(
-                    strict.core().paint.keep.clean[idx_of(&strict, "steady_anchor")],
+                    strict.core().paint.keep.scan_flag(idx_of(&strict, "steady_anchor"), SCAN_CLEAN),
                     "{label}: untouched steady_anchor must stay clean",
                 );
             }
@@ -597,7 +597,7 @@ fn scoped_focus_invalidation_keeps_unrelated_subtrees_and_repaints_all_focus_dep
         fresh.frame(dt);
         let side_i = idx_of(strict, "sidebar");
         assert!(strict.core().paint.keep.on, "{label}: PaintKeep must stay enabled across focus change");
-        assert!(strict.core().paint.keep.clean[side_i], "{label}: unrelated sidebar subtree must stay clean");
+        assert!(strict.core().paint.keep.scan_flag(side_i, SCAN_CLEAN), "{label}: unrelated sidebar subtree must stay clean");
         #[cfg(debug_assertions)]
         assert_eq!(strict.core().paint.keep.check_mismatches, 0, "{label}: strict check mismatch");
         assert_paint_matches(copy, fresh, label);
@@ -639,4 +639,78 @@ fn scoped_focus_invalidation_keeps_unrelated_subtrees_and_repaints_all_focus_dep
         });
     }
     check_step(&mut strict, &mut copy, &mut fresh, "unmount focused btn-a clears wrap focus_within");
+}
+
+#[test]
+fn paint_keep_repaints_children_inside_rotated_layer_and_preserves_unturned_drawn() {
+    #[derive(Clone)]
+    struct State {
+        angle: f32,
+        tick: u32,
+    }
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        col()
+            .w_full()
+            .h_full()
+            .items_start()
+            .padding(50.0)
+            .child(
+                el().key("bar")
+                    .size(100.0, 20.0)
+                    .fill(Color::WHITE)
+                    .rotate(s.angle)
+                    .child(el().key("dot").size(10.0, 10.0).fill(Color::BLACK)),
+            )
+            .child(el().key("aside").size(20.0, 20.0).fill(Color::WHITE))
+            .child(el().key("ticker").size(10.0, 10.0).opacity(if s.tick % 2 == 0 { 1.0 } else { 0.8 }))
+    }
+
+    let make = || Runtime::new(State { angle: 0.0, tick: 0 }, view, (200.0, 200.0), Env::new(true, 1.0));
+    let (mut strict, mut copy, mut fresh) = (make(), make(), make());
+    #[cfg(debug_assertions)]
+    strict.set_paint_keep_strict(true);
+    copy.core_mut().paint.keep.force_copy = true;
+    for rt in [&mut strict, &mut copy, &mut fresh] {
+        rt.frame(0.0);
+    }
+
+    let dt = 1.0 / 60.0;
+    // 0.0 -> 0.4 enters rotation (`turn_index` 0 -> 1); 0.4 -> 0.9 changes angle while reusing
+    // `turn_index == 1`; 0.9 -> 0.9 keeps static rotation (`unturned_drawn` must stay populated);
+    // 0.9 -> 0.0 -> 0.0 returns upright so `bar` and `dot` can be kept again.
+    let steps = [
+        (0.4f32, "enter turn"),
+        (0.9, "advance turn with same turn_scratch index"),
+        (0.9, "static turn retains unturned_drawn"),
+        (0.0, "return upright"),
+        (0.0, "resting upright resumes keeping"),
+    ];
+    for (step, &(angle, label)) in steps.iter().enumerate() {
+        for rt in [&mut strict, &mut copy, &mut fresh] {
+            rt.update(|s, tx| {
+                s.angle = angle;
+                s.tick = (step + 1) as u32;
+                tx.instant();
+            });
+        }
+        strict.frame(dt);
+        copy.frame(dt);
+        fresh.core_mut().paint.keep.off_once = true;
+        fresh.frame(dt);
+
+        #[cfg(debug_assertions)]
+        assert_eq!(strict.core().paint.keep.check_mismatches, 0, "{label}: strict mismatch");
+        assert_paint_matches(&copy, &fresh, label);
+        assert_eq!(
+            copy.core().paint.unturned_drawn,
+            fresh.core().paint.unturned_drawn,
+            "{label}: unturned_drawn differs",
+        );
+        let dot = idx_of(&copy, "dot");
+        assert_eq!(copy.core().paint.keep.recs[dot].keep, angle == 0.0, "{label}: dot keep flag");
+        if angle != 0.0 {
+            assert_ne!(copy.core().paint.unturned_drawn[dot].0, [0.0; 4], "{label}: dot unturned_drawn zeroed");
+        }
+    }
+    assert!(copy.core().paint.keep.last_kept >= 3, "upright bar, dot, and aside should be kept again");
 }

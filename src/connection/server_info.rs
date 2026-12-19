@@ -86,6 +86,9 @@ pub struct ServerInfo {
     pub api_revisions: Option<(u32, u32)>,
     pub build: Answer<Build>,
     pub process: Answer<Process>,
+    /// Rex said its Tailscale status changed and the status read for it has not answered
+    /// yet, or failed: the reported Tailscale status may be out of date.
+    pub tailscale_stale: bool,
 }
 
 impl ServerInfo {
@@ -120,6 +123,16 @@ impl ServerInfo {
     fn status(&mut self, payload: &Value) {
         self.revisions(payload);
         self.process = Answer::Reported(process(payload));
+        self.tailscale_stale = false;
+    }
+
+    /// The Tailscale status a `server.tailscale.*` reply returned, until the next status read.
+    /// Nothing to update when no status was reported on this connection. A change Rex
+    /// announced meanwhile is still unread, so only a status read clears `tailscale_stale`.
+    pub(super) fn tailscale_changed(&mut self, tailscale: Tailscale) {
+        if let Answer::Reported(process) = &mut self.process {
+            process.tailscale = Some(tailscale);
+        }
     }
 
     /// The server's version, when it reported one.
@@ -242,9 +255,10 @@ impl Reader {
         };
     }
 
-    /// Send this connection's version read, once, without waiting for it. Only a failed
+    /// Send this connection's version read, once, without waiting for it, and a status read
+    /// when `stale` says Rex announced a change before these reads could start. Only a failed
     /// send is an error.
-    pub async fn start(&mut self, control: &mut Client) -> rexrs::Result<()> {
+    pub async fn start(&mut self, control: &mut Client, stale: bool) -> rexrs::Result<()> {
         if !self.wanted || self.asked {
             return Ok(());
         }
@@ -254,6 +268,9 @@ impl Reader {
             .detach(Version::NAME, Version::new())
             .await?;
         self.version = Some(InFlight::new(reply));
+        if stale {
+            self.reread_status(control).await?;
+        }
         Ok(())
     }
 

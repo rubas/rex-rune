@@ -13,6 +13,7 @@ fn drifted(server: &str, local: &str) -> (Workspace, flume::Receiver<HostCommand
         LocalTab {
             window_id: local.into(),
             index,
+            choice_seq: 0,
         },
     );
     (ws, rx)
@@ -55,7 +56,7 @@ fn every_surface_shows_this_clients_tab_not_the_servers() {
     ws.window_focused = true;
     assert!(ws.tab_seen(0, "s", "single"));
     assert!(!ws.tab_seen(0, "s", "split"));
-    assert_eq!(ws.active_tab_place(), Some(("single".into(), 0)));
+    assert_eq!(ws.active_tab_place(), Some(("tab:single".into(), 0)));
     assert_eq!(ws.active_tab().map(|t| t.window), Some("single".to_owned()));
     // The session's icon is its shown tab's program, not the server's tab's (none: Shell).
     let ours = ws.session_icon(0, "s");
@@ -98,6 +99,23 @@ fn every_surface_shows_this_clients_tab_not_the_servers() {
     rt.frame(1. / 60.);
     assert!(selected(&rt, "sidebar-tab:0:s:single"));
     assert!(!selected(&rt, "sidebar-tab:0:s:split"));
+    rt.update(|s, _| s.set_tab_position(rex_rune::settings::TabPosition::ByState));
+    rt.frame(1. / 60.);
+    let rows = rt.state.terminals_by_state(std::time::Instant::now());
+    for row in rows.iter().flat_map(|(_, rows)| rows) {
+        let t = &row.terminal;
+        let key = format!("terminal:{}:{}:{}", row.host, t.session, t.window);
+        assert_eq!(selected(&rt, &key), t.window == "single");
+        assert_eq!(
+            rt.state.lights(row.host, &t.session, &t.window),
+            t.window == "single"
+        );
+    }
+    rt.update(|s, _| s.switch_or_find());
+    let index = rt.state.panel.as_ref().unwrap().selected;
+    assert!(
+        matches!(&rt.state.entries()[index].action, Intent::ActivityTab(t) if t.window.as_deref() == Some("single"))
+    );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -213,8 +231,8 @@ fn next_tab_during_a_navigation_to_another_session_steps_that_session_or_nothing
 fn next_tab_during_a_navigation_to_another_host_sends_nothing_to_the_old_one() {
     let mut tx = rune::Tx::default();
     let mut ws = workspace_hosts(2);
-    for index in 0..2 {
-        ws.hosts[index].model = drifted("single", "single").0.hosts[0].model.clone();
+    for machine in &mut ws.hosts {
+        machine.model = drifted("single", "single").0.hosts[0].model.clone();
     }
     let old = capture_host(&mut ws, 0);
     let new = capture_host(&mut ws, 1);

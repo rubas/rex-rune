@@ -60,7 +60,8 @@ impl HeadlessRun {
     pub fn script(&self) -> Option<&Path> { self.script.as_deref() }
 
     /// The script's events in time order, expanded as Rune feeds them: a `tap` is a move, a
-    /// down and an up; `type` is one key per character at its `every` interval.
+    /// down, and an up; `type` is one character key per `every` interval delivered to the
+    /// currently focused element (focus the target first with `tap` or `focus_key`).
     pub fn events(&self) -> &[TimedEvent] { &self.events }
 
     /// The script's `mark` events, in time order: (name, seconds).
@@ -108,7 +109,13 @@ pub struct TimedEvent {
 pub enum ScriptEvent {
     /// `{"type": "mark", "name": …}`: a named point in time with no input effect.
     Mark(String),
-    /// A logical key; `repeat` is a held key's auto-repeat.
+    /// A logical key delivered to the currently focused element; `repeat` is a held key's
+    /// auto-repeat.
+    ///
+    /// Produced by `{"type": "key", ...}` (use `"cmd": true` for cross-platform primary
+    /// shortcuts — Command on macOS/iOS, Control on Linux/Windows — and `"ctrl": true` only for
+    /// physical Control) and by `{"type": "type", "text": ...}` (which types into the currently
+    /// focused element and ignores any `"key"` target; focus first with `"tap"` or `"focus_key"`).
     Key { key: KeyEvent, repeat: bool },
     /// `{"type": "key-up"}`: a logical key's release.
     KeyUp(KeyEvent),
@@ -135,6 +142,9 @@ pub enum ScriptEvent {
     /// # );
     /// ```
     PointerMotion { dx: f32, dy: f32 },
+    /// `{"type": "pointer-leave"}`: the pointer left the window, clearing hover without cancelling
+    /// an active cross-window drag.
+    PointerLeave,
     /// The window gaining (true) or losing focus.
     Focus(bool),
     /// `{"focus_key": "KEY", "ring": true}`: focus the element keyed `KEY` (as `Tx::focus`),
@@ -143,9 +153,10 @@ pub enum ScriptEvent {
     /// `{"reopen": true}`: the app reopened, as a click on its macOS Dock icon does.
     Reopen,
     /// `{"power": "sleep" | "wake" | "dark-wake" | "lock" | "unlock" | "session-active" | "session-inactive"}`:
-    /// a system power, screen-lock, or user-session event (`App::on_power`). `"wake"` accepts an
-    /// optional `"user": false` for an automatic dark wake.
+    /// a system power/lock event (`App::on_power`); `"wake"` takes optional `"user": false`.
     Power(crate::PowerEvent),
+    /// `{"clipboard_change": true}`: OS clipboard changed (`App::on_clipboard_change`).
+    ClipboardChange,
     /// `{"close_request": true}`: a user-initiated close request (`App::on_close_request`).
     ///
     /// ```
@@ -196,6 +207,10 @@ pub enum ScriptEvent {
     /// # );
     /// ```
     OpenFiles(Vec<std::path::PathBuf>),
+    /// `{"service": {"message": …, …}}`: a service invocation delivered to `App::on_service`.
+    Service { message: String, input: crate::ServiceInput },
+    /// `{"share": …}`: shared content delivered to `App::on_share`.
+    Share(crate::SharedContent),
     /// `{"type": "resize", "dw": …, "dh": …, "dur": …}`: a person resizing the window, one step
     /// a frame, (dw, dh) points from its size when the resize began.
     Resize { dw: f32, dh: f32 },
@@ -218,6 +233,8 @@ pub enum ScriptEvent {
     /// # );
     /// ```
     FileDialogFiles(Vec<std::path::PathBuf>),
+    /// `{"type": "user-presence", "status": …}` (or `"user-presence-cancel"`): answers the open user-presence prompt.
+    UserPresence(crate::UserPresenceResult),
     /// `{"drag_files": …}`: a file drag from another app moved over the window.
     DragFiles { paths: Vec<std::path::PathBuf>, at: ScriptPoint },
     /// `{"drop_files": …}`: files dropped on the window.
@@ -230,6 +247,11 @@ pub enum ScriptEvent {
     /// `{"window": "KEY"}` (or `{"type": "window", "key": "KEY"}`): switch the active headless
     /// script window to the open window keyed `KEY`.
     Window(String),
+    /// `{"prefer": {"reduce_motion"?: bool, "reduce_transparency"?: bool, "increase_contrast"?: bool}}`:
+    /// host accessibility preference overrides applied mid-run.
+    Prefer { reduce_motion: Option<bool>, reduce_transparency: Option<bool>, increase_contrast: Option<bool> },
+    /// `{"text_scale": <f32>}`: host system text-size scale factor applied mid-run (clamped to `0.25..=5.0`).
+    TextScale(f32),
 }
 
 #[non_exhaustive]
@@ -283,8 +305,6 @@ thread_local! {
     // Active thread-local `headless_run` slot for fallible `try_run*` calls so consecutive and
     // parallel tests never latch or overwrite the process-wide `RUN`.
     static SCOPED_RUN: std::cell::Cell<Option<Option<&'static HeadlessRun>>> = const { std::cell::Cell::new(None) };
-    #[cfg(test)]
-    static LAST_SCOPED_RUN: std::cell::Cell<Option<&'static HeadlessRun>> = const { std::cell::Cell::new(None) };
 }
 
 /// Scopes [`headless_run`] updates to the current thread and restores the previous slot on drop
@@ -298,10 +318,13 @@ pub(crate) struct ScopedRunGuard {
 #[cfg_attr(any(target_arch = "wasm32", not(any(feature = "tooling", debug_assertions))), allow(dead_code))]
 impl ScopedRunGuard {
     pub(crate) fn enter() -> Self {
-        #[cfg(test)]
-        LAST_SCOPED_RUN.with(|last| last.set(None));
         let prev = SCOPED_RUN.with(|slot| slot.replace(Some(None)));
         Self { prev }
+    }
+
+    /// Returns the [`HeadlessRun`] published inside this guard's active scope, if any.
+    pub(crate) fn report(&self) -> Option<&'static HeadlessRun> {
+        SCOPED_RUN.with(std::cell::Cell::get).flatten()
     }
 }
 
@@ -311,16 +334,23 @@ impl Drop for ScopedRunGuard {
     }
 }
 
-/// The last [`HeadlessRun`] published inside a scoped `try_run*` call on this thread, for unit
-/// tests that inspect recorded desktop frames after `try_run_windows_with_args` returns.
-#[cfg(test)]
-pub(crate) fn last_scoped() -> Option<&'static HeadlessRun> {
-    LAST_SCOPED_RUN.with(std::cell::Cell::get)
+/// Whether the current thread is inside a scoped fallible `try_run*` headless call rather than a
+/// process-level headless invocation.
+#[cfg_attr(
+    any(target_arch = "wasm32", test, not(any(feature = "tooling", debug_assertions))),
+    allow(dead_code)
+)]
+pub(crate) fn is_scoped() -> bool {
+    SCOPED_RUN.with(std::cell::Cell::get).is_some()
 }
 
 /// The headless run this process is rendering, or None in a window. Set before the app's
 /// state is created, so `init`, `setup`, views and handlers can read it; a `run_windows`
 /// factory runs too early to see it.
+///
+/// Fallible `try_run*` entry points scope this slot to the call and restore the previous value on
+/// return; use [`crate::App::try_run_report`], [`crate::try_run_windows_with_report`], or
+/// [`crate::try_run_windows_with_args_report`] to inspect the completed report after a run returns.
 pub fn headless_run() -> Option<&'static HeadlessRun> {
     if let Some(scoped) = SCOPED_RUN.with(std::cell::Cell::get) {
         return scoped;
@@ -342,8 +372,6 @@ pub(crate) fn publish(run: HeadlessRun) {
         }
     });
     if scoped {
-        #[cfg(test)]
-        LAST_SCOPED_RUN.with(|last| last.set(Some(leaked)));
         return;
     }
     #[cfg(test)]
@@ -374,7 +402,6 @@ pub(crate) struct TestTurn {
 impl Drop for TestTurn {
     fn drop(&mut self) {
         *RUN.write().unwrap_or_else(|e| e.into_inner()) = self.prev;
-        LAST_SCOPED_RUN.with(|last| last.set(None));
         TEST_TURN_HELD.with(|held| held.set(false));
     }
 }
@@ -388,55 +415,5 @@ pub(crate) fn test_turn() -> TestTurn {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_run(scale: f32, fps: f64, size: (f32, f32)) -> HeadlessRun {
-        HeadlessRun {
-            script: None,
-            events: Vec::new(),
-            scale,
-            fps,
-            size,
-            start: 0.0,
-            frames: 0,
-            end: 0.0,
-            desktop: None,
-            windows: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        }
-    }
-
-    #[test]
-    fn publish_replaces_current_run_while_earlier_references_stay_valid() {
-        let _turn = test_turn();
-        publish(sample_run(1.0, 30.0, (320.0, 200.0)));
-        let first: &'static HeadlessRun = headless_run().expect("first run published");
-        assert_eq!((first.scale(), first.fps(), first.size()), (1.0, 30.0, (320.0, 200.0)));
-
-        publish(sample_run(2.0, 60.0, (640.0, 480.0)));
-        let second: &'static HeadlessRun = headless_run().expect("second run published");
-        assert_eq!((second.scale(), second.fps(), second.size()), (2.0, 60.0, (640.0, 480.0)));
-        assert_eq!((first.scale(), first.fps(), first.size()), (1.0, 30.0, (320.0, 200.0)));
-    }
-
-    #[test]
-    #[should_panic(expected = "test_turn()")]
-    fn publish_without_test_turn_panics() {
-        publish(sample_run(1.0, 60.0, (100.0, 100.0)));
-    }
-
-    #[test]
-    fn test_turn_restores_previous_run_and_releases_on_drop() {
-        let before = {
-            let turn = test_turn();
-            let before = headless_run();
-            publish(sample_run(3.0, 120.0, (100.0, 50.0)));
-            assert_eq!(headless_run().unwrap().scale(), 3.0);
-            drop(turn);
-            before
-        };
-        assert!(!TEST_TURN_HELD.with(std::cell::Cell::get));
-        let _turn = test_turn();
-        assert_eq!(headless_run().map(|r| r as *const _), before.map(|r| r as *const _));
-    }
-}
+#[path = "headless_run_tests.rs"]
+mod tests;

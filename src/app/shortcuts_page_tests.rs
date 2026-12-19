@@ -319,8 +319,8 @@ fn the_filter_takes_a_key_or_a_name() {
     assert!(!found.tie && found.rows.is_empty());
 
     // A key nothing is bound to is still a key, and says so.
-    let found = listing(rows.clone(), "ctrl+shift+j");
-    assert_eq!(found.key, Some(("Ctrl Shift J".into(), vec![])));
+    let found = listing(rows.clone(), "ctrl+shift+y");
+    assert_eq!(found.key, Some(("Ctrl Shift Y".into(), vec![])));
     assert!(found.is_empty());
 
     // A prefix of a chord is not a key: it is looked for in the keycaps.
@@ -348,6 +348,10 @@ fn the_filter_takes_a_key_or_a_name() {
             "Split down",
             "Split up",
             "Split best fit",
+            "Split workspace right",
+            "Split workspace down",
+            "Close workspace split",
+            "Equalize workspace splits",
             "Balance splits"
         ]
     );
@@ -685,10 +689,10 @@ fn the_filter_says_when_nothing_matches_and_starts_empty_each_time_settings_open
 
     // A key nothing has.
     click(&mut rt, "shortcut-filter");
-    type_in(&mut rt, "ctrl+shift+j");
+    type_in(&mut rt, "ctrl+shift+y");
     assert!(row_keys(&rt).is_empty());
     assert_eq!(
-        text_rects(&rt, "Nothing is bound to Ctrl Shift J.").len(),
+        text_rects(&rt, "Nothing is bound to Ctrl Shift Y.").len(),
         1
     );
     // Closed and opened again, Settings does not keep the query.
@@ -791,6 +795,25 @@ fn find_only_bindings_do_not_hide_the_search_opener_or_its_command_hint() {
     assert_eq!(
         ws.shortcut_chords(actions::SEARCH, &Value::Null),
         caps(&[&["Ctrl", "Shift", "F"]])
+    );
+}
+
+/// Go to terminal runs only where the sidebar lists terminals by state, so a binding on its keys
+/// still runs everywhere else.
+#[test]
+fn go_to_terminal_hides_no_binding_that_runs_outside_the_list_by_state() {
+    let map = local(json!([
+        {"keys":"ctrl+k", "action":"client.terminal.goto", "args":{"index":1}}
+    ]));
+    let effective = actions::effective(&map, &[]);
+    let goto = effective
+        .iter()
+        .find(|b| b.binding.action == actions::GOTO_TERMINAL && b.binding.keys == ["ctrl+k"])
+        .expect("Go to terminal on Ctrl K");
+    assert!(
+        effective
+            .iter()
+            .any(|b| b.binding.action == "session.switch" && b.chords == goto.chords)
     );
 }
 
@@ -1033,7 +1056,7 @@ fn the_shortcuts_page_draws() {
 
     let mut rt = scene((1024., 700.), json!([]));
     click(&mut rt, "shortcut-filter");
-    type_in(&mut rt, "ctrl+shift+j");
+    type_in(&mut rt, "ctrl+shift+y");
     camera.snap(&mut rt, "shortcuts-filter-free-key");
     done(rt);
 

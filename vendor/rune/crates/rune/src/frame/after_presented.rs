@@ -12,7 +12,10 @@
 //!   not advertise `wp_presentation`. If a subsequent `wl_surface.commit` on a still-shown surface
 //!   (such as a hit-region update before repaint) supersedes an in-flight feedback and the
 //!   compositor sends `discarded`, the callback stays pending and re-arms feedback onto the
-//!   superseding commit so `Discarded` only reports hide, close, or surface/GPU loss.
+//!   superseding commit so `Discarded` only reports hide, close, or surface/GPU loss. When a
+//!   batch's last tracked sequence is discarded with no newer feedback armed, the host makes at
+//!   most one bounded follow-up commit attempt per batch while the surface stays shown, then
+//!   waits quietly for a future real commit if that retry is also discarded.
 //! - macOS windows: Metal drawable presentation feedback (`Presented(Some(at))` when displayed,
 //!   `Discarded` when Metal skips the drawable with `presentedTime == 0`), falling back to the
 //!   event-loop turn after present (`Presented(None)`) if the Metal layer cannot be hooked.
@@ -31,54 +34,22 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::Tx;
-use crate::time::Instant;
 
 /// Maximum in-flight presentation-callback batches tracked per surface, matching
 /// [`crate::frame::presented::MAX_PENDING`].
 pub(crate) const MAX_PENDING: usize = 64;
 
-/// Whether a frame registered with [`Tx::after_presented`] or
-/// [`OverlayHandle::after_presented`](crate::OverlayHandle::after_presented) reached the screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PresentedOutcome {
-    /// The frame was presented by the display system.
-    ///
-    /// Carries the actual scanout [`Instant`] when the platform provides one (Wayland
-    /// `wp_presentation_feedback.presented`, macOS Metal drawable presentation timestamp, or
-    /// Windows DXGI frame statistics), or `None` when presentation was confirmed without a
-    /// scanout clock (Wayland `wl_surface.frame` fallback, X11, CPU renderers, web, or headless).
-    Presented(Option<Instant>),
-    /// The frame was skipped by macOS Metal (`presentedTime == 0`), or the overlay or window
-    /// hid, closed, or lost its surface or GPU device before the frame could present.
-    ///
-    /// On Wayland, a `wp_presentation_feedback.discarded` caused by a superseding commit while
-    /// the surface stays shown (such as an input-region update before repaint) keeps the callback
-    /// pending on the superseding commit rather than reporting `Discarded`.
-    Discarded,
-}
+/// Maximum automatic follow-up commit attempts per batch after Wayland discards its last tracked
+/// `wp_presentation_feedback` sequence while the surface stays shown.
+///
+/// Bounded to a single attempt so an idle, occluded, or DPMS-off output never triggers a repeated
+/// redraw loop. If the retry commit is also discarded, the batch stays quietly in
+/// `WaylandPresentationAwaitingCommit` until a future real commit presents or the surface hides,
+/// closes, or loses its GPU device.
+#[cfg_attr(not(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))), allow(dead_code))]
+pub(crate) const MAX_WAYLAND_DISCARD_RETRIES: u8 = 1;
 
-impl PresentedOutcome {
-    /// True when the frame was presented (with or without a scanout timestamp).
-    #[inline]
-    pub fn is_presented(self) -> bool {
-        matches!(self, Self::Presented(_))
-    }
-
-    /// True when the frame was discarded or its surface hid, closed, or failed before presenting.
-    #[inline]
-    pub fn is_discarded(self) -> bool {
-        matches!(self, Self::Discarded)
-    }
-
-    /// The actual display scanout timestamp, when the platform reported one.
-    #[inline]
-    pub fn presented_at(self) -> Option<Instant> {
-        match self {
-            Self::Presented(at) => at,
-            Self::Discarded => None,
-        }
-    }
-}
+pub use rune_present::timing::presented::PresentedOutcome;
 
 /// Type-erased one-shot callback run on the UI thread when a frame's presentation resolves.
 pub(crate) type AfterPresentedFn =
@@ -149,6 +120,22 @@ impl Tx {
         });
         self.cold_mut().after_presented.push(AfterPresentedRequest::new(f));
     }
+
+    /// [`Self::after_presented`] delivering the active state via
+    /// [`StateAccess`](crate::StateAccess) so non-generic handlers can observe frame presentation
+    /// without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`](crate::StateAccess::cast) inside `on_presented` to skip cleanly
+    /// if a playground stage was dropped.
+    pub fn after_presented_erased(
+        &mut self,
+        on_presented: impl FnOnce(crate::states::StateAccess<'_>, PresentedOutcome, &mut Tx) + 'static,
+    ) {
+        let f: AfterPresentedFn = Box::new(move |states, outcome, tx| {
+            on_presented(crate::states::StateAccess::new(states), outcome, tx);
+        });
+        self.cold_mut().after_presented.push(AfterPresentedRequest::new(f));
+    }
 }
 
 /// Per-runtime queue of pending and in-flight `after_presented` callbacks owned by `HostState`.
@@ -156,7 +143,7 @@ impl Tx {
 pub(crate) struct AfterPresentedQueue {
     next_id: u64,
     pending: Vec<u64>,
-    callbacks: Vec<(u64, AfterPresentedFn)>,
+    callbacks: VecDeque<(u64, AfterPresentedFn)>,
 }
 
 impl AfterPresentedQueue {
@@ -169,7 +156,7 @@ impl AfterPresentedQueue {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let id = self.next_id;
         self.pending.push(id);
-        self.callbacks.push((id, f));
+        self.callbacks.push_back((id, f));
     }
 
     #[inline]
@@ -184,7 +171,7 @@ impl AfterPresentedQueue {
 
     pub(crate) fn take_callback(&mut self, id: u64) -> Option<AfterPresentedFn> {
         let pos = self.callbacks.iter().position(|(cb_id, _)| *cb_id == id)?;
-        Some(self.callbacks.remove(pos).1)
+        self.callbacks.remove(pos).map(|(_, f)| f)
     }
 
     /// Drains all unpresented pending entries and returns the IDs of every still-unanswered
@@ -241,12 +228,13 @@ enum TrackedWait {
     /// `PresentedOutcome::Discarded`, while `presented` on the original sequence still completes
     /// immediately if it already scanned out.
     #[cfg_attr(not(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))), allow(dead_code))]
-    WaylandPresentation { seqs: Vec<u64> },
+    WaylandPresentation { seqs: VecDeque<u64>, retries: u8 },
     /// A shown surface's `wp_presentation_feedback` was discarded without a pre-armed
-    /// superseding sequence; stays pending until the surface's next commit arms fresh feedback
-    /// (or hide/close/surface-loss calls `discard_all`).
+    /// superseding sequence; eligible for at most [`MAX_WAYLAND_DISCARD_RETRIES`] automatic
+    /// follow-up commit attempts while shown, then stays quietly pending until the surface's next
+    /// real commit arms fresh feedback (or hide/close/surface-loss calls `discard_all`).
     #[cfg_attr(not(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))), allow(dead_code))]
-    WaylandPresentationAwaitingCommit,
+    WaylandPresentationAwaitingCommit { retries: u8 },
     /// Waiting for Wayland layer-shell `wl_surface.frame` callback `id` (`Presented(None)`).
     #[cfg_attr(not(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))), allow(dead_code))]
     WaylandFrame(u64),
@@ -261,7 +249,7 @@ enum TrackedWait {
 impl From<WaitKind> for TrackedWait {
     fn from(wait: WaitKind) -> Self {
         match wait {
-            WaitKind::WaylandPresentation(seq) => Self::WaylandPresentation { seqs: vec![seq] },
+            WaitKind::WaylandPresentation(seq) => Self::WaylandPresentation { seqs: VecDeque::from([seq]), retries: 0 },
             WaitKind::WaylandFrame(id) => Self::WaylandFrame(id),
             WaitKind::Drawable(seq) => Self::Drawable(seq),
             WaitKind::NextTurn { ready } => Self::NextTurn { ready },
@@ -320,7 +308,7 @@ impl AfterPresentedTracker {
             matches!(
                 entry.wait,
                 TrackedWait::WaylandPresentation { .. }
-                    | TrackedWait::WaylandPresentationAwaitingCommit
+                    | TrackedWait::WaylandPresentationAwaitingCommit { .. }
             )
         })
     }
@@ -342,22 +330,46 @@ impl AfterPresentedTracker {
     pub(crate) fn rearm_wayland_presentation(&mut self, seq: u64) {
         for entry in &mut self.in_flight {
             match &mut entry.wait {
-                TrackedWait::WaylandPresentation { seqs } => {
+                TrackedWait::WaylandPresentation { seqs, .. } => {
                     if !seqs.contains(&seq) {
                         if seqs.len() >= MAX_PENDING {
-                            seqs.remove(0);
+                            seqs.pop_front();
                         }
-                        seqs.push(seq);
+                        seqs.push_back(seq);
                     }
                 }
-                TrackedWait::WaylandPresentationAwaitingCommit => {
-                    entry.wait = TrackedWait::WaylandPresentation { seqs: vec![seq] };
+                TrackedWait::WaylandPresentationAwaitingCommit { retries } => {
+                    let retries = *retries;
+                    entry.wait = TrackedWait::WaylandPresentation { seqs: VecDeque::from([seq]), retries };
                 }
                 TrackedWait::WaylandFrame(_)
                 | TrackedWait::Drawable(_)
                 | TrackedWait::NextTurn { .. } => {}
             }
         }
+    }
+
+    /// Claims one bounded follow-up commit retry when no Wayland `wp_presentation_feedback`
+    /// sequence is currently in flight and at least one batch is waiting in
+    /// `WaylandPresentationAwaitingCommit` with `retries < MAX_WAYLAND_DISCARD_RETRIES`.
+    ///
+    /// Increments `retries` on every awaiting batch with budget remaining so a single follow-up
+    /// commit serves all awaiting batches and no batch retries more than once.
+    #[cfg_attr(not(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))), allow(dead_code))]
+    pub(crate) fn claim_wayland_discard_retry(&mut self) -> bool {
+        if self.has_in_flight_wayland_presentation() {
+            return false;
+        }
+        let mut claimed = false;
+        for entry in &mut self.in_flight {
+            if let TrackedWait::WaylandPresentationAwaitingCommit { retries } = &mut entry.wait
+                && *retries < MAX_WAYLAND_DISCARD_RETRIES
+            {
+                *retries += 1;
+                claimed = true;
+            }
+        }
+        claimed
     }
 
     #[inline]
@@ -405,7 +417,7 @@ impl AfterPresentedTracker {
         while i < self.in_flight.len() {
             let matched = matches!(
                 &self.in_flight[i].wait,
-                TrackedWait::WaylandPresentation { seqs } if seqs.contains(&seq)
+                TrackedWait::WaylandPresentation { seqs, .. } if seqs.contains(&seq)
             );
             if !matched {
                 i += 1;
@@ -418,10 +430,11 @@ impl AfterPresentedTracker {
                     }
                 }
                 PresentedOutcome::Discarded => {
-                    if let TrackedWait::WaylandPresentation { seqs } = &mut self.in_flight[i].wait {
+                    if let TrackedWait::WaylandPresentation { seqs, retries } = &mut self.in_flight[i].wait {
                         seqs.retain(|&s| s != seq);
                         if seqs.is_empty() {
-                            self.in_flight[i].wait = TrackedWait::WaylandPresentationAwaitingCommit;
+                            let retries = *retries;
+                            self.in_flight[i].wait = TrackedWait::WaylandPresentationAwaitingCommit { retries };
                         }
                     }
                     i += 1;

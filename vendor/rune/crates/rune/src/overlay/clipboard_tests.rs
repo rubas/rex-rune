@@ -2,12 +2,12 @@
 //!
 //! - Layer-shell-only apps with no regular window own a clipboard `wl_data_source` directly on
 //!   winit's `wl_display` via `wl_data_device.set_selection` with zero persistent threads
-//!   (`!native_worker_started()`, `!drop::has_watch(display_ptr)`) even when the compositor
-//!   advertises `ext_data_control_manager_v1`.
+//!   (`!native_worker_started()`) even when the compositor advertises
+//!   `ext_data_control_manager_v1`.
 //! - The owned `wl_data_source` outlives closing the originating overlay: copy -> drop overlay
 //!   -> `wl_data_source.send` still serves the text through `wayland_wake::dispatch_pending_queues`.
 //! - `wl_data_source.cancelled` and replacement writes destroy the old source, fire `on_lost`,
-//!   ignore stale `cancelled` events, and disarm `needs_clipboard_wake()`.
+//!   ignore stale `cancelled` events, and disarm `needs_wayland_wake()`.
 //! - Unfocused writes (before input or after `wl_keyboard.leave` / `wl_pointer.leave`, including
 //!   without a prior `enter`) return `false` for worker fallback without firing `on_lost`.
 //! - Dead foreign-display teardowns (`mark_display_dead` and compositor EOF) skip
@@ -50,6 +50,9 @@ enum WireReq {
     DestroySource(u32),
     ReleaseDevice(u32),
     BindDataControl(u32),
+    OfferAccept { offer: u32, serial: u32 },
+    OfferSetActions { offer: u32, actions: u32, preferred: u32 },
+    OfferDestroy(u32),
 }
 
 struct HostState;
@@ -143,6 +146,7 @@ struct MockCompositor {
     server_tx: Option<UnixStream>,
     pointer_id: Arc<AtomicU32>,
     keyboard_id: Arc<AtomicU32>,
+    device_id: Arc<AtomicU32>,
     reqs: Arc<Mutex<Vec<WireReq>>>,
     req_rx: mpsc::Receiver<WireReq>,
     server_thread: Option<std::thread::JoinHandle<std::io::Result<()>>>,
@@ -157,8 +161,10 @@ impl MockCompositor {
         let server_tx = server.try_clone()?;
         let pointer_id = Arc::new(AtomicU32::new(0));
         let keyboard_id = Arc::new(AtomicU32::new(0));
+        let device_id = Arc::new(AtomicU32::new(0));
         let ptr_srv = Arc::clone(&pointer_id);
         let kbd_srv = Arc::clone(&keyboard_id);
+        let dev_srv = Arc::clone(&device_id);
         let reqs = Arc::new(Mutex::new(Vec::new()));
         let reqs_srv = Arc::clone(&reqs);
         let (req_tx, req_rx) = mpsc::channel();
@@ -247,7 +253,9 @@ impl MockCompositor {
                     sources.insert(src_id);
                     record(WireReq::CreateSource(src_id));
                 } else if managers.contains(&sender_id) && opcode == 1 && payload.len() >= 8 {
-                    devices.insert(u32_at(&payload, 0));
+                    let dev_id = u32_at(&payload, 0);
+                    devices.insert(dev_id);
+                    dev_srv.store(dev_id, Ordering::Release);
                 } else if devices.contains(&sender_id) && opcode == 1 && payload.len() >= 8 {
                     record(WireReq::SetSelection {
                         source: u32_at(&payload, 0),
@@ -263,6 +271,20 @@ impl MockCompositor {
                     }
                 } else if sources.contains(&sender_id) && opcode == 1 {
                     record(WireReq::DestroySource(sender_id));
+                } else if sender_id >= 0xff00_0000 {
+                    match opcode {
+                        0 if payload.len() >= 4 => record(WireReq::OfferAccept {
+                            offer: sender_id,
+                            serial: u32_at(&payload, 0),
+                        }),
+                        2 => record(WireReq::OfferDestroy(sender_id)),
+                        4 if payload.len() >= 8 => record(WireReq::OfferSetActions {
+                            offer: sender_id,
+                            actions: u32_at(&payload, 0),
+                            preferred: u32_at(&payload, 4),
+                        }),
+                        _ => {}
+                    }
                 }
             }
             Ok(())
@@ -301,6 +323,7 @@ impl MockCompositor {
             server_tx: Some(server_tx),
             pointer_id,
             keyboard_id,
+            device_id,
             reqs,
             req_rx,
             server_thread: Some(server_thread),
@@ -386,6 +409,43 @@ impl MockCompositor {
         send_msg(self.server_tx.as_mut().unwrap(), source_id, 2, &[])
     }
 
+    fn send_foreign_drag_enter(&mut self, offer_id: u32, serial: u32, mime: &str) -> std::io::Result<()> {
+        let dev = self.device_id.load(Ordering::Acquire);
+        assert_ne!(dev, 0, "clipboard controller must bind wl_data_device");
+        let tx = self.server_tx.as_mut().unwrap();
+        send_msg(tx, dev, 0, &offer_id.to_ne_bytes())?; // data_offer
+        let mut mp = Vec::new();
+        push_str(&mut mp, mime);
+        send_msg(tx, offer_id, 0, &mp)?; // offer
+        send_msg(tx, offer_id, 1, &1u32.to_ne_bytes())?; // source_actions(copy)
+        let mut enter = Vec::new();
+        push_u32(&mut enter, serial);
+        push_u32(&mut enter, self.surface_id);
+        push_u32(&mut enter, 10 << 8);
+        push_u32(&mut enter, 20 << 8);
+        push_u32(&mut enter, offer_id);
+        send_msg(tx, dev, 1, &enter) // enter
+    }
+
+    fn send_drag_motion(&mut self, time: u32, x: u32, y: u32) -> std::io::Result<()> {
+        let dev = self.device_id.load(Ordering::Acquire);
+        let mut p = Vec::new();
+        push_u32(&mut p, time);
+        push_u32(&mut p, x << 8);
+        push_u32(&mut p, y << 8);
+        send_msg(self.server_tx.as_mut().unwrap(), dev, 3, &p)
+    }
+
+    fn send_drag_leave(&mut self) -> std::io::Result<()> {
+        let dev = self.device_id.load(Ordering::Acquire);
+        send_msg(self.server_tx.as_mut().unwrap(), dev, 2, &[])
+    }
+
+    fn send_drag_drop(&mut self) -> std::io::Result<()> {
+        let dev = self.device_id.load(Ordering::Acquire);
+        send_msg(self.server_tx.as_mut().unwrap(), dev, 4, &[])
+    }
+
     fn wait_set_selection(&self) -> (u32, u32) {
         let deadline = crate::time::now() + Duration::from_secs(2);
         loop {
@@ -441,10 +501,10 @@ impl MockCompositor {
 }
 
 /// Layer-shell-only app (zero regular windows): copy from a keyboard-focused overlay writes
-/// directly via `wl_data_device.set_selection` with zero clipboard worker or `WaylandWatch`
-/// threads (even when `ext_data_control_manager_v1` is advertised), outlives dropping the
-/// overlay, serves `wl_data_source.send` through `wayland_wake::dispatch_pending_queues`, and
-/// frees the source on `cancelled`.
+/// directly via `wl_data_device.set_selection` with zero clipboard worker or reader threads
+/// (even when `ext_data_control_manager_v1` is advertised), outlives dropping the overlay,
+/// serves `wl_data_source.send` through `wayland_wake::dispatch_pending_queues`, and frees
+/// the source on `cancelled`.
 #[test]
 fn wayland_overlay_copy_survives_close_serves_send_and_frees_on_cancelled_with_zero_threads() -> std::io::Result<()> {
     let Some(mut mock) = MockCompositor::start(true)? else {
@@ -452,9 +512,8 @@ fn wayland_overlay_copy_survives_close_serves_send_and_frees_on_cancelled_with_z
     };
     mock.bind_clipboard();
     assert!(drop_wire::has_controller(mock.display_ptr));
-    assert!(!drop_wire::has_watch(mock.display_ptr), "clipboard binding must not spawn WaylandWatch");
     assert!(serial_wire::has_listeners(), "clipboard binding must attach serial::wire");
-    assert!(!drop_wire::needs_clipboard_wake(), "no wake_on_wayland_read before owning a selection");
+    assert!(!drop_wire::needs_wayland_wake(), "no wake_on_wayland_read before owning a selection");
 
     // Keyboard focus and Ctrl+C serial on the overlay surface.
     mock.send_keyboard_enter(76)?;
@@ -490,9 +549,8 @@ fn wayland_overlay_copy_survives_close_serves_send_and_frees_on_cancelled_with_z
         !crate::clipboard::native_worker_started(),
         "focused Wayland copy must not spawn rune-clipboard or rune-wl-clip",
     );
-    assert!(!drop_wire::has_watch(mock.display_ptr), "copy must not spawn WaylandWatch");
     assert!(drop_wire::owns_clipboard());
-    assert!(drop_wire::needs_clipboard_wake(), "owned wl_data_source must arm wake_on_wayland_read");
+    assert!(drop_wire::needs_wayland_wake(), "owned wl_data_source must arm wake_on_wayland_read");
 
     // Confirm `Tx::copy_then` callback receives Ok(()) on the next receive pass.
     assert!(overlay_host.core.clipboard.receive_core(overlay_host.app.rt_mut()));
@@ -519,7 +577,7 @@ fn wayland_overlay_copy_survives_close_serves_send_and_frees_on_cancelled_with_z
     let mut no_hosts: Vec<Option<Box<dyn AnyHost>>> = Vec::new();
     wayland_wake::dispatch_pending_queues(&mut no_hosts);
     assert!(drop_wire::owns_clipboard(), "owned wl_data_source must outlive closing the overlay");
-    assert!(drop_wire::needs_clipboard_wake(), "wake_on_wayland_read must stay armed after overlay closes");
+    assert!(drop_wire::needs_wayland_wake(), "wake_on_wayland_read must stay armed after overlay closes");
 
     // Another client pastes: mock compositor sends wl_data_source.send on the display connection.
     let (read_fd, write_fd) = make_pipe().expect("make_pipe");
@@ -542,7 +600,7 @@ fn wayland_overlay_copy_survives_close_serves_send_and_frees_on_cancelled_with_z
     wayland_wake::dispatch_pending_queues(&mut no_hosts);
     mock.wait_destroy_source(source_id);
     assert!(!drop_wire::owns_clipboard());
-    assert!(!drop_wire::needs_clipboard_wake(), "cancelled source must disarm wake_on_wayland_read");
+    assert!(!drop_wire::needs_wayland_wake(), "cancelled source must disarm wake_on_wayland_read");
     assert!(!crate::clipboard::native_worker_started());
 
     mock.finish(false);
@@ -659,11 +717,11 @@ fn wayland_dead_display_skips_clipboard_proxy_destroy_and_release() -> std::io::
     let offer = ClipboardOffer::new().text("before disconnect");
     assert!(drop_wire::try_write_focused(&offer, false));
     let (source_id, _) = mock.wait_set_selection();
-    assert!(drop_wire::needs_clipboard_wake());
+    assert!(drop_wire::needs_wayland_wake());
 
     // Simulate display failure / post-disconnect teardown while the socket is still inspectable.
     drop_wire::mark_display_dead(mock.display_ptr);
-    assert!(!drop_wire::needs_clipboard_wake(), "dead display must disarm wake_on_wayland_read");
+    assert!(!drop_wire::needs_wayland_wake(), "dead display must disarm wake_on_wayland_read");
     assert!(!drop_wire::owns_clipboard());
 
     let fallback_lost = Arc::new(AtomicUsize::new(0));
@@ -726,7 +784,7 @@ fn wayland_compositor_eof_abandons_owned_clipboard_cleanly() -> std::io::Result<
     drop_wire::dispatch_pending_clipboard();
 
     assert!(!drop_wire::owns_clipboard());
-    assert!(!drop_wire::needs_clipboard_wake());
+    assert!(!drop_wire::needs_wayland_wake());
     assert_eq!(lost.load(Ordering::Acquire), 1, "EOF must fire on_lost for abandoned selection");
 
     drop_wire::shutdown();
@@ -752,5 +810,82 @@ fn wayland_missing_data_device_manager_caches_unavailability() -> std::io::Resul
     drop_wire::ensure_clipboard_for_display(mock.display);
     assert!(!drop_wire::has_controller(mock.display_ptr));
     mock.finish(false);
+    Ok(())
+}
+
+/// Regression test for #4240: display-lifetime clipboard `wl_data_device` (no regular window
+/// registered) must never send `accept(serial, nil)` or `set_actions(0, 0)` when a drag enters an
+/// unowned surface (such as a layer-shell overlay), must destroy on pre-drop `leave`, and must
+/// keep a dropped offer alive past `drop` + `leave` until the next `enter`.
+#[test]
+fn wayland_display_clipboard_ignores_foreign_surface_drag_offers() -> std::io::Result<()> {
+    let Some(mut mock) = MockCompositor::start(true)? else {
+        return Ok(());
+    };
+    mock.bind_clipboard();
+
+    // 1. Plain-text drag over unowned surface followed by motion + leave (no drop).
+    let text_offer = 0xff00_0000u32;
+    mock.send_foreign_drag_enter(text_offer, 171, "text/plain;charset=utf-8")?;
+    mock.send_drag_motion(10, 24, 30)?;
+    host_read_once(&mock.host);
+    drop_wire::dispatch_pending_clipboard();
+    mock.roundtrip();
+    {
+        let log = mock.reqs.lock().unwrap();
+        assert!(!log.iter().any(|r| matches!(r, WireReq::OfferAccept { .. })), "unexpected accept: {log:?}");
+        assert!(!log.iter().any(|r| matches!(r, WireReq::OfferSetActions { .. })), "unexpected set_actions: {log:?}");
+        assert!(!log.contains(&WireReq::OfferDestroy(text_offer)), "must not destroy before leave: {log:?}");
+    }
+    mock.send_drag_leave()?;
+    host_read_once(&mock.host);
+    drop_wire::dispatch_pending_clipboard();
+    mock.roundtrip();
+    {
+        let log = mock.reqs.lock().unwrap();
+        assert!(log.contains(&WireReq::OfferDestroy(text_offer)), "must destroy after pre-drop leave: {log:?}");
+        assert!(!log.iter().any(|r| matches!(r, WireReq::OfferAccept { .. })), "unexpected accept: {log:?}");
+        assert!(!log.iter().any(|r| matches!(r, WireReq::OfferSetActions { .. })), "unexpected set_actions: {log:?}");
+    }
+
+    // 2. text/uri-list drag dropped on unowned surface: keep offer past drop + post-drop leave
+    // so wlroots does not cancel the accepting sibling wl_data_device's transfer.
+    let uri_offer = 0xff00_0001u32;
+    mock.send_foreign_drag_enter(uri_offer, 172, "text/uri-list")?;
+    mock.send_drag_drop()?;
+    mock.send_drag_leave()?;
+    host_read_once(&mock.host);
+    drop_wire::dispatch_pending_clipboard();
+    mock.roundtrip();
+    {
+        let log = mock.reqs.lock().unwrap();
+        assert!(!log.iter().any(|r| matches!(r, WireReq::OfferAccept { .. })), "unexpected accept: {log:?}");
+        assert!(!log.iter().any(|r| matches!(r, WireReq::OfferSetActions { .. })), "unexpected set_actions: {log:?}");
+        assert!(!log.contains(&WireReq::OfferDestroy(uri_offer)), "must keep dropped offer past leave: {log:?}");
+    }
+
+    // 3. Next drag enter replaces and destroys the previous dropped foreign offer.
+    let next_offer = 0xff00_0002u32;
+    mock.send_foreign_drag_enter(next_offer, 173, "text/plain")?;
+    host_read_once(&mock.host);
+    drop_wire::dispatch_pending_clipboard();
+    mock.roundtrip();
+    {
+        let log = mock.reqs.lock().unwrap();
+        assert!(log.contains(&WireReq::OfferDestroy(uri_offer)), "next enter must destroy previous dropped offer: {log:?}");
+        assert!(!log.contains(&WireReq::OfferDestroy(next_offer)), "active foreign offer stays alive: {log:?}");
+        assert!(!log.iter().any(|r| matches!(r, WireReq::OfferAccept { .. })), "unexpected accept: {log:?}");
+        assert!(!log.iter().any(|r| matches!(r, WireReq::OfferSetActions { .. })), "unexpected set_actions: {log:?}");
+    }
+
+    // 4. Focused clipboard write (#3801) on the same display controller remains intact.
+    mock.send_keyboard_enter(174)?;
+    mock.send_keyboard_key(175, 46, true)?;
+    host_read_once(&mock.host);
+    assert!(drop_wire::try_write_focused(&ClipboardOffer::new().text("still works"), false));
+    let (_, serial) = mock.wait_set_selection();
+    assert_eq!(serial, 175);
+
+    mock.finish(true);
     Ok(())
 }

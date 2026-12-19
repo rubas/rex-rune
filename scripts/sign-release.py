@@ -31,8 +31,11 @@ def verify(dist, keys, tag):
         raise ValueError("install.sh differs from the reviewed source")
     for name in FILES:
         for key in keys:
+            # An explicit -x pins <file>.minisig on every minisign: 2.0.0 would
+            # otherwise look for and accept <file>.minisig2 first.
             result = subprocess.run(
-                ["minisign", "-Vm", str(dist / name), "-p", str(key), "-q"],
+                ["minisign", "-Vm", str(dist / name), "-x", str(dist / f"{name}.minisig"),
+                 "-p", str(key), "-q"],
                 capture_output=True,
             )
             if result.returncode == 0:
@@ -85,6 +88,7 @@ def main():
                 for name in FILES:
                     result = subprocess.run(
                         ["minisign", "-S", "-s", str(key), "-m", str(args.dist / name),
+                         "-x", str(args.dist / f"{name}.minisig"),
                          "-t", f"{PRODUCT} {args.tag} {name}", "-q"],
                         input=password + "\n", text=True, capture_output=True,
                     )

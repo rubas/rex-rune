@@ -1,133 +1,319 @@
-//! Known per-row main-axis extents ([`crate::El::virtual_row_heights`]) for [`VirtualList`].
+//! Known per-row main-axis extents ([`crate::El::virtual_row_heights`]) and unmeasured-only
+//! per-row estimates ([`crate::El::virtual_row_estimates`]) for [`VirtualList`], including
+//! unchanged-scan skipping and parked-measurement invalidation helpers.
 
-use super::VirtualList;
+use super::{OptExtent, VirtualList};
+use super::anchor::DirtyExtents;
 
-#[inline]
-fn normalize_known_height(h: Option<f32>, whole_rows: bool) -> Option<f32> {
-    let h = h.filter(|v| v.is_finite())?.max(0.0);
-    Some(if whole_rows { (h + 0.5).floor() } else { h })
+mod env;
+mod known;
+mod stamp;
+
+pub(crate) use env::{KnownHeightsKey, VirtualParkEnv, norm_f32_bits};
+pub(super) use env::normalize_known_height;
+pub(super) use stamp::StampSlot;
+
+/// Per-list cached metadata for skipping unchanged `sync_known_heights` / `sync_row_estimates`
+/// scans and verifying environment and cross-axis geometry when a parked [`VirtualList`] is
+/// restored after a tab switch (including across multi-pass retries and `discard_measured`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HeightsCache {
+    pub(super) known: StampSlot,
+    pub(super) estimates: StampSlot,
+    pub(super) reconcile: super::reconcile::ReconcileState,
+    #[cfg(test)]
+    pub(super) last_stats: super::reconcile::ReconcileStats,
+    pub(super) measured_count: usize,
+    pub(super) known_count: usize,
+    pub(super) estimates_count: usize,
+    /// Environment under which all current `measured` row heights were recorded (`None` before
+    /// first committed layout or after invalidation).
+    measured_env: Option<VirtualParkEnv>,
+    /// `true` when a live metric change left offscreen rows measured under an earlier env.
+    measured_env_mixed: bool,
+    /// Last laid-out cross-axis extent (`local.w` for vertical, `local.h` for horizontal).
+    measured_cross_bits: Option<u32>,
+    /// Cross-axis extent kept armed across all retries/re-measures of the restore commit until
+    /// `commit_mounted()` commits the applied layout.
+    restored_check_cross: Option<u32>,
+    /// `true` from `RecentVirtuals::take` until `commit_mounted()` runs inside `apply()`.
+    restored_pending: bool,
+}
+
+impl HeightsCache {
+    #[inline]
+    pub(super) fn is_pending(&self) -> bool {
+        matches!(self.reconcile, super::reconcile::ReconcileState::Pending(_))
+    }
+
+    #[inline]
+    pub(crate) fn clear_stamp(&mut self) {
+        self.known.clear_stamp();
+        self.estimates.clear_stamp();
+        if let super::reconcile::ReconcileState::Pending(p) = &mut self.reconcile {
+            p.invalidate_keys();
+        }
+    }
+
+    #[inline]
+    pub(super) fn clear_reconcile(&mut self) {
+        self.reconcile = super::reconcile::ReconcileState::Clean;
+    }
+
+    #[inline]
+    pub(super) fn drop_reconcile_callbacks(&mut self) {
+        if let super::reconcile::ReconcileState::Pending(p) = &mut self.reconcile {
+            p.drop_callbacks();
+        }
+    }
+
+    #[inline]
+    pub(crate) fn commit_restored(&mut self) {
+        self.restored_pending = false;
+        self.restored_check_cross = None;
+    }
 }
 
 impl VirtualList {
     #[inline]
-    pub(crate) fn known_height(&self, row: usize) -> Option<f32> {
-        self.known.get(row).copied().flatten()
+    pub(crate) fn clear_heights_stamp(&mut self) {
+        self.heights_cache.clear_stamp();
     }
 
-    /// Whether at least one row currently has an app-supplied known height
-    /// (`El::virtual_row_heights`).
+    #[cfg(test)]
     #[inline]
-    pub(crate) fn has_known_heights(&self) -> bool {
-        !self.known.is_empty()
+    pub(crate) fn has_heights_stamp(&self) -> bool {
+        self.heights_cache.known.has_stamp()
     }
 
-    /// Applies known per-item heights from `height_at` (`0..self.keys.len()`).
-    ///
-    /// - A row whose known height did not change keeps any measured layout height.
-    /// - A row whose known height changed invalidates its stale measurement so both mounted and
-    ///   offscreen rows update immediately (for example after a zoom change).
-    /// - A row returning `None` (or non-finite) falls back to `self.estimate` when unmeasured.
-    /// - For a wrapped grid (`self.grid_cols > 0`), each grid row takes the maximum known height
-    ///   among its items.
-    pub(crate) fn set_known_heights(
-        &mut self,
-        whole_rows: bool,
-        mut height_at: impl FnMut(usize) -> Option<f32>,
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn measured_height(&self, row: usize) -> Option<f32> {
+        self.measured.get(row).copied().and_then(OptExtent::to_option)
+    }
+
+    /// Whether a nested list's known per-row heights (`El::virtual_row_heights`) and unmeasured
+    /// estimates (`El::virtual_row_estimates`) are guaranteed unchanged without re-running sync.
+    /// Returns `false` conservatively when a callback was present on the last window pass and its
+    /// stamp is absent, expired, or unversioned while app state changed.
+    pub(crate) fn nested_heights_hold(
+        &self,
+        env: VirtualParkEnv,
+        committed_cross: Option<f32>,
+        shared_scroll_cross_bound: Option<f32>,
+        state_unchanged: bool,
     ) -> bool {
-        let rows = self.row_count();
-        if rows == 0 {
-            let changed = !self.known.is_empty();
-            self.known.clear();
-            return changed;
-        }
-        let cols = self.grid_cols;
-        let len = self.keys.len();
-        let mut changed = false;
-        let mut any_known = false;
-        if !self.known.is_empty() && self.known.len() != rows {
-            self.known.resize(rows, None);
-        }
-        for r in 0..rows {
-            let new_h = if cols > 0 {
-                let lo = r * cols;
-                let hi = (lo + cols).min(len);
-                let mut max_h: Option<f32> = None;
-                for i in lo..hi {
-                    if let Some(h) = normalize_known_height(height_at(i), whole_rows) {
-                        max_h = Some(max_h.map_or(h, |acc| acc.max(h)));
-                    }
-                }
-                max_h
-            } else {
-                normalize_known_height(height_at(r), whole_rows)
-            };
-            if new_h.is_some() {
-                any_known = true;
-            }
-            let old_h = self.known_height(r);
-            if new_h == old_h {
-                continue;
-            }
-            changed = true;
-            if self.known.is_empty() && new_h.is_some() {
-                self.known.resize(rows, None);
-            }
-            if !self.known.is_empty() {
-                self.known[r] = new_h;
-            }
-            match new_h {
-                Some(h) => {
-                    self.measured[r] = None;
-                    if self.row_heights[r] != h {
-                        self.row_heights[r] = h;
-                        self.sums_stale.set(true);
-                    }
-                }
-                None => {
-                    if self.measured[r].is_none() && self.row_heights[r] != self.estimate {
-                        self.row_heights[r] = self.estimate;
-                        self.sums_stale.set(true);
-                    }
-                }
-            }
-        }
-        if !any_known {
-            self.known.clear();
-        }
-        changed
-    }
-
-    /// Drops any previously supplied known heights, reverting unmeasured rows to `self.estimate`
-    /// while preserving measured layout heights.
-    pub(crate) fn clear_known_heights(&mut self) -> bool {
-        if self.known.is_empty() {
+        if self.heights_cache.is_pending() || self.extents.has_stale() {
             return false;
         }
-        let mut changed = false;
-        for (r, old) in self.known.drain(..).enumerate() {
-            if old.is_some() {
-                changed = true;
-                if self.measured.get(r).copied().flatten().is_none()
-                    && let Some(h) = self.row_heights.get_mut(r)
-                    && *h != self.estimate
-                {
-                    *h = self.estimate;
-                    self.sums_stale.set(true);
+        let cross_bits = committed_cross
+            .filter(|&c| c > 0.0 && c.is_finite())
+            .map(norm_f32_bits);
+        let len = self.keys.len();
+        self.heights_cache.known.nested_holds(
+            self.known.is_empty(),
+            len,
+            self.grid_cols,
+            self.horizontal,
+            env,
+            cross_bits,
+            shared_scroll_cross_bound,
+            state_unchanged,
+        ) && self.heights_cache.estimates.nested_holds(
+            self.estimates.is_empty(),
+            len,
+            self.grid_cols,
+            self.horizontal,
+            env,
+            cross_bits,
+            shared_scroll_cross_bound,
+            state_unchanged,
+        )
+    }
+
+    /// Replays the `Tracked` reads recorded by this list's cached `virtual_row_heights` and
+    /// `virtual_row_estimates` stamps, if any, into the active read scope.
+    #[inline]
+    pub(crate) fn replay_heights_reads(&self) {
+        self.heights_cache.known.replay_reads();
+        self.heights_cache.estimates.replay_reads();
+    }
+
+    /// The uniform environment under which every currently recorded `measured` row height was
+    /// laid out, or `None` if unmeasured or mixed across multiple environments.
+    #[inline]
+    pub(crate) fn measured_env(&self) -> Option<VirtualParkEnv> {
+        (!self.heights_cache.measured_env_mixed)
+            .then_some(self.heights_cache.measured_env)
+            .flatten()
+    }
+
+    #[inline]
+    pub(crate) fn is_restored_pending(&self) -> bool {
+        self.heights_cache.restored_pending
+    }
+
+    /// Marks this table as freshly restored for the current commit (cleared only once
+    /// `commit_mounted()` commits it in `apply()`), invalidating stale `measured` heights if
+    /// orientation or display/cross-axis metrics differ, or arming the cross-axis width check.
+    pub(crate) fn mark_restored(&mut self, horizontal: bool, env: VirtualParkEnv) {
+        self.heights_cache.restored_pending = true;
+        if self.horizontal != horizontal {
+            self.invalidate_measured(true);
+        } else if self.measured_env().is_none_or(|prev| !prev.metrics_match(env, horizontal)) {
+            self.invalidate_measured(false);
+        } else {
+            self.heights_cache.restored_check_cross = self.heights_cache.measured_cross_bits;
+        }
+    }
+
+    /// Re-checks a `restored_pending` table on a subsequent pass of the same commit (e.g. after
+    /// `apply_zoom` / `discard_measured`). Keeps `restored_pending` and `restored_check_cross`
+    /// armed until `commit_mounted()`.
+    pub(crate) fn revalidate_restored(&mut self, horizontal: bool, env: VirtualParkEnv) {
+        if self.horizontal != horizontal {
+            self.invalidate_measured(true);
+        } else if self.heights_cache.measured_env_mixed
+            || self.heights_cache.measured_env.is_some_and(|prev| !prev.metrics_match(env, horizontal))
+        {
+            self.invalidate_measured(false);
+        }
+    }
+
+    fn has_offscreen_measured(&self) -> bool {
+        if self.heights_cache.measured_count == 0 {
+            return false;
+        }
+        let len = self.measured.len();
+        let mounted_rows = self.mounted_row_range();
+        let pinned_row = self.pinned_header.map(|h| self.row_of_item(h));
+        let mut mounted_measured = 0usize;
+        for r in mounted_rows.start.min(len)..mounted_rows.end.min(len) {
+            if self.measured[r].is_some() {
+                mounted_measured += 1;
+            }
+        }
+        if let Some(p) = pinned_row
+            && !mounted_rows.contains(&p)
+            && self.measured.get(p).is_some_and(|m| m.is_some())
+        {
+            mounted_measured += 1;
+        }
+        mounted_measured < self.heights_cache.measured_count
+    }
+
+    /// Records the laid-out cross-axis extent (`local.w` for vertical, `local.h` for horizontal)
+    /// and updates cached height/estimate stamps + restored cross-axis check. Does NOT consume
+    /// `restored_check_cross` so multi-pass retries and `discard_measured()` stay protected until
+    /// `commit_mounted()` commits the applied frame.
+    pub(crate) fn note_measured_cross(&mut self, cross: f32) {
+        if !(cross > 0.0 && cross.is_finite()) {
+            return;
+        }
+        let bits = norm_f32_bits(cross);
+        if let Some(prev) = self.heights_cache.restored_check_cross
+            && prev != bits
+        {
+            self.invalidate_offscreen_measured();
+            // Re-arm against the new width in case a later retry in this commit changes width again.
+            self.heights_cache.restored_check_cross = Some(bits);
+        }
+        let prev_measured = self.heights_cache.measured_cross_bits;
+        self.heights_cache.known.note_cross(prev_measured, bits);
+        self.heights_cache.estimates.note_cross(prev_measured, bits);
+        if let super::reconcile::ReconcileState::Pending(p) = &mut self.heights_cache.reconcile {
+            p.note_cross(prev_measured, bits);
+        }
+        if prev_measured != Some(bits) {
+            self.layout_gen = self.layout_gen.wrapping_add(1);
+        }
+        self.heights_cache.measured_cross_bits = Some(bits);
+    }
+
+    /// Records both the laid-out cross-axis extent and the uniform layout environment for a
+    /// committing measurement pass.
+    pub(crate) fn note_measured_layout(&mut self, cross: f32, env: VirtualParkEnv) {
+        let horizontal = self.horizontal;
+        self.note_measured_cross(cross);
+        match self.heights_cache.measured_env {
+            None => {
+                self.heights_cache.measured_env = Some(env);
+                self.heights_cache.measured_env_mixed = false;
+            }
+            Some(prev) if prev.metrics_match(env, horizontal) => {
+                self.heights_cache.measured_env = Some(env);
+            }
+            Some(_) => {
+                if self.has_offscreen_measured() {
+                    self.heights_cache.measured_env_mixed = true;
+                } else {
+                    self.heights_cache.measured_env = Some(env);
+                    self.heights_cache.measured_env_mixed = false;
                 }
             }
         }
-        changed
     }
 
-    pub(crate) fn sync_known_heights(
-        &mut self,
-        heights: Option<&crate::el::virtual_rows::RowHeights>,
-        state: crate::states::StatesRef<'_>,
-        whole_rows: bool,
-    ) -> bool {
-        match heights {
-            Some(heights) => self.set_known_heights(whole_rows, |i| heights.get(state, i)),
-            None => self.clear_known_heights(),
+    /// Clears all `measured` row heights (and optionally `known` + `estimates`, e.g. when
+    /// orientation flips), resetting `row_heights` back to `known[r]`, then `estimates[r]`, then
+    /// `self.estimate`. Preserves `restored_pending` until `commit_mounted()`.
+    pub(crate) fn invalidate_measured(&mut self, clear_known: bool) {
+        self.layout_gen = self.layout_gen.wrapping_add(1);
+        self.heights_cache.clear_stamp();
+        self.heights_cache.measured_env = None;
+        self.heights_cache.measured_env_mixed = false;
+        self.heights_cache.measured_cross_bits = None;
+        self.heights_cache.restored_check_cross = None;
+        if clear_known {
+            self.heights_cache.clear_reconcile();
+            self.known.clear();
+            self.estimates = Vec::new();
+            self.measured.fill(OptExtent::NONE);
+            self.heights_cache.measured_count = 0;
+            self.heights_cache.known_count = 0;
+            self.heights_cache.estimates_count = 0;
+            self.extents.reset_all_to_default();
+            return;
         }
+        if self.heights_cache.measured_count == 0 {
+            return;
+        }
+        if self.grid_cols == 0 && self.measured.len() > super::reconcile::LAZY_RECONCILE_THRESHOLD {
+            self.invalidate_measured_lazy(false);
+            return;
+        }
+        let mut dirty = DirtyExtents::new(self.measured.len());
+        for r in 0..self.measured.len() {
+            if self.set_measured_slot(r, None).is_some() {
+                dirty.push(r);
+            }
+        }
+        dirty.flush(self);
+    }
+
+    /// Clears `measured` heights for rows NOT currently mounted, keeping the fresh measurements
+    /// just recorded by `measure_virtuals` for mounted rows.
+    fn invalidate_offscreen_measured(&mut self) {
+        self.heights_cache.clear_stamp();
+        self.heights_cache.measured_env_mixed = false;
+        if !self.has_offscreen_measured() {
+            return;
+        }
+        if self.grid_cols == 0 && self.measured.len() > super::reconcile::LAZY_RECONCILE_THRESHOLD {
+            self.invalidate_measured_lazy(true);
+            return;
+        }
+        let mounted_rows = self.mounted_row_range();
+        let pinned_row = self.pinned_header.map(|h| self.row_of_item(h));
+        let mut dirty = DirtyExtents::new(self.measured.len());
+        for r in 0..self.measured.len() {
+            if mounted_rows.contains(&r) || pinned_row == Some(r) {
+                continue;
+            }
+            if self.set_measured_slot(r, None).is_some() {
+                dirty.push(r);
+            }
+        }
+        dirty.flush(self);
     }
 }

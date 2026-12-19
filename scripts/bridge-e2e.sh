@@ -104,8 +104,18 @@ for name in "rex-rune-$version-$other-linux-gnu.tar.gz" "rex-linux-$version-$oth
 done
 (cd "$site" && sha256sum -- *.tar.gz *.deb *.pkg.tar.zst > SHA256SUMS)
 python3 "$new/scripts/release-manifest.py" --dist "$site" --version "$version" --update-from 0.4.2
-minisign -G -W -p "$work/test.pub" -s "$work/test.key" >/dev/null
-minisign -S -s "$work/test.key" -m "$site/latest.json" -t "rex-linux v$version latest.json" >/dev/null
+# minisign 2.0.0 generates a post-quantum SLH-DSA key pair unless -E asks for
+# Ed25519, and writes <file>.minisig2 unless -x names <file>.minisig. 0.11 and
+# 0.12 have no -E and reject it, so pass the flag only when the usage lists it.
+# The help is captured first: `minisign -h | grep -q` would trip pipefail when
+# grep exits before minisign finishes, and 0.11 and 0.12 exit 2 after printing.
+minisign_help="$(minisign -h 2>&1 || true)"
+keygen=(-G)
+if [[ "$minisign_help" == *-E* ]]; then
+    keygen+=(-E)
+fi
+minisign "${keygen[@]}" -W -p "$work/test.pub" -s "$work/test.key" >/dev/null
+minisign -S -s "$work/test.key" -m "$site/latest.json" -x "$site/latest.json.minisig" -t "rex-linux v$version latest.json" >/dev/null
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 (cd "$site" && exec python3 -m http.server "$port" --bind 127.0.0.1 >"$work/http.log" 2>&1) &
 server=$!

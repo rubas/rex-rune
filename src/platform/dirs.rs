@@ -12,9 +12,7 @@
 //! user's own temporary folder, whatever `TMPDIR` says. A relative `XDG_CONFIG_HOME` is
 //! used as it is given and a relative `XDG_STATE_HOME` is ignored, as before these moved
 //! here.
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The folder name this client uses under each base folder.
 pub const APP: &str = "rex-rune";
@@ -97,6 +95,12 @@ fn user_temp() -> PathBuf {
         }
     }
     std::env::temp_dir()
+}
+
+/// A folder under the current user's app data inherits its account permissions.
+#[cfg(windows)]
+pub fn private(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)
 }
 
 /// Make `path` a folder only this user can enter, creating it if need be, and refuse one

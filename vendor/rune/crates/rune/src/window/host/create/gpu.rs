@@ -56,6 +56,29 @@ pub(in crate::window) const fn dcomp_handover_plan(
     DcompHandoverPlan::None
 }
 
+/// Whether an initial opaque Windows `create_gpu` surface that opened a Rune-owned `Handover`
+/// should drop it and rebuild on a plain HWND swap chain (`DxgiFromHwnd`) when automatic
+/// selection resolves to DX12 WARP.
+///
+/// Never changes transparency, adapter pinning (`Policy::Pinned`), `GpuLossPolicy::Terminal`, or
+/// an explicit `WGPU_DX12_PRESENTATION_SYSTEM=visual` override.
+#[cfg(any(test, target_os = "windows"))]
+pub(in crate::window) fn should_fallback_create_to_warp_hwnd(
+    transparent: bool,
+    terminal_policy: bool,
+    has_handover: bool,
+    policy: crate::gpu::fallback::Policy,
+    env_swapchain: Option<wgpu::Dx12SwapchainKind>,
+    info: &wgpu::AdapterInfo,
+) -> bool {
+    !transparent
+        && !terminal_policy
+        && has_handover
+        && matches!(policy, crate::gpu::fallback::Policy::Automatic)
+        && rune_gpu::present_policy::warp_handover_prefers_hwnd(env_swapchain)
+        && rune_gpu::present_policy::is_dx12_warp(info)
+}
+
 /// The stage a window is created at, from `Host::try_create`.
 #[derive(Clone, Copy)]
 pub(in crate::window::host) struct CreateStage {
@@ -90,9 +113,13 @@ impl Host {
         let CreateStage { built, visible, .. } = stage;
         let phys = window.inner_size();
         let wide_color = self.wide_color;
+        let wide_color_blend = self.wide_color_blend;
+        let wide_color_depth = self.wide_color_depth;
         let vsync = self.vsync;
+        let present_mode = self.present_mode;
         let prewarm_effects = self.prewarm_effects;
-        let frame_latency = crate::window::frame_latency(self.frame_latency);
+        let prewarm_shaders = self.prewarm_shaders.clone();
+        let frame_latency = crate::window::window_frame_latency(self.frame_latency, window);
         let frame_callback_paced = self.wayland;
         let features = self.app.compositor_features();
         let transparent = self.options.transparent;
@@ -107,7 +134,7 @@ impl Host {
             .or(self.parked_gpu.as_ref().map(|(g, _)| g))
             .is_none_or(|g| g.backend() == wgpu::Backend::Dx12);
         #[cfg(target_os = "windows")]
-        let dcomp_handover = match if dcomp_eligible {
+        let mut dcomp_handover = match if dcomp_eligible {
             dcomp_handover_plan(
                 transparent,
                 launcher,
@@ -143,7 +170,7 @@ impl Host {
             }
             instance.create_surface(window.clone()).map_err(|e| e.to_string())
         };
-        let params = SurfaceParams { srgb_blend, frame_callback_paced, wide_color, vsync, frame_latency, prewarm_effects, top_level: true };
+        let params = SurfaceParams { srgb_blend, frame_callback_paced, wide_color, wide_color_blend, wide_color_depth, vsync, present_mode, frame_latency, prewarm_effects, prewarm_shaders: &prewarm_shaders, top_level: true };
         let setup_surface = |gpu: &Gpu, surface: &wgpu::Surface<'_>, prewarmed: Option<Renderer>| -> Result<_, SurfaceSetupError> {
             let initial = drawable_size(None, (phys.width, phys.height), max_surface_dim(Some(gpu)));
             let (config, launch_drawables) = configure_surface(
@@ -165,11 +192,15 @@ impl Host {
         // A device that died while this window was closed draws nothing: release it and any
         // compositor resources on it before making another (D3D12 keeps a removed device alive per
         // adapter until every resource made on it is dropped).
+        self.recover_wake.disconnect();
         if self.gpu.as_ref().is_some_and(|(gpu, _)| gpu.is_lost()) {
+            let mut lost_epoch = None;
             let old_gpu = self.gpu.take().map(|(gpu, renderer)| {
+                lost_epoch = Some(renderer.device_key().as_u64());
                 drop(renderer);
                 gpu
             });
+            self.clear_gpu_residency(lost_epoch);
             evict_stale_gpu_pool(&self.gpu_pool, old_gpu.as_ref());
             self.app.release_compositor_gpu();
             drop(old_gpu);
@@ -243,6 +274,7 @@ impl Host {
                 }
                 gpu.install_surface_error_policy();
                 let configured = setup_surface(&gpu, &surface, None).map_err(format_window_setup_error)?;
+                #[cfg(feature = "media")]
                 crate::native_surface::note_device(&gpu.device, true);
                 *self.gpu_pool.borrow_mut() = Arc::downgrade(&gpu);
                 crate::render::surface_gpu(&gpu);
@@ -298,27 +330,92 @@ impl Host {
                     }
                 } else {
                     #[cfg(target_os = "linux")]
-                    let (gpu, surface, configured) = match Gpu::for_surface_setup_with_latch(
-                        self.terminal_loss.latch(), features, transparent, make_surface, setup_surface,
-                    ) {
-                        Ok(ok) => ok,
-                        Err(err) => {
-                            if  !self.is_terminal_gpu_policy()
-                                && self.effective_cpu_first().transparent_gpu_fallback(
-                                    visible,
-                                    transparent,
-                                    crate::gpu::pick::env_policy(),
-                                    err.kind,
-                                )
-                                && self.open_on_cpu_fallback(event_loop, window.clone(), a11y.take(), wayland_transient.take(), crate::window::linux::cpu_frame::CpuOpen { built, own_frame }).is_ok()
-                            {
-                                crate::marks::mark("cpu_first.transparent_fallback");
-                                return Ok(None);
+                    let (gpu, surface, configured) = {
+                        let cpu_fallback_eligible = !self.is_terminal_gpu_policy()
+                            && self.effective_cpu_first().transparent_gpu_fallback(
+                                visible,
+                                transparent,
+                                crate::gpu::pick::env_policy(),
+                                crate::gpu::fallback::Failure::DeviceCreate,
+                            );
+                        let allow_software_gl = Gpu::allow_lazy_software_gl(cpu_fallback_eligible);
+                        match Gpu::for_surface_setup_with_latch_policy(
+                            self.terminal_loss.latch(),
+                            features,
+                            transparent,
+                            allow_software_gl,
+                            make_surface,
+                            setup_surface,
+                        ) {
+                            Ok(ok) => ok,
+                            Err(err) => {
+                                if !self.is_terminal_gpu_policy()
+                                    && self.effective_cpu_first().transparent_gpu_fallback(
+                                        visible,
+                                        transparent,
+                                        crate::gpu::pick::env_policy(),
+                                        err.kind,
+                                    )
+                                    && self.open_on_cpu_fallback(event_loop, window.clone(), a11y.take(), wayland_transient.take(), crate::window::linux::cpu_frame::CpuOpen { built, own_frame }).is_ok()
+                                {
+                                    crate::marks::mark("cpu_first.transparent_fallback");
+                                    return Ok(None);
+                                }
+                                return Err(format_window_setup_error(err));
                             }
-                            return Err(format_window_setup_error(err));
                         }
                     };
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(target_os = "windows")]
+                    let (gpu, surface, configured) = {
+                        let policy = Gpu::env_fallback_policy();
+                        let env_swapchain = wgpu::Dx12SwapchainKind::from_env();
+                        let allow_warp_hwnd = !transparent
+                            && !self.is_terminal_gpu_policy()
+                            && dcomp_handover.is_some()
+                            && handover::should_prefer_warp_hwnd_handover(policy, env_swapchain);
+                        match Gpu::for_surface_setup_with_latch(
+                            self.terminal_loss.latch(), features, transparent, make_surface, &setup_surface,
+                        ) {
+                            Ok((gpu, surface, configured))
+                                if should_fallback_create_to_warp_hwnd(
+                                    transparent,
+                                    self.is_terminal_gpu_policy(),
+                                    dcomp_handover.is_some(),
+                                    policy,
+                                    env_swapchain,
+                                    &gpu.adapter.get_info(),
+                                ) =>
+                            {
+                                // Release surface, renderer, GPU, and the DirectComposition target
+                                // in order before creating the plain HWND swap chain so the HWND
+                                // never owns two targets.
+                                drop((configured, surface, gpu));
+                                drop(dcomp_handover.take());
+                                Gpu::for_surface_setup_software_on(
+                                    Gpu::wgpu_dx12_hwnd_instance(),
+                                    features,
+                                    |instance| instance.create_surface(window.clone()).map_err(|e| e.to_string()),
+                                    &setup_surface,
+                                )
+                                .map_err(format_window_setup_error)?
+                            }
+                            Ok(ok) => ok,
+                            Err(err) if allow_warp_hwnd => {
+                                drop(dcomp_handover.take());
+                                match Gpu::for_surface_setup_software_on(
+                                    Gpu::wgpu_dx12_hwnd_instance(),
+                                    features,
+                                    |instance| instance.create_surface(window.clone()).map_err(|e| e.to_string()),
+                                    &setup_surface,
+                                ) {
+                                    Ok(ok) => ok,
+                                    Err(_) => return Err(format_window_setup_error(err)),
+                                }
+                            }
+                            Err(err) => return Err(format_window_setup_error(err)),
+                        }
+                    };
+                    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
                     let (gpu, surface, configured) = Gpu::for_surface_setup_with_latch(
                         self.terminal_loss.latch(), features, transparent, make_surface, setup_surface,
                     ).map_err(format_window_setup_error)?;

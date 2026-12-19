@@ -322,3 +322,176 @@ fn windows_menu_guard_accepts_set_menu_without_unsupported_error() {
         .unwrap();
     assert!(app.handle().take_menu_errors().is_empty());
 }
+
+#[test]
+fn access_key_formatting_preserves_literal_ampersands_and_handles_missing_and_unicode() {
+    use super::{format_item_label_with_access_key, format_title_with_access_key};
+
+    assert_eq!(format_title_with_access_key("File", Some('f')), "&File");
+    assert_eq!(format_title_with_access_key("File", Some('F')), "&File");
+    assert_eq!(format_title_with_access_key("Save As", Some('a')), "S&ave As");
+    assert_eq!(format_title_with_access_key("Save & Close", None), "Save && Close");
+    assert_eq!(format_title_with_access_key("Save & Close", Some('c')), "Save && &Close");
+    assert_eq!(format_title_with_access_key("Save & Close", Some('s')), "&Save && Close");
+    assert_eq!(format_title_with_access_key("Tab\tHere", Some('h')), "Tab &Here");
+    assert_eq!(format_title_with_access_key("ファイル", Some('f')), "ファイル(&F)");
+    assert_eq!(format_title_with_access_key("ファイル(F)", Some('f')), "ファイル(&F)");
+    assert_eq!(format_title_with_access_key("Öffnen", Some('ö')), "&Öffnen");
+
+    // Control characters, whitespace, and '&' are ignored, leaving literal escaping intact.
+    for invalid in [' ', '\t', '\n', '\0', '&'] {
+        assert_eq!(format_title_with_access_key("Save & Close", Some(invalid)), "Save && Close");
+    }
+
+    let ctrl_s = win_shortcut("mod+s");
+    assert_eq!(
+        format_item_label_with_access_key("Save & Close", Some('c'), Some(&ctrl_s)),
+        format!("Save && &Close\t{}", ctrl_s.menu_keycaps().join("+")),
+    );
+}
+
+#[test]
+fn plan_menu_bar_applies_top_level_item_and_submenu_access_keys() {
+    let _guard = crate::labels::test_lock();
+    crate::set_labels(|_| None);
+
+    let items = vec![
+        MenuItem::new("New", |_, _| {})
+            .access_key('n')
+            .menu("File")
+            .menu_access_key('f'),
+        MenuItem::new("Save & Close", |_, _| {})
+            .access_key('c')
+            .menu("File")
+            // Second top-level access key in the same menu does not override the first.
+            .menu_access_key('x'),
+        MenuItem::submenu(
+            "Export",
+            [MenuItem::new("PDF", |_, _| {}).access_key('p')],
+        )
+        .access_key('e')
+        .menu("File"),
+        // Menu without menu_access_key keeps literal escaping.
+        MenuItem::new("Copy & Paste", |_, _| {}).menu("Edit & More"),
+    ];
+    let plan = plan_menu_bar(&split_items(items), |name| name.to_owned());
+    assert_eq!(plan.tops.len(), 2);
+    assert_eq!(plan.tops[0].title, "&File");
+    assert!(matches!(&plan.tops[0].entries[0], EntryPlan::Action { label, .. } if label == "&New"));
+    assert!(matches!(&plan.tops[0].entries[1], EntryPlan::Action { label, .. } if label == "Save && &Close"));
+    assert!(matches!(
+        &plan.tops[0].entries[2],
+        EntryPlan::Submenu { label, children, .. }
+            if label == "&Export"
+                && matches!(&children[0], EntryPlan::Action { label, .. } if label == "&PDF")
+    ));
+    assert_eq!(plan.tops[1].title, "Edit && More");
+    assert!(matches!(&plan.tops[1].entries[0], EntryPlan::Action { label, .. } if label == "Copy && Paste"));
+
+    // Default PopupItem / PopupMenu access_key builders remain strictly additive.
+    let plain = crate::PopupItem::new("save", "Save & Close");
+    assert_eq!(plain.access_key_char(), None);
+    let keyed = plain.clone().access_key('c');
+    assert_eq!(keyed.access_key_char(), Some('c'));
+    assert_eq!(keyed.title(), "Save & Close");
+    assert_eq!(keyed.id(), "save");
+    assert_eq!(crate::PopupItem::new("bad", "Bad").access_key('&').access_key_char(), None);
+    let sub = crate::PopupMenu::new().access_key('m');
+    assert_eq!(sub.access_key_char(), Some('m'));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[allow(unsafe_code)]
+fn windows_has_native_menubar_tracks_actual_attached_hmenu() {
+    use crate::{App, AppSpec, el};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetMenu, IsWindowVisible, SetMenu, WS_OVERLAPPEDWINDOW,
+    };
+
+    struct HiddenWindow(HWND);
+    impl Drop for HiddenWindow {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: destroys the hidden test window created on this thread.
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+    }
+
+    let class = super::wide("STATIC");
+    // SAFETY: hidden top-level STATIC window on this thread, destroyed on Drop.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            200,
+            100,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    assert!(!hwnd.is_null(), "CreateWindowExW failed");
+    // SAFETY: `hwnd` is a live window just created on this thread.
+    assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
+    let win = HiddenWindow(hwnd);
+
+    let app = App::new(AppSpec::new("WinMenubarCheck", (200.0, 100.0), || (), |_, _| el()));
+    let handle = app.handle();
+    let mut guard = crate::native_menu::MenuGuard::attach(&app.shared, false);
+
+    // Unattached (e.g. custom-titlebar or borderless window): no native menu bar.
+    assert!(!guard.has_native_menubar());
+
+    // Controller attached, but no top-level Win32 menus yet: still no attached HMENU.
+    guard.attach_hwnd(win.0);
+    assert!(!guard.has_native_menubar(), "controller presence alone must not report a native menubar");
+    // SAFETY: read-only query on the live test window.
+    assert!(unsafe { GetMenu(win.0) }.is_null());
+
+    // macOS-only App/Dock entries produce an empty Win32 plan: still no attached HMENU.
+    handle.set_menu([MenuItem::new("About", |_, _| {})]).unwrap();
+    guard.drain();
+    assert!(!guard.has_native_menubar());
+
+    // Installing a named top-level menu attaches a live HMENU.
+    handle.set_menu([MenuItem::new("Open", |_, _| {}).id("open").menu("File")]).unwrap();
+    guard.drain();
+    assert!(guard.has_native_menubar());
+    // SAFETY: read-only query on the live test window.
+    assert!(!unsafe { GetMenu(win.0) }.is_null());
+
+    // Clearing all menus removes the HMENU even though the controller remains subclassed.
+    handle.set_menu(Vec::<MenuItem<()>>::new()).unwrap();
+    guard.drain();
+    assert!(!guard.has_native_menubar());
+    // SAFETY: read-only query on the live test window.
+    assert!(unsafe { GetMenu(win.0) }.is_null());
+
+    // Externally stripping the window menu (e.g. custom chrome) flips has_native_menubar false.
+    handle.set_menu([MenuItem::new("Save", |_, _| {}).id("save").menu("File")]).unwrap();
+    guard.drain();
+    assert!(guard.has_native_menubar());
+    // SAFETY: detaches the HMENU from the hidden test window; `guard` still owns cleanup on Drop.
+    assert_ne!(unsafe { SetMenu(win.0, std::ptr::null_mut()) }, 0);
+    assert!(!guard.has_native_menubar());
+
+    // Detaching the window controller (custom-titlebar / borderless / teardown) clears everything.
+    handle.set_menu([MenuItem::new("Close", |_, _| {}).id("close").menu("File")]).unwrap();
+    guard.drain();
+    assert!(guard.has_native_menubar());
+    guard.detach_window();
+    assert!(!guard.has_native_menubar());
+    // SAFETY: read-only query on the live test window.
+    assert!(unsafe { GetMenu(win.0) }.is_null());
+
+    drop(guard);
+    drop(win);
+}

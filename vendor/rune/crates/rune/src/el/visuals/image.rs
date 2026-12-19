@@ -19,6 +19,11 @@ impl El {
 
     /// Shows `pixels` at its own aspect ratio, centred: `Fit` letterboxes the whole image inside
     /// the rect (the corner radius rounds the image), `Fill` covers the rect and crops the overflow.
+    ///
+    /// Use [`SurfaceFit::source_point`](crate::SurfaceFit::source_point) (or
+    /// [`source_point_scaled`](crate::SurfaceFit::source_point_scaled) for logical points at
+    /// `Env::scale`, and the `_clamped` variants for drags) with [`SurfacePlace`](crate::SurfacePlace)
+    /// to map element-local pointer coordinates back to source pixels with the same snapping.
     pub fn pixels_fit(mut self, pixels: &crate::pixels::Pixels, fit: crate::SurfaceFit) -> Self {
         let cold = self.vis.cold_mut();
         cold.pixels = Some(pixels.clone());
@@ -121,13 +126,20 @@ impl El {
     /// # let _ = crisp;
     /// ```
     pub fn image_filter(mut self, filter: crate::ImageFilter) -> Self {
-        if filter != crate::ImageFilter::Linear || !self.vis.cold.is_empty() {
+        if filter != crate::ImageFilter::Linear || self.vis.cold.image_filter != crate::ImageFilter::Linear {
             self.vis.cold_mut().image_filter = filter;
         }
         self
     }
 
     /// Paint the newest video frame inside this node. Node dimensions are in points.
+    ///
+    /// Frames pushed with an [`Orient`](crate::native_surface::Orient) are rotated or flipped while
+    /// sampling without rotating this element's layout or hit-testing box; `fit`,
+    /// [`surface_anchor`](Self::surface_anchor), and [`surface_unscaled`](Self::surface_unscaled)
+    /// place [`Orient::upright`](crate::native_surface::Orient::upright) inside the node, so size
+    /// the element to the upright dimensions (swapped for quarter turns) to avoid bars or cropping.
+    #[cfg(feature = "media")]
     pub fn native_surface(mut self, surface: &crate::NativeSurface, fit: crate::SurfaceFit) -> Self {
         self.vis.cold_mut().surface = Some((surface.clone(), fit));
         self
@@ -140,10 +152,10 @@ impl El {
     /// [`video`](Self::video) and `pixels_fit`.
     ///
     /// ```
-    /// # use rune::{Align, SurfaceFit, el};
-    /// # let stream = rune::NativeSurface::new();
-    /// // A streamed page that keeps its top-left corner while the panel is resized.
-    /// let view = el().native_surface(&stream, SurfaceFit::Fill).surface_anchor(Align::Start, Align::Start);
+    /// # use rune::{Align, Pixels, SurfaceFit, el};
+    /// # let photo = Pixels::new();
+    /// // A cropped image that keeps its top-left corner while the panel is resized.
+    /// let view = el().pixels_fit(&photo, SurfaceFit::Fill).surface_anchor(Align::Start, Align::Start);
     /// ```
     pub fn surface_anchor(mut self, horizontal: Align, vertical: Align) -> Self {
         self.vis.cold_mut().surface_place.anchor = [horizontal, vertical];
@@ -158,10 +170,10 @@ impl El {
     /// until the next one arrives at the node's new size.
     ///
     /// ```
-    /// # use rune::{Align, SurfaceFit, el};
-    /// # let stream = rune::NativeSurface::new();
+    /// # use rune::{Align, Pixels, SurfaceFit, el};
+    /// # let photo = Pixels::new();
     /// let view = el()
-    ///     .native_surface(&stream, SurfaceFit::Fill)
+    ///     .pixels_fit(&photo, SurfaceFit::Fill)
     ///     .surface_anchor(Align::Start, Align::Start)
     ///     .surface_unscaled(true);
     /// ```
@@ -173,6 +185,7 @@ impl El {
     /// Play `video` inside this node: `Fit` letterboxes, `Fill` crops. Frames come from the
     /// display link while it plays; a paused video draws no frames of its own. Audio players
     /// need no element.
+    #[cfg(feature = "media")]
     pub fn video(self, video: &crate::Player, fit: crate::SurfaceFit) -> Self {
         self.native_surface(video.surface(), fit)
     }

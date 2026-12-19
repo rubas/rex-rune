@@ -1,9 +1,9 @@
 //! The freedesktop notification service over D-Bus, on a worker thread so the bus never
-//! blocks the UI. Calls and signals are pinned to the service's current owner, so ids
+//! blocks the UI. Worker calls and signals are pinned to the service's current owner, so ids
 //! from a replaced service are never reused.
 use crate::app::notify::{Backend, Event, Kind, Note, Service, Session};
 use futures_util::StreamExt;
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use zbus::{Connection, Proxy, Variant};
 
 const DEST: &str = "org.freedesktop.Notifications";
@@ -57,8 +57,8 @@ pub struct Desktop {
 }
 
 /// The service answered a call on its pinned connection with an error: the connection
-/// and its signals are still good. Only asked of `Notify` and `CloseNotification`, never
-/// of connecting: an error while finding or starting the service comes from the bus.
+/// and its signals are still good. Never asked while connecting: an error while finding
+/// or starting the service comes from the bus.
 fn answered(error: &zbus::Error) -> bool {
     use zbus::fdo::Error::*;
     match error {
@@ -83,6 +83,35 @@ fn answered(error: &zbus::Error) -> bool {
         ),
         _ => false,
     }
+}
+
+fn body_markup(reply: zbus::Result<Vec<String>>) -> bool {
+    reply.is_ok_and(|caps| caps.iter().any(|cap| cap == "body-markup"))
+}
+
+async fn get_body_markup(proxy: &Proxy<'_>) -> bool {
+    // Ask per send so reloads apply. Give the local probe 500 ms, leaving most of
+    // the send budget for Notify, which also reports any actual connection failure.
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        proxy.call("GetCapabilities", &()),
+    )
+    .await
+    .is_ok_and(body_markup)
+}
+
+fn notification_body(text: &str, markup: bool) -> String {
+    let mut body = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\0' => {}
+            '&' if markup => body.push_str("&amp;"),
+            '<' if markup => body.push_str("&lt;"),
+            '>' if markup => body.push_str("&gt;"),
+            _ => body.push(ch),
+        }
+    }
+    body
 }
 
 /// A call to the pinned service, bounded. `Rejected` is its refusal; the flag says the
@@ -144,7 +173,7 @@ impl Desktop {
             .get_name_owner(DEST.try_into().expect("constant bus name"))
             .await?;
         let identity = format!("{}:{owner}", conn.server_guid());
-        // Pin calls/signals to this daemon: ids from a replaced service are never reused.
+        // Use one daemon for capabilities, delivery and signals. Its ids are local to it.
         let proxy = Proxy::new_owned(conn, owner.to_string(), PATH, DEST).await?;
         let signals = proxy.receive_all_signals().await?;
         Ok(Bus {
@@ -203,19 +232,29 @@ impl Backend for Desktop {
         } else {
             vec![]
         };
-        let body = (
-            "Rex",
-            replaces,
-            "dev.shuv.rex-rune",
-            &note.summary,
-            &note.body,
-            actions,
-            hints,
-            -1i32,
-        );
         // A refusal keeps the connection: reconnecting would take a new bus name and
         // lose the clicks and closes of notifications already sent.
-        let result = pinned(bus.proxy.call::<_, _, u32>("Notify", &body)).await;
+        let result = pinned(async {
+            let markup = get_body_markup(&bus.proxy).await;
+            let summary = note.summary.replace('\0', "");
+            let body = notification_body(&note.body, markup);
+            bus.proxy
+                .call(
+                    "Notify",
+                    &(
+                        "Rex",
+                        replaces,
+                        "dev.shuv.rex-rune",
+                        summary,
+                        body,
+                        actions,
+                        hints,
+                        -1i32,
+                    ),
+                )
+                .await
+        })
+        .await;
         result.map_err(|(error, lost)| {
             if lost {
                 self.bus = None;
@@ -282,7 +321,9 @@ pub fn restart_failure(message: &str) -> anyhow::Result<()> {
     runtime.block_on(async {
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             let conn = Connection::session().await?;
+            // One-shot delivery needs no readiness probe or notification ledger.
             let proxy = Proxy::new(&conn, DEST, PATH, DEST).await?;
+            let markup = get_body_markup(&proxy).await;
             let hints = HashMap::from([
                 ("desktop-entry", Variant::from("dev.shuv.rex-rune")),
                 ("urgency", Variant::from(2u8)),
@@ -295,7 +336,7 @@ pub fn restart_failure(message: &str) -> anyhow::Result<()> {
                         0u32,
                         "dev.shuv.rex-rune",
                         "Rex restart failed",
-                        message,
+                        notification_body(message, markup),
                         Vec::<String>::new(),
                         hints,
                         0i32,
@@ -312,6 +353,34 @@ pub fn restart_failure(message: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_markup_requires_the_exact_body_capability() {
+        for (caps, markup) in [
+            (vec![], false),
+            (vec!["body", "body-hyperlinks"], false),
+            (vec!["body", "body-markup"], true),
+        ] {
+            assert_eq!(
+                body_markup(Ok(caps.into_iter().map(str::to_owned).collect())),
+                markup
+            );
+        }
+        let absent = zbus::fdo::Error::UnknownMethod("GetCapabilities".into());
+        assert!(!body_markup(Err(absent.into())));
+        let lost = zbus::fdo::Error::Disconnected("bus".into());
+        assert!(!body_markup(Err(lost.into())));
+    }
+
+    #[test]
+    fn notification_body_escapes_markup_and_preserves_plain_text() {
+        let text = "猫 &amp; <\0b>done</b>\n'\"";
+        assert_eq!(
+            notification_body(text, true),
+            "猫 &amp;amp; &lt;b&gt;done&lt;/b&gt;\n'\""
+        );
+        assert_eq!(notification_body(text, false), "猫 &amp; <b>done</b>\n'\"");
+    }
 
     #[test]
     fn urgency_is_critical_only_for_blocked_and_error() {

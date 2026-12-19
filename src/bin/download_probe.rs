@@ -225,7 +225,11 @@ async fn run() -> Result<()> {
     let host = HostConnection::spawn(
         endpoint,
         None,
-        Some(("rex-download-probe".into(), None)),
+        Some(rex_rune::connection::NewSession {
+            label: Some("rex-download-probe".into()),
+            shell: None,
+            ..Default::default()
+        }),
         None,
         false,
         None,

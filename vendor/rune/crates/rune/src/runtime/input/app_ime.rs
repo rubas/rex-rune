@@ -119,6 +119,47 @@ impl RuntimeCore {
         app.has_on_ime() && self.edit.app_ime_composing()
     }
 
+    /// Autofill hint of the currently focused editable text field (if any).
+    /// Returns `None` when no editable field is focused, when it is read-only / disabled / hidden /
+    /// exiting, or when no [`El::autofill`](crate::El::autofill) hint was set.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios", test)), allow(dead_code))]
+    pub(crate) fn focused_editable_autofill(&self) -> Option<crate::Autofill> {
+        self.focused_editable_input()?;
+        self.focused_input()?.autofill
+    }
+
+    /// Physical-pixel bounding box `[left, top, right, bottom]` of the currently focused editable
+    /// text field relative to the window origin, for anchoring Android's virtual autofill popup.
+    /// Returns `None` when no editable field is focused or layout has empty/non-finite bounds.
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    pub(crate) fn focused_editable_bounds_px(&self) -> Option<[i32; 4]> {
+        let i = self.focused_index()?;
+        self.focused_editable_input()?;
+        let valid = self.tree.built && self.paint.drawn.len() == self.tree.nodes.len();
+        let [x0, y0, x1, y1] = if valid {
+            self.drawn_box(i)
+        } else {
+            self.target_box_in_window(i)
+        };
+        let scale = if self.env.scale.is_finite() && self.env.scale > 0.0 {
+            self.env.scale
+        } else {
+            1.0
+        };
+        let left = x0 * scale;
+        let top = y0 * scale;
+        let right = x1 * scale;
+        let bottom = y1 * scale;
+        if !(left.is_finite() && top.is_finite() && right.is_finite() && bottom.is_finite()) {
+            return None;
+        }
+        let l = left.round() as i32;
+        let t = top.round() as i32;
+        let r = right.round() as i32;
+        let b = bottom.round() as i32;
+        (r > l && b > t).then_some([l, t, r, b])
+    }
+
     /// The current soft-keyboard target, if any:
     /// - the focused editable `text_input` (unless `InputMode::None` suppresses the soft keyboard),
     ///   scoped to its focus generation and Rune-finished composition count;
@@ -137,13 +178,13 @@ impl RuntimeCore {
             });
         }
         for (i, n) in self.tree.nodes.iter().enumerate() {
-            if n.ime_cursor
+            if n.ime_cursor()
                 && self.allowed(i)
                 && !self.subtree_exiting(i)
                 && !is_elided_inline_child(&self.tree.nodes, i)
             {
                 return Some(KeyboardTarget::App {
-                    path: n.path.clone(),
+                    path: n.path.to_string(),
                     composition_gen: self.edit.composition_gen,
                 });
             }
@@ -191,6 +232,11 @@ impl RuntimeCore {
         } else {
             self.focused_input().is_some_and(|i| i.edit.is_composing())
         };
+        // Generic `Runtime::ime` never interprets `Preedit("", Some((0, 0)))` as an X11 Start
+        // marker; only the explicit X11 host event path arms `ime_empty_preedit`.
+        if matches!(&ev, Ime::Preedit(..) | Ime::Commit(_) | Ime::Disabled) {
+            self.edit.ime_empty_preedit = false;
+        }
         // An empty preedit or commit while the focused field has no open composition changes
         // nothing (`TextEdit::commit_composed` returns early on an empty string). Routing it
         // through `with_focused` would clear the last input click (breaking a double-click) and
@@ -201,6 +247,7 @@ impl RuntimeCore {
         }
         let active = !matches!(ev, Ime::Enabled | Ime::Disabled)
             && (composing || matches!(&ev, Ime::Preedit(s, ..) | Ime::Commit(s) if !s.is_empty()));
+        if active { self.cancel_pending_keymap(); }
         let ran = if app_target {
             let r = self.app_ime_event(app, &ev, one);
             if self.edit.app_ime_composing() {
@@ -236,7 +283,7 @@ impl RuntimeCore {
                     return false;
                 }
                 if !matches!(ev.key, crate::Key::Modifier { .. }) {
-                    self.note_key_down(app, false);
+                    self.note_key_down(app, None, Some(&ev.key), false);
                 }
                 let outcome = self.route_key(app, &ev, false, one);
                 self.kbd.note_key_consumed(outcome.consumed());
@@ -248,11 +295,11 @@ impl RuntimeCore {
                         return match &mut ev {
                             Ime::Commit(text) if !text.is_empty() => {
                                 let text = std::mem::take(text);
-                                self.note_key_down(app, false);
                                 let ev = crate::KeyEvent {
                                     key: crate::Key::Text(text),
                                     mods: crate::Mods::default(),
                                 };
+                                self.note_key_down(app, None, Some(&ev.key), false);
                                 let outcome = self.route_key(app, &ev, false, one);
                                 self.kbd.note_key_consumed(outcome.consumed());
                                 outcome.commits()
@@ -329,16 +376,101 @@ impl RuntimeCore {
     /// `Runtime::finish_composition`: the focused field's composition becomes its text, or the
     /// app's editor hears its last preedit committed. When `reset_ime` is false (the input method
     /// itself ended its composition), `ime_reset` is left clear so the host does not restart it.
+    /// Records that a mouse press occurred so host IME sync clears any pending dead key
+    /// (for example Linux XKB `Key::Dead` compose state) even when focus stays on the same field.
+    pub(in crate::runtime) fn note_press_dead_key_reset(&mut self) {
+        self.edit.dead_key_reset = true;
+    }
+
+    fn queued_ime_composition_state(&self, mut visible: bool, mut empty_start: bool) -> (bool, bool) {
+        for action in self.frame.queue.iter() {
+            match action {
+                Action::Ime(ev) | Action::KeyboardEdit { edit: KeyboardEdit::Ime(ev), .. } => match ev {
+                    Ime::Preedit(s, ..) => {
+                        visible = !s.is_empty();
+                        empty_start = false;
+                    }
+                    Ime::Commit(_) | Ime::Disabled => {
+                        visible = false;
+                        empty_start = false;
+                    }
+                    Ime::Enabled | Ime::Select(_) => {}
+                },
+                Action::FinishIme { .. }
+                | Action::KeyboardEdit { edit: KeyboardEdit::FinishComposition, .. }
+                | Action::KeyboardClosed(_) => {
+                    visible = false;
+                    empty_start = false;
+                }
+                _ => {}
+            }
+        }
+        (visible, empty_start)
+    }
+
+    /// Whether a visible (non-empty) IME preedit is currently open in `App::on_ime` or the
+    /// focused `text_input` after accounting for queued IME actions in this turn.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn has_visible_or_queued_ime_composition(&self) -> bool {
+        let visible = self.edit.app_ime_composing()
+            || self.focused_input().is_some_and(|i| i.edit.is_composing());
+        self.queued_ime_composition_state(visible, self.edit.ime_empty_preedit).0
+    }
+
+    /// Whether an IME composition (including an empty-preedit `Start` session before the first
+    /// non-empty update) is currently open in `App::on_ime` or the focused `text_input` after
+    /// accounting for any IME actions already queued ahead of this event in the same turn.
+    pub(crate) fn has_active_or_queued_ime_composition(&self) -> bool {
+        let visible = self.edit.app_ime_composing()
+            || self.focused_input().is_some_and(|i| i.edit.is_composing());
+        let (visible, empty_start) =
+            self.queued_ime_composition_state(visible, self.edit.ime_empty_preedit);
+        visible || empty_start
+    }
+
+    /// Like [`Self::has_active_or_queued_ime_composition`], also checking bound `text_input`
+    /// fields via `app` state accessors so pre-commit edits to a bound `TextEdit` are observed.
+    pub(in crate::runtime) fn has_active_or_queued_ime_composition_for(&mut self, app: &mut dyn AppDriver) -> bool {
+        let visible = self.app_ime_composing(app) || self.composing(app);
+        let (visible, empty_start) =
+            self.queued_ime_composition_state(visible, self.edit.ime_empty_preedit);
+        visible || empty_start
+    }
+
+    /// Records a pointer press for host dead-key reset and, when an `App::on_ime` or focused
+    /// `text_input` composition is active (or queued ahead of this press), queues
+    /// `Action::FinishIme { reset_ime: true }` ahead of the press's own actions.
+    pub(in crate::runtime) fn queue_press_finish_ime(&mut self) {
+        self.note_press_dead_key_reset();
+        if self.has_active_or_queued_ime_composition() {
+            self.frame.queue.push(Action::FinishIme { reset_ime: true });
+        }
+    }
+
     pub(in crate::runtime) fn finish_ime(&mut self, app: &mut dyn AppDriver, one: &mut Tx, reset_ime: bool) -> bool {
+        let had_empty = std::mem::take(&mut self.edit.ime_empty_preedit);
         if self.app_ime_composing(app) {
             let Some(text) = self.edit.take_app_ime_composing() else { return false };
             self.edit.app_ime_owner = None;
+            self.kbd.clear_ime_key_up();
             if reset_ime {
+                self.edit.ime_reset = true;
                 self.edit.composition_gen = self.edit.composition_gen.wrapping_add(1);
             }
             return self.app_ime_event(app, &Ime::Commit(text), one);
         }
-        self.finish_field_composition_inner(app, one, reset_ime)
+        if self.finish_field_composition_inner(app, one, reset_ime) {
+            return true;
+        }
+        if had_empty {
+            self.kbd.clear_ime_key_up();
+            if reset_ime {
+                self.edit.ime_reset = true;
+                self.edit.composition_gen = self.edit.composition_gen.wrapping_add(1);
+            }
+            return true;
+        }
+        false
     }
 
     /// The focused field's composition becomes its text, its change handler hearing it, before
@@ -351,9 +483,13 @@ impl RuntimeCore {
         if self.focused_input_read_only() || !self.focused_input().is_some_and(|i| i.access.is_some()) || !self.composing(app) { return false; }
         let mut finished = false;
         self.with_focused(app, |e| { finished = e.finish_composition(); EditOutcome::default() }, one);
-        if finished && reset_ime {
-            self.edit.ime_reset = true;
-            self.edit.composition_gen = self.edit.composition_gen.wrapping_add(1);
+        if finished {
+            self.edit.ime_empty_preedit = false;
+            self.kbd.clear_ime_key_up();
+            if reset_ime {
+                self.edit.ime_reset = true;
+                self.edit.composition_gen = self.edit.composition_gen.wrapping_add(1);
+            }
         }
         finished
     }

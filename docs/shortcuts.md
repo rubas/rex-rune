@@ -1,14 +1,23 @@
 # Keyboard shortcuts, actions and remote control
 
-Global tab navigation uses cached tab order without enabling extra prefetch: a
-session whose view is not loaded is one stop, and selecting it loads its tabs.
-Crossing sessions or hosts settles after 150 ms without another cycle, coalescing
-fast repeats rather than attaching each intermediate session. The first stop can
-attach before key repeat begins. During settling there is no target preview, and
-typing still goes to the displayed pane. Back/Forward history is local to this
-window and survives reconnects; unavailable targets are skipped. Commands also
-exposes these navigation actions. Ctrl Tab is a client default; remove it (see
-[recipes](#more-recipes)) to pass it to editors such as Neovim.
+Global tab navigation uses cached tab order without fetching extra views. A session
+whose view is missing counts as one stop, and selecting it loads its tabs.
+Switches between sessions already open on this connection are immediate, even
+across hosts. Once you reach a session that needs attaching or has only a background
+view, Rex waits 150 ms after your last step before going to the final stop. This
+lets you hold the shortcut without attaching to every session you pass. The first
+stop can attach before key repeat begins. If you type while a jump is still
+pending, Rex skips that input and asks you to type it again once the tab opens.
+
+In By state and Focus, press Ctrl K (Cmd K on macOS) and type part of a
+terminal name. Enter opens the highlighted result. Exact names win over
+prefixes, even across sections. With the search empty, Enter returns to the
+previous available terminal, including one on another machine. Esc cancels.
+
+Back/Forward history belongs to this window and survives reconnects. It skips
+unavailable targets. Commands also exposes these navigation actions. Remove the
+default Ctrl Tab binding (see [recipes](#more-recipes)) to pass it to editors
+such as Neovim.
 
 A single-chord Copy shortcut copies the focused pane's selection. In ordinary
 terminal input, if Rex has no selection, the shortcut goes to the running
@@ -18,11 +27,15 @@ program so it can handle its own selection.
 
 | Shortcut | Behavior | Action (and args where required) |
 | --- | --- | --- |
-| Ctrl K | Search sessions across saved hosts | `session.switch` |
+| Ctrl K | Find a terminal in By state or Focus, or search sessions in other layouts | `session.switch` |
+| Ctrl 1 to 9 | Where the sidebar lists terminals by state, go to the terminal with that number | `client.terminal.goto`, `{"index":1}` to `{"index":9}` |
+| Ctrl Shift O | Open a project or resume an agent across servers | `client.project.open` |
 | Ctrl Shift P | Search commands, sessions and current-session tabs | `client.palette.toggle` |
 | Ctrl Shift N / T | New session on the active host / new tab | `session.new` / `client.tab.new` |
 | Ctrl Shift D / Ctrl Alt D | Split right / down (left, up and best fit have no default key) | `pane.split`, `{"direction":"right"}` / `{"direction":"down"}` |
 | Ctrl Tab / Ctrl Shift Tab | Next / previous tab across connected hosts and sessions, in sidebar order (wraps) | `client.tab.next_global` / `client.tab.previous_global` |
+| Ctrl Shift J | Open or close Answer Stack | `client.answer_stack.toggle` |
+| Ctrl Alt ] / Ctrl Alt [ | Next / previous waiting card while Answer Stack is open | `client.answer_stack.next` / `client.answer_stack.prev` |
 | Ctrl PageUp / PageDown | Previous / next tab within the current session (server-controlled, no wrap) | `client.tab.previous` / `client.tab.next` |
 | Ctrl Shift Up / Down | Previous / next shell prompt (OSC 133; viewport only) | `client.prompt.previous` / `client.prompt.next` |
 | Ctrl Shift PageUp / PageDown | Move the current tab left / right in its session's tab order (the server's order, so every client sees it) | `client.tab.move`, `{"direction":"left"}` / `{"direction":"right"}` |
@@ -66,6 +79,7 @@ The following actions have no default key binding:
 
 | Action | Args schema | Behavior |
 | --- | --- | --- |
+| `client.tab.next_waiting` | None | Choose Next waiting agent in Commands to focus the next waiting pane across connected hosts. It wraps in By state order. |
 | `client.tab.goto` | `{"index": integer >= 1}` | Focus the 1-based tab in the current session |
 | `client.tab.close` | None | Confirm closing the current tab |
 | `client.tab.rename` | None | Open the current tab's rename dialog |
@@ -77,7 +91,7 @@ The following actions have no default key binding:
 | `session.close` | None | Confirm closing the current session |
 | `client.sidebar.collapse_others` | None | Collapse every host in the sidebar except the current one |
 | `client.theme.choose` | None | Open the terminal theme list |
-| `client.font.increase` / `client.font.decrease` / `client.font.reset` | None | Step the terminal font size one point within 8–48 pt, or return it to 15 pt. It applies to every terminal and is saved as `font_size`; interface zoom is untouched. `Ctrl Alt =`, `Ctrl Alt -` and `Ctrl Alt 0` are free to bind, but then stop reaching terminal programs |
+| `client.font.increase` / `client.font.decrease` / `client.font.reset` | None | Step the terminal font size one point within 8–48 pt, or return it to the default (11 pt off macOS, 15 pt on macOS). It applies to every terminal and is saved as `font_size`; interface zoom is untouched. `Ctrl Alt =`, `Ctrl Alt -` and `Ctrl Alt 0` are free to bind, but then stop reaching terminal programs |
 | `client.about` | None | Open Settings → About |
 | `client.version.copy` | None | Copy the version info, as Settings → About does |
 | `client.debug.copy` | None | Copy the debug info, as Settings → About does |
@@ -125,7 +139,7 @@ Command in Control's place, except these:
 | Ctrl Tab / Ctrl Shift Tab | the same | Next / previous tab across sessions |
 | Shift PageUp / PageDown | the same | Scroll local history |
 
-So ⌘K switches sessions, ⇧⌘P opens Commands, ⌘, opens Settings and ⌘= / ⌘− / ⌘0
+So ⌘K switches sessions (or finds a terminal while the sidebar lists them by state), ⇧⌘P opens Commands, ⌘, opens Settings and ⌘= / ⌘− / ⌘0
 zoom.
 
 - **Unbound Command keys** go to the program as Super, for the few programs that
@@ -171,10 +185,12 @@ zoom.
 ## Configuring shortcuts
 
 In **Settings → Shortcuts**, press a row’s keys to replace or remove them, or
-**Record shortcut** to give an unbound action a key. Type a chord or a sequence of
-up to four chords; **Enter** or **Save** saves, **Escape**, **Cancel** or a click
-outside cancels. **Backspace** takes back a chord; with none typed it removes the
-old binding, as the Remove button does. Start with Ctrl, Alt, Super (on macOS:
+**Record shortcut** to give an unbound action a key. The recorder opens in that
+row. Type a chord or a sequence of up to four chords, shown with **›** between
+them. Press **Enter** or choose **Save** on the status line to save. **Escape**,
+the Cancel icon or a click outside cancels. **Backspace** takes back a chord.
+With none typed it removes the old binding, as the Remove icon does.
+Start with Ctrl, Alt, Super (on macOS:
 Cmd, Ctrl, Option), a function key or Shift with a named key. Plain typing and IME
 composition are not recorded. Workspace shortcuts are captured, not run, while
 the recorder has the keyboard. Conflicts are warned about before saving,
@@ -281,7 +297,12 @@ needed; an optional `window_id` selects a tab. It replies only after navigation 
 acknowledged, or fails after five seconds. Unknown sessions/tabs return
 `not_found`. All other view-only requests must match the host, session and pane on
 screen. Navigation runs only after a pause in typing, and never while a text field
-has focus. The pause must last at least 1.5 seconds. All view-only remote actions
+has focus. The pause must last at least 1.5 seconds, counted from the last input a
+live terminal took: a key sent to it (typed, or by `pane.send_key`), composed text,
+or a paste (the clipboard, the primary selection, Insert path or Go to directory).
+Caps Lock and Num Lock do not count, and neither does a key that a shortcut, popup
+or field took, so a `rex.ui` picker opened by a shortcut can select a session as
+soon as the picker closes. All view-only remote actions
 are refused while a text field has focus, a panel is open or a key sequence is
 pending.
 

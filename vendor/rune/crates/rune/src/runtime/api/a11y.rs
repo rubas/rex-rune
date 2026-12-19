@@ -8,9 +8,38 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub(crate) fn a11y_action(&mut self, request: &accesskit::ActionRequest) -> bool { self.core_mut().a11y_action(request) }
 
+    #[cfg(test)]
+    #[inline(always)]
+    pub(crate) fn a11y_action_fenced(&mut self, request: &accesskit::ActionRequest, fence: crate::a11y::SemanticActionFence) -> Result<(), crate::a11y::SemanticActionRejection> {
+        self.core_mut().a11y_action_fenced(request, fence)
+    }
+
     #[inline(always)]
     pub fn accessibility_action(&mut self, key: &str, action: accesskit::Action, data: Option<accesskit::ActionData>) -> bool {
         self.core_mut().accessibility_action(key, action, data)
+    }
+
+    #[inline(always)]
+    pub fn accessibility_action_by_role(
+        &mut self,
+        role: &str,
+        name: &str,
+        action: accesskit::Action,
+        data: Option<accesskit::ActionData>,
+    ) -> Result<bool, RoleQueryError> {
+        self.core_mut().accessibility_action_by_role(role, name, action, data)
+    }
+
+    #[inline(always)]
+    pub fn accessibility_action_by_role_in(
+        &mut self,
+        within: &str,
+        role: &str,
+        name: &str,
+        action: accesskit::Action,
+        data: Option<accesskit::ActionData>,
+    ) -> Result<bool, RoleQueryError> {
+        self.core_mut().accessibility_action_by_role_in(within, role, name, action, data)
     }
 
     #[cfg(test)]
@@ -23,11 +52,21 @@ impl<S: 'static> Runtime<S> {
 
     #[cfg(test)]
     #[inline(always)]
+    pub(crate) fn set_system_screen_reader(&mut self, active: bool) {
+        self.core_mut().set_system_screen_reader(active);
+    }
+
+    #[cfg(test)]
+    #[inline(always)]
     pub(crate) fn a11y_changes(&self) -> crate::a11y::tree::Changes { self.core().a11y_changes() }
 
     #[cfg(test)]
     #[inline(always)]
     pub(crate) fn a11y_update(&mut self) -> Option<accesskit::TreeUpdate> { self.core_mut().a11y_update() }
+
+    #[cfg(test)]
+    #[inline(always)]
+    pub(crate) fn a11y_revision(&self) -> crate::a11y::SemanticRevision { self.core().a11y_revision() }
 
     #[inline(always)]
     pub fn accessibility_tree(&self) -> accesskit::TreeUpdate { self.core().accessibility_tree() }
@@ -44,7 +83,7 @@ impl<S: 'static> Runtime<S> {
 
     #[cfg(target_arch = "wasm32")]
     #[inline(always)]
-    pub(crate) fn page_scroll_x(&self) -> Vec<(String, f32)> { self.core().page_scroll_x() }
+    pub(crate) fn page_scroll_x(&self) -> Vec<(String, f32, bool)> { self.core().page_scroll_x() }
 
     #[cfg(any(test, target_arch = "wasm32"))]
     #[inline(always)]
@@ -64,6 +103,21 @@ impl<S: 'static> Runtime<S> {
 
     #[inline(always)]
     pub(crate) fn export_nodes(&self) -> Vec<web_export::ExportNode> { self.core().export_nodes() }
+
+    /// Captures the current laid-out frame as a static `[data-rune-static]` HTML and CSS
+    /// first-frame snapshot matching CLI `--html` output, without mutating layout, scroll, or
+    /// animations.
+    ///
+    /// Safe to call from headless [`Runtime`] tests, [`App::on_frame_drawn`](crate::App::on_frame_drawn),
+    /// or after [`Runtime::frame`]; from handlers, `poll`, or [`App::on_quit`](crate::App::on_quit)
+    /// (web `pagehide`), use [`Tx::snapshot_static_html`](crate::Tx::snapshot_static_html).
+    #[inline(always)]
+    pub fn snapshot_static_html(
+        &self,
+        opts: crate::StaticHtmlOptions,
+    ) -> Result<crate::StaticHtmlSnapshot, crate::StaticHtmlError> {
+        self.core().snapshot_static_html(opts)
+    }
 
     #[inline(always)]
     pub(crate) fn page_mode(&mut self) { self.core_mut().page_mode(); }
@@ -120,6 +174,12 @@ impl<S: 'static> Runtime<S> {
     #[inline(always)]
     pub(crate) fn web_key(&mut self, event: &serde_json::Value) -> bool {
         self.with_scoped_driver(|core, app| core.web_key(app, event))
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    #[inline(always)]
+    pub(crate) fn web_ime(&mut self, event: &serde_json::Value) -> bool {
+        self.with_scoped_driver(|core, app| core.web_ime(app, event))
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]

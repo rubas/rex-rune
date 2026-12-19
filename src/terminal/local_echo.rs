@@ -142,7 +142,7 @@ impl<'a> Row<'a> {
         let links = if row.iter().any(|c| c.text.contains(':')) {
             let mut text = String::new();
             let mut starts = Vec::with_capacity(row.len());
-            for c in row {
+            for c in row.iter() {
                 starts.push(text.len());
                 if !c.spacer_tail {
                     text.push_str(if c.text.is_empty() { " " } else { &c.text });

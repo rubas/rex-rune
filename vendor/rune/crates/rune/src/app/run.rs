@@ -3,11 +3,23 @@
 use super::*;
 
 impl<S: 'static> App<S> {
-    /// Build the first state with `f` instead of `AppSpec::init`, so it can capture what the
-    /// host already made (a channel, a handle to its runtime). Scenes still apply on top.
+    /// Build the first state with `f` instead of [`AppSpec::init`], so it can capture and move
+    /// handles the host already made (such as a channel, observer, or [`AppHandle`]) without
+    /// thread-local globals. Scenes (`--scene`) and saved-state restoration still apply on top.
+    ///
+    /// See also [`App::new_with`], [`App::with_state`], [`AppSpec::without_init`], and
+    /// [`AppSpec::with_init`].
     pub fn init(mut self, f: impl FnOnce() -> S + 'static) -> Self {
         self.init = Some(Box::new(f));
         self
+    }
+
+    /// Seed the app with an already-constructed initial `state` instead of calling
+    /// [`AppSpec::init`]. Scenes (`--scene`) and saved-state restoration still apply on top.
+    ///
+    /// Equivalent to `self.init(move || state)`.
+    pub fn with_state(self, state: S) -> Self {
+        self.init(move || state)
     }
 
     /// Read Rune's flags from `argv` (without the program name) instead of the process's
@@ -23,6 +35,16 @@ impl<S: 'static> App<S> {
         self.open = false;
         self.keep_running = true;
         self
+    }
+
+    /// Whether this app (or any secondary window / overlay registered on it) opens or prewarms a
+    /// native surface at launch rather than starting completely windowless.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+    pub(crate) fn opens_at_launch(&self) -> bool {
+        self.open
+            || self.windows.iter().any(crate::AnyWindowSpec::opens_at_launch)
+            || self.overlays.iter().any(|o| o.opens_at_launch())
     }
 
     /// Closing the window, or a failed window creation, keeps the app and event loop running
@@ -58,7 +80,7 @@ impl<S: 'static> App<S> {
             eprintln!("rune: iOS host failed to start: {err}");
         }
         #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))]
-        crate::tooling::finish_start(self.run_start(crate::tooling::RunScope::Process));
+        crate::tooling::finish_start(self.run_start(crate::tooling::RunScope::Process).map(|_| ()));
     }
 
     /// `run`, returning an error instead of exiting when CLI argument, scene, or headless tooling
@@ -86,11 +108,31 @@ impl<S: 'static> App<S> {
 
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))]
     pub fn try_run(self) -> Result<(), String> {
-        crate::tooling::finish_try_start(self.run_start(crate::tooling::RunScope::Scoped))
+        self.try_run_report().map(|_| ())
+    }
+
+    /// [`Self::try_run`], also returning the completed
+    /// [`HeadlessRun`](crate::tooling::HeadlessRun) report when this call ran headlessly and
+    /// published one (`None` for windowed runs, `--help`, `--html`, or `--list-*`). Keeps
+    /// [`crate::tooling::headless_run`] scoped to the call and restores the previous slot on
+    /// return or unwind.
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+    pub fn try_run_report(self) -> Result<Option<&'static crate::tooling::HeadlessRun>, String> {
+        self.try_run().map(|()| None)
+    }
+
+    /// [`Self::try_run`], also returning the completed
+    /// [`HeadlessRun`](crate::tooling::HeadlessRun) report when this call ran headlessly and
+    /// published one (`None` for windowed runs, `--help`, `--html`, or `--list-*`). Keeps
+    /// [`crate::tooling::headless_run`] scoped to the call and restores the previous slot on
+    /// return or unwind.
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))]
+    pub fn try_run_report(self) -> Result<Option<&'static crate::tooling::HeadlessRun>, String> {
+        crate::tooling::finish_try_start_report(self.run_start(crate::tooling::RunScope::Scoped))
     }
 
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))]
-    fn run_start(mut self, scope: crate::tooling::RunScope) -> Result<(), crate::tooling::StartError> {
+    fn run_start(mut self, scope: crate::tooling::RunScope) -> Result<Option<&'static crate::tooling::HeadlessRun>, crate::tooling::StartError> {
         let (args, extra) = match self.argv.take() {
             Some(argv) => Args::try_parse_from(argv)?,
             None => Args::try_parse_process_split()?,
@@ -108,18 +150,11 @@ impl<S: 'static> App<S> {
         if args.headless() {
             #[cfg(any(feature = "tooling", debug_assertions))]
             {
-                let _headless = match scope {
-                    crate::tooling::RunScope::Scoped => Some(crate::tooling::HeadlessScopeGuard::enter()),
-                    crate::tooling::RunScope::Process => {
-                        #[cfg(not(test))]
-                        crate::audio::set_headless_audio(true);
-                        #[cfg(test)]
-                        crate::audio::set_headless_audio_for_thread(Some(true));
-                        None
-                    }
-                };
+                let headless = crate::tooling::enter_headless_scope(scope);
                 crate::render::discard_prewarm();
-                crate::tooling::try_headless(self, args)
+                crate::tooling::try_headless(self, args)?;
+                crate::tooling::signal_process_headless_ready();
+                Ok(headless.as_ref().and_then(crate::tooling::HeadlessScopeGuard::report))
             }
             #[cfg(not(any(feature = "tooling", debug_assertions)))]
             Err(crate::tooling::StartError::Window(crate::tooling::WITHOUT_TOOLING.into()))
@@ -127,7 +162,8 @@ impl<S: 'static> App<S> {
             if self.open && let Some(name) = args.scene.as_deref() {
                 crate::tooling::resolve_scene(&self.spec, name).map_err(crate::tooling::StartError::Headless)?;
             }
-            crate::window::run(self, args).map_err(crate::tooling::StartError::Window)
+            crate::window::run(self, args).map_err(crate::tooling::StartError::Window)?;
+            Ok(None)
         }
     }
 }
@@ -171,6 +207,9 @@ impl<S: 'static> App<S> {
                     Some(init) => init(),
                     None => (self.spec.init)(),
                 });
+                if let Some(bytes) = self.saved_state.take_initial() {
+                    let _ = self.saved_state.restore(&mut state, &bytes);
+                }
                 if let Some(f) = scene_fn { f(&mut state); }
                 state
             })

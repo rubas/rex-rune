@@ -1,17 +1,29 @@
 //! System backdrop materials (`El::system_material`): the platform blurs what is behind the
 //! window under an element's rounded rect. On macOS a native view per material sits under the
-//! transparent Metal layer and moves in the same Core Animation transaction as the drawable,
-//! so the material, Rune's shadow and the content on top present together. Everywhere else,
-//! in opaque windows and in headless renders, the element's fill (or a neutral tint) stands in.
+//! transparent Metal layer or CPU `CALayer` and moves in the same Core Animation transaction as
+//! the frame, so the material, Rune's shadow and the content on top present together. Everywhere
+//! else, in opaque windows and in headless renders, the element's fill (or a neutral tint) stands
+//! in.
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
+mod params;
 #[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]
 pub(crate) mod windows;
+#[cfg(test)]
+mod cpu_tests;
+#[cfg(test)]
+mod params_tests;
 #[cfg(test)]
 mod tests;
 
 use crate::Color;
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) use params::{BoundedMaskCache, build_fade_mask_pixels};
+pub(crate) use params::{FadeMaskKey, visual_effect_config};
+#[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]
+pub(crate) use params::MAX_MATERIAL_SATURATION;
+pub use params::{MacVisualEffectMaterial, MaterialParams};
 use rune_motion::NodeId;
 
 /// A backdrop material the system composites behind a window.
@@ -58,105 +70,6 @@ pub enum SystemMaterial {
     Sidebar,
 }
 
-/// Maximum backdrop saturation multiplier supported by [`MaterialParams::saturation`].
-pub(crate) const MAX_MATERIAL_SATURATION: f32 = 4.0;
-
-const fn clamp_param(v: f32, max: f32) -> Option<f32> {
-    if !v.is_finite() {
-        None
-    } else if v <= 0.0 {
-        Some(0.0)
-    } else if v > max {
-        Some(max)
-    } else {
-        Some(v)
-    }
-}
-
-/// Optional per-element appearance overrides for
-/// [`El::system_material_with`](crate::El::system_material_with).
-///
-/// Every field defaults to `None`, leaving the platform preset unchanged. On Windows 11
-/// (`windows-system-material`), these tune the Acrylic `CompositionEffectBrush` recipe:
-/// - [`Self::tint`]: optional RGB tint colour (alpha ignored); unset keeps the active
-///   `(SystemMaterial, dark)` WinUI 3 light/dark theme colour automatically.
-/// - [`Self::tint_opacity`]: Color/Tint blend pass opacity (`0.0..=1.0`).
-/// - [`Self::luminosity_opacity`]: Luminosity blend pass opacity (`0.0..=1.0`).
-/// - [`Self::saturation`]: backdrop colour saturation multiplier (`0.0` = monochrome, `1.0` =
-///   unchanged, `> 1.0` = saturation boost such as `1.5`–`1.8`, clamped to `0.0..=4.0`).
-///
-/// Platforms that cannot honour a field ignore it.
-///
-/// ```
-/// use rune::{Color, MaterialParams};
-///
-/// const GLASS_LOOK: MaterialParams = MaterialParams::new()
-///     .luminosity_opacity(0.70)
-///     .tint_opacity(0.08)
-///     .saturation(1.6);
-/// assert_eq!(GLASS_LOOK.get_luminosity_opacity(), Some(0.70));
-/// assert_eq!(GLASS_LOOK.get_tint_opacity(), Some(0.08));
-/// assert_eq!(GLASS_LOOK.get_saturation(), Some(1.6));
-/// assert_eq!(GLASS_LOOK.get_tint(), None);
-///
-/// let tinted = GLASS_LOOK.tint(Color { r: 0.1, g: 0.2, b: 0.4, a: 1.0 });
-/// assert!(tinted.get_tint().is_some());
-/// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct MaterialParams {
-    pub(crate) tint: Option<Color>,
-    pub(crate) tint_opacity: Option<f32>,
-    pub(crate) luminosity_opacity: Option<f32>,
-    pub(crate) saturation: Option<f32>,
-}
-
-impl MaterialParams {
-    /// Empty overrides: keep every platform preset's default tint, luminosity, and saturation.
-    pub const fn new() -> Self {
-        Self { tint: None, tint_opacity: None, luminosity_opacity: None, saturation: None }
-    }
-
-    /// Override the material's RGB tint colour (alpha is ignored; control blend strengths with
-    /// [`Self::tint_opacity`] and [`Self::luminosity_opacity`]). Leaving this unset keeps each
-    /// [`SystemMaterial`] preset's light/dark theme colour automatically.
-    pub const fn tint(mut self, color: Color) -> Self {
-        self.tint = Some(color);
-        self
-    }
-
-    /// Override the Color/Tint blend pass opacity (`0.0..=1.0`; non-finite clears the override).
-    pub const fn tint_opacity(mut self, opacity: f32) -> Self {
-        self.tint_opacity = clamp_param(opacity, 1.0);
-        self
-    }
-
-    /// Override the Luminosity blend pass opacity (`0.0..=1.0`; non-finite clears the override).
-    pub const fn luminosity_opacity(mut self, opacity: f32) -> Self {
-        self.luminosity_opacity = clamp_param(opacity, 1.0);
-        self
-    }
-
-    /// Adjust backdrop colour saturation (`0.0` = monochrome, `1.0` = unchanged backdrop,
-    /// `> 1.0` = over-saturated boost such as `1.5`–`1.8`, clamped to `0.0..=4.0`; non-finite
-    /// clears the override).
-    pub const fn saturation(mut self, saturation: f32) -> Self {
-        self.saturation = clamp_param(saturation, MAX_MATERIAL_SATURATION);
-        self
-    }
-
-    /// Configured RGB tint colour override, or `None` to keep the platform preset's theme colour.
-    pub const fn get_tint(&self) -> Option<Color> { self.tint }
-
-    /// Configured Color/Tint opacity override in `0.0..=1.0`, or `None` for the preset default.
-    pub const fn get_tint_opacity(&self) -> Option<f32> { self.tint_opacity }
-
-    /// Configured Luminosity opacity override in `0.0..=1.0`, or `None` for the preset default.
-    pub const fn get_luminosity_opacity(&self) -> Option<f32> { self.luminosity_opacity }
-
-    /// Configured backdrop saturation multiplier in `0.0..=4.0`, or `None` for unchanged (`1.0`).
-    pub const fn get_saturation(&self) -> Option<f32> { self.saturation }
-}
-
 /// Default native material views per window. Elements past the window's limit draw their
 /// fallback instead; raise or lower the per-window cap (up to 64) with
 /// [`App::max_native_materials`](crate::App::max_native_materials).
@@ -187,19 +100,6 @@ pub(crate) fn clamp_max_native_materials(max: usize) -> usize {
     max.min(MAX_NATIVE_MATERIALS_CAP)
 }
 
-/// AppKit `NSVisualEffectView` `(material, blendingMode, state)` for non-Glass materials:
-/// - `Sidebar`: `NSVisualEffectMaterialSidebar` (7), `BehindWindow` (0),
-///   `FollowsWindowActiveState` (0).
-/// - `Popover` (and any non-Glass fallback): `NSVisualEffectMaterialPopover` (6),
-///   `BehindWindow` (0), `Active` (1).
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-pub(crate) fn visual_effect_config(material: SystemMaterial) -> (isize, isize, isize) {
-    match material {
-        SystemMaterial::Sidebar => (7, 0, 0),
-        _ => (6, 0, 1),
-    }
-}
-
 /// One-time stderr notice when visible `El::system_material` elements exceed the per-window cap.
 pub(crate) fn fallback_notice(fallen: usize, total: usize, limit: usize) -> String {
     let first = limit + 1;
@@ -220,7 +120,7 @@ pub(crate) fn fallback_notice(fallen: usize, total: usize, limit: usize) -> Stri
 /// On macOS Rune hosts a native material view for each of these. Elsewhere Rune draws the
 /// element's fallback fill and nothing more, but the rects are still collected, so an app can
 /// drive its own backdrop (a companion window or composition visual) under them with
-/// [`ConfiguredOverlay::on_materials`](crate::ConfiguredOverlay::on_materials) or
+/// [`OverlaySpec::on_materials`](crate::OverlaySpec::on_materials) or
 /// [`Runtime::system_materials`](crate::Runtime::system_materials). Only elements within the
 /// window's native material limit ([`App::max_native_materials`](crate::App::max_native_materials))
 /// are listed. Read-only: Rune builds these, apps don't.
@@ -261,7 +161,7 @@ impl MaterialDraw {
 }
 
 /// One presented frame's [`MaterialDraw`]s and the window scale they are measured at, as
-/// [`ConfiguredOverlay::on_materials`](crate::ConfiguredOverlay::on_materials) hears it.
+/// [`OverlaySpec::on_materials`](crate::OverlaySpec::on_materials) hears it.
 #[derive(Clone, Copy, Debug)]
 pub struct MaterialFrame<'a> {
     draws: &'a [MaterialDraw],
@@ -285,7 +185,7 @@ impl<S: 'static> crate::Runtime<S> {
     /// built frame, in paint order and physical pixels ([`MaterialDraw`]), for an app that
     /// drives its own backdrop under them where Rune hosts no native material. A window can
     /// read them from `App::on_frame_drawn`; an overlay hears each frame's just before it
-    /// presents through [`ConfiguredOverlay::on_materials`](crate::ConfiguredOverlay::on_materials).
+    /// presents through [`OverlaySpec::on_materials`](crate::OverlaySpec::on_materials).
     ///
     /// ```
     /// # use rune::{Env, Runtime, SystemMaterial, el};
@@ -295,7 +195,7 @@ impl<S: 'static> crate::Runtime<S> {
     /// let draw = rt.system_materials()[0];
     /// assert_eq!(draw.points(rt.window_scale()), ([0.0, 0.0, 100.0, 40.0], 20.0));
     /// ```
-    pub fn system_materials(&self) -> &[MaterialDraw] { self.core().paint.materials() }
+    pub fn system_materials(&self) -> &[MaterialDraw] { self.core().system_materials() }
 }
 
 /// The native material draws and window backing scale to hand to the platform material host.
@@ -303,7 +203,7 @@ impl<S: 'static> crate::Runtime<S> {
 /// sit in window points, so this uses `window_scale()` rather than `env.scale` (`window_scale * zoom`).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn present_draws(rt: &crate::runtime::RuntimeCore) -> (&[MaterialDraw], f32) {
-    (rt.paint.materials(), rt.window_scale())
+    (rt.system_materials(), rt.window_scale())
 }
 
 /// Non-opaque material draws for Windows 11 Acrylic visuals (excludes elements whose resolved
@@ -314,11 +214,11 @@ pub(crate) fn windows_present_draws(rt: &crate::runtime::RuntimeCore) -> &[Mater
     rt.paint.windows_material_draws()
 }
 
-/// Callback registered by [`ConfiguredOverlay::on_materials`](crate::ConfiguredOverlay::on_materials).
+/// Callback registered by [`OverlaySpec::on_materials`](crate::OverlaySpec::on_materials).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) type OnMaterials = Box<dyn FnMut(MaterialFrame<'_>)>;
 
-/// Hands a frame about to present to `ConfiguredOverlay::on_materials`, when one is set.
+/// Hands a frame about to present to `OverlaySpec::on_materials`, when one is set.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn announce(hook: &mut Option<OnMaterials>, rt: &crate::runtime::RuntimeCore) {
     if let Some(hook) = hook {
@@ -350,6 +250,39 @@ pub(crate) fn assign(views: &[(SystemMaterial, Option<NodeId>)], draws: &[(Syste
     out
 }
 
+/// Core Animation `zPosition` for the drawn UI layer (`CAMetalLayer` on Metal or
+/// `CoreAnimationSink`'s `CALayer` on CPU) so it always composites above `RuneMaterialHost`
+/// (`0.0`) and below `DotCycleLayers` (`1.5`) and `RuneNativeViewHost` (`2.0`).
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(crate) const CONTENT_LAYER_Z_POSITION: f64 = 1.0;
+
+/// Outcome of reconciling macOS native `El::system_material` views on a CPU-rendered (`CALayer`)
+/// window (`CpuFirst::Only` or no-Metal fallback).
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CpuMaterialUpdate {
+    /// Whether native material views are active for this frame.
+    pub(crate) active: bool,
+    /// Whether the caller must rebuild the current frame's instance stream after updating
+    /// `PaintState::set_native_materials(active)` (activating punch-through when materials appear,
+    /// or restoring fallback fills if native materials turn off while elements remain mounted).
+    pub(crate) rebuild: bool,
+}
+
+/// Pure transition rule for macOS native `El::system_material` on a CPU-rendered (`CALayer`)
+/// window.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(crate) const fn cpu_material_update(
+    was_active: bool,
+    transparent: bool,
+    found: bool,
+    mode: Mode,
+) -> CpuMaterialUpdate {
+    let active = transparent && found && !matches!(mode, Mode::Off);
+    let rebuild = if active { !was_active } else { was_active && found };
+    CpuMaterialUpdate { active, rebuild }
+}
+
 /// Consecutive unchanged frames before dropping `presentsWithTransaction` for static native
 /// materials. Long enough to avoid flip-flopping (and reacquiring drawables) when a material
 /// moves below the display refresh rate, short enough (~33 ms at 120 Hz) that sustained
@@ -365,6 +298,8 @@ pub(crate) struct MaterialSlotState {
     pub(crate) owner: Option<NodeId>,
     pub(crate) shape: Option<([f64; 4], f64, bool)>,
     pub(crate) shown: Option<f64>,
+    pub(crate) ve_config: Option<(isize, isize, isize)>,
+    pub(crate) fade: Option<FadeMaskKey>,
 }
 
 /// Whether applying `draws` (at window backing `scale`, with `resolve` mapping each draw's
@@ -392,6 +327,9 @@ pub(crate) fn slots_match_draws_by(
         let (frame, radius) = draw.points(scale);
         let shape = (frame, radius, draw.continuous);
         let alpha = f64::from(draw.opacity.clamp(0.0, 1.0));
+        let is_glass = material == SystemMaterial::Glass;
+        let expected_ve_config = (!is_glass).then(|| visual_effect_config(material, draw.params));
+        let expected_fade = (!is_glass).then(|| draw.params.fade_mask_key()).flatten();
         let Some(idx) = (0..slot_count).find(|&i| {
             if (matched & (1u128 << i)) != 0 {
                 return false;
@@ -401,6 +339,8 @@ pub(crate) fn slots_match_draws_by(
                 && s.owner == Some(draw.id)
                 && s.shape == Some(shape)
                 && s.shown == Some(alpha)
+                && s.ve_config == expected_ve_config
+                && s.fade == expected_fade
         }) else {
             return false;
         };
@@ -434,16 +374,46 @@ pub(crate) fn material_sync_flag(changed: bool, static_frames: &mut u8) -> Optio
     }
 }
 
+/// Whether macOS native material views currently need a synchronous full frame, blocking
+/// `only_loops` and `Gate::QuietTimer`.
+///
+/// Returns `false` once an active synced or legacy material has stayed unchanged for
+/// `STATIC_SETTLE_FRAMES` frames with `presentsWithTransaction` turned off (or when no native
+/// material is active or awaiting its unmount hide and no transaction owner is set). Returns
+/// `true` while activating, settling, re-dirtied, unsynced, awaiting an unmount hide, or while
+/// any `PresentFlag` owner keeps transactions enabled.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(crate) fn materials_require_sync(
+    mode: Mode,
+    active: bool,
+    has_host: bool,
+    has_shown: bool,
+    static_frames: u8,
+    flag: PresentFlag,
+) -> bool {
+    if flag.written() {
+        return true;
+    }
+    if !active {
+        return has_shown;
+    }
+    mode == Mode::Unsynced || !has_host || static_frames < STATIC_SETTLE_FRAMES
+}
+
 /// The Metal layer's `presentsWithTransaction`, which native materials, a moving window frame,
-/// a live resize, and a newly created window's order-in launch frame all need. One owner, so none
-/// turns it off under another.
+/// a live resize, a synchronous non-live resize (such as macOS zoom / un-zoom animations), and a
+/// newly created window's order-in launch frame all need. One owner, so none turns it off under
+/// another.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PresentFlag {
     moving: bool,
     materials: bool,
+    native_views: bool,
+    dot_cycles: bool,
     live: bool,
     launch: bool,
+    sync_resize: bool,
     written: bool,
 }
 
@@ -466,6 +436,18 @@ impl PresentFlag {
         self.write()
     }
 
+    /// Hosted `El::native_view` containers synced with the drawable switched on or off.
+    pub(crate) fn native_views(&mut self, on: bool) -> Option<bool> {
+        self.native_views = on;
+        self.write()
+    }
+
+    /// Core Animation `El::dot_cycle` layers synced with the drawable switched on or off.
+    pub(crate) fn dot_cycles(&mut self, on: bool) -> Option<bool> {
+        self.dot_cycles = on;
+        self.write()
+    }
+
     /// The user started or stopped dragging the window's edge. The value to write, when it changed.
     pub(crate) fn live(&mut self, on: bool) -> Option<bool> {
         self.live = on;
@@ -479,8 +461,32 @@ impl PresentFlag {
         self.write()
     }
 
+    /// A synchronous non-live-resize redraw (such as macOS zoom / un-zoom frame animation or
+    /// cross-display scale change) is presenting one frame inside AppKit's current Core Animation
+    /// transaction. The value to write, when it changed.
+    pub(crate) fn sync_resize(&mut self, on: bool) -> Option<bool> {
+        self.sync_resize = on;
+        self.write()
+    }
+
+    /// Applies a scoped `sync_resize` transition given whether a live Metal surface is attached.
+    /// Arming (`on == true`) without a surface is a no-op; clearing (`on == false`) always clears
+    /// `sync_resize` even if the surface disappeared mid-draw so the flag never latches permanently.
+    pub(crate) fn apply_sync_resize(&mut self, has_surface: bool, on: bool) -> Option<bool> {
+        if on && !has_surface {
+            return None;
+        }
+        self.sync_resize(on)
+    }
+
     fn write(&mut self) -> Option<bool> {
-        let on = self.moving || self.materials || self.live || self.launch;
+        let on = self.moving
+            || self.materials
+            || self.native_views
+            || self.dot_cycles
+            || self.live
+            || self.launch
+            || self.sync_resize;
         (on != self.written).then(|| { self.written = on; on })
     }
 }

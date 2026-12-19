@@ -40,10 +40,18 @@ impl OverlayCore {
         );
         if choice == OverlayBackendChoice::GpuCompositorOverride && !self.compositor_override_logged {
             self.compositor_override_logged = true;
-            eprintln!(
-                "rune: overlay {} requested RendererKind::Cpu together with a Compositor; \
+            let msg = format!(
+                "overlay {} requested RendererKind::Cpu together with a Compositor; \
                  ignoring RendererKind::Cpu and running on GPU",
                 self.name
+            );
+            eprintln!("rune: {msg}");
+            rune_core::diagnostic::emit(
+                rune_core::diagnostic::DiagnosticSubsystem::Overlay,
+                rune_core::diagnostic::DiagnosticSeverity::Degraded,
+                rune_core::diagnostic::DiagnosticCode::OverlayFeatureFallback,
+                Some(self.name),
+                &msg,
             );
         }
         choice.is_cpu_layered()
@@ -81,7 +89,7 @@ impl OverlayCore {
             .with_skip_taskbar(true)
             .with_undecorated_shadow(false)
             .with_no_redirection_bitmap(flags.no_redirection_bitmap);
-        if let Some(p) = placement::position(event_loop, self.at, &self.options) {
+        if let Some(p) = placement::position(event_loop, self.at, &self.options, self.pointer_edge) {
             attrs = attrs.with_position(p);
         }
         let window = match crate::platform::win32::dark_mode::with_system_theme_query(|| event_loop.create_window(attrs)) {
@@ -98,9 +106,11 @@ impl OverlayCore {
         );
         crate::platform::accent::follow(&window);
         crate::platform::scroll_bars::follow(&window);
-        self.dark = window.theme().map_or_else(
-            || crate::platform::preferences::desktop_dark(&window).unwrap_or(true),
-            |t| t == winit::window::Theme::Dark,
+        crate::platform::preferences::follow_windows_dark(&window);
+        self.dark = crate::window::resolve_window_dark(
+            None,
+            crate::platform::preferences::reread_dark(),
+            window.theme(),
         );
         app.rt_mut().set_system_dark(self.dark);
         if self.cursor.is_none() {
@@ -123,6 +133,8 @@ impl OverlayCore {
                 return false;
             }
         };
+        // A new surface must build its first view without the previous adapter's tree.
+        app.rt_mut().a11y_deactivate();
         let a11y = wake.and_then(|w| crate::a11y::Adapter::new(&window, w));
         let scale = crate::window::backing_scale(&window);
         let size = layered::bounded_layered_size(self.at.size, scale);
@@ -145,7 +157,7 @@ impl OverlayCore {
             crate::render::cpu_boot::attach_text(&mut rt.text.atlas);
             rt.transparent = true;
             rt.set_viewport(self.at.size, scale);
-            rt.set_renderer_kind(RendererKind::Cpu);
+            crate::overlay::surface::apply_attached_cpu_renderer(rt);
             #[cfg(feature = "windows-system-material")]
             rt.paint.set_windows_acrylic_materials(false);
         }
@@ -191,13 +203,25 @@ impl OverlayCore {
         showing: bool,
         error: String,
     ) {
-        eprintln!(
-            "rune: overlay {} CPU layered setup failed ({error}); falling back to GPU",
+        let msg = format!(
+            "overlay {} CPU layered setup failed ({error}); falling back to GPU",
             self.name
+        );
+        eprintln!("rune: {msg}");
+        rune_core::diagnostic::emit(
+            rune_core::diagnostic::DiagnosticSubsystem::Overlay,
+            rune_core::diagnostic::DiagnosticSeverity::Degraded,
+            rune_core::diagnostic::DiagnosticCode::OverlayFeatureFallback,
+            Some(self.name),
+            &msg,
         );
         self.cpu_layered_failed = true;
         self.release_cpu();
-        app.rt_mut().set_renderer_kind(RendererKind::Gpu);
+        {
+            let rt = app.rt_mut();
+            rt.set_renderer_kind(RendererKind::Gpu);
+            crate::overlay::surface::clear_detached_render_tier(rt);
+        }
         self.prepare(app, event_loop, showing);
     }
 
@@ -284,7 +308,15 @@ impl OverlayCore {
         if let Some(cpu) = self.cpu.as_mut()
             && let Err(error) = cpu.engine.present_fade(hwnd as isize, origin, alpha)
         {
-            eprintln!("rune: overlay {} CPU layered fade failed: {error}", self.name);
+            let msg = format!("overlay {} CPU layered fade failed: {error}", self.name);
+            eprintln!("rune: {msg}");
+            rune_core::diagnostic::emit(
+                rune_core::diagnostic::DiagnosticSubsystem::Overlay,
+                rune_core::diagnostic::DiagnosticSeverity::Error,
+                rune_core::diagnostic::DiagnosticCode::OverlayPresentFailed,
+                Some(self.name),
+                &msg,
+            );
         }
     }
 
@@ -392,6 +424,7 @@ impl OverlayCore {
         };
         if !matches!(frame::turn(gate, crate::time::now), frame::Turn::Draw) {
             self.open_popup(app);
+            self.open_file_dialog(app);
             return false;
         }
         self.backoff_step(crate::window::BackoffEvent::Lapsed);
@@ -439,7 +472,15 @@ impl OverlayCore {
                 self.fail(app, message);
             }
             CpuPaintOutcome::SeamFailed { error, .. } => {
-                eprintln!("rune: overlay {} CPU layered present failed: {error}", self.name);
+                let msg = format!("overlay {} CPU layered present failed: {error}", self.name);
+                eprintln!("rune: {msg}");
+                rune_core::diagnostic::emit(
+                    rune_core::diagnostic::DiagnosticSubsystem::Overlay,
+                    rune_core::diagnostic::DiagnosticSeverity::Error,
+                    rune_core::diagnostic::DiagnosticCode::OverlayPresentFailed,
+                    Some(self.name),
+                    &msg,
+                );
             }
         }
         let submitted = crate::time::now();
@@ -471,6 +512,7 @@ impl OverlayCore {
         self.runtime_idle = self.idle;
         self.pace_cpu_after_present(submitted);
         self.open_popup(app);
+        self.open_file_dialog(app);
         false
     }
 }

@@ -128,6 +128,7 @@ def main():
             index.append({"name": package["name"], "version": package["version"], "license": package["license"], "source": package["source"]})
         shutil.copytree(root / "vendor/rune/crates/rune/assets", licenses / "rune-assets", ignore=shutil.ignore_patterns("*.ttf", "*.otf", "*.png", "*.svg"))
         shutil.copy2(root / "vendor/rune/LICENSE", licenses / "Rune-LICENSE")
+        shutil.copy2(root / "resources/lucide/LICENSE", licenses / "Lucide-LICENSE")
         shutil.copytree(root / "resources/fonts", licenses / "symbols-nerd-font", ignore=shutil.ignore_patterns("*.ttf"))
         # Ghostty is fetched by the build script, rather than appearing in Cargo metadata.
         shutil.copy2(root / "resources/icons/README.md", licenses / "ICON-PROVENANCE.md")
@@ -180,7 +181,7 @@ def main():
             shlibs = run("dpkg-shlibdeps", "--ignore-missing-info", "-O", f"-e{binary}", cwd=deb)
             shutil.rmtree(deb / "debian")
             depends = shlibs.removeprefix("shlibs:Depends=")
-            depends += ", libfontconfig1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon-x11-0, libegl1, libgl1, libvulkan1, fontconfig, ca-certificates, xdg-utils"
+            depends += ", libfontconfig1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libegl1, libgl1, libvulkan1, fontconfig, ca-certificates, xdg-utils"
             (deb / "DEBIAN/control").write_text(
                 f"Package: rex-rune\nVersion: {version}\nArchitecture: {deb_arch}\n"
                 "Maintainer: shuv1337 <shuv@shuv.dev>\nSection: utils\nPriority: optional\n"

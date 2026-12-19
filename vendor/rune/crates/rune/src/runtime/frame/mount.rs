@@ -41,8 +41,7 @@ impl RuntimeCore {
         let mut rounds_used = 0usize;
         let mut any_shared = false;
         for _ in 0..max_rounds {
-            let prev = self.commit.take_mounted_seen();
-            let mut live_seen = HashSet::with_capacity_and_hasher(prev.len(), Default::default());
+            let (prev, mut live_seen) = self.commit.take_mounted_seen();
             let mut to_fire = Vec::new();
             if self.tree.has_mount {
                 for (i, n) in self.tree.nodes.iter().enumerate() {
@@ -54,11 +53,11 @@ impl RuntimeCore {
                     }
                     live_seen.insert(n.id);
                     if !prev.contains(&n.id) {
-                        to_fire.push((f, self.is_node_local_only(i)));
+                        to_fire.push((f, self.is_node_local_only(i), n.id));
                     }
                 }
             }
-            self.commit.set_mounted_seen(live_seen);
+            self.commit.set_mounted_seen(live_seen, prev);
             if to_fire.is_empty() {
                 self.commit.set_mounted_gen(self.commit.commit_gen());
                 return (rounds_used, any_shared);
@@ -66,12 +65,14 @@ impl RuntimeCore {
             rounds_used += 1;
             let mut round_tx = Tx::default();
             let mut dirty = false;
-            for (f, node_local) in to_fire {
+            for (f, node_local, node_id) in to_fire {
                 let mut one = self.transaction(app);
                 if self.panic_recovery_enabled() {
+                    let _loc = panic_recovery::LocationScopeGuard::enter(self.panic_location_capture_enabled());
                     if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(app.states(), &mut one))) {
                         drop(one);
-                        self.handle_caught_panic(app, panic_recovery::PanicPhase::Handler, payload);
+                        let el_ctx = self.tree.nodes.iter().find(|n| n.id == node_id).map(|n| n.key.as_deref().unwrap_or(n.path.as_str()).to_owned());
+                        self.handle_caught_panic_in(app, panic_recovery::PanicPhase::Handler, el_ctx.as_deref(), payload);
                         dirty = true;
                         any_shared = true;
                         break;
@@ -123,8 +124,11 @@ impl RuntimeCore {
                 tx.commit.merge(commit_mode)
             };
             self.settled |= commit.lands();
+            let preserve_scroll_slack = tx.preserve_scroll_slack
+                || (commit == Commit::Instant && !tx.commit.lands() && tx.commit != Commit::Instant && commit_mode != Commit::Instant);
             let mut follow_tx = Tx {
                 commit,
+                preserve_scroll_slack,
                 unprompted: tx.unprompted && !asked_motion,
                 asked_motion,
                 motion,
@@ -136,7 +140,7 @@ impl RuntimeCore {
             if self.tree.built && follow_tx.cold().is_some_and(|cold| !cold.text_flights.is_empty() || !cold.launches.is_empty()) {
                 let tracing = self.tracing();
                 self.motion.capture_flights(
-                    &self.tree.nodes,
+                    &self.tree,
                     &mut self.paint,
                     &mut self.text,
                     self.env.scale,
@@ -159,8 +163,7 @@ impl RuntimeCore {
     /// `El::on_mount` without marking newly mounted (un-fired) nodes as seen. If no un-fired
     /// live mounts remain, marks the current commit generation synchronized.
     fn prune_mounted_seen_after_cap(&mut self) {
-        let prev = self.commit.take_mounted_seen();
-        let mut kept = HashSet::with_capacity_and_hasher(prev.len(), Default::default());
+        let (prev, mut kept) = self.commit.take_mounted_seen();
         let mut any_unfired = false;
         if self.tree.has_mount {
             for (i, n) in self.tree.nodes.iter().enumerate() {
@@ -177,7 +180,7 @@ impl RuntimeCore {
                 }
             }
         }
-        self.commit.set_mounted_seen(kept);
+        self.commit.set_mounted_seen(kept, prev);
         if !any_unfired {
             self.commit.set_mounted_gen(self.commit.commit_gen());
         }

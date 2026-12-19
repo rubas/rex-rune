@@ -7,7 +7,7 @@ use rex_rune::{
     terminal::{Renderer, selection},
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 /// Make `block` a live terminal showing `output`, with its commands on `sender`. The returned
 /// terminal stands in for the pane's worker.
@@ -677,6 +677,12 @@ pub(super) struct Camera {
     painter: rune::render::Renderer,
 }
 
+pub(super) enum CaptureContent {
+    Drawn,
+    /// Only for a test whose intended result is a solid colour.
+    UniformAllowed,
+}
+
 impl Camera {
     pub(super) fn new() -> Option<Self> {
         let dir = std::path::PathBuf::from(std::env::var_os("REX_TEST_SNAP_DIR")?);
@@ -687,25 +693,97 @@ impl Camera {
 
     /// Writes the picture, and returns its RGBA rows for a test to measure.
     pub(super) fn snap(&mut self, rt: &mut Runtime<Workspace>, name: &str) -> Vec<u8> {
+        let path = self.dir.join(format!("{name}.png"));
+        Self::capture(
+            &self.gpu,
+            &mut self.painter,
+            rt,
+            &path,
+            CaptureContent::Drawn,
+        )
+    }
+
+    /// Used directly by tests that need a fresh painter for each runtime's atlas.
+    pub(super) fn capture(
+        gpu: &rune::render::Gpu,
+        painter: &mut rune::render::Renderer,
+        rt: &mut Runtime<Workspace>,
+        path: &Path,
+        content: CaptureContent,
+    ) -> Vec<u8> {
+        let (width, height) = rt.viewport();
+        let scale = rt.env().scale;
         let (w, h) = (
-            (rt.viewport.0 * rt.env.scale).round() as u32,
-            (rt.viewport.1 * rt.env.scale).round() as u32,
+            (width * scale).round() as u32,
+            (height * scale).round() as u32,
         );
-        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
-        self.painter.upload_images(device, queue, &mut rt.images);
-        self.painter
-            .prepare(device, queue, &mut rt.text.atlas, &rt.instances, (w, h));
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        painter.upload_images(device, queue, &mut rt.images);
+        painter.prepare(device, queue, &mut rt.text.atlas, &rt.instances, (w, h));
         let target = rune::render::Offscreen::new(device, w, h);
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.painter
-            .draw(&mut encoder, &target.view, rt.clear_color());
+        painter.draw(&mut encoder, &target.view, rt.clear_color());
         target.copy(&mut encoder);
         queue.submit([encoder.finish()]);
-        let path = self.dir.join(format!("{name}.png"));
         let pixels = target.read(device);
-        rune::render::write_png(&path, w, h, &pixels).unwrap();
+        write_capture(path, (w, h), &pixels, content, || {
+            let adapter = gpu.adapter.get_info();
+            format!("{:?}, {}", adapter.backend, adapter.name)
+        });
         pixels
     }
+}
+
+fn write_capture(
+    path: &Path,
+    (w, h): (u32, u32),
+    pixels: &[u8],
+    content: CaptureContent,
+    adapter: impl FnOnce() -> String,
+) {
+    if matches!(content, CaptureContent::Drawn) {
+        let (rgba, _) = pixels.as_chunks::<4>();
+        assert!(
+            rgba.split_first()
+                .is_some_and(|(first, rest)| rest.iter().any(|pixel| pixel != first)),
+            "Capture {} is a single colour on {} (RUNE_GPU_BACKEND={:?}). \
+             On Linux try unsetting RUNE_GPU_BACKEND and selecting a working Vulkan ICD with VK_DRIVER_FILES.",
+            path.display(),
+            adapter(),
+            std::env::var_os("RUNE_GPU_BACKEND"),
+        );
+    }
+    rune::render::write_png(path, w, h, pixels).unwrap();
+}
+
+#[test]
+fn captures_refuse_a_uniform_image_before_writing_a_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capture.png");
+    let uniform = [0, 21, 40, 255, 0, 21, 40, 255];
+    let adapter = || "fixture backend".into();
+
+    let failure = std::panic::catch_unwind(|| {
+        write_capture(&path, (2, 1), &uniform, CaptureContent::Drawn, adapter);
+    })
+    .unwrap_err();
+    let message = failure.downcast::<String>().unwrap();
+    assert!(message.contains("capture.png is a single colour on fixture backend"));
+    assert!(!path.exists());
+
+    write_capture(
+        &path,
+        (2, 1),
+        &uniform,
+        CaptureContent::UniformAllowed,
+        adapter,
+    );
+    assert!(path.is_file());
+
+    let varied = [0, 21, 40, 255, 0, 21, 41, 255];
+    let path = dir.path().join("varied.png");
+    write_capture(&path, (2, 1), &varied, CaptureContent::Drawn, adapter);
+    assert!(path.is_file());
 }
 
 /// The pane menu and Commands as drawn, for a look at the groups (see `Camera`).

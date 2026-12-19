@@ -86,8 +86,176 @@ fn choose(rt: &mut Runtime<Workspace>, label: &str) {
 }
 
 #[test]
-fn the_tab_menu_groups_its_actions_and_ends_with_close() {
-    let (ws, _rx) = three_tabs("a");
+fn window_focus_loss_dismisses_context_menus_and_returns_keys_to_the_terminal() {
+    let (mut ws, host) = three_tabs("a");
+    let (sender, pty) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
+    let mut rt = runtime(ws);
+    rt.window_focus(true);
+    for key in ["tab:b", "identity", "grid:block:a"] {
+        secondary_click(&mut rt, key);
+        assert!(has(&rt, "menu-surface"), "{key}");
+        press(&mut rt, Key::Down);
+        rt.window_focus(false);
+        rt.frame(1. / 60.);
+        assert!(rt.state.panel.is_none(), "{key}");
+        rt.window_focus(true);
+        rt.frame(1. / 60.);
+        assert!(!has(&rt, "menu-surface"), "{key}");
+        assert!(!has(&rt, "tab-target:b"));
+        assert!(!rt.state.tab_muted(0, "b"));
+        assert!(requests(&host).is_empty());
+        assert!(sent_keys(&pty).is_empty());
+        press(&mut rt, Key::Enter);
+        let keys = sent_keys(&pty);
+        assert_eq!(keys.len(), 1, "{key}");
+        assert_eq!(keys[0]["key"], "enter", "{key}");
+        assert_eq!(keys[0]["action"], "press", "{key}");
+    }
+}
+
+#[test]
+fn window_focus_loss_keeps_a_rename_draft_confirmation_and_settings() {
+    let (ws, host) = three_tabs("a");
+    let mut rt = runtime(ws);
+    rt.window_focus(true);
+    let switch_apps = |rt: &mut Runtime<Workspace>| {
+        rt.window_focus(false);
+        rt.frame(1. / 60.);
+        rt.window_focus(true);
+        rt.frame(1. / 60.);
+    };
+
+    secondary_click(&mut rt, "tab:b");
+    choose(&mut rt, "Rename…");
+    press(&mut rt, Key::Text("x".into()));
+    switch_apps(&mut rt);
+    press(&mut rt, Key::Text("y".into()));
+    assert_eq!(rt.state.panel.as_ref().unwrap().inputs[0].text, "xy");
+    press(&mut rt, Key::Escape);
+
+    secondary_click(&mut rt, "tab:b");
+    choose(&mut rt, "Close…");
+    switch_apps(&mut rt);
+    assert!(matches!(
+        rt.state.panel.as_ref().unwrap().kind,
+        PanelKind::Confirm { .. }
+    ));
+    press(&mut rt, Key::Escape);
+    assert!(requests(&host).is_empty());
+
+    rt.update(|s, tx| s.perform(Intent::Settings, tx));
+    switch_apps(&mut rt);
+    assert!(matches!(
+        rt.state.panel.as_ref().unwrap().kind,
+        PanelKind::Settings
+    ));
+}
+
+/// A menu from the keyboard closes the same way; one opened in a window that was not in
+/// front stays through the click that brings the window forward.
+#[test]
+fn a_keyboard_menu_closes_on_focus_loss_and_a_menu_in_a_background_window_survives_the_raise() {
+    let (mut ws, host) = three_tabs("a");
+    let (sender, pty) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
+    let mut rt = runtime(ws);
+    rt.window_focus(true);
+    rt.update(|s, tx| {
+        actions::run(s, "pane.actions", &Value::Null, tx);
+    });
+    rt.frame(1. / 60.);
+    assert!(matches!(
+        rt.state.panel.as_ref().map(|p| &p.kind),
+        Some(PanelKind::Pane)
+    ));
+    rt.window_focus(false);
+    rt.frame(1. / 60.);
+    assert!(rt.state.panel.is_none());
+
+    // Still in the background: the right-click opens the menu, and neither a second report
+    // of the same state nor the focus the click brings closes it.
+    secondary_click(&mut rt, "tab:b");
+    assert!(has(&rt, "menu-surface") && has(&rt, "tab-target:b"));
+    rt.window_focus(false);
+    rt.frame(1. / 60.);
+    assert!(has(&rt, "menu-surface"));
+    rt.window_focus(true);
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+    assert!(has(&rt, "menu-surface") && has(&rt, "tab-target:b"));
+    assert!(sent_keys(&pty).is_empty());
+    // The menu has the keys until it is answered.
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.panel.is_none());
+    assert!(sent_keys(&pty).is_empty());
+    press(&mut rt, Key::Enter);
+    assert_eq!(sent_keys(&pty).len(), 1);
+    assert!(requests(&host).is_empty());
+}
+
+/// Closing a menu this way puts back what was there before it: a key mode keeps its name, and
+/// the find bar keeps the keyboard.
+#[test]
+fn a_menu_closed_by_focus_loss_leaves_the_key_mode_as_it_was() {
+    use rune::PhysicalKeyCode as Code;
+    let (mut ws, host) = three_tabs("a");
+    super::key_mode_tests::with_modes(&mut ws, false);
+    let (sender, pty) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
+    let mut rt = runtime(ws);
+    rt.window_focus(true);
+    super::key_mode_tests::ctrl(&mut rt, Code::KeyR, 'r');
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.key_mode(), Some("resize"));
+    secondary_click(&mut rt, "tab:b");
+    assert!(has(&rt, "menu-surface"));
+    assert_eq!(rt.state.key_mode(), Some("resize"));
+    rt.window_focus(false);
+    rt.frame(1. / 60.);
+    rt.window_focus(true);
+    rt.frame(1. / 60.);
+    assert!(rt.state.panel.is_none());
+    assert_eq!(rt.state.key_mode(), Some("resize"));
+    press(&mut rt, Key::Text("q".into()));
+    assert_eq!(
+        rt.state.key_mode(),
+        None,
+        "the mode's own key still ends it"
+    );
+    assert!(sent_keys(&pty).is_empty());
+    assert!(requests(&host).is_empty());
+}
+
+#[test]
+fn a_menu_closed_by_focus_loss_leaves_the_keyboard_in_the_find_bar() {
+    let (mut ws, host) = three_tabs("a");
+    let (sender, pty) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
+    let mut rt = runtime(ws);
+    rt.window_focus(true);
+    ctrl_shift(&mut rt, 'f');
+    let field = focused(&rt).expect("the find field");
+    assert!(field.contains("search-field:block:a"));
+    secondary_click(&mut rt, "tab:b");
+    assert!(has(&rt, "menu-surface"));
+    let during = focused(&rt);
+    rt.window_focus(false);
+    rt.frame(1. / 60.);
+    rt.window_focus(true);
+    rt.frame(1. / 60.);
+    assert!(rt.state.panel.is_none());
+    assert_eq!(focused(&rt), during);
+    assert_eq!(during.as_ref(), Some(&field));
+    press(&mut rt, Key::Text("x".into()));
+    assert!(sent_keys(&pty).is_empty(), "the find bar took the letter");
+    assert!(requests(&host).is_empty());
+}
+
+#[test]
+fn a_tab_without_snooze_offers_only_rename_and_close() {
+    let (ws, rx) = three_tabs("a");
     let mut rt = runtime(ws);
     secondary_click(&mut rt, "tab:b");
     let panel = rt.state.panel.as_ref().expect("a tab menu");
@@ -95,92 +263,32 @@ fn the_tab_menu_groups_its_actions_and_ends_with_close() {
     assert_eq!(panel.title, "two");
     assert_eq!(
         labels(&rt.state),
-        [
-            ("Rename tab…", true),
-            ("Mute tab", true),
-            ("Move left", true),
-            ("Move right", true),
-            ("New tab", true),
-            ("Close other tabs…", true),
-            ("Close tab…", true),
-        ]
-        .map(|(l, e)| (l.to_owned(), e))
+        ["Rename…", "Close…"].map(|l| (l.to_owned(), true))
     );
-    // A hairline starts each group, and the rows that end tabs are the last one, in DANGER.
-    let entries = rt.state.entries();
-    let sections: Vec<u8> = entries.iter().map(|e| e.section).collect();
-    assert_eq!(sections, [0, 0, 1, 1, 2, 3, 3]);
-    let danger: Vec<bool> = entries.iter().map(|e| e.danger).collect();
-    assert_eq!(danger, [false, false, false, false, false, true, true]);
-    let lines = rt
-        .elements()
-        .iter()
-        .filter(|e| !e.exiting && e.role == "separator")
-        .count();
-    assert_eq!(lines, 3, "a hairline between each of the four groups");
-    assert!(
-        has(&rt, "tab-target:b"),
-        "the tab the menu acts on is outlined"
-    );
-    let details: Vec<String> = rt.state.entries().into_iter().map(|e| e.detail).collect();
-    assert_eq!(details[2], "Ctrl Shift PageUp", "{details:?}");
-    assert_eq!(details[3], "Ctrl Shift PageDown");
-    assert_eq!(details[4], "Ctrl Shift T");
+    assert!(has(&rt, "tab-target:b"));
+    // A second right-click changes the target without first dismissing the menu.
+    secondary_click(&mut rt, "tab:a");
+    assert!(has(&rt, "tab-target:a"));
+    assert!(!has(&rt, "tab-target:b"));
+    assert_eq!(rt.state.panel.as_ref().unwrap().title, "one");
     press(&mut rt, Key::Escape);
     assert!(rt.state.panel.is_none());
-    assert!(!has(&rt, "tab-target:b"));
+    assert!(!has(&rt, "tab-target:a"));
+    assert!(requests(&rx).is_empty());
 
-    // The ends of the order can't move past them.
-    secondary_click(&mut rt, "tab:a");
-    let rows = labels(&rt.state);
-    assert_eq!(rows[2], ("Move left".to_owned(), false));
-    assert_eq!(rows[3], ("Move right".to_owned(), true));
-    press(&mut rt, Key::Escape);
-    secondary_click(&mut rt, "tab:c");
-    let rows = labels(&rt.state);
-    assert_eq!(rows[2], ("Move left".to_owned(), true));
-    assert_eq!(rows[3], ("Move right".to_owned(), false));
-    press(&mut rt, Key::Escape);
-
-    // A lone tab has nowhere to go and no others to close.
-    rt.update(|s, _| {
-        s.hosts[0]
-            .model
-            .views
-            .get_mut("s")
-            .unwrap()
-            .windows
-            .truncate(1)
-    });
-    for _ in 0..4 {
-        rt.frame(1. / 60.);
-    }
-    secondary_click(&mut rt, "tab:a");
-    assert_eq!(
-        labels(&rt.state)
-            .into_iter()
-            .filter(|(_, enabled)| !enabled)
-            .map(|(label, _)| label)
-            .collect::<Vec<_>>(),
-        ["Move left", "Move right", "Close other tabs…"]
-    );
-    press(&mut rt, Key::Escape);
-
-    // Offline, only Mute is left: it is this client's alone.
+    // The local mute command still works on an offline tab.
     rt.update(|s, _| s.hosts[0].model.connected = false);
-    for _ in 0..4 {
-        rt.frame(1. / 60.);
-    }
+    rt.frame(1. / 60.);
     secondary_click(&mut rt, "tab:a");
     assert_eq!(rt.state.panel.as_ref().unwrap().title, "one · Offline");
-    assert_eq!(
-        labels(&rt.state)
-            .into_iter()
-            .filter(|(_, enabled)| *enabled)
-            .map(|(label, _)| label)
-            .collect::<Vec<_>>(),
-        ["Mute tab"]
-    );
+    assert!(labels(&rt.state).iter().all(|(_, enabled)| !enabled));
+    press(&mut rt, Key::Escape);
+    rt.update(|s, _| s.picker(false));
+    choose(&mut rt, "Mute tab");
+    assert!(rt.state.tab_muted(0, "a"));
+    rt.update(|s, _| s.picker(false));
+    choose(&mut rt, "Unmute tab");
+    assert!(!rt.state.tab_muted(0, "a"));
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -288,9 +396,14 @@ fn a_muted_tab_shows_no_word_and_sends_no_notification() {
     let (ws, _rx) = three_tabs("a");
     let mut rt = runtime(ws);
     rt.update(|s, _| s.track_activity(0));
-    secondary_click(&mut rt, "tab:b");
-    choose(&mut rt, "Mute tab");
-    assert!(rt.state.panel.is_none(), "muting closes the menu");
+    let mute = |rt: &mut Runtime<Workspace>| {
+        rt.update(|s, tx| {
+            let target = s.current_tab("b").unwrap();
+            s.perform(Intent::Window(target, TabAction::Mute), tx);
+        });
+        rt.frame(1. / 60.);
+    };
+    mute(&mut rt);
     assert!(rt.state.tab_muted(0, "b") && !rt.state.tab_muted(0, "c"));
     assert!(has(&rt, "tab-muted:b") && !has(&rt, "tab-muted:c"));
 
@@ -338,10 +451,7 @@ fn a_muted_tab_shows_no_word_and_sends_no_notification() {
     });
     assert_eq!(rt.state.outbox.len(), 2);
 
-    // The menu now offers to unmute, and the tab speaks again from then on.
-    secondary_click(&mut rt, "tab:b");
-    assert!(labels(&rt.state).contains(&("Unmute tab".to_owned(), true)));
-    choose(&mut rt, "Unmute tab");
+    mute(&mut rt);
     assert!(!rt.state.tab_muted(0, "b"));
     assert!(!has(&rt, "tab-muted:b"));
     assert!(
@@ -447,9 +557,9 @@ fn a_muted_tab_is_forgotten_when_its_session_ends() {
 
 #[test]
 fn close_other_tabs_asks_once_and_closes_only_the_tabs_it_named() {
-    let (ws, rx) = three_tabs("a");
+    let (mut ws, rx) = three_tabs("b");
+    ws.picker(false);
     let mut rt = runtime(ws);
-    secondary_click(&mut rt, "tab:b");
     choose(&mut rt, "Close other tabs…");
     let panel = rt.state.panel.as_ref().expect("a confirmation");
     assert_eq!(panel.title, "Close 2 other tabs?");
@@ -539,7 +649,7 @@ fn never_closes_the_tab_menu_target_and_still_asks_for_an_uncached_tab() {
     ws.settings.interface.close_confirm = rex_rune::settings::interface::CloseConfirm::Never;
     let mut rt = runtime(ws);
     secondary_click(&mut rt, "tab:b");
-    choose(&mut rt, "Close tab…");
+    choose(&mut rt, "Close…");
     assert!(rt.state.panel.is_none());
     assert_eq!(
         requests(&rx),
@@ -550,7 +660,15 @@ fn never_closes_the_tab_menu_target_and_still_asks_for_an_uncached_tab() {
         )]
     );
 
-    secondary_click(&mut rt, "tab:b");
+    rt.update(|s, _| {
+        s.hosts[0]
+            .model
+            .views
+            .get_mut("s")
+            .unwrap()
+            .active_window_id = Some("b".into());
+        s.picker(false);
+    });
     choose(&mut rt, "Close other tabs…");
     assert!(rt.state.panel.is_none());
     assert_eq!(
@@ -576,7 +694,7 @@ fn closing_a_tab_names_it_and_a_tab_that_closed_leaves_its_panel() {
     let (ws, rx) = three_tabs("a");
     let mut rt = runtime(ws);
     secondary_click(&mut rt, "tab:c");
-    choose(&mut rt, "Close tab…");
+    choose(&mut rt, "Close…");
     let panel = rt.state.panel.as_ref().expect("a confirmation");
     assert_eq!(panel.title, "Close three?");
     assert!(
@@ -611,7 +729,7 @@ fn a_named_tab_can_go_back_to_its_default_title() {
     let (ws, rx) = three_tabs("a");
     let mut rt = runtime(ws);
     secondary_click(&mut rt, "tab:b");
-    choose(&mut rt, "Rename tab…");
+    choose(&mut rt, "Rename…");
     let panel = rt.state.panel.as_ref().expect("the rename form");
     assert!(matches!(&panel.kind, PanelKind::Form(Form::RenameWindow(id)) if id == "b"));
     assert_eq!(panel.inputs[0].text, "two");
@@ -678,7 +796,7 @@ fn the_rename_form_opens_with_the_tabs_whole_name_selected() {
     let (ws, rx) = three_tabs("a");
     let mut rt = runtime(ws);
     secondary_click(&mut rt, "tab:b");
-    choose(&mut rt, "Rename tab…");
+    choose(&mut rt, "Rename…");
     // Settle a few frames: the runtime syncs the field's focus each commit, and the selection
     // must survive that.
     for _ in 0..4 {
@@ -756,17 +874,7 @@ fn sidebar_tab_rows_open_the_same_menu_for_their_own_session() {
     assert_eq!(panel.title, "other-label · dev");
     assert_eq!(
         labels(&rt.state),
-        [
-            ("Rename tab…", true),
-            ("Mute tab", true),
-            ("Move up", true),
-            ("Move down", false),
-            ("New tab", true),
-            ("Close other tabs…", true),
-            ("Close tab…", true),
-        ]
-        .map(|(l, e)| (l.to_owned(), e)),
-        "tabs run top to bottom in the sidebar"
+        ["Rename…", "Close…"].map(|l| (l.to_owned(), true))
     );
     assert!(has(&rt, "tab-target:other-second"));
     assert!(
@@ -775,30 +883,7 @@ fn sidebar_tab_rows_open_the_same_menu_for_their_own_session() {
     );
 
     // Every action names the row's session, not the one on screen.
-    choose(&mut rt, "Move up");
-    let sent = requests(&rx);
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].0, "session.move_window");
-    assert_eq!(
-        sent[0].2,
-        json!({"session_id":"other","window_id":"other-second","before_window_id":"other-first"})
-    );
-
-    secondary_click(&mut rt, row);
-    choose(&mut rt, "New tab");
-    let sent = requests(&rx);
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(
-        (sent[0].0.as_str(), sent[0].1.as_str()),
-        ("session.new_window", "other")
-    );
-    assert_eq!(
-        sent[0].2["cwd_from"], "block:b",
-        "it starts where the row's tab is"
-    );
-
-    secondary_click(&mut rt, row);
-    choose(&mut rt, "Rename tab…");
+    choose(&mut rt, "Rename…");
     rt.update(|s, _| s.edit_input(0).text = "logs".into());
     click(&mut rt, "save-form");
     let sent = requests(&rx);
@@ -809,7 +894,7 @@ fn sidebar_tab_rows_open_the_same_menu_for_their_own_session() {
     );
 
     secondary_click(&mut rt, row);
-    choose(&mut rt, "Close tab…");
+    choose(&mut rt, "Close…");
     assert_eq!(rt.state.panel.as_ref().unwrap().title, "Close dev?");
     click(&mut rt, "confirm-close");
     let sent = requests(&rx);
@@ -820,10 +905,6 @@ fn sidebar_tab_rows_open_the_same_menu_for_their_own_session() {
         json!({"session_id":"other","window_id":"other-second"})
     );
 
-    secondary_click(&mut rt, row);
-    choose(&mut rt, "Mute tab");
-    assert!(has(&rt, "tab-muted:other-second"));
-    assert!(requests(&rx).is_empty(), "mute never reaches the server");
     assert_eq!(
         rt.state.model().selected.as_deref(),
         Some("s"),

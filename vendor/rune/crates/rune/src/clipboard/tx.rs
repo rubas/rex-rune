@@ -1,5 +1,6 @@
 //! `Tx`'s clipboard requests, carried out by the shell's clipboard worker after the handler.
 use std::rc::Rc;
+use crate::states::StateAccess;
 use crate::Tx;
 
 pub(crate) type ReadFn = Box<dyn FnOnce(crate::states::States<'_>, &crate::ClipboardContent, &mut Tx)>;
@@ -56,6 +57,17 @@ impl ClipboardFormatRead {
 }
 impl std::fmt::Debug for ClipboardFormatRead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ClipboardFormatRead") }
+}
+
+/// One pending general clipboard or Linux primary-selection read queued on `Tx`, stored in a
+/// single FIFO vector so mixed read kinds keep exact call order through latching and `Tx` merges.
+#[derive(Clone, Debug)]
+pub(crate) enum PendingClipboardRead {
+    Content(ClipboardRead),
+    Formats(ClipboardFormatsRead),
+    Format { mime: String, cb: ClipboardFormatRead },
+    PrimarySelection(PrimarySelectionRead),
+    PrimarySelectionFormat { mime: String, cb: ClipboardFormatRead },
 }
 
 /// A `Tx::copy_image_then` callback. `Tx` is `Clone`; clones share it and the runtime takes it once.
@@ -139,6 +151,19 @@ impl Tx {
         self.copy_rich_then(crate::ClipboardContent::new(text), on_result);
     }
 
+    /// [`Self::copy_then`] delivering the active state via [`StateAccess`] so non-generic handlers
+    /// can observe clipboard write outcomes without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `on_result` to skip cleanly if a playground stage was
+    /// dropped.
+    pub fn copy_then_erased(
+        &mut self,
+        text: impl Into<String>,
+        on_result: impl FnOnce(StateAccess<'_>, Result<(), crate::CopyError>, &mut Tx) + 'static,
+    ) {
+        self.copy_rich_then_erased(crate::ClipboardContent::new(text), on_result);
+    }
+
     /// Copy several forms at once: plain text for every app, HTML and RTF for apps that paste
     /// formatting (Mail, Notes, Pages, Google Docs), an image, and files for a file manager.
     /// macOS writes every form. Windows and Linux write one: the files if there are any, else
@@ -191,6 +216,23 @@ impl Tx {
     ) {
         let f: CopyImageFn = Box::new(move |s, result, tx| {
             if let Some(s) = s.cast::<S>() { on_result(s, Self::map_copy_result(result), tx); }
+        });
+        let cb = CopyImageCallback(Rc::new(std::cell::Cell::new(Some(f))));
+        self.set_copy(crate::ClipboardWrite::new(content), Some(cb));
+    }
+
+    /// [`Self::copy_rich_then`] delivering the active state via [`StateAccess`] so non-generic
+    /// handlers can observe rich clipboard write outcomes without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `on_result` to skip cleanly if a playground stage was
+    /// dropped.
+    pub fn copy_rich_then_erased(
+        &mut self,
+        content: crate::ClipboardContent,
+        on_result: impl FnOnce(StateAccess<'_>, Result<(), crate::CopyError>, &mut Tx) + 'static,
+    ) {
+        let f: CopyImageFn = Box::new(move |s, result, tx| {
+            on_result(StateAccess::new(s), Self::map_copy_result(result), tx);
         });
         let cb = CopyImageCallback(Rc::new(std::cell::Cell::new(Some(f))));
         self.set_copy(crate::ClipboardWrite::new(content), Some(cb));
@@ -251,6 +293,23 @@ impl Tx {
         self.set_copy(crate::ClipboardWrite::image(image.clone()), Some(cb));
     }
 
+    /// [`Self::copy_image_then`] delivering the active state via [`StateAccess`] so non-generic
+    /// handlers can observe image clipboard write outcomes without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `on_result` to skip cleanly if a playground stage was
+    /// dropped.
+    pub fn copy_image_then_erased(
+        &mut self,
+        image: &crate::Image,
+        on_result: impl FnOnce(StateAccess<'_>, Result<(), crate::CopyImageError>, &mut Tx) + 'static,
+    ) {
+        let f: CopyImageFn = Box::new(move |s, result, tx| {
+            on_result(StateAccess::new(s), result, tx);
+        });
+        let cb = CopyImageCallback(Rc::new(std::cell::Cell::new(Some(f))));
+        self.set_copy(crate::ClipboardWrite::image(image.clone()), Some(cb));
+    }
+
     /// State-independent `copy_image_then`, for Rune's built-in image context menu.
     pub(crate) fn copy_image_any(
         &mut self,
@@ -279,20 +338,11 @@ impl Tx {
     }
 
     /// Read the OS clipboard asynchronously and paste into the focused field or root `on_paste`.
-    pub fn request_paste(&mut self) { self.cold_mut().paste = true; }
+    pub fn request_paste(&mut self) {
+        let paste = &mut self.cold_mut().paste;
+        *paste = paste.saturating_add(1);
+    }
 
-    /// Read the clipboard off the event thread and hand what it holds to `f`, as an update,
-    /// once it arrives: an empty [`ClipboardContent`](crate::ClipboardContent) when it holds
-    /// nothing readable. HTML is sanitised, and on macOS made from RTF when that's all there
-    /// is. Nothing is pasted anywhere. The web asks the browser, which may prompt or refuse.
-    ///
-    /// ```
-    /// # use rune::Tx;
-    /// # struct Composer { preview: Option<String> }
-    /// # fn _read(tx: &mut Tx) {
-    /// tx.read_clipboard(|s: &mut Composer, content, _| s.preview = content.html().map(Into::into));
-    /// # }
-    /// ```
     /// Copy a multi-MIME [`ClipboardOffer`](crate::ClipboardOffer) in one atomic clipboard write
     /// (custom MIME types, lazy providers, and optional `on_lost` ownership notice).
     ///
@@ -324,11 +374,56 @@ impl Tx {
         self.set_copy(crate::ClipboardWrite::offer(offer), Some(cb));
     }
 
+    /// [`Self::copy_formats_then`] delivering the active state via [`StateAccess`] so non-generic
+    /// handlers can observe multi-MIME clipboard write outcomes without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `on_result` to skip cleanly if a playground stage was
+    /// dropped.
+    pub fn copy_formats_then_erased(
+        &mut self,
+        offer: crate::ClipboardOffer,
+        on_result: impl FnOnce(StateAccess<'_>, Result<(), crate::CopyError>, &mut Tx) + 'static,
+    ) {
+        let f: CopyImageFn = Box::new(move |s, result, tx| {
+            on_result(StateAccess::new(s), Self::map_copy_result(result), tx);
+        });
+        let cb = CopyImageCallback(Rc::new(std::cell::Cell::new(Some(f))));
+        self.set_copy(crate::ClipboardWrite::offer(offer), Some(cb));
+    }
+
+    /// Read the clipboard off the event thread and hand what it holds to `f`, as an update,
+    /// once it arrives: an empty [`ClipboardContent`](crate::ClipboardContent) when it holds
+    /// nothing readable. HTML is sanitised, and on macOS made from RTF when that's all there
+    /// is. Nothing is pasted anywhere. The web asks the browser, which may prompt or refuse.
+    ///
+    /// ```
+    /// # use rune::Tx;
+    /// # struct Composer { preview: Option<String> }
+    /// # fn _read(tx: &mut Tx) {
+    /// tx.read_clipboard(|s: &mut Composer, content, _| s.preview = content.html().map(Into::into));
+    /// # }
+    /// ```
     pub fn read_clipboard<S: 'static>(&mut self, f: impl FnOnce(&mut S, &crate::ClipboardContent, &mut Tx) + 'static) {
         let f: ReadFn = Box::new(move |s, content, tx| {
             if let Some(s) = s.cast::<S>() { f(s, content, tx); }
         });
-        self.cold_mut().clipboard_reads.push(ClipboardRead(Rc::new(std::cell::Cell::new(Some(f)))));
+        self.cold_mut().clipboard_reads.push(PendingClipboardRead::Content(
+            ClipboardRead(Rc::new(std::cell::Cell::new(Some(f)))),
+        ));
+    }
+
+    /// [`Self::read_clipboard`] delivering the active state via [`StateAccess`] so non-generic
+    /// handlers can read clipboard contents without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `f` to skip cleanly if a playground stage was dropped.
+    pub fn read_clipboard_erased(
+        &mut self,
+        f: impl FnOnce(StateAccess<'_>, &crate::ClipboardContent, &mut Tx) + 'static,
+    ) {
+        let f: ReadFn = Box::new(move |s, content, tx| f(StateAccess::new(s), content, tx));
+        self.cold_mut().clipboard_reads.push(PendingClipboardRead::Content(
+            ClipboardRead(Rc::new(std::cell::Cell::new(Some(f)))),
+        ));
     }
 
     /// Inspects the MIME types currently offered by the OS clipboard off the event thread and
@@ -337,7 +432,23 @@ impl Tx {
         let f: FormatsFn = Box::new(move |s, formats, tx| {
             if let Some(s) = s.cast::<S>() { f(s, formats, tx); }
         });
-        self.cold_mut().clipboard_formats_reads.push(ClipboardFormatsRead(Rc::new(std::cell::Cell::new(Some(f)))));
+        self.cold_mut().clipboard_reads.push(PendingClipboardRead::Formats(
+            ClipboardFormatsRead(Rc::new(std::cell::Cell::new(Some(f)))),
+        ));
+    }
+
+    /// [`Self::clipboard_formats`] delivering the active state via [`StateAccess`] so non-generic
+    /// handlers can inspect offered clipboard MIME types without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `f` to skip cleanly if a playground stage was dropped.
+    pub fn clipboard_formats_erased(
+        &mut self,
+        f: impl FnOnce(StateAccess<'_>, Vec<String>, &mut Tx) + 'static,
+    ) {
+        let f: FormatsFn = Box::new(move |s, formats, tx| f(StateAccess::new(s), formats, tx));
+        self.cold_mut().clipboard_reads.push(PendingClipboardRead::Formats(
+            ClipboardFormatsRead(Rc::new(std::cell::Cell::new(Some(f)))),
+        ));
     }
 
     /// Reads raw bytes for a specific `mime` type from the OS clipboard off the event thread and
@@ -350,10 +461,26 @@ impl Tx {
         let f: FormatReadFn = Box::new(move |s, data, tx| {
             if let Some(s) = s.cast::<S>() { f(s, data, tx); }
         });
-        self.cold_mut().clipboard_format_reads.push((
-            mime.into(),
-            ClipboardFormatRead(Rc::new(std::cell::Cell::new(Some(f)))),
-        ));
+        self.cold_mut().clipboard_reads.push(PendingClipboardRead::Format {
+            mime: mime.into(),
+            cb: ClipboardFormatRead(Rc::new(std::cell::Cell::new(Some(f)))),
+        });
+    }
+
+    /// [`Self::read_clipboard_format`] delivering the active state via [`StateAccess`] so
+    /// non-generic handlers can read raw clipboard MIME bytes without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `f` to skip cleanly if a playground stage was dropped.
+    pub fn read_clipboard_format_erased(
+        &mut self,
+        mime: impl Into<String>,
+        f: impl FnOnce(StateAccess<'_>, Option<Vec<u8>>, &mut Tx) + 'static,
+    ) {
+        let f: FormatReadFn = Box::new(move |s, data, tx| f(StateAccess::new(s), data, tx));
+        self.cold_mut().clipboard_reads.push(PendingClipboardRead::Format {
+            mime: mime.into(),
+            cb: ClipboardFormatRead(Rc::new(std::cell::Cell::new(Some(f)))),
+        });
     }
 
     /// Reads the Linux primary selection (Wayland's `PRIMARY` / X11's `PRIMARY`) off the event
@@ -379,8 +506,26 @@ impl Tx {
             if let Some(s) = s.cast::<S>() { f(s, text, tx); }
         });
         self.cold_mut()
-            .primary_selection_reads
-            .push(PrimarySelectionRead(Rc::new(std::cell::Cell::new(Some(f)))));
+            .clipboard_reads
+            .push(PendingClipboardRead::PrimarySelection(
+                PrimarySelectionRead(Rc::new(std::cell::Cell::new(Some(f)))),
+            ));
+    }
+
+    /// [`Self::read_primary_selection`] delivering the active state via [`StateAccess`] so
+    /// non-generic handlers can read Linux primary-selection text without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `f` to skip cleanly if a playground stage was dropped.
+    pub fn read_primary_selection_erased(
+        &mut self,
+        f: impl FnOnce(StateAccess<'_>, Option<String>, &mut Tx) + 'static,
+    ) {
+        let f: PrimaryReadFn = Box::new(move |s, text, tx| f(StateAccess::new(s), text, tx));
+        self.cold_mut()
+            .clipboard_reads
+            .push(PendingClipboardRead::PrimarySelection(
+                PrimarySelectionRead(Rc::new(std::cell::Cell::new(Some(f)))),
+            ));
     }
 
     /// Reads raw bytes for a specific `mime` type from the Linux primary selection off the event
@@ -404,9 +549,29 @@ impl Tx {
         let f: FormatReadFn = Box::new(move |s, data, tx| {
             if let Some(s) = s.cast::<S>() { f(s, data, tx); }
         });
-        self.cold_mut().primary_format_reads.push((
-            mime.into(),
-            ClipboardFormatRead(Rc::new(std::cell::Cell::new(Some(f)))),
-        ));
+        self.cold_mut()
+            .clipboard_reads
+            .push(PendingClipboardRead::PrimarySelectionFormat {
+                mime: mime.into(),
+                cb: ClipboardFormatRead(Rc::new(std::cell::Cell::new(Some(f)))),
+            });
+    }
+
+    /// [`Self::read_primary_selection_format`] delivering the active state via [`StateAccess`] so
+    /// non-generic handlers can read raw Linux primary-selection MIME bytes without naming `S`.
+    ///
+    /// Call [`StateAccess::cast`] inside `f` to skip cleanly if a playground stage was dropped.
+    pub fn read_primary_selection_format_erased(
+        &mut self,
+        mime: impl Into<String>,
+        f: impl FnOnce(StateAccess<'_>, Option<Vec<u8>>, &mut Tx) + 'static,
+    ) {
+        let f: FormatReadFn = Box::new(move |s, data, tx| f(StateAccess::new(s), data, tx));
+        self.cold_mut()
+            .clipboard_reads
+            .push(PendingClipboardRead::PrimarySelectionFormat {
+                mime: mime.into(),
+                cb: ClipboardFormatRead(Rc::new(std::cell::Cell::new(Some(f)))),
+            });
     }
 }

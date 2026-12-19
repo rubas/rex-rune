@@ -41,6 +41,9 @@ struct OverlayFrame<'a> {
     /// This frame draws presuming the panel on screen (`OverlayCore::prime`).
     #[cfg(target_os = "macos")]
     presume: bool,
+    /// Whether this frame required drawable `COPY_SRC` (captured before `take_frame_captures`).
+    #[cfg(target_os = "macos")]
+    used_copy_src: bool,
     only_loops: bool,
     looped: Option<Vec<u32>>,
     now: Option<Instant>,
@@ -56,6 +59,7 @@ impl OverlayCore {
         }
         let more = self.draw_frame(app, event_loop, false);
         self.open_popup(app);
+        self.open_file_dialog(app);
         more
     }
 
@@ -127,17 +131,17 @@ impl OverlayCore {
             Input::Wheel(wheel) => {
                 if !self.native_surface_wheel(app, wheel) { return; }
             }
-            Input::Pinch { delta, phase } => {
+            Input::Pinch { delta, phase, cancelled } => {
                 if self.pointer_owner.is_injected() { return; }
-                if crate::input::host_events::magnify(app.rt_mut(), delta, phase) {
+                if crate::input::host_events::magnify(app.rt_mut(), delta, phase, cancelled) {
                     self.dirty = true;
                     self.release_frame_hold();
                 }
                 return;
             }
-            Input::Rotate { degrees, phase } => {
+            Input::Rotate { degrees, phase, cancelled } => {
                 if self.pointer_owner.is_injected() { return; }
-                if crate::input::host_events::rotate(app.rt_mut(), degrees, phase) {
+                if crate::input::host_events::rotate(app.rt_mut(), degrees, phase, cancelled) {
                     self.dirty = true;
                     self.release_frame_hold();
                 }
@@ -277,7 +281,8 @@ impl OverlayCore {
             Backing::Layer(layer) => {
                 layer.set_secure_focus(app.rt().has_secure_focus());
                 let focused = layer.has_keyboard_focus();
-                sync_layer_ime(app.rt_mut(), &mut self.ime, focused, |step| layer.sync_ime(step))
+                let compose_active = layer.has_pending_compose();
+                sync_layer_ime(app.rt_mut(), &mut self.ime, focused, compose_active, |step| layer.sync_ime(step))
             }
             #[cfg(x11)]
             Backing::Xwayland(_) => false,
@@ -302,6 +307,8 @@ impl OverlayCore {
             materials_checked: false,
             #[cfg(target_os = "macos")]
             presume: false,
+            #[cfg(target_os = "macos")]
+            used_copy_src: false,
             only_loops: false,
             looped: None,
             now: None,
@@ -350,7 +357,15 @@ impl OverlayCore {
         force_regions_changed: bool,
         commit_layer: impl FnOnce(&mut Self),
     ) -> bool {
+        if self.take_shell_close(app) {
+            self.take_window_requests(app.rt_mut());
+            self.clipboard.flush_core(app.rt_mut());
+            return false;
+        }
         self.take_window_requests(app.rt_mut());
+        if let (Some(gpu), Some(renderer)) = (self.gpu.as_ref(), self.renderer.as_mut()) {
+            crate::frame::host_step::watch_element_shaders(renderer, gpu, app.rt_mut());
+        }
         self.sync_drop_feedback(app.rt_mut());
         self.clipboard.flush_core(app.rt_mut());
         crate::haptics::flush_live(app.rt_mut(), true);
@@ -422,7 +437,7 @@ impl OverlayCore {
                 self.backoff_step(event);
             }
             app.set_live_visible(true);
-            self.ensure_pacing();
+            self.rebuild_pacing();
         }
     }
 
@@ -458,10 +473,20 @@ impl OverlayCore {
     pub(in crate::overlay) fn ensure_pacing(&mut self) {
         let (Some(live), Some(wake)) = (self.surface.live_mut(), &self.frame_wake) else { return };
         let Backing::Window(window) = &live.backing;
-        match &mut live.pacing {
-            Some(pacing) => pacing.update_display(window),
-            None => live.pacing = crate::platform::display_link::DisplayLink::new(window, wake.clone()),
+        if live.pacing.is_some() {
+            crate::platform::display_link::DisplayLink::update_slot(&mut live.pacing, window);
+        } else {
+            live.pacing = crate::platform::display_link::DisplayLink::new(window, wake.clone());
         }
+    }
+
+    /// Unconditionally rebuilds an existing display link after uncover / display wake (even when
+    /// `CGDirectDisplayID` and `NSView*` are unchanged), or creates one if missing.
+    #[cfg(target_os = "macos")]
+    pub(in crate::overlay) fn rebuild_pacing(&mut self) {
+        let (Some(live), Some(wake)) = (self.surface.live_mut(), &self.frame_wake) else { return };
+        let Backing::Window(window) = &live.backing;
+        crate::platform::display_link::DisplayLink::rebuild_or_create_slot(&mut live.pacing, window, wake, |p| p);
     }
 
 }

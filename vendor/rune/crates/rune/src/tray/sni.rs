@@ -1,15 +1,18 @@
 //! StatusNotifierItem (`org.kde.StatusNotifierItem`) with a `com.canonical.dbusmenu` menu, on
 //! its own session-bus connection and thread. The watcher is asked to show the item, again
 //! whenever a new watcher takes the name (a bar that starts later or restarts).
+//! `TraySpec::accept_file_drops` is unsupported on Linux StatusNotifierItem and ignored as a no-op.
 use super::{
-    DBUSMENU_ROOT as ROOT, DbusMenu, DbusMenuValue, Handler, TrayError, TrayEvent, TrayIcon,
-    TrayItem, TraySpec,
-    sni_state::{HostInput, HostState, classify_watcher_owner_change},
+    DBUSMENU_ROOT as ROOT, DbusMenu, DbusMenuValue, Handler, MAX_SUBMENU_DEPTH, TrayError,
+    TrayEvent, TrayIcon, TrayItem, TraySpec,
+    sni_state::{
+        HostInput, HostState, SniModel, SniPixmaps, SniSignal, classify_watcher_owner_change,
+    },
 };
 use crate::platform::portal;
 use async_channel::{Sender, unbounded};
 use futures_lite::{FutureExt, StreamExt};
-use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}, mpsc}, thread::JoinHandle, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}, mpsc}, thread::JoinHandle, time::Duration};
 use zbus::{
     Connection, Proxy,
     object_server::SignalEmitter,
@@ -22,35 +25,13 @@ const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const RPC_TIMEOUT: Duration = Duration::from_secs(5);
 
-type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
+type Pixmaps = SniPixmaps;
 /// One dbusmenu node, `(ia{sv}av)`; children are variants holding the same shape.
 type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 
-struct Model {
-    id: String,
-    title: String,
-    tooltip: String,
-    icon_name: String,
-    pixmaps: Pixmaps,
-    menu: DbusMenu,
-    menu_on_primary_click: bool,
-    token: Option<String>,
-    host: HostState,
-}
-impl Model {
-    fn item_is_menu(&self) -> bool {
-        super::primary_click_opens_menu(self.menu_on_primary_click, !self.menu.is_empty())
-    }
-}
+type Model = SniModel;
 type Shared = Arc<Mutex<Model>>;
-
-enum Command {
-    LayoutUpdated { item_is_menu_changed: bool },
-    Tooltip(String),
-    Icon(Pixmaps),
-    IconName(String),
-    Title(String),
-}
+type Command = SniSignal;
 /// Live tray command channels so exit (`tray::remove_all`) can close every StatusNotifierItem
 /// D-Bus connection immediately before any warm-up drain wait, without waiting for `Tray::drop`.
 static LIVE: Mutex<Vec<(u64, Sender<Command>)>> = Mutex::new(Vec::new());
@@ -85,31 +66,62 @@ fn pixmaps_from_icon(icon: &TrayIcon) -> Result<Pixmaps, TrayError> {
             .map_err(|_| TrayError::Backend("tray icon width overflow".into()))?;
         let height = i32::try_from(bitmap.height)
             .map_err(|_| TrayError::Backend("tray icon height overflow".into()))?;
-        let argb = bitmap
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|&[r, g, b, a]| [a, r, g, b])
-            .collect();
+        let chunks = bitmap.rgba.as_chunks::<4>().0;
+        let mut argb = Vec::with_capacity(chunks.len() * 4);
+        for &[r, g, b, a] in chunks {
+            argb.extend_from_slice(&[a, r, g, b]);
+        }
         pixmaps.push((width, height, argb));
     }
     Ok(pixmaps)
 }
 
 fn properties(menu: &DbusMenu, id: i32) -> HashMap<String, OwnedValue> {
-    menu.properties(id).into_iter().map(|(k, v)| (k.into(), match v {
-        DbusMenuValue::StaticStr(s) => OwnedValue::from(Str::from_static(s)),
-        DbusMenuValue::Str(s) => OwnedValue::from(Str::from(s)),
-        DbusMenuValue::Bool(b) => OwnedValue::from(b),
-        DbusMenuValue::Int(i) => OwnedValue::from(i),
-    })).collect()
+    menu.properties(id)
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let value = match v {
+                DbusMenuValue::StaticStr(s) => OwnedValue::from(Str::from_static(s)),
+                DbusMenuValue::Str(s) => OwnedValue::from(Str::from(s)),
+                DbusMenuValue::Bool(b) => OwnedValue::from(b),
+                DbusMenuValue::Int(i) => OwnedValue::from(i),
+                DbusMenuValue::Shortcut(s) => OwnedValue::try_from(Value::from(s)).ok()?,
+            };
+            Some((k.into(), value))
+        })
+        .collect()
 }
-fn layout(menu: &DbusMenu, id: i32) -> Layout {
-    let children = if id == ROOT {
-        menu.ids().filter_map(|child| OwnedValue::try_from(Value::from(layout(menu, child))).ok()).collect()
-    } else { Vec::new() };
+fn layout_node(
+    menu: &DbusMenu,
+    id: i32,
+    recursion_depth: i32,
+    remaining_levels: usize,
+    visited: &mut HashSet<i32>,
+) -> Layout {
+    let children = if recursion_depth != 0 && remaining_levels > 0 && visited.insert(id) {
+        let next_depth = if recursion_depth < 0 { -1 } else { recursion_depth - 1 };
+        let out = menu
+            .children_of(id)
+            .iter()
+            .filter_map(|&child| {
+                let node = layout_node(menu, child, next_depth, remaining_levels - 1, visited);
+                OwnedValue::try_from(Value::from(node)).ok()
+            })
+            .collect();
+        visited.remove(&id);
+        out
+    } else {
+        Vec::new()
+    };
     (id, properties(menu, id), children)
+}
+fn layout_with_depth(menu: &DbusMenu, id: i32, recursion_depth: i32) -> Layout {
+    let mut visited = HashSet::new();
+    layout_node(menu, id, recursion_depth, MAX_SUBMENU_DEPTH + 1, &mut visited)
+}
+#[cfg(test)]
+fn layout(menu: &DbusMenu, id: i32) -> Layout {
+    layout_with_depth(menu, id, -1)
 }
 
 struct Item { model: Shared, on_event: Handler }
@@ -174,9 +186,9 @@ impl Menu {
 
 #[zbus::interface(name = "com.canonical.dbusmenu")]
 impl Menu {
-    fn get_layout(&self, parent_id: i32, _recursion_depth: i32, _property_names: Vec<String>) -> (u32, Layout) {
+    fn get_layout(&self, parent_id: i32, recursion_depth: i32, _property_names: Vec<String>) -> (u32, Layout) {
         let model = self.model.lock().unwrap();
-        (model.menu.revision(), layout(&model.menu, parent_id))
+        (model.menu.revision(), layout_with_depth(&model.menu, parent_id, recursion_depth))
     }
     fn get_group_properties(&self, ids: Vec<i32>, _property_names: Vec<String>) -> Vec<(i32, HashMap<String, OwnedValue>)> {
         let model = self.model.lock().unwrap();
@@ -339,20 +351,13 @@ impl Native {
                                 iface_ref.get().await.item_is_menu_changed(iface_ref.signal_emitter()).await.ok();
                             }
                         }
-                        Wake::Command(Some(Command::Tooltip(tooltip))) => {
-                            model.lock().unwrap().tooltip = tooltip;
+                        Wake::Command(Some(Command::NewToolTip)) => {
                             if let Ok(emitter) = SignalEmitter::new(&conn, ITEM_PATH) { Item::new_tool_tip(&emitter).await.ok(); }
                         }
-                        Wake::Command(Some(Command::Icon(pixmaps))) => {
-                            model.lock().unwrap().pixmaps = pixmaps;
+                        Wake::Command(Some(Command::NewIcon)) => {
                             if let Ok(emitter) = SignalEmitter::new(&conn, ITEM_PATH) { Item::new_icon(&emitter).await.ok(); }
                         }
-                        Wake::Command(Some(Command::IconName(name))) => {
-                            model.lock().unwrap().icon_name = name;
-                            if let Ok(emitter) = SignalEmitter::new(&conn, ITEM_PATH) { Item::new_icon(&emitter).await.ok(); }
-                        }
-                        Wake::Command(Some(Command::Title(title))) => {
-                            model.lock().unwrap().title = title;
+                        Wake::Command(Some(Command::NewTitle)) => {
                             if let Ok(emitter) = SignalEmitter::new(&conn, ITEM_PATH) { Item::new_title(&emitter).await.ok(); }
                         }
                         Wake::Command(None)
@@ -402,31 +407,35 @@ impl Native {
             Err(_) => { worker.join().ok(); Err(backend("tray thread exited")) }
         }
     }
-    pub(super) fn set_menu(&self, menu: Vec<TrayItem>) {
-        let item_is_menu_changed = {
-            let mut m = self.model.lock().unwrap_or_else(|e| e.into_inner());
-            let was_menu = m.item_is_menu();
-            m.menu.update(menu);
-            was_menu != m.item_is_menu()
-        };
-        if let Some(c) = &self.commands {
-            c.try_send(Command::LayoutUpdated { item_is_menu_changed }).ok();
+    fn send_signal(&self, signal: Option<Command>) {
+        if let Some(signal) = signal
+            && let Some(c) = &self.commands
+        {
+            c.try_send(signal).ok();
         }
     }
+    pub(super) fn set_menu(&self, menu: Vec<TrayItem>) {
+        let signal = self.model.lock().unwrap_or_else(|e| e.into_inner()).set_menu(menu);
+        self.send_signal(signal);
+    }
     pub(super) fn set_tooltip(&self, tooltip: String) {
-        if let Some(c) = &self.commands { c.try_send(Command::Tooltip(tooltip)).ok(); }
+        let signal = self.model.lock().unwrap_or_else(|e| e.into_inner()).set_tooltip(tooltip);
+        self.send_signal(signal);
     }
     pub(super) fn set_accessibility_label(&self, _label: String) {}
     pub(super) fn set_icon(&self, icon: TrayIcon) -> Result<(), TrayError> {
         let pixmaps = pixmaps_from_icon(&icon)?;
-        if let Some(c) = &self.commands { c.try_send(Command::Icon(pixmaps)).ok(); }
+        let signal = self.model.lock().unwrap_or_else(|e| e.into_inner()).set_pixmaps(pixmaps);
+        self.send_signal(signal);
         Ok(())
     }
     pub(super) fn set_icon_name(&self, name: String) {
-        if let Some(c) = &self.commands { c.try_send(Command::IconName(name)).ok(); }
+        let signal = self.model.lock().unwrap_or_else(|e| e.into_inner()).set_icon_name(name);
+        self.send_signal(signal);
     }
     pub(super) fn set_title(&self, title: String) {
-        if let Some(c) = &self.commands { c.try_send(Command::Title(title)).ok(); }
+        let signal = self.model.lock().unwrap_or_else(|e| e.into_inner()).set_title(title);
+        self.send_signal(signal);
     }
     pub(super) fn rect(&self) -> Option<[i32; 4]> { None }
     pub(super) fn host_shown(&self) -> Option<bool> {
@@ -436,7 +445,13 @@ impl Native {
 
 impl Drop for Native {
     fn drop(&mut self) {
-        LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != self.id);
+        let removed = {
+            let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+            live.iter()
+                .position(|(id, _)| *id == self.id)
+                .map(|pos| live.swap_remove(pos))
+        };
+        drop(removed);
         self.commands.take();
         if let Some(worker) = self.worker.take() { worker.join().ok(); }
     }

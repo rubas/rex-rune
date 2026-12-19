@@ -52,10 +52,17 @@ fn redacted_label_set_content_wipes_old_text_on_growth_shrink_and_clear() {
 
 #[test]
 fn redacted_label_set_content_wipes_spare_capacity_source_and_links() {
-    // 1. Spare capacity holding trailing bytes of a truncated secret string is also wiped.
+    // 1. Spare capacity holding trailing bytes of a truncated secret string is wiped both when
+    //    converting into `TextStr` and when the materialized redacted label is later replaced.
     let mut padded = String::from("head-and-hidden-spare-secret-tail");
     padded.truncate(4);
-    let mut label = text(padded).secure();
+    let (padded_ptr, padded_cap) = (padded.as_ptr(), padded.capacity());
+    let (mut label, shrink_check) = watch_release(padded_ptr, padded_cap, || text(padded).secure());
+    assert_eq!(
+        shrink_check,
+        ReleaseCheck::Zeroed,
+        "spare capacity in truncated String must be wiped when converted into TextStr",
+    );
     let (old_ptr, old_cap) = {
         let t = &label.text.as_ref().unwrap().content;
         (t.as_ptr(), t.capacity())
@@ -63,21 +70,21 @@ fn redacted_label_set_content_wipes_spare_capacity_source_and_links() {
     let (_, check) = watch_release(old_ptr, old_cap, || {
         label.set_content("next");
     });
-    assert_eq!(check, ReleaseCheck::Zeroed, "spare capacity in redacted label must be wiped on replace");
+    assert_eq!(check, ReleaseCheck::Zeroed, "redacted label buffer must be wiped on replace");
 
     // 2. Authored `TextSpec::source` (from `apply_case` prior to `.secure()`) is wiped on `set_content`.
     let mut cased = text("cased-secret-value").text_case(TextCase::Uppercase);
     cased.text.as_mut().unwrap().apply_case();
     let mut cased = cased.secure();
     let (src_ptr, src_len) = {
-        let s = &cased.text.as_ref().unwrap().source.as_ref().unwrap().text;
+        let s = &cased.text.as_ref().unwrap().cold.source.as_ref().unwrap().text;
         (s.as_ptr(), s.len())
     };
     let (_, check) = watch_release(src_ptr, src_len, || {
         cased.set_content("replacement");
     });
     assert_eq!(check, ReleaseCheck::Zeroed, "redacted TextSpec::source must be wiped on set_content");
-    assert!(cased.text.as_ref().unwrap().source.is_none());
+    assert!(cased.text.as_ref().unwrap().cold.source.is_none());
 
     // 3. Links attached to a redacted label have id, label and help wiped on `set_content` and `conceal`.
     let make_linked = || {

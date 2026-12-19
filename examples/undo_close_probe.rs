@@ -111,7 +111,11 @@ fn main() -> Result<()> {
     let host = HostConnection::spawn(
         args[1].clone(),
         None,
-        Some(("original".into(), Some("/bin/sh".into()))),
+        Some(rex_rune::connection::NewSession {
+            label: Some("original".into()),
+            shell: Some("/bin/sh".into()),
+            ..Default::default()
+        }),
         None,
         true,
         None,
@@ -185,6 +189,7 @@ fn main() -> Result<()> {
             host.commands.send(HostCommand::CreateSession {
                 label: Some("other".into()),
                 shell: Some("/bin/sh".into()),
+                cwd: None,
             })?;
             wait(&host, "another session selected", |m| {
                 m.selected.as_ref().filter(|id| **id != sid).cloned()
@@ -194,6 +199,7 @@ fn main() -> Result<()> {
             kind,
             payload: fields,
             epoch: None,
+            undo_for_secs: None,
         })?;
         wait(&host, gone, |m| {
             let view = m.views.get(&sid);

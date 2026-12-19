@@ -39,15 +39,9 @@ fn saving_an_untouched_tab_rename_keeps_the_server_label_not_the_generated_name(
         );
         assert!(requests(&rx).is_empty());
         click(&mut rt, "save-form");
-        let calls = requests(&rx);
-        if label.is_none() {
-            assert!(calls.is_empty(), "an empty rename is not submitted");
-            continue;
-        }
-        assert_eq!(calls.len(), 1, "{label:?}");
-        assert_eq!(calls[0].0, "session.set_window_label");
-        assert_eq!(calls[0].2["label"], label.unwrap_or_default());
-        assert_ne!(calls[0].2["label"], "vim - ~/rex");
+        // Untouched, Save sends nothing, so the server's label (or none) stays.
+        assert!(rt.state.panel.is_none(), "{label:?}");
+        assert!(requests(&rx).is_empty(), "{label:?}");
     }
 }
 
@@ -136,7 +130,7 @@ fn generated_names_agree_and_the_setting_saves_without_server_requests() {
         s.close_panel(tx);
         s.perform(Intent::Settings, tx);
         s.open_section(SettingsSection::Terminal);
-        tx.scroll_to_instant("settings-scroll:terminal", 0., 1000.);
+        tx.scroll_center("generated-titles");
     });
     for _ in 0..90 {
         rt.frame(1. / 60.);

@@ -1,9 +1,10 @@
-//! Local chrome choice and Rune's native appearance signal.
+//! Local chrome choice, Rune's native appearance signal and the custom themes folder.
 use super::{
     panel::PanelKind,
     theme::{Palette, native_scheme, resolved_palette, set_palette},
     workspace::Workspace,
 };
+use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use rex_rune::{
     chrome_theme::{ResolvedTheme, ThemeLibrary},
     platform::dirs::themes_dir_for,
@@ -11,7 +12,13 @@ use rex_rune::{
     terminal_theme::ThemeDirs,
 };
 use rune::Tx;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChromeSlot {
@@ -38,29 +45,81 @@ impl ChromeSlot {
     }
 }
 
+/// Marks the custom themes folder changed and wakes the window, whose poll then reads the
+/// chosen themes again. Without the folder at launch, nothing is watched.
+#[derive(Default)]
+pub struct ThemeWatch {
+    changed: Arc<AtomicBool>,
+    // Dropping it ends the watch.
+    _watcher: Option<RecommendedWatcher>,
+}
+
+impl ThemeWatch {
+    pub fn new(dir: &Path, wake: impl Fn() + Send + 'static) -> Self {
+        let changed = Arc::new(AtomicBool::new(false));
+        let mark = changed.clone();
+        // Reading a theme opens it, so open events would start the next read. A write still
+        // reports its changes, and closing the file after it.
+        let config =
+            Config::default().with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
+        let watcher = RecommendedWatcher::new(
+            move |_| {
+                if !mark.swap(true, Ordering::AcqRel) {
+                    wake();
+                }
+            },
+            config,
+        )
+        .and_then(|mut watcher| {
+            watcher.watch(dir, RecursiveMode::NonRecursive)?;
+            Ok(watcher)
+        })
+        .inspect_err(|error| {
+            if dir.is_dir() {
+                eprintln!(
+                    "Could not watch {} ({error}); theme files apply on the next launch.",
+                    dir.display()
+                );
+            }
+        })
+        .ok();
+        Self {
+            changed,
+            _watcher: watcher,
+        }
+    }
+
+    /// Whether the folder changed since the last call. Taken before the files are read, so a
+    /// write during the read marks it again.
+    pub(super) fn take(&self) -> bool {
+        self.changed.swap(false, Ordering::AcqRel)
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark(&self) {
+        self.changed.store(true, Ordering::Release);
+    }
+}
+
 pub struct ChromeState {
     pub library: ThemeLibrary,
     pub palette: Arc<Palette>,
     system_dark: Option<bool>,
+    pub(super) watch: ThemeWatch,
 }
 
 impl ChromeState {
-    pub fn new(settings: &Settings, path: &Path, dirs: &ThemeDirs) -> Self {
-        let library = ThemeLibrary::selected(
-            &themes_dir_for(path),
-            dirs,
-            &[
-                &settings.chrome_theme,
-                &settings.dark_chrome_theme,
-                &settings.light_chrome_theme,
-            ],
-        );
+    /// `watch` is armed before the themes are read, so a theme written while the window
+    /// starts is either read here or marks the folder changed.
+    pub fn new(settings: &Settings, path: &Path, dirs: &ThemeDirs, watch: ThemeWatch) -> Self {
+        let library = ThemeLibrary::selected(&themes_dir_for(path), dirs, &chosen(settings));
         let (id, theme) = library.resolve(active_slot(settings, true).chosen(settings));
         let palette = resolved_palette(id, theme);
         Self {
             library,
             palette,
             system_dark: None,
+            watch,
         }
     }
 
@@ -73,6 +132,11 @@ impl ChromeState {
     pub fn waiting_for_system(&self, settings: &Settings) -> bool {
         settings.match_system_appearance && self.system_dark.is_none()
     }
+}
+
+/// The themes chosen in every slot.
+fn chosen(settings: &Settings) -> [&ChromeTheme; 3] {
+    [ChromeSlot::Manual, ChromeSlot::Dark, ChromeSlot::Light].map(|slot| slot.chosen(settings))
 }
 
 fn active_slot(settings: &Settings, system_dark: bool) -> ChromeSlot {
@@ -105,6 +169,20 @@ impl Workspace {
         }
         self.chrome.system_dark = Some(dark);
         self.settings.match_system_appearance && self.sync_chrome(tx)
+    }
+
+    /// Called from the poll hook: once the custom themes folder changed, read the chosen
+    /// themes again and apply the active one, chrome and terminal declaration together.
+    pub fn theme_files_changed(&mut self, tx: &mut Tx) -> bool {
+        if !self.chrome.watch.take() {
+            return false;
+        }
+        self.chrome.library.reread(
+            &themes_dir_for(&self.settings_path),
+            &self.theme_dirs,
+            &chosen(&self.settings),
+        );
+        self.sync_chrome(tx)
     }
 
     pub fn toggle_system_appearance(&mut self, tx: &mut Tx) {

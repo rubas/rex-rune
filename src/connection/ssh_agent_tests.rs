@@ -1,5 +1,4 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 use tokio::net::UnixListener;
 
 fn spawn_with_fake_ssh(
@@ -111,9 +110,9 @@ async fn ssh_agent_command_does_not_drop_connected_host_and_wakes_only_auth_fail
     });
 
     let fake_ssh = dir.path().join("fake-ssh");
-    std::fs::write(
+    crate::ssh::fake_tool::write(
         &fake_ssh,
-        format!(
+        &format!(
             r#"#!/bin/sh
 echo "attempt" >> '{}'
 if [ "${{SSH_AUTH_SOCK-}}" != '{}' ]; then
@@ -131,7 +130,7 @@ done
 if [ -n "$forward" ]; then
   local_sock="${{forward%%:*}}"
   ln -sf '{}' "$local_sock"
-  exec cat >/dev/null
+  exec cat
 fi
 printf 'sock /run/rex/server.sock\n'
 "#,
@@ -139,9 +138,7 @@ printf 'sock /run/rex/server.sock\n'
             good_sock.display(),
             server_sock.display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     // Start with the wrong agent: first attempt fails with AuthFailed and enters 2s backoff.
     let tunnel_dir = dir.path().join("tunnels");
@@ -250,15 +247,13 @@ async fn ssh_agent_wake_ignores_key_problems_no_server_and_non_ssh_hosts() {
     ] {
         let count_file = dir.path().join(format!("{name}.count"));
         let fake_ssh = dir.path().join(format!("ssh-{name}"));
-        std::fs::write(
+        crate::ssh::fake_tool::write(
             &fake_ssh,
-            format!(
+            &format!(
                 "#!/bin/sh\necho x >> '{}'\n{stderr_or_stdout}\n",
                 count_file.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
 
         let host = spawn_with_fake_ssh(
             &format!("ssh://tester@{name}"),
@@ -320,4 +315,48 @@ async fn ssh_agent_wake_ignores_key_problems_no_server_and_non_ssh_hosts() {
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(!unix_host.model.lock().unwrap().connected);
     drop(unix_host);
+}
+
+#[tokio::test]
+async fn fast_exit_drops_a_gateway_forward_during_a_stalled_handshake() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(dir.path().join("server.sock")).unwrap();
+    let ssh = crate::ssh::fake_tool::write(
+        &dir.path().join("gateway"),
+        r#"#!/bin/sh
+for last in "$@"; do
+    if [ "$prev" = "-L" ]; then local_sock="${last%%:*}"; fi
+    prev="$last"
+done
+case "$last" in
+    "rex server status --json --autostart=false") echo '{"endpoint":"unix:///run/rex/server.sock"}';;
+    cat) echo "exec request failed on channel 0" >&2; exit 255;;
+    gateway)
+        echo "$local_sock" > forward
+        ln -s "$PWD/server.sock" "$local_sock"
+        exec sleep 15;;
+    *) exit 1;;
+esac
+"#,
+    );
+    let host = spawn_with_fake_ssh("ssh://gateway", ssh, None, dir.path().join("tunnels"));
+    // Accept the control socket but never answer the client's hello.
+    let mut ws = tokio::time::timeout(Duration::from_secs(5), accept_unix(&listener))
+        .await
+        .unwrap();
+    let _hello = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let local = std::fs::read_to_string(dir.path().join("forward")).unwrap();
+    let socket = std::path::Path::new(local.trim());
+    assert!(socket.exists());
+    let address = Arc::as_ptr(&host.model) as usize;
+    shut_down_hosts_where(|other| other == address);
+    assert!(wait_until(Duration::from_secs(2), |hosts| !hosts.contains(&address)));
+    assert!(
+        !socket.exists(),
+        "the stalled tunnel must drop before fast exit"
+    );
 }
