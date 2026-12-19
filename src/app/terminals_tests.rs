@@ -3,6 +3,8 @@
 use super::*;
 #[path = "project_tests.rs"]
 mod project_tests;
+#[path = "server_usage_tests.rs"]
+mod server_usage_tests;
 #[path = "snooze_tests.rs"]
 mod snooze_tests;
 use crate::app::panel::Entry;

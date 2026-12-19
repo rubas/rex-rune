@@ -296,6 +296,7 @@ pub struct Workspace {
     pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
     /// The shortcut modifier temporarily replaces machine icons with jump keys.
     pub show_terminal_keys: bool,
+    pub(super) usage_preview: super::server_usage::Preview,
     /// The row under the pointer can swap its machine icon for a tab action.
     pub hovered_terminal: Option<(HostId, String)>,
     /// Only the Focus row under the pointer shows pin and snooze controls.
@@ -594,6 +595,7 @@ impl Workspace {
             snoozed_open: true,
             screen_terminal: None,
             show_terminal_keys: false,
+            usage_preview: Default::default(),
             hovered_terminal: None,
             hovered_rail_row: None,
             focus_rail_filter: TextEdit::new(""),
@@ -1348,6 +1350,7 @@ impl Workspace {
             self.toolbar_reveal.clear_hover();
             // Coming back with the pointer where it was focuses nothing.
             self.pane_follow.forget();
+            self.usage_preview = Default::default();
         }
         if !focused {
             if self.panel.as_ref().is_some_and(Panel::is_context_menu) {
