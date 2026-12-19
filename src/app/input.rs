@@ -240,7 +240,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
             }
             match actions::classify(&binding, server_actions) {
                 actions::Kind::Local(spec) => {
-                    if s.in_copy_mode() && spec.blocked_in_copy_mode() {
+                    if spec.blocked_in_copy_mode() && (s.in_copy_mode() || switching(s)) {
                         s.bindings.consumed.insert(identity, true);
                         return true;
                     }
@@ -266,6 +266,10 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
                     forward(s, ev, tx, prefix)
                 }
                 actions::Kind::Server { repeats } => {
+                    if switching(s) {
+                        s.bindings.consumed.insert(identity, true);
+                        return true;
+                    }
                     s.clear_focus_history_walk();
                     s.bindings
                         .consumed
@@ -579,13 +583,31 @@ fn lock_key_reaches_terminal(s: &Workspace, tx: &Tx) -> bool {
         && tx.focused().is_none_or(|key| key == TERMINAL_FOCUS)
 }
 
+/// A local jump can leave either the old tab or the destination host's last
+/// tab focused until the worker confirms the visit. Never send to either or
+/// replay input into an unseen pane. A server action cannot silence typing.
+fn awaiting_terminal(s: &Workspace) -> bool {
+    s.panel.is_none()
+        && s.overlay.is_none()
+        && (s.navigation.pending.as_ref().is_some_and(|p| !p.remote) || s.pending_find.is_some())
+}
+
+fn switching(s: &mut Workspace) -> bool {
+    let waiting = awaiting_terminal(s);
+    if waiting {
+        s.inform("Still switching tabs. Please type that again.");
+    }
+    waiting
+}
+
 /// What a key's press sent to a terminal, kept until its release.
 pub struct Forwarded {
     /// Option composed the press.
     pub composed: bool,
-    /// A lock press: its logical key and the pane it went to, which alone gets its repeats
-    /// and release, under the press's name even if the layout switched mid-hold.
-    pub lock: Option<(Key, (HostId, String))>,
+    /// Repeats and the release belong to the terminal that got the press.
+    pub pane: (HostId, String),
+    /// A lock key keeps its logical name even if the layout switched mid-hold.
+    pub lock: Option<Key>,
 }
 
 /// Send a Caps Lock or Num Lock press or repeat to the focused live terminal, named after
@@ -606,13 +628,14 @@ fn forward_lock_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
         return false;
     };
     if repeat
-        && !s.forwarded.get(&identity).is_some_and(
-            |held| matches!(&held.lock, Some((key, pane)) if *key == ev.key && *pane == target),
-        )
+        && !s
+            .forwarded
+            .get(&identity)
+            .is_some_and(|held| held.lock.as_ref() == Some(&ev.key) && held.pane == target)
     {
         return false;
     }
-    if !lock_key_reaches_terminal(s, tx) {
+    if !lock_key_reaches_terminal(s, tx) || awaiting_terminal(s) {
         return false;
     }
     let action = if repeat {
@@ -631,12 +654,12 @@ fn forward_lock_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
         return false;
     };
     if term.try_send(Command::Key(payload)) && !repeat {
-        let lock = Some((ev.key.clone(), target));
         s.forwarded.insert(
             identity,
             Forwarded {
                 composed: false,
-                lock,
+                pane: target,
+                lock: Some(ev.key.clone()),
             },
         );
     }
@@ -759,13 +782,20 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
         ..Input::from_tx(ev, tx)
     }
     .identity();
+    if switching(s) {
+        consume_key(s, ev, tx);
+        return true;
+    }
+    let Some(pane) = s.focused_key() else {
+        return true;
+    };
     // A repeat reaches the PTY only when its press did: a key held across an automatic
     // copy-mode exit (or popup/dialog close) must never leak repeats to the PTY.
     if repeat
         && !s
             .forwarded
             .get(&identity)
-            .is_some_and(|held| held.lock.is_none())
+            .is_some_and(|held| held.lock.is_none() && held.pane == pane)
     {
         return true;
     }
@@ -793,7 +823,7 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
             s.claim_overlay_terminal();
         }
     }
-    let Some(term) = s.active_terminal_mut() else {
+    let Some(term) = s.terminals.get_mut(&pane) else {
         return true;
     };
     if !term.status().live {
@@ -816,9 +846,10 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
         if accepted {
             s.typed_into_terminal();
         }
-        if !repeat {
+        if accepted && !repeat {
             let held = Forwarded {
                 composed: composes,
+                pane,
                 lock: None,
             };
             s.forwarded.insert(identity, held);
@@ -838,64 +869,27 @@ pub fn on_key_up(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ..Input::from_tx(ev, tx)
     }
     .identity();
-    // A recorded lock hold outranks the logical key: under XKB `grp:caps_toggle`, releasing
-    // Shift first makes a held Caps Lock's release arrive as Group Next on its own physical
-    // key, and it still retires the hold and releases as the lock that was pressed.
-    if lock_key(&ev.key) || s.forwarded.get(&identity).is_some_and(|f| f.lock.is_some()) {
-        return lock_key_up(s, ev, &identity, code, base);
-    }
-    if layout_switch_key(&ev.key) {
-        return false;
-    }
+    let held = s.forwarded.remove(&identity);
     let consumed = s.bindings.consumed.remove(&identity).is_some();
     if s.is_prompt_open() || s.session_inspector_open() {
-        s.forwarded.remove(&identity);
         return true;
     }
-    let Some(Forwarded { composed, .. }) = s.forwarded.remove(&identity) else {
-        return consumed || s.in_copy_mode() || s.panel.is_none();
+    let Some(held) = held else {
+        return consumed || s.in_copy_mode() || s.panel.is_none() && !keyboard_state_key(&ev.key);
     };
-    if let Some(term) = s.active_terminal_mut()
+    // A held lock key keeps the name it was pressed under across a layout change.
+    let key = match held.lock {
+        Some(key) => KeyEvent { key, mods: ev.mods },
+        None if keyboard_state_key(&ev.key) => return true,
+        None => ev.clone(),
+    };
+    if let Some(term) = s.terminals.get_mut(&held.pane)
         && term.status().live
-        && let Some(mut payload) = keys::payload(ev, code, base, Action::Release)
+        && let Some(mut payload) = keys::payload(&key, code, base, Action::Release)
     {
-        if composed {
+        if held.composed {
             keys::option_composed(&mut payload);
         }
-        term.send(Command::Key(payload));
-    }
-    true
-}
-
-/// The release of a lock key, or of a key whose press went out as a lock. It follows its
-/// press (`forward_lock_key`) and nothing else: one physical release retires the hold, goes
-/// to the pane the press went to under the press's name, and a press kept here keeps its
-/// release here. As in `on_key_up`, only a prompt or session inspector opened since keeps a
-/// forwarded press's release; any other popup lets it through, so no program keeps a key
-/// held.
-fn lock_key_up(
-    s: &mut Workspace,
-    ev: &KeyEvent,
-    identity: &super::bindings::Identity,
-    code: Option<Code>,
-    base: Option<char>,
-) -> bool {
-    s.bindings.consumed.remove(identity);
-    let Some(held) = s.forwarded.remove(identity) else {
-        return false;
-    };
-    // Pressed as another key before the layout switched: retired, never released as a lock.
-    let Some((key, pane)) = held.lock else {
-        return true;
-    };
-    if s.is_prompt_open() || s.session_inspector_open() {
-        return true;
-    }
-    let lock = KeyEvent { key, mods: ev.mods };
-    if let Some(term) = s.terminals.get_mut(&pane)
-        && term.status().live
-        && let Some(payload) = keys::payload(&lock, code, base, Action::Release)
-    {
         term.send(Command::Key(payload));
     }
     true
@@ -906,6 +900,12 @@ pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
     if super::recorder::ime(s, ime) || s.panel.is_some() {
         // Text inputs handle their own IME first. A modal's unhandled commit (including
         // composition cancelled by the recorder) must never become terminal paste.
+        return true;
+    }
+    if awaiting_terminal(s) && matches!(ime, Ime::Commit(_) | Ime::Preedit(..)) {
+        if matches!(ime, Ime::Commit(text) if !text.is_empty()) {
+            switching(s);
+        }
         return true;
     }
     if s.overlay.is_none() && s.in_copy_mode() {

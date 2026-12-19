@@ -1947,6 +1947,83 @@ fn ctrl_k_finds_the_terminals_of_the_list_by_state() {
 }
 
 #[test]
+fn terminal_jump_never_retargets_a_held_key_or_types_during_the_jump() {
+    use crate::app::input;
+    use rex_rune::connection::Command;
+    // The worker may acknowledge or reject a jump before a press, while the
+    // key is down or after release. A stale reply never unlocks the old tab.
+    for success in [false, true] {
+        for down in 0..=2 {
+            for up in down..=2 {
+                let (mut ws, _rx, _) = by_state();
+                let (sender, sent) = flume::unbounded();
+                for block in ["s-0-0", "s-1-0"] {
+                    live_terminal(&mut ws, block, &sender);
+                }
+                let mut tx = rune::Tx::default();
+                let key = KeyEvent {
+                    key: Key::Text("x".into()),
+                    mods: Mods::default(),
+                };
+                let mut held = None;
+                for phase in 0..=2 {
+                    if phase == 1 {
+                        ws.select_window(0, "s".into(), window_id("s", 1), &mut tx);
+                        let id = ws.navigation.pending.as_ref().unwrap().id;
+                        ws.hosts[0].model.navigation_result = Some((id + 1, true));
+                        ws.observe_navigation();
+                    } else if phase == 2 {
+                        let id = ws.navigation.pending.as_ref().unwrap().id;
+                        let model = &mut ws.hosts[0].model;
+                        if success {
+                            model.views.get_mut("s").unwrap().active_window_id =
+                                Some(window_id("s", 1));
+                        }
+                        model.navigation_result = Some((id, success));
+                        ws.observe_navigation();
+                    }
+                    let target = match phase {
+                        1 => None,
+                        2 if success => Some("s-1-0"),
+                        _ => Some("s-0-0"),
+                    };
+                    let mut expected = Vec::new();
+                    if down == phase {
+                        input::on_key(&mut ws, &key, &mut tx);
+                        held = target;
+                        expected.extend(held.map(|b| (b, "press")));
+                    }
+                    input::on_ime(&mut ws, &rune::Ime::Commit("ü".into()), &mut tx);
+                    expected.extend(target.map(|b| (b, "paste")));
+                    if up == phase {
+                        input::on_key_up(&mut ws, &key, &mut tx);
+                        expected.extend(held.map(|b| (b, "release")));
+                    }
+                    let commands = sent.try_iter().collect::<Vec<_>>();
+                    let actual = commands
+                        .iter()
+                        .filter_map(|c| match c {
+                            HostCommand::Terminal {
+                                block,
+                                command: Command::Key(key),
+                                ..
+                            } => Some((block.as_str(), key["action"].as_str().unwrap())),
+                            HostCommand::Terminal {
+                                block,
+                                command: Command::Paste(_),
+                                ..
+                            } => Some((block.as_str(), "paste")),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(actual, expected, "{success} {down} {up} {phase}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn the_find_field_keeps_the_keyboards_terminal_when_a_hold_ends() {
     let (mut ws, _rx, _base) = by_state();
     ws.find_terminals();
