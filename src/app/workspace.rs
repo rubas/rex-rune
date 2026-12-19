@@ -147,7 +147,9 @@ pub struct Workspace {
     pub pending_pin: Option<super::pinned_tabs::PendingPin>,
     /// A server can finish a launch after the person dismisses the browser.
     pub project_launch: Option<super::projects::Launch>,
-    pub(super) project_drafts: Vec<super::projects::Draft>,
+    pub(super) project_cache: std::cell::RefCell<super::projects::ProjectCache>,
+    pub(super) project_history: rex_rune::settings::project_history::History,
+    pub(super) background_projects: Vec<super::projects::Pending>,
     pub focus_history: super::focus_history::State,
     /// The last key in the main view or edit of a terminal's search field, shortcuts and
     /// other keys that never reach a terminal included. `rex.ui` prompts wait for a pause
@@ -495,7 +497,9 @@ impl Workspace {
             pending_find: None,
             pending_pin: None,
             project_launch: None,
-            project_drafts: Vec::new(),
+            project_cache: Default::default(),
+            project_history: Default::default(),
+            background_projects: Vec::new(),
             focus_history: Default::default(),
             last_keypress: None,
             last_terminal_input: None,
@@ -603,6 +607,10 @@ impl Workspace {
         // tab for.
         this.last_tab.4 = super::window_controls::widths(&this);
         this.init_updates();
+        match rex_rune::settings::project_history::History::load(&this.settings_path) {
+            Ok(history) => this.project_history = history,
+            Err(e) => this.notify(format!("Couldn’t read project history: {e}")),
+        }
         if let Some(error) = theme_error {
             this.notify(format!("{error:#}; following the server's colours"));
         }
@@ -747,7 +755,6 @@ impl Workspace {
         self.activity_epochs.remove(&id);
         self.shared_hosts.last_reconciled.remove(&id);
         self.shared_hosts.last_host_id.remove(&id);
-        self.project_drafts.retain(|d| d.host != id);
         self.forget_host_prompts(id);
     }
 
@@ -3395,6 +3402,7 @@ impl Workspace {
     }
 
     pub(super) fn take_panel(&mut self) -> Option<Panel> {
+        self.leave_projects();
         let panel = self.panel.take();
         // Rune can no longer deliver DragEnd to a row once its popover unmounts.
         if matches!(panel.as_ref().map(|p| &p.kind), Some(PanelKind::Downloads)) {

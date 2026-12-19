@@ -564,6 +564,7 @@ pub fn run(
                 .borderless(platform::chrome::OWN_FRAME)
                 .min_size((640., 480.)),
         )
+        .on_quit(|s, _| s.save_project_draft())
         .on_modifiers(terminal_list::modifiers)
         .on_ime(input::on_ime)
         .srgb_blend(true);

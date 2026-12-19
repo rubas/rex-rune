@@ -27,7 +27,7 @@ fn projects() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
         }));
     }
     for (h, block, name, repo, branch) in [
-        (0, "s-0-0", "Keyboard shortcuts", "team/editor", "next-tab"),
+        (0, "s-0-0", "Live preview", "team/editor", "live-preview"),
         (
             1,
             "s-1-0",
@@ -96,8 +96,7 @@ fn click_server(rt: &mut Runtime<Workspace>, index: usize) {
     settle(rt);
 }
 
-#[test]
-fn a_sidebar_icon_limits_projects_and_agents_to_one_server() {
+fn scoped_projects() -> (Runtime<Workspace>, Vec<flume::Receiver<HostCommand>>) {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (1024., 700.));
     settle(&mut rt);
@@ -119,23 +118,57 @@ fn a_sidebar_icon_limits_projects_and_agents_to_one_server() {
     settle(&mut rt);
     assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
     assert_eq!(keys(&rt, "agent:").len(), 1);
-    // Switch back from a project found only on the second server.
-    let switch = |rt: &mut Runtime<Workspace>, index: usize| {
-        click(rt, "project-host");
-        let id = rt.state.hosts[index].id;
-        click(rt, &format!("project-server:{}", id.0));
-        settle(rt);
-    };
-    switch(&mut rt, 1);
+    (rt, rx)
+}
+
+fn switch_server(rt: &mut Runtime<Workspace>, index: usize) {
+    click(rt, "project-host");
+    let id = rt.state.hosts[index].id;
+    click(rt, &format!("project-server:{}", id.0));
+    settle(rt);
+}
+
+#[test]
+fn typing_after_a_server_cycle_pins_the_new_project() {
+    let (mut rt, _rx) = scoped_projects();
+    switch_server(&mut rt, 1);
     click(&mut rt, "project:team/search");
-    switch(&mut rt, 0);
+    click(&mut rt, "project-task");
+    rt.key(KeyEvent {
+        key: Key::Text("s".into()),
+        mods: Mods {
+            alt: !rex_rune::keymap::command_key(),
+            ctrl: rex_rune::keymap::command_key(),
+            ..Default::default()
+        },
+    });
+    settle(&mut rt);
+    assert_eq!(keys(&rt, "agent:").len(), 1);
+    // Cycling the server kept focus. No new focus event pins this draft.
+    rt.ime(rune::Ime::Commit("Keep this".into()));
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.as_ref().unwrap().inputs[1].text, "Keep this");
+    rt.update(|s, tx| {
+        s.hosts[0].model.connected = false;
+        s.poll_projects(tx);
+    });
+    assert_eq!(rt.state.panel.as_ref().unwrap().inputs[1].text, "Keep this");
+}
+
+#[test]
+fn a_sidebar_icon_limits_projects_and_agents_to_one_server() {
+    let (mut rt, rx) = scoped_projects();
+    // Switch back from a project found only on the second server.
+    switch_server(&mut rt, 1);
+    click(&mut rt, "project:team/search");
+    switch_server(&mut rt, 0);
     assert_eq!(keys(&rt, "agent:").len(), 1);
 
-    switch(&mut rt, 1);
+    switch_server(&mut rt, 1);
     click(&mut rt, "project:team/search");
     click(&mut rt, "project-task");
     rt.ime(rune::Ime::Commit("Refresh the index".into()));
-    switch(&mut rt, 0);
+    switch_server(&mut rt, 0);
     assert_eq!(
         element_text(&rt, "project-empty"),
         ["Choose a project on this server"]
@@ -275,7 +308,7 @@ fn pasting_in_project_search_and_task_waits_for_enter() {
         paste(&mut rt, "\nReview  'café'\r\nand the\nsearch index\r\n");
         assert_eq!(
             rt.state.panel.as_ref().unwrap().inputs[1].text,
-            "Review  'café' and the search index"
+            "\nReview  'café'\nand the\nsearch index\n"
         );
         assert!(rt.state.project_launch.is_none());
     }
@@ -576,16 +609,47 @@ fn project_browser_draw() {
     };
     let _families = rune::text::with_families("Inter", "IBM Plex Mono");
     for (size, light) in [((1120., 720.), false), ((640., 480.), true)] {
-        let (mut ws, rx) = projects();
+        let (mut ws, mut rx) = projects();
+        let mut extra = workspace_hosts(4);
+        ws.settings.hosts.extend(extra.settings.hosts.drain(2..));
+        ws.hosts.extend(extra.hosts.drain(2..));
+        for i in 2..4 {
+            ws.hosts[i].model.connected = true;
+            ws.hosts[i].model.keymap = ws.hosts[0].model.keymap.clone();
+            rx.push(capture_host(&mut ws, i));
+        }
+        for (host, (label, icon)) in ws.settings.hosts.iter_mut().zip([
+            ("laptop", "laptop"),
+            ("build-server", "server"),
+            ("desktop", "monitor"),
+            ("cloud", "cloud"),
+        ]) {
+            host.label = label.into();
+            host.icon = Some(icon.into());
+        }
         if light {
             ws.chrome.palette = crate::app::theme::palette_of(
                 &rex_rune::chrome_theme::ChromeTheme::from_id("catppuccin_latte"),
+            );
+        }
+        for path in ["studio/docs", "team/search"] {
+            ws.project_history.remember(
+                std::time::SystemTime::now(),
+                &rex_rune::settings::project_history::Choice {
+                    target: Target::Project(path.into()),
+                    endpoint: ws.settings.hosts[1].endpoint.clone(),
+                    agent: Agent::Claude,
+                },
             );
         }
         ws.viewport = [size.0, size.1];
         let mut rt = studio(ws, size, Env::new(!light, 1.), true);
         ready(&mut rt, &rx);
         camera.snap(&mut rt, if light { "projects-small" } else { "projects" });
+        press(&mut rt, Key::Tab);
+        rt.ime(rune::Ime::Commit("Keep the preview open while I edit. Refresh it when I save and show the latest changes without losing my place.".into()));
+        settle(&mut rt);
+        camera.snap(&mut rt, if light { "writing-small" } else { "writing" });
         click(&mut rt, "project-host");
         settle(&mut rt);
         camera.snap(&mut rt, if light { "servers-small" } else { "servers" });
@@ -652,7 +716,11 @@ fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_f
         press(&mut rt, Key::Escape);
         assert!(rt.state.panel.is_none());
         click_server(&mut rt, 1);
-        assert!(rt.state.panel.is_none(), "a launch is still in progress");
+        assert!(has(&rt, "project-task"), "can already start another task");
+        self::reply(&rx[1]);
+        rt.update(|s, tx| {
+            s.poll_projects(tx);
+        });
         let outcome = if success {
             Ok(projects::Opened {
                 session_id: "new".into(),
@@ -666,6 +734,8 @@ fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_f
         rt.update(|s, tx| {
             assert!(s.poll_projects(tx));
         });
+        assert!(rt.state.panel.as_ref().unwrap().inputs[1].text.is_empty());
+        press(&mut rt, Key::Escape);
         assert_eq!(rt.state.active, 0);
         let message = if success {
             "Check the lock"
@@ -796,5 +866,384 @@ fn starting_an_agent_hands_the_keyboard_only_to_its_live_terminal() {
             assert_eq!(sent_keys(&started).len(), 1);
             assert!(sent_keys(&previous).is_empty());
         }
+    }
+}
+
+#[test]
+fn project_shortcuts_keep_the_field_and_launch_only_on_enter() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    ready(&mut rt, &rx);
+    let cycle = |rt: &mut Runtime<Workspace>, key: &str, shift| {
+        let field = focused(rt);
+        rt.key(KeyEvent {
+            key: Key::Text(key.into()),
+            mods: Mods {
+                alt: !rex_rune::keymap::command_key(),
+                ctrl: rex_rune::keymap::command_key(),
+                shift,
+                ..Default::default()
+            },
+        });
+        settle(rt);
+        assert_eq!(focused(rt), field);
+        assert!(rt.state.project_launch.is_none());
+    };
+    rt.ime(rune::Ime::Commit("team/search".into()));
+    cycle(&mut rt, "s", false);
+    assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
+    cycle(&mut rt, "A", true);
+    assert_eq!(element_text(&rt, "project-tool"), ["Antigravity"]);
+    press(&mut rt, Key::Tab);
+    rt.ime(rune::Ime::Commit("Check ".into()));
+    cycle(&mut rt, "a", false);
+    cycle(&mut rt, "a", false);
+    cycle(&mut rt, "S", true);
+    rt.ime(rune::Ime::Commit("index".into()));
+    press(&mut rt, Key::Enter);
+    let Request::Start {
+        target,
+        agent,
+        task,
+        ..
+    } = request(&rx[1])
+    else {
+        panic!()
+    };
+    assert_eq!(target, Target::Project("team/search".into()));
+    assert_eq!(agent, Agent::Claude);
+    assert_eq!(task, "Check index");
+    assert!(
+        rx.iter()
+            .flat_map(|r| r.try_iter())
+            .all(|cmd| !matches!(cmd, HostCommand::Project { .. }))
+    );
+}
+
+#[test]
+fn tab_and_enter_choose_a_server_and_an_agent_before_starting() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (1024., 700.));
+    ready(&mut rt, &rx);
+    press(&mut rt, Key::Tab);
+    rt.ime(rune::Ime::Commit("Keep the draft".into()));
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Up);
+    press(&mut rt, Key::Enter);
+    assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
+    assert_eq!(keys(&rt, "agent:").len(), 2);
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Down);
+    assert!(focused(&rt).unwrap().ends_with("project-agent:Claude Code"));
+    assert_eq!(element_text(&rt, "project-tool"), ["Codex"]);
+    press(&mut rt, Key::Enter);
+    assert_eq!(element_text(&rt, "project-tool"), ["Claude Code"]);
+    assert!(
+        focused(&rt).unwrap().contains("project-task"),
+        "{:?}",
+        focused(&rt)
+    );
+    assert!(rt.state.project_launch.is_none());
+    press(&mut rt, Key::Enter);
+    let Request::Start { agent, task, .. } = request(&rx[0]) else {
+        panic!()
+    };
+    assert_eq!(agent, Agent::Claude);
+    assert_eq!(task, "Keep the draft");
+}
+
+#[test]
+fn dismissing_the_server_menu_keeps_a_multiline_draft() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (640., 480.));
+    ready(&mut rt, &rx);
+    press(&mut rt, Key::Tab);
+    rt.ime(rune::Ime::Commit("Check the preview.".into()));
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    rt.ime(rune::Ime::Commit("Keep the layout.".into()));
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Up);
+    press(&mut rt, Key::Escape);
+    assert!(focused(&rt).unwrap().ends_with("/project-host"));
+    assert_eq!(element_text(&rt, "project-host"), ["build-server"]);
+    assert!(!has(&rt, "project-options"));
+    click(&mut rt, "project-tool");
+    click(&mut rt, "project-task");
+    assert!(!has(&rt, "project-options"));
+    press(&mut rt, Key::Enter);
+    let Request::Start { task, .. } = request(&rx[1]) else {
+        panic!()
+    };
+    assert_eq!(task, "Check the preview.\nKeep the layout.");
+}
+
+#[test]
+fn a_live_title_change_updates_filtered_results() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    ready(&mut rt, &rx);
+    rt.ime(rune::Ime::Commit("Cart totals".into()));
+    settle(&mut rt);
+    assert!(keys(&rt, "project:").is_empty());
+    rt.update(|s, tx| {
+        report(s, 0, "s-0-0", title("Cart totals"));
+        s.poll_projects(tx);
+    });
+    settle(&mut rt);
+    assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
+    press(&mut rt, Key::Enter);
+    assert!(
+        matches!(request(&rx[1]), Request::Start { target: Target::Project(path), .. } if path == "team/editor")
+    );
+}
+
+#[test]
+fn unavailable_projects_do_not_count_towards_recent_rows() {
+    let (mut ws, rx) = projects();
+    for path in [
+        "team/workspace",
+        "missing/a",
+        "missing/b",
+        "missing/c",
+        "missing/d",
+        "missing/e",
+    ] {
+        ws.project_history.remember(
+            std::time::SystemTime::now(),
+            &rex_rune::settings::project_history::Choice {
+                target: Target::Project(path.into()),
+                endpoint: ws.settings.hosts[1].endpoint.clone(),
+                agent: Agent::Codex,
+            },
+        );
+    }
+    let mut rt = runtime_at(ws, (900., 640.));
+    ready(&mut rt, &rx);
+    assert_eq!(keys(&rt, "project:")[2], "project:team/workspace");
+}
+
+fn start_another(rt: &mut Runtime<Workspace>) {
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(1. / 60.);
+}
+
+#[test]
+fn start_another_accepts_the_next_task_before_the_first_reply() {
+    for failed_first in [true, false] {
+        let (ws, rx) = projects();
+        let mut rt = runtime_at(ws, (900., 640.));
+        ready(&mut rt, &rx);
+        press(&mut rt, Key::Tab);
+        rt.ime(rune::Ime::Commit("First".into()));
+        start_another(&mut rt);
+        let Request::Start {
+            reply: first, task, ..
+        } = request(&rx[1])
+        else {
+            panic!()
+        };
+        assert_eq!(task, "First");
+        assert!(rt.state.panel.as_ref().unwrap().inputs[1].text.is_empty());
+        assert!(focused(&rt).unwrap().contains("project-task"));
+        rt.ime(rune::Ime::Commit("Second".into()));
+        start_another(&mut rt);
+        let Request::Start {
+            reply: second,
+            task,
+            ..
+        } = request(&rx[1])
+        else {
+            panic!()
+        };
+        assert_eq!(task, "Second");
+        rt.ime(rune::Ime::Commit("Third".into()));
+        for fail in [failed_first, !failed_first] {
+            if fail {
+                first.send(Err("Fetch failed".into())).unwrap();
+            } else {
+                second
+                    .send(Ok(projects::Opened {
+                        session_id: "s".into(),
+                        window_id: "w".into(),
+                        warning: None,
+                    }))
+                    .unwrap();
+            }
+            rt.update(|s, tx| {
+                assert!(s.poll_projects(tx));
+            });
+            settle(&mut rt);
+            assert_eq!(rt.state.panel.as_ref().unwrap().inputs[1].text, "Third");
+            assert!(rt.state.navigation.pending.is_none());
+            assert_eq!(rt.state.active, 0);
+        }
+        assert!(
+            rt.state
+                .notices
+                .iter()
+                .any(|n| n.text.contains("Fetch failed"))
+        );
+        rt.update(|s, _| s.edit_input(1).text.clear());
+        press(&mut rt, Key::Escape);
+        rt.update(|s, _| s.open_projects());
+        assert_eq!(rt.state.panel.as_ref().unwrap().inputs[1].text, "First");
+    }
+}
+
+#[test]
+fn project_drafts_survive_switches_and_restart_without_crossing_servers() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    ready(&mut rt, &rx);
+    click(&mut rt, "project:team/search");
+    click(&mut rt, "project-tool");
+    click(&mut rt, "project-agent:Claude Code");
+    rt.ime(rune::Ime::Commit("Use @src/app\nKeep the path".into()));
+    click(&mut rt, "project:team/editor");
+    assert!(rt.state.panel.as_ref().unwrap().inputs[1].text.is_empty());
+    click(&mut rt, "project:team/search");
+    assert_eq!(
+        rt.state.panel.as_ref().unwrap().inputs[1].text,
+        "Use @src/app\nKeep the path"
+    );
+    press(&mut rt, Key::Escape);
+    click_server(&mut rt, 0);
+    click(&mut rt, "project:team/search");
+    assert!(rt.state.panel.as_ref().unwrap().inputs[1].text.is_empty());
+    press(&mut rt, Key::Escape);
+    rt.state.save();
+    let mut ws = relaunch(&rt.state);
+    ws.open_projects();
+    let panel = ws.panel.as_ref().unwrap();
+    assert_eq!(panel.inputs[1].text, "Use @src/app\nKeep the path");
+}
+
+#[test]
+fn successful_launch_remembers_the_exact_project_server_and_agent() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    ready(&mut rt, &rx);
+    click(&mut rt, "project:team/tools");
+    click(&mut rt, "project-host");
+    let host = rt.state.hosts[0].id.0;
+    click(&mut rt, &format!("project-server:{}", host));
+    click(&mut rt, "project-tool");
+    click(&mut rt, "project-agent:Claude Code");
+    start_another(&mut rt);
+    let Request::Start { reply, .. } = request(&rx[0]) else {
+        panic!()
+    };
+    reply
+        .send(Ok(projects::Opened {
+            session_id: "s".into(),
+            window_id: "w".into(),
+            warning: None,
+        }))
+        .unwrap();
+    rt.update(|s, tx| {
+        s.poll_projects(tx);
+    });
+    press(&mut rt, Key::Escape);
+    rt.update(|s, _| s.open_projects());
+    settle(&mut rt);
+    assert_eq!(keys(&rt, "project:")[2], "project:team/tools");
+    click(&mut rt, "project:team/tools");
+    assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
+    assert_eq!(element_text(&rt, "project-tool"), ["Claude Code"]);
+    click(&mut rt, "project:studio/tools");
+    assert_eq!(element_text(&rt, "project-host"), ["build-server"]);
+    assert_eq!(element_text(&rt, "project-tool"), ["Codex"]);
+}
+
+#[test]
+fn a_task_typed_before_the_first_catalog_survives_both_replies() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    settle(&mut rt);
+    rt.update(|s, _| s.open_projects());
+    settle(&mut rt);
+    press(&mut rt, Key::Tab);
+    assert!(
+        focused(&rt).unwrap().contains("project-task"),
+        "{:?}",
+        focused(&rt)
+    );
+    rt.ime(rune::Ime::Commit("Open @src/project.rs".into()));
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state.panel.as_ref().unwrap().inputs[1].text,
+        "Open @src/project.rs"
+    );
+    for r in &rx {
+        reply(r);
+        rt.update(|s, tx| {
+            s.poll_projects(tx);
+        });
+        settle(&mut rt);
+        assert!(
+            focused(&rt).unwrap().contains("project-task"),
+            "{:?}",
+            focused(&rt)
+        );
+        assert_eq!(
+            rt.state.panel.as_ref().unwrap().inputs[1].text,
+            "Open @src/project.rs"
+        );
+    }
+    press(&mut rt, Key::Enter);
+    let Request::Start { task, .. } = request(&rx[1]) else {
+        panic!()
+    };
+    assert_eq!(task, "Open @src/project.rs");
+}
+
+#[test]
+fn a_slow_reply_cannot_undo_a_later_choice() {
+    for first in [0, 1] {
+        let (ws, rx) = projects();
+        let mut rt = runtime_at(ws, (900., 640.));
+        ready(&mut rt, &rx);
+        press(&mut rt, Key::Tab);
+        start_another(&mut rt);
+        click(&mut rt, "project-host");
+        let host = rt.state.hosts[0].id.0;
+        click(&mut rt, &format!("project-server:{host}"));
+        click(&mut rt, "project-tool");
+        click(&mut rt, "project-agent:Claude Code");
+        start_another(&mut rt);
+        for i in [first, 1 - first] {
+            let Request::Start { reply, .. } = request(&rx[i]) else {
+                panic!()
+            };
+            reply
+                .send(Ok(projects::Opened {
+                    session_id: "s".into(),
+                    window_id: "w".into(),
+                    warning: None,
+                }))
+                .unwrap();
+            rt.update(|s, tx| {
+                s.poll_projects(tx);
+            });
+        }
+        press(&mut rt, Key::Escape);
+        rt.update(|s, _| s.open_projects());
+        settle(&mut rt);
+        assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
+        assert_eq!(element_text(&rt, "project-tool"), ["Claude Code"]);
     }
 }

@@ -399,6 +399,10 @@ searches all connected servers that offer the `project_agent` action.
 Search by project, branch or agent title. Press Enter to open a fresh
 agent in the selected project, even if another agent is already there. You can
 give it a task once it opens or press Tab to add one before you start.
+In the task field, Shift Enter adds a line. Ctrl Enter (Cmd Enter on macOS)
+starts the agent in the background and leaves the field ready for another task.
+Tab moves from the task to the server and agent menus. Press Enter to open a
+menu, move with the arrow keys and press Enter to choose.
 To resume an existing agent, click its title or press Shift Tab from search,
 choose the agent with the arrow keys and press Enter.
 
@@ -413,9 +417,15 @@ New agents start in the server's work directory without creating a checkout
 or branch. You can resume them from the same list.
 
 Set `project_host` in `workspace.json` to a saved host label to choose the
-default for new agents. When unset, it follows the active host. A server
-choice in the browser lasts for that launch. Unavailable servers never send a
-task elsewhere. The pin beside the project name saves its full `owner/repo`
+default for new projects. When unset, it follows the active host. Each project
+remembers the server and agent from its last successful launch. Opening the
+chooser from a server icon keeps that server selected. If a server is
+unavailable, the task waits for you to choose another one.
+
+The chooser saves unfinished tasks when you change projects, close it or quit.
+Draft text and launch choices stay in `workspace.json.projects/history.json`
+beside your settings. The five most recent unpinned projects appear below
+your pins. The pin beside the project name saves its full `owner/repo`
 in `pinned_projects`, shared across hosts. Set each host's `session_directory`
 to the parent of the owner folders so the browser can match existing tabs by path.
 
