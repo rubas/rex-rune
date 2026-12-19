@@ -666,6 +666,8 @@ pub struct HostModel {
     pub local_tabs: HashMap<String, LocalTab>,
     /// Completion of the latest client navigation request (id, success), not a notice.
     pub navigation_result: Option<(u64, bool)>,
+    /// Last focus change the UI asked to see through to its refreshed view.
+    pub focus_settled: u64,
     /// Completion of the latest `focus_history.reverse` request on this connection epoch.
     pub focus_history_result: Option<FocusHistoryResult>,
     /// Completed on-demand read-only session view fetches, drained once by the UI.
@@ -1262,6 +1264,8 @@ pub enum HostCommand {
         session: String,
         window: Option<String>,
     },
+    /// A local marker behind competing focus requests. No server call.
+    FocusSettled(u64),
     /// The sessions whose views to load in the background, for listing their tabs; empty
     /// stops loading.
     PrefetchViews(HashSet<String>),
@@ -4281,6 +4285,7 @@ async fn run_host(
                     preferred = Some(id);
                 }
                 HostCommand::Navigate { id, .. } => reject_navigation(shared, id),
+                HostCommand::FocusSettled(_) => {}
                 HostCommand::Visibility(visible) => shared.update(|m| store_visibility(m, selected_visibility(visible))),
                 HostCommand::VisibleWindows(visible) => shared.update(|m| store_visibility(m, visible)),
                 HostCommand::OverlayWindow(target) => shared.update(|m| m.overlay_window = target),
@@ -4975,6 +4980,10 @@ async fn handle_command(
             if shared.model.lock().expect("host model").connection_epoch == epoch {
                 perform::reply(control, &call_id, &outcome).await?;
             }
+        }
+        HostCommand::FocusSettled(id) => {
+            shared.update(|m| m.focus_settled = id);
+            return Ok(CommandEffect::None);
         }
         // Declared to every block it is due for right after this command.
         HostCommand::Theme(new) => *theme = new,

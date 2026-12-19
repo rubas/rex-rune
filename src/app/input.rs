@@ -568,7 +568,7 @@ fn in_exclusive_mode(s: &Workspace) -> bool {
 
 /// Whether a lock key may reach the focused terminal now: only from the bare main view, so
 /// it ends, cancels or blurs nothing. A recorder, popup, drag, unnamed chord, pending
-/// sequence, exclusive mode, copy mode or focused field (the find bar) keeps it here.
+/// sequence, tab or pane switch, exclusive mode, copy mode or focused field keeps it here.
 fn lock_key_reaches_terminal(s: &Workspace, tx: &Tx) -> bool {
     s.recording().is_none()
         && s.panel.is_none()

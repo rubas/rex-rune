@@ -67,9 +67,19 @@ pub struct PendingFind {
     tab: NoteTarget,
     block: String,
     needle: Option<String>,
-    /// The pane was asked to take focus in its tab.
-    focus_asked: bool,
+    focus: Focus,
     deadline: Instant,
+}
+
+enum Focus {
+    Arriving,
+    Requested,
+    /// A later pane choice won. Wait for both replies, even if the requested
+    /// pane still looks focused or both views arrive in one UI update.
+    Replaced {
+        id: u64,
+        epoch: u64,
+    },
 }
 
 impl PendingFind {
@@ -79,14 +89,17 @@ impl PendingFind {
             tab,
             block,
             needle,
-            focus_asked: false,
+            focus: Focus::Arriving,
             deadline: Instant::now() + FIND_WAIT,
         }
     }
 
     /// It already asked `block` of `tab` to take the focus, and opens no find bar.
     pub fn asked_focus(&self, tab: &NoteTarget, block: &str) -> bool {
-        self.focus_asked && self.needle.is_none() && &self.tab == tab && self.block == block
+        matches!(self.focus, Focus::Requested)
+            && self.needle.is_none()
+            && &self.tab == tab
+            && self.block == block
     }
 }
 
@@ -294,6 +307,26 @@ impl Workspace {
         ));
     }
 
+    /// A click, hover or shortcut takes precedence over an automatic focus.
+    /// While its request is in flight, even clicking the pane that still looks
+    /// focused must send a correction. The worker handles both in order.
+    pub(super) fn pane_choice_sent(&mut self) {
+        let Some(pending) = &mut self.pending_find else {
+            return;
+        };
+        let host = &self.hosts[self.active];
+        if matches!(pending.focus, Focus::Arriving) || host.id != pending.tab.host {
+            self.pending_find = None;
+            return;
+        }
+        let id = self.navigation.next_id();
+        pending.focus = Focus::Replaced {
+            id,
+            epoch: host.model.connection_epoch,
+        };
+        self.send(self.active, HostCommand::FocusSettled(id));
+    }
+
     /// Focus the pane a matching line or Next waiting agent asked for once its terminal is on
     /// screen, and for a matching line open its find bar on the search, at the newest match. A
     /// move elsewhere first, or the deadline, drops it.
@@ -316,6 +349,13 @@ impl Workspace {
         if !arrived {
             return false;
         }
+        if let Focus::Replaced { id, epoch } = pending.focus {
+            let model = self.model();
+            if !model.connected || model.connection_epoch != epoch || model.focus_settled == id {
+                self.pending_find = None;
+            }
+            return false;
+        }
         let (host, block) = (tab.host, pending.block.clone());
         if self.model().focused() != Some(block.as_str()) {
             // The pane may have closed while its tab was opening, or before
@@ -328,11 +368,14 @@ impl Workspace {
                 self.pending_find = None;
                 return false;
             }
-            if !pending.focus_asked {
+            if matches!(pending.focus, Focus::Arriving) {
+                // This is the automatic request itself, not a later pane choice.
+                let find = self.pending_find.take();
                 self.request("session.focus_block", json!({"block_id": block}));
-                if let Some(pending) = &mut self.pending_find {
-                    pending.focus_asked = true;
-                }
+                self.pending_find = find.map(|find| PendingFind {
+                    focus: Focus::Requested,
+                    ..find
+                });
             }
             return false;
         }

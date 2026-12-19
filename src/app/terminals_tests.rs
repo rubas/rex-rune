@@ -3490,10 +3490,12 @@ fn enter_on_a_matching_line_opens_its_terminal_and_its_find_bar_on_the_search() 
 #[test]
 fn a_closed_pane_or_a_click_ends_a_pending_find_without_blocking_typing() {
     use crate::app::{notify::NoteTarget, terminal_search::PendingFind};
-    for click_instead in [false, true] {
+    for (click_instead, coalesced) in [(false, false), (true, false), (true, true)] {
         let (mut ws, rx) = tabbed_workspace("split");
         let (sender, sent) = flume::unbounded();
         live_terminal(&mut ws, "block:b", &sender);
+        let (other, wrong) = flume::unbounded();
+        live_terminal(&mut ws, "block:c", &other);
         let tab = NoteTarget {
             host: ws.hosts[0].id,
             session: "s".into(),
@@ -3502,9 +3504,38 @@ fn a_closed_pane_or_a_click_ends_a_pending_find_without_blocking_typing() {
         ws.pending_find = Some(PendingFind::new(tab, "block:c".into(), None));
         let mut rt = polled_runtime(ws);
         settle(&mut rt);
-        assert_eq!(focus_requests(&[rx]), [json!("block:c")]);
+        assert_eq!(
+            focus_requests(std::slice::from_ref(&rx)),
+            [json!("block:c")]
+        );
         if click_instead {
             click(&mut rt, "grid:block:b");
+            assert_eq!(
+                focus_requests(std::slice::from_ref(&sent)),
+                [json!("block:b")]
+            );
+            let id = rx
+                .try_iter()
+                .find_map(|cmd| match cmd {
+                    HostCommand::FocusSettled(id) => Some(id),
+                    _ => None,
+                })
+                .unwrap();
+            if !coalesced {
+                rt.update(|s, _| {
+                    s.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+                        Some("block:c".into());
+                });
+                settle(&mut rt);
+                press(&mut rt, Key::Text("z".into()));
+                assert!(sent_keys(&wrong).is_empty());
+            }
+            rt.update(|s, _| {
+                let model = &mut s.hosts[0].model;
+                model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+                    Some("block:b".into());
+                model.focus_settled = id;
+            });
         } else {
             rt.update(|s, _| {
                 let layer = &mut s.hosts[0].model.views.get_mut("s").unwrap().windows[1].layers[0];

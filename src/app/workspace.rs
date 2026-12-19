@@ -1932,6 +1932,9 @@ impl Workspace {
                 payload,
             },
         );
+        if method.starts_with("session.focus") && self.remote_dispatch.is_none() {
+            self.pane_choice_sent();
+        }
     }
 
     /// The shell new terminals on `host` start, if the user chose one.
