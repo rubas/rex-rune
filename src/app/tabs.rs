@@ -351,7 +351,7 @@ impl Workspace {
         self.tab_window(target).is_some_and(|w| !default_title(w))
     }
 
-    fn session_label(&self, host: usize, session: &str) -> String {
+    pub(super) fn session_label(&self, host: usize, session: &str) -> String {
         let model = &self.hosts[host].model;
         model
             .sessions
@@ -754,11 +754,10 @@ impl Workspace {
                 self.unsnooze_tab(&target);
                 tx.instant();
             }
-            TabAction::Pin if self.by_state() => {
+            TabAction::Pin => {
                 self.toggle_pin_in_rail(&target);
                 self.relist();
             }
-            TabAction::Pin => self.toggle_pin(&target),
             TabAction::MoveLeft | TabAction::MoveRight => {
                 let before = match action {
                     TabAction::MoveLeft => place.checked_sub(1),

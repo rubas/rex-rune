@@ -32,6 +32,7 @@ pub(super) const INSET: f32 = 7.;
 struct TaskLayout<'a> {
     topic: Option<&'a str>,
     height: f32,
+    padding: f32,
     delegate: bool,
     pinned: bool,
     now: Instant,
@@ -61,18 +62,19 @@ impl<'a> TaskLayout<'a> {
             .map(str::trim)
             .find(|v| !v.is_empty() && *v != t.name)
         };
-        let height = if delegate {
-            ROW
+        let (height, padding) = if delegate {
+            (ROW, 0.)
         } else if t.wake.is_some() {
-            54.
+            (54., 5.)
         } else if topic.is_some() {
-            78.
+            (78., 9.)
         } else {
-            38.
+            (38., 8.)
         };
         Self {
             topic,
             height,
+            padding,
             delegate,
             pinned: section == Group::Pinned,
             now,
@@ -81,11 +83,14 @@ impl<'a> TaskLayout<'a> {
     }
 }
 
-fn mark(s: &Workspace, t: &Terminal, id: &str) -> El {
-    let key = t.facts.repo.as_ref().map_or_else(
-        || project_icons::project_key(t.folder.as_deref(), &t.session, &t.name),
-        Clone::clone,
-    );
+fn mark(s: &Workspace, host: usize, t: &Terminal, id: &str) -> El {
+    let key = t.facts.repo.clone().unwrap_or_else(|| {
+        project_icons::project_key(
+            t.folder.as_deref(),
+            &s.session_label(host, &t.session),
+            &t.name,
+        )
+    });
     project_icons::editable_mark(s, &key, MARK).key(format!("terminal-project:{id}"))
 }
 
@@ -165,8 +170,59 @@ pub struct Drawn {
     pub current: Option<(String, String)>,
 }
 
+fn missing_pins(s: &Workspace) -> Vec<El> {
+    // A closed or removed tab still has a saved pin (and can return via
+    // Undo close). Keep a way to free its slot without touching the server.
+    s.settings
+        .pinned_tabs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, pin)| {
+            let (title, status, _) = s.pin_presentation(pin);
+            let status = status?;
+            let pin = pin.clone();
+            Some(
+                row()
+                    .h(ROW)
+                    .px(EDGE)
+                    .center_y()
+                    .gap(6.)
+                    .help(format!("{title} · {status}"))
+                    .child(
+                        text(title)
+                            .font(ui(12.))
+                            .color(rgb(list_inks().muted))
+                            .grow(1.)
+                            .min_w(0.)
+                            .shrink()
+                            .truncate(),
+                    )
+                    .child(
+                        el().key(format!("unpin-missing:{i}"))
+                            .h(ROW)
+                            .center()
+                            .role("button")
+                            .label("Unpin tab")
+                            .preserve_focus_on_press(true)
+                            .cursor(Cursor::Pointer)
+                            .on_press(move |s: &mut Workspace| s.unpin_in_rail(&pin))
+                            .child(
+                                text("Unpin")
+                                    .font(medium(12.))
+                                    .color(rgb(list_inks().label)),
+                            ),
+                    ),
+            )
+        })
+        .collect()
+}
+
 pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
-    let listed = s.sidebar_sections(now);
+    let mut listed = s.sidebar_sections(now);
+    let mut missing = missing_pins(s);
+    if !missing.is_empty() && listed.first().is_none_or(|(g, _)| *g != Group::Pinned) {
+        listed.insert(0, (Group::Pinned, Vec::new()));
+    }
     // Look up the opener before filtering. A selected child stays visible
     // even when the section containing its parent is folded.
     let mut parents = HashMap::new();
@@ -217,6 +273,12 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
                     },
                     a.entries.get(i + 1).is_some_and(|next| next.delegate),
                 ));
+            }
+            if a.section == Group::Pinned {
+                for row in missing.drain(..) {
+                    height += ROW;
+                    body = body.child(row);
+                }
             }
             Drawn {
                 section: a.section,
@@ -363,15 +425,7 @@ fn terminal_row(
         .continuous_corners()
         .pl(EDGE - INSET + if layout.delegate { STEP } else { 0. })
         .pr(EDGE - INSET)
-        .pt(if layout.delegate {
-            0.
-        } else if t.wake.is_some() {
-            5.
-        } else if layout.topic.is_some() {
-            9.
-        } else {
-            8.
-        })
+        .pt(layout.padding)
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
         .pointer_buttons([PointerButton::Middle])
@@ -411,7 +465,7 @@ fn terminal_row(
                     l.jump
                 })),
         ),
-        None => mark(s, t, &id),
+        None => mark(s, host, t, &id),
     };
     if compact {
         line = line.child(icon(hint.as_deref()).mr(7.));
@@ -894,13 +948,13 @@ impl Workspace {
     /// Move whole families before folding, in saved pin order. Keep the actual
     /// status on each terminal for attention, snooze and search. Snooze wins
     /// until the family wakes. Host indices disambiguate identical window ids.
-    fn sidebar_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
+    pub(super) fn sidebar_sections(&self, now: Instant) -> Vec<(Group, Vec<Listed>)> {
         let mut sections: Vec<_> = self
             .terminals_by_state(now)
             .into_iter()
             .map(|(section, rows)| (Group::Activity(section), rows))
             .collect();
-        if self.settings.pinned_tabs.is_empty() {
+        if !self.by_state() || self.settings.pinned_tabs.is_empty() {
             return sections;
         }
         let mut pinned = Vec::new();

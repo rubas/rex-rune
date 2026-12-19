@@ -419,17 +419,11 @@ fn build_live_row(
     now: Instant,
 ) -> RailRow {
     let model = &s.hosts[host].model;
-    let session_label = model
-        .sessions
-        .iter()
-        .find(|sess| sess.session_id == t.session)
-        .map(|sess| sess.label.as_str())
-        .unwrap_or(t.session.as_str());
+    let session_label = s.session_label(host, &t.session);
     let host_label = s.settings.hosts[host].label.as_str();
-    let proj_key =
-        t.facts.repo.clone().unwrap_or_else(|| {
-            project_icons::project_key(t.folder.as_deref(), session_label, &t.name)
-        });
+    let proj_key = t.facts.repo.clone().unwrap_or_else(|| {
+        project_icons::project_key(t.folder.as_deref(), &session_label, &t.name)
+    });
     let subtitle = live_subtitle(&t);
     let sub_text = match &subtitle {
         Subtitle::Prefixed {

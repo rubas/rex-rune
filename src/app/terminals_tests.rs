@@ -2481,6 +2481,58 @@ fn task_sidebar_draw() {
     camera.snap(&mut rt, "tasks-detail");
     scroll_list(&mut rt, -10000.);
     camera.snap(&mut rt, "tasks-back");
+    rt.update(|s, _| {
+        s.hosts[1].model.connected = false;
+    });
+    settle(&mut rt);
+    camera.snap(&mut rt, "tasks-offline");
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn task_pin_follows_waiting_order() {
+    let (mut ws, _rx, mut tx) = two_waiting();
+    let target = ws.tab_target(0, "third", &window_id("third", 0)).unwrap();
+    ws.toggle_pin_in_rail(&target);
+    ws.next_waiting(&mut tx);
+    assert_eq!(
+        heading_to(&ws),
+        Some((ws.hosts[0].id, window_id("third", 0)))
+    );
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+#[test]
+fn task_pin_only_advertises_a_working_shortcut() {
+    let (ws, _rx) = drawn_terminals();
+    let mut menu = ws.tab_entries(&ws.active_tab().unwrap());
+    ws.shortcut_details(&mut menu);
+    let pin = menu
+        .iter()
+        .find(|e| matches!(e.action, Intent::Window(_, TabAction::Pin)))
+        .unwrap();
+    assert!(pin.keys.is_empty());
+}
+
+#[test]
+fn task_pin_can_be_removed_after_the_tab_closes() {
+    let (mut ws, _rx) = drawn_terminals();
+    let target = ws.tab_target(1, "other", &window_id("other", 1)).unwrap();
+    ws.toggle_pin_in_rail(&target);
+    ws.hosts[1]
+        .model
+        .views
+        .get_mut("other")
+        .unwrap()
+        .windows
+        .pop();
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    assert!(has(&rt, "terminal-section-header:pinned"));
+    click(&mut rt, "unpin-missing:0");
+    settle(&mut rt);
+    assert!(rt.state.settings.pinned_tabs.is_empty());
+    assert!(!has(&rt, "terminal-section-header:pinned"));
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

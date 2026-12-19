@@ -1130,7 +1130,8 @@ fn return_to_task(cx: &Cx<Workspace>, key: &str, name: &str, top: f32, bottom: f
         .key("return-to-task")
         .h(30.)
         .radius(8.)
-        .px(8.)
+        .pl(4.5)
+        .pr(8.)
         .gap(6.)
         .center_y()
         .role("button")
@@ -1164,7 +1165,8 @@ fn return_to_task(cx: &Cx<Workspace>, key: &str, name: &str, top: f32, bottom: f
                 None,
             )
             .h(42.)
-            .py(6.)
+            // The fixed header already leaves a gap below its last row.
+            .pt(if above && top > 0. { 0. } else { 6. })
             .px(super::terminal_list::INSET)
             .fill(rgb(l.rail))
             .wheel_scrolls("sidebar-list")
