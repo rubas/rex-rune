@@ -51,7 +51,9 @@ impl Reader {
 
 async fn snapshot(endpoint: &str) -> anyhow::Result<Usage> {
     let mut client = super::discovery(endpoint, "Rex Rune (server usage)").await?;
-    let result = client.call(Action::new(ACTION)).await?;
+    let result = client
+        .call(Action::new(ACTION).args(serde_json::json!({"op":"snapshot"})))
+        .await?;
     let _ = timeout(Duration::from_millis(100), client.close()).await;
     Ok(serde_json::from_value(result.result.unwrap_or_default())?)
 }

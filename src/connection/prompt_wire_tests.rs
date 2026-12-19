@@ -915,7 +915,10 @@ async fn server_usage_reads_once_off_the_control_connection_without_a_session() 
         .unwrap();
     welcome(&mut probe, 21).await;
     let req = next(&mut probe, "client.action").await;
-    assert_eq!(req["payload"], json!({"action":"server_usage"}));
+    assert_eq!(
+        req["payload"],
+        json!({"action":"server_usage","args":{"op":"snapshot"}})
+    );
     barrier(&host);
     pass_barrier(&mut ws).await;
     reply(
