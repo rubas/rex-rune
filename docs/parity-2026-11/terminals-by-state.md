@@ -72,8 +72,9 @@ machine it says No terminals open, with one action, New terminal, on the machine
   may have begun earlier".
 - **Ctrl Tab keeps the host and session order** in By state, as the list reorders itself
   while you step. It does step into the tabs of collapsed hosts, which this list shows.
-- **Ctrl Shift J goes to the next agent that waits** (`client.tab.next_waiting`, local
-  only, in every Tab position). It takes Needs you's order across connected hosts, but only
+- Ctrl Shift J opens or closes Answer Stack. To go straight to a waiting pane,
+  choose Next waiting agent in Commands (`client.tab.next_waiting`, local only,
+  unbound by default). It follows Needs you across connected hosts and visits only
   the terminals whose program is blocked on a question, a permission or a sign-in: errors,
   bells and failed progress reports there wait for no answer, and muted terminals show no
   activity. From a terminal outside that list it goes to the first, and it wraps. It steps
