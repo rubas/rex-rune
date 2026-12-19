@@ -232,6 +232,7 @@ fn header(
             if touch_hide && tx.touch_tap() {
                 s.header_reveal.pinned = false;
             }
+            s.pending_find = None;
             s.clear_focus_history_walk();
             if s.focused_key().as_ref() != Some(&key) {
                 s.exit_copy_mode();
@@ -737,6 +738,8 @@ fn pane_card(
                         _ => return,
                     };
                     if d.phase == Phase::Down {
+                        // An explicit pane choice supersedes a search still waiting for focus.
+                        s.pending_find = None;
                         s.clear_focus_history_walk();
                     }
                     if s.in_copy_mode() {
@@ -916,6 +919,7 @@ fn pane_card(
                     if let Some(slot) = slot {
                         s.focus_slot(slot, tx);
                     }
+                    s.pending_find = None;
                     s.clear_focus_history_walk();
                     let cell = s.metrics().cell;
                     let mods = tx.mods();

@@ -41,7 +41,7 @@ pub struct TabActivity {
     pub progress: Option<TerminalProgress>,
 }
 
-fn blocks(window: &session::Window) -> impl Iterator<Item = &str> + Clone {
+pub(super) fn blocks(window: &session::Window) -> impl Iterator<Item = &str> + Clone {
     window
         .layers
         .iter()

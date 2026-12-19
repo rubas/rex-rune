@@ -3488,6 +3488,38 @@ fn enter_on_a_matching_line_opens_its_terminal_and_its_find_bar_on_the_search() 
 }
 
 #[test]
+fn a_closed_pane_or_a_click_ends_a_pending_find_without_blocking_typing() {
+    use crate::app::{notify::NoteTarget, terminal_search::PendingFind};
+    for click_instead in [false, true] {
+        let (mut ws, rx) = tabbed_workspace("split");
+        let (sender, sent) = flume::unbounded();
+        live_terminal(&mut ws, "block:b", &sender);
+        let tab = NoteTarget {
+            host: ws.hosts[0].id,
+            session: "s".into(),
+            window: Some("split".into()),
+        };
+        ws.pending_find = Some(PendingFind::new(tab, "block:c".into(), None));
+        let mut rt = polled_runtime(ws);
+        settle(&mut rt);
+        assert_eq!(focus_requests(&[rx]), [json!("block:c")]);
+        if click_instead {
+            click(&mut rt, "grid:block:b");
+        } else {
+            rt.update(|s, _| {
+                let layer = &mut s.hosts[0].model.views.get_mut("s").unwrap().windows[1].layers[0];
+                layer.blocks.pop();
+                layer.layout = serde_json::from_value(json!({"block_id":"block:b"})).unwrap();
+            });
+        }
+        settle(&mut rt);
+        assert!(rt.state.pending_find.is_none(), "click={click_instead}");
+        press(&mut rt, Key::Text("x".into()));
+        assert!(sent_keys(&sent).iter().any(|p| p["text"] == "x"));
+    }
+}
+
+#[test]
 fn a_matching_line_opens_no_find_bar_once_the_person_went_elsewhere() {
     let (mut ws, rx, mut queues, mut tx) = enter_on_a_matching_line();
     // Another tab is picked before the line's tab is on screen.

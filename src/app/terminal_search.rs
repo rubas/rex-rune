@@ -318,6 +318,16 @@ impl Workspace {
         }
         let (host, block) = (tab.host, pending.block.clone());
         if self.model().focused() != Some(block.as_str()) {
+            // The pane may have closed while its tab was opening, or before
+            // the focus reply. The rest of the tab is ready for input.
+            if !self
+                .model()
+                .window()
+                .is_some_and(|w| super::activity::blocks(w).any(|b| b == block))
+            {
+                self.pending_find = None;
+                return false;
+            }
             if !pending.focus_asked {
                 self.request("session.focus_block", json!({"block_id": block}));
                 if let Some(pending) = &mut self.pending_find {

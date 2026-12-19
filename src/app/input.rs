@@ -572,6 +572,7 @@ fn in_exclusive_mode(s: &Workspace) -> bool {
 fn lock_key_reaches_terminal(s: &Workspace, tx: &Tx) -> bool {
     s.recording().is_none()
         && s.panel.is_none()
+        && !awaiting_terminal(s)
         && s.drag.is_none()
         && s.layer_drag.is_none()
         && s.slot_drag.is_none()
@@ -635,7 +636,7 @@ fn forward_lock_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
     {
         return false;
     }
-    if !lock_key_reaches_terminal(s, tx) || awaiting_terminal(s) {
+    if !lock_key_reaches_terminal(s, tx) {
         return false;
     }
     let action = if repeat {
