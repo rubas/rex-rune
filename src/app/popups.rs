@@ -1,5 +1,5 @@
 //! List popups: the session switcher, the host step, Commands and the pane and tab menus. No scrim;
-//! an outside press dismisses and is consumed.
+//! an outside press dismisses. A right-click on a different tab can open its menu directly.
 use super::{
     drag,
     input::{list_key, rename_key},
@@ -129,7 +129,9 @@ fn hairline() -> El {
 /// focus on the outer frame, the padding and clip on its contents.
 pub(super) fn popup_frame(frame: El, content: El) -> El {
     glass(frame.preserve_focus_on_press(true), 12., true)
-        .transition(pop_in())
+        .transition(no_presence())
+        .instant_changes()
+        .motion(STILL)
         .child(
             content
                 .w_full()
@@ -1085,7 +1087,10 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         .key("menu-surface")
         .role("menu")
         .w(width)
-        .max_h(vh - 16.);
+        .max_h(vh - 16.)
+        // Titles, separators and padding are inside the menu.
+        .on_press(|_: &mut Workspace| {})
+        .on_secondary_press(|_: &mut Workspace, _, _| {});
     let mut surface = col().key("menu-content").max_h(vh - 16.);
     if inspector
         || moving
@@ -1228,12 +1233,33 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let x = ax.clamp(8., (vw - width - 8.).max(8.));
     let y = ay.clamp(8., (vh - estimated - 8.).max(8.));
     // Over Settings when opened from one of its controls: the page stays where it was, inert.
-    let mut layer = if super::settings_kit::has_settings_ancestor(panel) {
+    let settings = super::settings_kit::has_settings_ancestor(panel);
+    let mut outside = dismiss_layer();
+    if pane && !settings && s.overlay.is_none() {
+        // Only the docked sidebar and toolbar can accept the same right-click.
+        // A terminal may send Shift+right-click to the running program.
+        let switch = || {
+            el().on_secondary_press(|s: &mut Workspace, _, tx| dismiss(s, tx))
+                .modal_secondary_repost(true)
+        };
+        if s.effective_sidebar_open() {
+            outside = outside.child(
+                switch()
+                    .pin(Some(0.), Some(0.), None, Some(0.))
+                    .w(super::sidebar::width(s)),
+            );
+        }
+        let bar = super::toolbar_reveal::row_height(s);
+        if bar > 0. {
+            outside = outside.child(switch().absolute(0., 0.).w_full().h(bar));
+        }
+    }
+    let mut layer = if settings {
         super::settings_view::settings_under(s, viewport)
     } else {
         overlay()
     }
-    .child(dismiss_layer());
+    .child(outside);
     // The page under the list is inert, so the control lost focus when the list opened. The
     // list holds the keyboard as a modal (its field, or the surface itself when it has none),
     // and this empty marker, removed with the list, hands focus back to the control: Rune

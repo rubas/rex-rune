@@ -1,5 +1,5 @@
 //! Building blocks on the Midnight tokens: chrome icon buttons, pill buttons, list rows with a
-//! sliding highlight, scroll thumbs and hint lines.
+//! shared highlight, scroll thumbs and hint lines.
 use super::{keycaps::keycaps, program_icons::ProgramIcon, theme::*, workspace::Workspace};
 use rune::{
     Color, Cursor, El, Icon, KeyEvent, Live, LiveText, ScrollPos, Span, Tx, col, el, icon, row,
@@ -199,7 +199,7 @@ pub struct Row<'a> {
     /// An optional second muted line under the label (used by `rex.ui` pick rows).
     pub subtitle: Option<&'a str>,
     pub key: String,
-    /// The surface's own highlight id, so it slides within one list only.
+    /// Identifies the list for row styling and selection.
     pub surface: &'a str,
     pub label: &'a str,
     /// The bytes of `label` a search matched ([`match_spans`]).
@@ -256,9 +256,8 @@ pub fn separator() -> El {
         .child(el().w_full().h(1.).fill(tint(0.09)))
 }
 
-/// The sliding selection: a childless background that flies to the next selected row, with no
-/// entrance or exit of its own (so two never show). The `SELECTION` tint **and** its outline,
-/// never fill alone, so it cannot be mistaken for a hover.
+/// Move the tint and outline together, in the same frame as the pointer or arrow key.
+/// Otherwise the previous row can still look selected when the next one accepts a click.
 pub fn highlight(id: &str, radius: f32, destructive: bool) -> El {
     let (fill, outline) = selection(destructive);
     el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -268,7 +267,7 @@ pub fn highlight(id: &str, radius: f32, destructive: bool) -> El {
         .border(1., outline)
         .matched(id.to_owned())
         .transition(no_presence())
-        .motion(SNAPPY)
+        .motion(STILL)
 }
 
 /// The selection is subordinate to the focused search well. Without a field,
