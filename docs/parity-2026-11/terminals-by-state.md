@@ -90,9 +90,9 @@ machine it says No terminals open, with one action, New terminal, on the machine
   windows save, so one window's Sidebar never keeps another's By state.
 - **The rows are not drag handles,** because the list orders itself. The tab menu's move rows
   say Move left and Move right, the order the toolbar shows when the sidebar closes.
-- **Ctrl K finds a terminal in By state and Focus.** `session.switch` opens Find a terminal while the
+- **Ctrl K finds a terminal in By state.** `session.switch` opens Find a terminal while the
   list shows (`switch_or_find`), so Commands calls the row Find a terminal… and the empty
-  workspace asks for a terminal. The session switcher
+  workspace asks for a terminal. Focus uses the same finder. The session switcher
   stays on the toolbar's session button, whose tooltip drops the key. Settings → Shortcuts
   still names the action Switch session, its name everywhere else. Search lights only a match
   in the name; a match in the machine or the message finds the row without lighting it, as in
