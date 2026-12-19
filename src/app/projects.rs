@@ -446,13 +446,7 @@ fn identify<'a>(
 }
 
 pub(super) fn available(model: &HostModel) -> bool {
-    model.connected
-        && model.keymap.as_ref().is_some_and(|k| {
-            k.reply
-                .actions
-                .iter()
-                .any(|a| a.name == projects::ACTION && a.kind.as_deref() == Some("lua"))
-        })
+    model.offers_lua_action(projects::ACTION)
 }
 
 fn result<T>(rx: &flume::Receiver<Reply<T>>) -> Option<Reply<T>> {

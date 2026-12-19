@@ -35,6 +35,7 @@ pub mod projects;
 pub mod quiet_close;
 mod report_seq;
 pub mod server_info;
+pub mod server_usage;
 pub mod session_close;
 mod status_sweep;
 pub mod tailscale;
@@ -733,6 +734,7 @@ pub struct HostModel {
     pub theme_declared: bool,
     /// What the server says about itself; see [`server_info`].
     pub server_info: server_info::ServerInfo,
+    pub server_usage: Option<(Instant, server_usage::Usage)>,
     /// Shared host list from this server (`hosts.list` / `hosts_changed`).
     pub shared: hosts::SharedHostState,
     /// Bumped whenever `shared` updates from a `hosts.list` reply.
@@ -755,6 +757,16 @@ pub struct HostModel {
     pub texts: texts::Texts,
 }
 impl HostModel {
+    pub fn offers_lua_action(&self, name: &str) -> bool {
+        self.connected
+            && self.keymap.as_ref().is_some_and(|k| {
+                k.reply
+                    .actions
+                    .iter()
+                    .any(|a| a.name == name && a.kind.as_deref() == Some("lua"))
+            })
+    }
+
     /// Record a block's owner (none when nobody owns it), in its session's view and its pane.
     fn set_owner(&mut self, block: &str, owner: Option<&str>) {
         for view in self.views.values_mut() {
@@ -1124,6 +1136,9 @@ pub enum ActionWindow {
 }
 
 pub enum HostCommand {
+    ReadServerUsage {
+        epoch: u64,
+    },
     Project {
         epoch: u64,
         request: Box<projects::Request>,
@@ -1626,6 +1641,13 @@ impl Drop for HostConnection {
     }
 }
 
+// The endpoint is the one already resolved by this worker, including any
+// SSH tunnel. A server action on the main control socket would stall input.
+async fn discovery(endpoint: &str, name: &str) -> Result<Client> {
+    let socket = transport::socket(endpoint, "/api/control", "rex.control.v1").await?;
+    transport::discovery_from_socket(socket, name).await
+}
+
 #[derive(Clone)]
 struct Shared {
     model: Arc<Mutex<HostModel>>,
@@ -1647,6 +1669,7 @@ impl Shared {
             m.connected = connected;
             if !connected {
                 m.protocol.api_revision = None;
+                m.server_usage = None;
                 m.rtt.clear();
                 self.wake.reset_titles();
                 m.clipboard = None;
@@ -3386,8 +3409,9 @@ async fn run_host(
             prefetch.reset();
             view_fetches.reset();
             let mut session_close_checks = session_close::Reader::default();
-            // Dropping this connection also cancels its catalog reads.
-            let mut project_lists = tokio::task::JoinSet::new();
+            // Dropping this connection cancels all reads on its discovery sockets.
+            let mut usage_reader = server_usage::Reader::default();
+            let mut discovery_reads = tokio::task::JoinSet::new();
             let mut pace = tokio::time::interval(prefetch::PACE);
             pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut expiry = tokio::time::interval(Duration::from_millis(100));
@@ -3618,7 +3642,7 @@ async fn run_host(
                         tailscale_change.settle(shared, finished);
                     }
                     reply = hosts_reads.finished(), if !exclusive && hosts_reads.in_flight() => hosts::record(shared, reply),
-                    _ = project_lists.join_next(), if !project_lists.is_empty() => {}
+                    _ = discovery_reads.join_next(), if !discovery_reads.is_empty() => {}
                     _ = directory_reads.finished(shared), if !exclusive && directory_reads.in_flight() => {}
                     answer = state.text_reads.finished(), if !exclusive && state.text_reads.in_flight() > 0 => {
                         state.text_reads.record(&mut control, shared, answer).await?;
@@ -3775,6 +3799,12 @@ async fn run_host(
                                     &mut state,
                                 );
                                 metadata_due = true;
+                            }
+                            continue;
+                        }
+                        if let HostCommand::ReadServerUsage { epoch } = command {
+                            if usage_reader.start(&shared.model.lock().expect("host model"), epoch) {
+                                discovery_reads.spawn(server_usage::read(endpoint.clone(), shared.clone(), epoch));
                             }
                             continue;
                         }
@@ -4106,7 +4136,7 @@ async fn run_host(
                                 continue;
                             }
                             if let projects::Request::List(reply) = *request {
-                                project_lists.spawn(projects::read_catalog(endpoint.clone(), shared.clone(), reply));
+                                discovery_reads.spawn(projects::read_catalog(endpoint.clone(), shared.clone(), reply));
                                 continue;
                             }
                             state.prompts.expire(shared);
@@ -4391,6 +4421,7 @@ async fn run_host(
                 | HostCommand::Close { epoch: Some(_), .. }
                 | HostCommand::WatchPorts { .. }
                 | HostCommand::ReadPorts { .. }
+                | HostCommand::ReadServerUsage { .. }
                 | HostCommand::WatchProgramResume { .. }
                 // A search reads what it can; this host's terminals are simply not found.
                 | HostCommand::ReadTexts { .. }
@@ -5477,6 +5508,7 @@ async fn handle_command(
         | HostCommand::WatchSharedHosts
         | HostCommand::WatchPorts { .. }
         | HostCommand::ReadPorts { .. }
+        | HostCommand::ReadServerUsage { .. }
         | HostCommand::WatchProgramResume { .. }
         | HostCommand::ReadTexts { .. }
         | HostCommand::StopTexts
