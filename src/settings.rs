@@ -1,5 +1,6 @@
 pub mod experimental;
 pub mod interface;
+pub mod project_history;
 pub mod recent_paths;
 pub mod recorded;
 pub mod shortcuts;
@@ -396,7 +397,7 @@ pub struct Settings {
     /// predates it still finds its tabs in the sidebar. Read through [`Settings::tab_position`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tabs_by_state: bool,
-    /// Saved host label to offer for new agents. A choice in the browser lasts one launch.
+    /// Default server for projects without a previous launch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_host: Option<String>,
     /// Repository paths relative to the project root, shared across hosts.

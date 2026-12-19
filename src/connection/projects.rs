@@ -32,7 +32,7 @@ pub struct Catalog {
 
 /// A general agent is a separate server operation. A failed checkout lookup
 /// must never turn into a launch in the server's default directory.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
     Project(String),
     NoProject,

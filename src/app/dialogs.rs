@@ -97,8 +97,13 @@ fn modal_layer_with(s: &Workspace, surface: El, under: bool, top: f32, scrim_dis
             16.,
             40.,
             rune::Color::BLACK.alpha(if palette().dark { 0.50 } else { 0.18 }),
-        ))
-        .transition(pop_in());
+        ));
+    if !matches!(
+        s.panel.as_ref().map(|p| &p.kind),
+        Some(PanelKind::Projects(_))
+    ) {
+        panel = panel.transition(pop_in());
+    }
     let mut layer = overlay().center().pt(top);
     if under && s.panel.as_ref().is_some_and(|p| p.is_list()) {
         // Some lists handle their keys with nothing focused. A parent trap

@@ -38,6 +38,27 @@ pub fn find(query: &str, label: &str) -> Option<(Key, Vec<Range<usize>>)> {
     Some((key, found.ranges(label)))
 }
 
+/// Lists that don't highlight matches can skip alignment for a literal prefix.
+pub fn rank(query: &str, label: &str) -> Option<Key> {
+    if label
+        .get(..query.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(query))
+    {
+        return Some(PREFIX);
+    }
+    // Reject an ASCII miss before allocating the fuzzy alignment tables.
+    if query.is_ascii() && label.is_ascii() {
+        let mut bytes = label.bytes();
+        if !query
+            .bytes()
+            .all(|q| bytes.any(|c| c.eq_ignore_ascii_case(&q)))
+        {
+            return None;
+        }
+    }
+    find(query, label).map(|(key, _)| key)
+}
+
 /// [`find`] on a row's label, setting the row's highlights.
 pub fn label(query: &str, entry: &mut Entry) -> Option<Key> {
     let (key, highlights) = find(query, &entry.label)?;
