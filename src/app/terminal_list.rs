@@ -186,23 +186,32 @@ fn missing_pins(s: &Workspace) -> Vec<El> {
                     .h(ROW)
                     .px(EDGE)
                     .center_y()
-                    .gap(6.)
+                    .gap(7.)
                     .help(format!("{title} · {status}"))
+                    .child(el().size(MARK, MARK).center().child(glyph(
+                        &PROJECT_PIN,
+                        16.,
+                        rgb(list_inks().muted),
+                    )))
                     .child(
-                        text(title)
-                            .font(ui(12.))
-                            .color(rgb(list_inks().muted))
-                            .grow(1.)
-                            .min_w(0.)
-                            .shrink()
-                            .truncate(),
+                        text(if pin.label.is_empty() {
+                            "Pinned tab".to_owned()
+                        } else {
+                            pin.label.clone()
+                        })
+                        .font(ui(12.))
+                        .color(rgb(list_inks().muted))
+                        .grow(1.)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
                     )
                     .child(
                         el().key(format!("unpin-missing:{i}"))
                             .h(ROW)
                             .center()
                             .role("button")
-                            .label("Unpin tab")
+                            .label(format!("Unpin {title} · {status}"))
                             .preserve_focus_on_press(true)
                             .cursor(Cursor::Pointer)
                             .on_press(move |s: &mut Workspace| s.unpin_in_rail(&pin))

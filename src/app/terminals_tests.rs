@@ -2529,6 +2529,15 @@ fn task_pin_can_be_removed_after_the_tab_closes() {
     let mut rt = runtime_at(ws, (1024., 900.));
     settle(&mut rt);
     assert!(has(&rt, "terminal-section-header:pinned"));
+    let label = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("unpin-missing:0"))
+        .unwrap()
+        .label
+        .unwrap();
+    let pin = &rt.state.settings.pinned_tabs[0];
+    assert!(label.contains(&pin.label) && label.contains("Not found"));
     click(&mut rt, "unpin-missing:0");
     settle(&mut rt);
     assert!(rt.state.settings.pinned_tabs.is_empty());
