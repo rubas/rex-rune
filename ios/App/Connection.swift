@@ -32,6 +32,8 @@ nonisolated struct Snapshot: Decodable, Sendable {
     let target: Target
     let rows: [[Run]]
     let bg: UInt32
+    var cursor: [Int]?
+    var cols: Int?
 }
 
 nonisolated enum Event: Decodable, Sendable {
@@ -106,10 +108,11 @@ private nonisolated final class Authentication: NIOSSHClientUserAuthenticationDe
 
 private nonisolated final class Frames: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
-    let output: AsyncThrowingStream<Event, Error>.Continuation
+    let output: AsyncThrowingStream<[Event], Error>.Continuation
     private var line = Data()
+    private var batch: [Event] = []
 
-    init(_ output: AsyncThrowingStream<Event, Error>.Continuation) { self.output = output }
+    init(_ output: AsyncThrowingStream<[Event], Error>.Continuation) { self.output = output }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let message = unwrapInboundIn(data)
@@ -122,8 +125,7 @@ private nonisolated final class Frames: ChannelInboundHandler {
                 guard line.count + (end - start) <= 8 * 1024 * 1024 else { throw ConnectionError.invalidResponse }
                 line.append(contentsOf: input[start..<end])
                 guard end < input.endIndex else { break }
-                let event = try JSONDecoder().decode(Event.self, from: line)
-                guard case .enqueued = output.yield(event) else { throw ConnectionError.invalidResponse }
+                batch.append(try JSONDecoder().decode(Event.self, from: line))
                 line.removeAll(keepingCapacity: true)
                 start = end + 1
             }
@@ -131,6 +133,11 @@ private nonisolated final class Frames: ChannelInboundHandler {
             output.finish(throwing: ConnectionError.invalidResponse)
             context.close(promise: nil)
         }
+    }
+
+    func channelReadComplete(context: ChannelHandlerContext) {
+        output.yield(batch)
+        batch.removeAll()
     }
 
     func channelInactive(context: ChannelHandlerContext) { output.finish() }
@@ -143,7 +150,7 @@ private nonisolated final class Frames: ChannelInboundHandler {
 
 nonisolated struct Connection: Sendable {
     private static let group = NIOTSEventLoopGroup(loopCount: 1)
-    let events: AsyncThrowingStream<Event, Error>
+    let batches: AsyncThrowingStream<[Event], Error>
     private let transport: any Channel
     private let session: any Channel
 
@@ -162,31 +169,37 @@ nonisolated struct Connection: Sendable {
         let deadline = channel.eventLoop.scheduleTask(in: .seconds(12)) { channel.close(promise: nil) }
         defer { deadline.cancel() }
         do {
-            let (events, continuation) = AsyncThrowingStream<Event, Error>.makeStream(bufferingPolicy: .bufferingOldest(16))
+            let (batches, continuation) = AsyncThrowingStream<[Event], Error>.makeStream()
             let session: any Channel = try await channel.eventLoop.flatSubmit {
                 guard let handler = try? channel.pipeline.syncOperations.handler(type: NIOSSHHandler.self) else { return channel.eventLoop.makeFailedFuture(ConnectionError.disconnected) }
                 let promise = channel.eventLoop.makePromise(of: (any Channel).self)
                 handler.createChannel(promise) { child, type in
-                    child.eventLoop.makeCompletedFuture {
+                    child.setOption(ChannelOptions.autoRead, value: false).flatMapThrowing {
                         guard type == .session else { throw ConnectionError.invalidResponse }
                         try child.pipeline.syncOperations.addHandler(Frames(continuation))
                     }
                 }
                 return promise.futureResult
             }.get()
+            try Task.checkCancellation()
             let command = SSHChannelRequestEvent.ExecRequest(command: "rex-rune-mobile", wantReply: false)
             try await session.triggerUserOutboundEvent(command).get()
-            return Connection(events: events, transport: channel, session: session)
+            return Connection(batches: batches, transport: channel, session: session)
         } catch {
             channel.close(promise: nil)
             throw error
         }
     }
 
-    func send(_ request: Request) throws {
-        var data = try JSONEncoder().encode(request)
+    // Keep SSH's receive window bounded by what the main actor has consumed.
+    func read() { session.read() }
+
+    func send(_ request: Request) {
+        guard var data = try? JSONEncoder().encode(request), data.count < 128 * 1024 else {
+            disconnect()
+            return
+        }
         data.append(10)
-        guard data.count <= 128 * 1024 else { throw ConnectionError.invalidResponse }
         let message = SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: data)))
         session.writeAndFlush(message).whenFailure { _ in disconnect() }
     }

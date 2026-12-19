@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct RexRune: App {
+    @Environment(\.scenePhase) private var phase
     @State private var workspace = Workspace()
 
     init() {
@@ -19,17 +20,21 @@ struct RexRune: App {
             RootView(workspace: workspace)
                 .tint(.teal)
         }
+        .onChange(of: phase, initial: true) { _, phase in
+            if phase == .active { workspace.resume() }
+            if phase == .background { workspace.disconnect() }
+        }
     }
 }
 
 struct RootView: View {
     @State private var servers = false
-    @Environment(\.scenePhase) private var phase
+    @Environment(\.horizontalSizeClass) private var width
     @Bindable var workspace: Workspace
 
     var body: some View {
         NavigationSplitView {
-            Sidebar(workspace: workspace)
+            Sidebar(workspace: workspace, split: width == .regular)
                 .overlay {
                     if workspace.terminals.isEmpty {
                         if workspace.servers.isEmpty {
@@ -42,7 +47,15 @@ struct RootView: View {
                             ProgressView("Connecting")
                         } else {
                             ContentUnavailableView {
-                                Label("No tasks", systemImage: "terminal")
+                                if workspace.status.values.contains(.offline) {
+                                    Label("Connection unavailable", systemImage: "wifi.slash")
+                                } else {
+                                    Label("No tasks", systemImage: "terminal")
+                                }
+                            } description: {
+                                if workspace.status.values.contains(.offline) {
+                                    Text("Check the network, server key and access for this device.")
+                                }
                             } actions: {
                                 Button("Check servers") { servers = true }
                             }
@@ -65,10 +78,6 @@ struct RootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .sheet(isPresented: $servers) { Servers(workspace: workspace) }
-        .onChange(of: phase, initial: true) { _, phase in
-            if phase == .active { workspace.resume() }
-            if phase == .background { workspace.disconnect() }
-        }
         .alert("Rex Rune", isPresented: Binding(get: { workspace.error != nil },
                                                          set: { if !$0 { workspace.error = nil } })) {
             Button("OK") { workspace.error = nil }

@@ -22,6 +22,7 @@ struct Servers: View {
     @State private var port = "22"
     @State private var hostKey = ""
     @State private var invalidProfile = false
+    @State private var keyError: String?
     @State private var publicKey: String?
 
     private var canSave: Bool {
@@ -88,8 +89,8 @@ struct Servers: View {
                     }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                } else {
-                    Text("Unlock your device to use its SSH key.")
+                } else if let keyError {
+                    Text(keyError)
                 }
             }
             .navigationTitle("Servers")
@@ -100,8 +101,10 @@ struct Servers: View {
                 }
             }
             .task {
-                if let identity = try? Identity.load() {
-                    publicKey = String(openSSHPublicKey: identity.publicKey)
+                do {
+                    publicKey = try String(openSSHPublicKey: Identity.load().publicKey)
+                } catch {
+                    keyError = Identity.message(for: error)
                 }
             }
         }

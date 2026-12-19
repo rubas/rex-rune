@@ -31,6 +31,37 @@ struct WorkspaceTests {
         #expect(workspace.rows(in: .ready) == [workspace.terminals[1]])
     }
 
+    @Test func removeOfflineServer() {
+        let workspace = makeWorkspace()
+        let host = server()
+        let stale = host.id.uuidString + "/gone"
+        workspace.servers = [host]
+        workspace.pins = [stale, "other"]
+        workspace.snoozes[stale] = .distantFuture
+        workspace.drafts[stale] = "hello"
+        workspace.remove(host)
+        #expect(workspace.pins == ["other"])
+        #expect(workspace.snoozes.isEmpty)
+        #expect(workspace.drafts.isEmpty)
+    }
+
+    @Test func reconnectWithPartialInventory() {
+        let workspace = makeWorkspace()
+        let host = server()
+        let task = Entry(id: "1", project: "P", title: "Task", topic: "", state: .running, parent: nil)
+        workspace.handle(.inventory(online: true, tasks: [task]), from: host)
+        let selected = workspace.terminals[0]
+        workspace.selection = selected.id
+        workspace.handle(.inventory(online: false, tasks: []), from: host)
+        workspace.handle(.inventory(online: true, tasks: [], complete: false), from: host)
+        #expect(workspace.selected == selected)
+        workspace.handle(.inventory(online: true, tasks: [task]), from: host)
+        #expect(workspace.selected == selected)
+        workspace.handle(.inventory(online: true, tasks: []), from: host)
+        #expect(workspace.selection == nil)
+        #expect(workspace.frame == nil)
+    }
+
     @Test(arguments: [true, false])
     func replyAndSelectionOrder(accepted: Bool) {
         for order in [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]] {

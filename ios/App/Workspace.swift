@@ -1,3 +1,4 @@
+import NIOSSH
 import SwiftUI
 
 struct Terminal: Identifiable, Hashable {
@@ -27,7 +28,14 @@ enum Group: String, CaseIterable {
 @Observable
 final class Workspace {
     var terminals: [Terminal] = []
-    var selection: Terminal.ID? { didSet { if selection != oldValue { show() } } }
+    var selection: Terminal.ID? {
+        didSet {
+            if selection != oldValue {
+                awaiting.removeAll()
+                show()
+            }
+        }
+    }
     var pins: Set<String> = [] { didSet { if !isSample { defaults.set(Array(pins), forKey: "pins") } } }
     var snoozes: [String: Date] = [:] { didSet { if !isSample { defaults.set(snoozes, forKey: "snoozes") } } }
     var compact: Set<Group> = [.pinned]
@@ -70,11 +78,11 @@ final class Workspace {
     func remove(_ server: Server) {
         servers.removeAll { $0.id == server.id }
         if selected?.server == server.id { selection = nil }
-        for item in terminals where item.server == server.id {
-            pins.remove(item.id)
-            snoozes[item.id] = nil
-            drafts[item.id] = nil
-        }
+        let prefix = server.id.uuidString + "/"
+        pins = pins.filter { !$0.hasPrefix(prefix) }
+        snoozes = snoozes.filter { !$0.key.hasPrefix(prefix) }
+        drafts = drafts.filter { !$0.key.hasPrefix(prefix) }
+        expanded = expanded.filter { !$0.hasPrefix(prefix) }
         terminals.removeAll { $0.server == server.id }
         defaults.set(try? JSONEncoder().encode(servers), forKey: "servers")
         connect()
@@ -98,8 +106,9 @@ final class Workspace {
     func connect() {
         disconnect()
         guard !isSample, !servers.isEmpty else { return }
-        guard let key = try? Identity.load() else {
-            error = "Unlock your device and reconnect."
+        let key: NIOSSHPrivateKey
+        do { key = try Identity.load() } catch {
+            self.error = Identity.message(for: error)
             return
         }
         for server in servers {
@@ -110,9 +119,11 @@ final class Workspace {
                     defer { link.disconnect() }
                     guard generation == self.generation else { return }
                     links[server.id] = link
-                    for try await event in link.events {
+                    link.read()
+                    for try await batch in link.batches {
                         guard generation == self.generation else { return }
-                        handle(event, from: server)
+                        for event in batch { handle(event, from: server) }
+                        link.read()
                     }
                 } catch {
                     guard generation == self.generation else { return }
@@ -181,14 +192,14 @@ final class Workspace {
         frame = nil
         for (id, link) in links {
             let block = selected?.server == id ? selected?.block : nil
-            write(.init(op: .show, id: block), to: link)
+            link.send(.init(op: .show, id: block))
         }
     }
 
     func scroll(_ item: Terminal, older: Bool) {
         guard let server = item.server, let link = links[server], let target = frame?.target,
               selected?.id == item.id, target.id == item.block else { return }
-        write(Request(op: .scroll, target: target, older: older), to: link)
+        link.send(Request(op: .scroll, target: target, older: older))
     }
 
     func send(_ item: Terminal, key: TerminalKey? = nil) {
@@ -203,14 +214,8 @@ final class Workspace {
         let request = Request(op: key == nil ? .send : .key, target: target,
                               text: key == nil ? text : nil, key: key)
         pending[server] = request
-        write(request, to: link)
+        link.send(request)
     }
-
-    private func write(_ request: Request, to link: Connection) {
-        do { try link.send(request) }
-        catch { link.disconnect() }
-    }
-
 
     var selected: Terminal? { terminals.first { $0.id == selection } }
 

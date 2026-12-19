@@ -6,10 +6,19 @@ import Security
 enum Identity {
     enum Failure: Error { case keychain(OSStatus), unavailable }
 
+    static func message(for error: Error) -> String {
+        switch error {
+        case Failure.unavailable: "This device needs a Secure Enclave to connect."
+        case Failure.keychain(errSecInteractionNotAllowed): "Unlock your device and reconnect."
+        default: "Couldn’t access this device’s SSH key."
+        }
+    }
+
     // Simulators have no Secure Enclave. Keep their test key in the simulator's Keychain.
     static func load() throws -> NIOSSHPrivateKey {
+        guard let service = Bundle.main.bundleIdentifier else { throw Failure.keychain(errSecParam) }
         let account = [kSecClass: kSecClassGenericPassword,
-                       kSecAttrService: "dev.rubas.rex-rune.ios",
+                       kSecAttrService: service,
                        kSecAttrAccount: "ssh"] as [CFString: Any]
         var result: CFTypeRef?
         let query = account.merging([kSecReturnData: true]) { $1 }

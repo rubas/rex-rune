@@ -3,18 +3,21 @@ import SwiftUI
 struct TerminalView: View {
     @Bindable var workspace: Workspace
     let item: Terminal
+    @FocusState private var replying: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(item.title).font(.title2.bold())
-                if !item.topic.isEmpty {
-                    Text(item.topic).lineLimit(3)
+            if !replying {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(item.title).font(.title2.bold())
+                    if !item.topic.isEmpty {
+                        Text(item.topic).lineLimit(3)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
             if let frame = workspace.frame {
                 Screen(snapshot: frame)
                     .id(item.id)
@@ -32,7 +35,7 @@ struct TerminalView: View {
             }
             composer
         }
-        .navigationTitle(item.project == item.title ? "Terminal" : item.project)
+        .navigationTitle(replying ? item.title : item.project == item.title ? "Terminal" : item.project)
         .navigationSubtitle(item.host)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -52,16 +55,22 @@ struct TerminalView: View {
         let text = Binding(get: { workspace.drafts[item.id] ?? "" },
                            set: { workspace.drafts[item.id] = $0 })
         return HStack(alignment: .bottom, spacing: 8) {
-            Menu("Terminal keys", systemImage: "keyboard") {
+            Menu {
                 ForEach(TerminalKey.allCases, id: \.self) { key in
                     Button(key.label) { workspace.send(item, key: key) }
                 }
+            } label: {
+                Image(systemName: "control")
+                    .font(.body.bold())
+                    .frame(width: 32, height: 32)
+                    .background(.tint.opacity(0.14), in: .circle)
             }
-            .labelStyle(.iconOnly)
+            .accessibilityLabel("Terminal keys")
             .frame(minWidth: 44, minHeight: 44)
             .disabled(workspace.isSample || workspace.frame == nil || busy)
             TextField("Reply", text: text, axis: .vertical)
                 .lineLimit(1...6)
+                .focused($replying)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .padding(.horizontal, 14)
@@ -104,6 +113,8 @@ extension Color {
 
 private struct Screen: View {
     let snapshot: Snapshot
+    @State private var position = ScrollPosition()
+    @State private var viewport: ScrollGeometry?
 
     var body: some View {
         ScrollView([.horizontal, .vertical]) {
@@ -112,6 +123,15 @@ private struct Screen: View {
                 .textSelection(.enabled)
                 .padding(8)
         }
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, next in
+            let first = viewport == nil
+            viewport = next
+            if first || old.containerSize != next.containerSize || old.contentSize != next.contentSize {
+                revealCursor()
+            }
+        }
+        .onChange(of: snapshot.cursor) { revealCursor() }
         .scrollDismissesKeyboard(.interactively)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
@@ -119,6 +139,29 @@ private struct Screen: View {
         .clipShape(.rect(cornerRadius: 16))
         .padding(.horizontal, 12)
         .transaction { $0.animation = nil }
+    }
+
+    // Move only when the cursor or viewport changes. A manual pan stays put.
+    private func revealCursor() {
+        guard let viewport, let cursor = snapshot.cursor, cursor.count == 2,
+              let cols = snapshot.cols, cols > 0, !snapshot.rows.isEmpty else { return }
+        func offset(cell: Int, count: Int, length: CGFloat, start: CGFloat, visible: CGFloat) -> CGFloat {
+            let width = (length - 16) / CGFloat(count)
+            let left = CGFloat(cell) * width
+            return max(0, min(left, max(start, left + width + 16 - visible)))
+        }
+        let rect = viewport.visibleRect
+        let size = viewport.contentSize
+        let x = offset(cell: cursor[0], count: cols, length: size.width, start: rect.minX, visible: rect.width)
+        let y = offset(cell: cursor[1], count: snapshot.rows.count, length: size.height,
+                       start: rect.minY, visible: rect.height)
+        if abs(x - rect.minX) > 0.5 || abs(y - rect.minY) > 0.5 {
+            if cursor[1] == snapshot.rows.count - 1 && x == 0 {
+                position.scrollTo(edge: .bottom)
+            } else {
+                position.scrollTo(point: CGPoint(x: x, y: y))
+            }
+        }
     }
 
     private var content: AttributedString {

@@ -4,6 +4,7 @@ struct Sidebar: View {
     @Bindable var workspace: Workspace
     @Environment(\.dynamicTypeSize) private var size
 
+    let split: Bool
     @State private var searching = false
     @FocusState private var focusSearch: Bool
 
@@ -32,7 +33,7 @@ struct Sidebar: View {
                                 Image(systemName: workspace.compact.contains(group)
                                       ? "arrow.up.and.down.text.horizontal" : "line.3.horizontal.decrease")
                                     .font(.caption.weight(.semibold))
-                                    .frame(width: 44)
+                                    .frame(width: split ? 32 : 28)
                                     .accessibilityLabel(workspace.compact.contains(group) ? "Show topics" : "Hide topics")
                             }
                             .font(.subheadline.weight(.semibold))
@@ -43,6 +44,7 @@ struct Sidebar: View {
                         .buttonStyle(.plain)
                         .textCase(nil)
                         .listRowInsets(.init(top: 0, leading: 20, bottom: 0, trailing: 20))
+                        .padding(.leading, split ? 4 : 0)
                     }
                 }
             }
@@ -102,7 +104,7 @@ struct Sidebar: View {
                         ProjectIcon(project: item.project)
                         Text(item.topic)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.primary.opacity(0.68))
                             .lineLimit(2)
                     }
                 }
