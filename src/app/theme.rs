@@ -908,6 +908,11 @@ icon!(
     r#"path d="M10 5.5V10l3.25 2""#
 );
 icon!(
+    PROJECT_EFFORT,
+    "rex-project-effort",
+    r#"path d="M4 16v-3m4 3V10m4 6V7m4 9V4""#
+);
+icon!(
     PROJECT_SEND,
     "rex-project-send",
     r#"path d="M10 16V4m-5.25 5.25L10 4l5.25 5.25""#

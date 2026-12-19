@@ -801,6 +801,7 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
                 request: Box::new(projects::Request::Start {
                     target,
                     agent: projects::Agent::Codex,
+                    effort: Some(projects::Effort::XHigh),
                     task,
                     reply,
                 }),
@@ -823,7 +824,7 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     assert_eq!(request["payload"]["action"], projects::ACTION);
     assert_eq!(
         request["payload"]["args"],
-        json!({"op":"start","project":"team/editor","agent":"codex","task":"Review changes"})
+        json!({"op":"start","project":"team/editor","agent":"codex","effort":"xhigh","task":"Review changes"})
     );
     barrier(&host);
     until(&host, |m| (m.actions_in_flight == 1).then_some(())).await;
@@ -866,7 +867,7 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     let request = next(&mut ws, "client.action").await;
     assert_eq!(
         request["payload"]["args"],
-        json!({"op":"start_without_project","agent":"codex"})
+        json!({"op":"start_without_project","agent":"codex","effort":"xhigh"})
     );
     reply(
         &mut ws,
