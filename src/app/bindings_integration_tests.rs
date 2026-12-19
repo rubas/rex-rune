@@ -231,6 +231,33 @@ fn forward_wins_over_local_and_sequence_echoes_original_prefix_with_release() {
 }
 
 #[test]
+fn plain_terminal_keys_wait_for_output_to_rebuild_the_view() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    let (sender, sent) = flume::unbounded();
+    pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
+    let mut rt = polled_runtime(ws);
+    rt.check_live_only(false);
+    // Let the initial tab reveal finish before counting key-triggered rebuilds.
+    for _ in 0..8 {
+        rt.frame(1. / 60.);
+    }
+    let x = Key::Text("x".into());
+    let before = rt.present_view_commits();
+    hold(&mut rt, Code::KeyX, &x);
+    assert_eq!(sent_keys(&sent).len(), 3);
+    assert_eq!(rt.present_view_commits(), before);
+
+    // A failed send has to show the notice without any output to wake us.
+    drop(sent);
+    key(&mut rt, Code::KeyX, plain(x), true, false);
+    assert!(
+        element_text(&rt, "toasts")
+            .iter()
+            .any(|text| text.starts_with("Input not sent"))
+    );
+}
+
+#[test]
 fn terminal_control_chords_follow_the_layout_on_every_edge() {
     let (mut ws, _) = tabbed_workspace("single");
     let (sender, sent) = flume::unbounded();
@@ -912,6 +939,7 @@ fn prefixes_repeats_and_failed_tails_do_not_leak_or_retry() {
     let mut rt = runtime(ws);
     key(&mut rt, Code::KeyB, ctrl(Key::Command('b')), true, false);
     assert_eq!(rt.state.bindings.sequence.depth, 1);
+    assert!(has(&rt, "pending-sequence"));
     key(&mut rt, Code::KeyB, ctrl(Key::Command('b')), true, true);
     key(&mut rt, Code::KeyB, ctrl(Key::Command('b')), false, false);
     assert!(sent_keys(&sent).is_empty());
@@ -929,6 +957,7 @@ fn prefixes_repeats_and_failed_tails_do_not_leak_or_retry() {
         rt.state.panel.is_none(),
         "failed tail is not retried as Settings"
     );
+    assert!(!has(&rt, "pending-sequence"));
     assert_eq!(sent_keys(&sent).len(), 1);
     key(&mut rt, Code::KeyB, ctrl(Key::Command('b')), true, false);
     key(
