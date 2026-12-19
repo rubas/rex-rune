@@ -297,7 +297,6 @@ impl Workspace {
                     }
                     _ => None,
                 })
-                .take(5)
                 .collect(),
         };
         self.project_cache.borrow_mut().rows(inputs, self.query())
@@ -366,9 +365,14 @@ impl RowInputs {
                     .or_insert_with(|| Project::new(Target::Project(path.clone()), pins));
             }
         }
-        for (i, path) in self.recent.iter().enumerate() {
+        let mut rank = 0;
+        for path in &self.recent {
             if let Some(p) = projects.get_mut(path.as_str()) {
-                p.recent = Some(i);
+                p.recent = Some(rank);
+                rank += 1;
+                if rank == 5 {
+                    break;
+                }
             }
         }
         for (path, task) in &self.tasks {
@@ -568,24 +572,26 @@ impl Workspace {
         }
     }
 
-    fn sync_project(&mut self) {
-        let Some(b) = self.browser() else { return };
+    fn sync_project(&mut self) -> bool {
+        let Some(b) = self.browser() else {
+            return false;
+        };
         if self.project_launch.is_some() {
-            return;
+            return false;
         }
         let target = b
             .selected
             .clone()
             .or_else(|| self.project_rows().first().map(|p| p.target.clone()));
         if b.editing == target {
-            return;
+            return false;
         }
         // Text can arrive while the first catalog is still loading.
         if b.editing.is_none() && !self.panel.as_ref().unwrap().inputs[1].text.is_empty() {
             let b = self.browser_mut().unwrap();
             b.selected = target.clone();
             b.editing = target;
-            return;
+            return true;
         }
         self.save_project_draft();
         let b = self.browser().unwrap();
@@ -620,6 +626,7 @@ impl Workspace {
             .map(|d| d.task.clone())
             .unwrap_or_default();
         self.edit_input(1).replace_text(text);
+        true
     }
 
     // Fetch once when the action becomes available, then refresh on each
@@ -749,9 +756,6 @@ impl Workspace {
     pub fn poll_projects(&mut self, tx: &mut rune::Tx) -> bool {
         let open = self.browser().is_some();
         let mut changed = self.read_projects(false) && open;
-        if changed {
-            self.sync_project();
-        }
         // A background reply never navigates or replaces a newer draft.
         let mut i = 0;
         while i < self.background_projects.len() {
@@ -764,6 +768,11 @@ impl Workspace {
             }
         }
         let Some(launch) = &self.project_launch else {
+            // A title change or background launch can move a different project
+            // to the top without a catalog reply. Explicit choices stay put.
+            if self.browser().is_some_and(|b| b.selected.is_none()) {
+                changed |= self.sync_project();
+            }
             return changed;
         };
         match launch {
@@ -852,8 +861,6 @@ impl Workspace {
     // A delayed server reply may add a higher-ranked project. Once someone has
     // started composing, keep their draft attached to the project they saw.
     fn composing_project(&mut self) {
-        // Titles and branches may have changed the first search result.
-        self.sync_project();
         let Some(b) = self.browser_mut() else { return };
         b.menu = None;
         b.selected = b.editing.clone();

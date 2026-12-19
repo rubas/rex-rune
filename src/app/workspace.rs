@@ -609,7 +609,7 @@ impl Workspace {
         this.init_updates();
         match rex_rune::settings::project_history::History::load(&this.settings_path) {
             Ok(history) => this.project_history = history,
-            Err(e) => this.notify(format!("Couldn’t read project drafts: {e}")),
+            Err(e) => this.notify(format!("Couldn’t read project history: {e}")),
         }
         if let Some(error) = theme_error {
             this.notify(format!("{error:#}; following the server's colours"));

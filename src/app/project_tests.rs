@@ -960,9 +960,41 @@ fn a_live_title_change_updates_filtered_results() {
     rt.ime(rune::Ime::Commit("Cart totals".into()));
     settle(&mut rt);
     assert!(keys(&rt, "project:").is_empty());
-    rt.update(|s, _| report(s, 0, "s-0-0", title("Cart totals")));
+    rt.update(|s, tx| {
+        report(s, 0, "s-0-0", title("Cart totals"));
+        s.poll_projects(tx);
+    });
     settle(&mut rt);
     assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
+    press(&mut rt, Key::Enter);
+    assert!(
+        matches!(request(&rx[1]), Request::Start { target: Target::Project(path), .. } if path == "team/editor")
+    );
+}
+
+#[test]
+fn unavailable_projects_do_not_count_towards_recent_rows() {
+    let (mut ws, rx) = projects();
+    for path in [
+        "team/workspace",
+        "missing/a",
+        "missing/b",
+        "missing/c",
+        "missing/d",
+        "missing/e",
+    ] {
+        ws.project_history.remember(
+            std::time::SystemTime::now(),
+            &rex_rune::settings::project_history::Choice {
+                target: Target::Project(path.into()),
+                endpoint: ws.settings.hosts[1].endpoint.clone(),
+                agent: Agent::Codex,
+            },
+        );
+    }
+    let mut rt = runtime_at(ws, (900., 640.));
+    ready(&mut rt, &rx);
+    assert_eq!(keys(&rt, "project:")[2], "project:team/workspace");
 }
 
 fn start_another(rt: &mut Runtime<Workspace>) {

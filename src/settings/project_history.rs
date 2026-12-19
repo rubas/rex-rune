@@ -32,6 +32,10 @@ impl History {
             return Ok(Self::default());
         }
         crate::platform::dirs::private(&folder)?;
+        Self::read(&folder)
+    }
+
+    fn read(folder: &Path) -> Result<Self> {
         match std::fs::read(folder.join("history.json")) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -46,7 +50,7 @@ impl History {
         let folder = settings.with_added_extension("projects");
         crate::platform::dirs::private(&folder)?;
         write_locked(&folder.join("history.json"), || {
-            let mut disk = Self::load(settings)?;
+            let mut disk = Self::read(&folder)?;
             edit(&mut disk);
             Ok(serde_json::to_vec(&disk)?)
         })
