@@ -151,7 +151,7 @@ impl StatusRecord {
 }
 
 /// The id under which a program tells this client about itself, in idle records that say no
-/// state: `rex-rune/model`, `rex-rune/repo`, `rex-rune/opener` and `rex-rune/title`, each
+/// state: `rex-rune/model`, `rex-rune/repo`, `rex-rune/github`, `rex-rune/opener` and `rex-rune/title`, each
 /// with its value as the record's title. A program reports them as it reports its status
 /// (OSC 7501), and may change them at any time.
 pub const FACTS: &str = "rex-rune";
@@ -176,6 +176,8 @@ pub struct Facts {
     pub model: Option<String>,
     /// The repository its folder belongs to, a worktree counted as its repository.
     pub repo: Option<String>,
+    /// GitHub slug and optional branch and PR, reported together by the pane.
+    pub github: Option<String>,
     /// The block of the agent that opened its terminal.
     pub opener: Option<String>,
     /// Its agent's own title for its work, such as a conversation's.
@@ -200,6 +202,7 @@ impl Facts {
             let slot = match name {
                 "model" => &mut facts.model,
                 "repo" => &mut facts.repo,
+                "github" => &mut facts.github,
                 "opener" => &mut facts.opener,
                 "title" => &mut facts.title,
                 _ => continue,

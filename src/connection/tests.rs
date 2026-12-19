@@ -958,6 +958,7 @@ fn a_hooks_facts_hold_while_their_program_runs_and_say_nothing_of_its_state() {
     for (name, value, pid) in [
         ("model", "opus", 7),
         ("repo", "atlas", 7),
+        ("github", "team/atlas main =", 7),
         ("opener", "block:a", 8),
     ] {
         report(
@@ -969,6 +970,7 @@ fn a_hooks_facts_hold_while_their_program_runs_and_say_nothing_of_its_state() {
     let all = Facts {
         model: Some("opus".into()),
         repo: Some("atlas".into()),
+        github: Some("team/atlas main =".into()),
         opener: Some("block:a".into()),
         title: None,
     };
