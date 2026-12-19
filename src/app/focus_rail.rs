@@ -426,7 +426,10 @@ fn build_live_row(
         .map(|sess| sess.label.as_str())
         .unwrap_or(t.session.as_str());
     let host_label = s.settings.hosts[host].label.as_str();
-    let proj_key = project_icons::project_key(t.folder.as_deref(), session_label, &t.name);
+    let proj_key =
+        t.facts.repo.clone().unwrap_or_else(|| {
+            project_icons::project_key(t.folder.as_deref(), session_label, &t.name)
+        });
     let subtitle = live_subtitle(&t);
     let sub_text = match &subtitle {
         Subtitle::Prefixed {
@@ -699,7 +702,11 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .size(ICON_SLOT, ICON_SLOT)
         .min_w(ICON_SLOT)
         .center()
-        .child(project_icons::tile(&item.project_key, PROJECT_TILE));
+        .child(project_icons::editable_mark(
+            s,
+            &item.project_key,
+            PROJECT_TILE,
+        ));
 
     let wake = match (&item.snooze, &item.target) {
         (Some(Snooze::Wake(label)), Some((host, session, window))) => {
