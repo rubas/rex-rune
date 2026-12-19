@@ -62,6 +62,20 @@ fn project_context_draw() {
     rt.update(|s, _| s.settings.interface.toolbar = ToolbarBehavior::Always);
     settle(&mut rt);
     camera.snap(&mut rt, "always");
+    rt.update(|s, _| {
+        use rex_rune::settings::{ProjectArt, ProjectMark};
+        s.settings.interface.toolbar = ToolbarBehavior::OnHover;
+        s.settings.project_marks.push(ProjectMark {
+            project: "team/studio".into(),
+            art: ProjectArt::Icon {
+                name: "layers".into(),
+                hue: 6,
+            },
+        });
+    });
+    rt.set_viewport((640., 480.), 2.);
+    settle(&mut rt);
+    camera.snap(&mut rt, "narrow-custom");
 }
 
 #[test]
@@ -146,4 +160,34 @@ fn narrow_project_bar_keeps_the_grid_still_on_toolbar_reveal() {
     settle(&mut rt);
     assert!(has(&rt, "toolbar"));
     assert_eq!(grid, rect(&rt, "grid:s-0-0"));
+}
+
+#[test]
+fn long_branches_take_only_spare_space_in_the_permanent_toolbar() {
+    use super::super::pane_verb_tests::rect;
+    let (mut ws, _rx) = sample();
+    ws.settings.interface.toolbar = ToolbarBehavior::Always;
+    ws.hosts[0].model.views.get_mut("s").unwrap().label = Some("Search on the homepage".into());
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    let identity = rect(&rt, "identity");
+    rt.update(|s, _| {
+        report(
+            s,
+            0,
+            "s-0-0",
+            fact(
+                "github",
+                &format!(
+                    "team/{} task/{} #193",
+                    "project".repeat(9),
+                    "long".repeat(20)
+                ),
+                7,
+            ),
+        );
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "project-branch"));
+    assert_eq!(identity, rect(&rt, "identity"));
 }

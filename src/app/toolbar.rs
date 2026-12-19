@@ -955,10 +955,11 @@ pub fn toolbar(s: &Workspace) -> El {
         }))
         .children(show_buttons.then(|| identity(s, &budget)))
         .children(project.then(|| {
+            // Only take spare space. A long branch must never squeeze a live chip.
             super::project_context::context(s, !show_buttons)
                 .pr(12.)
+                .w(0.)
                 .grow(1.)
-                .shrink()
         }))
         // A part that is absent is no child at all: an empty one would still take a gap.
         .children(has_tab_track(s).then(|| tab_track(s, 28., 26.)))

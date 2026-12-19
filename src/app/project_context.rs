@@ -28,14 +28,13 @@ pub(super) fn separate(s: &Workspace) -> bool {
 
 /// A single foreground report ties the branch and PR to the same repository.
 /// The program supplies names, never a URL. Keep them to unreserved path characters.
-#[derive(Debug, PartialEq)]
 struct Github<'a> {
     slug: &'a str,
+    repo: &'a str,
     branch: Option<&'a str>,
     action: Action<'a>,
 }
 
-#[derive(Debug, PartialEq)]
 enum Action<'a> {
     Repository,
     PullRequest(u64),
@@ -82,6 +81,7 @@ impl<'a> Github<'a> {
         };
         fields.next().is_none().then_some(Self {
             slug,
+            repo,
             branch,
             action,
         })
@@ -182,10 +182,15 @@ pub(super) fn context(s: &Workspace, show_host: bool) -> El {
         .filter(|_| model.connected);
     let name = github
         .as_ref()
-        .and_then(|git| git.slug.split_once('/').map(|(_, name)| name))
+        .map(|git| git.repo)
         .or(facts.repo.as_deref())
         .unwrap_or("Open project");
-    let mark = project_icons::tile(facts.repo.as_deref().unwrap_or(name), 22.);
+    let key = github
+        .as_ref()
+        .map(|git| git.slug)
+        .or(facts.repo.as_deref())
+        .unwrap_or(name);
+    let mark = project_icons::mark(s, key, 22.);
     let project = button("project-context-name", name, mark)
         .max_w(200.)
         .help("Open project")
