@@ -27,6 +27,7 @@ pub struct Pending {
     pub id: u64,
     pub deadline: Instant,
     pub dispatch_at: Option<Instant>,
+    control_tab: bool,
     /// True when started from a remote or returned server action: cannot focus a sibling slot
     /// on completion or cross hosts inside a workspace.
     pub remote: bool,
@@ -175,6 +176,19 @@ impl Workspace {
         }
     }
 
+    pub fn finish_control_tab(&mut self, tx: &mut Tx) -> bool {
+        if self.window_focused
+            && let Some(pending) = &mut self.navigation.pending
+            && pending.control_tab
+            && let Some(at) = &mut pending.dispatch_at
+        {
+            let now = Instant::now();
+            *at = now;
+            return self.poll_navigation(now, tx);
+        }
+        false
+    }
+
     /// Poll just the two deadlines; no per-frame server requests or background prefetch.
     pub fn poll_navigation(&mut self, now: Instant, tx: &mut Tx) -> bool {
         let Some(pending) = &self.navigation.pending else {
@@ -274,6 +288,8 @@ impl Workspace {
             id: self.navigation.next_id(),
             deadline: now + timeout,
             dispatch_at: defer.then_some(now + SETTLE),
+            control_tab: tx.physical_key() == Some(rune::PhysicalKeyCode::Tab)
+                && super::platform::keys::control(tx.mods()),
             remote: self.remote_dispatch.is_some(),
             origin,
         });
@@ -575,8 +591,8 @@ impl Workspace {
     }
 
     /// Go to `visit` as a key that steps through tabs does. Same-session focus remains
-    /// immediate. Crossing sessions/hosts settles for 150 ms so key repeat never attaches
-    /// every session passed along the way.
+    /// immediate. Wait up to 150 ms for repeats when crossing unopened sessions.
+    /// Releasing Control ends a Ctrl+Tab run, even if Shift changed direction.
     fn step_to(&mut self, visit: Visit, tx: &mut Tx) {
         // Once a repeat crosses an unopened session, wait for the last key as before.
         // A cached layout alone does not mean this connection has joined the session.
@@ -688,6 +704,7 @@ mod tests {
             id: 1,
             deadline: Instant::now() + TIMEOUT,
             dispatch_at: None,
+            control_tab: false,
             remote: false,
             from: None,
             origin: 2,
@@ -733,6 +750,7 @@ mod tests {
                     id: 1,
                     deadline: Instant::now() + TIMEOUT,
                     dispatch_at: None,
+                    control_tab: false,
                     remote: false,
                     from: None,
                     origin,
