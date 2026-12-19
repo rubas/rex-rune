@@ -104,7 +104,7 @@ pub(super) fn has_tab_track(s: &Workspace) -> bool {
 
 /// The minimum widths of the children actually mounted, in layout points. Both
 /// bars reserve the drag area, including when a desktop supplies no controls.
-fn over(s: &Workspace, split: bool) -> f32 {
+fn excess(s: &Workspace, split: bool) -> f32 {
     let buttons = !s.settings.interface.hide_toolbar_buttons;
     let unified = s.unified_title;
     let sequence = has_sequence(s);
@@ -162,13 +162,13 @@ fn over(s: &Workspace, split: bool) -> f32 {
     } else {
         window_controls::left_width(s) + window_controls::right_width(s, split)
     };
-    (ends + drawn.sum::<f32>() + gaps - s.viewport[0] / s.ui_scale()).max(0.)
+    ends + drawn.sum::<f32>() + gaps - s.viewport[0] / s.ui_scale()
 }
 
 /// Split workspace yields to the other buttons and live status chips.
 pub(super) fn split_fits(s: &Workspace) -> bool {
     s.multi_server_enabled()
-        && over(s, true)
+        && excess(s, true)
             <= if s.settings.interface.hide_toolbar_buttons {
                 0.
             } else {
@@ -177,6 +177,7 @@ pub(super) fn split_fits(s: &Workspace) -> bool {
 }
 
 pub(super) struct Budget {
+    spare: f32,
     identity: f32,
     mode: f32,
     sequence: f32,
@@ -188,7 +189,8 @@ pub(super) struct Budget {
 }
 
 pub(super) fn shortfall(s: &Workspace) -> Budget {
-    let mut left = over(s, split_fits(s));
+    let over = excess(s, split_fits(s));
+    let mut left = over.max(0.);
     let mut squeeze = |present: bool, full: f32, floor: f32| {
         let give = if present { left.min(full - floor) } else { 0. };
         left -= give;
@@ -216,6 +218,7 @@ pub(super) fn shortfall(s: &Workspace) -> Budget {
     let merged = s.unified_title && super::title_row::merged(s);
     let sequence = squeeze(!merged && has_sequence(s), SEQUENCE_CHIP_FLOOR, 48.);
     Budget {
+        spare: -over,
         identity,
         mode,
         sequence,
@@ -912,6 +915,15 @@ pub fn toolbar(s: &Workspace) -> El {
     let at_right = !window_buttons.is_empty();
     let show_buttons = !s.settings.interface.hide_toolbar_buttons;
     let has_end = show_buttons || at_right;
+    let identity_growth = if show_buttons {
+        IDENTITY_MAX - IDENTITY_MIN
+    } else {
+        0.
+    };
+    let project = super::project_context::enabled(s)
+        && !super::project_context::separate(s)
+        && !has_tab_track(s)
+        && budget.spare >= GAP + 300. + identity_growth;
     let (split, end_split) = if has_end {
         (None, split)
     } else {
@@ -942,6 +954,12 @@ pub fn toolbar(s: &Workspace) -> El {
             )
         }))
         .children(show_buttons.then(|| identity(s, &budget)))
+        .children(project.then(|| {
+            super::project_context::context(s, !show_buttons)
+                .pr(12.)
+                .grow(1.)
+                .shrink()
+        }))
         // A part that is absent is no child at all: an empty one would still take a gap.
         .children(has_tab_track(s).then(|| tab_track(s, 28., 26.)))
         .children(ready_rail_pill(s))
@@ -950,7 +968,7 @@ pub fn toolbar(s: &Workspace) -> El {
         // Always at least 48pt of window to drag, outside the tabs.
         .child(
             el().key("title-drag")
-                .grow(if fill { 0. } else { 1. })
+                .grow(if fill || project { 0. } else { 1. })
                 .min_w(DRAG_SPACE)
                 .h_full(),
         )

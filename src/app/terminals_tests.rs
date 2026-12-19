@@ -4101,3 +4101,6 @@ fn highlighted_terminals_draw() {
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
 }
+
+#[path = "project_context_tests.rs"]
+mod project_context_tests;

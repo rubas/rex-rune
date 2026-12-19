@@ -54,6 +54,7 @@ mod popups;
 mod ports;
 mod program_icons;
 mod program_resume;
+mod project_context;
 mod project_icons;
 mod projects;
 mod prompts;
@@ -161,7 +162,25 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     }
     // Device pixels per point, so terminal box drawing lands on whole pixels.
     let mut toasts = dialogs::toasts(s, viewport);
-    body = body.child(panes::area(s, cx.env().scale * scale, &mut toasts));
+    let panes = panes::area(s, cx.env().scale * scale, &mut toasts);
+    body = body.child(if project_context::separate(s) {
+        // The hover toolbar covers this strip without moving the terminal.
+        col()
+            .key("project-pane")
+            .grow(1.)
+            .h_full()
+            .min_w(0.)
+            .child(
+                project_context::context(s, true)
+                    .w_full()
+                    .pl(2.)
+                    .pr(12.)
+                    .window_drag(),
+            )
+            .child(panes.h(0.).min_h(0.))
+    } else {
+        panes
+    });
     let mut root = el()
         .key("root")
         .absolute(0., 0.)
