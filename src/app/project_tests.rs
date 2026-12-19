@@ -899,9 +899,9 @@ fn project_shortcuts_keep_the_field_and_launch_only_on_enter() {
         assert!(rt.state.project_launch.is_none());
     };
     rt.ime(rune::Ime::Commit("team/search".into()));
-    cycle(&mut rt, "e", false);
+    cycle(&mut rt, "l", false);
     assert_eq!(element_text(&rt, "project-effort"), ["Extra high"]);
-    cycle(&mut rt, "E", true);
+    cycle(&mut rt, "L", true);
     assert_eq!(element_text(&rt, "project-effort"), ["High"]);
     cycle(&mut rt, "s", false);
     assert_eq!(element_text(&rt, "project-host"), ["laptop"]);

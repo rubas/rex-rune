@@ -146,7 +146,7 @@ impl Menu {
             key: keymap::Key::Character(match self {
                 Menu::Host => 's',
                 Menu::Agent => 'a',
-                Menu::Effort => 'e',
+                Menu::Effort => 'l', // Keep Ctrl+E for the end of a line on Mac.
             }),
         }
     }

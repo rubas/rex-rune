@@ -138,7 +138,7 @@ impl Request {
                     Target::Project(path) => json!({"op":"start", "project":path, "agent":agent}),
                     Target::NoProject => json!({"op":"start_without_project", "agent":agent}),
                 };
-                if let (Agent::Codex, Some(level)) = (agent, effort) {
+                if let Some(level) = effort {
                     args["effort"] = json!(level);
                 }
                 if !task.is_empty() {
