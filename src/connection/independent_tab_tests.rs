@@ -1278,8 +1278,14 @@ async fn focusing_a_pane_shows_its_tab_even_when_the_server_is_already_there() {
     let latest = revision(&server, S);
     assert_eq!(shown(&host, S, latest).await.as_deref(), Some("t1"));
     request(&host, "session.focus_block", json!({"block_id": "block:b"}));
-    served(&server, &host, "session.focus_block", 1).await;
-    until(&host, |m| tab_of(m, S).as_deref() == Some("t2")).await;
+    // The UI may resume typing on the marker, before another view arrives.
+    host.commands.send(HostCommand::FocusSettled(7)).unwrap();
+    until(&host, |m| m.focus_settled == 7).await;
+    assert_eq!(server.with(|f| f.count("session.focus_block")), 1);
+    assert_eq!(
+        tab_of(&host.model.lock().unwrap(), S).as_deref(),
+        Some("t2")
+    );
     // Zooming a pane of the tab on screen keeps it, whatever the server had.
     server.other(|f| f.focus(S, "t1").unwrap()).await;
     request(&host, "session.zoom_block", json!({"block_id": "block:b"}));

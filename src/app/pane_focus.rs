@@ -143,6 +143,18 @@ pub fn follow(s: &Workspace, card: El, key: (HostId, String)) -> El {
 }
 
 impl Workspace {
+    pub(super) fn click_pane(&mut self, key: &(HostId, String)) {
+        if self.pending_find.is_none() && self.focused_key().as_ref() == Some(key) {
+            return;
+        }
+        self.exit_copy_mode();
+        if let Some(term) = self.terminals.get(key)
+            && term.connection.commands.focus().is_ok()
+        {
+            self.pane_choice_sent();
+        }
+    }
+
     /// Whether a pane the pointer came to rest in may take focus now: only from the bare main
     /// view of a focused window, with no button held and no gesture, popup, dialog, prompt,
     /// copy mode, find bar or focused text field in the way.
@@ -221,7 +233,10 @@ impl Workspace {
             self.terminals.get(key)?.connection.commands.focus().ok()
         })();
         match asked {
-            Some(()) => self.clear_focus_history_walk(),
+            Some(()) => {
+                self.pane_choice_sent();
+                self.clear_focus_history_walk();
+            }
             None => tx.live_only(),
         }
     }

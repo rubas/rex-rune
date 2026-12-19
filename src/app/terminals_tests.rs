@@ -1938,12 +1938,134 @@ fn ctrl_k_finds_the_terminals_of_the_list_by_state() {
     settle(&mut rt);
     assert_eq!(element_text(&rt, "session-search")[0], "Find a session");
     assert!(has(&rt, "sidebar-host-filter") && !has(&rt, "terminal-search"));
-    rt.key(ctrl_k);
+    rt.key(ctrl_k.clone());
     settle(&mut rt);
     assert!(open(&rt, false));
     assert_eq!(switch_row(&rt.state), "Switch session…");
     assert_eq!(rt.state.switch_session_help(), "Switch session · Ctrl K");
+
+    rt.update(|s, tx| {
+        s.close_panel(tx);
+        s.settings.interface.sidebar_mode = rex_rune::settings::interface::SidebarMode::Focus;
+    });
+    settle(&mut rt);
+    rt.key(ctrl_k);
+    settle(&mut rt);
+    assert!(open(&rt, true));
+    assert_eq!(switch_row(&rt.state), "Find a terminal…");
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn terminal_jump_prefers_a_name_to_a_more_urgent_hit_in_another_section() {
+    let (mut ws, _rx, _) = by_state();
+    ws.hosts[0].model.views.get_mut("third").unwrap().windows[0].label = Some("Builder".into());
+    ws.find_terminals();
+    for (query, expected) in [("buILd", "Build"), ("builde", "Builder")] {
+        ws.panel.as_mut().unwrap().inputs[0].text = query.into();
+        ws.query_changed();
+        let rows = ws.entries();
+        assert_eq!(rows[ws.highlighted_row(&rows).unwrap()].label, expected);
+    }
+}
+
+#[test]
+fn terminal_jump_returns_to_the_last_other_tab_across_hosts() {
+    let (mut ws, _rx, _) = by_state();
+    ws.observe_navigation();
+    ws.active = 1;
+    ws.hosts[1].model.selected = Some("s".into());
+    ws.observe_navigation();
+    ws.switch_or_find();
+    let chosen = |ws: &Workspace| {
+        let rows = ws.entries();
+        let index = ws.highlighted_row(&rows).unwrap();
+        let Intent::ActivityTab(tab) = &rows[index].action else {
+            panic!()
+        };
+        (tab.host, tab.window.clone())
+    };
+    assert_eq!(chosen(&ws), (ws.hosts[0].id, Some(window_id("s", 0))));
+    ws.hosts[0].model.connected = false;
+    ws.find_terminals();
+    assert_eq!(chosen(&ws), (ws.hosts[1].id, Some(window_id("s", 0))));
+}
+
+#[test]
+fn terminal_jump_never_retargets_a_held_key_or_types_during_the_jump() {
+    use crate::app::input;
+    use rex_rune::connection::Command;
+    // The worker may acknowledge or reject a jump before a press, while the
+    // key is down or after release. A stale reply never unlocks the old tab.
+    for success in [false, true] {
+        for down in 0..=2 {
+            for up in down..=2 {
+                let (mut ws, _rx, _) = by_state();
+                let (sender, sent) = flume::unbounded();
+                for block in ["s-0-0", "s-1-0"] {
+                    live_terminal(&mut ws, block, &sender);
+                }
+                let mut tx = rune::Tx::default();
+                let key = KeyEvent {
+                    key: Key::Text("x".into()),
+                    mods: Mods::default(),
+                };
+                let mut held = None;
+                for phase in 0..=2 {
+                    if phase == 1 {
+                        ws.select_window(0, "s".into(), window_id("s", 1), &mut tx);
+                        let id = ws.navigation.pending.as_ref().unwrap().id;
+                        ws.hosts[0].model.navigation_result = Some((id + 1, true));
+                        ws.observe_navigation();
+                    } else if phase == 2 {
+                        let id = ws.navigation.pending.as_ref().unwrap().id;
+                        let model = &mut ws.hosts[0].model;
+                        if success {
+                            model.views.get_mut("s").unwrap().active_window_id =
+                                Some(window_id("s", 1));
+                        }
+                        model.navigation_result = Some((id, success));
+                        ws.observe_navigation();
+                    }
+                    let target = match phase {
+                        1 => None,
+                        2 if success => Some("s-1-0"),
+                        _ => Some("s-0-0"),
+                    };
+                    let mut expected = Vec::new();
+                    if down == phase {
+                        input::on_key(&mut ws, &key, &mut tx);
+                        held = target;
+                        expected.extend(held.map(|b| (b, "press")));
+                    }
+                    input::on_ime(&mut ws, &rune::Ime::Commit("ü".into()), &mut tx);
+                    expected.extend(target.map(|b| (b, "paste")));
+                    if up == phase {
+                        input::on_key_up(&mut ws, &key, &mut tx);
+                        expected.extend(held.map(|b| (b, "release")));
+                    }
+                    let commands = sent.try_iter().collect::<Vec<_>>();
+                    let actual = commands
+                        .iter()
+                        .filter_map(|c| match c {
+                            HostCommand::Terminal {
+                                block,
+                                command: Command::Key(key),
+                                ..
+                            } => Some((block.as_str(), key["action"].as_str().unwrap())),
+                            HostCommand::Terminal {
+                                block,
+                                command: Command::Paste(_),
+                                ..
+                            } => Some((block.as_str(), "paste")),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(actual, expected, "{success} {down} {up} {phase}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -2995,6 +3117,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
     // machine dropped mid-read, a list closed mid-read, a run that ended with lines, a
     // terminal whose name and text both match, and one whose message and text both match.
     let mut seen = [0usize; 8];
+    let mut combined = 0;
     const SEARCHES: [&str; 7] = ["error", "ok", "Zü", "TESTS", "rsync done", "xyz", "build"];
     for _ in 0..200 {
         let (mut ws, rx, _base) = by_state();
@@ -3014,19 +3137,33 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
         ws.find_terminals();
         // What each host's worker is still reading for the search it was last asked.
         let mut reading: Vec<Vec<String>> = vec![Vec::new(); 2];
+        let updates = [
+            crate::app::workspace::HostUpdates::default(),
+            crate::app::workspace::HostUpdates::default(),
+        ];
+        let mut queued = [None, None];
         let mut typed = String::new();
         let mut aim = SEARCHES[rng.below(SEARCHES.len())];
         let budget = 10 + rng.below(80);
         let mut step = 0;
         loop {
             step += 1;
+            assert!(step < 4096, "a closed or idle search must finish its reads");
             let acting = step <= budget;
             let busy = (0..2).any(|h| !rx[h].is_empty() || !reading[h].is_empty());
-            if !acting && !busy {
+            if !acting && !busy && queued.iter().all(Option::is_none) {
                 break;
             }
             let h = rng.below(2);
             let shared = ws.hosts[h].connection.model.clone();
+            let host = ws.hosts[h].id;
+            let mut wake = || {
+                if let Some(sync) = updates[h].schedule(host) {
+                    assert!(queued[h].replace(sync).is_none());
+                } else {
+                    combined += 1;
+                }
+            };
             match if acting {
                 rng.below(12)
             } else {
@@ -3085,7 +3222,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                             _ => {}
                         }
                     }
-                    ws.sync(h, &mut tx);
+                    wake();
                 }
                 // A read answers: the pane's text, or a failure for a pane gone meanwhile.
                 6..=8 => {
@@ -3112,7 +3249,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                             }
                         }
                     }
-                    ws.sync(h, &mut tx);
+                    wake();
                 }
                 // A pane's program exits, and its tab closes with its last pane.
                 9 => {
@@ -3144,7 +3281,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                         m.texts = Texts::default();
                         reading[h].clear();
                     }
-                    ws.sync(h, &mut tx);
+                    wake();
                 }
                 // The person closes the list and opens it again.
                 _ => {
@@ -3154,6 +3291,13 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                     ws.close_panel(&mut tx);
                     ws.find_terminals();
                     typed.clear();
+                }
+            }
+            for pending in &mut queued {
+                if (!acting || rng.below(3) == 0)
+                    && let Some(sync) = pending.take()
+                {
+                    sync(&mut ws, &mut tx);
                 }
             }
             if !checked_lines(&ws, &shown).is_empty() {
@@ -3191,6 +3335,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
             seen[5] += 1;
         }
     }
+    assert!(combined > 0, "host replies overlapped before the UI ran");
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
@@ -3334,6 +3479,69 @@ fn enter_on_a_matching_line_opens_its_terminal_and_its_find_bar_on_the_search() 
         .collect();
     assert_eq!(searches, ["", "disk FULL"]);
     assert!(ws.pending_find.is_none(), "once");
+}
+
+#[test]
+fn a_closed_pane_or_a_click_ends_a_pending_find_without_blocking_typing() {
+    use crate::app::{notify::NoteTarget, terminal_search::PendingFind};
+    for (click_instead, coalesced) in [(false, false), (true, false), (true, true)] {
+        let (mut ws, rx) = tabbed_workspace("split");
+        let (sender, sent) = flume::unbounded();
+        live_terminal(&mut ws, "block:b", &sender);
+        let (other, wrong) = flume::unbounded();
+        live_terminal(&mut ws, "block:c", &other);
+        let tab = NoteTarget {
+            host: ws.hosts[0].id,
+            session: "s".into(),
+            window: Some("split".into()),
+        };
+        ws.pending_find = Some(PendingFind::new(tab, "block:c".into(), None));
+        let mut rt = polled_runtime(ws);
+        settle(&mut rt);
+        assert_eq!(
+            focus_requests(std::slice::from_ref(&rx)),
+            [json!("block:c")]
+        );
+        if click_instead {
+            click(&mut rt, "grid:block:b");
+            assert_eq!(
+                focus_requests(std::slice::from_ref(&sent)),
+                [json!("block:b")]
+            );
+            let id = rx
+                .try_iter()
+                .find_map(|cmd| match cmd {
+                    HostCommand::FocusSettled(id) => Some(id),
+                    _ => None,
+                })
+                .unwrap();
+            if !coalesced {
+                rt.update(|s, _| {
+                    s.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+                        Some("block:c".into());
+                });
+                settle(&mut rt);
+                press(&mut rt, Key::Text("z".into()));
+                assert!(sent_keys(&wrong).is_empty());
+            }
+            rt.update(|s, _| {
+                let model = &mut s.hosts[0].model;
+                model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+                    Some("block:b".into());
+                model.focus_settled = id;
+            });
+        } else {
+            rt.update(|s, _| {
+                let layer = &mut s.hosts[0].model.views.get_mut("s").unwrap().windows[1].layers[0];
+                layer.blocks.pop();
+                layer.layout = serde_json::from_value(json!({"block_id":"block:b"})).unwrap();
+            });
+        }
+        settle(&mut rt);
+        assert!(rt.state.pending_find.is_none(), "click={click_instead}");
+        press(&mut rt, Key::Text("x".into()));
+        assert!(sent_keys(&sent).iter().any(|p| p["text"] == "x"));
+    }
 }
 
 #[test]

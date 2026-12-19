@@ -233,12 +233,7 @@ fn header(
                 s.header_reveal.pinned = false;
             }
             s.clear_focus_history_walk();
-            if s.focused_key().as_ref() != Some(&key) {
-                s.exit_copy_mode();
-                if let Some(t) = s.terminals.get(&key) {
-                    let _ = t.connection.commands.focus();
-                }
-            }
+            s.click_pane(&key);
             tx.blur();
         })
     }
@@ -729,7 +724,6 @@ fn pane_card(
                         s.focus_slot(slot, tx);
                     }
                     let cell = s.metrics().cell;
-                    let focused = s.focused_key().as_ref() == Some(&k2);
                     let copies = s.settings.terminal.copy_on_selection || s.primary_selection();
                     let button = match tx.button() {
                         PointerButton::Primary => "left",
@@ -750,10 +744,10 @@ fn pane_card(
                         if d.phase == Phase::Down {
                             let same_pane = s.copy_mode_on(&k2);
                             s.exit_copy_mode();
+                            if !same_pane {
+                                s.click_pane(&k2);
+                            }
                             if let Some(t) = s.terminals.get_mut(&k2) {
-                                if !same_pane && !focused {
-                                    let _ = t.connection.commands.focus();
-                                }
                                 t.mouse = None;
                                 t.mouse_cell = Some(t.cell_at(d.x, d.y, cell));
                                 t.pressed_link = None;
@@ -763,6 +757,9 @@ fn pane_card(
                         }
                         return;
                     }
+                    if d.phase == Phase::Down {
+                        s.click_pane(&k2);
+                    }
                     let Some(t) = s.terminals.get_mut(&k2) else {
                         return;
                     };
@@ -771,9 +768,6 @@ fn pane_card(
                     if d.phase == Phase::Down {
                         t.primary_press =
                             (button == "middle" && !t.tracking()).then_some((d.x, d.y));
-                        if !focused {
-                            let _ = t.connection.commands.focus();
-                        }
                         // Ctrl+click opens a link, even over a program that tracks the mouse.
                         t.pressed_link = None;
                         if button == "left"
@@ -919,7 +913,6 @@ fn pane_card(
                     s.clear_focus_history_walk();
                     let cell = s.metrics().cell;
                     let mods = tx.mods();
-                    let focused = s.focused_key().as_ref() == Some(&k5);
                     if s.copy_mode_on(&k5) && mods.shift {
                         return;
                     }
@@ -928,12 +921,7 @@ fn pane_card(
                         && mods.shift
                         && t.status().live
                     {
-                        if !focused {
-                            s.exit_copy_mode();
-                            if let Some(t) = s.terminals.get_mut(&k5) {
-                                let _ = t.connection.commands.focus();
-                            }
-                        }
+                        s.click_pane(&k5);
                         if let Some(t) = s.terminals.get_mut(&k5) {
                             let at = t.cell_at(p.x, p.y, cell);
                             t.clear_selection();

@@ -46,6 +46,11 @@ pub struct History {
     serial: u64,
 }
 impl History {
+    pub(super) fn next_id(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+
     pub fn recent(&self) -> impl Iterator<Item = &Visit> {
         self.entries.iter().rev()
     }
@@ -262,12 +267,11 @@ impl Workspace {
             Some(p) => p.from,
             None => self.row_on_screen(),
         };
-        self.navigation.serial += 1;
         let now = Instant::now();
         self.navigation.pending = Some(Pending {
             visit,
             from,
-            id: self.navigation.serial,
+            id: self.navigation.next_id(),
             deadline: now + timeout,
             dispatch_at: defer.then_some(now + SETTLE),
             remote: self.remote_dispatch.is_some(),

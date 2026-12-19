@@ -492,52 +492,68 @@ fn said(machine: &str, t: &Terminal) -> String {
 }
 
 impl Workspace {
-    /// `session.switch` (Ctrl K): where the sidebar lists terminals by state it finds a
-    /// terminal, as the list's find field does; elsewhere it switches session.
+    /// Both sidebars that list terminals use the same Ctrl K finder.
+    pub(super) fn searches_terminals(&self) -> bool {
+        self.by_state() || self.focus_rail_active()
+    }
+
     pub fn switch_or_find(&mut self) {
-        if self.by_state() {
+        if self.searches_terminals() {
             self.find_terminals();
         } else {
             self.picker(true);
         }
     }
 
-    /// The session button's help: its key only while that key switches session.
     pub fn switch_session_help(&self) -> String {
-        if self.by_state() {
+        if self.searches_terminals() {
             "Switch session".into()
         } else {
             self.shortcut_help("Switch session", "session.switch")
         }
     }
 
-    /// The list's find field: every terminal it lists, Running's folded ones too, under the
-    /// same sections and in the same order, opening on the terminal on screen.
     pub fn find_terminals(&mut self) {
         self.open_panel(
             PanelKind::Terminals,
             "Find a terminal",
             &[("", "Filter terminals…", "")],
         );
-        // In a split workspace every slot's terminal is lit: open on the keyboard slot's.
-        let keyboard = self
-            .slots
-            .in_workspace()
-            .then(|| self.row_on_screen())
-            .flatten();
-        let on_screen = self.entries().iter().position(|e| match &e.action {
-            Intent::ActivityTab(t) => self.host_index(t.host).is_some_and(|host| {
-                t.window.as_deref().is_some_and(|window| {
-                    self.lights(host, &t.session, window)
-                        && keyboard.as_ref().is_none_or(|row| {
-                            row.host == t.host && row.session == t.session && row.window == window
-                        })
+    }
+
+    /// Leave the sections in sidebar order. Enter follows the best name across
+    /// sections, even if a more urgent terminal matches only by its message.
+    pub(super) fn terminal_choice(&self, entries: &[Entry]) -> Option<usize> {
+        let query = rex_rune::fuzzy::fold(&self.query());
+        if !query.is_empty() {
+            return entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| !e.highlights.is_empty())
+                .min_by_key(|(_, e)| {
+                    let label = rex_rune::fuzzy::fold(&e.label);
+                    (label != query, !label.starts_with(&query))
                 })
-            }),
-            _ => false,
-        });
-        self.select_row(on_screen.unwrap_or(0));
-        self.panel.as_mut().unwrap().reveal = true;
+                .map(|(i, _)| i);
+        }
+
+        // Ctrl K, Enter goes back, even across machines with the same tab ids.
+        let current = match &self.navigation.pending {
+            Some(p) if !self.slots.in_workspace() => p.from.clone(),
+            _ => self.row_on_screen(),
+        };
+        let index = |row: &Row| {
+            entries.iter().position(|e| {
+                matches!(&e.action, Intent::ActivityTab(t) if t.host == row.host
+                && t.session == row.session && t.window.as_ref() == Some(&row.window))
+            })
+        };
+        self.navigation
+            .recent()
+            .filter_map(Row::aimed)
+            .filter(|row| Some(row) != current.as_ref())
+            .find_map(|row| index(&row))
+            .or_else(|| current.as_ref().and_then(index))
     }
 
     /// The find field's rows, drawn as Activity rows: a terminal matches by its title, its
@@ -585,6 +601,9 @@ impl Workspace {
             })
             .collect();
         let mut entries = matching::rank_in_groups(rows);
+        if self.panel.as_ref().is_none_or(|p| p.text_reads.is_none()) {
+            return entries;
+        }
         // A terminal whose name matched gets no line of its own; one found by its machine or
         // message still does.
         let named: HashSet<(HostId, &str)> = entries
