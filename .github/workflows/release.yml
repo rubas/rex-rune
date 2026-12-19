@@ -121,6 +121,13 @@ jobs:
           cargo test --manifest-path vendor/rexrs/Cargo.toml --all-features
       - name: Build
         run: cargo build --locked --release --bin rex-rune
+      - name: Build mobile bridge
+        run: cargo build --locked --release --no-default-features --bin rex-rune-mobile
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-${{ matrix.arch }}
+          path: target/release/rex-rune-mobile
+          if-no-files-found: error
       - name: Package
         run: |
           python3 scripts/package-release.py --deb
