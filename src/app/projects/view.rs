@@ -93,6 +93,36 @@ fn choose_agent(s: &mut Workspace, agent: Agent) {
     s.panel.as_mut().unwrap().error = None;
 }
 
+const LEVELS: [Effort; 6] = [
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::XHigh,
+    Effort::Max,
+    Effort::Ultra,
+];
+
+fn effort_name(effort: Effort) -> &'static str {
+    match effort {
+        Effort::Low => "Low",
+        Effort::Medium => "Medium",
+        Effort::High => "High",
+        Effort::XHigh => "Extra high",
+        Effort::Max => "Max",
+        Effort::Ultra => "Ultra",
+    }
+}
+
+fn choose_effort(s: &mut Workspace, level: Effort) {
+    let Some(b) = s.browser() else { return };
+    let Some(current) = b.effort(s) else { return };
+    if current != level {
+        let target = b.editing.clone().unwrap();
+        s.update_history(|h| h.set_effort(&target, level));
+    }
+    s.composing_project();
+}
+
 fn cycle<T: Copy + Eq>(items: &[T], current: Option<T>, reverse: bool) -> Option<T> {
     let Some(i) = items.iter().position(|item| Some(*item) == current) else {
         return if reverse { items.last() } else { items.first() }.copied();
@@ -116,6 +146,7 @@ impl Menu {
             key: keymap::Key::Character(match self {
                 Menu::Host => 's',
                 Menu::Agent => 'a',
+                Menu::Effort => 'e',
             }),
         }
     }
@@ -154,9 +185,10 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let reverse = ev.mods.shift;
     if !pressed.alt_graph
         && !input::unnamed_chord(tx)
-        && let Some(choice) = [Menu::Host, Menu::Agent]
+        && let Some(choice) = [Menu::Host, Menu::Agent, Menu::Effort]
             .into_iter()
             .find(|choice| bindings::matches(&choice.shortcut(reverse), pressed))
+        && (choice != Menu::Effort || b.effort(s).is_some())
     {
         if pressed.repeat {
             return true;
@@ -179,6 +211,11 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     && let Some(agent) = cycle(&c.agents, Some(b.agent), reverse)
                 {
                     choose_agent(s, agent);
+                }
+            }
+            Menu::Effort => {
+                if let Some(level) = cycle(&LEVELS, b.effort(s), reverse) {
+                    choose_effort(s, level);
                 }
             }
         }
@@ -553,7 +590,7 @@ fn agent_icon(agent: Agent) -> El {
     )
 }
 
-fn menu_button(s: &Workspace, b: &Browser, menu: Menu) -> El {
+fn menu_button(s: &Workspace, b: &Browser, menu: Menu, compact: bool) -> El {
     let (id, label, icon) = match menu {
         Menu::Host => {
             let host = b
@@ -577,8 +614,18 @@ fn menu_button(s: &Workspace, b: &Browser, menu: Menu) -> El {
             agent_name(b.agent),
             Some(agent_icon(b.agent)),
         ),
+        Menu::Effort => (
+            "project-effort",
+            effort_name(b.effort(s).unwrap()),
+            Some(glyph(&PROJECT_EFFORT, 17., rgb(muted_on_popover()))),
+        ),
     };
-    control(id, label.to_owned(), move |s, tx| {
+    let name = if menu == Menu::Effort {
+        format!("Codex effort, {label}")
+    } else {
+        label.to_owned()
+    };
+    control(id, name, move |s, tx| {
         let Some(b) = s.browser() else { return };
         let open = b.menu != Some(menu);
         if open {
@@ -588,6 +635,9 @@ fn menu_button(s: &Workspace, b: &Browser, menu: Menu) -> El {
                     .catalog(s)
                     .filter(|c| c.agents.contains(&b.agent))
                     .map(|_| format!("project-agent:{}", agent_name(b.agent))),
+                Menu::Effort => b
+                    .effort(s)
+                    .map(|e| format!("project-level:{}", effort_name(e))),
             };
             tx.focus(current.unwrap_or_else(|| "project-options".into()), true);
         } else {
@@ -595,8 +645,8 @@ fn menu_button(s: &Workspace, b: &Browser, menu: Menu) -> El {
         }
         s.browser_mut().unwrap().menu = open.then_some(menu);
     })
-    .px(9.)
-    .gap(8.)
+    .px(if compact { 7. } else { 9. })
+    .gap(if compact { 5. } else { 8. })
     .h(36.)
     .shrink()
     .min_w(0.)
@@ -605,7 +655,7 @@ fn menu_button(s: &Workspace, b: &Browser, menu: Menu) -> El {
     } else {
         tint(0.04)
     })
-    .children(icon)
+    .children(icon.filter(|_| !compact))
     .child(
         text(label.to_owned())
             .font(medium(13.))
@@ -624,10 +674,15 @@ fn choices(s: &Workspace, b: &Browser, menu: Menu, p: Option<&Project>) -> El {
                 Key::Escape => match menu {
                     Menu::Host => "project-host",
                     Menu::Agent => "project-tool",
+                    Menu::Effort => "project-effort",
                 },
                 Key::Tab => match (menu, ev.mods.shift) {
                     (Menu::Host, false) => "project-tool",
                     (Menu::Agent, true) => "project-host",
+                    (Menu::Agent, false) if s.browser().is_some_and(|b| b.effort(s).is_some()) => {
+                        "project-effort"
+                    }
+                    (Menu::Effort, true) => "project-tool",
                     _ => "project-task",
                 },
                 Key::Enter if tx.key_repeat() => return true,
@@ -646,12 +701,12 @@ fn choices(s: &Workspace, b: &Browser, menu: Menu, p: Option<&Project>) -> El {
         })
         .scroll_edge_fade(18.)
         .scroll_margin(16.);
-    let option = |e: El, icon: El, label: &str, checked: bool, info: &str| {
+    let option = |e: El, icon: Option<El>, label: &str, checked: bool, info: &str| {
         e.focus_selected(checked)
             .px(8.)
             .gap(8.)
-            .h(38.)
-            .child(icon)
+            .h(if menu == Menu::Effort { 32. } else { 38. })
+            .children(icon)
             .child(
                 text(label.to_owned())
                     .font(medium(13.))
@@ -716,7 +771,7 @@ fn choices(s: &Workspace, b: &Browser, menu: Menu, p: Option<&Project>) -> El {
                     16.,
                     rgb(muted_on_popover()),
                 );
-                list = list.child(option(item, icon, label, b.host == Some(id), status));
+                list = list.child(option(item, Some(icon), label, b.host == Some(id), status));
             }
         }
         Menu::Agent => {
@@ -726,10 +781,41 @@ fn choices(s: &Workspace, b: &Browser, menu: Menu, p: Option<&Project>) -> El {
                     let name = agent_name(agent);
                     let item = control(format!("project-agent:{name}"), name, move |s, tx| {
                         choose_agent(s, agent);
-                        tx.focus("project-task", true);
+                        let next = if tx.focus_visible()
+                            && s.browser().is_some_and(|b| b.effort(s).is_some())
+                        {
+                            "project-effort"
+                        } else {
+                            "project-task"
+                        };
+                        tx.focus(next, true);
                     });
-                    list = list.child(option(item, agent_icon(agent), name, b.agent == agent, ""));
+                    list = list.child(option(
+                        item,
+                        Some(agent_icon(agent)),
+                        name,
+                        b.agent == agent,
+                        "",
+                    ));
                 }
+            }
+        }
+        Menu::Effort => {
+            list = list.child(
+                row()
+                    .px(8.)
+                    .h(28.)
+                    .center_y()
+                    .child(caption("Codex effort")),
+            );
+            let current = b.effort(s);
+            for level in LEVELS {
+                let name = effort_name(level);
+                let item = control(format!("project-level:{name}"), name, move |s, tx| {
+                    choose_effort(s, level);
+                    tx.focus("project-task", true);
+                });
+                list = list.child(option(item, None, name, current == Some(level), ""));
             }
         }
     }
@@ -870,13 +956,16 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
             button.opacity(0.45).inert()
         }
     };
+    let effort = b.effort(s);
+    let compact_buttons = compact && effort.is_some();
     let controls = row()
         .center_y()
         .gap(if compact { 6. } else { 10. })
         .px(if compact { 8. } else { 12. })
         .pb(if compact { 8. } else { 12. })
-        .child(menu_button(s, b, Menu::Host))
-        .child(menu_button(s, b, Menu::Agent))
+        .child(menu_button(s, b, Menu::Host, compact_buttons))
+        .child(menu_button(s, b, Menu::Agent, compact_buttons))
+        .children(effort.map(|_| menu_button(s, b, Menu::Effort, compact_buttons)))
         .child(el().grow(1.))
         .child(start);
     let composer = rune::col()
