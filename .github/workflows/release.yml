@@ -122,8 +122,10 @@ jobs:
       - name: Build
         run: cargo build --locked --release --bin rex-rune
       - name: Build mobile bridge
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/terminal-sidebar'
         run: cargo build --locked --release --no-default-features --bin rex-rune-mobile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/terminal-sidebar'
         with:
           name: mobile-${{ matrix.arch }}
           path: target/release/rex-rune-mobile
