@@ -10,6 +10,7 @@ use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, row, 
 use rune_kit::{Spinner, TextArea, TextAreaMetrics, TextInput};
 
 pub fn server_buttons(s: &Workspace) -> El {
+    use crate::app::server_usage;
     let buttons = s.hosts.iter().zip(&s.settings.hosts).map(|(host, config)| {
         let id = host.id;
         let (label, color) = if host.model.connected {
@@ -20,7 +21,7 @@ pub fn server_buttons(s: &Workspace) -> El {
         } else {
             (format!("{} offline", config.label), danger())
         };
-        control(
+        let button = control(
             format!("open-projects:{}", id.0),
             label.clone(),
             move |s, _| s.open_projects_on(Some(id)),
@@ -28,12 +29,17 @@ pub fn server_buttons(s: &Workspace) -> El {
         .tab_index(-1)
         .size(36., 36.)
         .center()
-        .help(label)
         .child(glyph(
             machine_icons::icon(config.icon.as_deref()),
             17.,
             rgb(color),
-        ))
+        ));
+        let button = server_usage::watch(button, id);
+        if host.model.connected {
+            button
+        } else {
+            button.help(label)
+        }
     });
     col()
         .key("project-servers")
@@ -50,6 +56,7 @@ pub fn server_buttons(s: &Workspace) -> El {
                 })
                 .child(row().flex_wrap().justify_center().gap(4.).children(buttons)),
         )
+        .children(server_usage::card(s))
 }
 
 fn choose_server(s: &mut Workspace, id: HostId) {
