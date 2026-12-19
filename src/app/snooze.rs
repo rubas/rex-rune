@@ -1,7 +1,7 @@
 //! Keep a quiet tab out of Ready without moving it, muting it or marking it read.
 use super::{
     activity::TabActivity,
-    panel::{Entry, Intent, PanelKind},
+    panel::{Entry, Intent, Panel, PanelKind},
     tabs::{TabAction, TabTarget},
     terminals::{Section, Terminal},
     theme::*,
@@ -80,7 +80,12 @@ pub(super) const QUICK: [(&str, &str, When); 5] = [
 
 pub(super) const QUICK_HEIGHT: f32 = 90.;
 
-pub(super) fn quick_times(entries: &[Entry], start: usize, selected: Option<usize>) -> El {
+pub(super) fn quick_times(
+    panel: &Panel,
+    entries: &[Entry],
+    start: usize,
+    selected: Option<usize>,
+) -> El {
     let (fill, outline) = selection(false);
     let mut hours = row().w_full().gap(4.).h(30.);
     let mut block = col().w_full().px(9.).h(QUICK_HEIGHT).gap(4.).child(
@@ -94,8 +99,9 @@ pub(super) fn quick_times(entries: &[Entry], start: usize, selected: Option<usiz
         let highlighted = selected == Some(index);
         let action = entry.action.clone();
         let label = entry.label.clone();
+        let id = entry.id.clone();
         let button = row()
-            .key(format!("entry:{label}"))
+            .key(panel.entry_key(index, id.as_deref()))
             .role("menuitem")
             .label(format!("Snooze {label}"))
             .focus_selected(highlighted)
@@ -108,7 +114,7 @@ pub(super) fn quick_times(entries: &[Entry], start: usize, selected: Option<usiz
             .cursor(Cursor::Pointer)
             .preserve_focus_on_press(true)
             .tab_index(-1)
-            .on_hover(move |s: &mut Workspace| s.select_row(index))
+            .on_hover(move |s: &mut Workspace| s.select_row_id(index, id.as_deref()))
             .on_press(move |s: &mut Workspace, tx: &mut Tx| s.perform(action.clone(), tx))
             .child(text(label).font(medium(12.)).color(rgb(ink())));
         if entry.snooze_time() == Some(When::Tomorrow) {

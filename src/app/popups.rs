@@ -643,7 +643,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             section = Some(entry.section);
         }
         if group.len() > 1 {
-            list = list.child(super::snooze::quick_times(group, i, selected));
+            list = list.child(super::snooze::quick_times(panel, group, i, selected));
             let bottom = y + super::snooze::QUICK_HEIGHT + 1.;
             spans.push((y, bottom, Hidden::Other));
             y = bottom;

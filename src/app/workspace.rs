@@ -2325,7 +2325,18 @@ impl Workspace {
             Intent::WorkspaceRow(id, action) => self.workspace_action(&id, action, tx),
             Intent::NewWorkspaceFromView => self.new_workspace_from_view(tx),
             Intent::AddToWorkspace(visit, to) => self.add_to_workspace(visit, to, tx),
-            Intent::AddToWorkspaceMenu(visit) => self.open_add_to_workspace(visit),
+            Intent::AddToWorkspaceMenu(visit) => {
+                // Keep Enter in the list when the Commands field unmounts. Otherwise
+                // Rune can restore focus to a project button behind the menu.
+                if self
+                    .panel
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.kind, PanelKind::Picker(false)))
+                {
+                    tx.blur();
+                }
+                self.open_add_to_workspace(visit);
+            }
             // The switcher's Enter and a session menu's Switch to session: one server's view.
             Intent::Select(host, id) => {
                 self.leave_for_server(tx);
@@ -3479,33 +3490,32 @@ impl Workspace {
         };
         while selected >= 0 && (selected as usize) < entries.len() {
             if entries[selected as usize].enabled {
-                self.select_row(selected as usize);
+                self.select_row_id(selected as usize, entries[selected as usize].id.as_deref());
                 break;
             }
             selected += delta.signum();
         }
     }
 
-    /// Point the keyboard at entry `index` and remember which row that is: a host wake that
-    /// reorders the list keeps the highlight on this row instead of on whatever moved into its
-    /// place (`restore_row_selection`), and Enter runs it (`submit`). Only the paths that move
-    /// the keyboard record it; a row chosen some other way is acted on where it is.
+    /// Remember the row so a host wake cannot hand Enter a different action.
     pub fn select_row(&mut self, index: usize) {
-        let row = self
-            .entries()
-            .get(index)
-            .and_then(|entry| entry.id.as_deref().map(str::to_owned));
+        let entries = self.entries();
+        self.select_row_id(
+            index,
+            entries.get(index).and_then(|entry| entry.id.as_deref()),
+        );
+    }
+
+    pub(super) fn select_row_id(&mut self, index: usize, id: Option<&str>) {
         if let Some(panel) = self.panel.as_mut() {
             panel.reveal |= index != panel.selected;
-            panel.row = row.map(|row| (index, row));
+            panel.row = id.map(|id| (index, id.to_owned()));
             panel.selected = index;
         }
     }
 
-    /// Keep the keyboard's row while a host wake rebuilds the list it points at: the row the
-    /// keyboard left its highlight on is followed to its new position, and one that is gone
-    /// leaves the highlight alone and runs nothing (`submit`). A selection made some other way
-    /// — a pointer hover, a row with no identity — is left exactly as it was.
+    /// Follow an identified row as the list changes. If it disappears,
+    /// Enter does nothing until another row is selected.
     pub fn restore_row_selection(&mut self) {
         let Some(panel) = self.panel.as_ref() else {
             return;

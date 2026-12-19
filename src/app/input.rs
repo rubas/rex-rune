@@ -320,7 +320,7 @@ pub fn list_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 && let Some(next) = i.checked_add_signed(delta)
                 && hour(next)
             {
-                s.select_row(next);
+                s.select_row_id(next, entries[next].id.as_deref());
                 tx.instant();
             }
         }

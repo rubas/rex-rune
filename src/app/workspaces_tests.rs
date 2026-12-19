@@ -712,10 +712,21 @@ fn session_menus_and_tab_commands_add_to_workspaces() {
     let rows = menu(&rt);
     assert!(rows[1..4].iter().all(|(_, d, e)| d == "Offline" && !e));
 
-    rt.update(|s, _| s.picker(false));
-    choose(&mut rt, "Add tab to workspace…");
+    rt.update(|s, _| {
+        s.set_tab_position(rex_rune::settings::TabPosition::ByState);
+        s.picker(false);
+    });
+    frames(&mut rt);
+    press(&mut rt, Key::Text("Add tab to workspace".into()));
+    assert_eq!(menu(&rt)[0].0, "Add tab to workspace…");
+    press(&mut rt, Key::Enter);
     assert!(matches!(&rt.state.panel.as_ref().unwrap().kind,
         PanelKind::AddToWorkspace(visit) if visit.session == "s0" && visit.window.as_deref() == Some("w")));
+    press(&mut rt, Key::Down);
+    assert_eq!(rt.state.panel.as_ref().unwrap().selected, 1);
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.panel.is_none());
+    assert_eq!(rt.state.settings.workspaces[0].slot_count(), 2);
 }
 
 #[test]
