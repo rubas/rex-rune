@@ -41,8 +41,9 @@ struct TerminalView: View {
                     ForEach(TerminalKey.allCases, id: \.self) { key in
                         Button(key.label) { workspace.send(item, key: key) }
                     }
-                    .disabled(workspace.isSample || workspace.frame == nil || busy)
+                    .disabled(workspace.isSample)
                 }
+                .disabled(workspace.frame == nil || busy)
                 Button("Page up", systemImage: "arrow.up.to.line") { workspace.scroll(item, older: true) }
                     .disabled(workspace.frame == nil)
                 Button("Page down", systemImage: "arrow.down.to.line") { workspace.scroll(item, older: false) }
@@ -135,9 +136,10 @@ private struct Screen: View {
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, next in
             let first = viewport == nil
             viewport = next
-            if first || old.containerSize != next.containerSize || old.contentSize != next.contentSize {
-                revealCursor()
-            }
+            guard first || old.containerSize != next.containerSize || old.contentSize != next.contentSize else { return }
+            // Keep a manual pan away from the cursor when the keyboard changes height.
+            if !first && position.isPositionedByUser && old.terminalOffset(for: snapshot) != nil { return }
+            revealCursor()
         }
         .onChange(of: snapshot.cursor) { revealCursor() }
         .scrollDismissesKeyboard(.interactively)

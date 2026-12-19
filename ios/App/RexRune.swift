@@ -28,7 +28,7 @@ struct RexRune: App {
 
 struct RootView: View {
     @State private var servers = false
-    @State private var columns: NavigationSplitViewVisibility = .automatic
+    @State private var columns: NavigationSplitViewVisibility = .all
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.colorScheme) private var scheme
     @Bindable var workspace: Workspace
@@ -78,10 +78,12 @@ struct RootView: View {
                 ContentUnavailableView("Choose a task", systemImage: "terminal")
             }
         }
-        .tint(scheme == .light && workspace.selection != nil ? Color(rgb: 0x00736c) : .teal)
         .navigationSplitViewStyle(.prominentDetail)
         .onChange(of: workspace.selection) { _, selection in
             columns = selection == nil ? .all : .detailOnly
+        }
+        .onChange(of: width) {
+            columns = workspace.selection == nil ? .all : .detailOnly
         }
         .sheet(isPresented: $servers) { Servers(workspace: workspace) }
         .alert("Rex Rune", isPresented: Binding(get: { workspace.error != nil },
@@ -90,6 +92,7 @@ struct RootView: View {
         } message: {
             Text(workspace.error ?? "")
         }
+        .tint(scheme == .light && workspace.selection != nil ? Color(rgb: 0x00736c) : .teal)
         .task(id: workspace.snoozes.values.min()) {
             guard let next = workspace.snoozes.values.min() else { return }
             do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow))) } catch { return }
