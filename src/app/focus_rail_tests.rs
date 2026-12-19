@@ -766,7 +766,14 @@ fn project_icon_can_be_cancelled_saved_and_reset() {
     settle(&mut rt);
     click(&mut rt, &key);
     settle(&mut rt);
+    rt.use_clipboard(&rune::clipboard::memory());
+    click(&mut rt, "logo-paste");
+    settle(&mut rt);
+    let missing = "Copy a PNG image first.".to_owned();
+    assert!(element_text(&rt, "dialog").contains(&missing));
     click(&mut rt, "shape:layers");
+    settle(&mut rt);
+    assert!(!element_text(&rt, "dialog").contains(&missing));
     press(&mut rt, Key::Escape);
     settle(&mut rt);
     assert!(rt.state.panel.is_none());
@@ -788,6 +795,16 @@ fn project_icon_can_be_cancelled_saved_and_reset() {
             }
         }]
     );
+    // When the folder report is missing the session may use owner/repository.
+    let model = &mut rt.state.hosts[1].model;
+    model.places.remove("rail");
+    model
+        .sessions
+        .iter_mut()
+        .find(|s| s.session_id == "s")
+        .unwrap()
+        .label = "team/rex-rune".into();
+    settle(&mut rt);
     click(&mut rt, &key);
     settle(&mut rt);
     click(&mut rt, "icon-reset");

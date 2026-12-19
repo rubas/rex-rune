@@ -1,7 +1,7 @@
 //! Local project choices and unsubmitted text. Keep the text out of the
 //! preferences file, which people copy between machines and share in reports.
 use super::write_locked;
-use crate::connection::projects::{Agent, Target};
+use crate::connection::projects::{Agent, Effort, Target};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::SystemTime};
@@ -21,6 +21,8 @@ pub struct Draft {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct History {
+    #[serde(default)]
+    efforts: Vec<(Target, Effort)>,
     pub drafts: Vec<Draft>,
     pub recent: Vec<(SystemTime, Choice)>,
 }
@@ -54,6 +56,21 @@ impl History {
             edit(&mut disk);
             Ok(serde_json::to_vec(&disk)?)
         })
+    }
+
+    pub fn effort(&self, target: &Target) -> Effort {
+        self.efforts
+            .iter()
+            .find(|(t, _)| t == target)
+            .map(|(_, level)| *level)
+            .unwrap_or_default()
+    }
+
+    pub fn set_effort(&mut self, target: &Target, effort: Effort) {
+        self.efforts.retain(|(t, _)| t != target);
+        if effort != Effort::default() {
+            self.efforts.push((target.clone(), effort));
+        }
     }
 
     pub fn replace(&mut self, old: Option<&Draft>, next: Option<&Draft>) {
