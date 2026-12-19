@@ -96,8 +96,7 @@ fn click_server(rt: &mut Runtime<Workspace>, index: usize) {
     settle(rt);
 }
 
-#[test]
-fn a_sidebar_icon_limits_projects_and_agents_to_one_server() {
+fn scoped_projects() -> (Runtime<Workspace>, Vec<flume::Receiver<HostCommand>>) {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (1024., 700.));
     settle(&mut rt);
@@ -119,23 +118,57 @@ fn a_sidebar_icon_limits_projects_and_agents_to_one_server() {
     settle(&mut rt);
     assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
     assert_eq!(keys(&rt, "agent:").len(), 1);
-    // Switch back from a project found only on the second server.
-    let switch = |rt: &mut Runtime<Workspace>, index: usize| {
-        click(rt, "project-host");
-        let id = rt.state.hosts[index].id;
-        click(rt, &format!("project-server:{}", id.0));
-        settle(rt);
-    };
-    switch(&mut rt, 1);
+    (rt, rx)
+}
+
+fn switch_server(rt: &mut Runtime<Workspace>, index: usize) {
+    click(rt, "project-host");
+    let id = rt.state.hosts[index].id;
+    click(rt, &format!("project-server:{}", id.0));
+    settle(rt);
+}
+
+#[test]
+fn typing_after_a_server_cycle_pins_the_new_project() {
+    let (mut rt, _rx) = scoped_projects();
+    switch_server(&mut rt, 1);
     click(&mut rt, "project:team/search");
-    switch(&mut rt, 0);
+    click(&mut rt, "project-task");
+    rt.key(KeyEvent {
+        key: Key::Text("s".into()),
+        mods: Mods {
+            alt: !rex_rune::keymap::command_key(),
+            ctrl: rex_rune::keymap::command_key(),
+            ..Default::default()
+        },
+    });
+    settle(&mut rt);
+    assert_eq!(keys(&rt, "agent:").len(), 1);
+    // Cycling the server kept focus. No new focus event pins this draft.
+    rt.ime(rune::Ime::Commit("Keep this".into()));
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.as_ref().unwrap().inputs[1].text, "Keep this");
+    rt.update(|s, tx| {
+        s.hosts[0].model.connected = false;
+        s.poll_projects(tx);
+    });
+    assert_eq!(rt.state.panel.as_ref().unwrap().inputs[1].text, "Keep this");
+}
+
+#[test]
+fn a_sidebar_icon_limits_projects_and_agents_to_one_server() {
+    let (mut rt, rx) = scoped_projects();
+    // Switch back from a project found only on the second server.
+    switch_server(&mut rt, 1);
+    click(&mut rt, "project:team/search");
+    switch_server(&mut rt, 0);
     assert_eq!(keys(&rt, "agent:").len(), 1);
 
-    switch(&mut rt, 1);
+    switch_server(&mut rt, 1);
     click(&mut rt, "project:team/search");
     click(&mut rt, "project-task");
     rt.ime(rune::Ime::Commit("Refresh the index".into()));
-    switch(&mut rt, 0);
+    switch_server(&mut rt, 0);
     assert_eq!(
         element_text(&rt, "project-empty"),
         ["Choose a project on this server"]

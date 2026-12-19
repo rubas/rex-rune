@@ -80,9 +80,9 @@ fn choose_server(s: &mut Workspace, id: HostId) {
         b.selected = b.editing.clone();
     }
     b.host = Some(id);
-    b.menu = None;
     panel.error = None;
     s.sync_project();
+    s.composing_project();
 }
 
 fn choose_agent(s: &mut Workspace, agent: Agent) {
