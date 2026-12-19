@@ -371,6 +371,24 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+/// Local project artwork, shared by checkouts on different hosts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectMark {
+    pub project: String,
+    pub art: ProjectArt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectArt {
+    Icon {
+        name: String,
+        hue: usize,
+    },
+    /// A base64-encoded square of 64 × 64 RGBA pixels. No file path or source metadata.
+    Logo(String),
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -403,7 +421,12 @@ pub struct Settings {
     /// Repository paths relative to the project root, shared across hosts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pinned_projects: Vec<String>,
-    /// Folded sections still show the active terminal.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_marks: Vec<ProjectMark>,
+    /// Pinned tasks start as a compact list. Needs you and Ready can also
+    /// omit their descriptions without hiding any tasks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned_expanded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_you_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -580,6 +603,8 @@ impl Default for Settings {
             tabs_by_state: false,
             project_host: None,
             pinned_projects: Vec::new(),
+            project_marks: Vec::new(),
+            pinned_expanded: false,
             needs_you_folded: false,
             ready_folded: false,
             running_folded: false,
@@ -885,7 +910,10 @@ type Identity = fn(&Value) -> Option<Value>;
 /// Lists merged item by item: `hosts` by endpoint, so another window's consent changes stay,
 /// muted, highlighted and snoozed tabs by endpoint and window, and `pinned_tabs` by their
 /// full target. Project pins use the same owner/repository path across all hosts.
-const KEYED_LISTS: [(&str, Identity); 7] = [
+const KEYED_LISTS: [(&str, Identity); 8] = [
+    ("project_marks", |mark| {
+        mark.get("project").filter(|v| v.is_string()).cloned()
+    }),
     ("pinned_projects", |path| {
         path.is_string().then(|| path.clone())
     }),
@@ -2616,6 +2644,39 @@ mod tests {
         let saved = Settings::load(&path).unwrap();
         let endpoints: Vec<_> = saved.hosts.iter().map(|h| h.endpoint.as_str()).collect();
         assert_eq!(endpoints, [local.as_str(), E2]);
+    }
+
+    #[test]
+    fn project_marks_merge_resets_and_additions_in_both_orders() {
+        let mark = |project: &str| ProjectMark {
+            project: project.into(),
+            art: ProjectArt::Icon {
+                name: "layers".into(),
+                hue: 6,
+            },
+        };
+        for swap in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("workspace.json");
+            let initial = Settings {
+                project_marks: vec![mark("editor")],
+                ..two_hosts()
+            };
+            initial.save(&path).unwrap();
+            let mut a = Settings::load(&path).unwrap();
+            let mut b = Settings::load(&path).unwrap();
+            a.project_marks.clear();
+            b.project_marks.push(mark("tools"));
+            if swap {
+                std::mem::swap(&mut a, &mut b)
+            }
+            a.save_merged(&path).unwrap();
+            b.save_merged(&path).unwrap();
+            assert_eq!(
+                Settings::load(&path).unwrap().project_marks,
+                [mark("tools")]
+            );
+        }
     }
 
     #[test]

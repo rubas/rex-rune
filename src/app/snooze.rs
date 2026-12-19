@@ -184,7 +184,7 @@ pub(super) fn wake_line(
         let lit = list_inks().highlighted;
         (lit.grey, lit.jump)
     } else {
-        (muted_on_rail(), palette().accent_on_list)
+        (muted_on_rail(), muted_on_rail())
     };
     row()
         .h(22.)
@@ -209,7 +209,7 @@ pub(super) fn wake_line(
                 .hover_group()
                 .child(
                     text(WAKE_NOW)
-                        .font(medium(11.5))
+                        .font(ui(11.5))
                         .color(rgb(action))
                         .group_color(rgb(ink())),
                 ),

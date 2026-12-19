@@ -172,6 +172,7 @@ pub struct Workspace {
     pub pending_pin: Option<super::pinned_tabs::PendingPin>,
     /// A server can finish a launch after the person dismisses the browser.
     pub project_launch: Option<super::projects::Launch>,
+    pub(super) project_logos: std::cell::RefCell<HashMap<String, rune::Pixels>>,
     pub(super) project_cache: std::cell::RefCell<super::projects::ProjectCache>,
     pub(super) project_history: rex_rune::settings::project_history::History,
     pub(super) background_projects: Vec<super::projects::Pending>,
@@ -523,6 +524,7 @@ impl Workspace {
             pending_pin: None,
             project_launch: None,
             project_cache: Default::default(),
+            project_logos: Default::default(),
             project_history: Default::default(),
             background_projects: Vec::new(),
             focus_history: Default::default(),
@@ -2300,8 +2302,8 @@ impl Workspace {
             | Intent::WorkspaceRow(..)
             | Intent::NewWorkspaceFromView
             | Intent::AddToWorkspace(..)
-            | Intent::AddToWorkspaceMenu(_)
-            | Intent::Window(_, super::tabs::TabAction::Pin) => true,
+            | Intent::AddToWorkspaceMenu(_) => true,
+            Intent::Window(_, super::tabs::TabAction::Pin) => !self.by_state(),
             // By name alone: arguments are checked later, after panels close.
             Intent::ClientAction(name, _) => {
                 super::actions::find(name).is_some_and(|spec| spec.is_experimental())

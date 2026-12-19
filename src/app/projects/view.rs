@@ -323,7 +323,7 @@ fn caption(label: &str) -> El {
 
 const PROJECT_HEIGHT: f32 = 42.;
 
-fn project_item(p: &Project, selected: bool) -> El {
+fn project_item(s: &Workspace, p: &Project, selected: bool) -> El {
     let general = p.target == Target::NoProject;
     let target = p.target.clone();
     let id = p.target.session();
@@ -348,7 +348,7 @@ fn project_item(p: &Project, selected: bool) -> El {
             .center()
             .child(glyph(&TERMINAL, 18., rgb(muted_on_rail())))
     } else {
-        project_icons::tile(p.name(), 24.)
+        project_icons::mark(s, id, 24.)
     })
     .child(
         text(label.to_owned())
@@ -376,7 +376,7 @@ fn project_list(s: &Workspace, b: &Browser, rows: Arc<Vec<Project>>, width: f32)
             .pt(6.)
             .gap(6.)
             .child(el().h(1.).fill(rgb(list_inks().line)))
-            .child(project_item(p, selected == Some(count)))
+            .child(project_item(s, p, selected == Some(count)))
     });
     let searching = !s.query().is_empty();
     let pins = if searching {
@@ -449,8 +449,8 @@ fn project_list(s: &Workspace, b: &Browser, rows: Arc<Vec<Project>>, width: f32)
                     Ok(j) => format!("project:{}", ids[j].target.session()).into(),
                     Err(label) => label.into(),
                 },
-                move |_, i| match project_index(i) {
-                    Ok(j) => project_item(&rows[j], selected == Some(j)),
+                move |s, i| match project_index(i) {
+                    Ok(j) => project_item(s, &rows[j], selected == Some(j)),
                     Err(label) => heading(label, 36.).key(label),
                 },
             )
@@ -752,7 +752,9 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
             .key("project-title")
             .gap(14.)
             .center_y()
-            .children(owner.map(|_| project_icons::tile(p.name(), if compact { 36. } else { 44. })))
+            .children(owner.map(|_| {
+                project_icons::mark(s, p.target.session(), if compact { 36. } else { 44. })
+            }))
             .child(
                 rune::col()
                     .grow(1.)

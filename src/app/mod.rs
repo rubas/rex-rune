@@ -218,6 +218,10 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         Some(panel) if matches!(panel.kind, panel::PanelKind::Projects(_)) => {
             Some(projects::dialog(s, viewport))
         }
+        Some(panel::Panel {
+            kind: panel::PanelKind::ProjectIcon(editor),
+            ..
+        }) => Some(project_icons::dialog(s, editor, viewport)),
         Some(panel) if panel.is_list() => Some(popups::list_popup(s, viewport)),
         Some(panel) if matches!(panel.kind, panel::PanelKind::Downloads) => {
             Some(downloads_view::popover(s, viewport))

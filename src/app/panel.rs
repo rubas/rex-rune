@@ -504,6 +504,7 @@ pub enum PanelKind {
     /// The list by state's find field: its terminals, filtered by the search field.
     Terminals,
     Projects(Box<super::projects::Browser>),
+    ProjectIcon(Box<super::project_icons::Editor>),
     Ports(super::ports::Target),
     ProgramResume(super::program_resume::Target),
     Hosts(String),
@@ -697,6 +698,7 @@ impl Panel {
             | PanelKind::Activity
             | PanelKind::Terminals
             | PanelKind::Projects(_)
+            | PanelKind::ProjectIcon(_)
             | PanelKind::Ports(_)
             | PanelKind::ProgramResume(_)
             | PanelKind::Hosts(_)
@@ -1637,6 +1639,7 @@ impl Workspace {
                 Intent::CreateOn(host, None) if *host == self.active => {
                     Some(("session.new", Value::Null))
                 }
+                Intent::Window(_, TabAction::Pin) if !self.multi_server_enabled() => None,
                 action => action.shortcut(),
             };
             if let Some((name, args)) = shortcut {
