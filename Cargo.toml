@@ -104,6 +104,10 @@ path = "src/main.rs"
 required-features = ["ui"]
 
 [[bin]]
+name = "rex-rune-mobile"
+path = "ios/bridge/main.rs"
+
+[[bin]]
 name = "rex-probe"
 path = "src/bin/probe.rs"
 

@@ -154,6 +154,8 @@ rustPlatform.buildRustPackage {
   '';
 
   postInstall = ''
+    # The SSH forced command is deployed separately on the Rex host.
+    rm "$out/bin/rex-rune-mobile"
     install -Dm644 resources/dev.shuv.rex-rune.desktop \
       "$out/share/applications/dev.shuv.rex-rune.desktop"
     substituteInPlace "$out/share/applications/dev.shuv.rex-rune.desktop" \

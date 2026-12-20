@@ -270,19 +270,28 @@ pub async fn control_with_max_revision(
     label: &str,
     max_api_revision: u32,
 ) -> Result<Client> {
+    control_for_kind(
+        endpoint,
+        reconnect,
+        label,
+        max_api_revision,
+        rexrs::ClientKind::App,
+    )
+    .await
+}
+
+pub(crate) async fn control_for_kind(
+    endpoint: &str,
+    reconnect: Option<&str>,
+    label: &str,
+    max_api_revision: u32,
+    kind: rexrs::ClientKind,
+) -> Result<Client> {
     // This is an attachment-only client. Server lifetime and listener configuration
     // belong to the existing upstream Rex server, including its Tailscale identity.
     let max_rev = max_api_revision.clamp(MIN_API_REVISION, API_REVISION);
     let socket = socket(endpoint, "/api/control", "rex.control.v1").await?;
-    connect(
-        socket,
-        reconnect,
-        "Rex Rune",
-        label,
-        rexrs::ClientKind::App,
-        max_rev,
-    )
-    .await
+    connect(socket, reconnect, "Rex Rune", label, kind, max_rev).await
 }
 
 /// Connect a short-lived discovery probe as `ClientKind::Other` so rev 17+ servers never

@@ -10,6 +10,7 @@ fn spawn_with_fake_ssh(
     HostConnection::spawn_internal(
         endpoint.into(),
         Startup {
+            kind: rexrs::ClientKind::App,
             label: "test".into(),
             preferred: None,
             create: None,

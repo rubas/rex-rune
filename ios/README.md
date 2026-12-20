@@ -1,0 +1,90 @@
+# Rex Rune for iPhone and iPad
+
+Open a task to give its terminal the whole screen. On iPhone Duo, unfold and
+tap the sidebar button to bring up the task list. Your selection, draft and
+connection stay in place when you fold the phone again.
+
+## Set up the server
+
+On each Unix host that runs Rex, use the repository's Rust and Zig toolchain.
+Run these commands from the repository root as the Rex user.
+
+```sh
+cargo build --locked --release --no-default-features --bin rex-rune-mobile
+install -Dm755 target/release/rex-rune-mobile "$HOME/.local/bin/rex-rune-mobile"
+```
+
+The bridge runs over SSH on demand. It reads the local Rex Unix socket and
+opens no listener. If your server uses a custom socket, set a fixed
+`REX_SERVER=unix:///absolute/path` in the forced command before `exec`.
+
+## Build the app
+
+Use Xcode 27.3 and XcodeGen. The minimum OS is iOS or iPadOS 27.
+
+```sh
+cd ios
+xcodegen generate
+pins=RexRune.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+mkdir -p "$pins"
+cp Package.resolved "$pins/"
+open RexRune.xcodeproj
+```
+
+Select the RexRune scheme. Choose your signing team and an available bundle
+identifier for device builds. To try the list without a server, use a Debug
+simulator build with the launch argument `-sample`.
+
+## Connect
+
+1. In Tasks, open Servers. Share the SSH public key through a trusted channel.
+   The private key stays in the device's Secure Enclave.
+2. Verify the public key with the person holding the phone. Add a separate
+   entry to the Rex user's authorized keys. Replace the source and public key
+   placeholders below. Keep the existing SSH source and access restrictions.
+3. Obtain the server's public SSH host key through a trusted channel. Choose
+   the first offered algorithm in this order — Ed25519, ECDSA P384, P256 or
+   P521. In Servers, paste one line in the form
+   `user@host ssh-ed25519 BASE64_PUBLIC_KEY`, check the fields and tap Connect.
+
+```text
+from="DEVICE_ADDRESS",restrict,command="exec $HOME/.local/bin/rex-rune-mobile" ecdsa-sha2-nistp256 DEVICE_PUBLIC_KEY
+```
+
+Treat this as shell access. The phone can read existing terminals and submit
+commands to them. Grant access only to devices you trust with that account.
+A changed host key requires verification and adding the server again.
+Removing a server from the phone clears its local configuration. To retire a
+device, remove its own authorized key on every server after verifying its identity.
+
+## Using the terminal
+
+Send pastes the reply and presses Enter. The keyboard menu sends individual
+terminal keys. Scroll the grid in either direction. Use Page up and Page down
+to browse scrollback. On Duo these controls are on the right. Check More when
+the keyboard leaves less room. The server owns the grid size and colors.
+The phone shows text, bold and cursor color. Images,
+mouse reporting and a raw keystroke mode are outside this version.
+
+Pin and snooze are local to this app. Drafts stay in memory. Going into the
+background disconnects SSH. After a lost confirmation, check the terminal
+before resending. The app never retries input or creates a session on attach.
+
+## Check the build
+
+From the repository root, run the bridge against a private Rex server.
+
+```sh
+timeout 30 python3 ios/bridge/test.py target/release/rex-rune-mobile
+```
+
+From `ios/`, run the app tests on your own simulator.
+
+```sh
+xcodebuild -scheme RexRune -destination "platform=iOS Simulator,id=$UDID" test
+```
+
+Open a task, enter a draft and switch between the two Duo displays. Check that
+the sidebar selection, draft and terminal contents survive. Repeat with the
+keyboard hidden. The app icon uses the desktop code symbol. Refresh it with
+`rsvg-convert AppIcon.svg > App/Assets.xcassets/AppIcon.appiconset/AppIcon.png`.
