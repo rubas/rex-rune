@@ -216,6 +216,10 @@ nonisolated struct Connection: Sendable {
             disconnect()
             return
         }
+        sendLine(data)
+    }
+
+    func sendLine(_ data: Data) {
         let message = SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: data)))
         session.writeAndFlush(message).whenFailure { _ in disconnect() }
     }

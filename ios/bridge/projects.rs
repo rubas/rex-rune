@@ -34,9 +34,7 @@ impl Launch {
     }
 }
 
-#[derive(Default)]
 pub enum Projects {
-    #[default]
     Empty,
     Loading(flume::Receiver<Reply<Catalog>>),
     Ready(Catalog),

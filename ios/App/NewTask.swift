@@ -26,9 +26,10 @@ struct NewTask: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollDismissesKeyboard(.interactively)
             }
-            .disabled(draft.starting != nil)
+            .disabled(draft.starting != nil || draft.unreadable)
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
+            .navigationDestination(isPresented: $draft.choosingProject) { ProjectList(draft: draft) }
             .navigationTitle("New Task")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -44,7 +45,7 @@ struct NewTask: View {
                 }
             }
             .onAppear {
-                entering = !draft.plan.unconfirmed
+                entering = !draft.plan.unconfirmed && !draft.unreadable
                 workspace.loadProjects()
             }
         }
@@ -64,8 +65,8 @@ struct NewTask: View {
     }
 
     private var project: some View {
-        NavigationLink {
-            ProjectList(draft: draft)
+        Button {
+            draft.choosingProject = true
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if let project = draft.plan.project {

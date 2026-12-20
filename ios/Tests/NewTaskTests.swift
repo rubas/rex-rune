@@ -65,8 +65,8 @@ struct NewTaskTests {
         let draft = composer()
         draft.plan.harness = agent
         let request = try #require(draft.start(on: host))
-        #expect(request.launch?.agent == agent)
-        #expect(request.launch?.effort == (agent == .codex ? .xhigh : nil))
+        #expect(request.launch.agent == agent)
+        #expect(request.launch.effort == (agent == .codex ? .xhigh : nil))
         #expect(draft.start(on: host) == nil)
     }
 
@@ -164,5 +164,22 @@ struct NewTaskTests {
         draft.forget(host)
         #expect(!draft.finish(.init(start: second.id, result: .opened, session: "s", window: "w"), from: host))
         #expect(draft.plan.task.isEmpty)
+    }
+
+    @Test func protectedDraftBecomesReadable() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appending(path: "task.json")
+        try Data().write(to: file)
+        let draft = TaskDraft(directory: directory)
+        #expect(draft.unreadable)
+        draft.save()
+        #expect(try Data(contentsOf: file).isEmpty)
+        let plan = TaskPlan(host: host, project: "team/Studio", task: "Before locking")
+        try JSONEncoder().encode(plan).write(to: file)
+        draft.restore()
+        #expect(!draft.unreadable)
+        #expect(draft.plan == plan)
     }
 }

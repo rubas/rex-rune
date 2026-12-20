@@ -72,9 +72,10 @@ final class TaskDraft {
     }
 
     var presented = false
+    var choosingProject = false
     var hosts: [Host] = []
     var plan = TaskPlan()
-    var epochs: [UUID: UInt64] = [:]
+    private var epochs: [UUID: UInt64] = [:]
     var listings: [UUID: Listing] = [:]
     var context: Terminal?
     var notice: String?
@@ -82,10 +83,17 @@ final class TaskDraft {
     private(set) var starting: UUID?
     private let file: URL?
     private var saved = TaskPlan()
-    private(set) var unreadable = false
+    private(set) var unreadable = true
 
     init(directory: URL?) {
         file = directory?.appending(path: "task.json")
+        restore()
+    }
+
+    // A prewarmed process may first see the draft while the phone is locked.
+    func restore() {
+        guard unreadable else { return }
+        unreadable = false
         guard let file else { return }
         do {
             plan = try JSONDecoder().decode(TaskPlan.self, from: Data(contentsOf: file))
@@ -147,6 +155,7 @@ final class TaskDraft {
         } else if plan.host == nil && hosts.count == 1 {
             plan.host = hosts[0].id
         }
+        choosingProject = false
         presented = true
     }
 
@@ -158,11 +167,17 @@ final class TaskDraft {
         self.context = nil
     }
 
-    func capability(_ epoch: UInt64?, for server: UUID) {
-        guard epochs[server] != epoch else { return }
+    @discardableResult
+    func capability(_ epoch: UInt64?, for server: UUID) -> Bool {
+        guard epochs[server] != epoch else { return false }
         epochs[server] = epoch
         listings[server] = nil
         if server == plan.host { starting = nil }
+        return true
+    }
+
+    func disconnect() {
+        for host in epochs.keys { capability(nil, for: host) }
     }
 
     func read(_ server: UUID) -> Request? {
@@ -178,13 +193,13 @@ final class TaskDraft {
         resolveContext()
     }
 
-    func start(on server: UUID) -> Request? {
+    func start(on server: UUID) -> (launch: Launch, line: Data)? {
         guard ready, server == plan.host, let epoch = epochs[server], let catalog,
               let project = plan.project else { return nil }
         let effort = plan.harness == .codex && catalog.codexEffort ? plan.effort : nil
         let launch = Launch(id: UUID(), project: project, agent: plan.harness, effort: effort, task: plan.task)
         let request = Request(op: .start, epoch: epoch, launch: launch)
-        guard request.line != nil else {
+        guard let line = request.line else {
             tooLong = true
             save()
             return nil
@@ -200,7 +215,7 @@ final class TaskDraft {
         starting = launch.id
         listings[server] = nil
         notice = nil
-        return request
+        return (launch, line)
     }
 
     func finish(_ response: LaunchResult, from server: UUID) -> Bool {

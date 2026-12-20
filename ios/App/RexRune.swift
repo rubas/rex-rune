@@ -116,10 +116,15 @@ struct RootView: View {
         .onChange(of: width) {
             columns = workspace.selection == nil ? .all : .detailOnly
         }
-        .sheet(isPresented: $draft.presented) {
-            NewTask(workspace: workspace, draft: workspace.composer)
+        .sheet(isPresented: Binding(get: { !servers && draft.presented },
+                                    set: { draft.presented = $0 })) {
+            NewTask(workspace: workspace, draft: draft)
         }
-        .sheet(isPresented: $servers) { Servers(workspace: workspace) }
+        .sheet(isPresented: $servers) {
+            // Present over the server editor so its unsaved fields stay alive.
+            Servers(workspace: workspace)
+                .sheet(isPresented: $draft.presented) { NewTask(workspace: workspace, draft: draft) }
+        }
         .alert("Rex Rune", isPresented: Binding(get: { workspace.error != nil },
                                                          set: { if !$0 { workspace.error = nil } })) {
             Button("OK") { workspace.error = nil }

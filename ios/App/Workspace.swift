@@ -72,10 +72,8 @@ final class Workspace {
         if let data = defaults.data(forKey: "servers") {
             servers = (try? JSONDecoder().decode([Server].self, from: data)) ?? []
         }
-        if let host = composer.plan.host, !servers.contains(where: { $0.id == host }) {
-            composer.forget(host)
-        }
         updateHosts()
+        forgetRemovedHost()
     }
 
     private func updateHosts() {
@@ -112,7 +110,7 @@ final class Workspace {
     func disconnect() {
         generation = UUID()
         opening = nil
-        for server in composer.epochs.keys { composer.capability(nil, for: server) }
+        composer.disconnect()
         workers.values.forEach { $0.cancel() }
         links.values.forEach { $0.disconnect() }
         workers.removeAll()
@@ -124,7 +122,19 @@ final class Workspace {
         pending.removeAll()
     }
 
-    func resume() { if workers.isEmpty { connect() } }
+    private func forgetRemovedHost() {
+        if let host = composer.plan.host, !servers.contains(where: { $0.id == host }) {
+            composer.forget(host)
+        }
+    }
+
+    func resume() {
+        if composer.unreadable {
+            composer.restore()
+            forgetRemovedHost()
+        }
+        if workers.isEmpty { connect() }
+    }
 
     func connect() {
         disconnect()
@@ -167,8 +177,7 @@ final class Workspace {
         func identity(_ block: String) -> String { server.id.uuidString + "/" + block }
         switch event {
         case .inventory(let online, let tasks, let complete, let epoch):
-            let changed = composer.epochs[server.id] != epoch
-            composer.capability(online ? epoch : nil, for: server.id)
+            let changed = composer.capability(online ? epoch : nil, for: server.id)
             guard online else {
                 status[server.id] = .offline
                 if selected?.server == server.id { frame = nil }
@@ -257,8 +266,9 @@ final class Workspace {
         }
         #endif
         guard let server = composer.plan.host, let link = links[server],
-              let request = composer.start(on: server), let id = request.launch?.id else { return }
-        link.send(request)
+              let request = composer.start(on: server) else { return }
+        let id = request.launch.id
+        link.sendLine(request.line)
         Task {
             do { try await Task.sleep(for: .seconds(45)) } catch { return }
             guard composer.starting == id else { return }
