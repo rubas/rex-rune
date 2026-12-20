@@ -74,7 +74,15 @@ final class TaskDraft {
     var presented = false
     var choosingProject = false
     var hosts: [Host] = []
-    var plan = TaskPlan()
+    var plan = TaskPlan() {
+        didSet {
+            tooLong = false
+            if oldValue.host != plan.host {
+                notice = nil
+                choosingProject = false
+            }
+        }
+    }
     private var epochs: [UUID: UInt64] = [:]
     var listings: [UUID: Listing] = [:]
     var context: Terminal?

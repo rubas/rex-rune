@@ -52,11 +52,7 @@ struct NewTask: View {
         .interactiveDismissDisabled(draft.starting != nil)
         .sheet(isPresented: $servers) { Servers(workspace: workspace) }
         .tint(scheme == .dark ? .teal : Color(rgb: 0x00736c))
-        .onChange(of: draft.plan.host) {
-            draft.notice = nil
-            workspace.loadProjects()
-        }
-        .onChange(of: draft.plan) { draft.tooLong = false }
+        .onChange(of: draft.plan.host) { workspace.loadProjects() }
         .task(id: draft.plan) {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             draft.save()
@@ -160,7 +156,7 @@ struct NewTask: View {
                 } else if let project = draft.plan.project, !catalog.choices.contains(project) {
                     Text("This server doesn’t have that project.")
                 }
-            } else if workspace.status[host] == .offline {
+            } else if workspace.status[host, default: .offline] == .offline {
                 HStack {
                     Text("Server offline")
                     Button("Reconnect") { workspace.connect() }.frame(minHeight: 44)

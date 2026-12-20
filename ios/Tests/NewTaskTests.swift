@@ -39,6 +39,21 @@ struct NewTaskTests {
         #expect(draft.plan.project == "demo/Maps")
     }
 
+    @Test func changingServersClearsStartErrorsWhileClosed() throws {
+        let draft = composer()
+        let request = try #require(draft.start(on: host))
+        _ = draft.finish(.init(start: request.launch.id, result: .rejected), from: host)
+        #expect(draft.notice != nil)
+        draft.plan.task = ""
+        draft.presented = false
+        let other = UUID()
+        let item = Terminal(id: "a", server: other, host: "build", project: "Maps", title: "Maps",
+                            topic: "", state: .ready, parent: nil)
+        draft.compose(from: item)
+        #expect(draft.plan.host == other)
+        #expect(draft.notice == nil)
+    }
+
     @Test func oldBridgeAndChangedEpoch() throws {
         let draft = TaskDraft(directory: nil)
         draft.hosts = [.init(id: host, name: "studio")]
@@ -121,6 +136,12 @@ struct NewTaskTests {
         #expect(draft.tooLong)
         #expect(draft.plan.task == original + "end")
         #expect(!draft.plan.unconfirmed)
+        draft.presented = false
+        draft.forget(host)
+        draft.compose(from: nil)
+        #expect(!draft.tooLong)
+        #expect(draft.hosts.isEmpty)
+
         let larger = composer()
         larger.plan.task = String(repeating: "x", count: 120_000)
         let line = try #require(larger.start(on: host)?.line)
