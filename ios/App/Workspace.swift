@@ -177,7 +177,7 @@ final class Workspace {
         func identity(_ block: String) -> String { server.id.uuidString + "/" + block }
         switch event {
         case .inventory(let online, let tasks, let complete, let epoch):
-            let changed = composer.capability(online ? epoch : nil, for: server.id)
+            let selectedServerChanged = composer.capability(online ? epoch : nil, for: server.id)
             guard online else {
                 status[server.id] = .offline
                 if selected?.server == server.id { frame = nil }
@@ -186,7 +186,7 @@ final class Workspace {
             let previous = selected
             if previous?.server == server.id && status[server.id] != .online { awaiting.insert(server.id) }
             status[server.id] = .online
-            if changed { loadProjects() }
+            if selectedServerChanged { loadProjects() }
             let list = tasks.map { entry in
                 Terminal(id: identity(entry.id), server: server.id, block: entry.id,
                          session: entry.session, window: entry.window, repository: entry.repository,

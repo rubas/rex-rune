@@ -64,6 +64,20 @@ struct NewTaskTests {
         #expect(offline.plan.task == draft.plan.task)
     }
 
+    @Test func anotherServerConnectingDoesNotReloadARejectedTask() throws {
+        let draft = try rejectedDraft()
+        let other = UUID()
+        let reload = draft.capability(2, for: other)
+        #expect(!reload)
+        if reload { _ = draft.read(host) }
+        #expect(draft.notice != nil)
+
+        draft.plan.host = other
+        #expect(draft.read(other)?.epoch == 2)
+        draft.receive(catalog, epoch: 2, server: other)
+        #expect(draft.catalog?.projects == catalog.projects)
+    }
+
     @Test func changingServersClearsStartErrorsWhileClosed() throws {
         let draft = try rejectedDraft()
         draft.plan.task = ""

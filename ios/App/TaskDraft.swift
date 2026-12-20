@@ -180,10 +180,9 @@ final class TaskDraft {
         guard epochs[server] != epoch else { return false }
         epochs[server] = epoch
         listings[server] = nil
-        if server == plan.host {
-            starting = nil
-            notice = nil
-        }
+        guard server == plan.host else { return false }
+        starting = nil
+        notice = nil
         return true
     }
 
