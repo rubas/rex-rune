@@ -20,19 +20,17 @@ use std::{
     time::Instant,
 };
 
-pub const SECTION_GAP: f32 = 12.;
-pub const ROW: f32 = 30.;
-const EDGE: f32 = 15.;
+pub const SECTION_GAP: f32 = 6.;
+pub const ROW: f32 = 27.;
+const EDGE: f32 = 12.;
 const STEP: f32 = 20.;
-const RADIUS: f32 = 8.;
+const RADIUS: f32 = 6.;
 const JUMPS: usize = 9;
-const MARK: f32 = 22.;
-pub(super) const INSET: f32 = 7.;
+const MARK: f32 = 18.;
+pub(super) const INSET: f32 = 5.;
 
 struct TaskLayout<'a> {
     topic: Option<&'a str>,
-    height: f32,
-    padding: f32,
     delegate: bool,
     pinned: bool,
     now: Instant,
@@ -51,30 +49,16 @@ impl<'a> TaskLayout<'a> {
         let topic = if !open || delegate || t.wake.is_some() {
             None
         } else {
-            [
-                t.message.as_deref(),
-                t.facts.title.as_deref(),
-                t.facts.repo.as_deref(),
-                t.folder.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .map(str::trim)
-            .find(|v| !v.is_empty() && *v != t.name)
-        };
-        let (height, padding) = if delegate {
-            (ROW, 0.)
-        } else if t.wake.is_some() {
-            (54., 5.)
-        } else if topic.is_some() {
-            (78., 9.)
-        } else {
-            (38., 8.)
+            t.description().or_else(|| {
+                [t.facts.repo.as_deref(), t.folder.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .map(str::trim)
+                    .find(|v| !v.is_empty() && *v != t.name)
+            })
         };
         Self {
             topic,
-            height,
-            padding,
             delegate,
             pinned: section == Group::Pinned,
             now,
@@ -227,7 +211,7 @@ fn missing_pins(s: &Workspace) -> Vec<El> {
         .collect()
 }
 
-pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
+pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn> {
     let mut listed = s.sidebar_sections(now);
     let mut missing = missing_pins(s);
     if !missing.is_empty() && listed.first().is_none_or(|(g, _)| *g != Group::Pinned) {
@@ -249,18 +233,21 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
         .into_iter()
         .map(|a| {
             let open = unfolded(s, a.section);
+            // Wrapped descriptions change the height of the pinned sections.
+            let section_key = format!("terminal-section:{}", key(a.section));
+            let height = cx
+                .layout_with(&section_key, |[_, _, _, h]| h)
+                .unwrap_or_default();
             let mut body = col()
-                .key(format!("terminal-section:{}", key(a.section)))
+                .key(section_key)
                 .instant_changes()
                 .child(header(a.section, open));
-            let mut height = ROW;
             let mut current = None;
             for (i, entry) in a.entries.iter().enumerate() {
                 let listed = &a.rows[entry.index];
                 let t = &listed.terminal;
                 let selected = s.lights(listed.host, &t.session, &t.window);
                 let layout = TaskLayout::new(t, open, entry.delegate, a.section, now, selected);
-                height += layout.height;
                 if selected {
                     current = Some((row_key(listed), t.name.clone()));
                 }
@@ -286,7 +273,6 @@ pub fn list(s: &Workspace, now: Instant) -> Vec<Drawn> {
             }
             if a.section == Group::Pinned {
                 for row in missing.drain(..) {
-                    height += ROW;
                     body = body.child(row);
                 }
             }
@@ -360,7 +346,7 @@ fn header(section: Group, open: bool) -> El {
             tx.blur();
             tx.keep_on_screen(id.clone());
         })
-        .child(text(label).font(medium(12.).lh(18.)).color(rgb(rest)))
+        .child(text(label).font(medium(11.5).lh(17.)).color(rgb(rest)))
         .child(el().h(1.).grow(1.).fill(rgb(l.line)).inert())
         .child(el().w(MARK).center().child(
             glyph(if open { &STEP_DOWN } else { &RIGHT }, 16., rgb(rest)).group_color(rgb(l.ink)),
@@ -415,7 +401,7 @@ fn terminal_row(
         Some(machine.as_str()),
         t.word.as_ref().map(|(word, _)| word.as_ref()),
         duration.as_deref(),
-        t.message.as_deref(),
+        t.description(),
         t.highlighted.then_some("Highlighted"),
         t.muted.then_some("Muted"),
     ]
@@ -429,13 +415,12 @@ fn terminal_row(
         .focus_selected(selected)
         .label(label.clone())
         .help(label)
-        .h(layout.height)
         .mx(INSET)
         .radius(RADIUS)
         .continuous_corners()
         .pl(EDGE - INSET + if layout.delegate { STEP } else { 0. })
         .pr(EDGE - INSET)
-        .pt(layout.padding)
+        .py(if layout.delegate { 0. } else { 5. })
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
         .pointer_buttons([PointerButton::Middle])
@@ -458,7 +443,8 @@ fn terminal_row(
         });
     let mut line = row()
         .w_full()
-        .h(if layout.delegate { ROW } else { 22. })
+        .key(format!("terminal-line:{id}"))
+        .h(if layout.delegate { ROW } else { 20. })
         .center_y();
     let compact = layout.topic.is_none() && !layout.delegate && t.wake.is_none();
     let hint = number
@@ -478,7 +464,7 @@ fn terminal_row(
         None => mark(s, host, t, &id),
     };
     if compact {
-        line = line.child(icon(hint.as_deref()).mr(7.));
+        line = line.child(icon(hint.as_deref()).mr(5.));
     }
     line = line.child(
         text(if t.facts.opener.is_some() {
@@ -492,22 +478,16 @@ fn terminal_row(
         .key(format!("terminal-name:{id}"))
         .font(
             TextStyle::new(
-                if layout.delegate {
-                    12.5
-                } else if compact {
-                    14.
-                } else {
-                    15.
-                },
+                if layout.delegate { 12. } else { 13. },
                 if selected {
-                    640.
+                    610.
                 } else if layout.delegate {
                     480.
                 } else {
-                    560.
+                    545.
                 },
             )
-            .lh(20.),
+            .lh(18.),
         )
         .truncate()
         .shrink()
@@ -600,7 +580,7 @@ fn terminal_row(
             hovered.then(|| super::snooze::clock(host, &t.session, &t.window, lit))
         };
         if let Some(action) = action {
-            line = line.child(action.size(22., 22.));
+            line = line.child(action.size(22., 20.));
         }
         card = card.on_hover_change(move |s: &mut Workspace, inside, _| {
             if inside {
@@ -619,7 +599,7 @@ fn terminal_row(
                 .role("button")
                 .label(action)
                 .help(action)
-                .size(20., 22.)
+                .size(20., 20.)
                 .center()
                 .preserve_focus_on_press(true)
                 .cursor(Cursor::Pointer)
@@ -642,15 +622,13 @@ fn terminal_row(
         card = card.child(
             row()
                 .w_full()
-                .mt(4.)
-                .h(34.)
                 .center_y()
-                .gap(7.)
+                .gap(5.)
                 .child(icon(hint.as_deref()))
                 .child(
                     text(copy)
                         .key(format!("terminal-topic:{id}"))
-                        .font(ui(12.).lh(17.))
+                        .font(ui(11.5).lh(15.))
                         .color(rgb(meta))
                         .wrap()
                         .max_lines(2)
@@ -709,10 +687,10 @@ fn close_tab(s: &mut Workspace, host: usize, session: &str, window: &str, tx: &m
     }
 }
 
-/// Find a terminal shows the machine, background session and first line of the message.
+/// Find a terminal shows the machine, background session and first line of the task description.
 fn said(machine: &str, t: &Terminal) -> String {
     let background = t.background.then_some("Background");
-    let message = t.message.as_deref().and_then(|m| m.lines().next());
+    let message = t.description().and_then(|m| m.lines().next());
     [Some(machine), background, message]
         .into_iter()
         .flatten()

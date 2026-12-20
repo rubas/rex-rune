@@ -1184,7 +1184,7 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     const SOLID: f32 = 4.;
     const CLEAR: f32 = 10.;
     const FOLD: rune::Spring = rune::Spring::new(0.18, 0.);
-    let sections = list(s, std::time::Instant::now());
+    let sections = list(s, std::time::Instant::now(), cx);
     let l = list_inks();
     let width = width(s);
     let room = cx
@@ -1241,7 +1241,14 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 );
         }
         if head {
-            slot = slot.sticky_top(0.).pb(SECTION_GAP);
+            slot = slot.sticky_top(0.).pb(SECTION_GAP).child(
+                el().key("sidebar-fade-top")
+                    .pin(Some(0.), None, Some(0.), Some(-FADE))
+                    .h(FADE)
+                    .gradient(rgb(l.rail), rgb(l.rail).alpha(0.))
+                    .stuck_reveal(FADE)
+                    .inert(),
+            );
         } else if foot {
             slot = slot.sticky_bottom(0.).pt(SECTION_GAP).mt(FADE);
         } else {

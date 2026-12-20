@@ -226,6 +226,81 @@ fn running_omits_the_program_spinner_but_preserves_personal_labels_and_other_sta
 }
 
 #[test]
+fn a_named_tab_shows_only_the_current_programs_topic() {
+    let (mut ws, _rx, now) = by_state();
+    let block = "other-1-0";
+    let topic = |ws: &Workspace| {
+        find(&ws.terminals(1, now), "other", 1)
+            .description()
+            .map(str::to_owned)
+    };
+    report(&mut ws, 1, block, process("codex", "/home/me/Work/editor"));
+    report(&mut ws, 1, block, fact("model", "default", 7));
+    for placeholder in ["me@host:~/Work", "default", "⠋ Build | editor"] {
+        report(&mut ws, 1, block, title(placeholder));
+        assert_eq!(topic(&ws), None);
+    }
+    report(&mut ws, 1, block, title("Files | Recent"));
+    assert_eq!(topic(&ws).as_deref(), Some("Files | Recent"));
+    report(&mut ws, 1, block, fact("repo", "tools/editor", 7));
+    report(&mut ws, 1, block, title("⠦ Fix tab width | editor"));
+    assert_eq!(topic(&ws).as_deref(), Some("Fix tab width"));
+    assert_eq!(ws.terminal_entries("Fix tab width")[0].label, "Build");
+
+    let target = ws.tab_target(1, "other", &window_id("other", 1)).unwrap();
+    ws.set_tab_muted(&target, true);
+    assert_eq!(topic(&ws), None);
+    ws.set_tab_muted(&target, false);
+    report(&mut ws, 1, block, fact("title", "Edit files", 7));
+    assert_eq!(topic(&ws).as_deref(), Some("Edit files"));
+    report(&mut ws, 1, block, process_as(8, "sh", "/home/me"));
+    assert_eq!(topic(&ws), None);
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+#[test]
+fn descriptions_use_only_the_lines_they_need() {
+    let (mut ws, _rx, now) = by_state();
+    report(&mut ws, 1, "other-1-0", title("⠦ Fix tab width | editor"));
+    report(&mut ws, 1, "other-1-0", fact("repo", "editor", 7));
+    let short = window_id("other", 1);
+    let long = window_id("third", 0);
+    record(
+        &mut ws,
+        0,
+        "third-0-0",
+        (
+            ProgramState::Blocked,
+            "Check the changes to the file and confirm the publication for tomorrow.",
+        ),
+        now,
+        20,
+    );
+    report(&mut ws, 0, "third-0-0", title("A lower priority title"));
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
+    let rows = [
+        (1, "other", short, "Fix tab width"),
+        (0, "third", long, "Check the changes"),
+    ]
+    .map(|(h, session, w, expected)| {
+        let key = format!("terminal-topic:{h}:{w}");
+        let text = element_text(&rt, &key);
+        assert!(text[0].starts_with(expected), "{text:?}");
+        let card = rect(&format!("terminal:{h}:{session}:{w}"));
+        let title = rect(&format!("terminal-name:{h}:{w}"));
+        let icon = rect(&format!("terminal-project:{h}:{w}"));
+        let topic = rect(&key);
+        assert_eq!(title[0], icon[0]);
+        assert!((icon[1] + icon[3] / 2. - topic[1] - topic[3] / 2.).abs() < 0.5);
+        assert!(topic[1] + topic[3] <= card[1] + card[3]);
+        card[3]
+    });
+    assert_eq!(rows, [48., 60.]);
+}
+
+#[test]
 fn a_finish_out_of_sight_is_unseen_until_its_tab_is_in_front() {
     let (mut ws, _rx) = fixture();
     let state =
@@ -1615,7 +1690,7 @@ fn long_titles_keep_project_marks_aligned_and_result_dots_centered() {
         host[2], short[2],
         "host names must not take space from titles"
     );
-    assert_eq!(host[2], 22.);
+    assert_eq!(host[2], 18.);
     let key = format!("terminal:1:other:{window}");
     let tab = rt
         .elements()
@@ -1642,6 +1717,10 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
     assert!(keys(&rt, "terminal-jump:").is_empty());
     let first = format!("terminal-name:0:{}", window_id("other", 0));
     let at = super::pane_verb_tests::rect(&rt, &first);
+    let icon = super::pane_verb_tests::rect(
+        &rt,
+        &format!("terminal-project:0:{}", window_id("other", 0)),
+    );
     rt.update(|s, _| s.show_terminal_keys = true);
     settle(&mut rt);
     assert_eq!(at, super::pane_verb_tests::rect(&rt, &first));
@@ -1683,10 +1762,9 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
             ("9", w(0, "s", 1)),
         ]
     );
-    let header = super::pane_verb_tests::rect(&rt, "terminal-section-header:ready");
     for (rect, _, id) in &jumps {
         assert!(
-            (rect[0] + rect[2] / 2. - header[0] - 26.).abs() < 0.5,
+            (rect[0] + rect[2] / 2. - icon[0] - icon[2] / 2.).abs() < 0.5,
             "{id}"
         );
         let text_key = if has(&rt, &format!("terminal-topic:{id}")) {
@@ -2574,7 +2652,7 @@ fn pin_and_unpin_from_the_task_menu() {
 #[test]
 fn return_to_current_task_only_appears_when_scrolled_away() {
     let (ws, _rx) = drawn_terminals();
-    let mut rt = runtime_at(ws, (1024., 540.));
+    let mut rt = runtime_at(ws, (1024., 480.));
     settle(&mut rt);
     // The active task starts below the fold. Bring it back, then scroll it
     // under the sticky header. Neither direction changes the active tab.

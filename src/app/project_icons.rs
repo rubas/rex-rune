@@ -174,7 +174,7 @@ fn suggested(name: &str) -> Option<&'static Icon> {
         })
 }
 
-fn basename(key: &str) -> &str {
+pub(super) fn basename(key: &str) -> &str {
     key.trim()
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])

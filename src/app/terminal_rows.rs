@@ -130,6 +130,7 @@ mod tests {
                 state: State::Done { unseen: false },
                 age: None,
                 message: None,
+                pane_title: None,
                 progress: None,
                 running: false,
                 bell: false,
