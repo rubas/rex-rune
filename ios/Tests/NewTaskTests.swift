@@ -39,11 +39,33 @@ struct NewTaskTests {
         #expect(draft.plan.project == "demo/Maps")
     }
 
-    @Test func changingServersClearsStartErrorsWhileClosed() throws {
+    private func rejectedDraft() throws -> TaskDraft {
         let draft = composer()
         let request = try #require(draft.start(on: host))
         _ = draft.finish(.init(start: request.launch.id, result: .rejected), from: host)
         #expect(draft.notice != nil)
+        return draft
+    }
+
+    @Test func rejectionEndsWhenTheSameServerReloadsOrDisconnects() throws {
+        let draft = try rejectedDraft()
+        draft.presented = false
+        draft.compose(from: nil)
+        #expect(draft.read(host)?.epoch == 7)
+        #expect(draft.notice == nil)
+        draft.receive(catalog, epoch: 7, server: host)
+        #expect(draft.ready)
+        #expect(draft.plan.task == "Keep this draft")
+
+        let offline = try rejectedDraft()
+        offline.disconnect()
+        #expect(offline.notice == nil)
+        #expect(!offline.ready)
+        #expect(offline.plan.task == draft.plan.task)
+    }
+
+    @Test func changingServersClearsStartErrorsWhileClosed() throws {
+        let draft = try rejectedDraft()
         draft.plan.task = ""
         draft.presented = false
         let other = UUID()

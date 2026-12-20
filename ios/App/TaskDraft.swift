@@ -86,7 +86,7 @@ final class TaskDraft {
     private var epochs: [UUID: UInt64] = [:]
     var listings: [UUID: Listing] = [:]
     var context: Terminal?
-    var notice: String?
+    private(set) var notice: String?
     private(set) var savingFailed = false
     private(set) var starting: UUID?
     private let file: URL?
@@ -180,7 +180,10 @@ final class TaskDraft {
         guard epochs[server] != epoch else { return false }
         epochs[server] = epoch
         listings[server] = nil
-        if server == plan.host { starting = nil }
+        if server == plan.host {
+            starting = nil
+            notice = nil
+        }
         return true
     }
 
@@ -191,6 +194,7 @@ final class TaskDraft {
     func read(_ server: UUID) -> Request? {
         guard presented, plan.host == server, let epoch = epochs[server],
               starting == nil, listings[server] == nil else { return nil }
+        notice = nil
         listings[server] = .loading
         return Request(op: .projects, epoch: epoch)
     }
@@ -222,7 +226,6 @@ final class TaskDraft {
         }
         starting = launch.id
         listings[server] = nil
-        notice = nil
         return (launch, line)
     }
 

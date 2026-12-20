@@ -143,10 +143,7 @@ struct NewTask: View {
             Text("Shorten the task to fit the 128 KB message limit.")
         } else if let notice = draft.notice {
             Text(notice)
-            Button("Reload projects") {
-                draft.notice = nil
-                workspace.loadProjects()
-            }
+            Button("Reload projects") { workspace.loadProjects() }
         } else if let host = draft.plan.host {
             if let catalog = draft.catalog {
                 if catalog.agents.isEmpty {
