@@ -15,6 +15,7 @@ nonisolated struct Entry: Decodable, Sendable {
     let id, project, title, topic: String
     let state: Terminal.State
     let parent: String?
+    var session, window, repository: String?
 }
 
 nonisolated struct Target: Codable, Sendable, Equatable {
@@ -37,18 +38,26 @@ nonisolated struct Snapshot: Decodable, Sendable {
 }
 
 nonisolated enum Event: Decodable, Sendable {
-    case inventory(online: Bool, tasks: [Entry], complete: Bool = true)
+    case inventory(online: Bool, tasks: [Entry], complete: Bool = true, projects: UInt64? = nil)
+    case projects(UInt64, Catalog?)
+    case started(LaunchResult)
     case frame(Snapshot)
     case paused
     case result(id: String, accepted: Bool)
 
-    private enum Keys: CodingKey { case online, complete, tasks, paused, accepted, id }
+    private enum Keys: CodingKey { case online, complete, tasks, paused, accepted, id, projects, catalog, data, start }
     init(from decoder: any Decoder) throws {
         let data = try decoder.container(keyedBy: Keys.self)
         if data.contains(.tasks) {
             self = .inventory(online: try data.decode(Bool.self, forKey: .online),
                               tasks: try data.decode([Entry].self, forKey: .tasks),
-                              complete: try data.decode(Bool.self, forKey: .complete))
+                              complete: try data.decode(Bool.self, forKey: .complete),
+                              projects: try data.decodeIfPresent(UInt64.self, forKey: .projects))
+        } else if data.contains(.catalog) {
+            self = .projects(try data.decode(UInt64.self, forKey: .catalog),
+                             try data.decodeIfPresent(Catalog.self, forKey: .data))
+        } else if data.contains(.start) {
+            self = .started(try LaunchResult(from: decoder))
         } else if data.contains(.accepted) {
             self = .result(id: try data.decode(String.self, forKey: .id),
                            accepted: try data.decode(Bool.self, forKey: .accepted))
@@ -61,13 +70,21 @@ nonisolated enum Event: Decodable, Sendable {
 }
 
 nonisolated struct Request: Encodable, Sendable {
-    enum Operation: String, Encodable { case show, scroll, send, key }
+    enum Operation: String, Encodable { case show, scroll, send, key, projects, start }
     var op: Operation
     var target: Target?
     var id: String?
     var text: String?
     var key: TerminalKey?
     var older: Bool?
+    var epoch: UInt64?
+    var launch: Launch?
+
+    var line: Data? {
+        guard var data = try? JSONEncoder().encode(self), data.count < 128 * 1024 else { return nil }
+        data.append(10)
+        return data
+    }
 }
 
 private nonisolated enum ConnectionError: Error {
@@ -195,11 +212,10 @@ nonisolated struct Connection: Sendable {
     func read() { session.read() }
 
     func send(_ request: Request) {
-        guard var data = try? JSONEncoder().encode(request), data.count < 128 * 1024 else {
+        guard let data = request.line else {
             disconnect()
             return
         }
-        data.append(10)
         let message = SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: data)))
         session.writeAndFlush(message).whenFailure { _ in disconnect() }
     }
