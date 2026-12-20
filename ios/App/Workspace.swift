@@ -212,10 +212,7 @@ final class Workspace {
                 if !openStartedTask() {
                     Task {
                         do { try await Task.sleep(for: .seconds(8)) } catch { return }
-                        if opening?.reply.start == reply.start {
-                            opening = nil
-                            error = "Task started. Check Tasks for its terminal."
-                        }
+                        openingTimedOut(reply.start)
                     }
                 }
             }
@@ -234,6 +231,12 @@ final class Workspace {
                 drafts[identity(block)] = nil
             }
         }
+    }
+
+    func openingTimedOut(_ start: UUID) {
+        guard opening?.reply.start == start else { return }
+        opening = nil
+        if error == nil { error = "Task started. Check Tasks for its terminal." }
     }
 
     private func openStartedTask() -> Bool {

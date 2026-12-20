@@ -128,8 +128,7 @@ struct NewTaskTests {
         #expect(line.count <= 128 * 1024)
     }
 
-    @Test(arguments: [true, false])
-    func openOnlyTheAcknowledgedWindow(inventoryFirst: Bool) throws {
+    private func startingTask() throws -> (Workspace, Server, Launch) {
         let server = Server(id: host, address: "localhost", port: 22, username: "test", hostKey: "")
         let workspace = Workspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         workspace.isSample = true
@@ -138,6 +137,21 @@ struct NewTaskTests {
         draft.capability(1, for: host)
         draft.listings[host] = .ready(catalog)
         let launch = try #require(draft.start(on: host)?.launch)
+        return (workspace, server, launch)
+    }
+
+    @Test(arguments: [true, false])
+    func lateInventoryPreservesWorktreeWarning(warning: Bool) throws {
+        let (workspace, server, launch) = try startingTask()
+        workspace.handle(.started(.init(start: launch.id, result: .opened, session: "s",
+                                        window: "new", warning: warning)), from: server)
+        workspace.openingTimedOut(launch.id)
+        #expect(workspace.error?.contains(warning ? "worktree" : "Tasks") == true)
+    }
+
+    @Test(arguments: [true, false])
+    func openOnlyTheAcknowledgedWindow(inventoryFirst: Bool) throws {
+        let (workspace, server, launch) = try startingTask()
         let reply = Event.started(.init(start: launch.id, result: .opened, session: "s", window: "new"))
         let wrong = Entry(id: "wrong", project: "Studio", title: "A", topic: "", state: .ready,
                           parent: nil, session: "s", window: "other")
