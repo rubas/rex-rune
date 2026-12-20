@@ -182,9 +182,6 @@ pub struct Terminal {
 impl Terminal {
     /// The text below a task name and in Find. A question or result takes precedence.
     pub fn description(&self) -> Option<&str> {
-        if !self.shown {
-            return None;
-        }
         [
             self.message.as_deref(),
             self.facts.title.as_deref(),
@@ -304,9 +301,9 @@ impl Workspace {
                     &session.label,
                 );
                 let folder = front.and_then(|b| model.directory_of(b));
-                let pane_title = front
-                    .filter(|_| shown && !titled)
-                    .and_then(|b| model.title(b))
+                let title = front.and_then(|b| model.title(b));
+                let pane_title = title
+                    .filter(|_| shown && !titled && !front.is_some_and(|b| model.shell_titled(b)))
                     .and_then(|title| pane_topic(title, &facts, folder.as_deref()))
                     .map(str::to_owned);
                 let mut terminal = Terminal {
@@ -353,7 +350,7 @@ impl Workspace {
                     && titled
                     && let Some(rest) = without_spinner(&terminal.name)
                     && !rest.is_empty()
-                    && front.and_then(|b| model.title(b)) == Some(terminal.name.as_str())
+                    && title == Some(terminal.name.as_str())
                 {
                     terminal.name.drain(..terminal.name.len() - rest.len());
                 }

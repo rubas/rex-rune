@@ -234,6 +234,9 @@ fn a_named_tab_shows_only_the_current_programs_topic() {
             .description()
             .map(str::to_owned)
     };
+    report(&mut ws, 1, block, process("fish", "/home/me/Work/editor"));
+    report(&mut ws, 1, block, title("~/W/editor"));
+    assert_eq!(topic(&ws), None);
     report(&mut ws, 1, block, process("codex", "/home/me/Work/editor"));
     report(&mut ws, 1, block, fact("model", "default", 7));
     for placeholder in ["me@host:~/Work", "default", "⠋ Build | editor"] {
@@ -252,7 +255,9 @@ fn a_named_tab_shows_only_the_current_programs_topic() {
     assert_eq!(topic(&ws), None);
     ws.set_tab_muted(&target, false);
     report(&mut ws, 1, block, fact("title", "Edit files", 7));
+    ws.set_tab_muted(&target, true);
     assert_eq!(topic(&ws).as_deref(), Some("Edit files"));
+    ws.set_tab_muted(&target, false);
     report(&mut ws, 1, block, process_as(8, "sh", "/home/me"));
     assert_eq!(topic(&ws), None);
     std::fs::remove_file(&ws.settings_path).ok();

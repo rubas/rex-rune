@@ -178,7 +178,7 @@ impl HostModel {
     /// running in it. An owner the server couldn't name counts as a program, and so does a
     /// shell started inside the terminal's: a script and a nested shell look alike here, and
     /// a script's title is its own.
-    fn shell_titled(&self, block: &str) -> bool {
+    pub fn shell_titled(&self, block: &str) -> bool {
         let owner = self.titles.get(block).and_then(|(_, owner)| *owner);
         let shell = self.places.get(block).and_then(|place| place.shell);
         owner.is_some() && owner == shell
