@@ -51,11 +51,27 @@ simulator build with the launch argument `-sample`.
 from="DEVICE_ADDRESS",restrict,command="exec $HOME/.local/bin/rex-rune-mobile" ecdsa-sha2-nistp256 DEVICE_PUBLIC_KEY
 ```
 
-Treat this as shell access. The phone can read existing terminals and submit
-commands to them. Grant access only to devices you trust with that account.
+Treat this as shell access. The phone can submit commands to existing terminals and
+start project tasks. Grant access only to devices you trust with that account.
 A changed host key requires verification and adding the server again.
 Removing a server from the phone clears its local configuration. To retire a
 device, remove its own authorized key on every server after verifying its identity.
+
+## Start a task
+
+Touch and hold the app icon and choose New Task. In Tasks you can also tap
+the plus or touch and hold a task to use its server and project. An unfinished
+draft keeps its original choices. Choose your server, project and harness.
+Codex shows effort when the server supports it.
+
+Tap Start to open the new terminal. If the phone loses the confirmation,
+check Tasks before trying again. Starting a task can use your agent account.
+It requires an updated bridge and the server’s `project_agent` action.
+Older bridges still work for existing terminals.
+
+New Task saves one draft on the device, protected while locked and excluded
+from backup. It clears the text when the server confirms the start or you
+remove the chosen server.
 
 ## Using the terminal
 
@@ -66,7 +82,7 @@ the keyboard leaves less room. The server owns the grid size and colors.
 The phone shows text, bold and cursor color. Images,
 mouse reporting and a raw keystroke mode are outside this version.
 
-Pin and snooze are local to this app. Drafts stay in memory. Going into the
+Pin and snooze are local to this app. Terminal replies stay in memory. Going into the
 background disconnects SSH. After a lost confirmation, check the terminal
 before resending. The app never retries input or creates a session on attach.
 

@@ -23,9 +23,17 @@ extension Workspace {
 
     func loadSample() {
         isSample = true
+        let laptop = UUID(), build = UUID()
+        composer.hosts = [.init(id: laptop, name: "laptop"), .init(id: build, name: "build")]
+        let projects = ["demo/Atlas", "demo/Studio", "demo/Inbox", "demo/Website", "demo/Design tools", "demo/Notes"]
+        let catalog = Catalog(projects: projects, agents: Harness.allCases, codexEffort: true)
+        composer.listings = [laptop: .ready(catalog), build: .ready(catalog)]
+        composer.plan.host = laptop
+        composer.plan.project = projects[0]
+        composer.plan.recents = projects.prefix(3).map { .init(server: laptop, project: $0) }
         func row(_ id: String, _ project: String, _ title: String, _ topic: String,
                  _ state: Terminal.State = .ready, parent: String? = nil) -> Terminal {
-            Terminal(id: id, host: project == "Studio" ? "build" : "laptop", project: project,
+            Terminal(id: id, server: project == "Studio" ? build : laptop, host: project == "Studio" ? "build" : "laptop", project: project,
                      title: title, topic: topic, state: state, parent: parent)
         }
         terminals = [

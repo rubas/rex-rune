@@ -1,6 +1,8 @@
 //! SSH forced command. One local connection for discovery and Ghostty frames.
-//! No shell, listener, URL from the phone, creation, focus change or terminal resize.
+//! No shell, listener, URL from the phone, implicit session creation, focus change or terminal resize.
+mod projects;
 use anyhow::{Context, Result, ensure};
+use projects::{Launch, Projects};
 use rex_rune::{
     connection::{
         Command, HostCommand, HostConnection, HostModel, VisibleWindow,
@@ -28,6 +30,8 @@ use std::{
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Projects { epoch: u64 },
+    Start { epoch: u64, launch: Launch },
     Show { id: Option<String> },
     Scroll { target: Target, older: bool },
     Send { target: Target, text: String },
@@ -45,8 +49,9 @@ struct Target {
 #[derive(Serialize, PartialEq)]
 struct Entry {
     id: String,
-    #[serde(skip)]
-    window: VisibleWindow,
+    session: String,
+    window: Option<String>,
+    repository: Option<String>,
     project: String,
     title: String,
     topic: String,
@@ -133,10 +138,11 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                 .to_owned();
                 entries.push(Entry {
                     id: id.clone(),
-                    window: VisibleWindow {
-                        session: s.session_id.clone(),
-                        window: w.window_id.clone(),
-                    },
+                    session: s.session_id.clone(),
+                    window: w.window_id.clone(),
+                    repository: (s.label == rex_rune::connection::projects::NO_PROJECT
+                        || s.label.split('/').count() == 2 && !s.label.starts_with('/'))
+                    .then(|| s.label.clone()),
                     project,
                     title,
                     topic,
@@ -232,16 +238,14 @@ async fn send(
     let socket = transport::socket(endpoint, "/api/control", "rex.control.v1").await?;
     let mut client = transport::discovery_from_socket(socket, "Rex Rune iOS").await?;
     let attached = client
-        .call(rexrs::api::session::Attach::new(
-            entry.window.session.clone(),
-        ))
+        .call(rexrs::api::session::Attach::new(entry.session.clone()))
         .await?;
     ensure!(
         attached
             .view
             .windows
             .iter()
-            .any(|window| window.window_id == entry.window.window
+            .any(|window| window.window_id == entry.window
                 && visible_terminals(window).any(|id| id == &entry.id)),
         "pane is no longer visible"
     );
@@ -250,7 +254,7 @@ async fn send(
         "stale pane"
     );
     let reply = client
-        .call(Input::new(parts).on(&entry.window.session, &entry.id))
+        .call(Input::new(parts).on(&entry.session, &entry.id))
         .await?;
     ensure!(reply.bytes_written > 0, "no input queued");
     Ok(())
@@ -280,6 +284,14 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
     let host = HostConnection::spawn_headless(endpoint.clone(), "iOS".into());
+    // Discover server actions without registering any client shortcuts.
+    host.commands.try_send(HostCommand::Keymap(Box::new(
+        rex_rune::connection::keymap::Declaration {
+            generation: 0,
+            request: rexrs::api::client::Keymap::new().server_actions("all"),
+            overrides: Default::default(),
+        },
+    )))?;
     let (tx, rx) = flume::bounded(1);
     std::thread::spawn(move || {
         let _ = read_requests(tx);
@@ -290,9 +302,11 @@ fn main() -> Result<()> {
     let mut connected = None;
     let mut overlay = None;
     let mut refresh = true;
+    let mut projects = Projects::Empty;
+    let mut project_epoch = None;
     loop {
         if refresh {
-            let (online, complete, tasks, connecting) = {
+            let (online, complete, tasks, connecting, epoch) = {
                 let m = host.model.lock().expect("host");
                 let complete = !m.activity_reading
                     && (m.activity_incomplete
@@ -304,12 +318,27 @@ fn main() -> Result<()> {
                     complete,
                     inventory(&m),
                     m.status == "Connecting…",
+                    m.offers_lua_action(rex_rune::connection::projects::ACTION)
+                        .then_some(m.connection_epoch),
                 )
             };
-            if !connecting && (connected != Some((online, complete)) || entries != tasks) {
-                emit(json!({"online":online, "complete":complete, "tasks":tasks}))?;
+            if !connecting
+                && (connected != Some((online, complete))
+                    || entries != tasks
+                    || epoch != project_epoch)
+            {
+                emit(
+                    json!({"online":online, "complete":complete, "tasks":tasks,"projects":epoch}),
+                )?;
                 entries = tasks;
                 connected = Some((online, complete));
+            }
+            if project_epoch != epoch {
+                projects = Projects::Empty;
+                project_epoch = epoch;
+            }
+            if let Some(epoch) = epoch {
+                projects.poll(epoch)?;
             }
         }
         let pane = showing.as_ref().and_then(|id| {
@@ -323,7 +352,10 @@ fn main() -> Result<()> {
         let current = showing
             .as_ref()
             .and_then(|id| entries.iter().find(|e| &e.id == id));
-        let wanted = current.map(|e| e.window.clone());
+        let wanted = current.map(|e| VisibleWindow {
+            session: e.session.clone(),
+            window: e.window.clone(),
+        });
         if overlay != wanted {
             host.commands
                 .send(HostCommand::OverlayWindow(wanted.clone()))
@@ -358,6 +390,22 @@ fn main() -> Result<()> {
         let Event::Message(req) = event else { continue };
         let Ok(req) = req else { break };
         let (target, parts) = match req {
+            Request::Projects { epoch } => {
+                if project_epoch == Some(epoch) {
+                    projects.list(&host, epoch)?;
+                } else {
+                    emit(json!({"catalog":epoch}))?;
+                }
+                continue;
+            }
+            Request::Start { epoch, launch } => {
+                if project_epoch == Some(epoch) {
+                    projects.start(&host, epoch, launch)?;
+                } else {
+                    emit(json!({"start":launch.id,"result":"rejected"}))?;
+                }
+                continue;
+            }
             Request::Show { id } => {
                 let target = id
                     .as_ref()

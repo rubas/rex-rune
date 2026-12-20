@@ -10,7 +10,7 @@ import time
 
 
 @contextlib.contextmanager
-def fixture():
+def fixture(projects=False):
     with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as cleanup:
         root = Path(folder)
         env = dict(PATH=os.environ["PATH"], HOME=folder, TMPDIR=folder)
@@ -20,9 +20,10 @@ def fixture():
             env["XDG_" + name] = str(directory)
         path = root / "s"
         endpoint = "unix://" + str(path)
+        config = Path(__file__).with_name("fixture.lua").resolve() if projects else "/dev/null"
         server = subprocess.Popen(
             ["rex", "server", "run", "--listen", endpoint, "--restore=false",
-             "--config", "/dev/null", "--state-dir", str(root / "state")],
+             "--config", str(config), "--state-dir", str(root / "state")],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         def stop():
             server.terminate()
@@ -46,14 +47,18 @@ def fixture():
 
 
 def test(binary):
-    with fixture() as (env, api):
+    with fixture(True) as (env, api):
         with subprocess.Popen([binary], env=env, text=True, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE) as bridge:
             def send(**request):
                 print(json.dumps(request), file=bridge.stdin, flush=True)
+            epoch = None
             def receive(predicate):
+                nonlocal epoch
                 for line in bridge.stdout:
                     message = json.loads(line)
+                    if "tasks" in message:
+                        epoch = message.get("projects")
                     if predicate(message):
                         return message
                 raise AssertionError("Premature EOF")
@@ -87,6 +92,35 @@ def test(binary):
             assert receive(lambda m: "accepted" in m)["accepted"] is False
             receive(lambda m: m.get("target", {}).get("id") == tasks[0]["id"])
             assert len(api("session.list")["sessions"]) == 2
+            # A phone that never asks for the catalog sees only v1 events.
+            if epoch is None:
+                epoch = receive(lambda m: m.get("projects") is not None)["projects"]
+
+            def catalog():
+                send(op="projects", epoch=epoch)
+                return receive(lambda m: "catalog" in m)["data"]
+
+            assert catalog()["projects"][0] == "demo/Atlas"
+            launch = dict(id="one", project="demo/Atlas", agent="codex",
+                          effort="xhigh", task="--keep this literal\nSecond line")
+            for stale, invalid in [(epoch + 1, launch), (epoch, dict(launch, project="wrong/project")),
+                                   (epoch, dict(launch, agent="claude")), (epoch, dict(launch, task=" "))]:
+                send(op="start", epoch=stale, launch=invalid)
+                assert receive(lambda m: "start" in m)["result"] == "rejected"
+            assert len(api("session.list")["sessions"]) == 2
+
+            send(op="start", epoch=epoch, launch=launch)
+            opened = receive(lambda m: "start" in m)
+            assert opened["result"] == "opened" and opened["start"] == "one"
+            send(op="start", epoch=epoch, launch=launch)
+            assert receive(lambda m: "start" in m)["result"] == "rejected"
+            assert len(api("session.list")["sessions"]) == 3
+            assert catalog()["withoutProject"]
+            send(op="start", epoch=epoch, launch=dict(id="two", project="No project",
+                                                       agent="claude", task="Lose reply"))
+            lost = receive(lambda m: "start" in m)
+            assert lost == {"start": "two", "result": "unknown"}, lost
+            assert len(api("session.list")["sessions"]) == 4
             bridge.stdin.close()
             bridge.wait(timeout=5)
             assert bridge.returncode == 0

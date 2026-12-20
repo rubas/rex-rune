@@ -158,6 +158,7 @@ struct TaskActions: View {
     let workspace: Workspace
     let item: Terminal
     var body: some View {
+        Button("New Task", systemImage: "plus") { workspace.compose(from: item) }
         let pinned = workspace.pins.contains(item.id)
         Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
             workspace.pins.toggle(item.id)

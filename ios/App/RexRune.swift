@@ -3,17 +3,8 @@ import SwiftUI
 @main
 struct RexRune: App {
     @Environment(\.scenePhase) private var phase
-    @State private var workspace = Workspace()
-
-    init() {
-        #if DEBUG && targetEnvironment(simulator)
-        if CommandLine.arguments.contains("-sample") {
-            let fixture = Workspace()
-            fixture.loadSample()
-            _workspace = State(initialValue: fixture)
-        }
-        #endif
-    }
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    private let workspace = AppDelegate.workspace
 
     var body: some Scene {
         WindowGroup {
@@ -21,8 +12,46 @@ struct RexRune: App {
         }
         .onChange(of: phase, initial: true) { _, phase in
             if phase == .active { workspace.resume() }
+            if phase != .active && workspace.composer.presented { workspace.composer.save() }
             if phase == .background { workspace.disconnect() }
         }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    static let workspace: Workspace = {
+        #if DEBUG && targetEnvironment(simulator)
+        if CommandLine.arguments.contains("-sample") {
+            let workspace = Workspace()
+            workspace.loadSample()
+            return workspace
+        }
+        #endif
+        return Workspace(draftDirectory: URL.applicationSupportDirectory.appending(path: "NewTask"))
+    }()
+
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = TaskScene.self
+        return configuration
+    }
+}
+
+final class TaskScene: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        if let shortcut = options.shortcutItem { _ = open(shortcut) }
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(open(shortcutItem))
+    }
+
+    private func open(_ item: UIApplicationShortcutItem) -> Bool {
+        guard item.type == "new-task" else { return false }
+        AppDelegate.workspace.compose()
+        return true
     }
 }
 
@@ -34,6 +63,7 @@ struct RootView: View {
     @Bindable var workspace: Workspace
 
     var body: some View {
+        @Bindable var draft = workspace.composer
         NavigationSplitView(columnVisibility: $columns) {
             Sidebar(workspace: workspace, split: width == .regular)
                 .overlay {
@@ -64,6 +94,7 @@ struct RootView: View {
                     }
                 }
                 .toolbar {
+                    Button("New Task", systemImage: "plus") { workspace.compose() }
                     if !workspace.isSample {
                         Button("Servers", systemImage: "server.rack") { servers = true }
                     }
@@ -85,7 +116,15 @@ struct RootView: View {
         .onChange(of: width) {
             columns = workspace.selection == nil ? .all : .detailOnly
         }
-        .sheet(isPresented: $servers) { Servers(workspace: workspace) }
+        .sheet(isPresented: Binding(get: { !servers && draft.presented },
+                                    set: { draft.presented = $0 })) {
+            NewTask(workspace: workspace, draft: draft)
+        }
+        .sheet(isPresented: $servers) {
+            // Present over the server editor so its unsaved fields stay alive.
+            Servers(workspace: workspace)
+                .sheet(isPresented: $draft.presented) { NewTask(workspace: workspace, draft: draft) }
+        }
         .alert("Rex Rune", isPresented: Binding(get: { workspace.error != nil },
                                                          set: { if !$0 { workspace.error = nil } })) {
             Button("OK") { workspace.error = nil }
