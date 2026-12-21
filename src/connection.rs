@@ -2282,6 +2282,32 @@ async fn refresh_for_event(
         refresh(control, shared, state, sweep, id).await
     }
 }
+
+/// A layout change or block close can reach us before session_destroyed.
+/// Return false if Rex confirms the session is already gone.
+async fn refresh_or_remove_session(
+    control: &mut Client,
+    shared: &Shared,
+    workers: &mut HashMap<String, PaneWorker>,
+    state: &mut ControlState,
+    sweep: &mut status_sweep::Reader,
+    id: &str,
+) -> Result<bool> {
+    match refresh_for_event(control, shared, state, sweep, id).await {
+        Ok(()) => Ok(true),
+        Err(error)
+            if matches!(
+                error.downcast_ref::<rexrs::Error>(),
+                Some(rexrs::Error::Api(rexrs::ApiError::SessionNotFound { .. }))
+            ) =>
+        {
+            remove_session(shared, workers, state, sweep, id);
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn list(
     control: &mut Client,
     shared: &Shared,
@@ -2924,30 +2950,14 @@ async fn handle_event(
                         forget.push(block);
                     }
                     if should_refresh {
-                        match refresh_for_event(control, shared, state, sweep, id).await {
-                            Ok(()) => {
-                                let new_blocks: Vec<String> = shared
-                                    .model
-                                    .lock()
-                                    .expect("host model")
-                                    .views
-                                    .get(id)
-                                    .map(|v| view_blocks(v).collect())
-                                    .unwrap_or_default();
-                                forget.extend(new_blocks);
-                            }
-                            Err(error)
-                                if matches!(
-                                    error.downcast_ref::<rexrs::Error>(),
-                                    Some(rexrs::Error::Api(
-                                        rexrs::ApiError::SessionNotFound { .. }
-                                    ))
-                                ) =>
-                            {
-                                remove_session(shared, workers, state, sweep, id);
-                                return Ok(());
-                            }
-                            Err(error) => return Err(error),
+                        if !refresh_or_remove_session(control, shared, workers, state, sweep, id)
+                            .await?
+                        {
+                            return Ok(());
+                        }
+                        let m = shared.model.lock().expect("host model");
+                        if let Some(view) = m.views.get(id) {
+                            forget.extend(view_blocks(view));
                         }
                     } else {
                         state.viewed.remove(id);
@@ -3020,7 +3030,7 @@ async fn handle_event(
                         .as_u64()
                         .is_some_and(|new| new > revision)
                 }) {
-                    refresh_for_event(control, shared, state, sweep, id).await?;
+                    refresh_or_remove_session(control, shared, workers, state, sweep, id).await?;
                 } else if revision.is_none() {
                     // The reply on its way may predate this change.
                     if state.view_reading.as_deref() == Some(id) {
@@ -3052,7 +3062,7 @@ async fn handle_event(
                     .views
                     .contains_key(id)
             {
-                refresh_for_event(control, shared, state, sweep, id).await?;
+                refresh_or_remove_session(control, shared, workers, state, sweep, id).await?;
             }
         }
         "block_event" => {
@@ -4617,18 +4627,7 @@ async fn after_request(
 ) -> Result<()> {
     shared.update(|m| m.notice = None);
     if let Some(id) = session {
-        // Destroying a session, or closing its last tab, ends it: nothing to re-read.
-        match refresh_for_event(control, shared, state, sweep, id).await {
-            Err(error)
-                if matches!(
-                    error.downcast_ref::<rexrs::Error>(),
-                    Some(rexrs::Error::Api(rexrs::ApiError::SessionNotFound { .. }))
-                ) =>
-            {
-                remove_session(shared, workers, state, sweep, id)
-            }
-            result => result?,
-        }
+        refresh_or_remove_session(control, shared, workers, state, sweep, id).await?;
     }
     Ok(())
 }
