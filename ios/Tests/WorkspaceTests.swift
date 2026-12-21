@@ -22,7 +22,7 @@ struct WorkspaceTests {
         #expect(object["agent"] as? Int == 12)
         #expect(object["audio"] as? String == audio.base64EncodedString())
         #expect(line.last == 10)
-        #expect(TerminalKey.allCases.map(\.rawValue) == ["arrow_left", "arrow_up", "arrow_down", "arrow_right", "enter"])
+        #expect(TerminalKey.navigation.map(\.rawValue) == ["arrow_left", "arrow_up", "arrow_down", "arrow_right", "enter"])
     }
 
     @Test func pinAndSnooze() {

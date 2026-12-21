@@ -4,9 +4,7 @@ import SwiftUI
 struct VoiceNote: View {
     let workspace: Workspace
     let item: Terminal
-    let target: Target
-    let agent: UInt64
-    @Binding var recording: Bool
+    @Binding var recordingAgent: UInt64?
     @Environment(\.scenePhase) private var scene
     @State private var recorder: AVAudioRecorder?
     @State private var started = Date.now
@@ -20,8 +18,12 @@ struct VoiceNote: View {
                     .frame(minWidth: 44, minHeight: 44)
                 Image(systemName: "waveform").foregroundStyle(.red)
                 Text(started, style: .timer).monospacedDigit()
+                if workspace.frame?.voice != recordingAgent {
+                    Image(systemName: "wifi.slash").accessibilityLabel("Waiting for the agent")
+                }
                 Spacer()
                 Button("Send voice note", systemImage: "arrow.up.circle.fill") { send() }
+                    .disabled(workspace.frame?.voice != recordingAgent)
                     .font(.title)
                     .frame(minWidth: 44, minHeight: 44)
             } else {
@@ -48,6 +50,7 @@ struct VoiceNote: View {
         .onChange(of: permission == .granted && scene == .active) { _, start in
             guard start else { return }
             permission = .idle
+            guard let agent = workspace.frame?.voice else { return }
             let session = AVAudioSession.sharedInstance()
             do {
                 try session.setCategory(.record)
@@ -60,15 +63,13 @@ struct VoiceNote: View {
                 try session.setActive(true)
                 guard mic.record() else { throw CocoaError(.fileWriteUnknown) }
                 started = .now
-                recording = true
+                recordingAgent = agent
             } catch {
                 cancel()
                 workspace.error = "We couldn't start the microphone. Try again."
             }
         }
-        .onChange(of: target) { cancel() }
-        .onChange(of: agent) { cancel() }
-        .onDisappear { if recorder != nil { cancel() } }
+        .onDisappear(perform: cancel)
         .onChange(of: scene) { _, phase in
             if phase == .background || (phase != .active && recorder != nil) { cancel() }
         }
@@ -82,13 +83,13 @@ struct VoiceNote: View {
         guard let mic = recorder else { return }
         if mic.isRecording { mic.stop() }
         mic.deleteRecording()
-        recording = false
+        recordingAgent = nil
         recorder = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     private func send() {
-        guard let recorder else { return }
+        guard let recorder, let agent = recordingAgent, let frame = workspace.frame, frame.voice == agent else { return }
         defer { cancel() }
         let duration = recorder.currentTime
         recorder.stop()
@@ -96,6 +97,6 @@ struct VoiceNote: View {
             workspace.error = "We couldn't save that recording. Try again."
             return
         }
-        workspace.sendVoice(data, to: item, target: target, agent: agent)
+        workspace.sendVoice(data, to: item, target: frame.target, agent: agent)
     }
 }

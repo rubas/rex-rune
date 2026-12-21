@@ -8,7 +8,8 @@ struct TerminalView: View {
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.verticalSizeClass) private var height
     @FocusState private var replying: Bool
-    @State private var recording = false
+    @State private var recordingAgent: UInt64?
+    private var recording: Bool { recordingAgent != nil }
 
     private var background: UInt32 { workspace.frame?.bg ?? 0x181a21 }
 
@@ -45,7 +46,7 @@ struct TerminalView: View {
                         .controlSize(.large)
                     }
                     HStack(spacing: 0) {
-                        ForEach(TerminalKey.allCases, id: \.self) { key in
+                        ForEach(TerminalKey.navigation, id: \.self) { key in
                             Button {
                                 workspace.send(item, key: key)
                             } label: {
@@ -148,8 +149,8 @@ struct TerminalView: View {
                     .background(.primary.opacity(0.1), in: .rect(cornerRadius: 22))
                     .id(item.id)
             }
-            if let snapshot = workspace.frame, let agent = snapshot.voice, text.wrappedValue.isEmpty, !busy {
-                VoiceNote(workspace: workspace, item: item, target: snapshot.target, agent: agent, recording: $recording)
+            if recording || (workspace.frame?.voice != nil && text.wrappedValue.isEmpty && !busy) {
+                VoiceNote(workspace: workspace, item: item, recordingAgent: $recordingAgent)
                     .id(item.id)
             } else {
                 Button("Send", systemImage: "arrow.up.circle.fill") { workspace.send(item) }
@@ -166,18 +167,30 @@ struct TerminalView: View {
 nonisolated enum TerminalKey: String, CaseIterable, Encodable {
     case left = "arrow_left", up = "arrow_up", down = "arrow_down", right = "arrow_right", enter
 
+    case escape, tab, backspace, interrupt = "ctrl+c"
+
+    static let navigation: [Self] = [.left, .up, .down, .right, .enter]
+
     var label: String {
         switch self {
         case .left: "Left"
         case .up: "Up"
         case .down: "Down"
         case .right: "Right"
-        case .enter: "Enter"
+        case .interrupt: "Ctrl+C"
+        default: rawValue.capitalized
         }
     }
 
     var symbol: String {
-        self == .enter ? "return" : "arrow." + label.lowercased()
+        switch self {
+        case .enter: "return"
+        case .escape: "escape"
+        case .tab: "arrow.right.to.line"
+        case .backspace: "delete.left"
+        case .interrupt: "stop"
+        default: "arrow." + label.lowercased()
+        }
     }
 }
 
