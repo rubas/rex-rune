@@ -792,7 +792,7 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // The main view consumes both shortcuts (including sequence prefixes) and PTY keys.
     s.last_keypress = Some(std::time::Instant::now());
-    if ev.key == Key::Escape && s.cancel_voice_note() {
+    if ev.key == Key::Escape && s.cancel_voice_note(None) {
         consume_key(s, ev, tx);
         return true;
     }

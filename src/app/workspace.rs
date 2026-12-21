@@ -1351,7 +1351,7 @@ impl Workspace {
         if focused {
             self.reload_shortcuts();
         } else {
-            self.cancel_voice_note();
+            self.cancel_voice_note(Some("Recording cancelled. Rex lost focus."));
             self.show_terminal_keys = false;
             self.bindings.consumed.clear();
             self.forwarded.clear();
@@ -1930,9 +1930,15 @@ impl Workspace {
     }
 
     pub fn send(&mut self, index: usize, command: HostCommand) {
+        self.try_send_host(index, command);
+    }
+
+    pub(super) fn try_send_host(&mut self, index: usize, command: HostCommand) -> bool {
         if self.hosts[index].connection.commands.send(command).is_err() {
             self.notify("Host worker stopped. Restart Rex to reconnect.");
+            return false;
         }
+        true
     }
 
     pub fn request(&mut self, method: &str, mut payload: Value) {
@@ -2075,7 +2081,9 @@ impl Workspace {
     /// keys a wheel turn becomes on the alternate screen); and dropped or pasted files,
     /// whose paths Rex types itself into the pane the upload named.
     pub(super) fn typed_into_terminal(&mut self) {
-        self.cancel_voice_note();
+        self.cancel_voice_note(Some(
+            "Recording cancelled because you typed in the terminal.",
+        ));
         self.last_terminal_input = Some(std::time::Instant::now());
     }
 

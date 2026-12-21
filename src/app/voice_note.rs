@@ -81,11 +81,14 @@ impl Workspace {
         })
     }
 
-    pub(super) fn cancel_voice_note(&mut self) -> bool {
+    pub(super) fn cancel_voice_note(&mut self, message: Option<&str>) -> bool {
         let pending = self.voice.upload.strong_count() != 0;
         self.voice.upload = Weak::new();
         if let Some(r) = self.voice.capture.take() {
             self.dismiss_notice(r.notice);
+            if let Some(message) = message {
+                self.push_notice(message.to_owned(), NoticeTone::Warning, true);
+            }
             return true;
         }
         pending
@@ -101,7 +104,10 @@ impl Workspace {
                 .upgrade()
                 .is_some_and(|target| self.voice_target().as_ref() != Some(&target))
         };
-        changed && self.cancel_voice_note()
+        changed
+            && self.cancel_voice_note(Some(
+                "Recording cancelled. The original Codex prompt is no longer active.",
+            ))
     }
 
     pub(super) fn toggle_voice_note(&mut self) {
@@ -177,7 +183,11 @@ impl Workspace {
         if !self.voice.upload.ptr_eq(&Arc::downgrade(&target))
             || self.voice_target().as_ref() != Some(&target)
         {
-            self.inform("Voice note uploaded. Check the original tab before sending.");
+            self.push_notice(
+                "Voice note uploaded but not sent. Check the original tab.".into(),
+                NoticeTone::Warning,
+                true,
+            );
             return;
         }
         let input = HostCommand::Request {
@@ -187,15 +197,8 @@ impl Workspace {
                 "args": {"parts": [{"paste": NOTE}, {"key": "enter"}]}
             }),
         };
-        if self.hosts[self.active]
-            .connection
-            .commands
-            .send(input)
-            .is_ok()
-        {
+        if self.try_send_host(self.active, input) {
             self.typed_into_terminal();
-        } else {
-            self.notify("Voice note uploaded. Reconnect to send it.");
         }
     }
 }

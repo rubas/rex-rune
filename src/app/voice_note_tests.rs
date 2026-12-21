@@ -66,6 +66,12 @@ fn voice_note_handoff() {
     ctrl_shift(&mut rt, 'm');
     rt.state.window_focus(false);
     assert!(!rt.state.voice.recording());
+    assert!(
+        rt.state
+            .notices
+            .iter()
+            .any(|n| n.sticky && n.text.contains("lost focus"))
+    );
     rt.state.window_focus(true);
 
     rt.state.local_keymap =
@@ -130,6 +136,12 @@ fn voice_note_handoff() {
         });
         if interrupt != "sent" {
             assert!(posted.is_none());
+            assert!(
+                rt.state
+                    .notices
+                    .iter()
+                    .any(|n| n.sticky && n.text.contains("uploaded but not sent"))
+            );
         } else {
             assert!(rt.state.last_terminal_input.is_some());
             let payload = posted.expect("input");
