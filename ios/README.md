@@ -77,7 +77,7 @@ remove the chosen server.
 
 Send pastes the reply and presses Enter. On the Duo outer display, tap an arrow or Enter above the
 terminal. Open the menu on the right for Page up, Page down and task actions.
-On other displays, open the keyboard menu for the arrows and Enter.
+On other displays, the keyboard menu also offers Escape, Tab, Backspace and Ctrl+C.
 Scroll the grid in either direction.
 
 When an Astra task offers a microphone, tap it to record. Tap Send to send the
