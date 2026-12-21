@@ -2725,6 +2725,45 @@ fn a_pin_survives_reloading_a_transferred_tab_in_either_layout_order() {
 }
 
 #[test]
+fn a_returning_pin_keeps_its_place_after_a_move_or_undo_until_the_next_edit() {
+    for edit in [false, true] {
+        let (mut ws, _rx) = drawn_terminals();
+        let mut tx = rune::Tx::default();
+        let window = window_id("s", 1);
+        for host in [0, 1] {
+            ws.toggle_pin_in_rail(&ws.tab_target(host, "s", &window).unwrap());
+        }
+        let original = ws.settings.pinned_tabs.clone();
+        // Another client moved the tab. Even with both layouts loaded, the
+        // destination can still show the version from before the transfer.
+        let mut returning = Vec::new();
+        for (host, to) in [(0, "other"), (1, "s")] {
+            let views = &mut ws.hosts[host].model.views;
+            let tab = views.get_mut("s").unwrap().windows.pop().unwrap();
+            returning.push((host, to, tab));
+            ws.sync_tabs(host, &mut tx);
+            assert_eq!(ws.settings.pinned_tabs, original[host + 1..]);
+        }
+        if edit {
+            ws.toggle_pin_in_rail(&ws.tab_target(0, "s", &window_id("s", 0)).unwrap());
+        }
+        let expected = if edit {
+            ws.settings.pinned_tabs.clone()
+        } else {
+            original
+        };
+        for (host, to, tab) in returning {
+            let views = &mut ws.hosts[host].model.views;
+            views.get_mut(to).unwrap().windows.push(tab);
+            ws.sync_tabs(host, &mut tx);
+        }
+        assert_eq!(ws.settings.pinned_tabs, expected);
+        let saved = rex_rune::settings::Settings::load(&ws.settings_path).unwrap();
+        assert_eq!(saved.pinned_tabs, expected);
+    }
+}
+
+#[test]
 fn pin_and_unpin_from_the_task_menu() {
     let (ws, _rx) = drawn_terminals();
     let mut rt = runtime_at(ws, (1024., 1180.));

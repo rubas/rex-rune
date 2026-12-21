@@ -170,6 +170,9 @@ pub struct Workspace {
     /// The find bar a matching line opens, once its terminal is on screen.
     pub pending_find: Option<super::terminal_search::PendingFind>,
     pub pending_pin: Option<super::pinned_tabs::PendingPin>,
+    /// The order before tabs disappeared, until the next pin or host edit.
+    /// Only live pins take a slot or go into the settings file.
+    pub(super) pins_before_close: Option<Vec<rex_rune::settings::PinnedTab>>,
     /// A server can finish a launch after the person dismisses the browser.
     pub project_launch: Option<super::projects::Launch>,
     pub(super) project_logos: std::cell::RefCell<HashMap<String, rune::Pixels>>,
@@ -523,6 +526,7 @@ impl Workspace {
             text_memo: Default::default(),
             pending_find: None,
             pending_pin: None,
+            pins_before_close: None,
             project_launch: None,
             project_cache: Default::default(),
             project_logos: Default::default(),
@@ -770,6 +774,7 @@ impl Workspace {
     /// Forget a host's terminals and claims; dropping its `HostState` shuts its worker down.
     pub(super) fn forget_host(&mut self, state: HostState) {
         let id = state.id;
+        self.pins_before_close = None;
         if self.downloads.dragging.is_some_and(|(host, _)| host == id) {
             self.downloads.dragging = None;
         }
