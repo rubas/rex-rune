@@ -2283,6 +2283,13 @@ async fn refresh_for_event(
     }
 }
 
+fn session_not_found(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<rexrs::Error>(),
+        Some(rexrs::Error::Api(rexrs::ApiError::SessionNotFound { .. }))
+    )
+}
+
 /// A layout change or block close can reach us before session_destroyed.
 /// Return false if Rex confirms the session is already gone.
 async fn refresh_or_remove_session(
@@ -2295,12 +2302,7 @@ async fn refresh_or_remove_session(
 ) -> Result<bool> {
     match refresh_for_event(control, shared, state, sweep, id).await {
         Ok(()) => Ok(true),
-        Err(error)
-            if matches!(
-                error.downcast_ref::<rexrs::Error>(),
-                Some(rexrs::Error::Api(rexrs::ApiError::SessionNotFound { .. }))
-            ) =>
-        {
+        Err(error) if session_not_found(&error) => {
             remove_session(shared, workers, state, sweep, id);
             Ok(false)
         }
@@ -4650,12 +4652,7 @@ async fn refresh_transfer_destination(
         refresh(control, shared, state, sweep, id).await
     };
     match result {
-        Err(error)
-            if matches!(
-                error.downcast_ref::<rexrs::Error>(),
-                Some(rexrs::Error::Api(rexrs::ApiError::SessionNotFound { .. }))
-            ) =>
-        {
+        Err(error) if session_not_found(&error) => {
             remove_session(shared, workers, state, sweep, id);
             Ok(())
         }
