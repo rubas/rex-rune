@@ -1108,6 +1108,16 @@ impl Workspace {
         if let Some(reason) = &blocked {
             edit = edit.detail(reason.clone());
         }
+        let step = |id: &'static str, way: &str, delta| {
+            Command::new(
+                id,
+                G,
+                format!("Move host {name} {way}"),
+                Intent::MoveHost(self.hosts[host].id, delta),
+            )
+            .enabled(self.host_beside(host, delta).is_some())
+            .keywords("reorder order sidebar")
+        };
         let mut rows = vec![
             Command::action("host.switch", G, "Switch host…", "client.host.switch"),
             Command::new("host.add", G, "Add host…", Intent::AddHost)
@@ -1120,6 +1130,8 @@ impl Workspace {
                 Intent::HostShell(host),
             )
             .detail(self.shell(host).unwrap_or_default()),
+            step("host.move_up", "up", -1),
+            step("host.move_down", "down", 1),
             Command::new(
                 "host.remote_control",
                 G,

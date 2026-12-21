@@ -111,6 +111,8 @@ const IDS: &[&str] = &[
     "host.add",
     "host.edit",
     "host.shell",
+    "host.move_up",
+    "host.move_down",
     "host.remote_control",
     "host.pair_device",
     "host.pairing.open",

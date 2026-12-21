@@ -140,7 +140,17 @@ This repository is public, so every job runs on free GitHub-hosted runners: `ubu
     only starts a drag, cancellation never re-arms on later motion; API 0-12 emits zero grips).
     `floating_tests/drag.rs` covers pointer drag/resize, z-order, cancellation and ghost
     captures (`floating_drag_ghost_draw`, `floating_resize_ghost_draw`). `font_size.rs`: terminal font size actions. `help.rs`: Rex help.
-  - `drag.rs`: tab and session reordering, same-host tab transfers (API 22+), and tiled-pane swaps.
+  - `drag.rs`: host, tab and session reordering, same-host tab transfers (API 22+), and tiled-pane swaps.
+    Hosts (`Item::Host`) reorder from their sidebar headers and Machines rows, locally:
+    `Workspace::move_host` moves `settings.hosts` and `hosts` together, keeps `active` on its
+    host, closes what names a host by position (every panel but Settings, divider and layer
+    drags) and saves; no server is asked and no connection is touched. Hold a `HostId`, not an
+    index, across anything that can outlive a view. `sidebar_hosts` is what the sidebar lists,
+    `host_drop` and `host_beside` (the menu's and Commands' `Intent::MoveHost`) name the last
+    listed host passed, whose place the moved one takes, so filtered-out hosts keep their
+    order. `merge_list` in `settings.rs` writes a reorder before this window's additions.
+    `host_order_tests.rs` covers the drag, menu, Commands, filter, Machines, a workspace's
+    slots and a shared-list read; its captures are `host_order_draw` (`REX_TEST_SNAP_DIR`).
     The unbound, local-only `client.tab.move_to_previous_session` and
     `client.tab.move_to_next_session` actions use the same `LayoutDrop::TransferWindow`
     path. `tabs.rs` resolves the foreground tab and steps in the host's session order

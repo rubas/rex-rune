@@ -176,6 +176,18 @@ session's menu. Removing a host only stops this client connecting to it; its
 sessions keep running on the server. A changed endpoint connects to that server as
 a new host. How hosts are added is described in [Hosts and connections](hosts.md).
 
+To change the order of hosts, drag a host's header in the sidebar (in By state,
+its row under **Machines**), or choose **Move up** or **Move down** in its
+right-click menu. **Move host … up** and **Move host … down** in Commands move the
+host on screen. Escape cancels a drag. Offline and shared hosts move like any
+other. The order is that of `hosts` in `workspace.json`: it is saved on this
+computer, never sent to a server or to Rex's shared host list, and reading that
+list keeps it. Everything that lists hosts or steps through their sessions follows
+it. While the sidebar's filter hides some hosts, a move passes only the hosts you
+can see it pass, and the hidden ones keep their order among the rest. Other Rex
+Rune windows that are already open keep showing their own order until they restart,
+without undoing the saved one.
+
 **About** shows the app icon, version, installation method, build commit and date,
 and the selectable settings file path. For a connected host it also shows the
 Rex server's version, the negotiated API revision and the range of revisions

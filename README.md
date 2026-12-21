@@ -47,7 +47,7 @@ releases too, so **Update now** replaces our build with upstream's.
 
 - **Hosts and discovery.** Saved hosts over Unix sockets, HTTPS/WSS and SSH;
   tailnet discovery lists machines and, on API 12, each listener's endpoint,
-  transport and admission rules.
+  transport and admission rules. Drag hosts into your own order in the sidebar.
 - **Sessions and tabs.** A host contains sessions; each session's Rex windows
   become tabs. Searchable switcher (`Ctrl K`), optional sidebar, Back/Forward
   history, server-side focus history (API 19+, across panes, tabs and sessions),

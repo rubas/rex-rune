@@ -1,4 +1,5 @@
-//! Pointer-only rearrangement. Cues are local; order and geometry are always Rex's.
+//! Pointer-only rearrangement. Cues are local; order and geometry are always Rex's, except
+//! the order of the saved hosts, which is this client's own setting and sends nothing.
 //! Sessions reorder from the sidebar and from the switcher with the same request.
 //! With multi-server workspaces on, a sidebar session or tab, or a toolbar tab, carried past
 //! its own list onto the window's canvas goes into a workspace instead: that is local only and
@@ -35,23 +36,31 @@ pub(super) enum Rail {
     Toolbar,
     Slot(SlotId),
     Sidebar,
+    /// The sidebar's host groups, which stand further apart than its rows.
+    Hosts,
     /// The session switcher's list, under the toolbar's identity chip.
     Switcher,
 }
 
 impl Rail {
     fn axis(self) -> usize {
-        usize::from(matches!(self, Self::Sidebar | Self::Switcher))
+        usize::from(matches!(self, Self::Sidebar | Self::Hosts | Self::Switcher))
     }
 
     /// The space between two neighbouring rows, in points.
     fn gap(self) -> f32 {
-        if self == Self::Switcher { 1. } else { 2. }
+        match self {
+            Self::Switcher => 1.,
+            Self::Hosts => super::sidebar::GROUP_GAP,
+            _ => 2.,
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Item {
+    /// A saved host: its group in the sidebar, or its row under Machines.
+    Host(HostId),
     Session(HostId, String),
     /// A session's row in the switcher: the same session, measured where that list draws it.
     Switcher(HostId, String),
@@ -63,7 +72,8 @@ pub(super) enum Item {
 impl Item {
     fn host(&self) -> HostId {
         match *self {
-            Self::Session(host, _)
+            Self::Host(host)
+            | Self::Session(host, _)
             | Self::Switcher(host, _)
             | Self::Tab(_, host, ..)
             | Self::Pane(host, ..)
@@ -224,10 +234,12 @@ impl State {
         self.gesture.is_some()
     }
 
-    /// The mouse carrying a switcher row is no longer over the window.
+    /// The mouse carrying a switcher row or host is no longer over the window.
     fn left_window(&self, tx: &Tx) -> bool {
         self.gesture.as_ref().is_some_and(|g| {
-            matches!(g.item, Item::Switcher(..)) && g.hovers && !pointer_in_window(tx)
+            matches!(g.item, Item::Switcher(..) | Item::Host(_))
+                && g.hovers
+                && !pointer_in_window(tx)
         })
     }
 
@@ -308,6 +320,11 @@ impl State {
                 })),
         )
     }
+}
+
+/// What names a host among the rows of an insertion.
+fn host_row(id: HostId) -> String {
+    id.0.to_string()
 }
 
 fn contains([x, y, w, h]: Rect, [px, py]: [f32; 2]) -> bool {
@@ -407,7 +424,50 @@ impl Workspace {
         })
     }
 
+    /// The saved hosts the open sidebar lists, in order: Activity's Machines only lists those
+    /// that are offline.
+    pub(super) fn sidebar_hosts(&self) -> Vec<usize> {
+        (0..self.hosts.len())
+            .filter(|&i| {
+                self.host_visible_in_sidebar(i)
+                    && !(self.activity_sidebar() && self.hosts[i].model.connected)
+            })
+            .collect()
+    }
+
+    /// The host an insertion before `before` (at the end for none) takes the place of: the
+    /// last listed one the carried host passes. A host the filter hides is never the one, so
+    /// it keeps its place among the hosts that were not carried.
+    fn host_drop(&self, from: HostId, before: Option<&str>) -> Option<HostId> {
+        let listed: Vec<HostId> = self
+            .sidebar_hosts()
+            .into_iter()
+            .map(|i| self.hosts[i].id)
+            .collect();
+        let source = listed.iter().position(|id| *id == from)?;
+        let slot = match before {
+            Some(before) => listed.iter().position(|id| host_row(*id) == before)?,
+            None => listed.len(),
+        };
+        // Down, the row before the gap is the last one passed; up, the row after it.
+        listed
+            .get(if slot > source { slot - 1 } else { slot })
+            .copied()
+    }
+
     fn validate_drag(&self, g: &Gesture) -> Option<usize> {
+        // The order of hosts is this client's: neither a connection nor what is on screen
+        // has a say in it.
+        if let Item::Host(id) = g.item {
+            let listed = self.sidebar_hosts();
+            return self.host_index(id).filter(|index| {
+                self.panel.is_none()
+                    && !self.in_copy_mode()
+                    && self.effective_sidebar_open()
+                    && listed.len() > 1
+                    && listed.contains(index)
+            });
+        }
         // A panel takes the pointer from what is under it. Only the switcher's own rows move
         // while it is open, and only they need it open.
         let panel = match g.item {
@@ -430,6 +490,7 @@ impl Workspace {
             && self.host_visible_in_sidebar(host);
         let session_exists = |id: &str| model.sessions.iter().any(|s| s.session_id == id);
         let valid = match &g.item {
+            Item::Host(_) => false,
             Item::Tab(rail, _, session, id) => {
                 let shown = match rail {
                     Rail::Toolbar => {
@@ -444,8 +505,8 @@ impl Workspace {
                             })
                     }
                     Rail::Sidebar => sidebar && self.sidebar_tabs() && !self.by_state(),
-                    // The switcher lists sessions, never tabs.
-                    Rail::Switcher => false,
+                    // Neither the switcher nor the order of hosts lists tabs.
+                    Rail::Hosts | Rail::Switcher => false,
                 };
                 shown
                     && session_exists(session)
@@ -474,8 +535,9 @@ impl Workspace {
 
     /// Reordering and transfers within the lists first; past them, the canvas.
     fn destination(&self, g: &Gesture, host: usize, point: [f32; 2]) -> Option<Cue> {
-        // The switcher is above both the toolbar and the workspace.
-        if matches!(g.item, Item::Switcher(..)) {
+        // The switcher is above both the toolbar and the workspace, and a host only goes
+        // among the hosts.
+        if matches!(g.item, Item::Switcher(..) | Item::Host(_)) {
             return self.rail_destination(g, host, point);
         }
         // Neither a revealed toolbar nor floating chips may pass a drop
@@ -607,13 +669,32 @@ impl Workspace {
         let model = &self.hosts[host].model;
         let host_id = g.item.host();
         let scale = self.ui_scale();
-        let sidebar = state.rect(Measure::Rail(Rail::Sidebar)).filter(|_| {
+        let list = state
+            .rect(Measure::Rail(Rail::Sidebar))
+            .filter(|_| point[1] >= super::toolbar_reveal::shown_height(self) * scale);
+        let sidebar = list.filter(|_| {
             self.effective_sidebar_open()
                 && !self.settings.hosts[host].collapsed
                 && self.host_visible_in_sidebar(host)
-                && point[1] >= super::toolbar_reveal::shown_height(self) * scale
         });
         match &g.item {
+            Item::Host(id) => {
+                let rows = self
+                    .sidebar_hosts()
+                    .into_iter()
+                    .map(|i| {
+                        let id = self.hosts[i].id;
+                        Some((host_row(id), state.item_rect(Item::Host(id))?))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let rows: Vec<(&str, Rect)> = rows.iter().map(|(id, r)| (&**id, *r)).collect();
+                let rail = if self.by_state() {
+                    Rail::Sidebar
+                } else {
+                    Rail::Hosts
+                };
+                insertion(&rows, &host_row(*id), rail, list?, point, scale, None)
+            }
             Item::Tab(rail, _, session, id) => {
                 if sidebar.is_some_and(|r| contains(r, point))
                     && model
@@ -634,7 +715,7 @@ impl Workspace {
                 let clip = match rail {
                     Rail::Toolbar | Rail::Slot(_) => state.rect(Measure::Rail(*rail))?,
                     Rail::Sidebar => sidebar?,
-                    Rail::Switcher => return None,
+                    Rail::Hosts | Rail::Switcher => return None,
                 };
                 let windows = &model.views.get(session)?.windows;
                 let rows = windows
@@ -754,9 +835,10 @@ impl Workspace {
         self.switcher_in_order() && self.hosts[host].model.connected
     }
 
-    /// A switcher drag ends when the pointer leaves the window: the platform may report no
-    /// motion after that, and a release would otherwise drop at the last gap it saw inside.
-    pub(super) fn end_switcher_drag_outside(&mut self, tx: &Tx) -> bool {
+    /// A drag that only the window can drop ends when the pointer leaves the window: the
+    /// platform may report no motion after that, and a release would otherwise drop at the
+    /// last gap it saw inside.
+    pub(super) fn end_pointer_drag_outside(&mut self, tx: &Tx) -> bool {
         if !self.rearrange.left_window(tx) {
             return false;
         }
@@ -818,6 +900,12 @@ impl Workspace {
             self.drop_on_canvas(visit, target, tx);
             return;
         }
+        if let (Item::Host(from), Cue::Insert { before, .. }) = (&g.item, &target) {
+            if let Some(to) = self.host_drop(*from, before.as_deref()) {
+                self.move_host(*from, to, tx);
+            }
+            return;
+        }
         let operation = match (g.item, target) {
             (Item::Tab(_, _, session, id), Cue::Insert { before, .. }) => {
                 let mut p = session::MoveWindow::new(session, id);
@@ -857,6 +945,18 @@ impl Workspace {
 /// nothing is hovered.
 fn pointer_in_window(tx: &Tx) -> bool {
     tx.is_hovered(super::input::TERMINAL_FOCUS)
+}
+
+/// A host's group or its row under Machines, measured and dimmed as the thing its header
+/// carries.
+pub(super) fn host(s: &Workspace, index: usize, e: El) -> El {
+    let item = Item::Host(s.hosts[index].id);
+    let e = if s.rearrange.dimmed(&item) {
+        e.opacity(DIM)
+    } else {
+        e
+    };
+    s.rearrange.measure_item(e, item)
 }
 
 /// Rune suppresses primary press and double-press past the same slop. Leave those handlers

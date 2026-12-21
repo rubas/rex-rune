@@ -1034,6 +1034,54 @@ impl Workspace {
         self.save();
     }
 
+    /// Move a saved host to where host `onto` is, the hosts between them closing up. The order
+    /// is this client's: it is saved here, and no server hears of it.
+    pub(super) fn move_host(&mut self, host: HostId, onto: HostId, tx: &mut Tx) {
+        let (Some(from), Some(to)) = (self.host_index(host), self.host_index(onto)) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        // Menus, dialogs and drags name hosts by position, which is about to shift.
+        self.cancel_rearrange();
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|p| !matches!(p.kind, PanelKind::Settings))
+        {
+            self.close_panel(tx);
+        }
+        self.drag = None;
+        self.layer_drag = None;
+        let active = self.hosts[self.active].id;
+        // Saved hosts and their connections are one list in two parts.
+        let state = self.hosts.remove(from);
+        self.hosts.insert(to, state);
+        let saved = self.settings.hosts.remove(from);
+        self.settings.hosts.insert(to, saved);
+        self.active = self.host_index(active).expect("the active host stays");
+        self.save();
+        // Rows are keyed by position: a host's row shows another host's at once, without
+        // easing between the two.
+        tx.instant();
+    }
+
+    /// The host **Move up** (`-1`) or **Move down** (`1`) puts `host` past: the next one the
+    /// sidebar lists that way, so one step is always one step on screen. Commands can also move
+    /// a connected host while Activity's Machines leaves it out, past those the filter shows.
+    pub(super) fn host_beside(&self, host: usize, delta: isize) -> Option<HostId> {
+        let mut listed = self.sidebar_hosts();
+        if !listed.contains(&host) {
+            listed = (0..self.hosts.len())
+                .filter(|&i| self.host_visible_in_sidebar(i))
+                .collect();
+        }
+        let at = listed.iter().position(|i| *i == host)?;
+        let beside = listed.get(at.checked_add_signed(delta)?)?;
+        Some(self.hosts[*beside].id)
+    }
+
     pub fn host_index(&self, id: HostId) -> Option<usize> {
         self.hosts.iter().position(|h| h.id == id)
     }
@@ -2999,6 +3047,14 @@ impl Workspace {
                 self.open_panel(PanelKind::Hosts(query), &title, &[])
             }
             Intent::RetryHost(host) => self.send(host, HostCommand::Reconnect),
+            Intent::MoveHost(id, delta) => {
+                if let Some(onto) = self
+                    .host_index(id)
+                    .and_then(|host| self.host_beside(host, delta))
+                {
+                    self.move_host(id, onto, tx);
+                }
+            }
             Intent::OpenHostFilter => self.open_host_filter(tx),
             Intent::HostFilterAll => self.set_host_filter(HostFilter::All, tx),
             Intent::HostFilterOnline => self.set_host_filter(HostFilter::Online, tx),
