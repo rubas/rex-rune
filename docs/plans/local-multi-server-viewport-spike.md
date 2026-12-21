@@ -55,7 +55,7 @@ Stock v0.16.2 loads `workspace.json` with `pinned_tabs`, `experimental`, `worksp
 
 ## Pinned tabs
 
-Select the tab and choose **Pin tab** or **Unpin tab** in Commands. The first nine pins can be reached through **Go to pinned tab** with an index. Pinned tabs carry their host's icon. Pins are local settings and use the same merge-on-save behavior as the rest of the workspace. A pin keeps its saved identity while locating a transferred tab through the host's available session views. Missing or offline entries remain available for **Unpin tab** in their context menu.
+Select the tab and choose **Pin tab** or **Unpin tab** in Commands. The first nine pins can be reached through **Go to pinned tab** with an index. Pinned tabs carry their host's icon. Pins are local settings and use the same merge-on-save behavior as the rest of the workspace. A pin keeps its saved identity while locating a transferred tab through the host's available session views. Closing a tab or its session clears its pin once the host has loaded all its sessions. Offline pins stay available for **Unpin tab**. If a moved or reopened tab returns in the same app window, it gets its old position back unless you edited the pins or changed hosts in Settings.
 
 Rex still owns the tab layout, terminal, and PTY size. Visible slots request ownership of unowned terminals only. Typing retains the usual per-pane ownership behavior. Slot attachment is passive and does not send `session.view`.
 

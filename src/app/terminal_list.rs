@@ -168,8 +168,7 @@ pub struct Drawn {
 }
 
 fn missing_pins(s: &Workspace) -> Vec<El> {
-    // A closed or removed tab still has a saved pin (and can return via
-    // Undo close). Keep a way to free its slot without touching the server.
+    // Allow manual unpinning even when the server is offline or still loading.
     s.settings
         .pinned_tabs
         .iter()

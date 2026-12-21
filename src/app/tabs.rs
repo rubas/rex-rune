@@ -464,7 +464,8 @@ impl Workspace {
             model,
             moving,
         );
-        if muted || highlighted || snoozed {
+        let pins_changed = self.sync_closed_pins(index);
+        if muted || highlighted || snoozed || pins_changed {
             self.save();
         }
         if self
