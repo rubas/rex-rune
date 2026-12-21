@@ -240,6 +240,8 @@ pub struct Workspace {
     pub cursor_blink: super::cursor_blink::CursorBlink,
     /// The Blink cycle field on the Terminal page, shown under Custom.
     pub blink_cycle_input: rune_kit::NumberFieldState,
+    /// The custom new-tab working directory field on the Terminal page, shown under Custom.
+    pub new_tab_cwd_input: TextEdit,
     /// The window buttons pressed, in order.
     #[cfg(test)]
     pub window_presses: Vec<super::platform::chrome::buttons::Button>,
@@ -570,6 +572,7 @@ impl Workspace {
             }
         };
         let local_keymap = super::recorder::local_keymap(&settings);
+        let new_tab_cwd_input = TextEdit::new(&settings.terminal.new_tab_cwd_path);
         let mut this = Self {
             images: None,
             options,
@@ -627,6 +630,7 @@ impl Workspace {
             blur_offered: Default::default(),
             cursor_blink: Default::default(),
             blink_cycle_input: Default::default(),
+            new_tab_cwd_input,
             #[cfg(test)]
             window_presses: Vec::new(),
             unified_title: !cfg!(test) && super::platform::chrome::UNIFIED,
@@ -2604,6 +2608,56 @@ impl Workspace {
         self.send(host, command);
     }
 
+    /// Open a new tab in `session` on `host`, resolving its starting directory from an
+    /// explicit `cwd_override` (for example `client.tab.new` args), else `terminal.new_tab_cwd`,
+    /// inheriting `cwd_from` only in [`NewTabCwd::Inherit`].
+    pub(super) fn open_new_tab(
+        &mut self,
+        host: usize,
+        session: &str,
+        cwd_from: Option<&str>,
+        cwd_override: Option<&str>,
+    ) {
+        use rex_rune::settings::terminal::{NewTabCwd, sanitize_new_tab_cwd};
+
+        let mut layout = self.new_terminal(host);
+        let explicit_cwd = cwd_override
+            .and_then(sanitize_new_tab_cwd)
+            .map(str::to_owned);
+        let (cwd, source_block) = if let Some(dir) = explicit_cwd {
+            (Some(dir), None)
+        } else {
+            match self.settings.terminal.new_tab_cwd {
+                NewTabCwd::Inherit => (None, cwd_from),
+                NewTabCwd::Home => (None, None),
+                NewTabCwd::Custom => (
+                    self.settings
+                        .terminal
+                        .custom_new_tab_cwd()
+                        .map(str::to_owned),
+                    None,
+                ),
+            }
+        };
+        if let Some(dir) = cwd.as_deref() {
+            rex_rune::layout::with_cwd(&mut layout, dir);
+        }
+        // Other Rex clients read any `window_label` as a name that somebody chose, and show it
+        // instead of the tab's folder or program.
+        let payload = json!({"layout": layout, "focus": true});
+        self.open_terminal(host, "session.new_window", payload, session, source_block);
+    }
+
+    /// Open a new tab in the active session on screen, optionally overriding the configured
+    /// starting working directory.
+    pub(super) fn new_tab_on_screen(&mut self, cwd_override: Option<&str>, _tx: &mut Tx) {
+        self.exit_copy_mode();
+        if let Some(session) = self.model().selected.clone() {
+            let from = self.input_block();
+            self.open_new_tab(self.active, &session, from.as_deref(), cwd_override);
+        }
+    }
+
     /// One new terminal for `host`: its default shell, with the declared theme unless the
     /// host refused themes.
     pub fn new_terminal(&mut self, host: usize) -> Value {
@@ -3181,23 +3235,7 @@ impl Workspace {
                     panel.save_shared = save_shared;
                 }
             }
-            Intent::NewWindow => {
-                self.exit_copy_mode();
-                if let Some(session) = self.model().selected.clone() {
-                    let from = self.input_block();
-                    let layout = self.new_terminal(self.active);
-                    // Other Rex clients read any `window_label` as a name that somebody chose, and
-                    // show it instead of the tab's folder or program.
-                    let payload = json!({"layout":layout,"focus":true});
-                    self.open_terminal(
-                        self.active,
-                        "session.new_window",
-                        payload,
-                        &session,
-                        from.as_deref(),
-                    );
-                }
-            }
+            Intent::NewWindow => self.new_tab_on_screen(None, tx),
             Intent::Split(direction) => {
                 if self.input_waits_for_pane() {
                     return;
@@ -3264,6 +3302,7 @@ impl Workspace {
                 self.bindings.sequence.clear();
                 self.reload_shortcuts();
                 self.shortcut_filter = TextEdit::new("");
+                self.new_tab_cwd_input = TextEdit::new(&self.settings.terminal.new_tab_cwd_path);
                 self.settings_nav.opened();
                 self.recorder = None;
                 let back = self.take_panel();

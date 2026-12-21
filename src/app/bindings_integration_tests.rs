@@ -1823,3 +1823,64 @@ fn recording_a_higher_layout_level_spells_its_own_character_284() {
     };
     assert_eq!(spells(&rt), "ctrl+space>[");
 }
+
+#[test]
+fn new_tab_keybinding_cwd_override_dispatches_and_rejects_blank_cwd() {
+    let (mut ws, rx) = tabbed_workspace("single");
+    ws.settings.terminal.new_tab_cwd = rex_rune::settings::terminal::NewTabCwd::Home;
+    overrides(
+        &mut ws,
+        json!([
+            {"keys": "ctrl+alt+t", "action": "client.tab.new", "args": {"cwd": "/opt/bound"}},
+            {"keys": "ctrl+alt+b", "action": "client.tab.new", "args": {"cwd": "   "}}
+        ]),
+    );
+    assert!(
+        ws.local_keymap
+            .diagnostics
+            .iter()
+            .any(|d| d.action.as_deref() == Some("client.tab.new")
+                && d.message.contains("invalid arguments")),
+        "blank cwd arg reports a keymap diagnostic"
+    );
+
+    let mut rt = runtime(ws);
+    key(
+        &mut rt,
+        Code::KeyT,
+        KeyEvent {
+            key: Key::Command('t'),
+            mods: Mods {
+                ctrl: true,
+                alt: true,
+                ..Mods::default()
+            },
+        },
+        true,
+        false,
+    );
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert!(matches!(
+        &sent[..],
+        [HostCommand::Request { method, payload }]
+            if method == "session.new_window"
+                && payload["layout"]["block"]["options"]["cwd"] == "/opt/bound"
+    ));
+
+    // Invalid blank-cwd binding does not fire.
+    key(
+        &mut rt,
+        Code::KeyB,
+        KeyEvent {
+            key: Key::Command('b'),
+            mods: Mods {
+                ctrl: true,
+                alt: true,
+                ..Mods::default()
+            },
+        },
+        true,
+        false,
+    );
+    assert!(rx.try_iter().next().is_none());
+}

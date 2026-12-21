@@ -158,7 +158,7 @@ these pages:
   count, tab fill, close confirmation, download folder and notice corner.
 - **Terminal**: font picker, style, size, Advanced font settings and ordered
   fallbacks, pane padding, theme, cursor, selection, sequence hints, each host's
-  default shell and generated titles.
+  default shell, new tab working directory and generated titles.
 - **Shortcuts**, **Integrations** (Rex's skill and hooks for coding agents on this
   machine), **Notifications** (activity in tabs, desktop notifications, optional
   sounds and which program changes notify), **Remote Hosts** (saved hosts,
@@ -911,14 +911,36 @@ limits](parity-2026-11/M2.6.md) and [font weights and live font
 changes](parity-2026-11/font-weights.md).
 
 A host's default shell (empty means the server user's login shell) is used for
-every new session, tab and split this client creates on that host. New tabs and
-splits start in the source pane's shell directory on that server: a new tab or
-split uses the focused pane; a pane-menu split uses the pane it names. The client
-asks the server for the shell's process directory, so no OSC 7 or local path
-lookup is needed; a foreground editor's directory is not used. If the read is
-unavailable or takes over one second, creation uses the server's default
-directory. Rex falls back to its home directory if the inherited directory no
-longer exists. New sessions keep their existing default.
+every new session, tab and split this client creates on that host. Pane splits
+always start in the source pane's shell directory on that server: a split uses
+the focused pane, or the pane named by its menu. The client asks the server for
+the shell's process directory, so no OSC 7 or local path lookup is needed; a
+foreground editor's directory is not used. If the read is unavailable or takes
+over one second, creation uses the server's default directory. Rex falls back to
+its home directory if the inherited directory no longer exists. New sessions keep
+their existing default.
+
+**New tab working directory** (Settings → Terminal → Tabs,
+`terminal.new_tab_cwd`) chooses where new tabs created from `client.tab.new`,
+Commands, the toolbar `+` button, slot menus and tab menus start:
+
+- **Inherit focused pane** (`"inherit"`, the default and omitted from
+  `workspace.json`): inherits the source pane's shell directory on the server, as
+  pane splits do.
+- **Home directory (~)** (`"home"`): omits `cwd` from `session.new_window` so the
+  server starts the new tab in the server user's home directory on both local
+  and remote hosts.
+- **Custom directory** (`"custom"`): starts in the absolute path saved under
+  `terminal.new_tab_cwd_path` on the tab's host (edited in the **Custom
+  directory** field). Rex Server does not expand `~/…` in `options.cwd`, and
+  Rex Rune never expands `~` against the local `$HOME` (choose **Home directory
+  (~)** for the server user's home directory). A blank or whitespace-only path
+  omits `cwd` so the server starts in its home directory, and Rex falls back to
+  its home directory if the path does not exist on that host.
+
+A `client.tab.new` keybinding can also pass `{"cwd": "/path/on/host"}` in
+`shortcuts.json` to override the setting for that shortcut (using an absolute
+path on that host, since Rex Server does not expand `~/…` there).
 
 ## Integrations, notifications and sounds
 

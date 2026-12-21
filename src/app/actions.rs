@@ -802,6 +802,15 @@ impl Spec {
                 "additionalProperties": false
             }));
         }
+        if matches!(self.handler, Handler::NewTab) {
+            return Some(json!({
+                "type": "object",
+                "properties": {
+                    "cwd": {"type": "string", "minLength": 1}
+                },
+                "additionalProperties": false
+            }));
+        }
         if matches!(self.handler, Handler::SelectSession) {
             return Some(
                 json!({"type":"object","properties":{"session_id":{"type":"string","minLength":1},"window_id":{"type":"string","minLength":1}},"required":["session_id"],"additionalProperties":false}),
@@ -873,6 +882,13 @@ impl Spec {
                 );
         };
         match self.handler {
+            Handler::NewTab => {
+                object.is_empty()
+                    || object.len() == 1
+                        && args["cwd"].as_str().is_some_and(|cwd| {
+                            rex_rune::settings::terminal::sanitize_new_tab_cwd(cwd).is_some()
+                        })
+            }
             Handler::SelectSession => {
                 object.keys().all(|k| k == "session_id" || k == "window_id")
                     && args["session_id"].as_str().is_some_and(|id| !id.is_empty())
@@ -1019,7 +1035,12 @@ fn run_quietly(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool
         Handler::Search => s.open_search(),
         Handler::FindNext => s.find_step(true),
         Handler::FindPrevious => s.find_step(false),
-        Handler::NewTab => s.perform(Intent::NewWindow, tx),
+        Handler::NewTab => {
+            let cwd = args["cwd"]
+                .as_str()
+                .and_then(rex_rune::settings::terminal::sanitize_new_tab_cwd);
+            s.new_tab_on_screen(cwd, tx);
+        }
         Handler::NextTab => s.step_slot_tab(1, tx),
         Handler::PreviousTab => s.step_slot_tab(-1, tx),
         Handler::NextGlobal => s.cycle_tab(1, tx),
@@ -1607,6 +1628,16 @@ mod tests {
         assert!(!find(SEARCH).unwrap().accepts(&json!({"typo":true})));
         assert!(find(SEARCH).unwrap().accepts(&Value::Null));
         assert!(find(SEARCH).unwrap().accepts(&json!({})));
+        let new_tab = find("client.tab.new").unwrap();
+        assert!(new_tab.accepts(&Value::Null));
+        assert!(new_tab.accepts(&json!({})));
+        assert!(new_tab.accepts(&json!({"cwd": "/srv/app"})));
+        assert!(new_tab.accepts(&json!({"cwd": "~"})));
+        assert!(!new_tab.accepts(&json!({"cwd": ""})));
+        assert!(!new_tab.accepts(&json!({"cwd": "   "})));
+        assert!(!new_tab.accepts(&json!({"cwd": "/srv/\napp"})));
+        assert!(!new_tab.accepts(&json!({"cwd": 42})));
+        assert!(!new_tab.accepts(&json!({"typo": true})));
         assert!(find("client.nothing").is_none());
     }
 }

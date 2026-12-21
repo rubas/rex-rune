@@ -237,11 +237,17 @@ uses defaults and appears in Settings → Shortcuts → Problems.
 {
   "shortcuts": [
     {"keys": "ctrl+b>c", "action": "client.tab.new"},
+    {"keys": "ctrl+alt+t", "action": "client.tab.new", "args": {"cwd": "/srv/project"}},
     {"keys": "ctrl+tab", "action": null},
     {"keys": "ctrl+shift+tab", "action": null}
   ]
 }
 ```
+
+`client.tab.new` accepts an optional `{"cwd": "<path>"}` argument (an absolute
+path on the tab's host; Rex Server does not expand `~/…` there) that overrides
+the **New tab working directory** setting in Settings → Terminal → Tabs for that
+binding.
 
 Layers run lowest to highest: **built-in defaults → each server’s Rex config →
 shortcuts.json → recorded shortcuts**. The app sends its defaults, override layers

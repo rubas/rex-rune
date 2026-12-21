@@ -4,7 +4,7 @@ use super::{
     panel::Intent,
     settings_kit::{
         ChipTone, button, card, disclosure, footnote, page, preview_well, row_frame, section,
-        select_row, setting, state_chip, stepper, value_popup,
+        select_row, setting, setting_wide, state_chip, stepper, value_popup,
     },
     term::{
         self,
@@ -14,9 +14,10 @@ use super::{
     workspace::Workspace,
 };
 use rex_rune::settings::terminal::{
-    CursorBlink, CursorStyle, LocalEcho, OptionKey, SelectionColor, TerminalConfig,
+    CursorBlink, CursorStyle, LocalEcho, NewTabCwd, OptionKey, SelectionColor, TerminalConfig,
+    sanitize_new_tab_cwd,
 };
-use rune::{El, TextStyle, col, row, text};
+use rune::{El, KeyEvent, TextEdit, TextStyle, Tx, col, row, text};
 
 /// What the previews draw in: the colours panes draw in now, and the terminal's default
 /// text, cursor and a few of its palette's colours.
@@ -546,6 +547,65 @@ fn padding_card(s: &Workspace) -> El {
     }
 }
 
+fn tabs_section(s: &Workspace) -> El {
+    let config = &s.settings.terminal;
+    let custom_label = "Custom directory";
+    let custom_help =
+        "Absolute path on the tab's host (use Home directory for ~). Blank starts in home.";
+    let custom = if config.new_tab_cwd == NewTabCwd::Custom {
+        let mut field = rune_kit::TextInput::new(&s.new_tab_cwd_input)
+            .placeholder("/path/to/directory")
+            .label(custom_label)
+            .text_style(ui(13.))
+            .height(26.)
+            .width(Some(240.))
+            .on_edit(|s: &mut Workspace| &mut s.new_tab_cwd_input)
+            .on_change(|s: &mut Workspace, _| s.update_new_tab_cwd_path())
+            .on_submit(|s: &mut Workspace, _| s.commit_new_tab_cwd_path())
+            .on_key(|s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx| {
+                s.settings_key(ev, tx) || super::input::global_key(s, ev, tx)
+            });
+        if !s.new_tab_cwd_input.text.is_empty() {
+            field = field
+                .clear_button()
+                .on_action(|s: &mut Workspace, _| s.clear_new_tab_cwd_path());
+        }
+        Some(setting_wide(
+            custom_label,
+            custom_help,
+            field.build(palette().kit()).key("new-tab-cwd-path"),
+        ))
+    } else {
+        super::settings_nav::index_row(custom_label, custom_help);
+        None
+    };
+    section(
+        "Tabs",
+        [
+            card(
+                [select_row(
+                    "new-tab-cwd",
+                    "New tab working directory",
+                    "Where new tabs start.",
+                    &NewTabCwd::ALL.map(NewTabCwd::name),
+                    NewTabCwd::ALL
+                        .iter()
+                        .position(|mode| *mode == config.new_tab_cwd)
+                        .unwrap_or_default(),
+                    |s, i, _| {
+                        s.set_new_tab_cwd(NewTabCwd::ALL[i.min(NewTabCwd::ALL.len() - 1)]);
+                    },
+                )]
+                .into_iter()
+                .chain(custom),
+            ),
+            footnote(
+                "Applies to new tabs from shortcuts, menus and the + button. Pane splits still inherit the focused pane's directory.",
+            ),
+        ],
+    )
+}
+
 pub fn terminal(s: &Workspace) -> El {
     let inks = Inks::of(s);
     let shells = s.settings.hosts.iter().enumerate().map(|(i, host)| {
@@ -612,6 +672,7 @@ pub fn terminal(s: &Workspace) -> El {
                 ),
             ],
         ),
+        tabs_section(s),
         super::titles::titles(s),
     ]);
     if super::platform::open::PORTAL_SUPPORTED {
@@ -697,5 +758,48 @@ impl Workspace {
             term.set_local_echo(mode);
         }
         self.save();
+    }
+
+    pub fn set_new_tab_cwd(&mut self, mode: NewTabCwd) {
+        self.settings.terminal.new_tab_cwd = mode;
+        if mode == NewTabCwd::Custom {
+            self.new_tab_cwd_input = TextEdit::new(&self.settings.terminal.new_tab_cwd_path);
+        }
+        self.save();
+    }
+
+    pub fn update_new_tab_cwd_path(&mut self) {
+        let next = sanitize_new_tab_cwd(&self.new_tab_cwd_input.text)
+            .unwrap_or_default()
+            .to_owned();
+        if self.settings.terminal.new_tab_cwd_path != next {
+            self.settings.terminal.new_tab_cwd_path = next;
+            self.save();
+        }
+    }
+
+    pub fn commit_new_tab_cwd_path(&mut self) {
+        let next = sanitize_new_tab_cwd(&self.new_tab_cwd_input.text)
+            .unwrap_or_default()
+            .to_owned();
+        let focused = self.new_tab_cwd_input.focused;
+        if self.new_tab_cwd_input.text != next {
+            self.new_tab_cwd_input = TextEdit::new(&next);
+            self.new_tab_cwd_input.focused = focused;
+        }
+        if self.settings.terminal.new_tab_cwd_path != next {
+            self.settings.terminal.new_tab_cwd_path = next;
+            self.save();
+        }
+    }
+
+    pub fn clear_new_tab_cwd_path(&mut self) {
+        let focused = self.new_tab_cwd_input.focused;
+        self.new_tab_cwd_input = TextEdit::new("");
+        self.new_tab_cwd_input.focused = focused;
+        if !self.settings.terminal.new_tab_cwd_path.is_empty() {
+            self.settings.terminal.new_tab_cwd_path.clear();
+            self.save();
+        }
     }
 }
