@@ -14,6 +14,17 @@ struct WorkspaceTests {
         Server(id: UUID(), address: "localhost", port: 22, username: "test", hostKey: "")
     }
 
+    @Test func voiceAndKeyRequests() throws {
+        let target = Target(id: "block", host: 3, stream: 2)
+        let audio = Data(repeating: 0xff, count: 240_610)
+        let line = try #require(Request(op: .voice, target: target, audio: audio, agent: 12).line)
+        let object = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
+        #expect(object["agent"] as? Int == 12)
+        #expect(object["audio"] as? String == audio.base64EncodedString())
+        #expect(line.last == 10)
+        #expect(TerminalKey.allCases.map(\.rawValue) == ["arrow_left", "arrow_up", "arrow_down", "arrow_right", "enter"])
+    }
+
     @Test func pinAndSnooze() {
         let workspace = makeWorkspace()
         let host = server()

@@ -35,6 +35,7 @@ nonisolated struct Snapshot: Decodable, Sendable {
     let bg: UInt32
     var cursor: [Int]?
     var cols: Int?
+    var voice: UInt64?
 }
 
 nonisolated enum Event: Decodable, Sendable {
@@ -70,7 +71,7 @@ nonisolated enum Event: Decodable, Sendable {
 }
 
 nonisolated struct Request: Encodable, Sendable {
-    enum Operation: String, Encodable { case show, scroll, send, key, projects, start }
+    enum Operation: String, Encodable { case show, scroll, send, voice, key, projects, start }
     var op: Operation
     var target: Target?
     var id: String?
@@ -79,9 +80,11 @@ nonisolated struct Request: Encodable, Sendable {
     var older: Bool?
     var epoch: UInt64?
     var launch: Launch?
+    var audio: Data?
+    var agent: UInt64?
 
     var line: Data? {
-        guard var data = try? JSONEncoder().encode(self), data.count < 128 * 1024 else { return nil }
+        guard var data = try? JSONEncoder().encode(self), data.count < (op == .voice ? 8192 : 128) * 1024 else { return nil }
         data.append(10)
         return data
     }

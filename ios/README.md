@@ -75,10 +75,17 @@ remove the chosen server.
 
 ## Using the terminal
 
-Send pastes the reply and presses Enter. The keyboard menu sends individual
-terminal keys. Scroll the grid in either direction. Use Page up and Page down
-to browse scrollback. On Duo these controls are on the right. Check More when
-the keyboard leaves less room. The server owns the grid size and colors.
+Send pastes the reply and presses Enter. On the Duo outer display, tap an arrow or Enter above the
+terminal. Open the menu on the right for Page up, Page down and task actions.
+On other displays, open the keyboard menu for the arrows and Enter.
+Scroll the grid in either direction.
+
+When an Astra task offers a microphone, tap it to record. Tap Send to send the
+audio or Cancel to discard it. Switching tasks cancels recording. The host
+saves the M4A in `~/.cache/tasks/rex-voice` and sends its path to the agent.
+Rex does not transcribe it. Older bridges still accept typed replies.
+
+The server owns the grid size and colors.
 The phone shows text, bold and cursor color. Images,
 mouse reporting and a raw keystroke mode are outside this version.
 

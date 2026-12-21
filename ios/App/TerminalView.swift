@@ -4,12 +4,68 @@ struct TerminalView: View {
     @Bindable var workspace: Workspace
     let item: Terminal
     let showingTasks: Bool
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.verticalSizeClass) private var height
     @FocusState private var replying: Bool
+    @State private var recording = false
 
     private var background: UInt32 { workspace.frame?.bg ?? 0x181a21 }
 
     var body: some View {
+        GeometryReader { bounds in
+            let side = bounds.safeAreaInsets.trailing
+            let outer = width == .compact && height == .regular && side > 0
+            terminal(outer: outer, side: side)
+        }
+    }
+
+    private func terminal(outer: Bool, side: CGFloat) -> some View {
         VStack(spacing: 0) {
+            if outer {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 8) {
+                        Button("Back", systemImage: "chevron.left") { dismiss() }
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
+                            .controlSize(.large)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(.headline)
+                            Text("\(item.project) / \(item.host)").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Menu("Task actions", systemImage: "ellipsis") {
+                            paging
+                            Divider()
+                            TaskActions(workspace: workspace, item: item)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .controlSize(.large)
+                    }
+                    HStack(spacing: 0) {
+                        ForEach(TerminalKey.allCases, id: \.self) { key in
+                            Button {
+                                workspace.send(item, key: key)
+                            } label: {
+                                Image(systemName: key.symbol)
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .contentShape(.rect)
+                            }
+                            .accessibilityLabel(key.label)
+                        }
+                    }
+                    .disabled(workspace.frame == nil || busy || recording)
+                    .buttonStyle(.plain)
+                    .glassEffect()
+                }
+                .labelStyle(.iconOnly)
+                // The folded display keeps its clock and connection indicator along the upper right edge.
+                .frame(maxWidth: .infinity, minHeight: 152, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.trailing, side)
+            }
             if let frame = workspace.frame {
                 Screen(snapshot: frame)
                     .id(item.id)
@@ -39,20 +95,25 @@ struct TerminalView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu("Terminal keys", systemImage: "keyboard") {
                     ForEach(TerminalKey.allCases, id: \.self) { key in
-                        Button(key.label) { workspace.send(item, key: key) }
+                        Button(key.label, systemImage: key.symbol) { workspace.send(item, key: key) }
                     }
-                    .disabled(workspace.isSample)
                 }
-                .disabled(workspace.frame == nil || busy)
-                Button("Page up", systemImage: "arrow.up.to.line") { workspace.scroll(item, older: true) }
-                    .disabled(workspace.frame == nil)
-                Button("Page down", systemImage: "arrow.down.to.line") { workspace.scroll(item, older: false) }
-                    .disabled(workspace.frame == nil)
+                .disabled(workspace.frame == nil || busy || recording)
+                paging
                 Menu("Task actions", systemImage: "ellipsis") {
                     TaskActions(workspace: workspace, item: item)
                 }
             }
         }
+        .toolbar(outer ? .hidden : .automatic, for: .navigationBar)
+        .ignoresSafeArea(.container, edges: outer ? .trailing : [])
+    }
+
+    @ViewBuilder private var paging: some View {
+        Button("Page up", systemImage: "arrow.up.to.line") { workspace.scroll(item, older: true) }
+            .disabled(workspace.frame == nil)
+        Button("Page down", systemImage: "arrow.down.to.line") { workspace.scroll(item, older: false) }
+            .disabled(workspace.frame == nil)
     }
 
     // The host owns the grid colours. Match system chrome to the background by
@@ -74,21 +135,28 @@ struct TerminalView: View {
         let text = Binding(get: { workspace.drafts[item.id] ?? "" },
                            set: { workspace.drafts[item.id] = $0 })
         return HStack(alignment: .bottom, spacing: 8) {
-            TextField("Reply", text: text, prompt: Text("Reply").foregroundStyle(Color.primary.opacity(0.7)),
-                      axis: .vertical)
-                .lineLimit(1...6)
-                .focused($replying)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .frame(minHeight: 44)
-                .background(.primary.opacity(0.1), in: .rect(cornerRadius: 22))
-                .id(item.id)
-            Button("Send", systemImage: "arrow.up.circle.fill") { workspace.send(item) }
-                .labelStyle(.iconOnly).font(.title)
-                .frame(minWidth: 44, minHeight: 44)
-                .disabled(workspace.isSample || workspace.frame == nil || text.wrappedValue.isEmpty || busy)
+            if !recording {
+                TextField("Reply", text: text, prompt: Text("Reply").foregroundStyle(Color.primary.opacity(0.7)),
+                          axis: .vertical)
+                    .lineLimit(1...6)
+                    .focused($replying)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background(.primary.opacity(0.1), in: .rect(cornerRadius: 22))
+                    .id(item.id)
+            }
+            if let snapshot = workspace.frame, let agent = snapshot.voice, text.wrappedValue.isEmpty, !busy {
+                VoiceNote(workspace: workspace, item: item, target: snapshot.target, agent: agent, recording: $recording)
+                    .id(item.id)
+            } else {
+                Button("Send", systemImage: "arrow.up.circle.fill") { workspace.send(item) }
+                    .labelStyle(.iconOnly).font(.title)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .disabled(workspace.isSample || workspace.frame == nil || text.wrappedValue.isEmpty || busy)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -96,19 +164,20 @@ struct TerminalView: View {
 }
 
 nonisolated enum TerminalKey: String, CaseIterable, Encodable {
-    case enter, escape, tab, backspace
-    case up = "arrow_up", down = "arrow_down", left = "arrow_left", right = "arrow_right"
-    case interrupt = "ctrl+c"
+    case left = "arrow_left", up = "arrow_up", down = "arrow_down", right = "arrow_right", enter
 
     var label: String {
         switch self {
-        case .up: "↑ Up"
-        case .down: "↓ Down"
-        case .left: "← Left"
-        case .right: "→ Right"
-        case .interrupt: "Ctrl+C"
-        default: rawValue.capitalized
+        case .left: "Left"
+        case .up: "Up"
+        case .down: "Down"
+        case .right: "Right"
+        case .enter: "Enter"
         }
+    }
+
+    var symbol: String {
+        self == .enter ? "return" : "arrow." + label.lowercased()
     }
 }
 
