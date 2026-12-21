@@ -96,8 +96,10 @@ impl Workspace {
 
     pub(super) fn check_voice_note(&mut self) -> bool {
         let changed = if let Some(r) = &self.voice.capture {
+            if !self.notices.iter().any(|n| n.id == r.notice) {
+                return self.cancel_voice_note(None);
+            }
             self.voice_target().as_ref() != Some(&r.target)
-                || !self.notices.iter().any(|n| n.id == r.notice)
         } else {
             self.voice
                 .upload
@@ -106,7 +108,7 @@ impl Workspace {
         };
         changed
             && self.cancel_voice_note(Some(
-                "Recording cancelled. The original Codex prompt is no longer active.",
+                "Recording cancelled. Return to the Codex prompt to try again.",
             ))
     }
 

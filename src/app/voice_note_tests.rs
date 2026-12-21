@@ -73,6 +73,12 @@ fn voice_note_handoff() {
             .any(|n| n.sticky && n.text.contains("lost focus"))
     );
     rt.state.window_focus(true);
+    rt.state.notices.clear();
+    ctrl_shift(&mut rt, 'm');
+    let recording = rt.state.notices.last().unwrap().id;
+    rt.state.dismiss_notice(recording);
+    assert!(rt.state.check_voice_note());
+    assert!(rt.state.notices.is_empty());
 
     rt.state.local_keymap =
         crate::app::actions::resolve(&rex_rune::keymap::Overrides::parse(&serde_json::json!([
@@ -87,6 +93,7 @@ fn voice_note_handoff() {
     );
     assert!(rt.state.last_terminal_input.is_some());
     for interrupt in ["sent", "typing", "escape", "switched"] {
+        rt.state.notices.clear();
         rt.state.last_terminal_input = None;
         ctrl_shift(&mut rt, 'y');
         assert!(rt.state.voice.recording());
