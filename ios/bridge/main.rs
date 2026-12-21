@@ -1,6 +1,7 @@
 //! SSH forced command. One local connection for discovery and Ghostty frames.
 //! No shell, listener, URL from the phone, implicit session creation, focus change or terminal resize.
 mod projects;
+mod voice;
 use anyhow::{Context, Result, ensure};
 use projects::{Launch, Projects};
 use rex_rune::{
@@ -30,12 +31,33 @@ use std::{
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    Projects { epoch: u64 },
-    Start { epoch: u64, launch: Launch },
-    Show { id: Option<String> },
-    Scroll { target: Target, older: bool },
-    Send { target: Target, text: String },
-    Key { target: Target, key: String },
+    Projects {
+        epoch: u64,
+    },
+    Start {
+        epoch: u64,
+        launch: Launch,
+    },
+    Show {
+        id: Option<String>,
+    },
+    Scroll {
+        target: Target,
+        older: bool,
+    },
+    Send {
+        target: Target,
+        text: String,
+    },
+    Voice {
+        target: Target,
+        audio: String,
+        agent: u64,
+    },
+    Key {
+        target: Target,
+        key: String,
+    },
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Clone)]
@@ -234,6 +256,7 @@ async fn send(
     entry: &Entry,
     target: &Target,
     parts: Vec<Part>,
+    voice_agent: Option<u64>,
 ) -> Result<()> {
     let socket = transport::socket(endpoint, "/api/control", "rex.control.v1").await?;
     let mut client = transport::discovery_from_socket(socket, "Rex Rune iOS").await?;
@@ -253,6 +276,9 @@ async fn send(
         frame(host, &entry.id).is_some_and(|(live, _)| &live == target),
         "stale pane"
     );
+    if let Some(pid) = voice_agent {
+        ensure!(voice::agent(host, &entry.id) == Some(pid), "agent changed");
+    }
     let reply = client
         .call(Input::new(parts).on(&entry.session, &entry.id))
         .await?;
@@ -266,7 +292,7 @@ fn read_requests(out: flume::Sender<Request>) -> Result<()> {
         let mut bytes = vec![];
         input
             .by_ref()
-            .take(128 * 1024)
+            .take(8 * 1024 * 1024)
             .read_until(b'\n', &mut bytes)?;
         if bytes.is_empty() {
             return Ok(());
@@ -297,6 +323,7 @@ fn main() -> Result<()> {
         let _ = read_requests(tx);
     });
     let mut showing: Option<String> = None;
+    let mut displayed_agent = None;
     let mut displayed: Option<(Target, Arc<Frame>)> = None;
     let mut entries = Vec::new();
     let mut connected = None;
@@ -364,15 +391,18 @@ fn main() -> Result<()> {
             overlay = wanted;
         }
         let live = current.and_then(|e| frame(&host, &e.id));
+        let agent = current.and_then(|e| voice::agent(&host, &e.id));
         match (&displayed, &live) {
-            (Some((old, f)), Some((new, g))) if old == new && Arc::ptr_eq(f, g) => {}
+            (Some((old, f)), Some((new, g)))
+                if old == new && agent == displayed_agent && Arc::ptr_eq(f, g) => {}
             (_, Some((target, frame))) => emit(
-                json!({"target":target,"rows":rows(frame),"bg":frame.bg,"cursor": frame.cursor_at, "cols": frame.cols}),
+                json!({"target":target,"voice":agent,"rows":rows(frame),"bg":frame.bg,"cursor": frame.cursor_at, "cols": frame.cols}),
             )?,
             (Some(_), None) => emit(json!({"paused":true}))?,
             (None, None) => {}
         }
         displayed = live;
+        displayed_agent = agent;
         enum Event {
             Host,
             Pane,
@@ -389,6 +419,7 @@ fn main() -> Result<()> {
         refresh = matches!(event, Event::Host);
         let Event::Message(req) = event else { continue };
         let Ok(req) = req else { break };
+        let mut voice_agent = None;
         let (target, parts) = match req {
             Request::Projects { epoch } => {
                 if project_epoch == Some(epoch) {
@@ -436,6 +467,22 @@ fn main() -> Result<()> {
                     vec![Part::new().paste(text), Part::new().key("enter")],
                 )
             }
+            Request::Voice {
+                target,
+                audio,
+                agent,
+            } => {
+                if displayed.as_ref().is_some_and(|(live, _)| *live == target)
+                    && displayed_agent == Some(agent)
+                    && let Ok(parts) = voice::message(&audio)
+                {
+                    voice_agent = Some(agent);
+                    (target, parts)
+                } else {
+                    emit(json!({"accepted":false,"id":target.id}))?;
+                    continue;
+                }
+            }
             Request::Key { target, key } => {
                 ensure!(
                     matches!(
@@ -460,7 +507,7 @@ fn main() -> Result<()> {
                 matches!(
                     tokio::time::timeout(
                         Duration::from_secs(8),
-                        send(&endpoint, &host, entry, &target, parts)
+                        send(&endpoint, &host, entry, &target, parts, voice_agent)
                     )
                     .await,
                     Ok(Ok(()))

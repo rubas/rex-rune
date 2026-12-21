@@ -38,11 +38,14 @@ def fixture(projects=False):
             return json.loads(subprocess.check_output(
                 ["rex", "--autostart=false", "--server", endpoint, "api", "call",
                  method, json.dumps(args)], env=env, timeout=5))
-        layout = {"block": {"flavor": "com.superlogical.terminal.shell",
-                            "options": {"shell": "/bin/sh"}}}
-        api("session.create", label="Atlas", initial_windows=[{"layout": layout}])
+        def layout(project):
+            cwd = root / project
+            cwd.mkdir()
+            return {"block": {"flavor": "com.superlogical.terminal.shell",
+                              "options": {"shell": "/bin/sh", "cwd": str(cwd)}}}
+        api("session.create", label="Atlas", initial_windows=[{"layout": layout("Atlas")}])
         api("session.create", label="Studio", initial_windows=[
-            {"window_label": "Window favorite", "layout": layout}])
+            {"window_label": "Window favorite", "layout": layout("Studio")}])
         yield dict(env, REX_SERVER=endpoint), api
 
 
@@ -70,11 +73,13 @@ def test(binary):
             tasks = initial["tasks"]
             if len(tasks) != 2:
                 tasks = receive(lambda m: len(m.get("tasks", [])) == 2)["tasks"]
-            assert {t["project"] for t in tasks} == {"Atlas", "Studio"}
+            assert {t["project"] for t in tasks} == {"Atlas", "Studio"}, tasks
             assert {t["title"] for t in tasks} == {"Atlas", "Window favorite"}, tasks
             pane = tasks[1]["id"]
             send(op="show", id=pane)
             target = receive(lambda m: m.get("target", {}).get("id") == pane)["target"]
+            send(op="voice", target=target, audio="AAAAAGZ0eXBNOEE=", agent=1)
+            assert not receive(lambda m: "accepted" in m)["accepted"], "a shell cannot take voice notes"
             send(op="send", target=dict(target, stream=target["stream"] + 1), text="exit")
             assert receive(lambda m: "accepted" in m)["accepted"] is False
             send(op="send", target=target, text="echo $((137 * 43))")
