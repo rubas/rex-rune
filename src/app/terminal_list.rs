@@ -671,10 +671,11 @@ fn terminal_row(
     }
     card = card.hover_fill(lift).hover_group_pointer();
     if layout.delegate {
+        let guide = EDGE - INSET + HELPER_INSET - 16.;
         card = card
             .child(
                 el().pin(
-                    Some(EDGE - INSET + 4.),
+                    Some(guide),
                     Some(0.),
                     None,
                     Some(if more_children { 0. } else { ROW / 2. }),
@@ -684,7 +685,7 @@ fn terminal_row(
                 .inert(),
             )
             .child(
-                el().absolute(EDGE - INSET + 4., ROW / 2.)
+                el().absolute(guide, ROW / 2.)
                     .size(9., 1.)
                     .fill(rgb(l.guide))
                     .inert(),

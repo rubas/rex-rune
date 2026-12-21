@@ -45,7 +45,7 @@ impl Editor {
 pub fn editable_mark(s: &Workspace, key: &str, size: f32) -> El {
     let project = basename(key).to_owned();
     let label = format!("Change icon for {}", key.trim_end_matches(':'));
-    render(s, key, size, s.by_state())
+    task_mark(s, key, size)
         .role("button")
         .label(label.clone())
         .help(label)

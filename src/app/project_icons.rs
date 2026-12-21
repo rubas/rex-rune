@@ -324,6 +324,10 @@ pub fn mark(s: &Workspace, key: &str, size: f32) -> El {
     render(s, key, size, false)
 }
 
+pub(super) fn task_mark(s: &Workspace, key: &str, size: f32) -> El {
+    render(s, key, size, s.by_state())
+}
+
 fn render(s: &Workspace, key: &str, size: f32, initial: bool) -> El {
     if let Some(item) = override_for(s, key) {
         if let Some(symbol) = Symbol::read(&item.art) {
