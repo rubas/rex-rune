@@ -148,6 +148,7 @@ pub struct Workspace {
     pub panel: Option<Panel>,
     pub(super) ports_watch: Option<super::ports::Watch>,
     pub(super) program_resume_watch: Option<super::program_resume::Watch>,
+    pub(super) voice: super::voice_note::VoiceNote,
     pub notices: Vec<Notice>,
     next_notice: u64,
     zoom_notice: Option<u64>,
@@ -510,6 +511,7 @@ impl Workspace {
             ports_watch: None,
             program_resume_watch: None,
             notices: Vec::new(),
+            voice: Default::default(),
             next_notice: 0,
             zoom_notice: None,
             drag: None,
@@ -1349,6 +1351,7 @@ impl Workspace {
         if focused {
             self.reload_shortcuts();
         } else {
+            self.cancel_voice_note();
             self.show_terminal_keys = false;
             self.bindings.consumed.clear();
             self.forwarded.clear();
@@ -1600,15 +1603,15 @@ impl Workspace {
     }
 
     pub fn notify(&mut self, text: impl Into<String>) {
-        self.push_notice(text.into(), NoticeTone::Error);
+        self.push_notice(text.into(), NoticeTone::Error, true);
     }
 
     pub fn inform(&mut self, text: impl Into<String>) {
-        self.push_notice(text.into(), NoticeTone::Info);
+        self.push_notice(text.into(), NoticeTone::Info, false);
     }
 
     pub(super) fn warn(&mut self, text: impl Into<String>) {
-        self.push_notice(text.into(), NoticeTone::Warning);
+        self.push_notice(text.into(), NoticeTone::Warning, false);
     }
 
     /// Hand `uri` to the desktop's handler (`platform::open`), off the UI thread. A failure
@@ -1678,22 +1681,23 @@ impl Workspace {
         self.zoom_notice = Some(self.next_notice);
     }
 
-    fn push_notice(&mut self, text: String, tone: NoticeTone) {
-        if self.notices.iter().any(|n| n.text == text) {
-            return;
+    pub(super) fn push_notice(&mut self, text: String, tone: NoticeTone, sticky: bool) -> u64 {
+        if let Some(notice) = self.notices.iter().find(|n| n.text == text) {
+            return notice.id;
         }
         self.next_notice += 1;
         self.notices.push(Notice {
             id: self.next_notice,
             text,
             tone,
-            sticky: tone == NoticeTone::Error,
+            sticky,
             at: std::time::Instant::now(),
         });
         if self.notices.len() > 3 {
             let oldest = self.notices.iter().position(|n| !n.sticky).unwrap_or(0);
             self.notices.remove(oldest);
         }
+        self.next_notice
     }
 
     pub fn expire_notices(&mut self) -> bool {
@@ -2071,6 +2075,7 @@ impl Workspace {
     /// keys a wheel turn becomes on the alternate screen); and dropped or pasted files,
     /// whose paths Rex types itself into the pane the upload named.
     pub(super) fn typed_into_terminal(&mut self) {
+        self.cancel_voice_note();
         self.last_terminal_input = Some(std::time::Instant::now());
     }
 

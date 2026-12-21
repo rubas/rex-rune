@@ -17,6 +17,9 @@ pub const NEW_TAB: &str = "Move pane to new tab is recognized but not supported 
 pub fn unsupported(name: &str) -> Option<&'static str> {
     match name {
         "pane.move_to_new_tab" => Some(NEW_TAB),
+        super::voice_note::ACTION if !super::platform::voice::SUPPORTED => {
+            Some("Voice notes need Linux and FFmpeg.")
+        }
         _ => None,
     }
 }

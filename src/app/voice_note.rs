@@ -1,0 +1,199 @@
+//! A local recording follows a single foreground agent, including across the upload.
+use super::{
+    platform::voice,
+    workspace::{HostId, NoticeTone, Workspace},
+};
+use rex_rune::{
+    connection::{
+        HostCommand,
+        activity::{BlockedKind, statuses},
+    },
+    upload::File,
+};
+use std::sync::{Arc, Weak};
+
+pub(super) const ACTION: &str = "pane.voice_note";
+const NOTE: &str = " Listen to this voice note with functions.exec audio() (audio/mpeg, base64 without whitespace). Follow it directly without transcribing.";
+
+#[derive(PartialEq)]
+struct Target {
+    host: HostId,
+    epoch: u64,
+    session: String,
+    block: String,
+    pid: u64,
+    stream: u64,
+}
+
+#[derive(Default)]
+pub(super) struct VoiceNote {
+    capture: Option<Capture>,
+    // The upload owns the target until Rex confirms the paste. A failed transfer
+    // drops it without triggering the submit callback.
+    upload: Weak<Target>,
+}
+
+struct Capture {
+    target: Target,
+    notice: u64,
+    recorder: Option<voice::Recorder>,
+}
+
+impl VoiceNote {
+    #[cfg(test)]
+    pub fn recording(&self) -> bool {
+        self.capture.is_some()
+    }
+}
+
+impl Workspace {
+    fn voice_target(&self) -> Option<Target> {
+        if !self.window_focused
+            || self.panel.is_some()
+            || self.overlay.is_some()
+            || self.in_copy_mode()
+        {
+            return None;
+        }
+        let model = self.model();
+        let (host, block) = self.focused_key()?;
+        let pane = self.active_terminal()?;
+        if !model.protocol.api_revision_at_least(35)
+            || !model.connected
+            || model.programs.get(&block)? != "codex"
+            || model.facts(&block).model.as_deref() != Some("astra")
+            || model.activity.get(&block).is_some_and(|records| {
+                statuses(records)
+                    .any(|r| matches!(r.kind, Some(BlockedKind::Permission | BlockedKind::Auth)))
+            })
+            || pane.search.is_some()
+        {
+            return None;
+        }
+        let live = pane.connection.model.lock().ok()?;
+        (live.connected && live.control_connected).then_some(Target {
+            host,
+            epoch: model.connection_epoch,
+            session: model.selected.clone()?,
+            pid: *model.foreground.get(&block)?.first()?,
+            block,
+            stream: live.stream_epoch,
+        })
+    }
+
+    pub(super) fn cancel_voice_note(&mut self) -> bool {
+        let pending = self.voice.upload.strong_count() != 0;
+        self.voice.upload = Weak::new();
+        if let Some(r) = self.voice.capture.take() {
+            self.dismiss_notice(r.notice);
+            return true;
+        }
+        pending
+    }
+
+    pub(super) fn check_voice_note(&mut self) -> bool {
+        let changed = if let Some(r) = &self.voice.capture {
+            self.voice_target().as_ref() != Some(&r.target)
+                || !self.notices.iter().any(|n| n.id == r.notice)
+        } else {
+            self.voice
+                .upload
+                .upgrade()
+                .is_some_and(|target| self.voice_target().as_ref() != Some(&target))
+        };
+        changed && self.cancel_voice_note()
+    }
+
+    pub(super) fn toggle_voice_note(&mut self) {
+        if let Some(reason) = super::compatibility::unsupported(ACTION) {
+            self.inform(reason);
+            return;
+        }
+        if let Some(r) = &mut self.voice.capture {
+            r.recorder.take();
+            return;
+        }
+        if self.voice.upload.strong_count() != 0 {
+            self.inform("Sending your voice note…");
+            return;
+        }
+        let Some(target) = self.voice_target() else {
+            self.inform("Open a Codex tab running Astra to record a voice note.");
+            return;
+        };
+        let keys = self.shortcut_detail(ACTION, &serde_json::Value::Null);
+        let id = self.push_notice(
+            format!("Recording. {keys} sends. Esc cancels."),
+            NoticeTone::Info,
+            true,
+        );
+        let handle = self.handle.clone();
+        let finished =
+            Box::new(move |bytes| handle.update(move |s, _| s.voice_finished(id, bytes)));
+        match voice::start(finished) {
+            Ok(recorder) => {
+                self.voice.capture = Some(Capture {
+                    target,
+                    notice: id,
+                    recorder: Some(recorder),
+                })
+            }
+            Err(error) => {
+                self.dismiss_notice(id);
+                self.notify(format!("Couldn’t start FFmpeg. {error}"));
+            }
+        }
+    }
+
+    fn voice_finished(&mut self, id: u64, bytes: Option<Vec<u8>>) {
+        self.check_voice_note();
+        let Some(r) = self.voice.capture.take_if(|r| r.notice == id) else {
+            return;
+        };
+        self.dismiss_notice(id);
+        let Some(bytes) = bytes.filter(|_| r.recorder.is_none()) else {
+            self.notify("Couldn’t record your voice note. Check your microphone.");
+            return;
+        };
+        let target = Arc::new(r.target);
+        self.voice.upload = Arc::downgrade(&target);
+        let handle = self.handle.clone();
+        self.send(
+            self.active,
+            HostCommand::Upload {
+                session: target.session.clone(),
+                block: target.block.clone(),
+                files: vec![File::bytes("voice-note.mp3", bytes)],
+                on_paste: Some(Box::new(move || {
+                    handle.update(move |s, _| s.voice_pasted(target))
+                })),
+            },
+        );
+    }
+
+    fn voice_pasted(&mut self, target: Arc<Target>) {
+        if !self.voice.upload.ptr_eq(&Arc::downgrade(&target))
+            || self.voice_target().as_ref() != Some(&target)
+        {
+            self.inform("Voice note uploaded. Check the original tab before sending.");
+            return;
+        }
+        let input = HostCommand::Request {
+            method: "com.superlogical.terminal.input".into(),
+            payload: serde_json::json!({
+                "session_id": target.session, "block_id": target.block,
+                "args": {"parts": [{"paste": NOTE}, {"key": "enter"}]}
+            }),
+        };
+        if self.hosts[self.active]
+            .connection
+            .commands
+            .send(input)
+            .is_ok()
+        {
+            self.typed_into_terminal();
+        } else {
+            self.notify("Voice note uploaded. Reconnect to send it.");
+        }
+    }
+}

@@ -43,7 +43,11 @@ pub const REPORT_ISSUE: &str = "client.issue.report";
 /// Registered actions with no row: each needs an argument Commands cannot ask for, or is
 /// the list itself.
 #[cfg(test)]
-pub const NOT_LISTED: [(&str, &str); 33] = [
+pub const NOT_LISTED: [(&str, &str); 34] = [
+    (
+        super::voice_note::ACTION,
+        "microphone capture requires a local shortcut in the target terminal",
+    ),
     (
         "pane.prompt_previous",
         "compatibility alias of an existing Commands row",

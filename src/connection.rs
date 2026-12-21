@@ -1345,6 +1345,7 @@ pub enum HostCommand {
         session: String,
         block: String,
         files: Vec<crate::upload::File>,
+        on_paste: Option<Box<dyn FnOnce() + Send + Sync>>,
     },
     /// Download a file from the block's machine into a folder here (API revision 13). The
     /// transfer appears in `HostModel::downloads` under the request's id.
@@ -4155,8 +4156,8 @@ async fn run_host(
                             hosts::execute_remove(&mut control, shared, &mut hosts_reads, id, epoch, host_id).await?;
                             continue;
                         }
-                        if let HostCommand::Upload { session, block, files } = command {
-                            if let Err(error) = upload(&mut control, shared, &endpoint, &session, &block, files).await {
+                        if let HostCommand::Upload { session, block, files, on_paste } = command {
+                            if let Err(error) = upload(&mut control, shared, &endpoint, &session, &block, files, on_paste).await {
                                 shared.update(|m| m.notice = Some(format!("Upload failed: {error:#}")));
                                 if !matches!(error.downcast_ref::<rexrs::Error>(), Some(rexrs::Error::Api(_)) | None) { return Err(error); }
                             }
@@ -4560,6 +4561,7 @@ async fn upload(
     session: &str,
     block: &str,
     files: Vec<crate::upload::File>,
+    on_paste: Option<Box<dyn FnOnce() + Send + Sync>>,
 ) -> Result<()> {
     use crate::upload;
     if files.is_empty() {
@@ -4613,6 +4615,8 @@ async fn upload(
             .find_map(Result::err);
         if let Some(error) = failed {
             shared.update(|m| m.notice = Some(format!("Upload failed: {error:#}")));
+        } else if let Some(done) = on_paste {
+            done();
         }
     });
     Ok(())

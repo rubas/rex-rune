@@ -93,6 +93,7 @@ enum Handler {
     CopyMode,
     Copy,
     Paste,
+    VoiceNote,
     Reconnect,
     Scroll,
     GotoTab,
@@ -195,6 +196,7 @@ specs! {
     super::copy_mode::ACTION => CopyMode,
     "pane.copy" => Copy,
     "pane.paste" => Paste,
+    super::voice_note::ACTION => VoiceNote,
     "pane.reconnect" => Reconnect,
     "pane.scroll" => Scroll,
     "client.tab.goto" => GotoTab,
@@ -332,6 +334,7 @@ impl Spec {
             }
             Sidebar | ZoomPane | Scroll => Remote::View { navigation: false },
             OpenUrl => Remote::OpenUrl,
+            VoiceNote => Remote::Never("Only the person at this computer can record a voice note."),
             Paste => Remote::Never(
                 "Use rex send instead; remote actions cannot read this computer's clipboard.",
             ),
@@ -448,6 +451,7 @@ impl Spec {
         matches!(
             self.handler,
             Handler::Download
+                | Handler::VoiceNote
                 | Handler::Projects
                 | Handler::Ports
                 | Handler::ProgramResume
@@ -515,6 +519,7 @@ impl Spec {
         matches!(
             self.handler,
             Handler::Paste
+                | Handler::VoiceNote
                 | Handler::SendKey
                 | Handler::ClearTerminal
                 | Handler::ResetTerminal
@@ -615,6 +620,7 @@ impl Spec {
             Handler::CopyMode => "Copy mode",
             Handler::Copy => "Copy selection",
             Handler::Paste => "Paste",
+            Handler::VoiceNote => "Record or send a voice note",
             Handler::Reconnect => "Reconnect terminal",
             Handler::Scroll => "Scroll terminal",
             Handler::GotoTab => "Go to tab",
@@ -772,6 +778,7 @@ impl Spec {
             Handler::CopyMode
             | Handler::Copy
             | Handler::Paste
+            | Handler::VoiceNote
             | Handler::SelectAll
             | Handler::Scroll
             | Handler::SendKey
@@ -1136,6 +1143,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
         }
         Handler::Paste => s.paste_clipboard(tx),
+        Handler::VoiceNote => s.toggle_voice_note(),
         Handler::Reconnect => {
             if let Some(term) = s.active_terminal_mut() {
                 term.send(Command::Reconnect);

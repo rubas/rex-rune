@@ -4673,6 +4673,7 @@ fn files_dropped_on_a_pane_upload_there_and_focus_it() {
                 session,
                 block,
                 files,
+                ..
             } => Some((session, block, files[0].name.clone(), files.len())),
             _ => None,
         })
@@ -6449,3 +6450,6 @@ fn chrome_palette_gallery_draw() {
         }
     }
 }
+
+#[path = "voice_note_tests.rs"]
+mod voice_note_tests;
