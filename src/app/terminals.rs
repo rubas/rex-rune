@@ -14,7 +14,6 @@ use super::{
     },
     workspace::Workspace,
 };
-#[cfg(test)]
 pub(super) use rex_rune::connection::titles::stands_in;
 use rex_rune::connection::{
     HostModel,
@@ -156,6 +155,8 @@ pub struct Terminal {
     pub age: Option<Age>,
     /// What its program says: the deciding record's message, else its title.
     pub message: Option<String>,
+    /// A live pane title behind a tab the user named.
+    pub pane_title: Option<String>,
     /// Its OSC 9;4 progress across its panes.
     pub progress: Option<TerminalProgress>,
     /// Its programs run ([`running`]).
@@ -179,6 +180,19 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    /// The text below a task name and in Find. A question or result takes precedence.
+    pub fn description(&self) -> Option<&str> {
+        [
+            self.message.as_deref(),
+            self.facts.title.as_deref(),
+            self.pane_title.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|v| !v.is_empty() && !v.eq_ignore_ascii_case(&self.name))
+    }
+
     pub fn show_snooze_clock(&self) -> bool {
         self.section == Section::Ready && self.facts.opener.is_none()
     }
@@ -238,6 +252,25 @@ pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<L
         .collect()
 }
 
+fn without_spinner(title: &str) -> Option<&str> {
+    title
+        .strip_prefix(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])
+        .and_then(|s| s.strip_prefix(' '))
+}
+
+fn pane_topic<'a>(title: &'a str, facts: &Facts, folder: Option<&str>) -> Option<&'a str> {
+    let mut title = without_spinner(title).unwrap_or(title).trim();
+    if let Some((text, suffix)) = title.rsplit_once(" | ")
+        && [facts.repo.as_deref(), folder]
+            .into_iter()
+            .flatten()
+            .any(|path| super::project_icons::basename(path).eq_ignore_ascii_case(suffix))
+    {
+        title = text.trim_end();
+    }
+    (!title.is_empty() && !stands_in(title, true, facts.model.as_deref())).then_some(title)
+}
+
 impl Workspace {
     /// Host `index`'s terminals in server order: each session, then each of its tabs. A
     /// session whose layout is not known yet has none to show.
@@ -267,6 +300,12 @@ impl Workspace {
                     &facts,
                     &session.label,
                 );
+                let folder = front.and_then(|b| model.directory_of(b));
+                let title = front.and_then(|b| model.title(b));
+                let pane_title = title
+                    .filter(|_| shown && !titled && !front.is_some_and(|b| model.shell_titled(b)))
+                    .and_then(|title| pane_topic(title, &facts, folder.as_deref()))
+                    .map(str::to_owned);
                 let mut terminal = Terminal {
                     session: session.session_id.clone(),
                     window: id.to_owned(),
@@ -278,7 +317,8 @@ impl Workspace {
                         .filter_map(|b| b.block_id.clone())
                         .collect(),
                     facts,
-                    folder: front.and_then(|b| model.directory_of(b)),
+                    folder,
+                    pane_title,
                     word: shown.then(|| tab_word(&activity, unseen, bell)).flatten(),
                     // The focused pane's, as the tab's activity has it.
                     program: PaneProgram {
@@ -308,12 +348,9 @@ impl Workspace {
                 // from a program title, keeping custom labels and the title itself intact.
                 if terminal.section == Section::Running
                     && titled
-                    && let Some(rest) = terminal
-                        .name
-                        .strip_prefix(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])
-                        .and_then(|s| s.strip_prefix(' '))
+                    && let Some(rest) = without_spinner(&terminal.name)
                     && !rest.is_empty()
-                    && front.and_then(|b| model.title(b)) == Some(terminal.name.as_str())
+                    && title == Some(terminal.name.as_str())
                 {
                     terminal.name.drain(..terminal.name.len() - rest.len());
                 }
