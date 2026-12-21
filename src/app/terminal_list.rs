@@ -23,10 +23,12 @@ use std::{
 pub const SECTION_GAP: f32 = 6.;
 pub const ROW: f32 = 27.;
 const EDGE: f32 = 12.;
-const STEP: f32 = 20.;
 const RADIUS: f32 = 6.;
 const JUMPS: usize = 9;
 const MARK: f32 = 18.;
+const MARK_GAP: f32 = 5.;
+const TITLE_INSET: f32 = MARK + MARK_GAP;
+const HELPER_INSET: f32 = TITLE_INSET + 20.;
 pub(super) const INSET: f32 = 5.;
 
 struct TaskLayout<'a> {
@@ -68,14 +70,24 @@ impl<'a> TaskLayout<'a> {
 }
 
 fn mark(s: &Workspace, host: usize, t: &Terminal, id: &str) -> El {
-    let key = t.facts.repo.clone().unwrap_or_else(|| {
-        project_icons::project_key(
-            t.folder.as_deref(),
-            &s.session_label(host, &t.session),
-            &t.name,
-        )
-    });
-    project_icons::editable_mark(s, &key, MARK).key(format!("terminal-project:{id}"))
+    let folder = t.folder.as_deref();
+    let fallback;
+    let key = if let Some(repo) = t.facts.repo.as_deref() {
+        repo
+    } else if folder == Some("~/Work")
+        && let Some((group, _)) = t.name.split_once(": ")
+        && !group.trim().is_empty()
+        && !group.contains(['/', '\\'])
+        && project_icons::override_for(s, "work").is_none()
+    {
+        // Tasks launched without a project share ~/Work. Keep the colon so a
+        // group and a repository of the same name can have different artwork.
+        &t.name[..=group.len()]
+    } else {
+        fallback = project_icons::project_key(folder, &s.session_label(host, &t.session), &t.name);
+        &fallback
+    };
+    project_icons::editable_mark(s, key, MARK).key(format!("terminal-project:{id}"))
 }
 
 pub fn modifiers(s: &mut Workspace, mods: rune::Mods, tx: &mut Tx) {
@@ -418,7 +430,7 @@ fn terminal_row(
         .mx(INSET)
         .radius(RADIUS)
         .continuous_corners()
-        .pl(EDGE - INSET + if layout.delegate { STEP } else { 0. })
+        .pl(EDGE - INSET + if layout.delegate { HELPER_INSET } else { 0. })
         .pr(EDGE - INSET)
         .py(if layout.delegate { 0. } else { 5. })
         .cursor(Cursor::Pointer)
@@ -446,7 +458,7 @@ fn terminal_row(
         .key(format!("terminal-line:{id}"))
         .h(if layout.delegate { ROW } else { 20. })
         .center_y();
-    let compact = layout.topic.is_none() && !layout.delegate && t.wake.is_none();
+    let show_project = !layout.delegate && t.wake.is_none();
     let hint = number
         .filter(|_| s.show_terminal_keys)
         .and_then(|n| jump_hint(s, n));
@@ -463,8 +475,8 @@ fn terminal_row(
         ),
         None => mark(s, host, t, &id),
     };
-    if compact {
-        line = line.child(icon(hint.as_deref()).mr(5.));
+    if show_project {
+        line = line.child(icon(hint.as_deref()).mr(MARK_GAP));
     }
     line = line.child(
         text(if t.facts.opener.is_some() {
@@ -552,7 +564,7 @@ fn terminal_row(
                 .group_color(rgb(lit)),
         );
     }
-    if (layout.delegate || t.wake.is_some()) && hint.is_some() {
+    if !show_project && hint.is_some() {
         line = line.child(icon(hint.as_deref()))
     }
     let helper = t.facts.opener.is_some();
@@ -618,24 +630,27 @@ fn terminal_row(
     }
     card = card.child(line);
     if let Some(topic) = layout.topic {
+        let topic = if matches!(t.state, State::Done { .. })
+            && t.message.as_deref().map(str::trim) == Some(topic)
+            && let Some(result) = topic.strip_prefix("✅ ")
+        {
+            result.trim_start()
+        } else {
+            topic
+        };
         let copy = topic.replace(['\n', '\r', '\t'], " ");
         card = card.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(5.)
-                .child(icon(hint.as_deref()))
-                .child(
-                    text(copy)
-                        .key(format!("terminal-topic:{id}"))
-                        .font(ui(11.5).lh(15.))
-                        .color(rgb(meta))
-                        .wrap()
-                        .max_lines(2)
-                        .min_w(0.)
-                        .grow(1.)
-                        .shrink(),
-                ),
+            row().w_full().min_h(18.).pl(TITLE_INSET).center_y().child(
+                text(copy)
+                    .key(format!("terminal-topic:{id}"))
+                    .font(ui(11.5).lh(15.))
+                    .color(rgb(meta))
+                    .wrap()
+                    .max_lines(2)
+                    .min_w(0.)
+                    .grow(1.)
+                    .shrink(),
+            ),
         );
     } else if let Some(wake) = &t.wake {
         card = card.child(

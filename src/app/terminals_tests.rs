@@ -297,12 +297,67 @@ fn descriptions_use_only_the_lines_they_need() {
         let title = rect(&format!("terminal-name:{h}:{w}"));
         let icon = rect(&format!("terminal-project:{h}:{w}"));
         let topic = rect(&key);
-        assert_eq!(title[0], icon[0]);
-        assert!((icon[1] + icon[3] / 2. - topic[1] - topic[3] / 2.).abs() < 0.5);
+        assert!(icon[0] + icon[2] < title[0]);
+        assert_eq!(title[0], topic[0]);
+        assert!((icon[1] + icon[3] / 2. - title[1] - title[3] / 2.).abs() < 0.5);
         assert!(topic[1] + topic[3] <= card[1] + card[3]);
         card[3]
     });
     assert_eq!(rows, [48., 60.]);
+}
+
+#[test]
+fn a_shared_work_folder_keeps_task_initials_and_saved_icons_distinct() {
+    let (mut ws, _rx, now) = by_state();
+    let message = "✅ Tickets and hotel details are saved.";
+    for (i, label) in ["Home: lighting", "Personal: travel"]
+        .into_iter()
+        .enumerate()
+    {
+        let block = panes("other", i).pop().unwrap();
+        ws.hosts[1].model.views.get_mut("other").unwrap().windows[i].label = Some(label.into());
+        report(&mut ws, 1, &block, process("codex", "/home/me/Work"));
+        record(&mut ws, 1, &block, (ProgramState::Done, message), now, 10);
+    }
+    let mut rt = runtime_at(ws, (1024., 1000.));
+    settle(&mut rt);
+    let key = |i| format!("terminal-project:1:{}", window_id("other", i));
+    let detail = format!("terminal-topic:1:{}", window_id("other", 1));
+    assert_eq!(element_text(&rt, &key(0)), ["H"]);
+    assert_eq!(element_text(&rt, &key(1)), ["P"]);
+    assert_eq!(
+        element_text(&rt, &detail),
+        ["Tickets and hotel details are saved."]
+    );
+    assert_eq!(
+        find(&rt.state.terminals(1, now), "other", 1).description(),
+        Some(message)
+    );
+    click(&mut rt, &key(1));
+    settle(&mut rt);
+    assert!(element_text(&rt, "dialog").contains(&"Personal".into()));
+    click(&mut rt, "hue:Violet");
+    click(&mut rt, "icon-save");
+    settle(&mut rt);
+    assert_eq!(element_text(&rt, &key(1)), ["P"]);
+    click(&mut rt, &key(1));
+    settle(&mut rt);
+    click(&mut rt, "shape:layers");
+    click(&mut rt, "icon-save");
+    settle(&mut rt);
+    assert_eq!(element_text(&rt, &key(0)), ["H"]);
+    assert!(element_text(&rt, &key(1)).is_empty());
+    click(&mut rt, "terminal-section-header:ready");
+    settle(&mut rt);
+    assert!(!has(&rt, &detail));
+    assert_eq!(element_text(&rt, &key(0)), ["H"]);
+    assert!(has(&rt, &key(1)));
+
+    // A repository named after the group has separate artwork.
+    rt.update(|s, _| report(s, 1, "other-1-0", fact("repo", "personal", 7)));
+    settle(&mut rt);
+    assert_eq!(element_text(&rt, &key(1)), ["P"]);
+    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]
@@ -1012,11 +1067,8 @@ fn a_chevron_folds_helpers_in_every_section() {
     assert!(keys(&rt, "terminal-repo:").is_empty());
     assert!(!has(&rt, &format!("terminal:1:s:{}", window_id("s", 1))));
     assert_eq!(text(&rt, "name", "other", 1), ["Build"]);
-    // The row without a topic fits its project mark beside its title.
-    assert_eq!(
-        left(&rt, "other", 1),
-        super::pane_verb_tests::rect(&rt, &format!("terminal-project:{}", id("s", 0)))[0]
-    );
+    // Showing a topic never moves a title sideways.
+    assert_eq!(left(&rt, "other", 1), left(&rt, "s", 0));
     assert!(
         top(&rt, "other", 1) < top(&rt, "third", 0)
             && top(&rt, "third", 0) < top(&rt, "s", 0)
@@ -1058,10 +1110,7 @@ fn a_chevron_folds_helpers_in_every_section() {
     settle(&mut rt);
     assert!(has(&rt, &format!("terminal-helpers:{}", id("other", 1))));
     assert!(!has(&rt, "terminal-repo:done:atlas"));
-    assert_eq!(
-        left(&rt, "third", 0),
-        super::pane_verb_tests::rect(&rt, &format!("terminal-project:{}", id("s", 0)))[0]
-    );
+    assert_eq!(left(&rt, "third", 0), left(&rt, "s", 0));
     assert_eq!(text(&rt, "name", "third", 1), ["build@v2:migrate"]);
     // Listing the helpers moves the row a close passes the screen to.
     let host1 = rt.state.hosts[1].id;
@@ -1772,12 +1821,7 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
             (rect[0] + rect[2] / 2. - icon[0] - icon[2] / 2.).abs() < 0.5,
             "{id}"
         );
-        let text_key = if has(&rt, &format!("terminal-topic:{id}")) {
-            "topic"
-        } else {
-            "name"
-        };
-        let label = super::pane_verb_tests::rect(&rt, &format!("terminal-{text_key}:{id}"));
+        let label = super::pane_verb_tests::rect(&rt, &format!("terminal-name:{id}"));
         assert!(
             (rect[1] + rect[3] / 2. - label[1] - label[3] / 2.).abs() < 1.,
             "{id}: {rect:?} {label:?}"
