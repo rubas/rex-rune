@@ -142,7 +142,8 @@ const COLORS: [(&str, u32, u32); 8] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Symbol {
-    icon: usize,
+    /// None uses the project’s own initial, including when only its colour was saved.
+    icon: Option<usize>,
     hue: usize,
 }
 
@@ -183,12 +184,14 @@ pub(super) fn basename(key: &str) -> &str {
 }
 
 impl Symbol {
-    fn generate(key: &str) -> Self {
+    fn generate(key: &str, initial: bool) -> Self {
         let name = basename(key).to_ascii_lowercase();
-        let h = mix64(hash_key(&name));
-        let icon = suggested(&name)
-            .and_then(|i| ICONS.iter().position(|item| std::ptr::eq(*item, i)))
-            .unwrap_or((h % ICONS.len() as u64) as usize);
+        let h = mix64(hash_key(name.trim_end_matches(':')));
+        let icon = (!initial).then(|| {
+            suggested(&name)
+                .and_then(|i| ICONS.iter().position(|item| std::ptr::eq(*item, i)))
+                .unwrap_or((h % ICONS.len() as u64) as usize)
+        });
         let hue = (mix64(h.rotate_right(17)) % COLORS.len() as u64) as usize;
         Self { icon, hue }
     }
@@ -197,21 +200,28 @@ impl Symbol {
         let ProjectArt::Icon { name, hue } = art else {
             return None;
         };
-        let icon = ICONS.iter().position(|i| icon_name(i) == name)?;
+        let icon = match name.as_str() {
+            "initial" => None,
+            _ => Some(ICONS.iter().position(|i| icon_name(i) == name)?),
+        };
         COLORS.get(*hue)?;
         Some(Self { icon, hue: *hue })
     }
 
     fn art(self) -> ProjectArt {
         ProjectArt::Icon {
-            name: icon_name(ICONS[self.icon]).into(),
+            name: self.icon.map_or("initial", |i| icon_name(ICONS[i])).into(),
             hue: self.hue,
         }
     }
 
-    fn color(self, surface: u32, dark: bool) -> u32 {
+    fn swatch(self, dark: bool) -> u32 {
         let (_, dark_hue, light_hue) = COLORS[self.hue];
-        let fg = deepen(if dark { dark_hue } else { light_hue }, None, surface, 4.5);
+        if dark { dark_hue } else { light_hue }
+    }
+
+    fn color(self, surface: u32, dark: bool) -> u32 {
+        let fg = deepen(self.swatch(dark), None, surface, 4.5);
         if contrast(fg, surface) >= 3. {
             fg
         } else {
@@ -219,13 +229,46 @@ impl Symbol {
         }
     }
 
-    fn draw(self, size: f32) -> El {
+    fn initial_colors(self, p: &Palette) -> (u32, u32) {
+        let color = self.swatch(p.dark);
+        let bg = mix(color, p.surface_rail, 0.145);
+        let fg = mix(color, p.ink, 0.84);
+        let fg = if contrast(fg, bg) >= 4.5 {
+            fg
+        } else {
+            rex_rune::color::readable(fg, bg, rex_rune::color::on(bg), 4.5)
+        };
+        (fg, bg)
+    }
+
+    fn draw(self, key: &str, size: f32) -> El {
         let p = palette();
-        let icon = ICONS[self.icon];
-        let fg = self.color(p.surface_rail, p.dark);
-        el().size(size, size)
-            .center()
-            .child(glyph(icon, size, rgb(fg)))
+        let slot = el().size(size, size).center();
+        if let Some(icon) = self.icon {
+            return slot.child(glyph(
+                ICONS[icon],
+                size,
+                rgb(self.color(p.surface_rail, p.dark)),
+            ));
+        }
+        let letter = basename(key)
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .and_then(|c| c.to_uppercase().next())
+            .unwrap_or('–');
+        let side = size - 2.;
+        let (fg, bg) = self.initial_colors(&p);
+        slot.child(
+            el().size(side, side)
+                .center()
+                .radius(side / 4.)
+                .fill(rgb(bg))
+                .child(
+                    rune::text(letter.to_string())
+                        .font(rune::TextStyle::new(10.5 * (side / 16.), 670.).lh(side - 2.))
+                        .color(rgb(fg)),
+                ),
+        )
     }
 }
 
@@ -266,7 +309,10 @@ fn mix64(mut x: u64) -> u64 {
 }
 
 // The chooser knows owner/repository, but a live task can report just the repository.
-fn override_for<'a>(s: &'a Workspace, key: &str) -> Option<&'a rex_rune::settings::ProjectMark> {
+pub(super) fn override_for<'a>(
+    s: &'a Workspace,
+    key: &str,
+) -> Option<&'a rex_rune::settings::ProjectMark> {
     let name = basename(key);
     s.settings
         .project_marks
@@ -275,9 +321,17 @@ fn override_for<'a>(s: &'a Workspace, key: &str) -> Option<&'a rex_rune::setting
 }
 
 pub fn mark(s: &Workspace, key: &str, size: f32) -> El {
+    render(s, key, size, false)
+}
+
+pub(super) fn task_mark(s: &Workspace, key: &str, size: f32) -> El {
+    render(s, key, size, s.by_state())
+}
+
+fn render(s: &Workspace, key: &str, size: f32, initial: bool) -> El {
     if let Some(item) = override_for(s, key) {
         if let Some(symbol) = Symbol::read(&item.art) {
-            return symbol.draw(size);
+            return symbol.draw(key, size);
         }
         if let ProjectArt::Logo(data) = &item.art {
             let mut logos = s.project_logos.borrow_mut();
@@ -291,12 +345,7 @@ pub fn mark(s: &Workspace, key: &str, size: f32) -> El {
             }
         }
     }
-    tile(key, size)
-}
-
-/// Generated mark in views that have no local preferences.
-pub fn tile(key: &str, size: f32) -> El {
-    Symbol::generate(key).draw(size)
+    Symbol::generate(key, initial).draw(key, size)
 }
 
 #[cfg(test)]
@@ -322,25 +371,30 @@ mod tests {
 
     #[test]
     fn symbols_are_recognizable_and_legible_in_every_theme() {
-        let name = |key| icon_name(ICONS[Symbol::generate(key).icon]);
+        let generated = |key: &str| Symbol::generate(key, false);
+        let name = |key| icon_name(ICONS[generated(key).icon.unwrap()]);
         assert_eq!(name("team/mail-app"), "mail");
         assert_eq!(name("tools/Studio"), "layers");
         assert_eq!(name("atlas"), "compass");
         assert_eq!(name("Inbox"), "mail");
-        assert_eq!(Symbol::generate("team/Inbox"), Symbol::generate("Inbox"));
+        assert_eq!(generated("team/Inbox"), generated("Inbox"));
         assert_eq!(name("rex-rune"), "terminal");
-        assert_eq!(Symbol::generate("rex-rune"), Symbol::generate(" REX-RUNE "));
+        assert_eq!(generated("rex-rune"), generated(" REX-RUNE "));
         let symbols: HashSet<_> = (0..64)
-            .map(|i| Symbol::generate(&format!("project-{i}")).icon)
+            .map(|i| generated(&format!("project-{i}")).icon)
             .collect();
         assert!(symbols.len() >= 8);
         for theme in BUILTINS {
             let p = super::super::theme::palette_of(&ChromeTheme::from_id(theme.id));
             for hue in 0..COLORS.len() {
-                let s = Symbol { icon: 0, hue };
+                let s = Symbol { icon: Some(0), hue };
                 let c = s.color(p.surface_rail, p.dark);
                 assert!(contrast(c, p.surface_rail) >= 3., "{} {hue}", theme.id);
                 assert_eq!(Symbol::read(&s.art()), Some(s));
+                let initial = Symbol { icon: None, hue };
+                let (fg, bg) = initial.initial_colors(&p);
+                assert!(contrast(fg, bg) >= 4.5, "{} {hue}", theme.id);
+                assert_eq!(Symbol::read(&initial.art()), Some(initial));
             }
         }
     }

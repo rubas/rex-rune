@@ -25,11 +25,11 @@ pub struct Editor {
 }
 
 impl Editor {
-    fn symbol(&self) -> Symbol {
+    fn symbol(&self, initial: bool) -> Symbol {
         self.choice
             .as_ref()
             .and_then(Symbol::read)
-            .unwrap_or_else(|| Symbol::generate(&self.project))
+            .unwrap_or_else(|| Symbol::generate(&self.project, initial))
     }
     fn choose(&mut self, choice: Option<ProjectArt>) {
         self.preview = match &choice {
@@ -43,9 +43,9 @@ impl Editor {
 }
 
 pub fn editable_mark(s: &Workspace, key: &str, size: f32) -> El {
-    let project = basename(key).to_ascii_lowercase();
-    let label = format!("Change icon for {key}");
-    mark(s, key, size)
+    let project = basename(key).to_owned();
+    let label = format!("Change icon for {}", key.trim_end_matches(':'));
+    task_mark(s, key, size)
         .role("button")
         .label(label.clone())
         .help(label)
@@ -80,7 +80,7 @@ fn save(s: &mut Workspace, tx: &mut Tx) {
     if e.reading.is_some() {
         return;
     }
-    let project = e.project.clone();
+    let project = e.project.to_ascii_lowercase();
     let choice = e.choice.take();
     s.settings
         .project_marks
@@ -169,8 +169,9 @@ fn choice(
     change: impl Fn(&mut Symbol) + Copy + 'static,
 ) -> El {
     let action = move |s: &mut Workspace, _: &mut Tx| {
+        let initial = s.by_state();
         if let Some(e) = editor(s) {
-            let mut symbol = e.symbol();
+            let mut symbol = e.symbol(initial);
             change(&mut symbol);
             e.choose(Some(symbol.art()));
         }
@@ -198,11 +199,11 @@ fn choice(
 }
 
 pub fn dialog(s: &Workspace, e: &Editor, viewport: [f32; 2]) -> El {
-    let symbol = e.symbol();
+    let symbol = e.symbol(s.by_state());
     let p = palette();
     let preview = match &e.preview {
         Some(pixels) => el().size(38., 38.).pixels(pixels),
-        None => symbol.draw(38.),
+        None => symbol.draw(&e.project, 38.),
     };
     let mut panel = col()
         .w(392_f32.min(viewport[0] - 24.))
@@ -224,7 +225,7 @@ pub fn dialog(s: &Workspace, e: &Editor, viewport: [f32; 2]) -> El {
                                 .color(rgb(muted_on_popover())),
                         )
                         .child(
-                            text(e.project.clone())
+                            text(e.project.trim_end_matches(':').to_owned())
                                 .font(strong(16.))
                                 .truncate()
                                 .color(rgb(ink())),
@@ -249,9 +250,13 @@ pub fn dialog(s: &Workspace, e: &Editor, viewport: [f32; 2]) -> El {
                     choice(
                         format!("shape:{name}"),
                         name,
-                        e.preview.is_none() && symbol.icon == i,
-                        Symbol { icon: i, ..symbol }.draw(25.),
-                        move |s| s.icon = i,
+                        e.preview.is_none() && symbol.icon == Some(i),
+                        Symbol {
+                            icon: Some(i),
+                            ..symbol
+                        }
+                        .draw(&e.project, 25.),
+                        move |s| s.icon = Some(i),
                     )
                 })),
         )

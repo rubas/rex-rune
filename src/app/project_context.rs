@@ -183,12 +183,13 @@ pub(super) fn context(s: &Workspace, show_host: bool) -> El {
         .as_deref()
         .and_then(Github::parse)
         .filter(|_| model.connected);
-    let name = github
-        .as_ref()
-        .map(|git| git.repo)
-        .or(facts.repo.as_deref())
-        .unwrap_or("Open project");
-    let mark = project_icons::mark(s, facts.repo.as_deref().unwrap_or(name), 22.);
+    let github_repo = github.as_ref().map(|git| git.repo);
+    let repo = facts.repo.as_deref();
+    let name = github_repo.or(repo).unwrap_or("Open project");
+    let mark = match repo.or(github_repo) {
+        Some(key) => project_icons::task_mark(s, key, 22.),
+        None => project_icons::mark(s, name, 22.),
+    };
     let project = button("project-context-name", name, mark)
         .max_w(200.)
         .help("Open project")
