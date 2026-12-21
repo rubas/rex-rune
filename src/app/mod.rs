@@ -741,6 +741,9 @@ pub fn run(
             workspace.sync_presence();
             workspace.font_catalog();
             workspace.check_compositing();
+            if let Err(error) = platform::sync_launcher(&workspace) {
+                eprintln!("Could not sync the Rex launcher icon: {error}");
+            }
             if recovery_failed {
                 workspace.end_first_run();
             }

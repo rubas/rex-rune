@@ -294,12 +294,18 @@ windows request the same artwork. Rex Rune saves the name in lowercase under
 `interface.app_icon` and omits that field when you choose Rex.
 
 On Linux, choosing an icon also updates the standard per-user Rex Rune
-launcher. Rex Rune saves the chosen SVG in the user's scalable `hicolor`
-icons and changes only the launcher's main `Icon` entry. System launchers,
-symlinks, custom icon names and launches with `--app-id`, `--config` or
-`REX_CONFIG_DIR` are left alone. Some desktops cache icons or use the
-launcher for the taskbar and window switcher. If an update replaces the
-launcher, select the same icon again to reapply it.
+launcher and saves the chosen SVG in the user's scalable `hicolor` icons.
+It changes only the launcher's main `Icon` entry. Unmarked per-user
+launchers are updated in place, while per-user symlinks, custom icon names
+and launches with `--app-id`, `--config` or `REX_CONFIG_DIR` are left alone.
+On a package install whose launcher lives in `$XDG_DATA_DIRS`, a saved
+non-default icon creates a marked per-user override from the system
+launcher, refreshed when you change icons and at startup so package updates
+stay visible. Choosing Rex removes that marked override, so the package's own
+icon shows. KDE Plasma is notified to reload its icon
+theme through `org.kde.KIconLoader.iconChanged(0)`. Some desktops cache
+icons or use the launcher for the taskbar and window switcher. If an update
+replaces a per-user launcher, select the same icon again to reapply it.
 
 **Animation style** in **Settings → Interface → Animation** controls pane zoom,
 restore, sidebar movement, popovers, highlights and the floating toolbar.
