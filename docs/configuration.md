@@ -659,6 +659,13 @@ offers **List tabs by state**, **List tabs by session** and **Show activity in s
 so older clients show Sidebar. The second key is absent for Top and Sidebar.
 See [behavior and checks](parity-2026-11/terminals-by-state.md).
 
+**Wrap tab navigation** in Settings → Interface → Sidebar and tabs is off by
+default (`interface.wrap_tab_navigation`, omitted from `workspace.json` when off).
+When on, Next tab (`client.tab.next`) goes from the last tab to the first, and
+Previous tab (`client.tab.previous`) goes from the first tab to the last. Both
+stay within the current session and do nothing when it has fewer than two tabs.
+Next tab across sessions (`client.tab.next_global`) is unchanged.
+
 **Number tabs** in Interface → Sidebar and tabs is off by default
 (`interface.tab_numbers`; the key is written only while it is `true`). When on,
 each tab shows its position before its icons, in the toolbar and in sidebar tab

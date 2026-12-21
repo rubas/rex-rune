@@ -38,7 +38,7 @@ program so it can handle its own selection.
 | Ctrl Shift J | [Answer Stack](configuration.md#answer-stack): open it, then skip to the next pane that waits | `client.answer_stack.toggle` |
 | Ctrl Shift K | The pane before, while Answer Stack is open | `client.answer_stack.prev` |
 | Ctrl Alt 1 to 3 | The first, second or third pane of Answer Stack | `client.answer_stack.jump`, `{"index":1}` to `{"index":3}` |
-| Ctrl PageUp / PageDown | Previous / next tab within the current session (server-controlled, no wrap) | `client.tab.previous` / `client.tab.next` |
+| Ctrl PageUp / PageDown | Previous / next tab within the current session, selected by this client. Stops at the ends by default; wraps when **Wrap tab navigation** is enabled in Settings → Interface → Sidebar and tabs. | `client.tab.previous` / `client.tab.next` |
 | Ctrl Shift Up / Down | Previous / next shell prompt (OSC 133; viewport only) | `client.prompt.previous` / `client.prompt.next` |
 | Ctrl Shift PageUp / PageDown | Move the current tab left / right in its session's tab order (the server's order, so every client sees it) | `client.tab.move`, `{"direction":"left"}` / `{"direction":"right"}` |
 | Mouse Back / Forward | Revisit tabs, sessions and hosts in navigation history | `client.history.back` / `client.history.forward` |

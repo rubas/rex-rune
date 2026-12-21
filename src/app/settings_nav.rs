@@ -525,6 +525,8 @@ fn search(index: &[Indexed], query: &str) -> Vec<Hit> {
         }
         let aliases = if found.page == SettingsSection::Interface && found.heading == "Notices" {
             "notifications toast notice position"
+        } else if found.page == SettingsSection::Interface && found.label == "Wrap tab navigation" {
+            "cycle loop wraparound"
         } else if found.page == Page::Sub(SubPage::AdvancedFont)
             && found.label == "Character spacing"
         {

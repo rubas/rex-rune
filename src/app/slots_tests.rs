@@ -122,6 +122,49 @@ fn stock_shape_then_right_and_down_workspace_splits() {
 }
 
 #[test]
+fn tab_wrap_acts_only_on_the_focused_workspace_slot() {
+    let (mut rt, rx) = fixture();
+    rt.update(|s, tx| {
+        let view = s.hosts[0].model.views.get_mut("s0").unwrap();
+        view.windows
+            .push(serde_json::from_value(json!({"window_id": "last", "layers": []})).unwrap());
+        view.windows
+            .push(serde_json::from_value(json!({"window_id": null, "layers": []})).unwrap());
+        s.split_workspace(SplitAxis::Horizontal, tx);
+        s.focus_slot(SlotId(0), tx);
+    });
+    rx[0].drain().for_each(drop);
+    rx[1].drain().for_each(drop);
+    let first = rt.state.slots.get(SlotId(0)).unwrap().clone();
+    let sibling = rt.state.slots.get(SlotId(1)).unwrap().clone();
+    assert_eq!(first.window.as_deref(), Some("w"));
+
+    rt.update(|s, tx| assert!(actions::run(s, "client.tab.previous", &Value::Null, tx)));
+    assert_eq!(rt.state.slots.get(SlotId(0)).unwrap().window, first.window);
+    rt.update(|s, tx| {
+        s.settings.interface.wrap_tab_navigation = true;
+        assert!(actions::run(s, "client.tab.previous", &Value::Null, tx));
+    });
+    assert_eq!(
+        rt.state.slots.get(SlotId(0)).unwrap().window.as_deref(),
+        Some("last")
+    );
+    rt.update(|s, tx| assert!(actions::run(s, "client.tab.next", &Value::Null, tx)));
+    assert_eq!(rt.state.slots.get(SlotId(0)).unwrap().window, first.window);
+    assert_eq!(rt.state.slots.focused, SlotId(0));
+    assert_eq!(
+        rt.state.slots.get(SlotId(1)).unwrap().window,
+        sibling.window
+    );
+    assert_eq!(rt.state.active, 0);
+    assert!(
+        !rx[1]
+            .try_iter()
+            .any(|c| matches!(c, HostCommand::Navigate { .. }))
+    );
+}
+
+#[test]
 fn cycling_to_an_attached_tab_in_another_slot_focuses_it_immediately() {
     let (mut rt, rx) = fixture();
     rt.update(|s, tx| {

@@ -1422,3 +1422,45 @@ fn keep_tabs_in_toolbar_is_searchable_from_top_and_saved_only_when_on() {
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
 }
+
+#[test]
+fn wrap_tab_navigation_search_lands_on_the_switch_and_saves_both_choices() {
+    let mut rt = settings_at(SettingsSection::Terminal, 1., (640., 480.));
+    let switch = "wrap-tab-navigation";
+    assert!(!rt.state.settings.interface.wrap_tab_navigation);
+
+    for query in ["wrap tab navigation", "previous tab", "loop tabs"] {
+        rt.update(|s, _| {
+            s.settings_nav.search.text = query.into();
+            s.settings_search_changed();
+        });
+        let hit = rt
+            .state
+            .settings_nav
+            .hits()
+            .iter()
+            .position(|h| {
+                h.row && h.page == SettingsSection::Interface && h.label == "Wrap tab navigation"
+            })
+            .unwrap_or_else(|| panic!("no row for {query}"));
+        rt.update(|s, tx| s.open_settings_hit(hit, tx));
+        settle(&mut rt);
+        assert!(has(&rt, "settings-found"));
+        let [x, y, w, h] = rect(&rt, switch);
+        assert!(x > 0. && x + w <= 640. && y > 0. && y + h <= 480.);
+    }
+
+    for expected in [Some(&serde_json::Value::Bool(true)), None] {
+        click(&mut rt, switch);
+        settle(&mut rt);
+        let on = expected.is_some();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap();
+        assert_eq!(saved["interface"].get("wrap_tab_navigation"), expected);
+        assert_eq!(rt.state.settings.interface.wrap_tab_navigation, on);
+        assert_eq!(
+            relaunch(&rt.state).settings.interface.wrap_tab_navigation,
+            on
+        );
+    }
+}
