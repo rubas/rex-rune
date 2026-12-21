@@ -110,7 +110,9 @@ impl Workspace {
             return;
         }
         if let Some(r) = &mut self.voice.capture {
-            r.recorder.take();
+            if let Some(recorder) = r.recorder.take() {
+                recorder.finish();
+            }
             return;
         }
         if self.voice.upload.strong_count() != 0 {
