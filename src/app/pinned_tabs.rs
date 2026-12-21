@@ -1,4 +1,4 @@
-//! Saved local links to server tabs. Missing links remain removable from the toolbar.
+//! Local links to server tabs. Closing a tab clears its pin during host sync.
 use super::{
     activity::tab_name,
     navigation::Visit,

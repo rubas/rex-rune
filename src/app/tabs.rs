@@ -61,6 +61,12 @@ fn set_mark(marks: &mut Vec<MarkedTab>, endpoint: &str, target: &TabTarget, on: 
     });
 }
 
+fn lists_tab(view: &session::ViewResponse, window: &str) -> bool {
+    view.windows
+        .iter()
+        .any(|w| w.window_id.as_deref() == Some(window))
+}
+
 /// Forget the marks of host `endpoint`'s tabs that closed, and of hosts that were removed.
 /// A tab closed when no loaded layout lists it and its session's layout is loaded, or the
 /// connected host no longer lists its session; offline, the host's list says nothing about
@@ -84,13 +90,7 @@ fn forget_closed<T>(
         if m.endpoint != endpoint || moving(&m.window) {
             return true;
         }
-        let listed = model.views.iter().find_map(|(session, view)| {
-            view.windows
-                .iter()
-                .any(|w| w.window_id.as_ref() == Some(&m.window))
-                .then_some(session)
-        });
-        if let Some(session) = listed {
+        if let Some((session, _)) = model.views.iter().find(|(_, v)| lists_tab(v, &m.window)) {
             if *session != m.session {
                 m.session = session.clone();
                 changed = true;
@@ -428,12 +428,10 @@ impl Workspace {
         let model = &self.hosts[index].model;
         // Arrived: another session than the one it left lists it.
         let arrived = |window: &str, from: &str| {
-            model.views.iter().any(|(session, v)| {
-                session != from
-                    && v.windows
-                        .iter()
-                        .any(|w| w.window_id.as_deref() == Some(window))
-            })
+            model
+                .views
+                .iter()
+                .any(|(session, v)| session != from && lists_tab(v, window))
         };
         self.moving_tabs
             .retain(|(host, window), from| *host != id || !arrived(window, from));
@@ -464,7 +462,25 @@ impl Workspace {
             model,
             moving,
         );
-        if muted || highlighted || snoozed {
+        // A pin keeps its original session even after a transfer. A layout still
+        // loading on reconnect could be the one that now holds the tab.
+        let pins = &mut self.settings.pinned_tabs;
+        let before = pins.len();
+        if model.connected {
+            pins.retain(|pin| {
+                &pin.endpoint != endpoint
+                    || model.sessions.iter().any(|s| {
+                        model
+                            .views
+                            .get(&s.session_id)
+                            .is_none_or(|v| lists_tab(v, &pin.window))
+                    })
+                    || moving(&pin.window)
+            });
+        }
+        let unpinned = pins.len() != before;
+        self.reveal_tab_again |= unpinned;
+        if muted || highlighted || snoozed || unpinned {
             self.save();
         }
         if self

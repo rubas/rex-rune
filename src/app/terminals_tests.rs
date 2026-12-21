@@ -2644,17 +2644,15 @@ fn task_pin_only_advertises_a_working_shortcut() {
 }
 
 #[test]
-fn task_pin_can_be_removed_after_the_tab_closes() {
+fn a_task_pin_can_still_be_removed_while_offline() {
     let (mut ws, _rx) = drawn_terminals();
     let target = ws.tab_target(1, "other", &window_id("other", 1)).unwrap();
     ws.toggle_pin_in_rail(&target);
-    ws.hosts[1]
-        .model
-        .views
-        .get_mut("other")
-        .unwrap()
-        .windows
-        .pop();
+    let model = &mut ws.hosts[1].model;
+    model.connected = false;
+    model.views.clear();
+    model.sessions.clear();
+    ws.sync_tabs(1, &mut rune::Tx::default());
     let mut rt = runtime_at(ws, (1024., 900.));
     settle(&mut rt);
     assert!(has(&rt, "terminal-section-header:pinned"));
@@ -2666,12 +2664,64 @@ fn task_pin_can_be_removed_after_the_tab_closes() {
         .label
         .unwrap();
     let pin = &rt.state.settings.pinned_tabs[0];
-    assert!(label.contains(&pin.label) && label.contains("Not found"));
+    assert!(label.contains(&pin.label) && label.contains("Offline"));
     click(&mut rt, "unpin-missing:0");
     settle(&mut rt);
     assert!(rt.state.settings.pinned_tabs.is_empty());
     assert!(!has(&rt, "terminal-section-header:pinned"));
-    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn closing_a_session_or_tab_clears_only_its_pins_and_saves_the_change() {
+    let (mut ws, _rx) = drawn_terminals();
+    let window = window_id("other", 1);
+    for host in [0, 1] {
+        ws.toggle_pin_in_rail(&ws.tab_target(host, "other", &window).unwrap());
+    }
+    let keep = ws.settings.pinned_tabs[0].clone();
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    assert!(has(&rt, "terminal-section-header:pinned"));
+    rt.update(|s, tx| {
+        let mut model = s.hosts[1].model.clone();
+        model.sessions.retain(|s| s.session_id != "other");
+        model.views.remove("other");
+        *s.hosts[1].connection.model.lock().unwrap() = model;
+        s.sync(1, tx);
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.settings.pinned_tabs, [keep]);
+    assert!(!has(&rt, "unpin-missing:1"));
+    rt.update(|s, tx| {
+        let mut model = s.hosts[0].model.clone();
+        close_window(&mut model, "other", &window);
+        *s.hosts[0].connection.model.lock().unwrap() = model;
+        s.sync(0, tx);
+    });
+    settle(&mut rt);
+    assert!(!has(&rt, "terminal-section-header:pinned"));
+    assert!(rt.state.settings.pinned_tabs.is_empty());
+    let saved = rex_rune::settings::Settings::load(&rt.state.settings_path).unwrap();
+    assert!(saved.pinned_tabs.is_empty());
+}
+
+#[test]
+fn a_pin_survives_reloading_a_transferred_tab_in_either_layout_order() {
+    for later in ["s", "other"] {
+        let (mut ws, _rx) = drawn_terminals();
+        let window = window_id("s", 1);
+        ws.toggle_pin_in_rail(&ws.tab_target(0, "s", &window).unwrap());
+        let views = &mut ws.hosts[0].model.views;
+        let moved = views.get_mut("s").unwrap().windows.pop().unwrap();
+        views.get_mut("other").unwrap().windows.push(moved);
+        let pending = views.remove(later).unwrap();
+        let mut tx = rune::Tx::default();
+        ws.sync_tabs(0, &mut tx);
+        assert_eq!(ws.settings.pinned_tabs.len(), 1);
+        ws.hosts[0].model.views.insert(later.into(), pending);
+        ws.sync_tabs(0, &mut tx);
+        assert_eq!(ws.pin_index(0, "other", &window), Some(0));
+    }
 }
 
 #[test]
@@ -2987,6 +3037,10 @@ fn the_screen_follows_the_list_when_its_terminal_closes_in_any_order() {
         ws.settings.running_folded = rng.below(2) == 0;
         let mut tx = rune::Tx::default();
         let mut queues: Vec<std::collections::VecDeque<Delivery>> = vec![Default::default(); 2];
+        let pinned = window_id("s", 0);
+        if run % 2 == 0 {
+            ws.toggle_pin_in_rail(&ws.tab_target(0, "s", &pinned).unwrap());
+        }
         for h in 0..2 {
             *ws.hosts[h].connection.model.lock().unwrap() = ws.hosts[h].model.clone();
             ws.sync(h, &mut tx);
@@ -3092,6 +3146,8 @@ fn the_screen_follows_the_list_when_its_terminal_closes_in_any_order() {
                     };
                     let shown = ws.row_on_screen();
                     deliver(&mut ws, h, delivery, refused, &mut tx);
+                    let live = ws.hosts[0].model.window_in("s", Some(&pinned)).is_some();
+                    assert_eq!(!ws.settings.pinned_tabs.is_empty(), run % 2 == 0 && live);
                     let rows = ws.shown_rows(Instant::now());
                     let jumps = take_requests(&rx, &mut queues);
                     let settled = ws.navigation.pending.is_none() || !jumps.is_empty();
@@ -4361,6 +4417,7 @@ fn a_highlight_lasts_until_its_terminal_closes() {
     // Moved by this client: the source's layout comes first, the destination's after it.
     let moved = window_id("s", 1);
     let target = ws.tab_target(0, "s", &moved).unwrap();
+    ws.toggle_pin_in_rail(&target);
     ws.snooze_tab(&target, crate::app::snooze::When::Hours(24));
     let id = ws.hosts[0].id;
     ws.moving_tabs.insert((id, moved.clone()), "s".into());
@@ -4370,6 +4427,7 @@ fn a_highlight_lasts_until_its_terminal_closes() {
     let tab = take(&mut ws, "s", &moved);
     ws.sync_tabs(0, &mut tx);
     assert!(ws.tab_highlighted(0, &moved), "a move is not a close");
+    assert_eq!(ws.settings.pinned_tabs.len(), 1);
     assert_eq!(ws.snooze(0, &moved).unwrap().tab.session, "s");
     ws.hosts[0]
         .model
@@ -4380,11 +4438,13 @@ fn a_highlight_lasts_until_its_terminal_closes() {
         .push(tab);
     ws.sync_tabs(0, &mut tx);
     assert!(ws.tab_highlighted(0, &moved) && ws.moving_tabs.is_empty());
+    assert_eq!(ws.pin_index(0, "other", &moved), Some(0));
     assert_eq!(ws.snooze(0, &moved).unwrap().tab.session, "other");
     // Closed: no layout lists it any more.
     take(&mut ws, "other", &moved);
     ws.sync_tabs(0, &mut tx);
     assert!(!ws.tab_highlighted(0, &moved));
+    assert!(ws.settings.pinned_tabs.is_empty());
     assert!(ws.snooze(0, &moved).is_none());
     assert!(ws.tab_highlighted(0, &window_id("other", 1)));
     // Offline, nothing ended; connected without its session, the session ended.
