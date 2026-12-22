@@ -5,37 +5,33 @@ use rex_rune::connection::Command;
 use rune::Tx;
 use serde_json::{Value, json};
 
+mod ours;
+pub use ours::{GOTO_TERMINAL, HIGHLIGHT_TAB, NEXT_WAITING, SIDEBAR_MODE, is_overlay_action};
+
 pub const SEARCH: &str = "client.search";
 pub const SELECT_SESSION: &str = "session.select";
 pub const MUTE_TAB: &str = "client.tab.mute";
-/// Highlights the tab on screen in the list by state, or stops.
-pub const HIGHLIGHT_TAB: &str = "client.tab.highlight";
 pub const MOVE_TAB_PREVIOUS: &str = "client.tab.move_to_previous_session";
 pub const MOVE_TAB_NEXT: &str = "client.tab.move_to_next_session";
 pub const OPEN_URL: &str = "client.url.open";
 pub const NEXT_GLOBAL: &str = "client.tab.next_global";
 pub const PREVIOUS_GLOBAL: &str = "client.tab.previous_global";
-/// Goes to the next terminal whose agent waits for the person, across connected hosts.
-pub const NEXT_WAITING: &str = "client.tab.next_waiting";
 pub const HISTORY_BACK: &str = "client.history.back";
 pub const HISTORY_FORWARD: &str = "client.history.forward";
 pub const FOCUS_HISTORY_REVERSE: &str = "client.focus_history.reverse";
 pub const DOWNLOAD: &str = "pane.download";
-/// Goes to a row the list by state numbers; its keys do nothing elsewhere.
-pub const GOTO_TERMINAL: &str = "client.terminal.goto";
 pub const FULL_SCREEN: &str = "client.full_screen.toggle";
-pub const SIDEBAR_MODE: &str = "client.sidebar.mode";
 pub const UNDO_CLOSE: &str = "client.undo_close";
 pub const SIDEBAR_ACTIVITY_TOGGLE: &str = "client.sidebar.activity.toggle";
 
 #[derive(Clone, Copy)]
 enum Handler {
+    Ours(ours::Action),
     Compatibility,
     Palette,
     Settings,
     Shortcuts,
     Sidebar,
-    SidebarMode,
     SidebarActivity,
     FullScreen,
     Close,
@@ -45,9 +41,6 @@ enum Handler {
     WorkspaceCloseSplit,
     WorkspaceSwapSlots,
     WorkspaceEqualizeSplits,
-    SlotSwapDirection,
-    SlotTuck,
-    SlotGridCap,
     PinTab,
     GotoPinned,
     WorkspaceNew,
@@ -61,12 +54,6 @@ enum Handler {
     PreviousTab,
     NextGlobal,
     PreviousGlobal,
-    NextWaiting,
-    AnswerStackToggle,
-    AnswerStackNext,
-    AnswerStackPrev,
-    AnswerStackJump,
-    QuickPreviewToggle,
     Back,
     Forward,
     FocusHistoryReverse,
@@ -76,7 +63,6 @@ enum Handler {
     SwitchSession,
     Activity,
     Ports,
-    Projects,
     ProgramResume,
     PairDevice,
     PairingOpen,
@@ -98,11 +84,9 @@ enum Handler {
     CopyMode,
     Copy,
     Paste,
-    VoiceNote,
     Reconnect,
     Scroll,
     GotoTab,
-    GotoTerminal,
     CloseTab,
     RenameTab,
     RenameSession,
@@ -123,7 +107,6 @@ enum Handler {
     MoveTabPrevious,
     MoveTabNext,
     MuteTab,
-    HighlightTab,
     CloseOtherTabs,
     FocusNextPane,
     FocusPreviousPane,
@@ -149,8 +132,8 @@ pub struct Spec {
 }
 
 macro_rules! specs {
-    ($($name:expr => $handler:ident),* $(,)?) => {
-        pub static SPECS: &[Spec] = &[$(Spec {name: $name, handler: Handler::$handler}),*];
+    ($($name:expr => $handler:ident $(($ours:ident))?),* $(,)?) => {
+        pub static SPECS: &[Spec] = &[$(Spec {name: $name, handler: Handler::$handler $((ours::Action::$ours))?}),*];
     };
 }
 
@@ -159,7 +142,7 @@ specs! {
     "client.settings" => Settings,
     super::recorder::EDIT => Shortcuts,
     "client.sidebar.toggle" => Sidebar,
-    SIDEBAR_MODE => SidebarMode,
+    SIDEBAR_MODE => Ours(SidebarMode),
     SIDEBAR_ACTIVITY_TOGGLE => SidebarActivity,
     FULL_SCREEN => FullScreen,
     "client.close" => Close,
@@ -169,12 +152,12 @@ specs! {
     "client.tab.previous" => PreviousTab,
     NEXT_GLOBAL => NextGlobal,
     PREVIOUS_GLOBAL => PreviousGlobal,
-    NEXT_WAITING => NextWaiting,
-    super::overlay::ANSWER_STACK_TOGGLE => AnswerStackToggle,
-    super::overlay::ANSWER_STACK_NEXT => AnswerStackNext,
-    super::overlay::ANSWER_STACK_PREV => AnswerStackPrev,
-    super::overlay::ANSWER_STACK_JUMP => AnswerStackJump,
-    super::overlay::QUICK_PREVIEW_TOGGLE => QuickPreviewToggle,
+    NEXT_WAITING => Ours(NextWaiting),
+    super::overlay::ANSWER_STACK_TOGGLE => Ours(AnswerStackToggle),
+    super::overlay::ANSWER_STACK_NEXT => Ours(AnswerStackNext),
+    super::overlay::ANSWER_STACK_PREV => Ours(AnswerStackPrev),
+    super::overlay::ANSWER_STACK_JUMP => Ours(AnswerStackJump),
+    super::overlay::QUICK_PREVIEW_TOGGLE => Ours(QuickPreviewToggle),
     HISTORY_BACK => Back,
     HISTORY_FORWARD => Forward,
     FOCUS_HISTORY_REVERSE => FocusHistoryReverse,
@@ -184,7 +167,7 @@ specs! {
     "session.switch" => SwitchSession,
     super::activity_list::ACTION => Activity,
     super::ports::ACTION => Ports,
-    super::projects::ACTION => Projects,
+    super::projects::ACTION => Ours(Projects),
     super::program_resume::ACTION => ProgramResume,
     super::pair_device::ACTION => PairDevice,
     super::server_pairing::ACTION => PairingOpen,
@@ -205,11 +188,11 @@ specs! {
     super::copy_mode::ACTION => CopyMode,
     "pane.copy" => Copy,
     "pane.paste" => Paste,
-    super::voice_note::ACTION => VoiceNote,
+    super::voice_note::ACTION => Ours(VoiceNote),
     "pane.reconnect" => Reconnect,
     "pane.scroll" => Scroll,
     "client.tab.goto" => GotoTab,
-    GOTO_TERMINAL => GotoTerminal,
+    GOTO_TERMINAL => Ours(GotoTerminal),
     "client.tab.close" => CloseTab,
     "client.tab.rename" => RenameTab,
     "session.rename" => RenameSession,
@@ -220,9 +203,9 @@ specs! {
     super::slots::CLOSE_SPLIT => WorkspaceCloseSplit,
     super::slots::SWAP_SLOTS => WorkspaceSwapSlots,
     super::slots::EQUALIZE_SPLITS => WorkspaceEqualizeSplits,
-    super::slots::SWAP_DIRECTION => SlotSwapDirection,
-    super::slots::TUCK => SlotTuck,
-    super::slots::GRID_CAP => SlotGridCap,
+    super::slots::SWAP_DIRECTION => Ours(SlotSwapDirection),
+    super::slots::TUCK => Ours(SlotTuck),
+    super::slots::GRID_CAP => Ours(SlotGridCap),
     super::pinned_tabs::PIN => PinTab,
     super::pinned_tabs::GOTO => GotoPinned,
     super::slots::workspaces::NEW => WorkspaceNew,
@@ -246,7 +229,7 @@ specs! {
     MOVE_TAB_PREVIOUS => MoveTabPrevious,
     MOVE_TAB_NEXT => MoveTabNext,
     MUTE_TAB => MuteTab,
-    HIGHLIGHT_TAB => HighlightTab,
+    HIGHLIGHT_TAB => Ours(HighlightTab),
     "client.tab.close_others" => CloseOtherTabs,
     super::splits::FOCUS_NEXT => FocusNextPane,
     super::splits::FOCUS_PREVIOUS => FocusPreviousPane,
@@ -355,6 +338,7 @@ impl Spec {
     pub fn remote(&self) -> Remote {
         use Handler::*;
         match self.handler {
+            Ours(action) => action.remote(),
             Compatibility => Remote::Never(
                 "Compatibility actions are available only to the person at this computer.",
             ),
@@ -363,7 +347,6 @@ impl Spec {
             }
             Sidebar | ZoomPane | Scroll => Remote::View { navigation: false },
             OpenUrl => Remote::OpenUrl,
-            VoiceNote => Remote::Never("Only the person at this computer can record a voice note."),
             Paste => Remote::Never(
                 "Use rex send instead; remote actions cannot read this computer's clipboard.",
             ),
@@ -381,10 +364,7 @@ impl Spec {
             | WorkspaceSplitDown
             | WorkspaceCloseSplit
             | WorkspaceSwapSlots
-            | WorkspaceEqualizeSplits
-            | SlotSwapDirection
-            | SlotTuck
-            | SlotGridCap => {
+            | WorkspaceEqualizeSplits => {
                 Remote::Never("Only the person at this computer can rearrange workspace splits.")
             }
             PinTab | GotoPinned => {
@@ -407,7 +387,6 @@ impl Spec {
                 Remote::Never("Only a person here can move a tab between sessions.")
             }
             MuteTab => Remote::TabState,
-            HighlightTab => Remote::Never("Only the person at this computer highlights tabs."),
             RenameTab => Remote::Never("Use rex window rename instead."),
             RenameSession => Remote::Never("Use rex session rename instead."),
             InsertPath | GoToDirectory => Remote::Never(
@@ -417,18 +396,14 @@ impl Spec {
                 "Only the person at this computer can choose a file to download; nothing a host sends can start one.",
             ),
             Palette | Settings | Search | SwitchSession | Activity | PairDevice | PairingOpen
-            | StopServer | PaneActions | Shortcuts | Ports | Projects | ProgramResume => {
+            | StopServer | PaneActions | Shortcuts | Ports | ProgramResume => {
                 Remote::Never("Only the person at this computer can open dialogs and popups.")
             }
-            SidebarMode | ZoomIn | ZoomOut | ZoomReset => Remote::Never(
+            ZoomIn | ZoomOut | ZoomReset => Remote::Never(
                 "Only the person at this computer can change saved interface preferences.",
             ),
-            NextGlobal | PreviousGlobal | NextWaiting | Back | Forward | GotoTerminal => {
+            NextGlobal | PreviousGlobal | Back | Forward => {
                 Remote::Never("Use rex do session.select on the target host instead.")
-            }
-            AnswerStackToggle | AnswerStackNext | AnswerStackPrev | AnswerStackJump
-            | QuickPreviewToggle => {
-                Remote::Never("Only the person at this computer can open or navigate overlays.")
             }
             FocusHistoryReverse => {
                 Remote::Never("Only the person at this computer can step through focus history.")
@@ -480,11 +455,12 @@ impl Spec {
     /// An action only this person's own key or click may run: a returned client action must
     /// not start it.
     pub fn requires_person(&self) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.requires_person();
+        }
         matches!(
             self.handler,
             Handler::Download
-                | Handler::VoiceNote
-                | Handler::Projects
                 | Handler::Ports
                 | Handler::ProgramResume
                 | Handler::InsertPath
@@ -497,19 +473,11 @@ impl Spec {
                 | Handler::MoveTabNext
                 | Handler::UndoClose
                 | Handler::FocusHistoryReverse
-                | Handler::AnswerStackToggle
-                | Handler::AnswerStackNext
-                | Handler::AnswerStackPrev
-                | Handler::AnswerStackJump
-                | Handler::QuickPreviewToggle
                 | Handler::WorkspaceSplitRight
                 | Handler::WorkspaceSplitDown
                 | Handler::WorkspaceCloseSplit
                 | Handler::WorkspaceSwapSlots
                 | Handler::WorkspaceEqualizeSplits
-                | Handler::SlotSwapDirection
-                | Handler::SlotTuck
-                | Handler::SlotGridCap
                 | Handler::PinTab
                 | Handler::GotoPinned
                 | Handler::WorkspaceNew
@@ -522,6 +490,9 @@ impl Spec {
     /// Part of Settings → Experimental's multi-server workspaces: hidden and refused while
     /// that is off.
     pub fn is_experimental(&self) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.is_experimental();
+        }
         matches!(
             self.handler,
             Handler::WorkspaceSplitRight
@@ -529,9 +500,6 @@ impl Spec {
                 | Handler::WorkspaceCloseSplit
                 | Handler::WorkspaceSwapSlots
                 | Handler::WorkspaceEqualizeSplits
-                | Handler::SlotSwapDirection
-                | Handler::SlotTuck
-                | Handler::SlotGridCap
                 | Handler::PinTab
                 | Handler::GotoPinned
                 | Handler::WorkspaceNew
@@ -542,19 +510,24 @@ impl Spec {
         )
     }
     pub fn global(&self) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.global();
+        }
         matches!(
             self.handler,
-            Handler::ZoomIn | Handler::ZoomOut | Handler::ZoomReset | Handler::AnswerStackToggle
+            Handler::ZoomIn | Handler::ZoomOut | Handler::ZoomReset
         )
     }
 
     /// Actions that write to the PTY or replace terminal selection and must be swallowed
     /// while copy mode is active.
     pub fn blocked_in_copy_mode(&self) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.blocked_in_copy_mode();
+        }
         matches!(
             self.handler,
             Handler::Paste
-                | Handler::VoiceNote
                 | Handler::SendKey
                 | Handler::ClearTerminal
                 | Handler::ResetTerminal
@@ -564,6 +537,9 @@ impl Spec {
         )
     }
     pub fn repeats(&self) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.repeats();
+        }
         matches!(
             self.name,
             "pane.resize"
@@ -588,12 +564,6 @@ impl Spec {
                     | Handler::Scroll
                     | Handler::NextGlobal
                     | Handler::PreviousGlobal
-                    | Handler::NextWaiting
-                    | Handler::AnswerStackToggle
-                    | Handler::AnswerStackNext
-                    | Handler::AnswerStackPrev
-                    | Handler::AnswerStackJump
-                    | Handler::QuickPreviewToggle
                     | Handler::FindNext
                     | Handler::FindPrevious
                     | Handler::FocusNextPane
@@ -605,12 +575,12 @@ impl Spec {
 
     pub fn title(&self) -> &'static str {
         match self.handler {
+            Handler::Ours(action) => action.title(),
             Handler::Compatibility => super::compatibility::title(self.name),
             Handler::Palette => "Commands",
             Handler::Settings => "Settings",
             Handler::Shortcuts => "Change shortcuts",
             Handler::Sidebar => "Toggle sidebar",
-            Handler::SidebarMode => "Switch sidebar mode",
             Handler::SidebarActivity => "Toggle Activity",
             Handler::FullScreen => "Toggle full screen",
             Handler::Close => "Close pane or tab",
@@ -620,12 +590,6 @@ impl Spec {
             Handler::PreviousTab => "Previous tab",
             Handler::NextGlobal => "Next tab across hosts",
             Handler::PreviousGlobal => "Previous tab across hosts",
-            Handler::NextWaiting => "Next waiting agent",
-            Handler::AnswerStackToggle => "Answer stack",
-            Handler::AnswerStackNext => "Next waiting card",
-            Handler::AnswerStackPrev => "Previous waiting card",
-            Handler::AnswerStackJump => "Jump to waiting card",
-            Handler::QuickPreviewToggle => "Quick preview",
             Handler::Back => "Back in history",
             Handler::Forward => "Forward in history",
             Handler::FocusHistoryReverse => "Previous focus",
@@ -634,7 +598,6 @@ impl Spec {
             Handler::ZoomReset => "Reset interface zoom",
             Handler::SwitchSession => "Switch session",
             Handler::Activity => "Show activity",
-            Handler::Projects => "Open project",
             Handler::Ports => "Show listening ports",
             Handler::ProgramResume => "Show program resume",
             Handler::PairDevice => "Pair device…",
@@ -657,11 +620,9 @@ impl Spec {
             Handler::CopyMode => "Copy mode",
             Handler::Copy => "Copy selection",
             Handler::Paste => "Paste",
-            Handler::VoiceNote => "Record or send a voice note",
             Handler::Reconnect => "Reconnect terminal",
             Handler::Scroll => "Scroll terminal",
             Handler::GotoTab => "Go to tab",
-            Handler::GotoTerminal => "Go to terminal",
             Handler::CloseTab => "Close tab",
             Handler::RenameTab => "Rename tab",
             Handler::RenameSession => "Rename session",
@@ -672,9 +633,6 @@ impl Spec {
             Handler::WorkspaceCloseSplit => "Close workspace split",
             Handler::WorkspaceSwapSlots => "Swap workspace slots",
             Handler::WorkspaceEqualizeSplits => "Equalize workspace splits",
-            Handler::SlotSwapDirection => "Swap slot",
-            Handler::SlotTuck => "Tuck active slot",
-            Handler::SlotGridCap => "Set auto-grid capacity",
             Handler::PinTab => "Pin or unpin tab",
             Handler::GotoPinned => "Go to pinned tab",
             Handler::WorkspaceNew => "New workspace",
@@ -698,7 +656,6 @@ impl Spec {
             Handler::MoveTabPrevious => "Move tab to previous session",
             Handler::MoveTabNext => "Move tab to next session",
             Handler::MuteTab => "Mute or unmute tab",
-            Handler::HighlightTab => "Highlight or unhighlight tab",
             Handler::CloseOtherTabs => "Close other tabs",
             Handler::FocusNextPane => "Focus next pane",
             Handler::FocusPreviousPane => "Focus previous pane",
@@ -720,6 +677,7 @@ impl Spec {
     }
     pub fn category(&self) -> &'static str {
         match self.handler {
+            Handler::Ours(action) => action.category(),
             Handler::Compatibility => super::compatibility::category(self.name),
             Handler::Palette
             | Handler::Settings
@@ -727,7 +685,6 @@ impl Spec {
             | Handler::PairingOpen
             | Handler::StopServer
             | Handler::Sidebar
-            | Handler::SidebarMode
             | Handler::SidebarActivity
             | Handler::FullScreen
             | Handler::ZoomIn
@@ -739,9 +696,6 @@ impl Spec {
             | Handler::WorkspaceCloseSplit
             | Handler::WorkspaceSwapSlots
             | Handler::WorkspaceEqualizeSplits
-            | Handler::SlotSwapDirection
-            | Handler::SlotTuck
-            | Handler::SlotGridCap
             | Handler::PinTab
             | Handler::WorkspaceNew
             | Handler::WorkspaceRename
@@ -761,23 +715,15 @@ impl Spec {
             | Handler::PreviousTab
             | Handler::NextGlobal
             | Handler::PreviousGlobal
-            | Handler::NextWaiting
-            | Handler::AnswerStackToggle
-            | Handler::AnswerStackNext
-            | Handler::AnswerStackPrev
-            | Handler::AnswerStackJump
-            | Handler::QuickPreviewToggle
             | Handler::Back
             | Handler::Forward
             | Handler::FocusHistoryReverse
             | Handler::SwitchSession
             | Handler::Activity
-            | Handler::Projects
             | Handler::Ports
             | Handler::ProgramResume
             | Handler::SelectSession
             | Handler::GotoTab
-            | Handler::GotoTerminal
             | Handler::GotoPinned
             | Handler::WorkspaceGoto
             | Handler::NextSession
@@ -795,7 +741,6 @@ impl Spec {
             | Handler::MoveTabPrevious
             | Handler::MoveTabNext
             | Handler::MuteTab
-            | Handler::HighlightTab
             | Handler::CloseOtherTabs
             | Handler::CloseSession => "Create and close",
             Handler::Split
@@ -821,7 +766,6 @@ impl Spec {
             Handler::CopyMode
             | Handler::Copy
             | Handler::Paste
-            | Handler::VoiceNote
             | Handler::SelectAll
             | Handler::Scroll
             | Handler::SendKey
@@ -834,6 +778,9 @@ impl Spec {
         }
     }
     pub(super) fn schema(&self) -> Option<Value> {
+        if let Handler::Ours(action) = self.handler {
+            return action.schema();
+        }
         if matches!(self.handler, Handler::Compatibility) {
             return super::compatibility::schema(self.name);
         }
@@ -875,22 +822,17 @@ impl Spec {
                 "direction",
                 json!({"type":"string","enum":SplitWay::ALL.map(SplitWay::arg)}),
             ),
-            Handler::FocusPane | Handler::SlotSwapDirection => (
+            Handler::FocusPane => (
                 "direction",
                 json!({"type":"string","enum":["left","right","up","down"]}),
             ),
-            Handler::SlotGridCap => ("cap", json!({"type":"integer","enum":[1, 2, 4, 6]})),
             Handler::Scroll => (
                 "lines",
                 json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX}),
             ),
             Handler::GotoTab => ("index", json!({"type":"integer","minimum":-1})),
-            Handler::GotoTerminal => ("index", json!({"type":"integer","minimum":1})),
             Handler::GotoPinned | Handler::WorkspaceGoto => {
                 ("index", json!({"type":"integer","minimum":1,"maximum":9}))
-            }
-            Handler::AnswerStackJump => {
-                ("index", json!({"type":"integer","minimum":1,"maximum":3}))
             }
             Handler::SendKey => ("key", json!({"type":"string"})),
             Handler::OpenUrl => ("url", json!({"type":"string"})),
@@ -907,6 +849,9 @@ impl Spec {
 
     /// Validate before dispatch: invalid arguments must not partially perform an action.
     pub fn accepts(&self, args: &Value) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.accepts(args);
+        }
         if matches!(self.handler, Handler::Compatibility) {
             return super::compatibility::accepts(self.name, args);
         }
@@ -918,13 +863,9 @@ impl Spec {
                         | Handler::OpenUrl
                         | Handler::Split
                         | Handler::FocusPane
-                        | Handler::SlotSwapDirection
-                        | Handler::SlotGridCap
                         | Handler::Scroll
                         | Handler::GotoTab
-                        | Handler::GotoTerminal
                         | Handler::GotoPinned
-                        | Handler::AnswerStackJump
                         | Handler::WorkspaceGoto
                         | Handler::SendKey
                         | Handler::MoveTab
@@ -952,7 +893,7 @@ impl Spec {
             }
             Handler::Split => object.len() == 1 && split_way(args).is_some(),
             Handler::OpenUrl => object.len() == 1 && args["url"].is_string(),
-            Handler::FocusPane | Handler::SlotSwapDirection => {
+            Handler::FocusPane => {
                 object.len() == 1
                     && matches!(
                         args["direction"].as_str(),
@@ -971,25 +912,8 @@ impl Spec {
                         .as_i64()
                         .is_some_and(|n| n == -1 || n > 0 && usize::try_from(n).is_ok())
             }
-            Handler::GotoTerminal => {
-                object.len() == 1
-                    && args["index"]
-                        .as_u64()
-                        .is_some_and(|n| n > 0 && usize::try_from(n).is_ok())
-            }
-            Handler::SlotGridCap => {
-                object.len() == 1
-                    && args["cap"]
-                        .as_u64()
-                        .and_then(|n| u8::try_from(n).ok())
-                        .and_then(rex_rune::slots::AutoGridCap::from_u8)
-                        .is_some()
-            }
             Handler::GotoPinned | Handler::WorkspaceGoto => {
                 object.len() == 1 && args["index"].as_u64().is_some_and(|n| (1..=9).contains(&n))
-            }
-            Handler::AnswerStackJump => {
-                object.len() == 1 && args["index"].as_u64().is_some_and(|n| (1..=3).contains(&n))
             }
             Handler::MoveTab => {
                 object.len() == 1
@@ -1044,12 +968,12 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
     }
     match spec.handler {
         Handler::OpenUrl => unreachable!("remote-only actions are not in the local registry"),
+        Handler::Ours(action) => action.run(s, args, tx),
         Handler::Compatibility => super::compatibility::run(s, name, args, tx),
         Handler::Palette => s.picker(false),
         Handler::Settings => s.perform(Intent::Settings, tx),
         Handler::Shortcuts => s.open_shortcuts(tx),
         Handler::Sidebar => s.perform(Intent::Sidebar, tx),
-        Handler::SidebarMode => s.toggle_sidebar_mode(),
         Handler::SidebarActivity => s.toggle_sidebar_activity(tx),
         Handler::PaneHeaders => s.toggle_pane_headers(),
         Handler::Toolbar => s.toggle_toolbar(),
@@ -1063,17 +987,6 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::WorkspaceCloseSplit => s.close_workspace_split(s.slots.focused, tx),
         Handler::WorkspaceSwapSlots => s.swap_workspace_slots(s.slots.focused, tx),
         Handler::WorkspaceEqualizeSplits => s.equalize_workspace_splits(tx),
-        Handler::SlotSwapDirection => s.swap_slot_direction(args, tx),
-        Handler::SlotTuck => s.tuck_focused_slot(tx),
-        Handler::SlotGridCap => {
-            if let Some(cap) = args["cap"]
-                .as_u64()
-                .and_then(|n| u8::try_from(n).ok())
-                .and_then(rex_rune::slots::AutoGridCap::from_u8)
-            {
-                s.set_auto_grid_cap(cap, tx);
-            }
-        }
         Handler::PinTab => {
             if let Some(target) = s.active_tab() {
                 s.toggle_pin(&target);
@@ -1103,12 +1016,6 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::PreviousTab => s.step_slot_tab(-1, tx),
         Handler::NextGlobal => s.cycle_tab(1, tx),
         Handler::PreviousGlobal => s.cycle_tab(-1, tx),
-        Handler::NextWaiting => s.next_waiting(tx),
-        Handler::AnswerStackToggle => s.toggle_answer_stack(tx),
-        Handler::AnswerStackNext => s.answer_stack_step(1),
-        Handler::AnswerStackPrev => s.answer_stack_step(-1),
-        Handler::AnswerStackJump => s.answer_stack_jump(args["index"].as_u64().unwrap() as usize),
-        Handler::QuickPreviewToggle => s.toggle_quick_preview(tx),
         Handler::Back => s.navigate_history(-1, tx),
         Handler::Forward => s.navigate_history(1, tx),
         Handler::FocusHistoryReverse => {
@@ -1132,7 +1039,6 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
             s.show_activity();
         }
-        Handler::Projects => s.open_projects(),
         Handler::Ports => s.show_ports(s.focused_block()),
         Handler::ProgramResume => s.show_program_resume(None),
         Handler::PairDevice => s.pair_device(),
@@ -1191,7 +1097,6 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
         }
         Handler::Paste => s.paste_clipboard(tx),
-        Handler::VoiceNote => s.toggle_voice_note(),
         Handler::Reconnect => {
             if let Some(term) = s.input_terminal_mut() {
                 term.send(Command::Reconnect);
@@ -1211,11 +1116,6 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 .and_then(|w| w.window_id.clone())
             {
                 s.perform(Intent::Tab(id), tx);
-            }
-        }
-        Handler::GotoTerminal => {
-            if let Some(number) = args["index"].as_u64().and_then(|n| usize::try_from(n).ok()) {
-                s.goto_terminal(number, tx);
             }
         }
         Handler::CloseTab | Handler::RenameTab => {
@@ -1283,15 +1183,6 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                     .as_bool()
                     .unwrap_or_else(|| !s.tab_muted(target.host, &target.window));
                 s.set_tab_muted(&target, muted);
-            }
-        }
-        Handler::HighlightTab if !s.lists_by_state() => {
-            s.inform(super::tabs::HIGHLIGHT_ELSEWHERE);
-        }
-        Handler::HighlightTab => {
-            if let Some(target) = s.active_tab() {
-                let on = !s.tab_highlighted(target.host, &target.window);
-                s.set_tab_highlighted(&target, on);
             }
         }
         Handler::MoveTabPrevious => s.transfer_tab(-1),
@@ -1467,23 +1358,23 @@ pub fn classify_in(binding: &rexrs::api::client::Binding, scope: Scope<'_>) -> K
     }
 }
 
-/// Whether a higher binding applies everywhere a lower one does. A find-only binding cannot
-/// hide an ordinary binding that still runs while the find bar is closed, nor can Go to
-/// terminal one that runs where the sidebar doesn't list terminals by state.
+/// Whether a higher binding applies everywhere a lower one does. A find-only binding
+/// cannot hide an ordinary binding that still runs while the find bar is closed.
 pub(super) fn covers_context(
     higher: &rexrs::api::client::Binding,
     lower: &rexrs::api::client::Binding,
 ) -> bool {
+    // Go to terminal hides nothing that runs where the sidebar doesn't list by state.
+    if higher.action == GOTO_TERMINAL && lower.action != GOTO_TERMINAL {
+        return false;
+    }
     let searching = |binding: &rexrs::api::client::Binding| {
         binding
             .args
             .as_ref()
             .is_some_and(|args| args["when"] == "searching")
     };
-    let listing = |binding: &rexrs::api::client::Binding| binding.action == GOTO_TERMINAL;
-    higher.mode == lower.mode
-        && (!searching(higher) || searching(lower))
-        && (!listing(higher) || listing(lower))
+    higher.mode == lower.mode && (!searching(higher) || searching(lower))
 }
 
 /// Bindings that can actually win, including prefix-vs-key conflicts. Parsed chords,
@@ -1557,14 +1448,6 @@ pub fn binding_title(binding: &rexrs::api::client::Binding) -> String {
         },
         "pane.split" => format!("Split {}", direction()),
         "pane.focus" => format!("Focus pane {}", direction()),
-        super::slots::SWAP_DIRECTION => format!("Swap slot {}", direction()),
-        super::slots::GRID_CAP => {
-            let cap = args["cap"].as_u64().unwrap_or(4);
-            format!(
-                "Auto-grid: {cap} {}",
-                if cap == 1 { "slot" } else { "slots" }
-            )
-        }
         "client.tab.move" => format!("Move tab {}", direction()),
         "client.tab.mute" if args.as_object().is_some_and(|o| o.len() == 1) => {
             match args["muted"].as_bool() {
@@ -1579,10 +1462,8 @@ pub fn binding_title(binding: &rexrs::api::client::Binding) -> String {
             format!("Scroll {direction} · {} lines", lines.unsigned_abs())
         }
         "client.tab.goto" => format!("Go to tab {}", args["index"]),
-        GOTO_TERMINAL => format!("Go to terminal {}", args["index"]),
-        super::overlay::ANSWER_STACK_JUMP => format!("Jump to waiting card {}", args["index"]),
         "pane.send_key" => format!("{title} · {}", args["key"].as_str().unwrap_or_default()),
-        _ => title.into(),
+        _ => ours::binding_title(binding, args).unwrap_or_else(|| title.into()),
     }
 }
 
@@ -1678,19 +1559,6 @@ pub fn diagnose_compatibility(map: &mut rex_rune::keymap::Resolved) {
             });
         }
     }
-}
-
-pub fn is_overlay_action(name: &str, answer_stack: bool) -> bool {
-    matches!(
-        name,
-        super::overlay::QUICK_PREVIEW_TOGGLE | "pane.copy" | "pane.paste"
-    ) || (answer_stack
-        && matches!(
-            name,
-            super::overlay::ANSWER_STACK_NEXT
-                | super::overlay::ANSWER_STACK_PREV
-                | super::overlay::ANSWER_STACK_JUMP
-        ))
 }
 
 #[cfg(test)]

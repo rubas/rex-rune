@@ -56,7 +56,7 @@ fn the_xdg_terminal_exec_shape_parses_into_one_new_session() {
     .unwrap();
     assert_eq!(options.app_id.as_deref(), Some("org.example.Htop"));
     assert_eq!(
-        options.new_session(Some("zsh".into()), None),
+        options.new_session(Some("zsh".into())),
         Some(NewSession {
             label: Some("Htop".into()),
             tab_label: Some("Htop".into()),
@@ -73,7 +73,7 @@ fn the_xdg_terminal_exec_shape_parses_into_one_new_session() {
 fn title_dir_and_hold_shape_the_session_without_a_command() {
     let title = parse(&["rex-rune", "--title", "Notes"]).unwrap();
     assert_eq!(
-        title.new_session(None, None),
+        title.new_session(None),
         Some(NewSession {
             label: Some("Notes".into()),
             tab_label: Some("Notes".into()),
@@ -82,7 +82,7 @@ fn title_dir_and_hold_shape_the_session_without_a_command() {
     );
     let untitled = parse(&["rex-rune", "-e", "htop"])
         .unwrap()
-        .new_session(None, None)
+        .new_session(None)
         .unwrap();
     assert_eq!(
         (untitled.label, untitled.tab_label.as_deref()),
@@ -95,7 +95,7 @@ fn title_dir_and_hold_shape_the_session_without_a_command() {
     );
     let titled_exec = parse(&["rex-rune", "--title", "Htop", "-e", "htop"])
         .unwrap()
-        .new_session(None, None)
+        .new_session(None)
         .unwrap();
     assert_eq!(
         (
@@ -111,7 +111,7 @@ fn title_dir_and_hold_shape_the_session_without_a_command() {
     assert!(
         !parse(&["rex-rune", "--title", "Htop"])
             .unwrap()
-            .new_session(None, None)
+            .new_session(None)
             .unwrap()
             .disposable,
         "--title alone creates a shell session that stays open"
@@ -119,7 +119,7 @@ fn title_dir_and_hold_shape_the_session_without_a_command() {
     assert!(
         !parse(&["rex-rune", "--hold", "-e", "htop"])
             .unwrap()
-            .new_session(None, None)
+            .new_session(None)
             .unwrap()
             .disposable,
         "--hold keeps the terminal and session open"
@@ -127,7 +127,7 @@ fn title_dir_and_hold_shape_the_session_without_a_command() {
     assert!(
         !parse(&["rex-rune", "--keep-session", "-e", "htop"])
             .unwrap()
-            .new_session(None, None)
+            .new_session(None)
             .unwrap()
             .disposable,
         "--keep-session opts out of auto-close"
@@ -135,38 +135,15 @@ fn title_dir_and_hold_shape_the_session_without_a_command() {
     assert!(
         !parse(&["rex-rune", "--new", "work", "-e", "htop"])
             .unwrap()
-            .new_session(None, None)
+            .new_session(None)
             .unwrap()
             .disposable,
         "--new explicitly creates a persistent session"
     );
     let parse_new = parse(&["rex-rune", "--new", "work"]).unwrap();
     assert_eq!(
-        parse_new
-            .new_session(None, None)
-            .unwrap()
-            .tab_label
-            .as_deref(),
+        parse_new.new_session(None).unwrap().tab_label.as_deref(),
         Some(DEFAULT_TAB_LABEL)
-    );
-    assert_eq!(
-        parse_new
-            .new_session(None, Some("/home/me/Work".into()))
-            .unwrap()
-            .cwd
-            .as_deref(),
-        Some("/home/me/Work"),
-        "a host's session directory starts --new"
-    );
-    assert_eq!(
-        parse(&["rex-rune", "--dir", "/d"])
-            .unwrap()
-            .new_session(None, Some("/home/me/Work".into()))
-            .unwrap()
-            .cwd
-            .as_deref(),
-        Some("/d"),
-        "--dir wins over the session directory"
     );
     assert!(
         !parse_new.creates_launch_session(),
@@ -174,11 +151,11 @@ fn title_dir_and_hold_shape_the_session_without_a_command() {
     );
     let dir = parse(&["rex-rune", "--dir", "/d"]).unwrap();
     assert!(dir.creates_launch_session());
-    assert!(!dir.new_session(None, None).unwrap().disposable);
+    assert!(!dir.new_session(None).unwrap().disposable);
     let titled = parse(&["rex-rune", "--title", "Notes"]).unwrap();
-    assert!(!titled.new_session(None, None).unwrap().disposable);
+    assert!(!titled.new_session(None).unwrap().disposable);
     let named = parse(&["rex-rune", "--new", "work", "--title", "Logs"]).unwrap();
-    let named = named.new_session(None, None).unwrap();
+    let named = named.new_session(None).unwrap();
     assert_eq!(
         (named.label.as_deref(), named.tab_label.as_deref()),
         (Some("work"), Some("Logs")),
@@ -202,7 +179,7 @@ fn title_dir_and_hold_shape_the_session_without_a_command() {
     );
     let blank = parse(&["rex-rune", "--title", "\n\t"]).unwrap();
     assert_eq!(
-        blank.new_session(None, None).unwrap().label,
+        blank.new_session(None).unwrap().label,
         None,
         "a blank title names nothing"
     );
@@ -226,7 +203,7 @@ fn title_dir_and_hold_shape_the_session_without_a_command() {
     ] {
         let options = parse(args).unwrap();
         assert!(!options.creates_session(), "{args:?}");
-        assert_eq!(options.new_session(None, None), None, "{args:?}");
+        assert_eq!(options.new_session(None), None, "{args:?}");
     }
 }
 
@@ -800,7 +777,7 @@ async fn requests_until_sentinel(
 fn disposable() -> NewSession {
     parse(&["rex-rune", "-e", "sleep", "1"])
         .unwrap()
-        .new_session(None, None)
+        .new_session(None)
         .unwrap()
 }
 
@@ -891,7 +868,7 @@ async fn hold_keep_session_new_and_plain_launches_do_not_auto_close() {
         &["rex-rune", "--new", "work", "-e", "sleep", "1"],
     ] {
         let mut server = ExecServer::start().await;
-        let new = parse(args).unwrap().new_session(None, None).unwrap();
+        let new = parse(args).unwrap().new_session(None).unwrap();
         assert!(!new.disposable, "{args:?}");
         let host =
             HostConnection::spawn(server.endpoint.clone(), None, Some(new), None, false, None);

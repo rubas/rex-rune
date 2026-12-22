@@ -93,6 +93,50 @@ pub fn running(activity: &TabActivity) -> bool {
     }
 }
 
+/// Whether a tab's programs ran when last seen, and since when they don't.
+#[derive(Clone, Copy)]
+pub struct Run {
+    running: bool,
+    pub(super) stopped: Option<Instant>,
+}
+
+impl Run {
+    pub fn update(
+        previous: Option<Self>,
+        activity: &TabActivity,
+        bell: bool,
+        now: Instant,
+    ) -> Self {
+        let running = running(activity);
+        // The hold covers only the moment right after running: a pause, a question, trouble
+        // or a bell out of sight shows at once, and ends it.
+        let elsewhere = matches!(activity.state, ProgramState::Blocked | ProgramState::Error)
+            || matches!(
+                activity.progress,
+                Some(TerminalProgress::Paused(_) | TerminalProgress::Error(_))
+            )
+            || bell;
+        let stopped = match previous {
+            _ if running || elsewhere => None,
+            Some(p) if p.running => Some(now),
+            Some(p) => p.stopped,
+            None => None,
+        };
+        Self { running, stopped }
+    }
+}
+
+/// An age as a row's corner shows it: `now`, `4m`, `2h`, `3d`.
+pub(super) fn short_elapsed(age: Age, now: Instant) -> String {
+    let seconds = age.elapsed(now).as_secs();
+    match seconds {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    }
+}
+
 /// Ready collects quiet terminals, new results and paused work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {

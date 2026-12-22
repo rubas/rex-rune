@@ -1,5 +1,7 @@
 //! The sidebar's host filter: which saved hosts it lists, the popover that chooses them, and
 //! every way it keeps the rest reachable.
+#[path = "own_tests/host_filter.rs"]
+mod own;
 use super::pane_verb_tests::framed_terminal;
 use super::*;
 use rex_rune::settings::HostFilter;
@@ -469,9 +471,9 @@ fn the_filter_is_a_saved_setting_and_an_empty_selection_reads_as_all() {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                shared: None,
                 session_directory: None,
                 icon: None,
+                shared: None,
             },
             Host {
                 label: "two".into(),
@@ -480,9 +482,9 @@ fn the_filter_is_a_saved_setting_and_an_empty_selection_reads_as_all() {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                shared: None,
                 session_directory: None,
                 icon: None,
+                shared: None,
             },
         ],
         ..Settings::default()
@@ -645,31 +647,4 @@ fn prefetch_navigation_drag_collapse_and_unfiltered_popups_follow_the_filter() {
     assert_eq!(ws.entries().len(), 3);
     ws.open_panel(PanelKind::Hosts("new".into()), "Create on", &[]);
     assert_eq!(ws.entries().len(), 3);
-}
-
-#[test]
-fn the_list_by_state_lists_every_host_whatever_the_filter() {
-    let mut ws = sidebar_workspace(3);
-    connect(&mut ws, 0, &["s0"]);
-    connect(&mut ws, 1, &["s1"]);
-    connect(&mut ws, 2, &["s2"]);
-    ws.hosts[0].model.selected = Some("s0".into());
-    ws.settings.sidebar_host_filter = selected(&[&endpoint(&ws, 0)]);
-    ws.set_tab_position(rex_rune::settings::TabPosition::ByState);
-    assert!(ws.by_state());
-    // The filter saved for the list by host hides nothing here.
-    assert!((0..3).all(|index| ws.host_visible_in_sidebar(index)));
-    assert!((0..3).all(|index| ws.hosts[index].prefetch.len() == 1));
-    assert_eq!(ws.session_stop_count(), 3);
-    assert!(
-        !ws.commands()
-            .into_iter()
-            .find(|c| c.id == "host.filter")
-            .unwrap()
-            .entry
-            .enabled
-    );
-    let rt = runtime(ws);
-    assert!(!has(&rt, "sidebar-host-filter"));
-    assert!(!has(&rt, "sidebar-hidden-hosts"));
 }

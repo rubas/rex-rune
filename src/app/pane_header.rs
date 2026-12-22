@@ -357,22 +357,18 @@ fn current<'a>(
 /// The quiet word beside the name of a pane that fills its tab or workspace slot while the others wait.
 pub fn zoomed_chip(s: &Workspace, cx: SlotCtx<'_>, window: &Window, block: &str) -> Option<El> {
     let slot_zoomed = cx.id.is_some() && s.slots.zoomed == cx.id;
-    let pane_zoomed = zoomed(window, block);
-    (pane_zoomed || slot_zoomed).then(|| {
-        let (label, help) = if slot_zoomed && !pane_zoomed {
+    (zoomed(window, block) || slot_zoomed).then(|| {
+        let help = if layout::tiled_zoom(window) == Some(block) {
+            "The other tiled panes of this tab are hidden behind this one until it is restored."
+        } else {
+            "The other panes of this tab are hidden until this one is restored."
+        };
+        let (label, help) = if zoomed(window, block) {
+            ("Restore pane", help)
+        } else {
             (
                 "Restore slot",
                 "The other workspace slots are hidden until this one is restored.",
-            )
-        } else if layout::tiled_zoom(window) == Some(block) {
-            (
-                "Restore pane",
-                "The other tiled panes of this tab are hidden behind this one until it is restored.",
-            )
-        } else {
-            (
-                "Restore pane",
-                "The other panes of this tab are hidden until this one is restored.",
             )
         };
         let slot = cx.id;
@@ -499,7 +495,7 @@ pub fn actions_in(
     let slot_zoomed = cx.id.is_some() && s.slots.zoomed == cx.id;
     let slot_can_zoom = s.slot_can_zoom(cx.id);
     let count = if merged {
-        if slot_can_zoom { 4 } else { 3 }
+        3 + usize::from(slot_can_zoom)
     } else {
         buttons(width)
     };
@@ -564,14 +560,13 @@ pub fn actions_in(
             ));
     }
     if merged {
-        let mut out = cluster;
-        if slot_can_zoom {
+        let cluster = cluster.children(slot_can_zoom.then(|| {
             let (icon, label) = if slot_zoomed {
                 (&RESTORE, "Restore slot")
             } else {
                 (&ZOOM, "Zoom slot")
             };
-            out = out.child(button(
+            button(
                 format!("pane-zoom:{block}"),
                 icon,
                 label,
@@ -579,11 +574,11 @@ pub fn actions_in(
                 rest,
                 false,
                 Some(on(PaneAction::Zoom)),
-            ));
-        }
+            )
+        }));
         // Distinguish ending a pane from removing its slot. Like Close pane
         // in the menu, this goes through the usual human close policy.
-        return area.child(out.child(button(
+        return area.child(cluster.child(button(
             format!("pane-close:{block}"),
             &CLOSE_PANE,
             "Close pane",

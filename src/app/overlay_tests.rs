@@ -982,20 +982,20 @@ fn overlay_schedules_60s_elapsed_age_redraw_while_open() {
     let (mut ws, _rx, _term_rx, _tx) = overlay_fixture();
     let mut tx = rune::Tx::default();
     let now = std::time::Instant::now();
-    assert_eq!(ws.refresh_activity_at(now), (false, None));
+    assert_eq!(ws.refresh_ages(now), (false, None));
 
     ws.open_answer_stack(&mut tx);
-    let (changed, delay) = ws.refresh_activity_at(now);
+    let (changed, delay) = ws.refresh_ages(now);
     assert!(!changed);
     assert_eq!(delay, Some(std::time::Duration::from_secs(60)));
 
-    let (changed, delay) = ws.refresh_activity_at(now + std::time::Duration::from_secs(60));
+    let (changed, delay) = ws.refresh_ages(now + std::time::Duration::from_secs(60));
     assert!(changed);
     assert_eq!(delay, Some(std::time::Duration::from_secs(60)));
 
     ws.close_overlay(&mut tx);
     assert_eq!(
-        ws.refresh_activity_at(now + std::time::Duration::from_secs(120)),
+        ws.refresh_ages(now + std::time::Duration::from_secs(120)),
         (false, None)
     );
 }

@@ -1,9 +1,9 @@
 //! Status-first Focus Rail for the docked sidebar: segmented Focus | Minimal toggle,
 //! inline filter, pinned, ready, working and snoozed tabs in full-width rows.
 use super::{
-    activity_list::short_elapsed,
     machine_icons, project_icons,
     sidebar::current_fill,
+    terminals::short_elapsed,
     terminals::{Section, State, Terminal},
     theme::*,
     widgets::glyph,
@@ -503,7 +503,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     let mut pinned_keys = HashSet::new();
     let mut pinned_rows = Vec::new();
     let mut snoozed_rows = Vec::new();
-    for pin in s.focus_rail_pins() {
+    for pin in &s.settings.pinned_tabs {
         let resolved = s.pin_host(pin).and_then(|host| {
             if !s.hosts[host].model.connected {
                 return None;
@@ -575,7 +575,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
         sections.push((RailSection::Working, working_rows));
     }
     if !snoozed_rows.is_empty() {
-        if !s.snoozed_open && query.is_empty() {
+        if !s.terminal_list.snoozed_open && query.is_empty() {
             snoozed_rows.retain(|r| r.active);
         }
         sections.push((RailSection::Snoozed, snoozed_rows));
@@ -621,7 +621,7 @@ fn section_heading(s: &Workspace, section: RailSection) -> El {
     }
     heading
         .role("button")
-        .label(if s.snoozed_open {
+        .label(if s.terminal_list.snoozed_open {
             "Fold Snoozed"
         } else {
             "Show Snoozed"
@@ -632,13 +632,17 @@ fn section_heading(s: &Workspace, section: RailSection) -> El {
         .center_y()
         .preserve_focus_on_press(true)
         .on_press(|s: &mut Workspace, tx: &mut Tx| {
-            s.snoozed_open = !s.snoozed_open;
+            s.terminal_list.snoozed_open = !s.terminal_list.snoozed_open;
             // Wake now must already be under the pointer as the section opens.
             tx.instant();
         })
         .child(el().grow(1.))
         .child(glyph(
-            if s.snoozed_open { &STEP_DOWN } else { &RIGHT },
+            if s.terminal_list.snoozed_open {
+                &STEP_DOWN
+            } else {
+                &RIGHT
+            },
             14.,
             rgb(muted_on_rail()),
         ))
@@ -866,6 +870,16 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
             .child(subtitle_el(&item.subtitle, &row_key))
             .child(meta)
     }
+}
+
+/// [`list`] for the sidebar as it was last laid out.
+pub(super) fn docked(s: &Workspace, cx: &rune::Cx<Workspace>) -> (El, Option<El>) {
+    // Leave a full multiline row, the overflow hint and the gap above Snoozed.
+    let dock = cx
+        .layout_size("focus-body")
+        .zip(cx.layout_size("focus-section:snoozed"))
+        .is_none_or(|([_, room], [_, height])| room - height >= 104. + 32. + 8.);
+    list(s, Instant::now(), dock)
 }
 
 /// The scrolling list and, when it fits, a separate Snoozed section below it.

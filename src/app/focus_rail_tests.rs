@@ -736,22 +736,19 @@ fn focus_rail_filter_consumes_keys_without_pty_leak_and_escape_clears_then_blurs
 fn focus_rail_minute_refresh_schedules_and_clears_when_inactive() {
     let (mut ws, _rx) = focus_fixture();
     let t0 = Instant::now();
-    assert_eq!(ws.refresh_activity_at(t0), (false, None));
+    assert_eq!(ws.refresh_ages(t0), (false, None));
 
     ws.set_sidebar_mode(SidebarMode::Focus);
-    let (changed, delay) = ws.refresh_activity_at(t0);
+    let (changed, delay) = ws.refresh_ages(t0);
     assert!(!changed);
     assert_eq!(delay, Some(Duration::from_secs(60)));
 
-    let (changed, delay) = ws.refresh_activity_at(t0 + Duration::from_secs(60));
+    let (changed, delay) = ws.refresh_ages(t0 + Duration::from_secs(60));
     assert!(changed);
     assert_eq!(delay, Some(Duration::from_secs(60)));
 
     ws.set_sidebar_mode(SidebarMode::Minimal);
-    assert_eq!(
-        ws.refresh_activity_at(t0 + Duration::from_secs(61)),
-        (false, None)
-    );
+    assert_eq!(ws.refresh_ages(t0 + Duration::from_secs(61)), (false, None));
     assert!(ws.focus_rail_refresh.is_none());
     std::fs::remove_file(&ws.settings_path).ok();
 }

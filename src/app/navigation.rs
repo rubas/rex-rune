@@ -1,16 +1,12 @@
 //! Window-local visit history and sidebar-order navigation, adapted from joegoldin.
 //! Stable host ids keep removed hosts from retargeting a visit to another server.
-use super::{
-    activity::waiting_block,
-    notify::NoteTarget,
-    terminal_list::Row,
-    terminal_search::PendingFind,
-    terminals::Listed,
-    workspace::{HostId, Workspace},
-};
+use super::workspace::{HostId, Workspace};
 use rex_rune::connection::HostCommand;
 use rune::Tx;
 use std::time::{Duration, Instant};
+
+mod jumps;
+use super::terminal_list::Row;
 
 const SETTLE: Duration = Duration::from_millis(150);
 pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
@@ -28,10 +24,11 @@ pub struct Pending {
     pub id: u64,
     pub deadline: Instant,
     pub dispatch_at: Option<Instant>,
-    control_tab: bool,
     /// True when started from a remote or returned server action: cannot focus a sibling slot
     /// on completion or cross hosts inside a workspace.
     pub remote: bool,
+    /// Ctrl+Tab started it, so letting go of Control settles it.
+    control_tab: bool,
     /// The terminal in front when the person set off, kept across a navigation that
     /// replaces this one: one sent to another host makes that host active before it
     /// answers, while the screen still shows where they were.
@@ -55,11 +52,6 @@ pub struct History {
     pub(super) pane_focus: Option<super::activity_sidebar::PendingFocus>,
 }
 impl History {
-    pub(super) fn next_id(&mut self) -> u64 {
-        self.serial += 1;
-        self.serial
-    }
-
     pub fn recent(&self) -> impl Iterator<Item = &Visit> {
         self.entries.iter().rev()
     }
@@ -216,19 +208,6 @@ impl Workspace {
         }
     }
 
-    pub fn finish_control_tab(&mut self, tx: &mut Tx) -> bool {
-        if self.window_focused
-            && let Some(pending) = &mut self.navigation.pending
-            && pending.control_tab
-            && let Some(at) = &mut pending.dispatch_at
-        {
-            let now = Instant::now();
-            *at = now;
-            return self.poll_navigation(now, tx);
-        }
-        false
-    }
-
     /// Poll navigation deadlines without per-frame server requests or background prefetch.
     pub fn poll_navigation(&mut self, now: Instant, tx: &mut Tx) -> bool {
         let mut delayed = false;
@@ -334,24 +313,27 @@ impl Workspace {
         self.exit_copy_mode();
         self.cancel_rearrange();
         let aim = Row::aimed(&visit);
-        let (from, origin_host) = match self.navigation.pending.take() {
-            Some(p) => (p.from, p.origin_host),
-            None => (
-                self.row_on_screen(),
-                self.hosts.get(self.active).map(|h| h.id),
-            ),
-        };
+        let from = self
+            .navigation
+            .pending
+            .as_ref()
+            .map_or_else(|| self.row_on_screen(), |pending| pending.from.clone());
+        self.navigation.serial += 1;
         let now = Instant::now();
+        let origin_host = self.navigation.pending.as_ref().map_or_else(
+            || self.hosts.get(self.active).map(|h| h.id),
+            |pending| pending.origin_host,
+        );
         self.navigation.pending = Some(Pending {
             visit,
             pane: None,
-            from,
-            id: self.navigation.next_id(),
+            id: self.navigation.serial,
             deadline: now + timeout,
             dispatch_at: defer.then_some(now + SETTLE),
+            remote: self.remote_dispatch.is_some(),
             control_tab: tx.physical_key() == Some(rune::PhysicalKeyCode::Tab)
                 && super::platform::keys::control(tx.mods()),
-            remote: self.remote_dispatch.is_some(),
+            from,
             origin,
             origin_host,
         });
@@ -674,9 +656,7 @@ impl Workspace {
         self.step_to(tabs[next].clone(), tx);
     }
 
-    /// Go to `visit` as a key that steps through tabs does. Same-session focus remains
-    /// immediate. Wait up to 150 ms for repeats when crossing unopened sessions.
-    /// Releasing Control ends a Ctrl+Tab run, even if Shift changed direction.
+    /// Go to `visit` as a key that steps through tabs does.
     fn step_to(&mut self, visit: Visit, tx: &mut Tx) {
         // Once a repeat crosses an unopened session, wait for the last key as before.
         // A cached layout alone does not mean this connection has joined the session.
@@ -696,72 +676,6 @@ impl Workspace {
                 });
         let origin = self.navigation.origin();
         self.begin_navigation(visit, origin, defer, TIMEOUT, tx);
-    }
-
-    /// `client.tab.next_waiting`: show the next terminal whose agent waits for the person
-    /// ([`Terminal::waiting`](super::terminals::Terminal::waiting)), in the list by state's
-    /// order across connected hosts, wrapping, or the first from anywhere else, and focus its
-    /// waiting pane. A repeat while switching goes on from where the last one is going.
-    /// Nothing happens while none waits.
-    pub fn next_waiting(&mut self, tx: &mut Tx) {
-        self.observe_navigation();
-        let waiting: Vec<(usize, Row)> = self
-            .sidebar_sections(Instant::now())
-            .into_iter()
-            .flat_map(|(_, rows)| rows)
-            .filter(|l| l.terminal.waiting())
-            .map(|Listed { host, terminal: t }| {
-                let row = Row {
-                    host: self.hosts[host].id,
-                    session: t.session,
-                    window: t.window,
-                };
-                (host, row)
-            })
-            .collect();
-        if waiting.is_empty() {
-            return;
-        }
-        let current = match &self.navigation.pending {
-            Some(p) => Row::aimed(&p.visit),
-            None => self.row_on_screen(),
-        };
-        let at = current.as_ref().and_then(|c| {
-            waiting
-                .iter()
-                .position(|(_, r)| r.host == c.host && r.window == c.window)
-        });
-        let (host, row) = waiting[at.map_or(0, |i| (i + 1) % waiting.len())].clone();
-        let model = &self.hosts[host].model;
-        let Some(block) = model
-            .window_in(&row.session, Some(&row.window))
-            .and_then(|window| waiting_block(model, window))
-        else {
-            return;
-        };
-        if current.as_ref() != Some(&row) {
-            self.step_to(
-                Visit {
-                    host: row.host,
-                    session: row.session.clone(),
-                    window: Some(row.window.clone()),
-                },
-                tx,
-            );
-        }
-        let tab = NoteTarget {
-            host: row.host,
-            session: row.session,
-            window: Some(row.window),
-        };
-        // A repeat keeps a focus already asked for; anything else starts over.
-        if !self
-            .pending_find
-            .as_ref()
-            .is_some_and(|p| p.asked_focus(&tab, &block))
-        {
-            self.pending_find = Some(PendingFind::new(tab, block, None));
-        }
     }
 }
 
@@ -789,8 +703,8 @@ mod tests {
             id: 1,
             deadline: Instant::now() + TIMEOUT,
             dispatch_at: None,
-            control_tab: false,
             remote: false,
+            control_tab: false,
             from: None,
             origin: 2,
             origin_host: Some(HostId(0)),
@@ -837,8 +751,8 @@ mod tests {
                     id: 1,
                     deadline: Instant::now() + TIMEOUT,
                     dispatch_at: None,
-                    control_tab: false,
                     remote: false,
+                    control_tab: false,
                     from: None,
                     origin,
                     origin_host: Some(HostId(0)),
