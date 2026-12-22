@@ -9,6 +9,8 @@ mod project_tests;
 mod server_usage_tests;
 #[path = "../snooze_tests.rs"]
 mod snooze_tests;
+#[path = "../own_tests/tab_names.rs"]
+mod tab_names;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
 use crate::app::terminal_list::{Group, Row};
@@ -482,6 +484,12 @@ fn script(rng: &mut Rng, session: &str, i: usize) -> Vec<(String, BlockEvent)> {
         .collect()
 }
 
+/// Puts pane `pane` of the tab with two panes in front.
+fn focus(ws: &mut Workspace, h: usize, pane: usize) {
+    let view = ws.hosts[h].model.views.get_mut("other").unwrap();
+    view.windows[0].focused_block_id = Some(panes("other", 0)[pane].clone());
+}
+
 /// What the terminals show, with whether each knows its age and how, but not the clock
 /// readings, which are taken at different times; read once every moment in Running is over.
 fn shown(ws: &Workspace, h: usize) -> Vec<(Terminal, Option<bool>)> {
@@ -526,9 +534,15 @@ fn reports_from_several_sessions_and_hosts_in_any_order_end_the_same() {
                 let (pane, event) = script[next[t]].clone();
                 next[t] += 1;
                 report(&mut ws, *h, &pane, event);
+                if rng.below(3) == 0 {
+                    focus(&mut ws, rng.below(2), rng.below(2));
+                }
                 if rng.below(4) == 0 {
                     check(&ws, run);
                 }
+            }
+            for h in 0..2 {
+                focus(&mut ws, h, run % 2);
             }
             check(&ws, run);
             finals.push((shown(&ws, 0), shown(&ws, 1)));
@@ -588,21 +602,25 @@ fn check(ws: &Workspace, run: usize) {
         for (n, t) in terminals.iter().enumerate() {
             let (session, i) = (SESSIONS[n / 2], n % 2);
             assert_eq!(t.window, window_id(session, i), "run {run}");
-            let front = panes(session, i).pop().unwrap();
-            let front = &front;
-            let own = match (i, model.title(front)) {
-                (0, title) => title.map(str::to_owned),
-                _ => Some("Build".to_owned()),
-            };
             // Facts only from the program in front now, or one it runs under; they say
             // nothing about the state.
-            let records = model.activity.get(front);
-            let chain = model.foreground.get(front);
-            let live = |slot: &str| {
-                records
+            let live_in = |block: &str, slot: &str| {
+                let chain = model.foreground.get(block);
+                (model.activity.get(block))
                     .and_then(|r| r.get(&format!("{}/{slot}", activity::FACTS)))
                     .filter(|r| r.owner.zip(chain).is_none_or(|(o, c)| c.contains(&o)))
                     .and_then(|r| r.title.clone())
+            };
+            // A tab goes by the pane in front, or by its agent when that pane has none.
+            let agent = |b: &String| live_in(b, "model").or(live_in(b, "repo")).is_some();
+            let mut panes = panes(session, i);
+            let focused = model.views[session].windows[i].focused_block_id.clone();
+            panes.sort_by_key(|b| (!agent(b), Some(b) != focused.as_ref()));
+            let front = &panes[0];
+            let live = |slot: &str| live_in(front, slot);
+            let own = match (i, model.title(front)) {
+                (0, title) => title.map(str::to_owned),
+                _ => Some("Build".to_owned()),
             };
             assert_eq!(t.facts.model, live("model"), "run {run}");
             assert_eq!(t.facts.title, live("title"), "run {run}");
@@ -630,7 +648,7 @@ fn check(ws: &Workspace, run: usize) {
                 model.programs.get(front),
                 "run {run}"
             );
-            let fold = panes(session, i)
+            let fold = panes
                 .iter()
                 .filter_map(|b| model.activity.get(b))
                 .flat_map(|r| activity::statuses(r).map(|r| r.state))

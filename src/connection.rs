@@ -2760,7 +2760,9 @@ fn reconcile(
                 if !blocks::draws_terminal(block) {
                     continue;
                 }
-                if !crate::layout::block_visible(window, layer, id) {
+                if !crate::layout::block_visible(window, layer, id)
+                    && !model.overlay_shows(session_id, window)
+                {
                     continue;
                 }
                 // If two visible slots temporarily list a transferred block (destination fresh,

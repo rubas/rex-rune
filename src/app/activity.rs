@@ -32,11 +32,12 @@ pub struct TabActivity {
     pub live: bool,
     /// The program behind the deciding record.
     pub source: Option<String>,
-    /// The focused block's program: the one reporting, else the foreground process.
+    /// The program of the pane it goes by ([`naming_block`]): the one reporting, else the
+    /// foreground process.
     pub program: Option<String>,
-    /// The executable behind the focused block's foreground process, for its icon.
+    /// The executable behind that pane's foreground process, for its icon.
     pub executable: Option<String>,
-    /// The path of the focused block's foreground script, for its icon.
+    /// The path of that pane's foreground script, for its icon.
     pub script: Option<String>,
     /// The tab's OSC 9;4 progress: an error, else a pause, else progress, across its panes.
     pub progress: Option<TerminalProgress>,
@@ -142,7 +143,7 @@ impl PaneProgram {
 }
 
 impl TabActivity {
-    /// The focused pane's icon.
+    /// The icon of the pane it goes by.
     pub fn icon(&self) -> &'static ProgramIcon {
         program_icon(
             self.program.as_deref(),
@@ -165,7 +166,7 @@ pub fn tab_programs(model: &HostModel, window: &session::Window) -> Vec<PaneProg
 
 /// Fold a tab's records with Blocked > Error > Working > Done > Idle.
 pub fn tab_activity(model: &HostModel, window: &session::Window) -> TabActivity {
-    fold_activity(model, blocks(window), focused_block(window))
+    fold_activity(model, blocks(window), naming_block(model, window))
 }
 
 /// One pane's activity: the same fold as its tab's, over its own records.

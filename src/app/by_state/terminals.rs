@@ -1,6 +1,6 @@
 //! Every terminal (Rex tab) of every session on a host, as a terminal row tells it: what
-//! it is called, the folder and the program of its pane in front, what its programs say and
-//! for how long. Sessions this client never opened are included: the connection reads their
+//! it is called, the folder and the program of the pane it goes by ([`naming_block`]: its
+//! agent, else the pane in front), what its programs say and for how long. Sessions this client never opened are included: the connection reads their
 //! layouts, statuses, titles and processes once and live reports keep them current. Built
 //! only from what the connection and this window already know; it asks the server for
 //! nothing and marks nothing seen.
@@ -9,7 +9,7 @@
 //! background work runs in its session labelled [`BACKGROUND`] and follows the same sections.
 use super::{
     activity::{
-        PaneProgram, TabActivity, default_title, focused_block, own_name, tab_activity, tab_facts,
+        PaneProgram, TabActivity, default_title, naming_block, own_name, tab_activity, tab_facts,
         tab_word,
     },
     workspace::Workspace,
@@ -198,13 +198,13 @@ pub struct Terminal {
     /// says only where a shell runs (`me@laptop:~`) or names only the model, its agent's own
     /// title for its work.
     pub name: String,
-    /// What the program in its pane in front says about itself.
+    /// What the program in the pane it goes by says about itself.
     pub facts: Facts,
     /// Its panes, for the terminals their agents opened ([`Facts::opener`]).
     pub blocks: Vec<String>,
-    /// The folder of its pane in front, short: `~/src/app`, `…/deep/folder`.
+    /// The folder of that pane, short: `~/src/app`, `…/deep/folder`.
     pub folder: Option<String>,
-    /// What runs in its pane in front, for the icon.
+    /// What runs in that pane, for the icon.
     pub program: PaneProgram,
     pub state: State,
     /// How long it has been in `state`, when this client knows.
@@ -365,7 +365,7 @@ impl Workspace {
                 let bell = self.bell_on(index, id);
                 let state = State::of(&activity, unseen);
                 let shown = self.tab_activity_shown(index, id);
-                let front = focused_block(window);
+                let front = naming_block(model, window);
                 let facts = tab_facts(model, window);
                 let titled = default_title(window);
                 let name = row_name(
@@ -395,7 +395,7 @@ impl Workspace {
                     folder,
                     pane_title,
                     word: shown.then(|| tab_word(&activity, unseen, bell)).flatten(),
-                    // The focused pane's, as the tab's activity has it.
+                    // Of the pane it goes by, as the tab's activity has it.
                     program: PaneProgram {
                         name: activity.program.clone(),
                         executable: activity.executable.clone(),

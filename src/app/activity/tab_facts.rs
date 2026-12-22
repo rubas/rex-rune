@@ -1,12 +1,35 @@
 //! What a tab's programs say about themselves, for the list by state.
 use super::*;
 
-/// What a tab calls itself: its chosen name, or for a default label, its focused program's
-/// terminal title (or generated program and directory, when preferred). None while it has only
+/// The pane a tab goes by, for its name, project, folder and icon: its agent, wherever the
+/// focus is, so a shell or a tool beside it never renames the tab. The focused pane comes first
+/// among several agents, and speaks for a tab without one. An agent that another agent of the
+/// tab opened is that one's helper.
+pub fn naming_block<'a>(model: &HostModel, window: &'a session::Window) -> Option<&'a str> {
+    let focused = focused_block(window)?;
+    if blocks(window).nth(1).is_none() {
+        return Some(focused);
+    }
+    let agents: Vec<_> = blocks(window)
+        .map(|block| (block, model.facts(block)))
+        .filter(|(_, facts)| facts.model.is_some() || facts.repo.is_some())
+        .collect();
+    let helper = |facts: &Facts| {
+        agents
+            .iter()
+            .any(|(b, _)| Some(*b) == facts.opener.as_deref())
+    };
+    let mut leads = agents.iter().filter(|(_, f)| !helper(f)).map(|(b, _)| *b);
+    let first = leads.clone().next();
+    leads.find(|b| *b == focused).or(first).or(Some(focused))
+}
+
+/// What a tab calls itself: its chosen name, or for a default label, its program's terminal
+/// title (or generated program and directory, when preferred). None while it has only
 /// a default label.
 pub fn own_name(model: &HostModel, window: &session::Window, generated: bool) -> Option<String> {
     let title = if default_title(window) {
-        focused_block(window).and_then(|b| model.shown_title(b, generated))?
+        naming_block(model, window).and_then(|b| model.shown_title(b, generated))?
     } else {
         Cow::Borrowed(window.label.as_deref()?)
     };
@@ -17,7 +40,7 @@ pub fn own_name(model: &HostModel, window: &session::Window, generated: bool) ->
 
 /// A sibling pane is not a parent tab.
 pub fn tab_facts(model: &HostModel, window: &session::Window) -> Facts {
-    let mut facts = focused_block(window)
+    let mut facts = naming_block(model, window)
         .map(|b| model.facts(b))
         .unwrap_or_default();
     if facts
