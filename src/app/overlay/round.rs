@@ -271,7 +271,12 @@ impl Workspace {
         };
         let met = round.panes.len();
         round.meet(&left);
-        let wakes = round.quiet && now >= round.ready;
+        // A wake can come a moment too early, and then nothing else says when the keys count.
+        let rest = round.ready.saturating_duration_since(now);
+        let wakes = round.quiet && rest.is_zero();
+        if round.quiet && !wakes {
+            tx.wake_after(rest);
+        }
         round.quiet &= !wakes;
         let changed = wakes || met != round.panes.len();
         let front = waits(&left, round.front());

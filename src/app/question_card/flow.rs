@@ -122,7 +122,8 @@ pub struct Flow {
 
 /// Whether a program had long enough to take this answer and hasn't.
 fn ignored((asked, at): &(Asked, Instant), world: &World, now: Instant) -> bool {
-    now.saturating_duration_since(*at) >= ANSWERED && !world.working.contains(&asked.place)
+    let works = world.working.iter().any(|p| p.same_pane(&asked.place));
+    now.saturating_duration_since(*at) >= ANSWERED && !works
 }
 
 fn field(text: &str) -> TextEdit {

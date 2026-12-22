@@ -455,23 +455,10 @@ fn run(seed: u64) {
         }
         // The app follows the hosts after everything that happens.
         let (world, now) = (real.world(), real.now);
-        flow.sync(&world, now);
-        let card = flow.card();
-        assert!(
-            was_open || opens || card.is_none(),
-            "opened by itself, {}",
-            told()
-        );
         let asks = |asked: &Asked| world.open.iter().any(|a| a.is(asked));
         real.queued
             .retain(|a| asks(a) && world.working.contains(&a.place));
-        if let Some(card) = card {
-            let queued = real.queued.iter().any(|a| a.is(&card.asked));
-            assert!(!queued, "asked again before it was taken, {}", told());
-        }
-        if let (Some(pane), Some(card)) = (&alone, card) {
-            assert!(card.asked.place.same_pane(pane), "ran on, {}", told());
-        }
+        // Also before the card follows, which it does only while one is open.
         let left = flow.left(&world, now);
         let mut order = world.panes.iter();
         let in_order = left.iter().all(|w| order.any(|p| *p == w.place));
@@ -491,6 +478,20 @@ fn run(seed: u64) {
                 }
                 None => assert!(flies || !lost, "a pane that waits is left out, {}", told()),
             }
+        }
+        flow.sync(&world, now);
+        let card = flow.card();
+        assert!(
+            was_open || opens || card.is_none(),
+            "opened by itself, {}",
+            told()
+        );
+        if let Some(card) = card {
+            let queued = real.queued.iter().any(|a| a.is(&card.asked));
+            assert!(!queued, "asked again before it was taken, {}", told());
+        }
+        if let (Some(pane), Some(card)) = (&alone, card) {
+            assert!(card.asked.place.same_pane(pane), "ran on, {}", told());
         }
         // Its host is gone, or came back and has not read this pane yet.
         let silent = |asked: &Asked| {
