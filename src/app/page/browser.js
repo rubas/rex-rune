@@ -37,22 +37,40 @@
   // Only the frame that has the keyboard knows if a field of it does.
   const typing = () =>
     document.hasFocus() && focused()?.localName !== "iframe" ? types(focused()) : undefined;
-  const tell = (again) => {
-    const now = JSON.stringify({ cursor: cursor(under()), typing: typing() });
-    if (again || now !== said) rexTell((said = now));
-  };
-  const heard = { capture: true, passive: true };
-  addEventListener("mousemove", (e) => ((at = [e.clientX, e.clientY]), tell()), heard);
-  for (const kind of ["keyup", "scroll"]) addEventListener(kind, () => setTimeout(tell), heard);
   // After a press the app waits for the answer, also for the same one.
-  for (const kind of ["focusin", "focusout", "mousedown", "mouseup"])
-    addEventListener(kind, () => setTimeout(tell, 0, true), heard);
-
-  // Chrome hands an address such as one for mail to this computer. Only his click may do that.
-  navigation.addEventListener("navigate", (e) => {
-    const stays = /^(https?|about|blob|data):/.test(e.destination.url);
-    if (!stays && !e.userInitiated) e.preventDefault();
-  });
+  const tell = (pressed) => {
+    const now = JSON.stringify({ cursor: cursor(under()), typing: typing(), pressed });
+    if (pressed || now !== said) rexTell((said = now));
+  };
+  const moved = (e) => ((at = [e.clientX, e.clientY]), tell());
+  const turned = () => setTimeout(tell);
+  const pressed = () => setTimeout(tell, 0, true);
+  // Chrome would hand an address such as one for mail to another program. The app decides that.
+  const leaves = (e) => {
+    const link = e.destination.url;
+    if (/^(https?|about|blob|data):/.test(link)) return;
+    e.preventDefault();
+    if (e.userInitiated) rexTell(JSON.stringify({ link }));
+  };
+  // The list of a closed select opens in a window of its own, which no picture of the page has.
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(
+    "select:not([multiple], [size]), ::picker(select) { appearance: base-select !important }" +
+      "* { caret-animation: manual }",
+  );
+  const listen = () => {
+    const heard = { capture: true, passive: true };
+    addEventListener("mousemove", moved, heard);
+    for (const kind of ["keyup", "scroll"]) addEventListener(kind, turned, heard);
+    for (const kind of ["focusin", "focusout", "mouseup"])
+      addEventListener(kind, pressed, heard);
+    navigation.addEventListener("navigate", leaves);
+    const sheets = document.adoptedStyleSheets;
+    if (!sheets.includes(sheet)) sheets.push(sheet);
+  };
+  listen();
+  // A page that writes itself anew takes all of that away. Once more changes nothing.
+  new MutationObserver(listen).observe(document, { childList: true });
 
   const line = (text) => (text ?? "").replace(/\s+/g, " ").trim();
   const name = (e) =>
@@ -85,12 +103,4 @@
     return text;
   };
   globalThis.rexBlur = () => focused()?.blur();
-
-  // The list of a closed select opens in a window of its own, which no picture of the page has.
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(
-    "select:not([multiple], [size]), ::picker(select) { appearance: base-select !important }" +
-      "* { caret-animation: manual }",
-  );
-  document.adoptedStyleSheets.push(sheet);
 })();

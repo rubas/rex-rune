@@ -20,8 +20,9 @@ use std::{
 const ORIGIN: &str = "https://page.invalid";
 /// How long after a click or Enter the page may open a link: only the person does.
 const HIS: Duration = Duration::from_secs(2);
-/// What each file says to the browser: no script reads a file, as in a page that a browser opens
-/// from the disk. So a link that he clicks takes nothing along but what is in the page itself.
+/// What each file says to the browser: no script fetches a file, as in a page that a browser opens
+/// from the disk, so a link that he clicks takes little along but what is in the page itself.
+/// [`Picture::folder`](rex_rune::connection::questions::Picture::folder) keeps it in its folder.
 const POLICY: &str = "default-src https://page.invalid data: blob: 'unsafe-inline' 'unsafe-eval'; \
     connect-src data: blob:; object-src 'none'";
 /// A page within the page stays apart from it, or the page would read it there.
@@ -38,6 +39,8 @@ pub(super) enum Told {
         cursor: String,
         /// Whether a field has the keyboard. The one frame that has it says so.
         typing: Option<bool>,
+        /// It says so after a press.
+        pressed: bool,
     },
     Link(String),
     Copied(String),
@@ -52,8 +55,16 @@ pub(super) struct Wanted {
     request: String,
     /// Its path within the folder.
     pub path: String,
-    /// For a page within the page.
-    inner: bool,
+    pub role: Role,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Role {
+    /// The next page that shows.
+    Page,
+    /// A page within the page.
+    Inner,
+    Part,
 }
 
 /// What a comment is on, and where that is on the page.
@@ -210,7 +221,7 @@ impl Page {
     }
 
     pub fn key(&self, ev: &KeyEvent, repeat: bool) {
-        if ev.key == Key::Enter {
+        if ev.key == Key::Enter && !repeat {
             self.touched();
         }
         let Some(mut key) = key(ev) else { return };
@@ -442,6 +453,9 @@ impl Tab {
             "Runtime.bindingCalled" => {
                 let said = serde_json::from_str(&text(&params, "payload"));
                 let said: Value = said.unwrap_or_default();
+                if said["link"].is_string() {
+                    return self.link(text(&said, "link"));
+                }
                 let typing = said["typing"].as_bool();
                 if let Some(id) = params["executionContextId"]
                     .as_u64()
@@ -452,6 +466,7 @@ impl Tab {
                 self.tell(Told::Under {
                     cursor: text(&said, "cursor"),
                     typing,
+                    pressed: said["pressed"] == true,
                 });
             }
             "Runtime.executionContextCreated" => {
@@ -479,8 +494,10 @@ impl Tab {
             }
             "Page.frameNavigated" if self.is_whole(&params["frame"]["id"]) => {
                 self.drawn.store(false, Ordering::Relaxed);
-                let strayed = params["frame"]["url"] != *self.url;
-                self.strayed.store(strayed, Ordering::Relaxed);
+                self.went(&params["frame"]);
+            }
+            "Page.navigatedWithinDocument" if self.is_whole(&params["frameId"]) => {
+                self.went(&params);
             }
             "Page.lifecycleEvent"
                 if params["name"] == "firstPaint" && self.is_whole(&params["frameId"]) =>
@@ -525,18 +542,27 @@ impl Tab {
     fn requested(&self, params: &Value) {
         let id = text(params, "requestId");
         let asks = &params["request"];
-        let document = params["resourceType"] == "Document";
-        let whole = document && self.is_whole(&params["frameId"]);
+        let role = if params["resourceType"] != "Document" {
+            Role::Part
+        } else if self.is_whole(&params["frameId"]) {
+            Role::Page
+        } else {
+            Role::Inner
+        };
         let (method, address) = (text(asks, "method"), text(asks, "url"));
-        match request(&method, &address, whole) {
+        match request(&method, &address, role == Role::Page) {
             Request::File(path) => self.tell(Told::Wants(Wanted {
                 request: id,
                 path,
-                inner: document && !whole,
+                role,
             })),
             other => {
                 // Aborted leaves the page as it is.
-                let why = if whole { "Aborted" } else { "BlockedByClient" };
+                let why = if role == Role::Page {
+                    "Aborted"
+                } else {
+                    "BlockedByClient"
+                };
                 let params = json!({"requestId": id, "errorReason": why});
                 self.send("Fetch.failRequest", params);
                 if let Request::Link(address) = other {
@@ -546,28 +572,40 @@ impl Tab {
         }
     }
 
+    /// The page has another address now.
+    fn went(&self, to: &Value) {
+        let address = text(to, "url");
+        let own = address.split('#').next() == Some(&*self.url);
+        self.strayed.store(!own, Ordering::Relaxed);
+    }
+
     /// Hands the page a file it wanted, or says that there is none.
     pub fn hand(&self, wanted: &Wanted, bytes: Option<&[u8]>) {
         let header = |name: &str, value: &str| json!({"name": name, "value": value});
-        let policy = format!("{POLICY}{}", if wanted.inner { APART } else { "" });
+        let apart = if wanted.role == Role::Inner {
+            APART
+        } else {
+            ""
+        };
+        let policy = format!("{POLICY}{apart}");
         let params = json!({"requestId": wanted.request,
             "responseCode": if bytes.is_some() { 200 } else { 404 },
             "responseHeaders": [header("Content-Type", kind(&wanted.path)),
                 header("Cache-Control", "no-store"),
                 header("Content-Security-Policy", &policy),
+                // Only a file that is a script by its name runs as one.
+                header("X-Content-Type-Options", "nosniff"),
                 // A page within the page still gets its fonts and its scripts.
                 header("Access-Control-Allow-Origin", "*")],
             "body": BASE64_STANDARD.encode(bytes.unwrap_or_default())});
         self.send("Fetch.fulfillRequest", params);
     }
 
-    /// A link leads to his own browser, and one to another page of the folder leads there. One
-    /// click opens one.
+    /// A link leads to his own browser or mail program, and one to another page of the folder
+    /// leads there. One click opens one, and none starts another app.
     fn link(&self, address: String) {
-        let web = ["https://", "http://"]
-            .iter()
-            .any(|s| address.starts_with(s));
-        if !web {
+        let opens = ["https://", "http://", "mailto:"];
+        if !opens.iter().any(|start| address.starts_with(start)) {
             return;
         }
         let touched = lock(&self.touched).take();

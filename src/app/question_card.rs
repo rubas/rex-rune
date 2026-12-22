@@ -446,7 +446,7 @@ impl Workspace {
                     .insert(key.clone(), Shot::Loading);
                 self.read_file(
                     (key.0, asked.place.session.clone(), key.1.clone()),
-                    key.3.clone(),
+                    (None, key.3.clone()),
                     |bytes| picture::decode(&bytes),
                     move |s, shot| {
                         // One that he doesn't come back to is gone meanwhile.
@@ -459,13 +459,13 @@ impl Workspace {
         }
     }
 
-    /// Reads a file that a pane names on its host, and hands `then` what `decode` makes of
-    /// it, or none when it can't be read. Reading waits on the host and decoding on the file:
-    /// neither holds up a frame.
+    /// Reads a file that a pane names on its host, in its [`Picture::folder`], and hands `then`
+    /// what `decode` makes of it, or none when it can't be read. Reading waits on the host and
+    /// decoding on the file: neither holds up a frame.
     pub(super) fn read_file<T: std::marker::Send + 'static>(
         &mut self,
         (host, session, block): (HostId, String, String),
-        path: String,
+        (folder, path): (Option<String>, String),
         decode: impl FnOnce(Vec<u8>) -> T + std::marker::Send + 'static,
         then: impl FnOnce(&mut Self, Option<T>) + std::marker::Send + 'static,
     ) {
@@ -476,6 +476,7 @@ impl Workspace {
         let request = Request::Picture(Picture {
             session,
             block,
+            folder,
             path,
             reply,
         });

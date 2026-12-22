@@ -20,7 +20,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
-use tab::{Page, Picked, Size, Told, Wanted};
+use tab::{Page, Picked, Role, Size, Told, Wanted};
 
 mod browser;
 mod comments;
@@ -116,7 +116,8 @@ impl Open {
     }
 
     fn mouse(&mut self, kind: &str, at: [f32; 2], mods: Mods, clicks: u32) {
-        if kind == "mousePressed" {
+        // A button may give a field the keyboard when it is let go.
+        if matches!(kind, "mousePressed" | "mouseReleased") {
             self.pressed = Some(Instant::now());
         }
         self.page.mouse(kind, at, mods, clicks);
@@ -430,14 +431,24 @@ impl Workspace {
         };
         match told {
             Told::Wants(wanted) => {
+                if wanted.role == Role::Page {
+                    // What the one before still waited for went with it.
+                    open.wants.clear();
+                }
                 open.wants.push_back(wanted);
                 self.read_for_page(run);
             }
             Told::Drawn(pixels, size) => open.drawn = Some((pixels, size)),
-            Told::Under { cursor, typing } => {
+            Told::Under {
+                cursor,
+                typing,
+                pressed,
+            } => {
                 open.cursor = view::cursor(&cursor);
                 if let Some(typing) = typing {
-                    (open.typing, open.pressed) = (typing, None);
+                    open.typing = typing;
+                    // One that was on its way before the press knows nothing of it.
+                    open.pressed.take_if(|_| pressed);
                 }
             }
             // It loads again when he gets there, and says then what is wrong.
@@ -498,10 +509,12 @@ impl Workspace {
         let folder = of.path.strip_suffix(of.name()).unwrap_or("/");
         let (tab, session) = (open.page.tab(), open.session.clone());
         let full = format!("{folder}{}", wanted.path);
+        // The page itself is what he or its program named, a link or not.
+        let own = (wanted.path != of.name()).then(|| folder.to_owned());
         let (missing, lost) = (tab.clone(), wanted.clone());
         self.read_file(
             (of.host, session, of.block.clone()),
-            full,
+            (own, full),
             move |bytes| tab.hand(&wanted, Some(&bytes)),
             move |s, read| {
                 s.handle.update(move |s: &mut Self, _| {
@@ -754,18 +767,30 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.stop_comment(tx);
             return true;
         }
-        // As in a terminal. The field takes Ctrl V itself.
-        if ev.key == Key::Command('v') && ev.mods.ctrl && ev.mods.shift && tx.focus_within(COMMENT)
-        {
-            input::consume_key(s, ev, tx);
-            tx.read_clipboard(|s: &mut Workspace, content, _| {
-                s.page.comment.paste(content.text());
-            });
-            return true;
+        // As in a terminal. The field takes both without Shift itself.
+        if ev.mods.ctrl && ev.mods.shift && tx.focus_within(COMMENT) {
+            match ev.key {
+                Key::Command('c') => {
+                    let selected = s.page.comment.selected();
+                    if !selected.is_empty() {
+                        tx.copy(selected);
+                    }
+                    input::consume_key(s, ev, tx);
+                    return true;
+                }
+                Key::Command('v') => {
+                    input::consume_key(s, ev, tx);
+                    tx.read_clipboard(|s: &mut Workspace, content, _| {
+                        s.page.comment.paste(content.text());
+                    });
+                    return true;
+                }
+                _ => {}
+            }
         }
         // Copy and paste are the field's, and never the pane's behind it. Until the field has
         // the keyboard, no digit may answer.
-        return !edits && shortcut(s, ev, tx) || tx.focused().is_none();
+        return !edits && shortcut(s, ev, tx) || !tx.focus_within(COMMENT);
     }
     if open.picks && ev.key == Key::Escape && bare {
         input::consume_key(s, ev, tx);
