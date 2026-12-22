@@ -265,7 +265,8 @@ impl Symbol {
                 .fill(rgb(bg))
                 .child(
                     rune::text(letter.to_string())
-                        .font(rune::TextStyle::new(10.5 * (side / 16.), 670.).lh(side - 2.))
+                        // A capital half as high as its tile: both have a middle on the same pixels.
+                        .font(rune::TextStyle::new(11. * (side / 16.), 670.).lh(side - 2.))
                         .color(rgb(fg)),
                 ),
         )
