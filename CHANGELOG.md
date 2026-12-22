@@ -16,7 +16,7 @@
 
 ### Changed
 
-- In By state, a tab with an agent keeps the agent's name, project and icon when you click into a shell or another pane beside it.
+- In By state, a tab with an agent keeps the agent's name, project and icon when you click into a shell or another pane beside it. With two agents in one tab, Answer Stack and the question card name the one that asks.
 - **This computer's Rex config stays on this computer unless you ask.** **Use this computer's Rex config in every session** in Settings → Shortcuts starts off, so a session on another host keeps that host's own keys and actions. Turn it on to use yours there too. An action of yours that reads every session (`session.attach_all`) can't run on another host.
 
 ## 0.23.1 - 2026-12-20

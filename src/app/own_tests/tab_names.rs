@@ -109,6 +109,82 @@ fn between_two_agents_the_focused_one_names_the_tab() {
     assert_eq!(identity(&ws), is("Write the guide", "docs"));
 }
 
+/// Answer Stack shows one pane of a tab, so its card, and the strip that leads to it, name the
+/// agent in that pane. A name that someone gave the tab stays.
+#[test]
+fn answer_stack_names_the_agent_whose_pane_it_shows() {
+    let (mut ws, _rx) = fixture();
+    agent(&mut ws, LEFT, 7, "Fix the parser", "app");
+    agent(&mut ws, RIGHT, 7, "Write the guide", "docs");
+    focus(&mut ws, LEFT);
+    let asks = || status(ProgramState::Blocked, Some(BlockedKind::Question));
+    report(&mut ws, 1, RIGHT, asks());
+    report(&mut ws, 0, "third-0-0", asks());
+    assert_eq!(tab(&ws).name, "Fix the parser");
+    let mut rt = runtime_at(ws, (1440., 1040.));
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    let cards = |rt: &mut Runtime<Workspace>| {
+        [0, 1].map(|_| {
+            rt.update(|s, _| s.answer_stack_step(1));
+            rt.frame(1. / 60.);
+            ["answer-stack-card", "overlay-peek-1"].map(|key| {
+                let shown = rt.elements().into_iter();
+                let mut card = shown.filter(|e| !e.exiting && e.key.as_deref() == Some(key));
+                card.next().unwrap().label.unwrap()
+            })
+        })
+    };
+    let other = "third-label";
+    let expected = |name: &str| {
+        [
+            [other.to_owned(), format!("Jump to {name}")],
+            [name.to_owned(), format!("Jump to {other}")],
+        ]
+    };
+    let mut seen = cards(&mut rt);
+    seen.sort_by_key(|[card, _]| card != other);
+    assert_eq!(seen, expected("Write the guide"));
+    rt.update(|s, _| {
+        let view = s.hosts[1].model.views.get_mut("other").unwrap();
+        view.windows[0].label = Some("Docs day".into());
+    });
+    let mut seen = cards(&mut rt);
+    seen.sort_by_key(|[card, _]| card != other);
+    assert_eq!(seen, expected("Docs day"));
+}
+
+/// The question card names who asks where no row beside it does.
+#[test]
+fn the_question_card_names_the_agent_that_asks() {
+    let (mut ws, _rx) = fixture();
+    agent(&mut ws, LEFT, 7, "Fix the parser", "app");
+    agent(&mut ws, RIGHT, 7, "Write the guide", "docs");
+    focus(&mut ws, LEFT);
+    let question = BlockEvent::StatusChanged {
+        id: "mark".into(),
+        record: StatusRecord {
+            state: ProgramState::Blocked,
+            kind: Some(BlockedKind::Question),
+            msg: Some("Which chapter first?".into()),
+            stamp: Some("1".into()),
+            live: true,
+            ..Default::default()
+        },
+    };
+    report(&mut ws, 1, RIGHT, question);
+    ws.hosts[1].model.activity_reading = false;
+    ws.settings.set_tab_position(TabPosition::Top);
+    let mut rt = runtime_at(ws, (1440., 1040.));
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    rt.frame(1. / 60.);
+    let from = rt.elements().into_iter();
+    let mut from = from.filter(|e| e.key.as_deref() == Some("question-from"));
+    assert_eq!(
+        from.next().unwrap().text.as_deref(),
+        Some("Write the guide")
+    );
+}
+
 #[test]
 fn a_helper_beside_its_agent_never_names_the_tab() {
     for (its, helper) in [(LEFT, RIGHT), (RIGHT, LEFT)] {
