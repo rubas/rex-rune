@@ -10,8 +10,8 @@ pub const GUARD: Duration = Duration::from_millis(300);
 /// How long a question may be gone before the card believes it: a program that reports again
 /// clears its record first.
 pub const SETTLE: Duration = Duration::from_millis(250);
-/// How long an answered question stays out of the queue while its program has not taken it.
-/// After that only its terminal can tell why.
+/// How long an answered question stays out of the queue while its program neither works nor
+/// takes it. After that only its terminal can tell why.
 pub const ANSWERED: Duration = Duration::from_secs(10);
 const DRAFTS: usize = 32;
 
@@ -47,6 +47,8 @@ impl Asked {
 #[derive(Clone, Debug, Default)]
 pub struct World {
     pub open: Vec<Asked>,
+    /// Those of them whose program works. It takes an answer after the step it is at.
+    pub working: Vec<Place>,
     /// Hosts that are not connected.
     pub offline: Vec<HostId>,
     /// Hosts that connected again and still read what their programs last reported.
@@ -236,7 +238,9 @@ impl Flow {
     /// An answer is remembered until its pane asks something else: a question that was hidden
     /// for a while, by a dialog or a lost connection, comes back as the same one.
     fn settle(&mut self, world: &World, now: Instant) {
-        let late = |(_, at): &mut (Asked, Instant)| now.saturating_duration_since(*at) >= ANSWERED;
+        let late = |(a, at): &mut (Asked, Instant)| {
+            now.saturating_duration_since(*at) >= ANSWERED && !world.working.contains(&a.place)
+        };
         let late = self.answered.extract_if(.., late);
         self.unsure.extend(late.map(|(asked, _)| asked));
         let last = |a: &Asked| !world.open.iter().any(|o| o.same_pane(a) && !o.is(a));

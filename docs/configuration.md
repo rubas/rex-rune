@@ -892,7 +892,8 @@ as a permission dialog, opens in Answer Stack with its live terminal.
 Right before it sends an answer, Rex Rune checks that the pane still asks the same question. If the connection
 drops on the way, the card says that the answer may not have arrived. Rex Rune never
 sends it again by itself, so check the terminal. It says the same when the program still
-asks ten seconds after your answer.
+asks ten seconds after your answer. A program that is working can take longer, so the card
+waits until it stops.
 
 A program asks with OSC 7501 status records of its pane. Choose any `<id>` that isn't
 empty.

@@ -113,6 +113,22 @@ fn an_answer_its_program_never_took_is_left_to_the_terminal() {
     assert_eq!(flow.choose(1, now + ANSWERED + GUARD), None);
 }
 
+/// It takes the answer after the step it is at, which can be a build of some minutes.
+#[test]
+fn an_answer_waits_as_long_as_its_program_works() {
+    let start = Instant::now();
+    let mut open = world(&[asked(0, "a", 1)]);
+    open.working = vec![open.open[0].place.clone()];
+    let mut flow = Flow::default();
+    flow.open(&open, |_| true, start);
+    let send = flow.choose(1, start + GUARD).unwrap();
+    flow.landed(send.id, Sent::Yes, &open, start + GUARD);
+    assert!(!flow.open(&open, |_| true, start + ANSWERED * 30));
+    open.working.clear();
+    assert!(flow.open(&open, |_| true, start + ANSWERED * 30));
+    assert_eq!(flow.status(), Some(Status::Unsure));
+}
+
 /// A permission dialog in the same pane hides the question until it is settled.
 #[test]
 fn a_question_that_comes_back_still_has_its_answer() {
@@ -199,6 +215,8 @@ enum Event {
     Ask(usize, usize),
     /// The program took an answer, or its pane closed.
     Take(usize),
+    /// The program starts to work, or stops.
+    Work(usize),
     Offline(usize),
     /// Connected again, with nothing of its programs read yet.
     Online(usize),
@@ -229,7 +247,7 @@ impl Rng {
 
     fn event(&mut self) -> Event {
         use Event::*;
-        match self.below(29) {
+        match self.below(31) {
             0..3 => Ask(self.below(PANES), self.below(3)),
             3..5 => Take(self.below(PANES)),
             5 => Offline(self.below(HOSTS)),
@@ -243,6 +261,7 @@ impl Rng {
             19..21 => Choose(1 + self.below(3)),
             21..23 => Submit,
             23..25 => Read(self.below(PANES)),
+            25..27 => Work(self.below(PANES)),
             _ => Land(self.below(2), self.below(4)),
         }
     }
@@ -253,6 +272,7 @@ struct Real {
     now: Instant,
     stamp: u32,
     panes: [Option<Asked>; PANES],
+    working: [bool; PANES],
     /// The panes whose records the app has.
     read: [bool; PANES],
     /// Online, and reading.
@@ -260,6 +280,8 @@ struct Real {
     flying: Vec<Send>,
     /// Answers that arrived, or may have.
     arrived: Vec<Asked>,
+    /// Those that arrived at a program that has worked ever since.
+    queued: Vec<Asked>,
 }
 
 impl Real {
@@ -268,9 +290,12 @@ impl Real {
             let picked = self.hosts.iter().enumerate().filter(move |(_, h)| pick(h));
             picked.map(|(i, _)| HostId(i as u64)).collect()
         };
-        let read = self.panes.iter().zip(self.read).filter(|(_, read)| *read);
+        let read = |pane: &usize| self.read[*pane];
+        let open = |pane: usize| self.panes[pane].clone();
+        let working = (0..PANES).filter(read).filter(|pane| self.working[*pane]);
         World {
-            open: read.filter_map(|(pane, _)| pane.clone()).collect(),
+            open: (0..PANES).filter(read).filter_map(open).collect(),
+            working: working.filter_map(open).map(|a| a.place).collect(),
             offline: hosts(|h| !h.0),
             reading: hosts(|h| h.0 && h.1),
         }
@@ -283,10 +308,12 @@ fn run(seed: u64) {
         now: Instant::now(),
         stamp: 0,
         panes: Default::default(),
+        working: [false; PANES],
         read: [true; PANES],
         hosts: [(true, false); HOSTS],
         flying: Vec::new(),
         arrived: Vec::new(),
+        queued: Vec::new(),
     };
     let mut flow = Flow::default();
     let mut shown: Option<(Asked, Instant)> = None;
@@ -310,6 +337,7 @@ fn run(seed: u64) {
                 real.panes[pane] = Some(asked(pane, ["a", "b", "c"][words], real.stamp));
             }
             Event::Take(pane) => real.panes[pane] = None,
+            Event::Work(pane) => real.working[pane] ^= true,
             Event::Offline(host) => {
                 real.hosts[host] = (false, false);
                 (host..PANES)
@@ -372,6 +400,9 @@ fn run(seed: u64) {
                 if !matches!(outcome, Sent::No(_)) {
                     real.arrived.push(send.asked.clone());
                 }
+                if outcome == Sent::Yes {
+                    real.queued.push(send.asked.clone());
+                }
                 // The card keeps the note of a failure only while it keeps the question.
                 let closed = outcome == Sent::No(Refused::Closed);
                 let noted = !closed && flow.card().is_some_and(|c| c.asked.is(&send.asked));
@@ -402,6 +433,12 @@ fn run(seed: u64) {
             told()
         );
         let asks = |asked: &Asked| world.open.iter().any(|a| a.is(asked));
+        real.queued
+            .retain(|a| asks(a) && world.working.contains(&a.place));
+        if let Some(card) = card {
+            let queued = real.queued.iter().any(|a| a.is(&card.asked));
+            assert!(!queued, "asked again before it was taken, {}", told());
+        }
         // Its host is gone, or came back and has not read this pane yet.
         let silent = |asked: &Asked| {
             let host = asked.place.host;

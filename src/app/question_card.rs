@@ -75,10 +75,20 @@ impl Workspace {
             for row in rows.iter().filter(|row| row.terminal.waiting()) {
                 let tab = &row.terminal;
                 let (asked, _) = self.asked_in(row.host, &tab.session, &tab.window);
+                let working = asked
+                    .iter()
+                    .filter(|a| self.works(row.host, &a.place.block));
+                world.working.extend(working.map(|a| a.place.clone()));
                 world.open.extend(asked);
             }
         }
         world
+    }
+
+    /// Whether a program in this pane works, beside what it asks.
+    pub(super) fn works(&self, host: usize, block: &str) -> bool {
+        let records = self.hosts[host].model.activity.get(block);
+        records.is_some_and(|r| statuses(r).any(|r| r.state == ProgramState::Working))
     }
 
     /// What the panes of a tab ask that the card can answer, the question its row shows first,

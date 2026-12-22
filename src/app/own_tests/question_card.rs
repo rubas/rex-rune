@@ -286,6 +286,20 @@ fn a_pane_shows_no_question_before_its_other_reports_are_read() {
 }
 
 /// With the tabs in the toolbar the sidebar lists sessions, and one says that a tab waits.
+/// Its answer waits in the program's own queue, which the card must not take for a loss.
+#[test]
+fn a_program_that_works_beside_its_question_is_known_to_work() {
+    let (mut rt, _hosts) = asking((1280., 800.));
+    assert!(!rt.state.works(1, "build"));
+    wake(&mut rt, |s| {
+        let records = s.hosts[1].model.activity.get_mut("build").unwrap();
+        records.insert(String::new(), record(ProgramState::Working));
+    });
+    assert!(rt.state.works(1, "build"));
+    open(&mut rt);
+    assert!(has(&rt, CARD), "it still asks");
+}
+
 #[test]
 fn a_press_on_a_session_that_waits_opens_its_question_beside_it() {
     let (mut rt, hosts) = asking((1280., 800.));
