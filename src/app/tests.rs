@@ -191,6 +191,8 @@ mod drag_tests;
 mod focus_rail_tests;
 #[path = "overlay_tests.rs"]
 mod overlay_tests;
+#[path = "own_tests/reading_width.rs"]
+mod reading_width_tests;
 #[path = "voice_note_tests.rs"]
 mod voice_note_tests;
 

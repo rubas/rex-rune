@@ -158,6 +158,8 @@ pub struct Workspace {
     pub slot_drag: Option<super::slots::SlotDrag>,
     pub remote_dispatch: Option<HostId>,
     pub terminals: HashMap<(HostId, String), Term>,
+    /// Panes switched from Max width to their full width.
+    pub full_width_panes: HashSet<(HostId, String)>,
     /// Last non-precise ticked wheel event's `(time, points per tick)`, for recovering whole
     /// notches Rune reclassifies precise after a fractional tick run. Window-scoped because
     /// Rune's wheel precision lock is window-scoped.
@@ -564,6 +566,7 @@ impl Workspace {
             hosts: Vec::new(),
             active,
             terminals: HashMap::new(),
+            full_width_panes: HashSet::new(),
             last_ticked_wheel: None,
             panel: None,
             ports_watch: None,
@@ -1190,6 +1193,7 @@ impl Workspace {
                 }
                 term.set_cursor_style(self.settings.terminal.cursor_style.shape());
                 term.set_local_echo(self.settings.terminal.local_echo);
+                term.max_columns = self.max_columns(&key);
                 term.cache_images(self.images.as_ref());
                 self.terminals.insert(key, term);
             } else if connection.model.lock().expect("terminal model").connected {
@@ -1692,6 +1696,8 @@ impl Workspace {
             return None;
         }
         let cols = (rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
+        // The next pane need not share this one's Full width.
+        let cols = cols.min(self.settings.terminal.max_columns().unwrap_or(cols));
         let rows = (rect[3] / cell.1).floor().clamp(1., 65535.) as u16;
         Some((cols, rows, cell.0.ceil() as u16, cell.1.ceil() as u16))
     }
@@ -3816,6 +3822,10 @@ impl Workspace {
                     json!({"block_id":target.block}),
                 );
                 request(self, "session.zoom_block", json!({"block_id":target.block}));
+            }
+            PaneAction::ToggleFullWidth => {
+                self.toggle_full_width((self.hosts[target.host].id, target.block));
+                tx.instant();
             }
             PaneAction::Rename => {
                 let label = target.label.clone();

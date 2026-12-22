@@ -850,6 +850,11 @@ fn quick_preview_on_screen_tab_prevents_background_rect_fight() {
         t_rect, overlay_rect,
         "background grid must not overwrite overlay Term::rect"
     );
+
+    rt.update(|s, tx| s.close_overlay(tx));
+    settle(&mut rt);
+    let t_rect = rt.state.terminals[&(rt.state.hosts[0].id, "block:front".into())].rect;
+    assert_eq!(t_rect, bg_rect, "the pane takes its own size back");
 }
 
 #[test]

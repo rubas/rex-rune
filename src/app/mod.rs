@@ -106,6 +106,7 @@ mod overlay;
 mod project_context;
 mod project_icons;
 mod projects;
+mod reading_width;
 mod server_usage;
 mod snooze;
 mod terminal_rows;
