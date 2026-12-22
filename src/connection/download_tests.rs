@@ -10,11 +10,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 
-const TICKET: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+pub(super) const TICKET: &str = "AAAAAAAAAAAAAAAAAAAAAA";
 
 /// What the data server plays after the WELCOME.
 #[derive(Clone)]
-enum Step {
+pub(super) enum Step {
     Data(Vec<u8>),
     /// The empty message that ends a stream.
     End,
@@ -31,7 +31,7 @@ enum Step {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Ended {
+pub(super) enum Ended {
     /// The client sent a Close frame with this code.
     ClientClose(Option<u16>),
     /// The client dropped the connection.
@@ -42,7 +42,7 @@ enum Ended {
     Nobody,
 }
 
-async fn serve_data(listener: &TcpListener, steps: Vec<Step>) -> (Vec<u8>, Ended) {
+pub(super) async fn serve_data(listener: &TcpListener, steps: Vec<Step>) -> (Vec<u8>, Ended) {
     let mut ws = accept(listener, crate::upload::PROTOCOL).await;
     let hello = ws.next().await.unwrap().unwrap().into_data().to_vec();
     let mut welcome = vec![0; 32];

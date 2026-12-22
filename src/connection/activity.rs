@@ -89,6 +89,8 @@ pub struct StatusRecord {
     /// The pid of the terminal's foreground process when the report arrived, when the server
     /// could tell: the program the record speaks for.
     pub owner: Option<u64>,
+    /// When the server took the report, in its own words: tells a report from an equal one.
+    pub stamp: Option<String>,
 }
 
 impl StatusRecord {
@@ -127,6 +129,7 @@ impl StatusRecord {
                 .as_str()
                 .and_then(|s| time::Age::read_back(s, now, wall)),
             owner: value["owner"]["pid"].as_u64(),
+            stamp: text("updated_at"),
         }
     }
 
