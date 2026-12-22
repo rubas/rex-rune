@@ -3,6 +3,10 @@
 use super::*;
 #[path = "project_tests.rs"]
 mod project_tests;
+#[path = "server_usage_tests.rs"]
+mod server_usage_tests;
+#[path = "snooze_tests.rs"]
+mod snooze_tests;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
 use crate::app::terminal_list::Row;
@@ -219,6 +223,141 @@ fn running_omits_the_program_spinner_but_preserves_personal_labels_and_other_sta
     report(&mut ws, 0, block, title(label));
     ws.hosts[0].model.views.get_mut("s").unwrap().windows[0].label = Some(label.into());
     assert_eq!(row(&ws), label);
+}
+
+#[test]
+fn a_named_tab_shows_only_the_current_programs_topic() {
+    let (mut ws, _rx, now) = by_state();
+    let block = "other-1-0";
+    let topic = |ws: &Workspace| {
+        find(&ws.terminals(1, now), "other", 1)
+            .description()
+            .map(str::to_owned)
+    };
+    report(&mut ws, 1, block, process("fish", "/home/me/Work/editor"));
+    report(&mut ws, 1, block, title("~/W/editor"));
+    assert_eq!(topic(&ws), None);
+    report(&mut ws, 1, block, process("codex", "/home/me/Work/editor"));
+    report(&mut ws, 1, block, fact("model", "default", 7));
+    for placeholder in ["me@host:~/Work", "default", "⠋ Build | editor"] {
+        report(&mut ws, 1, block, title(placeholder));
+        assert_eq!(topic(&ws), None);
+    }
+    report(&mut ws, 1, block, title("Files | Recent"));
+    assert_eq!(topic(&ws).as_deref(), Some("Files | Recent"));
+    report(&mut ws, 1, block, fact("repo", "tools/editor", 7));
+    report(&mut ws, 1, block, title("⠦ Fix tab width | editor"));
+    assert_eq!(topic(&ws).as_deref(), Some("Fix tab width"));
+    assert_eq!(ws.terminal_entries("Fix tab width")[0].label, "Build");
+
+    let target = ws.tab_target(1, "other", &window_id("other", 1)).unwrap();
+    ws.set_tab_muted(&target, true);
+    assert_eq!(topic(&ws), None);
+    ws.set_tab_muted(&target, false);
+    report(&mut ws, 1, block, fact("title", "Edit files", 7));
+    ws.set_tab_muted(&target, true);
+    assert_eq!(topic(&ws).as_deref(), Some("Edit files"));
+    ws.set_tab_muted(&target, false);
+    report(&mut ws, 1, block, process_as(8, "sh", "/home/me"));
+    assert_eq!(topic(&ws), None);
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+#[test]
+fn descriptions_use_only_the_lines_they_need() {
+    let (mut ws, _rx, now) = by_state();
+    report(&mut ws, 1, "other-1-0", title("⠦ Fix tab width | editor"));
+    report(&mut ws, 1, "other-1-0", fact("repo", "editor", 7));
+    let short = window_id("other", 1);
+    let long = window_id("third", 0);
+    record(
+        &mut ws,
+        0,
+        "third-0-0",
+        (
+            ProgramState::Blocked,
+            "Check the changes to the file and confirm the publication for tomorrow.",
+        ),
+        now,
+        20,
+    );
+    report(&mut ws, 0, "third-0-0", title("A lower priority title"));
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
+    let rows = [
+        (1, "other", short, "Fix tab width"),
+        (0, "third", long, "Check the changes"),
+    ]
+    .map(|(h, session, w, expected)| {
+        let key = format!("terminal-topic:{h}:{w}");
+        let text = element_text(&rt, &key);
+        assert!(text[0].starts_with(expected), "{text:?}");
+        let card = rect(&format!("terminal:{h}:{session}:{w}"));
+        let title = rect(&format!("terminal-name:{h}:{w}"));
+        let icon = rect(&format!("terminal-project:{h}:{w}"));
+        let topic = rect(&key);
+        assert!(icon[0] + icon[2] < title[0]);
+        assert_eq!(title[0], topic[0]);
+        assert!((icon[1] + icon[3] / 2. - title[1] - title[3] / 2.).abs() < 0.5);
+        assert!(topic[1] + topic[3] <= card[1] + card[3]);
+        card[3]
+    });
+    assert_eq!(rows, [48., 60.]);
+}
+
+#[test]
+fn a_shared_work_folder_keeps_task_initials_and_saved_icons_distinct() {
+    let (mut ws, _rx, now) = by_state();
+    let message = "✅ Tickets and hotel details are saved.";
+    for (i, label) in ["Home: lighting", "Personal: travel"]
+        .into_iter()
+        .enumerate()
+    {
+        let block = panes("other", i).pop().unwrap();
+        ws.hosts[1].model.views.get_mut("other").unwrap().windows[i].label = Some(label.into());
+        report(&mut ws, 1, &block, process("codex", "/home/me/Work"));
+        record(&mut ws, 1, &block, (ProgramState::Done, message), now, 10);
+    }
+    let mut rt = runtime_at(ws, (1024., 1000.));
+    settle(&mut rt);
+    let key = |i| format!("terminal-project:1:{}", window_id("other", i));
+    let detail = format!("terminal-topic:1:{}", window_id("other", 1));
+    assert_eq!(element_text(&rt, &key(0)), ["H"]);
+    assert_eq!(element_text(&rt, &key(1)), ["P"]);
+    assert_eq!(
+        element_text(&rt, &detail),
+        ["Tickets and hotel details are saved."]
+    );
+    assert_eq!(
+        find(&rt.state.terminals(1, now), "other", 1).description(),
+        Some(message)
+    );
+    click(&mut rt, &key(1));
+    settle(&mut rt);
+    assert!(element_text(&rt, "dialog").contains(&"Personal".into()));
+    click(&mut rt, "hue:Violet");
+    click(&mut rt, "icon-save");
+    settle(&mut rt);
+    assert_eq!(element_text(&rt, &key(1)), ["P"]);
+    click(&mut rt, &key(1));
+    settle(&mut rt);
+    click(&mut rt, "shape:layers");
+    click(&mut rt, "icon-save");
+    settle(&mut rt);
+    assert_eq!(element_text(&rt, &key(0)), ["H"]);
+    assert!(element_text(&rt, &key(1)).is_empty());
+    click(&mut rt, "terminal-section-header:ready");
+    settle(&mut rt);
+    assert!(!has(&rt, &detail));
+    assert_eq!(element_text(&rt, &key(0)), ["H"]);
+    assert!(has(&rt, &key(1)));
+
+    // A repository named after the group has separate artwork.
+    rt.update(|s, _| report(s, 1, "other-1-0", fact("repo", "personal", 7)));
+    settle(&mut rt);
+    assert_eq!(element_text(&rt, &key(1)), ["P"]);
+    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]
@@ -512,6 +651,7 @@ fn check(ws: &Workspace, run: usize) {
                         && (t.state == State::Working || t.running || held)
                 }
                 Section::Ready => matches!(t.state, State::Done { .. } | State::Idle) && !held,
+                Section::Snoozed => false, // No snoozes in this run.
             };
             assert!(placed, "run {run}: {t:?} held {held}");
         }
@@ -791,7 +931,7 @@ fn the_grid_groups_by_attention_and_keeps_the_selected_tab_visible() {
     assert_eq!(saved["running_folded"], true);
     click(&mut rt, "terminal-section-header:ready");
     settle(&mut rt);
-    assert_eq!(keys(&rt, "terminal:").len(), 3);
+    assert_eq!(keys(&rt, "terminal:").len(), 11);
     assert!(has(&rt, &format!("terminal:0:s:{}", window_id("s", 0))));
     click(&mut rt, "terminal-section-header:ready");
     settle(&mut rt);
@@ -927,6 +1067,7 @@ fn a_chevron_folds_helpers_in_every_section() {
     assert!(keys(&rt, "terminal-repo:").is_empty());
     assert!(!has(&rt, &format!("terminal:1:s:{}", window_id("s", 1))));
     assert_eq!(text(&rt, "name", "other", 1), ["Build"]);
+    // Showing a topic never moves a title sideways.
     assert_eq!(left(&rt, "other", 1), left(&rt, "s", 0));
     assert!(
         top(&rt, "other", 1) < top(&rt, "third", 0)
@@ -1057,7 +1198,7 @@ fn still(rt: &mut Runtime<Workspace>, header: &str, above: Option<&str>) {
 
 #[test]
 fn questions_pin_only_when_the_rest_can_scroll() {
-    for (height, pinned) in [(344., true), (160., false)] {
+    for (height, pinned) in [(440., true), (160., false)] {
         let (ws, _rx, _base) = by_state();
         let mut rt = runtime_at(ws, (1024., height));
         settle(&mut rt);
@@ -1080,7 +1221,7 @@ fn questions_pin_only_when_the_rest_can_scroll() {
 fn a_press_on_a_part_that_stays_put_never_reaches_a_row_under_it() {
     let (ws, rx, _base) = by_state();
     // Short enough for the list to scroll a row under what waits.
-    let mut rt = runtime_at(ws, (1024., 344.));
+    let mut rt = runtime_at(ws, (1024., 440.));
     settle(&mut rt);
     let card = super::pane_verb_tests::rect(&rt, "terminal-section:needs-you");
     let slot = super::pane_verb_tests::rect(&rt, "terminal-slot:needs-you");
@@ -1233,10 +1374,10 @@ fn selecting_a_row_moves_no_row() {
     assert_eq!(rows.len(), 12, "{rows:?}");
     let mut queues = vec![std::collections::VecDeque::new(); 2];
     for row in &rows {
-        // A press on the row's edge, clear of the window resize handle, then the host's answer.
+        // Press the row clear of the icon editor and wait for the host's answer.
         let r = super::pane_verb_tests::rect(&rt, row);
-        rt.pointer_down(r[0] + 10., r[1] + r[3] / 2.);
-        rt.pointer_up(r[0] + 10., r[1] + r[3] / 2.);
+        rt.pointer_down(r[0] + r[2] / 2., r[1] + r[3] / 2.);
+        rt.pointer_up(r[0] + r[2] / 2., r[1] + r[3] / 2.);
         for _ in 0..30 {
             rt.frame(1. / 60.);
             for (h, arrived) in take_requests(&rx, &mut queues) {
@@ -1335,8 +1476,8 @@ fn lift(
 
 /// A hovered row the person presses keeps its lift: while its host is asked the terminal on
 /// screen stays the one lit and the row keeps the hovered fill, and when the host answers the
-/// fill rises to the fill of the row on screen without dropping on any frame, while a quiet
-/// row's title stays in the ink the pointer lifted it to. With the pointer leaving the frame
+/// fill rises to the fill of the row on screen without dropping on any frame, while the
+/// running title keeps its normal ink. With the pointer leaving the frame
 /// after the answer, its fill never drops below the hovered one. Leaving the screen under the
 /// pointer it keeps the hovered fill and ink, and away from the pointer it eases back to rest.
 /// On a dark palette and on a light one.
@@ -1361,7 +1502,7 @@ fn a_hovered_row_comes_on_screen_and_leaves_it_without_a_dip() {
         settle(&mut rt);
         let l = list_inks();
         let mut painted = Painted::new(&mut rt);
-        // Running's quiet row: its title muted at rest, in ink hovered or on screen.
+        // Running titles keep their ink even when the pointer leaves.
         let window = window_id("third", 1);
         let keys = (
             &*format!("terminal:0:third:{window}"),
@@ -1369,12 +1510,9 @@ fn a_hovered_row_comes_on_screen_and_leaves_it_without_a_dip() {
         );
         let r = super::pane_verb_tests::rect(&rt, keys.0);
         let (x, y) = (r[0] + 10., r[1] + r[3] / 2.);
-        let [ink, muted] = [l.ink, l.muted].map(|c| {
-            let c = rgb(c);
-            [c.r, c.g, c.b]
-        });
+        let c = rgb(l.ink);
+        let ink = [c.r, c.g, c.b];
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-3);
-        let off = |a: [f32; 3]| a.iter().zip(muted).map(|(a, b)| (a - b).abs()).sum::<f32>();
         let press = |rt: &mut Runtime<Workspace>| {
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
@@ -1436,10 +1574,9 @@ fn a_hovered_row_comes_on_screen_and_leaves_it_without_a_dip() {
         });
         for w in left.windows(2) {
             assert!(w[1].0 <= w[0].0 + 1e-4, "{left:?}");
-            assert!(off(w[1].1) <= off(w[0].1) + 1e-4, "{left:?}");
         }
         assert!(left.last().unwrap().0 < 1e-3);
-        assert!(near(left.last().unwrap().1, muted));
+        assert!(left.iter().all(|t| near(t.1, ink)), "dark={dark}");
     }
     theme::set_palette(MIDNIGHT.clone());
 }
@@ -1493,8 +1630,8 @@ fn going_to_another_host_never_shows_the_tab_it_showed_last() {
     };
     let press = |rt: &mut Runtime<Workspace>, key: &str| {
         let r = rect(rt, key);
-        rt.pointer_down(r[0] + 10., r[1] + r[3] / 2.);
-        rt.pointer_up(r[0] + 10., r[1] + r[3] / 2.);
+        rt.pointer_down(r[0] + r[2] / 2., r[1] + r[3] / 2.);
+        rt.pointer_up(r[0] + r[2] / 2., r[1] + r[3] / 2.);
     };
     for end in ["times out", "is refused", "answers", "answers the second"] {
         let (ws, rx) = delegate_shown_last();
@@ -1588,7 +1725,7 @@ fn a_workspace_lights_its_slots_tabs_while_a_navigation_is_on_its_way() {
 }
 
 #[test]
-fn long_titles_keep_the_machine_column_and_result_dot_centered() {
+fn long_titles_keep_project_marks_aligned_and_result_dots_centered() {
     let (mut ws, _rx, _base) = by_state();
     ws.settings.hosts[1].label = "build-server".into();
     let window = window_id("other", 1);
@@ -1601,13 +1738,13 @@ fn long_titles_keep_the_machine_column_and_result_dot_centered() {
     let rect = |key: &str| super::pane_verb_tests::rect(&rt, key);
     let mark = rect(&format!("terminal-fresh:1:{window}"));
     let name = rect(&format!("terminal-name:1:{window}"));
-    let host = rect(&format!("terminal-machine:1:{window}"));
-    let short = rect(&format!("terminal-machine:0:{}", window_id("s", 0)));
+    let host = rect(&format!("terminal-project:1:{window}"));
+    let short = rect(&format!("terminal-project:0:{}", window_id("s", 0)));
     assert_eq!(
         host[2], short[2],
         "host names must not take space from titles"
     );
-    assert!(host[2] <= 20.);
+    assert_eq!(host[2], 18.);
     let key = format!("terminal:1:other:{window}");
     let tab = rt
         .elements()
@@ -1617,10 +1754,10 @@ fn long_titles_keep_the_machine_column_and_result_dot_centered() {
     assert!(tab.label.unwrap().contains("build-server"));
     assert!((mark[1] + mark[3] * 0.5 - name[1] - name[3] * 0.5).abs() < 0.5);
     assert!(
-        name[0] + name[2] <= mark[0] && mark[0] + mark[2] <= host[0],
+        name[0] + name[2] <= mark[0] && mark[0] + mark[2] <= rect(&key)[0] + rect(&key)[2],
         "{name:?} {mark:?} {host:?}"
     );
-    for key in keys(&rt, "terminal-machine:") {
+    for key in keys(&rt, "terminal-project:") {
         let r = rect(&key);
         assert_eq!(r[0] + r[2], host[0] + host[2]);
     }
@@ -1634,6 +1771,10 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
     assert!(keys(&rt, "terminal-jump:").is_empty());
     let first = format!("terminal-name:0:{}", window_id("other", 0));
     let at = super::pane_verb_tests::rect(&rt, &first);
+    let icon = super::pane_verb_tests::rect(
+        &rt,
+        &format!("terminal-project:0:{}", window_id("other", 0)),
+    );
     rt.update(|s, _| s.show_terminal_keys = true);
     settle(&mut rt);
     assert_eq!(at, super::pane_verb_tests::rect(&rt, &first));
@@ -1675,11 +1816,16 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
             ("9", w(0, "s", 1)),
         ]
     );
-    let header = super::pane_verb_tests::rect(&rt, "terminal-section-header:ready");
     for (rect, _, id) in &jumps {
-        assert_eq!(rect[0] + rect[2], header[0] + header[2] - 15., "{id}");
-        let name = super::pane_verb_tests::rect(&rt, &format!("terminal-name:{id}"));
-        assert!((rect[1] + rect[3] / 2. - name[1] - name[3] / 2.).abs() < 0.5);
+        assert!(
+            (rect[0] + rect[2] / 2. - icon[0] - icon[2] / 2.).abs() < 0.5,
+            "{id}"
+        );
+        let label = super::pane_verb_tests::rect(&rt, &format!("terminal-name:{id}"));
+        assert!(
+            (rect[1] + rect[3] / 2. - label[1] - label[3] / 2.).abs() < 1.,
+            "{id}: {rect:?} {label:?}"
+        );
     }
     // Ctrl 3 goes to Ready's first row, on host 1.
     rx[1].try_iter().count();
@@ -1695,15 +1841,15 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
         |c| matches!(c, HostCommand::Navigate { session, window, .. }
         if session == "other" && window == Some(window_id("other", 1)))
     ));
-    // After Ready folds, Running moves up.
+    // Compact tasks keep their jump numbers.
     click(&mut rt, "terminal-section-header:ready");
     settle(&mut rt);
     let ids: Vec<String> = numbers(&rt).into_iter().map(|j| j.2).collect();
-    assert_eq!(ids, [w(0, "other", 0), w(0, "third", 0), w(0, "third", 1),]);
+    assert_eq!(ids, jumps.iter().map(|j| j.2.clone()).collect::<Vec<_>>());
     // Past the last number, nothing happens.
     rx[0].try_iter().count();
     rt.update(|s, tx| {
-        crate::app::actions::run(s, "client.terminal.goto", &json!({"index": 7}), tx);
+        crate::app::actions::run(s, "client.terminal.goto", &json!({"index": 10}), tx);
     });
     assert!(
         !rx[0]
@@ -1935,12 +2081,134 @@ fn ctrl_k_finds_the_terminals_of_the_list_by_state() {
     settle(&mut rt);
     assert_eq!(element_text(&rt, "session-search")[0], "Find a session");
     assert!(has(&rt, "sidebar-host-filter") && !has(&rt, "terminal-search"));
-    rt.key(ctrl_k);
+    rt.key(ctrl_k.clone());
     settle(&mut rt);
     assert!(open(&rt, false));
     assert_eq!(switch_row(&rt.state), "Switch session…");
     assert_eq!(rt.state.switch_session_help(), "Switch session · Ctrl K");
+
+    rt.update(|s, tx| {
+        s.close_panel(tx);
+        s.settings.interface.sidebar_mode = rex_rune::settings::interface::SidebarMode::Focus;
+    });
+    settle(&mut rt);
+    rt.key(ctrl_k);
+    settle(&mut rt);
+    assert!(open(&rt, true));
+    assert_eq!(switch_row(&rt.state), "Find a terminal…");
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn terminal_jump_prefers_a_name_to_a_more_urgent_hit_in_another_section() {
+    let (mut ws, _rx, _) = by_state();
+    ws.hosts[0].model.views.get_mut("third").unwrap().windows[0].label = Some("Builder".into());
+    ws.find_terminals();
+    for (query, expected) in [("buILd", "Build"), ("builde", "Builder")] {
+        ws.panel.as_mut().unwrap().inputs[0].text = query.into();
+        ws.query_changed();
+        let rows = ws.entries();
+        assert_eq!(rows[ws.highlighted_row(&rows).unwrap()].label, expected);
+    }
+}
+
+#[test]
+fn terminal_jump_returns_to_the_last_other_tab_across_hosts() {
+    let (mut ws, _rx, _) = by_state();
+    ws.observe_navigation();
+    ws.active = 1;
+    ws.hosts[1].model.selected = Some("s".into());
+    ws.observe_navigation();
+    ws.switch_or_find();
+    let chosen = |ws: &Workspace| {
+        let rows = ws.entries();
+        let index = ws.highlighted_row(&rows).unwrap();
+        let Intent::ActivityTab(tab) = &rows[index].action else {
+            panic!()
+        };
+        (tab.host, tab.window.clone())
+    };
+    assert_eq!(chosen(&ws), (ws.hosts[0].id, Some(window_id("s", 0))));
+    ws.hosts[0].model.connected = false;
+    ws.find_terminals();
+    assert_eq!(chosen(&ws), (ws.hosts[1].id, Some(window_id("s", 0))));
+}
+
+#[test]
+fn terminal_jump_never_retargets_a_held_key_or_types_during_the_jump() {
+    use crate::app::input;
+    use rex_rune::connection::Command;
+    // The worker may acknowledge or reject a jump before a press, while the
+    // key is down or after release. A stale reply never unlocks the old tab.
+    for success in [false, true] {
+        for down in 0..=2 {
+            for up in down..=2 {
+                let (mut ws, _rx, _) = by_state();
+                let (sender, sent) = flume::unbounded();
+                for block in ["s-0-0", "s-1-0"] {
+                    live_terminal(&mut ws, block, &sender);
+                }
+                let mut tx = rune::Tx::default();
+                let key = KeyEvent {
+                    key: Key::Text("x".into()),
+                    mods: Mods::default(),
+                };
+                let mut held = None;
+                for phase in 0..=2 {
+                    if phase == 1 {
+                        ws.select_window(0, "s".into(), window_id("s", 1), &mut tx);
+                        let id = ws.navigation.pending.as_ref().unwrap().id;
+                        ws.hosts[0].model.navigation_result = Some((id + 1, true));
+                        ws.observe_navigation();
+                    } else if phase == 2 {
+                        let id = ws.navigation.pending.as_ref().unwrap().id;
+                        let model = &mut ws.hosts[0].model;
+                        if success {
+                            model.views.get_mut("s").unwrap().active_window_id =
+                                Some(window_id("s", 1));
+                        }
+                        model.navigation_result = Some((id, success));
+                        ws.observe_navigation();
+                    }
+                    let target = match phase {
+                        1 => None,
+                        2 if success => Some("s-1-0"),
+                        _ => Some("s-0-0"),
+                    };
+                    let mut expected = Vec::new();
+                    if down == phase {
+                        input::on_key(&mut ws, &key, &mut tx);
+                        held = target;
+                        expected.extend(held.map(|b| (b, "press")));
+                    }
+                    input::on_ime(&mut ws, &rune::Ime::Commit("ü".into()), &mut tx);
+                    expected.extend(target.map(|b| (b, "paste")));
+                    if up == phase {
+                        input::on_key_up(&mut ws, &key, &mut tx);
+                        expected.extend(held.map(|b| (b, "release")));
+                    }
+                    let commands = sent.try_iter().collect::<Vec<_>>();
+                    let actual = commands
+                        .iter()
+                        .filter_map(|c| match c {
+                            HostCommand::Terminal {
+                                block,
+                                command: Command::Key(key),
+                                ..
+                            } => Some((block.as_str(), key["action"].as_str().unwrap())),
+                            HostCommand::Terminal {
+                                block,
+                                command: Command::Paste(_),
+                                ..
+                            } => Some((block.as_str(), "paste")),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(actual, expected, "{success} {down} {up} {phase}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -2049,12 +2317,11 @@ fn server_icons_stay_centred_below_the_scrolling_rows() {
     assert!(y + h <= footer[1]);
 }
 
-fn entry_labels(ws: &Workspace, host: usize, session: &str, window: &str) -> Vec<(String, bool)> {
-    let target = ws.tab_target(host, session, window).unwrap();
-    ws.tab_entries(&target)
+fn background_command(ws: &Workspace) -> Option<(String, bool)> {
+    ws.commands()
         .into_iter()
-        .map(|e| (e.label.to_string(), e.enabled))
-        .collect()
+        .find(|cmd| cmd.id == "tab.background")
+        .map(|c| (c.entry.label, c.entry.enabled))
 }
 
 fn transfers(rx: &flume::Receiver<HostCommand>) -> Vec<HostCommand> {
@@ -2069,18 +2336,17 @@ fn transfers(rx: &flume::Receiver<HostCommand>) -> Vec<HostCommand> {
 }
 
 #[test]
-fn a_tab_moves_to_background_and_back_by_its_menu() {
+fn a_tab_moves_to_background_and_back_through_commands() {
     let (mut ws, rx, _base) = with_background();
     for machine in &mut ws.hosts {
         machine.model.protocol.api_revision = Some(22);
         machine.model.connection_epoch = 7;
     }
     let mut tx = rune::Tx::default();
-    // Beside the moves within its session.
-    let labels = entry_labels(&ws, 0, "s", &window_id("s", 1));
-    let place = labels.iter().position(|(l, _)| l == "Move to Background");
-    assert_eq!(place, Some(4), "{labels:?}");
-    assert!(labels[4].1);
+    assert_eq!(
+        background_command(&ws),
+        Some(("Move to Background".into(), true))
+    );
     // From a host with a background session and from one without: its worker finds the
     // session, or makes one (`layout_drop_tests.rs`).
     for (h, rx) in rx.iter().enumerate() {
@@ -2105,9 +2371,8 @@ fn a_tab_moves_to_background_and_back_by_its_menu() {
     }
     // In Background, Move back takes it to the session last in front on its host, else to
     // the host's first other session.
-    let labels = entry_labels(&ws, 0, "third", &window_id("third", 1));
-    assert!(labels.contains(&("Move back".into(), true)), "{labels:?}");
-    assert!(!labels.iter().any(|(l, _)| l == "Move to Background"));
+    ws.hosts[0].model.selected = Some("third".into());
+    assert_eq!(background_command(&ws), Some(("Move back".into(), true)));
     let back = |ws: &mut Workspace, tx: &mut rune::Tx| {
         let target = ws.tab_target(0, "third", &window_id("third", 1)).unwrap();
         ws.tab_action(target, TabAction::MoveBack, tx);
@@ -2133,18 +2398,15 @@ fn a_tab_moves_to_background_and_back_by_its_menu() {
     );
     // Below the transfer's API revision, both wait.
     ws.hosts[0].model.protocol.api_revision = Some(21);
-    let labels = entry_labels(&ws, 0, "s", &window_id("s", 1));
-    assert!(labels.contains(&("Move to Background".into(), false)));
-    // Top and Sidebar keep their menus.
+    assert_eq!(background_command(&ws), Some(("Move back".into(), false)));
+    ws.hosts[0].model.selected = Some("s".into());
+    assert_eq!(
+        background_command(&ws),
+        Some(("Move to Background".into(), false))
+    );
     for position in [TabPosition::Sidebar, TabPosition::Top] {
         ws.set_tab_position(position);
-        let labels = entry_labels(&ws, 0, "third", &window_id("third", 1));
-        assert!(
-            !labels
-                .iter()
-                .any(|(l, _)| l == "Move back" || l == "Move to Background"),
-            "{position:?}: {labels:?}"
-        );
+        assert_eq!(background_command(&ws), None, "{position:?}");
     }
     std::fs::remove_file(&ws.settings_path).ok();
 }
@@ -2255,6 +2517,327 @@ fn drawn_terminals() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     ws.unseen_done
         .insert((ws.hosts[1].id, window_id("other", 1)));
     (ws, rx)
+}
+
+#[test]
+fn task_sidebar_draw() {
+    let Some(mut camera) = super::pane_verb_tests::Camera::new() else {
+        return;
+    };
+    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let (mut ws, _rx) = drawn_terminals();
+    for (host, session, index) in [(0, "s", 0), (1, "s", 1), (1, "third", 0)] {
+        let target = ws
+            .tab_target(host, session, &window_id(session, index))
+            .unwrap();
+        ws.toggle_pin_in_rail(&target);
+    }
+    let size = (1024., 900.);
+    ws.viewport = [size.0, size.1];
+    let mut rt = Runtime::with_text(
+        ws,
+        crate::app::view,
+        size,
+        Env::new(true, 2.),
+        rune::text::TextSystem::new(fonts.files, fonts.families),
+    );
+    settle(&mut rt);
+    camera.snap(&mut rt, "tasks");
+    for section in ["ready", "needs-you"] {
+        click(&mut rt, &format!("terminal-section-header:{section}"));
+        settle(&mut rt);
+    }
+    rt.pointer_move(600., 400.);
+    settle(&mut rt);
+    camera.snap(&mut rt, "tasks-compact");
+    rt.update(|s, _| {
+        s.settings.hosts[0].icon = Some("laptop".into());
+        s.settings.hosts[1].icon = Some("server".into());
+        s.settings.ready_folded = false;
+        s.settings.needs_you_folded = false;
+        let now = Instant::now();
+        record(
+            s,
+            0,
+            "third-0-0",
+            (
+                ProgramState::Blocked,
+                "The schema is ready. Run the migration on staging?",
+            ),
+            now,
+            300,
+        );
+        record(
+            s,
+            0,
+            "other-0-1",
+            (
+                ProgramState::Error,
+                "Two import tests failed after the parser change.",
+            ),
+            now,
+            60,
+        );
+        record(
+            s,
+            1,
+            "other-1-0",
+            (
+                ProgramState::Done,
+                "Rebuilt the index and checked the search results.",
+            ),
+            now,
+            300,
+        );
+        record(
+            s,
+            0,
+            "third-1-0",
+            (
+                ProgramState::Working,
+                "Checking the parser against archived logs.",
+            ),
+            now,
+            600,
+        );
+        let m = &mut s.hosts[0].model;
+        m.selected = Some("other".into());
+        m.settle_tabs();
+        s.relist();
+    });
+    settle(&mut rt);
+    camera.snap(&mut rt, "tasks-detail");
+    scroll_list(&mut rt, -10000.);
+    camera.snap(&mut rt, "tasks-back");
+    rt.update(|s, _| {
+        s.hosts[1].model.connected = false;
+    });
+    settle(&mut rt);
+    camera.snap(&mut rt, "tasks-offline");
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn task_pin_follows_waiting_order() {
+    let (mut ws, _rx, mut tx) = two_waiting();
+    let target = ws.tab_target(0, "third", &window_id("third", 0)).unwrap();
+    ws.toggle_pin_in_rail(&target);
+    ws.next_waiting(&mut tx);
+    assert_eq!(
+        heading_to(&ws),
+        Some((ws.hosts[0].id, window_id("third", 0)))
+    );
+    std::fs::remove_file(&ws.settings_path).ok();
+}
+
+#[test]
+fn task_pin_only_advertises_a_working_shortcut() {
+    let (ws, _rx) = drawn_terminals();
+    let mut menu = ws.tab_entries(&ws.active_tab().unwrap());
+    ws.shortcut_details(&mut menu);
+    let pin = menu
+        .iter()
+        .find(|e| matches!(e.action, Intent::Window(_, TabAction::Pin)))
+        .unwrap();
+    assert!(pin.keys.is_empty());
+}
+
+#[test]
+fn a_task_pin_can_still_be_removed_while_offline() {
+    let (mut ws, _rx) = drawn_terminals();
+    let target = ws.tab_target(1, "other", &window_id("other", 1)).unwrap();
+    ws.toggle_pin_in_rail(&target);
+    let model = &mut ws.hosts[1].model;
+    model.connected = false;
+    model.views.clear();
+    model.sessions.clear();
+    ws.sync_tabs(1, &mut rune::Tx::default());
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    assert!(has(&rt, "terminal-section-header:pinned"));
+    let label = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("unpin-missing:0"))
+        .unwrap()
+        .label
+        .unwrap();
+    let pin = &rt.state.settings.pinned_tabs[0];
+    assert!(label.contains(&pin.label) && label.contains("Offline"));
+    click(&mut rt, "unpin-missing:0");
+    settle(&mut rt);
+    assert!(rt.state.settings.pinned_tabs.is_empty());
+    assert!(!has(&rt, "terminal-section-header:pinned"));
+}
+
+#[test]
+fn closing_a_session_or_tab_clears_only_its_pins_and_saves_the_change() {
+    let (mut ws, _rx) = drawn_terminals();
+    let window = window_id("other", 1);
+    for host in [0, 1] {
+        ws.toggle_pin_in_rail(&ws.tab_target(host, "other", &window).unwrap());
+    }
+    let keep = ws.settings.pinned_tabs[0].clone();
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    assert!(has(&rt, "terminal-section-header:pinned"));
+    rt.update(|s, tx| {
+        let mut model = s.hosts[1].model.clone();
+        model.sessions.retain(|s| s.session_id != "other");
+        model.views.remove("other");
+        *s.hosts[1].connection.model.lock().unwrap() = model;
+        s.sync(1, tx);
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.settings.pinned_tabs, [keep]);
+    assert!(!has(&rt, "unpin-missing:1"));
+    rt.update(|s, tx| {
+        let mut model = s.hosts[0].model.clone();
+        close_window(&mut model, "other", &window);
+        *s.hosts[0].connection.model.lock().unwrap() = model;
+        s.sync(0, tx);
+    });
+    settle(&mut rt);
+    assert!(!has(&rt, "terminal-section-header:pinned"));
+    assert!(rt.state.settings.pinned_tabs.is_empty());
+    let saved = rex_rune::settings::Settings::load(&rt.state.settings_path).unwrap();
+    assert!(saved.pinned_tabs.is_empty());
+}
+
+#[test]
+fn a_pin_survives_reloading_a_transferred_tab_in_either_layout_order() {
+    for later in ["s", "other"] {
+        let (mut ws, _rx) = drawn_terminals();
+        let window = window_id("s", 1);
+        ws.toggle_pin_in_rail(&ws.tab_target(0, "s", &window).unwrap());
+        let views = &mut ws.hosts[0].model.views;
+        let moved = views.get_mut("s").unwrap().windows.pop().unwrap();
+        views.get_mut("other").unwrap().windows.push(moved);
+        let pending = views.remove(later).unwrap();
+        let mut tx = rune::Tx::default();
+        ws.sync_tabs(0, &mut tx);
+        assert_eq!(ws.settings.pinned_tabs.len(), 1);
+        ws.hosts[0].model.views.insert(later.into(), pending);
+        ws.sync_tabs(0, &mut tx);
+        assert_eq!(ws.pin_index(0, "other", &window), Some(0));
+    }
+}
+
+#[test]
+fn a_returning_pin_keeps_its_place_after_a_move_or_undo_until_the_next_edit() {
+    for edit in [false, true] {
+        let (mut ws, _rx) = drawn_terminals();
+        let mut tx = rune::Tx::default();
+        let window = window_id("s", 1);
+        for host in [0, 1] {
+            ws.toggle_pin_in_rail(&ws.tab_target(host, "s", &window).unwrap());
+        }
+        let original = ws.settings.pinned_tabs.clone();
+        // Another client moved the tab. Even with both layouts loaded, the
+        // destination can still show the version from before the transfer.
+        let mut returning = Vec::new();
+        for (host, to) in [(0, "other"), (1, "s")] {
+            let views = &mut ws.hosts[host].model.views;
+            let tab = views.get_mut("s").unwrap().windows.pop().unwrap();
+            returning.push((host, to, tab));
+            ws.sync_tabs(host, &mut tx);
+            assert_eq!(ws.settings.pinned_tabs, original[host + 1..]);
+        }
+        if edit {
+            ws.toggle_pin_in_rail(&ws.tab_target(0, "s", &window_id("s", 0)).unwrap());
+        }
+        let expected = if edit {
+            ws.settings.pinned_tabs.clone()
+        } else {
+            original
+        };
+        for (host, to, tab) in returning {
+            let views = &mut ws.hosts[host].model.views;
+            views.get_mut(to).unwrap().windows.push(tab);
+            ws.sync_tabs(host, &mut tx);
+        }
+        assert_eq!(ws.settings.pinned_tabs, expected);
+        let saved = rex_rune::settings::Settings::load(&ws.settings_path).unwrap();
+        assert_eq!(saved.pinned_tabs, expected);
+    }
+}
+
+#[test]
+fn pin_and_unpin_from_the_task_menu() {
+    let (ws, _rx) = drawn_terminals();
+    let mut rt = runtime_at(ws, (1024., 1180.));
+    settle(&mut rt);
+    let key = format!("terminal:0:third:{}", window_id("third", 0));
+    for (label, pinned) in [("Pin tab", true), ("Unpin tab", false)] {
+        secondary_click(&mut rt, &key);
+        settle(&mut rt);
+        click(&mut rt, &format!("entry:{label}"));
+        settle(&mut rt);
+        assert_eq!(has(&rt, "terminal-section-header:pinned"), pinned);
+        assert_eq!(
+            has(
+                &rt,
+                &format!("terminal-attention:0:{}", window_id("third", 0))
+            ),
+            pinned
+        );
+        assert_eq!(keys(&rt, "terminal:").len(), 12);
+    }
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn return_to_current_task_only_appears_when_scrolled_away() {
+    let (ws, _rx) = drawn_terminals();
+    let mut rt = runtime_at(ws, (1024., 480.));
+    settle(&mut rt);
+    // The active task starts below the fold. Bring it back, then scroll it
+    // under the sticky header. Neither direction changes the active tab.
+    let current = rt.state.row_on_screen().unwrap();
+    for delta in [0., -10000., 10000.] {
+        if delta != 0. {
+            scroll_list(&mut rt, delta);
+        }
+        assert!(has(&rt, "return-to-task"), "scroll {delta}");
+        click(&mut rt, "return-to-task");
+        settle(&mut rt);
+        assert!(!has(&rt, "return-to-task"), "after scroll {delta}");
+        assert_eq!(rt.state.row_on_screen().unwrap(), current);
+    }
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn compact_sections_keep_their_tasks_and_pins_are_listed_once() {
+    let (mut ws, _rx) = drawn_terminals();
+    let target = ws.tab_target(0, "s", &window_id("s", 0)).unwrap();
+    ws.toggle_pin_in_rail(&target);
+    let mut rt = runtime_at(ws, (1024., 1180.));
+    settle(&mut rt);
+    assert!(has(&rt, "terminal-section-header:pinned"));
+    let count = keys(&rt, "terminal:").len();
+    assert_eq!(count, 12);
+    for section in ["ready", "needs-you"] {
+        click(&mut rt, &format!("terminal-section-header:{section}"));
+        settle(&mut rt);
+        assert_eq!(keys(&rt, "terminal:").len(), count);
+    }
+    let pinned = format!("terminal:0:s:{}", window_id("s", 0));
+    let height = super::pane_verb_tests::rect(&rt, &pinned)[3];
+    click(&mut rt, "terminal-section-header:pinned");
+    settle(&mut rt);
+    assert!(super::pane_verb_tests::rect(&rt, &pinned)[3] > height);
+    click(
+        &mut rt,
+        &format!("terminal-project:0:{}", window_id("s", 0)),
+    );
+    settle(&mut rt);
+    assert!(matches!(
+        &rt.state.panel.as_ref().unwrap().kind,
+        PanelKind::ProjectIcon(_)
+    ));
+    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 /// The list by state with made-up terminals, at 1024x1180 and twice the scale.
@@ -2493,6 +3076,10 @@ fn the_screen_follows_the_list_when_its_terminal_closes_in_any_order() {
         ws.settings.running_folded = rng.below(2) == 0;
         let mut tx = rune::Tx::default();
         let mut queues: Vec<std::collections::VecDeque<Delivery>> = vec![Default::default(); 2];
+        let pinned = window_id("s", 0);
+        if run % 2 == 0 {
+            ws.toggle_pin_in_rail(&ws.tab_target(0, "s", &pinned).unwrap());
+        }
         for h in 0..2 {
             *ws.hosts[h].connection.model.lock().unwrap() = ws.hosts[h].model.clone();
             ws.sync(h, &mut tx);
@@ -2598,6 +3185,8 @@ fn the_screen_follows_the_list_when_its_terminal_closes_in_any_order() {
                     };
                     let shown = ws.row_on_screen();
                     deliver(&mut ws, h, delivery, refused, &mut tx);
+                    let live = ws.hosts[0].model.window_in("s", Some(&pinned)).is_some();
+                    assert_eq!(!ws.settings.pinned_tabs.is_empty(), run % 2 == 0 && live);
                     let rows = ws.shown_rows(Instant::now());
                     let jumps = take_requests(&rx, &mut queues);
                     let settled = ws.navigation.pending.is_none() || !jumps.is_empty();
@@ -2998,6 +3587,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
     // machine dropped mid-read, a list closed mid-read, a run that ended with lines, a
     // terminal whose name and text both match, and one whose message and text both match.
     let mut seen = [0usize; 8];
+    let mut combined = 0;
     const SEARCHES: [&str; 7] = ["error", "ok", "Zü", "TESTS", "rsync done", "xyz", "build"];
     for _ in 0..200 {
         let (mut ws, rx, _base) = by_state();
@@ -3017,19 +3607,33 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
         ws.find_terminals();
         // What each host's worker is still reading for the search it was last asked.
         let mut reading: Vec<Vec<String>> = vec![Vec::new(); 2];
+        let updates = [
+            crate::app::workspace::HostUpdates::default(),
+            crate::app::workspace::HostUpdates::default(),
+        ];
+        let mut queued = [None, None];
         let mut typed = String::new();
         let mut aim = SEARCHES[rng.below(SEARCHES.len())];
         let budget = 10 + rng.below(80);
         let mut step = 0;
         loop {
             step += 1;
+            assert!(step < 4096, "a closed or idle search must finish its reads");
             let acting = step <= budget;
             let busy = (0..2).any(|h| !rx[h].is_empty() || !reading[h].is_empty());
-            if !acting && !busy {
+            if !acting && !busy && queued.iter().all(Option::is_none) {
                 break;
             }
             let h = rng.below(2);
             let shared = ws.hosts[h].connection.model.clone();
+            let host = ws.hosts[h].id;
+            let mut wake = || {
+                if let Some(sync) = updates[h].schedule(host) {
+                    assert!(queued[h].replace(sync).is_none());
+                } else {
+                    combined += 1;
+                }
+            };
             match if acting {
                 rng.below(12)
             } else {
@@ -3088,7 +3692,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                             _ => {}
                         }
                     }
-                    ws.sync(h, &mut tx);
+                    wake();
                 }
                 // A read answers: the pane's text, or a failure for a pane gone meanwhile.
                 6..=8 => {
@@ -3115,7 +3719,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                             }
                         }
                     }
-                    ws.sync(h, &mut tx);
+                    wake();
                 }
                 // A pane's program exits, and its tab closes with its last pane.
                 9 => {
@@ -3147,7 +3751,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                         m.texts = Texts::default();
                         reading[h].clear();
                     }
-                    ws.sync(h, &mut tx);
+                    wake();
                 }
                 // The person closes the list and opens it again.
                 _ => {
@@ -3157,6 +3761,13 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
                     ws.close_panel(&mut tx);
                     ws.find_terminals();
                     typed.clear();
+                }
+            }
+            for pending in &mut queued {
+                if (!acting || rng.below(3) == 0)
+                    && let Some(sync) = pending.take()
+                {
+                    sync(&mut ws, &mut tx);
                 }
             }
             if !checked_lines(&ws, &shown).is_empty() {
@@ -3194,6 +3805,7 @@ fn find_a_terminal_lists_the_lines_of_what_it_read_for_the_search_typed_in_any_o
             seen[5] += 1;
         }
     }
+    assert!(combined > 0, "host replies overlapped before the UI ran");
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
@@ -3337,6 +3949,69 @@ fn enter_on_a_matching_line_opens_its_terminal_and_its_find_bar_on_the_search() 
         .collect();
     assert_eq!(searches, ["", "disk FULL"]);
     assert!(ws.pending_find.is_none(), "once");
+}
+
+#[test]
+fn a_closed_pane_or_a_click_ends_a_pending_find_without_blocking_typing() {
+    use crate::app::{notify::NoteTarget, terminal_search::PendingFind};
+    for (click_instead, coalesced) in [(false, false), (true, false), (true, true)] {
+        let (mut ws, rx) = tabbed_workspace("split");
+        let (sender, sent) = flume::unbounded();
+        live_terminal(&mut ws, "block:b", &sender);
+        let (other, wrong) = flume::unbounded();
+        live_terminal(&mut ws, "block:c", &other);
+        let tab = NoteTarget {
+            host: ws.hosts[0].id,
+            session: "s".into(),
+            window: Some("split".into()),
+        };
+        ws.pending_find = Some(PendingFind::new(tab, "block:c".into(), None));
+        let mut rt = polled_runtime(ws);
+        settle(&mut rt);
+        assert_eq!(
+            focus_requests(std::slice::from_ref(&rx)),
+            [json!("block:c")]
+        );
+        if click_instead {
+            click(&mut rt, "grid:block:b");
+            assert_eq!(
+                focus_requests(std::slice::from_ref(&sent)),
+                [json!("block:b")]
+            );
+            let id = rx
+                .try_iter()
+                .find_map(|cmd| match cmd {
+                    HostCommand::FocusSettled(id) => Some(id),
+                    _ => None,
+                })
+                .unwrap();
+            if !coalesced {
+                rt.update(|s, _| {
+                    s.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+                        Some("block:c".into());
+                });
+                settle(&mut rt);
+                press(&mut rt, Key::Text("z".into()));
+                assert!(sent_keys(&wrong).is_empty());
+            }
+            rt.update(|s, _| {
+                let model = &mut s.hosts[0].model;
+                model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+                    Some("block:b".into());
+                model.focus_settled = id;
+            });
+        } else {
+            rt.update(|s, _| {
+                let layer = &mut s.hosts[0].model.views.get_mut("s").unwrap().windows[1].layers[0];
+                layer.blocks.pop();
+                layer.layout = serde_json::from_value(json!({"block_id":"block:b"})).unwrap();
+            });
+        }
+        settle(&mut rt);
+        assert!(rt.state.pending_find.is_none(), "click={click_instead}");
+        press(&mut rt, Key::Text("x".into()));
+        assert!(sent_keys(&sent).iter().any(|p| p["text"] == "x"));
+    }
 }
 
 #[test]
@@ -3780,6 +4455,9 @@ fn a_highlight_lasts_until_its_terminal_closes() {
     };
     // Moved by this client: the source's layout comes first, the destination's after it.
     let moved = window_id("s", 1);
+    let target = ws.tab_target(0, "s", &moved).unwrap();
+    ws.toggle_pin_in_rail(&target);
+    ws.snooze_tab(&target, crate::app::snooze::When::Hours(24));
     let id = ws.hosts[0].id;
     ws.moving_tabs.insert((id, moved.clone()), "s".into());
     // The host may answer something else first, its source's layout still listing the tab.
@@ -3788,6 +4466,8 @@ fn a_highlight_lasts_until_its_terminal_closes() {
     let tab = take(&mut ws, "s", &moved);
     ws.sync_tabs(0, &mut tx);
     assert!(ws.tab_highlighted(0, &moved), "a move is not a close");
+    assert_eq!(ws.settings.pinned_tabs.len(), 1);
+    assert_eq!(ws.snooze(0, &moved).unwrap().tab.session, "s");
     ws.hosts[0]
         .model
         .views
@@ -3797,10 +4477,14 @@ fn a_highlight_lasts_until_its_terminal_closes() {
         .push(tab);
     ws.sync_tabs(0, &mut tx);
     assert!(ws.tab_highlighted(0, &moved) && ws.moving_tabs.is_empty());
+    assert_eq!(ws.pin_index(0, "other", &moved), Some(0));
+    assert_eq!(ws.snooze(0, &moved).unwrap().tab.session, "other");
     // Closed: no layout lists it any more.
     take(&mut ws, "other", &moved);
     ws.sync_tabs(0, &mut tx);
     assert!(!ws.tab_highlighted(0, &moved));
+    assert!(ws.settings.pinned_tabs.is_empty());
+    assert!(ws.snooze(0, &moved).is_none());
     assert!(ws.tab_highlighted(0, &window_id("other", 1)));
     // Offline, nothing ended; connected without its session, the session ended.
     let third = window_id("third", 1);
@@ -3891,3 +4575,6 @@ fn highlighted_terminals_draw() {
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
 }
+
+#[path = "project_context_tests.rs"]
+mod project_context_tests;

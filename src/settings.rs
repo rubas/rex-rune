@@ -1,5 +1,6 @@
 pub mod experimental;
 pub mod interface;
+pub mod project_history;
 pub mod recent_paths;
 pub mod recorded;
 pub mod shortcuts;
@@ -56,8 +57,7 @@ pub struct Host {
     pub icon: Option<String>,
 }
 
-/// A tab this client marks: muted, so it stays quiet, or highlighted, so it stands out in the
-/// list by state. Local to this client; the server and other clients never see it.
+/// A tab this client mutes, highlights or snoozes. The server never sees these marks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkedTab {
     /// The saved host's endpoint.
@@ -65,6 +65,16 @@ pub struct MarkedTab {
     pub session: String,
     /// The Rex window id, unique on its server.
     pub window: String,
+}
+
+/// A quiet tab set aside until new activity or, optionally, a deadline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnoozedTab {
+    #[serde(flatten)]
+    pub tab: MarkedTab,
+    /// A wall clock time so the snooze survives sleep and a restart. Write null for
+    /// activity so that choosing it in another window also replaces a timer on disk.
+    pub until: Option<std::time::SystemTime>,
 }
 
 pub const MAX_PINNED_TABS: usize = 9;
@@ -361,6 +371,24 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+/// Local project artwork, shared by checkouts on different hosts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectMark {
+    pub project: String,
+    pub art: ProjectArt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectArt {
+    Icon {
+        name: String,
+        hue: usize,
+    },
+    /// A base64-encoded square of 64 × 64 RGBA pixels. No file path or source metadata.
+    Logo(String),
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -369,6 +397,12 @@ pub struct Settings {
     /// Default on and omitted from `workspace.json` when true.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub sync_shared_hosts: bool,
+    /// Layer this computer's Rex config over every session, other hosts' included (#379).
+    /// Default off and omitted from `workspace.json` when false. An action of this computer's
+    /// config replaces the host's own of the same title, and the relay refuses
+    /// `session.attach_all`, so an action that reads every session would stop working there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_rex_config: bool,
     /// None follows the current hostname rather than persisting a snapshot of it.
     pub client_label: Option<String>,
     pub last_host: Option<String>,
@@ -387,13 +421,18 @@ pub struct Settings {
     /// predates it still finds its tabs in the sidebar. Read through [`Settings::tab_position`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tabs_by_state: bool,
-    /// Saved host label to offer for new agents. A choice in the browser lasts one launch.
+    /// Default server for projects without a previous launch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_host: Option<String>,
     /// Repository paths relative to the project root, shared across hosts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pinned_projects: Vec<String>,
-    /// Folded sections still show the active terminal.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_marks: Vec<ProjectMark>,
+    /// Pinned tasks start as a compact list. Needs you and Ready can also
+    /// omit their descriptions without hiding any tasks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned_expanded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_you_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -455,6 +494,8 @@ pub struct Settings {
     /// Tabs highlighted from their rename form, until unhighlighted or closed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub highlighted_tabs: Vec<MarkedTab>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub snoozed_tabs: Vec<SnoozedTab>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_tabs: Vec<PinnedTab>,
     #[serde(skip_serializing_if = "experimental::ExperimentalConfig::is_default")]
@@ -486,6 +527,15 @@ pub struct Settings {
     /// so [`Self::save_merged`] writes only the fields that changed here since then.
     #[serde(skip)]
     pub saved_base: SettingsBaseline,
+    /// This launch found no settings file: nothing has been chosen on this computer yet.
+    /// Only a fresh install follows the system's appearance by default; a file that leaves
+    /// `match_system_appearance` out keeps its manual theme.
+    #[serde(skip)]
+    pub fresh_install: bool,
+    /// The file named `hosts` itself, rather than leaving them to the default (which follows
+    /// `REX_SERVER`).
+    #[serde(skip)]
+    pub hosts_read: bool,
 }
 
 /// What a [`Settings`] last read or wrote, opaque outside this module.
@@ -557,6 +607,7 @@ impl Default for Settings {
                 icon: None,
             }],
             sync_shared_hosts: true,
+            local_rex_config: false,
             client_label: None,
             last_host: None,
             sessions: HashMap::new(),
@@ -568,6 +619,8 @@ impl Default for Settings {
             tabs_by_state: false,
             project_host: None,
             pinned_projects: Vec::new(),
+            project_marks: Vec::new(),
+            pinned_expanded: false,
             needs_you_folded: false,
             ready_folded: false,
             running_folded: false,
@@ -600,6 +653,7 @@ impl Default for Settings {
             prompt_cancel_cooldown: true,
             muted_tabs: Vec::new(),
             highlighted_tabs: Vec::new(),
+            snoozed_tabs: Vec::new(),
             pinned_tabs: Vec::new(),
             experimental: experimental::ExperimentalConfig::default(),
             workspaces: Vec::new(),
@@ -608,6 +662,8 @@ impl Default for Settings {
             recorded_shortcuts: recorded::Recorded::default(),
             shortcut_file: shortcuts::Shortcuts::default(),
             saved_base: SettingsBaseline::default(),
+            fresh_install: false,
+            hosts_read: false,
         }
     }
 }
@@ -634,6 +690,24 @@ impl Settings {
     pub fn set_tab_position(&mut self, position: TabPosition) {
         self.vertical_tabs = position != TabPosition::Top;
         self.tabs_by_state = position == TabPosition::ByState;
+    }
+
+    /// Nothing but the host a new install starts with: this computer's own socket under its
+    /// own name, with no shell, shared link, remote control, remembered session, workspace,
+    /// pin or muted tab. What a first launch looks like until the person changes something.
+    pub fn only_builtin_local_host(&self) -> bool {
+        let [host] = self.hosts.as_slice() else {
+            return false;
+        };
+        host.endpoint == crate::platform::local::default_socket_endpoint()
+            && host.label == local_host_label()
+            && host.shell.is_none()
+            && host.shared.is_none()
+            && !host.remote_control
+            && !self.sessions.contains_key(&host.endpoint)
+            && self.workspaces.is_empty()
+            && self.pinned_tabs.is_empty()
+            && self.muted_tabs.is_empty()
     }
 
     pub fn client_label(&self) -> String {
@@ -687,6 +761,11 @@ impl Settings {
             filter_pruned,
         }) = unmigrated
         else {
+            // A fresh install's appearance default is written by its first merged save, even
+            // when another window creates the file first.
+            if settings.fresh_install {
+                base.remove("match_system_appearance");
+            }
             settings.saved_base = SettingsBaseline(Some(base));
             return Ok(settings);
         };
@@ -721,6 +800,8 @@ impl Settings {
         if !path.exists() {
             return Ok((
                 Self {
+                    fresh_install: true,
+                    match_system_appearance: true,
                     shortcut_file: shortcuts::Shortcuts::load(path),
                     ..Self::default()
                 },
@@ -741,6 +822,7 @@ impl Settings {
         }
         let mut settings: Self = serde_json::from_value(value.clone())
             .with_context(|| format!("Unable to read {}", path.display()))?;
+        settings.hosts_read = value.get("hosts").is_some();
         // Points already, read as such where a point is a logical pixel.
         settings.font_size_unit = FontSizeUnit::Pt;
         for host in &mut settings.hosts {
@@ -770,6 +852,7 @@ impl Settings {
         settings.font_size = settings.font_size.clamp(8., 48.);
         settings.pane_padding = settings.pane_padding.clamp(0., 32.);
         settings.interface.normalize();
+        settings.terminal.normalize();
         settings.normalize_recent_paths();
         let mut seen = HashSet::new();
         settings.pinned_tabs.retain(|p| {
@@ -870,9 +953,12 @@ fn read_object(path: &Path) -> Result<Option<Map<String, Value>>> {
 type Identity = fn(&Value) -> Option<Value>;
 
 /// Lists merged item by item: `hosts` by endpoint, so another window's consent changes stay,
-/// `muted_tabs` and `highlighted_tabs` by endpoint and window, and `pinned_tabs` by their
+/// muted, highlighted and snoozed tabs by endpoint and window, and `pinned_tabs` by their
 /// full target. Project pins use the same owner/repository path across all hosts.
-const KEYED_LISTS: [(&str, Identity); 6] = [
+const KEYED_LISTS: [(&str, Identity); 8] = [
+    ("project_marks", |mark| {
+        mark.get("project").filter(|v| v.is_string()).cloned()
+    }),
     ("pinned_projects", |path| {
         path.is_string().then(|| path.clone())
     }),
@@ -881,6 +967,7 @@ const KEYED_LISTS: [(&str, Identity); 6] = [
     }),
     ("muted_tabs", marked_identity),
     ("highlighted_tabs", marked_identity),
+    ("snoozed_tabs", marked_identity),
     ("pinned_tabs", pin_identity),
     ("workspaces", workspaces::identity),
 ];
@@ -1065,7 +1152,9 @@ fn merge_settings(
             }
         }
     }
+    let font_before = typography::saved_font(disk).cloned();
     merge_object(disk, &base, &next);
+    typography::merge_face(disk, font_before.as_ref(), &base, &next);
     // The tab position is one choice in two keys: a window that changed it writes both, or
     // another window's By state would outlive this window's Sidebar.
     const TAB_POSITION: [&str; 2] = ["vertical_tabs", "tabs_by_state"];
@@ -1152,7 +1241,12 @@ fn merge_list(
     for (id, item) in on_disk {
         let mut item = item.clone();
         match (find(&base, &id), find(&next, &id)) {
-            (Some(_), None) => continue,
+            // An old timer expiring must not erase another window's newer choice.
+            (Some(old), None) => {
+                if key != "snoozed_tabs" || old.get("until") == item.get("until") {
+                    continue;
+                }
+            }
             (old, Some(new)) if old != Some(new) => match (old, new, &mut item) {
                 (Some(Value::Object(old)), Value::Object(new), Value::Object(item)) => {
                     merge_fields(item, old, new)
@@ -1929,8 +2023,13 @@ mod tests {
             serde_json::from_str(r#"{"hosts":[{"label":"a","endpoint":"unix:///run/rex.sock"}]}"#)
                 .unwrap();
         assert!(old.sync_shared_hosts);
+        assert!(!old.local_rex_config);
         assert_eq!(old.hosts[0].shared, None);
         let default_json = serde_json::to_value(&old).unwrap();
+        assert!(
+            default_json.get("local_rex_config").is_none(),
+            "local_rex_config is omitted when default false"
+        );
         assert!(
             default_json.get("sync_shared_hosts").is_none(),
             "sync_shared_hosts is omitted when default true"
@@ -1942,18 +2041,21 @@ mod tests {
 
         let mut modified = old;
         modified.sync_shared_hosts = false;
+        modified.local_rex_config = true;
         modified.hosts[0].shared = Some(SharedLink {
             id: "host:0199abcd-1234-7abc-8def-0123456789ab".into(),
             from: "unix:///run/user/1000/rex/server.sock".into(),
         });
         let saved = serde_json::to_value(&modified).unwrap();
         assert_eq!(saved["sync_shared_hosts"], false);
+        assert_eq!(saved["local_rex_config"], true);
         assert_eq!(
             saved["hosts"][0]["shared"]["id"],
             "host:0199abcd-1234-7abc-8def-0123456789ab"
         );
         let back: Settings = serde_json::from_value(saved).unwrap();
         assert!(!back.sync_shared_hosts);
+        assert!(back.local_rex_config);
         assert_eq!(back.hosts[0].shared, modified.hosts[0].shared);
     }
 
@@ -2125,6 +2227,151 @@ mod tests {
             json!({"ssh": {"agent": "one", "other": true}, "kept": 1}),
             "an object this window first adds joins the one another window added"
         );
+    }
+
+    #[test]
+    fn a_fresh_install_follows_the_system_appearance_and_saves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut fresh = Settings::load(&path).unwrap();
+        assert!(fresh.fresh_install);
+        assert!(fresh.match_system_appearance);
+        fresh.save_merged(&path).unwrap();
+        assert_eq!(on_disk(&path)["match_system_appearance"], true);
+        let again = Settings::load(&path).unwrap();
+        assert!(!again.fresh_install, "the file exists now");
+        assert!(again.match_system_appearance);
+        assert!(
+            !Settings::default().match_system_appearance,
+            "the default for a file that leaves the key out is unchanged"
+        );
+    }
+
+    #[test]
+    fn an_existing_file_without_the_key_keeps_its_manual_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        std::fs::write(&path, br#"{"chrome_theme": "s2-dark"}"#).unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        assert!(!settings.fresh_install);
+        assert!(!settings.match_system_appearance);
+        settings.window_size = Some([900., 600.]);
+        settings.save_merged(&path).unwrap();
+        assert!(on_disk(&path).get("match_system_appearance").is_none());
+        assert!(!Settings::load(&path).unwrap().match_system_appearance);
+    }
+
+    #[test]
+    fn a_fresh_install_writes_its_appearance_over_a_file_another_window_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut fresh = Settings::load(&path).unwrap();
+        // Another window, launched before this one first saved, wrote the file without it.
+        std::fs::write(&path, br#"{"window_size": [800.0, 600.0]}"#).unwrap();
+        fresh.sidebar_open = true;
+        fresh.save_merged(&path).unwrap();
+        let saved = on_disk(&path);
+        assert_eq!(saved["match_system_appearance"], true);
+        assert_eq!(saved["window_size"], json!([800., 600.]));
+        assert!(Settings::load(&path).unwrap().match_system_appearance);
+    }
+
+    #[test]
+    fn turning_the_system_appearance_off_on_a_fresh_install_sticks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut fresh = Settings::load(&path).unwrap();
+        fresh.match_system_appearance = false;
+        fresh.save_merged(&path).unwrap();
+        assert!(!Settings::load(&path).unwrap().match_system_appearance);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut fresh = Settings::load(&path).unwrap();
+        fresh.save_merged(&path).unwrap();
+        fresh.match_system_appearance = false;
+        fresh.save_merged(&path).unwrap();
+        assert!(on_disk(&path).get("match_system_appearance").is_none());
+        assert!(!Settings::load(&path).unwrap().match_system_appearance);
+    }
+
+    #[test]
+    fn only_the_builtin_local_host_is_a_first_launch() {
+        let builtin = || {
+            let mut settings = Settings::default();
+            settings.hosts[0].endpoint = crate::platform::local::default_socket_endpoint();
+            settings.hosts[0].label = local_host_label();
+            settings
+        };
+        assert!(builtin().only_builtin_local_host());
+        let local = crate::platform::local::default_socket_endpoint();
+        type Change = (&'static str, Box<dyn Fn(&mut Settings)>);
+        let changes: [Change; 10] = [
+            ("renamed", Box::new(|s| s.hosts[0].label = "Desk".into())),
+            (
+                "another endpoint",
+                Box::new(|s| s.hosts[0].endpoint = "unix:///nonexistent/other.sock".into()),
+            ),
+            (
+                "a shell",
+                Box::new(|s| s.hosts[0].shell = Some("zsh".into())),
+            ),
+            (
+                "remote control",
+                Box::new(|s| s.hosts[0].remote_control = true),
+            ),
+            (
+                "a second host",
+                Box::new(|s| {
+                    let mut other = s.hosts[0].clone();
+                    other.endpoint = "ssh://box".into();
+                    other.label = "box".into();
+                    s.hosts.push(other);
+                }),
+            ),
+            ("no host", Box::new(|s| s.hosts.clear())),
+            (
+                "a remembered session",
+                Box::new(move |s| {
+                    s.sessions.insert(local.clone(), "work".into());
+                }),
+            ),
+            (
+                "a pin",
+                Box::new(|s| {
+                    s.pinned_tabs.push(PinnedTab {
+                        endpoint: s.hosts[0].endpoint.clone(),
+                        session: "a".into(),
+                        window: "w".into(),
+                        label: String::new(),
+                    })
+                }),
+            ),
+            (
+                "a muted tab",
+                Box::new(|s| {
+                    s.muted_tabs.push(MarkedTab {
+                        endpoint: s.hosts[0].endpoint.clone(),
+                        session: "a".into(),
+                        window: "w".into(),
+                    })
+                }),
+            ),
+            (
+                "a shared link",
+                Box::new(|s| {
+                    s.hosts[0].shared = Some(SharedLink {
+                        id: "box".into(),
+                        from: s.hosts[0].endpoint.clone(),
+                    });
+                }),
+            ),
+        ];
+        for (what, change) in changes {
+            let mut settings = builtin();
+            change(&mut settings);
+            assert!(!settings.only_builtin_local_host(), "{what}");
+        }
     }
 
     #[test]
@@ -2600,6 +2847,39 @@ mod tests {
     }
 
     #[test]
+    fn project_marks_merge_resets_and_additions_in_both_orders() {
+        let mark = |project: &str| ProjectMark {
+            project: project.into(),
+            art: ProjectArt::Icon {
+                name: "layers".into(),
+                hue: 6,
+            },
+        };
+        for swap in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("workspace.json");
+            let initial = Settings {
+                project_marks: vec![mark("editor")],
+                ..two_hosts()
+            };
+            initial.save(&path).unwrap();
+            let mut a = Settings::load(&path).unwrap();
+            let mut b = Settings::load(&path).unwrap();
+            a.project_marks.clear();
+            b.project_marks.push(mark("tools"));
+            if swap {
+                std::mem::swap(&mut a, &mut b)
+            }
+            a.save_merged(&path).unwrap();
+            b.save_merged(&path).unwrap();
+            assert_eq!(
+                Settings::load(&path).unwrap().project_marks,
+                [mark("tools")]
+            );
+        }
+    }
+
+    #[test]
     fn project_pins_merge_between_windows_without_losing_the_other_owner() {
         for swap in [true, false] {
             let dir = tempfile::tempdir().unwrap();
@@ -2623,6 +2903,38 @@ mod tests {
             assert_eq!(saved.pinned_projects, ["tools/editor"]);
             assert_eq!(saved.project_host.as_deref(), Some("studio"));
         }
+    }
+
+    #[test]
+    fn snoozes_merge_by_tab_and_expiry_only_removes_the_timer_it_saw() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let tab = |window: &str, until| SnoozedTab {
+            tab: MarkedTab {
+                endpoint: E1.into(),
+                session: "work".into(),
+                window: window.into(),
+            },
+            until,
+        };
+        two_hosts().save(&path).unwrap();
+        assert!(on_disk(&path).get("snoozed_tabs").is_none());
+        let load = || Settings::load(&path).unwrap();
+        let (mut a, mut b) = (load(), load());
+        a.snoozed_tabs
+            .push(tab("x", Some(std::time::SystemTime::now())));
+        a.save_merged(&path).unwrap();
+        let mut old = load();
+        b.snoozed_tabs.push(tab("y", None));
+        b.save_merged(&path).unwrap();
+        assert_eq!(load().snoozed_tabs.len(), 2);
+        b.snoozed_tabs.push(tab("x", None));
+        b.save_merged(&path).unwrap();
+        old.snoozed_tabs.clear();
+        old.save_merged(&path).unwrap();
+        let mut saved = load().snoozed_tabs;
+        saved.sort_by(|p, q| p.tab.window.cmp(&q.tab.window));
+        assert_eq!(saved, [tab("x", None), tab("y", None)]);
     }
 
     #[test]

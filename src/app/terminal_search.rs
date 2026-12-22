@@ -67,9 +67,19 @@ pub struct PendingFind {
     tab: NoteTarget,
     block: String,
     needle: Option<String>,
-    /// The pane was asked to take focus in its tab.
-    focus_asked: bool,
+    focus: Focus,
     deadline: Instant,
+}
+
+enum Focus {
+    Arriving,
+    Requested,
+    /// A later pane choice won. Wait for both replies, even if the requested
+    /// pane still looks focused or both views arrive in one UI update.
+    Replaced {
+        id: u64,
+        epoch: u64,
+    },
 }
 
 impl PendingFind {
@@ -79,14 +89,17 @@ impl PendingFind {
             tab,
             block,
             needle,
-            focus_asked: false,
+            focus: Focus::Arriving,
             deadline: Instant::now() + FIND_WAIT,
         }
     }
 
     /// It already asked `block` of `tab` to take the focus, and opens no find bar.
     pub fn asked_focus(&self, tab: &NoteTarget, block: &str) -> bool {
-        self.focus_asked && self.needle.is_none() && &self.tab == tab && self.block == block
+        matches!(self.focus, Focus::Requested)
+            && self.needle.is_none()
+            && &self.tab == tab
+            && self.block == block
     }
 }
 
@@ -119,32 +132,52 @@ impl Workspace {
                 }
             }
         };
-        let mut fresh = vec![Vec::new(); self.hosts.len()];
-        for (_, rows) in self.terminals_by_state(Instant::now()) {
-            for Listed { host, terminal } in rows {
-                let (id, model) = (self.hosts[host].id, &self.hosts[host].model);
-                if !model.connected {
+        // A text reply wakes the host too. Walk the actual layout once instead of
+        // rebuilding, sorting and looking up every terminal just to find new panes.
+        for host in 0..self.hosts.len() {
+            let machine = &self.hosts[host];
+            let model = &machine.model;
+            if !model.connected {
+                continue;
+            }
+            let (epoch, asked) = reads.asked.entry(machine.id).or_default();
+            if *epoch != model.activity_epoch {
+                *epoch = model.activity_epoch;
+                asked.clear();
+            }
+            let mut blocks = Vec::new();
+            for session in &model.sessions {
+                let Some(view) = model.views.get(&session.session_id) else {
                     continue;
-                }
-                let (epoch, asked) = reads.asked.entry(id).or_default();
-                if *epoch != model.activity_epoch {
-                    *epoch = model.activity_epoch;
-                    asked.clear();
-                }
-                for block in terminal_blocks(model, &terminal.session, &terminal.window) {
-                    if asked.insert(block.clone()) {
-                        fresh[host].push((terminal.session.clone(), block));
+                };
+                for block in view
+                    .windows
+                    .iter()
+                    .filter(|w| w.window_id.is_some())
+                    .flat_map(|w| &w.layers)
+                    .flat_map(|l| &l.blocks)
+                    .filter(|b| {
+                        b.creator_name.as_deref() == Some(rex_rune::connection::activity::TERMINAL)
+                    })
+                    .filter_map(|b| b.block_id.as_ref())
+                {
+                    if !asked.contains(block) {
+                        asked.insert(block.clone());
+                        blocks.push((session.session_id.clone(), block.clone()));
                     }
                 }
             }
-        }
-        let id = reads.id;
-        self.panel.as_mut().unwrap().text_reads = Some(reads);
-        for (host, blocks) in fresh.into_iter().enumerate() {
             if !blocks.is_empty() {
-                self.send(host, HostCommand::ReadTexts { id, blocks });
+                self.send(
+                    host,
+                    HostCommand::ReadTexts {
+                        id: reads.id,
+                        blocks,
+                    },
+                );
             }
         }
+        self.panel.as_mut().unwrap().text_reads = Some(reads);
     }
 
     /// The id of the list's search of what its terminals show, once it asked for reads.
@@ -177,8 +210,14 @@ impl Workspace {
         }
         let mut memo = self.text_memo.borrow_mut();
         if memo.needle != query {
+            // A literal miss stays a miss while typing more of the same query.
+            // Recheck hits for a newer line and backspacing for shorter matches.
+            if query.starts_with(&memo.needle) {
+                memo.lines.retain(|_, line| line.is_none());
+            } else {
+                memo.lines.clear();
+            }
             memo.needle = query.to_owned();
-            memo.lines.clear();
         }
         let mut entries = Vec::new();
         for Listed { host, terminal: t } in listed {
@@ -186,14 +225,14 @@ impl Workspace {
             if model.texts.id != id {
                 continue;
             }
-            let found = terminal_blocks(model, &t.session, &t.window).find_map(|block| {
-                let text = model.texts.read.get(&block)?;
+            let found = t.blocks.iter().find_map(|block| {
+                let text = model.texts.read.get(block)?;
                 let line = memo
                     .lines
                     .entry(text.serial)
                     .or_insert_with(|| text.find(query))
                     .clone()?;
-                Some((block, line))
+                Some((block.clone(), line))
             });
             let Some((block, line)) = found else {
                 continue;
@@ -268,6 +307,26 @@ impl Workspace {
         ));
     }
 
+    /// A click, hover or shortcut takes precedence over an automatic focus.
+    /// While its request is in flight, even clicking the pane that still looks
+    /// focused must send a correction. The worker handles both in order.
+    pub(super) fn pane_choice_sent(&mut self) {
+        let Some(pending) = &mut self.pending_find else {
+            return;
+        };
+        let host = &self.hosts[self.active];
+        if matches!(pending.focus, Focus::Arriving) || host.id != pending.tab.host {
+            self.pending_find = None;
+            return;
+        }
+        let id = self.navigation.next_id();
+        pending.focus = Focus::Replaced {
+            id,
+            epoch: host.model.connection_epoch,
+        };
+        self.send(self.active, HostCommand::FocusSettled(id));
+    }
+
     /// Focus the pane a matching line or Next waiting agent asked for once its terminal is on
     /// screen, and for a matching line open its find bar on the search, at the newest match. A
     /// move elsewhere first, or the deadline, drops it.
@@ -290,13 +349,33 @@ impl Workspace {
         if !arrived {
             return false;
         }
+        if let Focus::Replaced { id, epoch } = pending.focus {
+            let model = self.model();
+            if !model.connected || model.connection_epoch != epoch || model.focus_settled == id {
+                self.pending_find = None;
+            }
+            return false;
+        }
         let (host, block) = (tab.host, pending.block.clone());
         if self.model().focused() != Some(block.as_str()) {
-            if !pending.focus_asked {
+            // The pane may have closed while its tab was opening, or before
+            // the focus reply. The rest of the tab is ready for input.
+            if !self
+                .model()
+                .window()
+                .is_some_and(|w| super::activity::blocks(w).any(|b| b == block))
+            {
+                self.pending_find = None;
+                return false;
+            }
+            if matches!(pending.focus, Focus::Arriving) {
+                // This is the automatic request itself, not a later pane choice.
+                let find = self.pending_find.take();
                 self.request("session.focus_block", json!({"block_id": block}));
-                if let Some(pending) = &mut self.pending_find {
-                    pending.focus_asked = true;
-                }
+                self.pending_find = find.map(|find| PendingFind {
+                    focus: Focus::Requested,
+                    ..find
+                });
             }
             return false;
         }
@@ -318,24 +397,6 @@ impl Workspace {
         term.send(Command::Search(needle));
         true
     }
-}
-
-/// The terminal panes of `session`'s tab `window`, in layout order.
-fn terminal_blocks<'a>(
-    model: &'a rex_rune::connection::HostModel,
-    session: &str,
-    window: &'a str,
-) -> impl Iterator<Item = String> + 'a {
-    model
-        .views
-        .get(session)
-        .into_iter()
-        .flat_map(|view| &view.windows)
-        .filter(move |w| w.window_id.as_deref() == Some(window))
-        .flat_map(|w| &w.layers)
-        .flat_map(|l| &l.blocks)
-        .filter(|b| b.creator_name.as_deref() == Some(rex_rune::connection::activity::TERMINAL))
-        .filter_map(|b| b.block_id.clone())
 }
 
 /// A matching line's row: the program's glyph and the terminal's name, as the rows above have

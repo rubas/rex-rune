@@ -78,14 +78,18 @@ fn keywords(page: Page, ssh_available: bool) -> &'static str {
         Page::Sub(SubPage::AdvancedFont) => "font leading tracking spacing fallback bold italic",
         Page::Section(section) => match section {
             SettingsSection::Interface => {
-                "appearance layout window scale zoom sidebar tabs downloads colors colours palette"
+                "appearance layout window scale zoom icon sidebar tabs downloads colors colours palette"
             }
             SettingsSection::Server => {
-                "active host connection version build process listeners tailscale tailnet sign in sign out members login"
+                "active host connection version build process listeners tailscale tailnet sign in sign out members login pair pairing device qr"
             }
-            SettingsSection::Terminal => "font shell text padding",
+            SettingsSection::Terminal => {
+                "font shell text padding scroll speed wheel touchpad multiplier scrolling"
+            }
             SettingsSection::Shortcuts => "keys keyboard bindings keymap hotkeys",
-            SettingsSection::Integrations => "agents skill hooks claude codex opencode pi",
+            SettingsSection::Integrations => {
+                "agents skill hooks claude codex opencode pi agy antigravity"
+            }
             SettingsSection::Notifications => "alerts sound bell desktop activity status working",
             SettingsSection::Hosts if ssh_available => {
                 "servers ssh agent 1password bitwarden secretive gpg yubikey custom socket identityagent tailscale tailnet endpoint remote control prompts script rex.ui shared host rex hosts sync"
@@ -358,7 +362,7 @@ fn mark() -> El {
         .fill(fill)
         .border(1., outline)
         .inert()
-        .transition(Transition::opacity().springs(SpringPair::new(SNAPPY, POP)))
+        .transition(Transition::opacity().springs(SpringPair::new(chrome_motion(), pop_motion())))
 }
 
 /// What the mark leaves on its row once its time is up: out of flow, empty and inert.
@@ -368,12 +372,14 @@ fn slot() -> El {
 
 /// `page`'s rows, by building it.
 fn read(s: &Workspace, page: Page) -> Vec<Indexed> {
-    // Shortcuts owns its own filter; this search links to the page, never bypasses it.
-    if page == Page::Section(SettingsSection::Shortcuts) {
-        return Vec::new();
-    }
     PASS.set(Pass::Read(Vec::new(), 0));
-    drop(super::settings_view::body(s, page));
+    // Shortcuts owns its own filter; this search links to the page, never bypasses it. Its
+    // one switch is not a shortcut, so it alone is found here.
+    if page == Page::Section(SettingsSection::Shortcuts) {
+        drop(super::shortcuts_page::config_section(s));
+    } else {
+        drop(super::settings_view::body(s, page));
+    }
     let Pass::Read(rows, _) = PASS.replace(Pass::Draw(None)) else {
         return Vec::new();
     };
@@ -665,6 +671,10 @@ impl Workspace {
         };
         self.settings_nav.selected = index;
         self.navigate(hit.page);
+        if hit.row && hit.page == Page::Section(SettingsSection::Shortcuts) {
+            // The page's one searchable row is drawn only while its own filter is empty.
+            self.shortcut_filter = TextEdit::new("");
+        }
         let label = if hit.page == Page::Section(SettingsSection::Interface)
             && match_system_control(&hit.label, self.settings.match_system_appearance)
         {

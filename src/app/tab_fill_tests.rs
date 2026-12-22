@@ -192,6 +192,38 @@ fn tab_fill_handles_one_tab_and_no_session_without_moving_window_controls() {
 }
 
 #[test]
+fn keep_tabs_in_toolbar_reveals_the_selection_even_if_activity_omits_it() {
+    use rex_rune::settings::TabPosition;
+    for mode in [TabPosition::Sidebar, TabPosition::ByState] {
+        let (mut ws, _host) = tabbed_workspace("single");
+        extra_tabs(&mut ws);
+        ws.set_tab_position(mode);
+        ws.settings.interface.sidebar_activity = mode == TabPosition::ByState;
+        ws.settings.interface.keep_tabs_in_toolbar = true;
+        let mut rt = runtime_at(ws, (640., 480.));
+        settle(&mut rt);
+        assert!(in_view(&rt, "tab:single"));
+        rt.update(|s, _| {
+            s.hosts[0]
+                .model
+                .views
+                .get_mut("s")
+                .unwrap()
+                .active_window_id = Some("extra-7".into());
+        });
+        settle(&mut rt);
+        assert!(in_view(&rt, "tab:extra-7"));
+        if mode == TabPosition::Sidebar {
+            let row = element(&rt, "sidebar-tab:0:s:extra-7");
+            assert_eq!(row.visible[3], row.rect[3]);
+        } else {
+            assert!(rt.state.active_tab_place().is_none());
+        }
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+}
+
+#[test]
 fn tab_fill_overflow_scroll_reveal_click_and_context_menu() {
     let _families = rune::text::with_families("Inter", "Inter");
     for size in [(1024., 700.), (640., 480.)] {
@@ -241,26 +273,9 @@ fn tab_fill_overflow_scroll_reveal_click_and_context_menu() {
             rt.state.panel.as_ref().unwrap().title,
             "a-very-long-project-name-and-terminal-7"
         );
-        assert!(
-            rt.state
-                .entries()
-                .iter()
-                .any(|e| e.label == "Move left" && e.enabled)
-        );
-        assert!(
-            rt.state
-                .entries()
-                .iter()
-                .any(|e| e.label == "Mute tab" && e.enabled)
-        );
-        let mute = rt
-            .state
-            .entries()
-            .iter()
-            .position(|e| e.label == "Mute tab")
-            .unwrap();
-        click(&mut rt, &format!("entry:{mute}"));
-        assert!(rt.state.tab_muted(0, "extra-7"));
+        click(&mut rt, "entry:Rename…");
+        assert!(rt.state.tab_targeted(0, "extra-7"));
+        press(&mut rt, Key::Escape);
         assert!(rt.state.panel.is_none());
         assert!(sent.is_empty() && rt.state.claimed.is_empty());
         let commands: Vec<_> = host.try_iter().collect();
@@ -273,19 +288,13 @@ fn tab_fill_overflow_scroll_reveal_click_and_context_menu() {
         rt.secondary_down(x + w / 2., y + h / 2.);
         rt.secondary_up(x + w / 2., y + h / 2.);
         rt.frame(1. / 60.);
-        let left = rt
-            .state
-            .entries()
-            .iter()
-            .position(|e| e.label == "Move left")
-            .unwrap();
-        click(&mut rt, &format!("entry:{left}"));
-        let commands: Vec<_> = host.try_iter().collect();
-        assert!(
-            matches!(&commands[..], [HostCommand::Request { method, payload }]
-            if method == "session.move_window" && payload["window_id"] == "extra-7"
-                && payload["before_window_id"] == "extra-6")
-        );
+        click(&mut rt, "entry:Close…");
+        assert!(matches!(
+            &rt.state.panel.as_ref().unwrap().kind,
+            PanelKind::Confirm { payload, .. } if payload["window_id"] == "extra-7"
+        ));
+        press(&mut rt, Key::Escape);
+        assert!(requests(&host).is_empty());
         assert!(sent.is_empty() && rt.state.claimed.is_empty());
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
@@ -700,6 +709,14 @@ fn a_pin_and_its_tab_both_selected_leave_the_strip_at_rest() {
         "the pin reads as selected"
     );
     assert!(has(&rt, "pinned-tab:0") && has(&rt, "tab:extra-7"));
+    // Two selected handles must never compete for the same moving highlight.
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| e.key.as_deref() == Some("tab-pill"))
+            .count(),
+        1
+    );
     assert!(rect(&rt, "tabs")[2] < rect(&rt, "tab-names")[2] / 2.);
     rename(&mut rt, 0, "Building example project 0");
     let (offset, commits) = (rt.state.tab_strip.pos.get(), rt.stats.commits);

@@ -42,8 +42,11 @@ its tabs leave the list and its icon turns red. Hover for the name and connectio
 
 The list has no title and no find field. Ctrl K opens Find a terminal, a list of every
 terminal in the sidebar, including folded tabs, under the same sections and newest
-first, and starts on the terminal on screen. Its rows are Activity rows:
-glyph, name and the machine with the message under it, the word and the age on the right. Typing filters by the name, the machine or the
+first. Enter returns to the previous available terminal. With no previous tab, the
+selection starts on the terminal on screen. Typing selects an exact name first,
+then a name starting with the query, without moving sections. The rows show
+the glyph, name and machine with the message below and the word and age on
+the right. Typing filters by the name, the machine or the
 message as the row shows it, and choosing a row opens that terminal on its own host, as an
 Activity row does. With nothing to list it says "No terminals on connected machines.", since
 an offline host's terminals are left out.
@@ -69,8 +72,9 @@ machine it says No terminals open, with one action, New terminal, on the machine
   may have begun earlier".
 - **Ctrl Tab keeps the host and session order** in By state, as the list reorders itself
   while you step. It does step into the tabs of collapsed hosts, which this list shows.
-- **Ctrl Shift J goes to the next agent that waits** (`client.tab.next_waiting`, local
-  only, in every Tab position). It takes Needs you's order across connected hosts, but only
+- Ctrl Shift J opens or closes Answer Stack. To go straight to a waiting pane,
+  choose Next waiting agent in Commands (`client.tab.next_waiting`, local only,
+  unbound by default). It follows Needs you across connected hosts and visits only
   the terminals whose program is blocked on a question, a permission or a sign-in: errors,
   bells and failed progress reports there wait for no answer, and muted terminals show no
   activity. From a terminal outside that list it goes to the first, and it wraps. It steps
@@ -85,11 +89,11 @@ machine it says No terminals open, with one action, New terminal, on the machine
   find field's ages redraw once a minute with the Activity list's.
 - **Two windows, one position.** `tabs_by_state` and `vertical_tabs` merge as one value when
   windows save, so one window's Sidebar never keeps another's By state.
-- **The rows are not drag handles,** because the list orders itself. The tab menu's move rows
-  say Move left and Move right, the order the toolbar shows when the sidebar closes.
+- **The rows are not drag handles,** because the list orders itself. Move tab left and Move tab
+  right in Commands change the order in the toolbar when the sidebar closes.
 - **Ctrl K finds a terminal in By state.** `session.switch` opens Find a terminal while the
   list shows (`switch_or_find`), so Commands calls the row Find a terminal… and the empty
-  workspace asks for a terminal. The session switcher
+  workspace asks for a terminal. Focus uses the same finder. The session switcher
   stays on the toolbar's session button, whose tooltip drops the key. Settings → Shortcuts
   still names the action Switch session, its name everywhere else. Search lights only a match
   in the name; a match in the machine or the message finds the row without lighting it, as in
@@ -116,15 +120,15 @@ A machine's `background` session holds scheduled jobs and tabs you move there.
 They appear alongside other tabs in Needs you, Ready and Running. Search for
 Background in Find a terminal to see them together.
 
-- A tab's menu has Move to Background, after the moves within its session. It sends
+- Move to Background in Commands acts on the tab on screen. It sends
   `session.transfer_window`, the transfer a drop onto a session row sends, to the host's first
   session labelled `background`. The host's worker picks that session when the move's turn
   comes (`HostCommand::TransferToLabelledSession`), and when there is none it makes one with
   `session.create` and only the label, so two moves queued before the first one's session is
   listed share it. In Background the row says Move back instead, which moves the tab to the
   session last selected on its host (`Workspace::last_sessions`, kept per window), else to the
-  host's first other session. Both need API 22, as the drop does. Only By state offers them;
-  Top and Sidebar keep their menus. Moving the terminal on screen, to Background or back,
+  host's first other session. Both actions need API 22 and By state.
+  Moving the terminal on screen, to Background or back,
   first sends the screen to the row below it, else the row above, as its close would
   (`Workspace::row_after`). A host sends the source's
   layout before the destination's, so following it would look like a close for a moment.
@@ -138,6 +142,16 @@ Background in Find a terminal to see them together.
 - **Move back remembers per window.** The window records the last session selected on each
   host other than a background one, starting with the one it reopens there; without one it
   picks the host's first other session, and with none, Move back is off.
+
+## Activity filters and Keep tabs in toolbar (#457)
+
+Based on [Peter Olofsson's sidebar filters](https://github.com/shuv1337/rex-rune/issues/457):
+
+- **All Tabs / Activity eye toggle** (`sidebar-activity-eye`, `client.sidebar.activity.toggle`, `interface.sidebar_activity`): **By state** opens in **All Tabs** by default and remembers the eye choice across launches without changing `TabPosition::Top` or `TabPosition::Sidebar`.
+- **Activity rows**: one 44 pt row per reporting pane from cached `HostModel.activity` (zero extra polling or background requests), grouped by **Priority** (`Needs you`, `Error`, `Done`, `Working`, `Idle`; default) or **Session** (`interface.activity_grouping`), with per-pane unread `Done` tracking (`Done` in `ACCENT` until that split is visited, no status dots). Clicking a row for an unfocused split sends one `session.focus_block` request plus one confirming view read (`session.attach` when already attached, else read-only `session.view`) via `HostCommand::FocusActivityPane`, holding keyboard input, IME, clipboard/PRIMARY paste and implicit-pane actions until focus is confirmed.
+- **Show Idle Tabs** (`interface.hide_idle_tabs` in **All Tabs**, `interface.hide_idle_activity` in **Activity**): remembered independently per view, toggleable in place with Space, while **Find a terminal** (`Ctrl K`) continues to search all tabs across all connected machines.
+- **Tab stepping in All Tabs**: `Ctrl+Tab` and `Ctrl+Shift+Tab` step through unopened/background sessions using only the tabs currently listed in the sidebar (skipping folded `Running` rows and idle tabs hidden by **Show Idle Tabs**; a background session with no listed tabs remains a single session stop).
+- **Keep tabs in toolbar** (`interface.keep_tabs_in_toolbar`, Settings -> Interface -> Sidebar and tabs, default off): keeps the current session's horizontal toolbar tab track visible while `TabPosition` is `Sidebar` or `ByState`.
 
 ## Checks
 

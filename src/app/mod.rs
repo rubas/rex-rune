@@ -4,11 +4,14 @@ mod actions;
 mod activity;
 mod activity_chip;
 mod activity_list;
+mod activity_sidebar;
+mod app_icon;
 mod appearance;
 mod bindings;
 mod commands;
 mod compatibility;
 mod copy_mode;
+mod cursor_blink;
 mod dialogs;
 mod directory;
 mod discover;
@@ -17,6 +20,7 @@ mod downloads_view;
 mod drag;
 pub mod exit;
 mod find;
+mod first_run;
 mod floating;
 mod floating_drag;
 mod focus_history;
@@ -26,6 +30,7 @@ mod font_picker;
 mod font_size;
 mod fonts;
 mod help;
+mod home;
 mod input;
 mod integrations;
 mod keycaps;
@@ -36,8 +41,14 @@ mod navigation;
 mod notify;
 mod overlay;
 mod server_page;
+mod server_pairing;
 mod server_tailscale;
+mod server_usage;
+mod session_link;
+mod snooze;
 mod sounds;
+mod tailnet_relay;
+mod terminal_links;
 pub use notify::notify_restart_failure;
 mod host_key;
 mod pair_device;
@@ -53,11 +64,14 @@ mod popups;
 mod ports;
 mod program_icons;
 mod program_resume;
+mod project_context;
 mod project_icons;
 mod projects;
 mod prompts;
+mod reading_width;
 mod recorder;
 mod remote;
+mod rex_config;
 mod select_copy;
 mod settings_kit;
 mod settings_nav;
@@ -89,6 +103,7 @@ mod toolbar;
 mod toolbar_reveal;
 mod updates;
 mod upload;
+mod voice_note;
 mod widgets;
 mod window_controls;
 mod workspace;
@@ -98,8 +113,6 @@ use rune::{AppSpec, Cx, El, ResizeEdge, Tx, col, el, row};
 use std::time::Duration;
 use theme::*;
 use workspace::Workspace;
-
-const APP_ICON: &[u8] = include_bytes!("../../resources/icons/256x256/apps/dev.shuv.rex-rune.png");
 
 /// The app id windows carry unless `--app-id` names another; the launcher's name and
 /// `StartupWMClass`.
@@ -141,6 +154,7 @@ fn resize_band(e: ResizeEdge) -> El {
 
 pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     set_palette(s.chrome.palette.clone());
+    theme::set_see_through(s.background_opacity() < 1.);
     let scale = s.ui_scale();
     let viewport = s.viewport.map(|v| v / scale);
     let maximized = cx.is_maximized();
@@ -148,27 +162,69 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let insets = cx.chrome_insets();
     s.window_state
         .set(window_controls::WindowState::of(cx, maximized));
+    // Only the desktop preference suppresses cursor blinking. Animation style is for chrome.
+    let reduced = cx.system_reduced_motion();
+    s.cursor_blink.reduced_motion.set(reduced);
+    let animation = s.settings.interface.animation;
+    cx.reduced_motion(reduced || animation == rex_rune::settings::interface::AnimationStyle::Off);
+    theme::set_animation(animation);
     if s.unified_title {
         // The title row grows with the interface zoom, and the traffic lights stay centred in it.
         cx.titlebar_height(platform::chrome::TITLE_ROW * scale);
     }
     let mut body = row().key("body").grow(1.).w_full().min_h(0.);
-    if s.sidebar.is_open() {
+    if s.effective_sidebar_open() {
         body = body
             .child(sidebar::sidebar(s, cx))
             .child(sidebar::sidebar_edge(s));
     }
     // Device pixels per point, so terminal box drawing lands on whole pixels.
     let mut toasts = dialogs::toasts(s, viewport);
-    body = body.child(panes::area(s, cx.env().scale * scale, &mut toasts));
+    let panes = panes::area(s, cx.env().scale * scale, &mut toasts);
+    body = body.child(if project_context::separate(s) {
+        // The hover toolbar covers this strip without moving the terminal.
+        col()
+            .key("project-pane")
+            .grow(1.)
+            .h_full()
+            .min_w(0.)
+            .child(
+                project_context::context(s, true)
+                    .w_full()
+                    .pl(2.)
+                    .pr(12.)
+                    .window_drag(),
+            )
+            .child(panes.h(0.).min_h(0.))
+    } else {
+        panes
+    });
+    // A floating window only: one that is maximized, full screen or tiled against an edge
+    // stays square, as does one whose corners the desktop would show as black.
+    let rounded = s.rounds_window()
+        && !maximized
+        && !full_screen
+        && !cx.tiled_edges().is_some_and(|edges| edges.any());
+    // Below 1 only where the desktop can show what is behind the window.
+    let opacity = s.background_opacity();
+    // Read every frame, so Rune rebuilds the view when the compositor grants or revokes it.
+    let offered = platform::chrome::blur::BLUR_WINDOW
+        && cx.window_backdrop_supported(rune::WindowBackdrop::Blur);
+    s.blur_offered.set(offered);
+    let blur = s.blurs_window(offered);
     let mut root = el()
         .key("root")
         .absolute(0., 0.)
         .size(viewport[0], viewport[1])
         .origin(0., 0.)
         .scale(scale)
-        .scale_motion(STILL)
-        .fill(rgb(ground()));
+        .scale_motion(STILL);
+    // A rounded window paints the ground once, on the element that is clipped: a second
+    // fill under the same curve would make its antialiased edge more opaque. So does a
+    // translucent one, where a second fill would make the ground more opaque.
+    if !rounded && opacity >= 1. {
+        root = root.fill(rgb(ground()));
+    }
     root = root.child(
         col()
             .absolute(0., 0.)
@@ -217,6 +273,10 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         Some(panel) if matches!(panel.kind, panel::PanelKind::Projects(_)) => {
             Some(projects::dialog(s, viewport))
         }
+        Some(panel::Panel {
+            kind: panel::PanelKind::ProjectIcon(editor),
+            ..
+        }) => Some(project_icons::dialog(s, editor, viewport)),
         Some(panel) if panel.is_list() => Some(popups::list_popup(s, viewport)),
         Some(panel) if matches!(panel.kind, panel::PanelKind::Downloads) => {
             Some(downloads_view::popover(s, viewport))
@@ -226,6 +286,17 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 unreachable!()
             };
             Some(pair_device::dialog(s, d, viewport, cx.env().scale * scale))
+        }
+        Some(panel) if matches!(panel.kind, panel::PanelKind::PairingSheet(_)) => {
+            let panel::PanelKind::PairingSheet(d) = &panel.kind else {
+                unreachable!()
+            };
+            Some(server_pairing::dialog(
+                s,
+                d,
+                viewport,
+                cx.env().scale * scale,
+            ))
         }
         Some(panel) if matches!(panel.kind, panel::PanelKind::Prompt(_)) => {
             Some(prompts::dialog(s, viewport))
@@ -283,7 +354,13 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .on_window_focus(|s: &mut Workspace, focused, _| s.window_focus(focused))
         .w_full()
         .h_full()
-        .fill(rgb(ground()))
+        // Under a material a fully transparent fill would draw Rune's neutral tint in any
+        // frame where the desktop's blur is not active, so it keeps the faintest alpha.
+        .fill(rgb(ground()).alpha(if blur {
+            opacity.max(1. / 255.)
+        } else {
+            opacity
+        }))
         .on_layout(move |s: &mut Workspace, r| {
             s.window_resized([r[2], r[3]], maximized, full_screen)
         })
@@ -300,6 +377,22 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 })
         }))
         .child(root);
+    if rounded {
+        // Outside the interface zoom, so the radius is in window points. The resize bands
+        // are added after this and stay rectangular.
+        window = window
+            .continuous_corners()
+            .clip_rounded(platform::chrome::WINDOW_RADIUS);
+    }
+    if blur {
+        // Background blur (#456): the translucent ground is Rune's signal to ask the desktop
+        // to blur what is behind this rect, and is drawn unchanged as the tint. Rune takes
+        // the region's corners from the element's own radius, not from its clip.
+        window = window.system_material(rune::SystemMaterial::Popover);
+        if rounded {
+            window = window.radius(platform::chrome::WINDOW_RADIUS);
+        }
+    }
     let hover =
         s.settings.interface.toolbar == rex_rune::settings::interface::ToolbarBehavior::OnHover;
     if hover {
@@ -358,6 +451,10 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     if let Some(delay) = next_hold {
         tx.wake_after(delay);
     }
+    let (snoozes_changed, next_snooze) = s.expire_snoozes(std::time::SystemTime::now());
+    if let Some(delay) = next_snooze {
+        tx.wake_after(delay);
+    }
     let remote_changed = s.poll_remote_navigation(now) | s.poll_remote_mutes(now);
     if let Some(delay) = s.next_remote_mute_deadline(now) {
         tx.wake_after(delay);
@@ -366,21 +463,32 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     let settings_changed = s.poll_settings(now, tx);
     let prompts_changed = s.poll_prompts(now, tx);
     let focus_history_changed = s.poll_focus_history(now, tx);
+    let link_changed = s.poll_session_link(now, tx);
+    let placement = toolbar_reveal::placement(s);
     let toolbar_changed = toolbar_reveal::poll(s, clock);
+    if toolbar_changed && toolbar_reveal::placement(s) != placement {
+        // The pointer's reveal delay expires on a poll, after the hover event.
+        tx.animated();
+    }
+    let cursor_changed = s.poll_cursor_blink(clock, tx);
     let mut changed = s.poll_navigation(now, tx)
         || remote_changed
         || updates_changed
         || settings_changed
         || prompts_changed
         || focus_history_changed
+        || link_changed
+        || cursor_changed
         || toolbar_changed
         || activity_changed
         || server_changed
         || holds_changed
+        || snoozes_changed
         || appearance_changed;
     // After the navigation, whose arrival opens a matching line's find bar.
     changed |= s.poll_pending_find(now, tx);
     changed |= s.poll_projects(tx);
+    changed |= s.check_voice_note();
     changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);
     if let Some(panel) = &mut s.panel
         && std::mem::take(&mut panel.reveal)
@@ -394,18 +502,16 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     // Reveal the active tab after selection, resize, sidebar and window-button changes, and
     // again on the next frame once the strip has its new width.
     // A tab that moved within its session's order is revealed again where it now is.
-    let place = s.active_tab_place();
-    let tab = place.as_ref().map(|(id, _)| id.clone());
     let reveal = (
-        place,
+        s.active_tab_places(),
         s.area[2].round() as i32,
-        s.sidebar.is_open(),
+        s.effective_sidebar_open(),
         s.bar_chips(),
         window_controls::widths(s),
     );
     let again = std::mem::take(&mut s.reveal_tab_again);
     if reveal != s.last_tab || again {
-        if let Some(id) = &tab {
+        for (id, _) in reveal.0.iter().flatten() {
             tx.scroll_into_view(id.clone());
         }
         s.reveal_tab_again = reveal != s.last_tab;
@@ -444,6 +550,17 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         } else if let Some(deadline) = term.draws_anyway_at() {
             tx.wake_after(deadline - now);
         }
+        if term.expire_opening(now) {
+            changed = true;
+        } else if let Some(deadline) = term.opening_deadline() {
+            tx.wake_after(deadline.saturating_duration_since(now));
+        }
+        if term.release_held_images(now) {
+            changed = true;
+        }
+        if let Some(deadline) = term.held_image_deadline(now) {
+            tx.wake_after(deadline.saturating_duration_since(now));
+        }
     }
     if s.settings.terminal.local_echo != rex_rune::settings::terminal::LocalEcho::Off {
         let active = s.window_focused.then(|| s.focused_key()).flatten();
@@ -475,6 +592,21 @@ pub(crate) fn placeholder() -> Workspace {
     unreachable!("App::init builds the workspace")
 }
 
+/// Hands this launch's link to a Rex Rune window already open for the same settings on this
+/// display: true once one took it, and this launch has nothing more to do.
+pub fn forward_link(options: &Options) -> bool {
+    let Some(link) = &options.session_link else {
+        return false;
+    };
+    let settings = options.config.clone().unwrap_or_else(Settings::path);
+    let folder = platform::session_link::folder(&rex_rune::platform::dirs::runtime(), &settings);
+    platform::session_link::forward(
+        &folder,
+        link,
+        platform::session_link::activation_token().as_deref(),
+    )
+}
+
 pub enum StartupNotice {
     Error(String),
     Info(String),
@@ -494,16 +626,26 @@ pub fn run(
 ) -> anyhow::Result<()> {
     // Before settings are read: they are resolved against this platform's defaults.
     platform::keys::init();
-    let (settings, path) = match &options.config {
+    let (mut settings, path) = match &options.config {
         Some(path) => (Settings::load(path)?, path.clone()),
         None => Settings::load_default()?,
     };
+    // A move from rex-linux or an update recovery that did not finish may have left this
+    // person's settings behind: this is no first launch, so its appearance default is not a
+    // new install's, and its notice never sits over the setup view (`end_first_run` below).
+    let recovery_failed = matches!(recovery_notice, Some(StartupNotice::Error(_)));
+    if recovery_failed && settings.fresh_install {
+        settings.fresh_install = false;
+        settings.match_system_appearance = false;
+        settings.rebase(&["match_system_appearance"])?;
+    }
     let size = options.startup_size(&settings);
+    let transparent = workspace::transparent_window(&settings, options.background_opacity);
     let (family, fallbacks) = options.fonts(&settings);
     let fonts = fonts::launch(family, fallbacks);
     // Before any window exists: Rune keeps the first id it is given.
     rune::set_app_id(app_id(options.app_id.as_deref(), &mut std::io::stderr()));
-    if let Err(error) = rune::set_app_icon(APP_ICON) {
+    if let Err(error) = app_icon::set_window_icon(settings.interface.app_icon) {
         eprintln!("Could not load the Rex window icon: {error}");
     }
     Workspace::clean_up_download_leftovers();
@@ -513,15 +655,17 @@ pub fn run(
         fonts: fonts.files,
         families: fonts.families,
         setup: Some(|s: &mut Workspace, wake| {
-            let images = rune::ImageCache::new(wake);
-            s.logo = Some(images.load(APP_ICON));
-            s.images = Some(images);
+            s.images = Some(rune::ImageCache::new(wake));
         }),
         on_key: Some(input::on_window_key),
         poll: Some(poll),
         ..AppSpec::new("Rex", size, placeholder, view)
     });
     let handle = app.handle();
+    // Before the button layout's watch starts Rune's portal worker, so its first answer about
+    // the desktop's light or dark preference reaches the window.
+    let appearance_handle = handle.clone();
+    platform::appearance::follow(move || appearance_handle.wake());
     // The window buttons Rex draws follow the desktop's layout, from the first answer on.
     let layout_handle = handle.clone();
     let _button_layout = platform::chrome::buttons::follow(move |layout| {
@@ -532,17 +676,46 @@ pub fn run(
         });
     });
     let terminal = fonts.terminal;
-    let stand_in = fonts.stand_in;
     let restart_request = exit::Target::default();
     let sounds = sounds::Sounds::default();
-    exit::arm(sounds.shutdown(), restart_request.clone(), restart);
+    let coord = if cfg!(test) {
+        rex_rune::notify_coord::Coordinator::isolated()
+    } else {
+        rex_rune::notify_coord::Coordinator::runtime()
+    };
+    // Later launches with a `rex://session` link hand it to this window; a tooling run
+    // (Rune's flags) and the test build take none.
+    let links = if cfg!(test) || !rune_args.is_empty() {
+        platform::session_link::Registration::default()
+    } else {
+        let folder = platform::session_link::folder(&rex_rune::platform::dirs::runtime(), &path);
+        let link_handle = handle.clone();
+        platform::session_link::listen(
+            &folder,
+            Box::new(move |link, token| session_link::deliver(&link_handle, link, token)),
+        )
+    };
+    exit::arm(
+        sounds.shutdown(),
+        coord.clone(),
+        links.clone(),
+        restart_request.clone(),
+        restart,
+    );
     let mut app = app
         .init(move || {
             let mut workspace = Workspace::new(options, settings, path, handle, terminal);
-            workspace.stand_in_family = stand_in;
+            workspace.fonts.drawn_in(&fonts);
             workspace.restart = restart_request;
             workspace.sounds = sounds;
+            workspace.notify_coord = coord;
+            workspace.links.registration = links;
+            workspace.sync_presence();
             workspace.font_catalog();
+            workspace.check_compositing();
+            if recovery_failed {
+                workspace.end_first_run();
+            }
             match recovery_notice {
                 Some(StartupNotice::Error(notice)) => workspace.notify(notice),
                 Some(StartupNotice::Info(notice)) => workspace.inform(notice),
@@ -556,8 +729,10 @@ pub fn run(
         .window_options(
             rune::WindowOptions::default()
                 .borderless(platform::chrome::OWN_FRAME)
+                .transparent(transparent)
                 .min_size((640., 480.)),
         )
+        .on_quit(|s, _| s.save_project_draft())
         .on_modifiers(terminal_list::modifiers)
         .on_ime(input::on_ime)
         .srgb_blend(true);

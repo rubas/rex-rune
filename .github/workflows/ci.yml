@@ -3,8 +3,9 @@ name: CI
 # Every pull request into and every push to master or terminal-sidebar, the branch this fork
 # ships from. A pull request runs Linux, the released platform, which runs everything, and the
 # x86_64-linux Nix package build. Pushes and manual runs also run the Nix flake checks on
-# x86_64-linux and aarch64-linux, macOS, which builds the app and runs the tests, and Windows,
-# which builds the probes and app and runs the full unit/headless suite. A pull request between
+# x86_64-linux and aarch64-linux, the release packaging tests, macOS, which builds the app and
+# runs the tests, and Windows, which builds the probes and app and runs the full unit/headless
+# suite. A pull request between
 # other branches gets no run: its head is a branch that is tested when it is pushed or merged,
 # or a manual run on its branch tests it.
 # Native Windows UI and server attachment are not tested (docs/plans/cross-platform.md).
@@ -105,6 +106,27 @@ jobs:
           cargo test --locked --manifest-path "$manifest"
       - name: Acceptance fixture cleanup and isolation
         run: python3 scripts/test-fixture-cleanup.py
+
+  # The release packaging, manifest and throwaway-key signing tests that release.yml runs
+  # before a release, on pushes and manual runs too. The AppImage is built around a stand-in
+  # binary with the pinned runtime and started without FUSE.
+  release-packaging:
+    name: Release packaging
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release test tools
+        run: sudo apt-get update && sudo apt-get install -y minisign dpkg squashfs-tools desktop-file-utils binutils
+      - name: Fetch pinned AppImage runtime
+        run: python3 scripts/appimage_runtime.py --arch "$(uname -m)" --output "$RUNNER_TEMP/appimage-runtime"
+      - name: Packaging, manifest and signing tests
+        env:
+          REX_APPIMAGE_RUNTIME: ${{ runner.temp }}/appimage-runtime
+        run: python3 scripts/test-release.py
 
   ssh-install:
     name: Private SSH install fixture

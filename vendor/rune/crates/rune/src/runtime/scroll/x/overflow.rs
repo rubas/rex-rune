@@ -18,6 +18,8 @@ impl requests::ScrollTables {
         track_hand: bool,
         allow_rubber: bool,
         instant: bool,
+        settled: bool,
+        shared_t_stop: Option<f64>,
     ) -> (bool, bool) {
         let Some(st) = self.scrolls.get_mut(&id) else {
             return (false, false);
@@ -27,6 +29,8 @@ impl requests::ScrollTables {
         let elastic = st.coast_elastic[0] && matches!(st.x.motion, XMotion::Momentum(_) | XMotion::Rest);
         if !elastic {
             st.coast_elastic[0] = false;
+            st.coast_decel[0] = 0.0;
+            st.coast_keep_reduced[0] = false;
         }
         let hand = track_hand
             && (was_wheel
@@ -35,7 +39,8 @@ impl requests::ScrollTables {
                 || (matches!(st.x.motion, XMotion::Glide { snap: true, .. }) && st.hand_at(now)));
         let max = st.x.max;
         let stepped = if elastic {
-            st.x.motion.step_elastic(&mut st.x.offset, max, dt, allow_rubber, instant)
+            let brake = scroll_fling::CoastBrake::from_decel(st.coast_decel[0], shared_t_stop);
+            st.x.motion.step_elastic(&mut st.x.offset, max, dt, allow_rubber, instant, brake)
         } else {
             let frame = mode::XFrame {
                 spring: st.spring,
@@ -43,11 +48,16 @@ impl requests::ScrollTables {
                 catch_up,
                 scale,
                 land_wheel,
+                settled,
             };
             st.x.motion.step(&mut st.x.offset, max, frame)
         };
         if elastic && !stepped.moving {
             st.coast_elastic[0] = false;
+            st.coast_decel[0] = 0.0;
+            if !st.snap.was_coasting(true) {
+                st.coast_keep_reduced[0] = false;
+            }
         }
         if !matches!(st.x.motion, XMotion::Glide { snap: true, .. }) {
             st.fling_snap[0] = false;
@@ -85,7 +95,18 @@ impl RuntimeCore {
         let mut content_w = self
             .scroll_children(i)
             .map(|c| {
-                let r = self.tree.nodes[c].target;
+                let child = &self.tree.nodes[c];
+                // A reflow can outlive the commit that narrowed the content. Clamp to
+                // its current local layout edge, without counting paint offsets or scale.
+                if self.scene.store().is_reflowing(child.id, prop::FRAME)
+                    && let Some(frame) = self.scene.get(child.id, prop::FRAME)
+                {
+                    return f64::from(match flow {
+                        crate::el::Flow::Ltr => frame.x + frame.w,
+                        crate::el::Flow::Rtl => view[2] - view[0] - frame.x,
+                    });
+                }
+                let r = child.target;
                 f64::from(match flow {
                     crate::el::Flow::Ltr => r[2] - view[0],
                     crate::el::Flow::Rtl => view[2] - r[0],
@@ -148,7 +169,13 @@ impl RuntimeCore {
     }
 
     /// Steps viewport `i`'s horizontal limit and momentum, as `step_scroll` does the vertical.
-    pub(in crate::runtime) fn step_scroll_x(&mut self, i: usize, dt: f32, catch_up: bool) -> bool {
+    pub(in crate::runtime) fn step_scroll_x(
+        &mut self,
+        i: usize,
+        dt: f32,
+        catch_up: bool,
+        shared_t_stop: Option<f64>,
+    ) -> bool {
         let id = self.tree.nodes[i].id;
         let overflow = self.scroll_overflow_x(i);
         if let Some(active) = self.step_touch_scroll(id, overflow, dt, true) {
@@ -158,10 +185,15 @@ impl RuntimeCore {
         let land_wheel = !self.wheel_glides();
         let track_hand = self.tracks_hand_scroll_hover();
         let allow_rubber = self.allows_rubber_band(id, true);
-        let instant = self.reduced_motion || self.settled;
+        let keep_reduced = self
+            .scroll
+            .scrolls
+            .get(&id)
+            .is_some_and(|st| st.coast_keep_reduced[0]);
+        let instant = (self.reduced_motion && !keep_reduced) || self.settled;
         let (moving, hand_stepped) = self.scroll.step_x_state(
             id, overflow, dt, catch_up, scale, land_wheel, self.clock, track_hand, allow_rubber,
-            instant,
+            instant, self.settled, shared_t_stop,
         );
         if hand_stepped {
             self.note_hand_scroll_frame(id, self.clock);
@@ -213,7 +245,7 @@ impl RuntimeCore {
                     let v = *self.tree.node_index.get(&id)?;
                     estimated = true;
                     let left =
-                        f64::from(list.top) + f64::from(list.pad_left) + list.item_offset(index);
+                        list.top + f64::from(list.pad_left) + list.item_offset(index);
                     let width = f64::from(list.item_extent(index));
                     Some((v, left, width, f64::from(list.viewport)))
                 });

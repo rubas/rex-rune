@@ -5,6 +5,7 @@
 //! Tooltips name each control's shortcut from the effective keymap (`keycaps.rs`), never from a
 //! literal.
 use super::{
+    pane_header::{FULL_BUTTONS, action_width},
     panel::Intent,
     tab_rail,
     theme::*,
@@ -74,8 +75,8 @@ fn narrow_bar(s: &Workspace) -> bool {
     s.bar_room() < NARROW_BAR
 }
 
-fn ordinary_tabs(s: &Workspace) -> bool {
-    !s.slots.in_workspace() && !s.sidebar_tabs()
+pub(super) fn ordinary_tabs(s: &Workspace) -> bool {
+    !s.slots.in_workspace() && (!s.sidebar_tabs() || s.settings.interface.keep_tabs_in_toolbar)
 }
 
 fn item_count(s: &Workspace) -> usize {
@@ -104,7 +105,7 @@ pub(super) fn has_tab_track(s: &Workspace) -> bool {
 
 /// The minimum widths of the children actually mounted, in layout points. Both
 /// bars reserve the drag area, including when a desktop supplies no controls.
-fn over(s: &Workspace, split: bool) -> f32 {
+fn excess(s: &Workspace, split: bool) -> f32 {
     let buttons = !s.settings.interface.hide_toolbar_buttons;
     let unified = s.unified_title;
     let sequence = has_sequence(s);
@@ -139,6 +140,8 @@ fn over(s: &Workspace, split: bool) -> f32 {
                     .0
                     .ceil()
         }),
+        s.rail_auto_collapsed().then_some(76.),
+        (s.slots.auto_grid_cap().is_some() && !s.rail_auto_collapsed()).then_some(88.),
         download,
         Some(DRAG_SPACE),
         (split && (unified || !buttons)).then_some(if unified { 28. } else { 34. }),
@@ -150,7 +153,7 @@ fn over(s: &Workspace, split: bool) -> f32 {
             102.
         }),
         divider.then_some(7.),
-        merged.then_some(super::pane_header::action_width(4)),
+        merged.then_some(action_width(FULL_BUTTONS)),
         (merged && super::title_row::has_strip(s)).then_some(64.),
     ];
     let drawn = parts.iter().flatten();
@@ -160,13 +163,13 @@ fn over(s: &Workspace, split: bool) -> f32 {
     } else {
         window_controls::left_width(s) + window_controls::right_width(s, split)
     };
-    (ends + drawn.sum::<f32>() + gaps - s.viewport[0] / s.ui_scale()).max(0.)
+    ends + drawn.sum::<f32>() + gaps - s.viewport[0] / s.ui_scale()
 }
 
 /// Split workspace yields to the other buttons and live status chips.
 pub(super) fn split_fits(s: &Workspace) -> bool {
     s.multi_server_enabled()
-        && over(s, true)
+        && excess(s, true)
             <= if s.settings.interface.hide_toolbar_buttons {
                 0.
             } else {
@@ -175,6 +178,7 @@ pub(super) fn split_fits(s: &Workspace) -> bool {
 }
 
 pub(super) struct Budget {
+    spare: f32,
     identity: f32,
     mode: f32,
     sequence: f32,
@@ -186,7 +190,8 @@ pub(super) struct Budget {
 }
 
 pub(super) fn shortfall(s: &Workspace) -> Budget {
-    let mut left = over(s, split_fits(s));
+    let over = excess(s, split_fits(s));
+    let mut left = over.max(0.);
     let mut squeeze = |present: bool, full: f32, floor: f32| {
         let give = if present { left.min(full - floor) } else { 0. };
         left -= give;
@@ -214,6 +219,7 @@ pub(super) fn shortfall(s: &Workspace) -> Budget {
     let merged = s.unified_title && super::title_row::merged(s);
     let sequence = squeeze(!merged && has_sequence(s), SEQUENCE_CHIP_FLOOR, 48.);
     Budget {
+        spare: -over,
         identity,
         mode,
         sequence,
@@ -225,10 +231,10 @@ pub(super) fn shortfall(s: &Workspace) -> Budget {
         } else {
             GAP
         },
-        // Compact actions remove two pane buttons and the divider. Retry,
+        // Compact actions remove three pane buttons and the divider. Retry,
         // when present, also moves out of the title row.
         title_shortfall: (left
-            - (super::pane_header::action_width(4) - super::pane_header::action_width(2))
+            - (action_width(FULL_BUTTONS) - action_width(2))
             - 7.
             - GAP
             - if s.unified_title && super::title_row::has_strip(s) {
@@ -268,7 +274,7 @@ pub(super) fn identity(s: &Workspace, budget: &Budget) -> El {
             || floor < IDENTITY_MIN);
     // On a crowded bar keep the session's name. The full identity is still
     // in the tooltip and accessible name, and connection trouble takes priority.
-    let detail = if workspace.is_some() {
+    let detail = if workspace.is_some() || s.first_run() {
         None
     } else if !model.connected {
         Some(("Reconnecting", p.warning_on_chip))
@@ -348,6 +354,7 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
     let pins = s.shown_pins();
     let count = item_count(s);
     let p = palette();
+    let translucent = s.background_opacity() < 1.;
     let fill = s.settings.interface.tabs_fill_available_space;
     let mut floors = -2.;
     let mut names = row()
@@ -382,6 +389,17 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
             .on_secondary_press(move |s: &mut Workspace, p, _| {
                 s.pin_menu(menu.clone(), (p.x, p.y));
             })
+            .children(active.then(|| {
+                // A stale session view can show both a pin and its regular tab
+                // as selected after a transfer. Only the current handle moves.
+                if s.model().selected.as_deref().is_some_and(|session| {
+                    s.shown_pin_index(s.active, session, &pin.window) == Some(index)
+                }) {
+                    tab_rail::selection(s, None)
+                } else {
+                    tab_rail::selection_fill(s, 8.)
+                }
+            }))
             .child(host_glyph(
                 s,
                 format!("pinned-host:{index}"),
@@ -402,9 +420,7 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
                     .shrink(),
             );
         if active {
-            item = tab_rail::follow_selected(item, None, format!("pinned-tab:{index}"))
-                .fill(rgb(p.surface_active_tab))
-                .border(1., border_strong());
+            item = tab_rail::follow_selected(item, None, format!("pinned-tab:{index}"));
         } else {
             item = item.hover(tint(0.09));
         }
@@ -455,7 +471,9 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
         .center_y()
         .min_w(0.)
         .shrink();
-    if count > 1 {
+    if count > 1 && translucent {
+        track = track.child(super::theme::see_through(p.surface_track, 8., 0.));
+    } else if count > 1 {
         track = track.fill(rgb(p.surface_track));
     }
     if fill {
@@ -910,6 +928,15 @@ pub fn toolbar(s: &Workspace) -> El {
     let at_right = !window_buttons.is_empty();
     let show_buttons = !s.settings.interface.hide_toolbar_buttons;
     let has_end = show_buttons || at_right;
+    let identity_growth = if show_buttons {
+        IDENTITY_MAX - IDENTITY_MIN
+    } else {
+        0.
+    };
+    let project = super::project_context::enabled(s)
+        && !super::project_context::separate(s)
+        && !has_tab_track(s)
+        && budget.spare >= GAP + 300. + identity_growth;
     let (split, end_split) = if has_end {
         (None, split)
     } else {
@@ -940,13 +967,22 @@ pub fn toolbar(s: &Workspace) -> El {
             )
         }))
         .children(show_buttons.then(|| identity(s, &budget)))
+        .children(project.then(|| {
+            // Only take spare space. A long branch must never squeeze a live chip.
+            super::project_context::context(s, !show_buttons)
+                .pr(12.)
+                .w(0.)
+                .grow(1.)
+        }))
         // A part that is absent is no child at all: an empty one would still take a gap.
         .children(has_tab_track(s).then(|| tab_track(s, 28., 26.)))
+        .children(ready_rail_pill(s))
+        .children(autogrid_cap_switcher(s))
         .children(live_chips(s, &budget))
         // Always at least 48pt of window to drag, outside the tabs.
         .child(
             el().key("title-drag")
-                .grow(if fill { 0. } else { 1. })
+                .grow(if fill || project { 0. } else { 1. })
                 .min_w(DRAG_SPACE)
                 .h_full(),
         )
@@ -978,6 +1014,115 @@ pub fn toolbar(s: &Workspace) -> El {
             end.children(window_buttons)
                 .pr(if at_right { 0. } else { MARGIN })
         }))
+}
+
+/// Clean `Ready` pill shown on `<= 1440pt` Auto-Grid viewports where the sidebar rail is
+/// auto-collapsed; clicking temporarily reveals/hides the rail without mutating settings.
+pub(super) fn ready_rail_pill(s: &Workspace) -> Option<El> {
+    if !s.rail_auto_collapsed() {
+        return None;
+    }
+    let p = palette();
+    let active = s.slots.rail_peek;
+    let folded = s.slots.folded.len();
+    let help = if folded > 0 {
+        format!("Show ready sessions rail ({folded} folded)")
+    } else {
+        "Show ready sessions rail".to_owned()
+    };
+    let mut pill = row()
+        .key("ready-rail-pill")
+        .role("button")
+        .label(if folded > 0 {
+            format!("Ready · {folded} folded")
+        } else {
+            "Ready".to_owned()
+        })
+        .h(28.)
+        .px(10.)
+        .gap(5.)
+        .center_y()
+        .radius(8.)
+        .help(help)
+        .on_press(|s: &mut Workspace, tx: &mut Tx| {
+            s.toggle_rail_peek(tx);
+            tx.blur();
+        })
+        .child(text("Ready").font(medium(11.5)).color(rgb(if active {
+            ink()
+        } else {
+            p.muted_on_track
+        })));
+    if folded > 0 {
+        pill = pill.child(
+            text(format!("+{folded}"))
+                .key("ready-folded-count")
+                .font(medium(10.5))
+                .color(rgb(p.warning_on_chip)),
+        );
+    }
+    let pill = if active {
+        pill.fill(rgb(p.surface_active_tab))
+            .border(1., border_strong())
+    } else {
+        pill.hover(tint(0.08))
+    };
+    Some(chip_press(chip(pill)))
+}
+
+/// Compact `2 | 4 | 6` Auto-Grid cap switcher in the toolbar on wide viewports.
+pub(super) fn autogrid_cap_switcher(s: &Workspace) -> Option<El> {
+    let current = s.slots.auto_grid_cap()?;
+    if s.rail_auto_collapsed() {
+        return None;
+    }
+    let p = palette();
+    let mut track = row()
+        .key("autogrid-cap-switcher")
+        .h(28.)
+        .px(2.)
+        .gap(2.)
+        .center_y()
+        .radius(8.)
+        .fill(rgb(p.surface_track));
+    for cap in [
+        rex_rune::slots::AutoGridCap::Two,
+        rex_rune::slots::AutoGridCap::Four,
+        rex_rune::slots::AutoGridCap::Six,
+    ] {
+        let active = current == cap;
+        let label = cap.as_u8().to_string();
+        let mut item = row()
+            .key(format!("autogrid-cap:{}", cap.as_u8()))
+            .role("button")
+            .label(format!("Auto-grid {label} slots"))
+            .help(format!("Show up to {label} slots in auto-grid"))
+            .h(24.)
+            .px(8.)
+            .center()
+            .radius(6.)
+            .cursor(Cursor::Pointer)
+            .preserve_focus_on_press(true)
+            .tab_index(-1)
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+                s.set_auto_grid_cap(cap, tx);
+                tx.blur();
+            })
+            .child(text(label).font(medium(11.5)).color(rgb(if active {
+                ink()
+            } else {
+                p.muted_on_track
+            })));
+        if active {
+            item = item
+                .fill(rgb(p.surface_active_tab))
+                .border(1., border_strong());
+        } else {
+            item = item.hover(tint(0.08));
+        }
+        track = track.child(item);
+    }
+    Some(chip_press(track))
 }
 
 impl Workspace {

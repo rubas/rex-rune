@@ -1,3 +1,4 @@
+use super::lifecycle::{TurnCleanupHostFlags, hosts_need_turn_cleanup, needs_turn_cleanup};
 use super::{
     DeviceEventListenEffect, DeviceEventListenEvent, DeviceEventListenState,
     HoverCoalesceEffect, HoverCoalesceEvent, HoverCoalesceState, PendingDisplayTicks,
@@ -97,4 +98,61 @@ fn device_event_listen_transitions_only_when_raw_motion_demand_changes() {
 
     assert!(step_device_event_listen(&mut state, DeviceEventListenEvent::Reset).is_empty());
     assert_eq!(state, DeviceEventListenState::Unknown);
+}
+
+#[test]
+fn needs_turn_cleanup_reconciles_pending_shared_and_opened_windows_before_waiting() {
+    let idle = TurnCleanupHostFlags::default();
+    assert!(!needs_turn_cleanup([], false, false, false));
+    assert!(!needs_turn_cleanup([idle, idle], false, false, false));
+
+    assert!(needs_turn_cleanup([idle], true, false, false), "open_window queue must trigger cleanup");
+    assert!(
+        needs_turn_cleanup(
+            [idle, TurnCleanupHostFlags { pending_shared_windows: true, ..idle }],
+            false,
+            false,
+            false,
+        ),
+        "pending shared windows must trigger cleanup before ControlFlow::Wait",
+    );
+    assert!(needs_turn_cleanup([TurnCleanupHostFlags { finished: true, ..idle }], false, false, false));
+    assert!(needs_turn_cleanup([TurnCleanupHostFlags { pending_overlays: true, ..idle }], false, false, false));
+    assert!(needs_turn_cleanup([TurnCleanupHostFlags { pending_focus_window: true, ..idle }], false, false, false));
+    assert!(needs_turn_cleanup([idle], false, true, false));
+    assert!(needs_turn_cleanup([idle], false, false, true));
+}
+
+/// A host that finishes during `turn_ends`, as one does when GPU recovery gives up the window it
+/// paints (#440).
+struct FinishingHost {
+    finished: bool,
+}
+
+impl crate::window::AnyHost for FinishingHost {
+    fn resumed(&mut self, _: &winit::event_loop::ActiveEventLoop) {}
+    fn user_event(&mut self, _: &winit::event_loop::ActiveEventLoop, _: crate::window::WakeEvent) {}
+    fn owns(&self, _: winit::window::WindowId) -> bool { false }
+    fn window_event(&mut self, _: &winit::event_loop::ActiveEventLoop, _: winit::window::WindowId, _: winit::event::WindowEvent) {}
+    fn finished(&self) -> bool { self.finished }
+}
+
+#[test]
+fn a_host_that_finishes_during_turn_ends_is_cleaned_up_in_the_same_turn() {
+    let mut hosts: Vec<Option<Box<dyn crate::window::AnyHost>>> = vec![Some(Box::new(FinishingHost { finished: false }))];
+    assert!(!hosts_need_turn_cleanup(&hosts, false, false, false), "nothing to reconcile before turn_ends");
+
+    // `turn_ends` painted and recovery gave the window up.
+    hosts[0] = Some(Box::new(FinishingHost { finished: true }));
+    assert!(hosts_need_turn_cleanup(&hosts, false, false, false));
+    assert!(hosts_need_turn_cleanup(&[], false, true, false), "a quit queued by its on_close");
+    assert!(hosts_need_turn_cleanup(&[], true, false, false), "a window opened by its on_close");
+
+    // And `finish_event_loop_turn` asks again after `turn_ends`, before the loop sleeps.
+    let source = include_str!("handler/lifecycle.rs");
+    let turn_ends = source.find("host.turn_ends(event_loop, now)").expect("turn_ends call");
+    let after = &source[turn_ends..];
+    let check = after.find("this.turn_needs_cleanup()").expect("a cleanup check after turn_ends");
+    let wait = after.find("ControlFlow::Wait").unwrap_or(usize::MAX);
+    assert!(check < wait, "the check after turn_ends comes before the loop chooses to wait");
 }

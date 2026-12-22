@@ -1,7 +1,6 @@
 //! A host that offers the project_agent action can name its projects and start an
 //! agent without a shell or even an existing session. Neither request is replayed.
 use super::Shared;
-use crate::transport;
 use rexrs::api::client::Action;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -20,6 +19,18 @@ pub enum Agent {
     Agy,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    #[default]
+    High,
+    XHigh,
+    Max,
+    Ultra,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Catalog {
     #[serde(deserialize_with = "list")]
@@ -28,11 +39,13 @@ pub struct Catalog {
     pub agents: Vec<Agent>,
     #[serde(default)]
     pub without_project: bool,
+    #[serde(default)]
+    pub codex_effort: bool,
 }
 
 /// A general agent is a separate server operation. A failed checkout lookup
 /// must never turn into a launch in the server's default directory.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
     Project(String),
     NoProject,
@@ -79,6 +92,7 @@ pub enum Request {
     Start {
         target: Target,
         agent: Agent,
+        effort: Option<Effort>,
         task: String,
         reply: flume::Sender<Reply<Opened>>,
     },
@@ -92,11 +106,7 @@ pub(super) async fn read_catalog(
     reply: flume::Sender<Reply<Catalog>>,
 ) {
     let request = Request::List(reply);
-    let open = async {
-        let socket = transport::socket(&endpoint, "/api/control", "rex.control.v1").await?;
-        transport::discovery_from_socket(socket, "Rex Rune (projects)").await
-    };
-    let mut client = match open.await {
+    let mut client = match super::discovery(&shared, &endpoint, "Rex Rune (projects)").await {
         Ok(client) => client,
         Err(error) => return request.finish(&shared, Err(format!("{error:#}"))),
     };
@@ -115,6 +125,7 @@ impl Request {
             Self::Start {
                 target,
                 agent,
+                effort,
                 task,
                 ..
             } => {
@@ -122,6 +133,9 @@ impl Request {
                     Target::Project(path) => json!({"op":"start", "project":path, "agent":agent}),
                     Target::NoProject => json!({"op":"start_without_project", "agent":agent}),
                 };
+                if let Some(level) = effort {
+                    args["effort"] = json!(level);
+                }
                 if !task.is_empty() {
                     args["task"] = json!(task);
                 }

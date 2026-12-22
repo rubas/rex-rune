@@ -140,6 +140,44 @@ fn slots_follow_midpoints_and_never_ask_for_either_side_of_the_source() {
 }
 
 #[test]
+fn keep_tabs_in_toolbar_keeps_both_menus_and_drag_on_their_own_axis() {
+    let (mut s, rx) = workspace_for_drag(true, true);
+    s.settings.interface.keep_tabs_in_toolbar = true;
+    let mut rt = runtime(s);
+    settle(&mut rt);
+    for key in ["tab:split", "sidebar-tab:0:s:split"] {
+        secondary_click(&mut rt, key);
+        assert_eq!(
+            rt.state
+                .panel
+                .as_ref()
+                .unwrap()
+                .tab
+                .as_ref()
+                .unwrap()
+                .window,
+            "split"
+        );
+        press(&mut rt, Key::Escape);
+        settle(&mut rt);
+    }
+    let from = visible_center(&rt, "tab:split");
+    let to = at(&rt, "tab:single", 0.25, 0.5);
+    down(&mut rt, from);
+    motion(&mut rt, to);
+    assert_eq!(element(&rt, "drag-insertion").rect[2], 2.);
+    up(&mut rt, to);
+    assert_eq!(
+        commands(&rx),
+        [(
+            EPOCH,
+            "session.move_window",
+            json!({"session_id": "s", "window_id": "split", "before_window_id": "single"})
+        )]
+    );
+}
+
+#[test]
 fn toolbar_reorders_at_minimum_size_without_selecting_or_moving_pills_locally() {
     let (s, rx) = workspace_for_drag(false, false);
     let mut rt = runtime_at(s, (640., 480.));
@@ -2236,6 +2274,58 @@ mod canvas {
         assert_eq!(target(&rt), Some(DropTarget::NewWorkspace(Direction::Down)));
         press(&mut rt, Key::Escape);
         assert!(rt.state.rearrange.gesture.is_none());
+        assert!(quiet(&rx));
+    }
+
+    #[test]
+    fn dragging_an_auto_grid_slot_header_onto_another_slot_swaps_them_and_escape_cancels() {
+        let (mut ws, rx) = two_hosts((1600., 1000.));
+        add_session(&mut ws, 0, "docs");
+        ws.set_auto_grid_cap(rex_rune::slots::AutoGridCap::Four, &mut Tx::default());
+        ws.open_in_split(
+            crate::app::navigation::Visit {
+                host: ws.hosts[1].id,
+                session: "s1".into(),
+                window: None,
+            },
+            rex_rune::slots::SplitAxis::Horizontal,
+            &mut Tx::default(),
+        );
+        let mut rt = runtime_at(ws, (1600., 1000.));
+        settle(&mut rt);
+        let first = rt.state.slots.leaves[0].id;
+        let second = rt.state.slots.leaves[1].id;
+        let from = inside(&rt, &format!("slot-header:{}", first.0), 0.7, 0.5);
+        let to = inside(&rt, &format!("slot:{}", second.0), 0.5, 0.5);
+
+        down(&mut rt, from);
+        motion(&mut rt, to);
+        assert!(has(&rt, &format!("slot-drop-target:{}", second.0)));
+        press(&mut rt, Key::Escape);
+        assert!(!has(&rt, &format!("slot-drop-target:{}", second.0)));
+        assert_eq!(rt.state.slots.leaves[0].id, first);
+        up(&mut rt, to);
+
+        down(&mut rt, from);
+        motion(&mut rt, to);
+        assert!(has(&rt, &format!("slot-drop-target:{}", second.0)));
+        up(&mut rt, to);
+        settle(&mut rt);
+        assert_eq!(rt.state.slots.leaves[0].id, second);
+        assert_eq!(rt.state.slots.leaves[1].id, first);
+
+        // Dragging a sidebar session onto an Auto-Grid slot center replaces it
+        let target_id = rt.state.slots.leaves[1].id;
+        let middle = inside(&rt, &format!("slot:{}", target_id.0), 0.5, 0.5);
+        lift(&mut rt, "session:0:docs");
+        motion(&mut rt, middle);
+        assert_eq!(target(&rt), Some(DropTarget::Replace(target_id)));
+        up(&mut rt, middle);
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.slots.get(target_id).unwrap().session.as_deref(),
+            Some("docs")
+        );
         assert!(quiet(&rx));
     }
 }

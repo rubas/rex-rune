@@ -7,6 +7,8 @@ use rexrs::api::client::{Binding, Diagnostic, InspectResponseAction, KeymapDefau
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod chain;
+
 /// `cmd` in Rex means the logo/Super key, not Rune's platform shortcut modifier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Modifiers {
@@ -399,6 +401,8 @@ pub fn defaults() -> KeymapDefault {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DefaultPlatform {
+    /// Shared Control shortcuts without platform-specific bindings.
+    Control,
     Linux,
     Windows,
     Macos,
@@ -453,6 +457,8 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
         ("mod+shift+up", None, "client.prompt.previous"),
         ("mod+shift+down", None, "client.prompt.next"),
         ("mod+shift+r", None, "pane.reconnect"),
+        ("mod+alt+p", None, "client.tab.pin"),
+        ("mod+alt+w", None, "client.slot.tuck"),
         // Of an action's bindings the last is the one Commands and menus show: the main
         // block's key, not the numpad's.
         ("mod+[NumpadAdd]", None, "client.zoom.in"),
@@ -479,6 +485,9 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
     let mut bindings = Vec::new();
     for &(control, mac, action) in ACTIONS {
         bindings.push(Binding::new([keys(control, mac)], action));
+    }
+    if platform == DefaultPlatform::Linux {
+        bindings.push(Binding::new(["ctrl+shift+m"], "pane.voice_note"));
     }
     if platform == DefaultPlatform::Windows {
         // Menus show the last paste binding.
@@ -509,6 +518,13 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
             Binding::new(
                 [canonical(format!("{primary}+alt+{direction}"))],
                 "pane.focus",
+            )
+            .args(json!({"direction": direction})),
+        );
+        bindings.push(
+            Binding::new(
+                [canonical(format!("{primary}+alt+shift+{direction}"))],
+                "client.slot.swap_direction",
             )
             .args(json!({"direction": direction})),
         );
@@ -982,7 +998,7 @@ mod tests {
         let layer = defaults_on(false);
         assert_eq!(layer.name, "linux");
         assert!(layer.removals.is_empty());
-        assert_eq!(layer.bindings.len(), 57);
+        assert_eq!(layer.bindings.len(), 64);
         // The terminal font size actions have no default: Ctrl Alt + / - / 0 belong to the
         // program in the terminal until the user binds them.
         assert!(
@@ -996,6 +1012,7 @@ mod tests {
             assert!(binding.source.is_none() && binding.mode.is_none());
         }
         for (key, action) in [
+            ("ctrl+shift+m", "pane.voice_note"),
             ("ctrl+alt+b", "client.sidebar.mode"),
             ("ctrl+tab", "client.tab.next_global"),
             ("ctrl+shift+tab", "client.tab.previous_global"),
@@ -1013,6 +1030,9 @@ mod tests {
             ("ctrl+0", "client.zoom.reset"),
             ("ctrl+shift+pageup", "client.tab.move"),
             ("ctrl+shift+pagedown", "client.tab.move"),
+            ("ctrl+alt+p", "client.tab.pin"),
+            ("ctrl+alt+w", "client.slot.tuck"),
+            ("ctrl+alt+shift+left", "client.slot.swap_direction"),
         ] {
             assert!(
                 layer
@@ -1045,10 +1065,7 @@ mod tests {
         }
 
         let windows = defaults_for(DefaultPlatform::Windows);
-        assert_eq!(
-            windows.bindings.len(),
-            defaults_on(false).bindings.len() + 1
-        );
+        assert_eq!(windows.bindings.len(), defaults_on(false).bindings.len());
         let removal = Overrides::parse(&json!([{"keys": "ctrl+v", "action": null}]));
         let resolved = resolve(&[windows], &removal, &[]);
         assert!(on(&resolved, &["ctrl+v"]).is_empty());
@@ -1074,14 +1091,15 @@ mod tests {
             actions.dedup();
             actions
         };
-        // Everything Control binds, Select all, which Control leaves to the program, and full
+        // All shared Control bindings plus Select all and full
         // screen, whose Linux key (F11) programs use.
         let mut expected = actions(&control);
+        expected.retain(|(name, _)| name != "pane.voice_note");
         expected.push(("pane.select_all".into(), None));
         expected.push(("client.full_screen.toggle".into(), None));
         expected.sort_by_key(|(action, args)| format!("{action} {args:?}"));
         assert_eq!(actions(&command), expected);
-        assert_eq!(command.bindings.len(), control.bindings.len() + 4);
+        assert_eq!(command.bindings.len(), control.bindings.len() + 3);
         let mut seen = std::collections::HashSet::new();
         for binding in &command.bindings {
             let keys = binding.keys.join(">");

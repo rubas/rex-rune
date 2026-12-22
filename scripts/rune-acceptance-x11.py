@@ -55,6 +55,32 @@ FONT_SIZE = 11.25
 CELL = (9, 21)
 
 
+def check_tab_menu(desk, window, config, sid, last_id, wait):
+    """Exercise the last visible tab in the 1024 pt overflow fixtures."""
+    desk.x("mousemove", "--window", window, NEXT_TAB_ARROW - 60, TAB_Y)
+    desk.x("click", 3)
+    desk.capture(window, "tab-menu")
+    desk.key("Return")
+    desk.type("Renamed tab")
+    desk.key("Return")
+    wait(lambda: any(w["window_id"] == last_id and w.get("label") == "Renamed tab"
+                     for w in api("session.view", session_id=sid)["windows"]),
+         "Rename did not change the last tab")
+
+    def command(name):
+        desk.key("ctrl+shift+p")
+        desk.type(name)
+        desk.key("Return")
+
+    command("Mute tab")
+    wait(lambda: any(t["window"] == last_id for t in json.loads(config.read_text()).get("muted_tabs", [])),
+         "Mute tab did not mute the selected tab")
+    command("Move tab left")
+    wait(lambda: api("session.view", session_id=sid)["windows"][-2]["window_id"] == last_id,
+         "Move tab left did not reorder the selected tab")
+    desk.capture(window, "reordered-muted")
+
+
 def pin_layout(config, **settings):
     """Write (or update) a private workspace.json with the layout the pointer scripts assume."""
     config = Path(config)

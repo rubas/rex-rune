@@ -50,6 +50,8 @@ desktop_exec_quote() {
     value="${value//\"/\\\"}"
     value="${value//\`/\\\`}"
     value="${value//\$/\\\$}"
+    # A literal percent sign; a single one would start a field code such as %u.
+    value="${value//%/%%}"
     printf '"%s"' "$value"
 }
 
@@ -60,6 +62,9 @@ case "${1:-}" in
         rm -f -- "$bin_dir/rex-rune" "$bin_dir/rex-linux" "$desktop" "$receipt"
         for size in 32 128 256; do
             rm -f -- "$icons/${size}x${size}/apps/dev.shuv.rex-rune.png"
+        done
+        for icon in bright twilight vibe shell spookie; do
+            rm -f -- "$icons/scalable/apps/dev.shuv.rex-rune-$icon.svg"
         done
         remove_legacy_launcher
         refresh_caches
@@ -104,7 +109,8 @@ elif [[ -f "$bin_dir/rex-linux" && ! -L "$bin_dir/rex-linux" ]]; then
     # This launcher starts the build in place, and nothing here owns that file.
     echo "An older copy remains at $bin_dir/rex-linux and still starts the old client; remove it, or install with --copy." >&2
 fi
-exec_value="$(desktop_exec_quote "$binary")"
+# %u: the `rex://session` link the desktop opens Rex Rune with (x-scheme-handler/rex).
+exec_value="$(desktop_exec_quote "$binary") %u"
 
 for size in 32 128 256; do
     install -Dm644 "$root/resources/icons/${size}x${size}/apps/dev.shuv.rex-rune.png" \

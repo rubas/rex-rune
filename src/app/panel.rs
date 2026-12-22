@@ -49,6 +49,7 @@ pub enum Intent {
     RetryHost(usize),
     /// Open the sidebar host filter list.
     OpenHostFilter,
+    SidebarFilter(super::sidebar::Filter),
     /// Show every saved host in the sidebar, and close the filter list.
     HostFilterAll,
     /// Show only connected hosts in the sidebar, and close the filter list.
@@ -172,13 +173,12 @@ impl Intent {
             Self::Window(_, tab) => match tab {
                 TabAction::Rename => ("client.tab.rename", Value::Null),
                 TabAction::Mute => ("client.tab.mute", Value::Null),
+                TabAction::SnoozeMenu | TabAction::Snooze(_) | TabAction::Unsnooze => return None,
+                // A menu row only: no action copies a link.
+                TabAction::CopyLink => return None,
                 TabAction::Pin => (super::pinned_tabs::PIN, Value::Null),
-                // The target's tab, which the focused slot's may not be.
-                TabAction::OpenInSplitRight | TabAction::OpenInSplitDown => return None,
                 TabAction::MoveLeft => ("client.tab.move", json!({"direction":"left"})),
                 TabAction::MoveRight => ("client.tab.move", json!({"direction":"right"})),
-                // A new tab in the target's session, which the shortcut's may not be.
-                TabAction::New => return None,
                 // The list by state's own moves, which no shortcut names.
                 TabAction::ToBackground | TabAction::MoveBack => return None,
                 TabAction::CloseOthers => ("client.tab.close_others", Value::Null),
@@ -206,6 +206,10 @@ impl Intent {
                 PaneAction::Rename => ("pane.rename", Value::Null),
             },
             Self::Layer(_, action) => (action.name(), Value::Null),
+            // The host on screen's Reload and Copy run its actions; this computer's have none.
+            Self::Command(super::commands::Run::Config(row)) if !row.home => {
+                (row.verb.action(), Value::Null)
+            }
             _ => return None,
         })
     }
@@ -249,7 +253,7 @@ impl Intent {
                 | Intent::CloseWindow(_)
                 | Intent::Window(
                     _,
-                    TabAction::Rename | TabAction::CloseOthers | TabAction::Close
+                    TabAction::Rename | TabAction::SnoozeMenu | TabAction::CloseOthers | TabAction::Close
                 )
                 | Intent::Settings
                 | Intent::Updates
@@ -293,12 +297,17 @@ pub enum SessionAction {
     Rename,
     MoveUp,
     MoveDown,
+    /// Copy its `rex://session` link; nothing is sent to the server.
+    CopyLink,
     Close,
 }
 
 #[derive(Clone, Debug)]
 pub struct PaneTarget {
     pub host: usize,
+    pub host_id: HostId,
+    pub epoch: u64,
+    pub window: Option<String>,
     pub session: String,
     pub block: String,
     /// The server's label for the pane, which Rename starts from.
@@ -509,6 +518,7 @@ pub enum PanelKind {
     /// The list by state's find field: its terminals, filtered by the search field.
     Terminals,
     Projects(Box<super::projects::Browser>),
+    ProjectIcon(Box<super::project_icons::Editor>),
     Ports(super::ports::Target),
     ProgramResume(super::program_resume::Target),
     Hosts(String),
@@ -525,6 +535,7 @@ pub enum PanelKind {
     Host(usize),
     /// A tab's right-click menu; the tab is the panel's `tab`.
     Window,
+    Snooze,
     Form(Form),
     Settings,
     /// The terminal themes, filtered by the search field.
@@ -540,6 +551,8 @@ pub enum PanelKind {
     Discover,
     /// Confirm forgetting a saved host; its server and programs are untouched.
     RemoveHost(usize),
+    /// Confirm a local file or app link a terminal printed, against the pane that printed it.
+    OpenLink(super::terminal_links::PendingLink),
     Confirm {
         method: String,
         payload: Value,
@@ -567,6 +580,7 @@ pub enum PanelKind {
     /// Download a file from the captured pane's machine; see `downloads.rs`.
     Download(super::downloads::Dialog),
     PairDevice(super::pair_device::Dialog),
+    PairingSheet(super::server_pairing::Sheet),
     Prompt(super::prompts::PromptKey),
     Directory(super::directory::Browser),
     /// The Downloads popover: this launch's transfers.
@@ -590,6 +604,7 @@ pub struct Panel {
     pub activity_refresh: Option<std::time::Instant>,
     pub server_refresh: Option<std::time::Instant>,
     pub stop_server: Option<super::server_page::StopTarget>,
+    pub pairing_remove: Option<super::server_pairing::RemoveTarget>,
     /// The built-in Tailscale change a confirmation was opened for.
     pub tailscale: Option<super::server_tailscale::TailscaleTarget>,
     pub error: Option<String>,
@@ -625,11 +640,13 @@ pub struct Panel {
 }
 
 impl Panel {
-    /// A finder row can move between pointer down and release. Give it a
-    /// stable key distinct from the same terminal in the rail.
+    /// A search result or tab action can move between press and release.
+    /// Keep a click attached to the item the pointer went down on.
     pub fn entry_key(&self, index: usize, id: Option<&str>) -> String {
-        if matches!(self.kind, PanelKind::Terminals | PanelKind::SlotTarget(_))
-            && let Some(id) = id
+        if matches!(
+            self.kind,
+            PanelKind::Terminals | PanelKind::SlotTarget(_) | PanelKind::Window
+        ) && let Some(id) = id
         {
             return format!("entry:{id}");
         }
@@ -658,6 +675,7 @@ impl Panel {
             activity_refresh: None,
             server_refresh: None,
             stop_server: None,
+            pairing_remove: None,
             tailscale: None,
             error: None,
             target: None,
@@ -687,6 +705,7 @@ impl Panel {
             | PanelKind::Session
             | PanelKind::Host(_)
             | PanelKind::Window
+            | PanelKind::Snooze
             | PanelKind::Pinned(_)
             | PanelKind::SlotMenu(_)
             | PanelKind::WorkspaceSplitMenu
@@ -698,6 +717,7 @@ impl Panel {
             | PanelKind::Activity
             | PanelKind::Terminals
             | PanelKind::Projects(_)
+            | PanelKind::ProjectIcon(_)
             | PanelKind::Ports(_)
             | PanelKind::ProgramResume(_)
             | PanelKind::Hosts(_)
@@ -712,6 +732,7 @@ impl Panel {
             | PanelKind::SshAgents
             | PanelKind::Choice(_)
             | PanelKind::Discover
+            | PanelKind::OpenLink(_)
             | PanelKind::RemoveHost(_)
             | PanelKind::Confirm { .. }
             | PanelKind::StartSsh { .. }
@@ -722,6 +743,7 @@ impl Panel {
             | PanelKind::AgentChange { .. }
             | PanelKind::Download(_)
             | PanelKind::PairDevice(_)
+            | PanelKind::PairingSheet(_)
             | PanelKind::Prompt(_)
             | PanelKind::Directory(_)
             | PanelKind::Downloads => false,
@@ -848,7 +870,7 @@ impl Entry {
 
 impl Workspace {
     /// A sidebar session's menu, in groups: Switch (unless current); Rename, Move up and down
-    /// within its host; Close, last and destructive. An offline host keeps Switch and offers
+    /// within its host, and Copy session link; Close, last and destructive. An offline host keeps Switch and offers
     /// Retry and Edit host… before Close, with the rest unavailable.
     fn session_entries(&self, target: &SessionTarget) -> Vec<Entry> {
         let host = &self.hosts[target.host].model;
@@ -927,6 +949,16 @@ impl Workspace {
             entry.enabled = enabled && host.connected;
             entries.push(entry);
         }
+        // A link names the saved host and the session: offline too, as Mute tab is.
+        entries.push(
+            Entry::new(
+                "Copy session link",
+                "",
+                "",
+                Intent::Session(target.clone(), SessionAction::CopyLink),
+            )
+            .in_section(1 + multi),
+        );
         if !host.connected {
             entries.push(
                 Entry::new("Retry connection", "", "", Intent::RetryHost(target.host))
@@ -959,7 +991,7 @@ impl Workspace {
     /// The sidebar's host filter list: whether every host, only online hosts, or chosen hosts
     /// are listed, then one checkbox row per saved host. A host row's body selects that host
     /// alone; its checkbox toggles the host without closing the list.
-    fn host_filter_entries(&self) -> Vec<Entry> {
+    pub(super) fn host_filter_entries(&self) -> Vec<Entry> {
         use rex_rune::settings::HostFilter;
         let filter = &self.settings.sidebar_host_filter;
         let online = self
@@ -1189,7 +1221,7 @@ impl Workspace {
             return self.program_resume_entries(target, &lower);
         }
         if matches!(panel.kind, PanelKind::HostFilter) {
-            return self.host_filter_entries();
+            return self.sidebar_filter_entries();
         }
         if let PanelKind::Fonts(pick) = panel.kind {
             return self.font_entries(pick);
@@ -1320,6 +1352,9 @@ impl Workspace {
         if let PanelKind::Host(host) = panel.kind {
             return self.host_entries(host);
         }
+        if let (PanelKind::Snooze, Some(target)) = (&panel.kind, &panel.tab) {
+            return super::snooze::entries(target);
+        }
         if let (PanelKind::Window, Some(target)) = (&panel.kind, &panel.tab) {
             let mut entries = self.tab_entries(target);
             // The shortcuts act on the session on screen; another session's tab shows none.
@@ -1414,16 +1449,9 @@ impl Workspace {
                 PaneAction::Zoom,
             ));
             if self.settings.terminal.max_columns().is_some() {
-                let full = self
-                    .hosts
-                    .get(target.host)
-                    .is_some_and(|h| self.is_pane_full_width(&(h.id, target.block.clone())));
+                let key = (self.hosts[target.host].id, target.block.clone());
                 rows.push((
-                    if full {
-                        "Use reading width"
-                    } else {
-                        "Use full width"
-                    },
+                    self.full_width_label(Some(&key)),
                     1,
                     PaneAction::ToggleFullWidth,
                 ));
@@ -1650,6 +1678,7 @@ impl Workspace {
                 Intent::CreateOn(host, None) if *host == self.active => {
                     Some(("session.new", Value::Null))
                 }
+                Intent::Window(_, TabAction::Pin) if !self.multi_server_enabled() => None,
                 action => action.shortcut(),
             };
             if let Some((name, args)) = shortcut {

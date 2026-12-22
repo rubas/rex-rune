@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Record voice notes for the agent in your selected task.</string>
+    <key>UIApplicationShortcutItems</key>
+    <array>
+        <dict>
+            <key>UIApplicationShortcutItemType</key>
+            <string>new-task</string>
+            <key>UIApplicationShortcutItemTitle</key>
+            <string>New Task</string>
+            <key>UIApplicationShortcutItemIconSymbolName</key>
+            <string>plus</string>
+        </dict>
+    </array>
+</dict>
+</plist>

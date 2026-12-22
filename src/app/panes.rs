@@ -3,7 +3,7 @@
 //! in the gutters, and empty states. A tab with a single pane draws it edge to edge instead.
 //! Compact density removes card decorations and gaps from tiled panes. Where a header is,
 //! and whether it is a row or floats over the terminal, is `pane_header`'s to say.
-//! Cards spring when the layout changes; the terminal grid inside never animates.
+//! Cards, grids and split handles share one layout, including during sidebar changes.
 use super::{
     activity::{PaneProgram, pane_activity, progress_bar, tab_progress, tab_word},
     dialogs::Toasts,
@@ -132,7 +132,7 @@ fn header(
     let label = pane_name_in(s, cx, window, block);
     let activity = pane_activity(cx.model, block);
     let word = pane_word_of(s, cx.model, block);
-    let chip = pane_header::zoomed_chip(cx, window, block);
+    let chip = pane_header::zoomed_chip(s, cx, window, block);
     let id = block.to_owned();
     let menu_id = block.to_owned();
     let fade = pane_header::header_fades(s, focused, faded);
@@ -233,12 +233,7 @@ fn header(
                 s.header_reveal.pinned = false;
             }
             s.clear_focus_history_walk();
-            if s.focused_key().as_ref() != Some(&key) {
-                s.exit_copy_mode();
-                if let Some(t) = s.terminals.get(&key) {
-                    let _ = t.connection.commands.focus();
-                }
-            }
+            s.click_pane(&key);
             tx.blur();
         })
     }
@@ -264,7 +259,7 @@ fn header(
             &format!("pane-icon:{block}"),
             &icons,
             focused,
-            s.settings.interface.tab_icon_color,
+            &s.settings.interface,
             fade,
         )
     } else {
@@ -397,7 +392,8 @@ fn pane_word_el(
     }
 }
 
-/// The exception strip for a pane that is reconnecting, with its Retry action.
+/// The exception strip for a pane that is reconnecting, with its Retry action. A pane still
+/// opening its first stream is blank, not reconnecting, and has none.
 pub(super) fn strip(s: &Workspace, block: &str, width: f32, m: &Metrics) -> Option<El> {
     strip_in(s, s.slot_ctx(None)?, block, width, m)
 }
@@ -407,7 +403,7 @@ fn strip_in(s: &Workspace, cx: SlotCtx<'_>, block: &str, width: f32, m: &Metrics
     let slot = cx.id;
     let t = s.terminals.get(&key)?;
     let status = t.status();
-    if status.live {
+    if !status.shows_strip() {
         return None;
     }
     let hidden = t.hidden_rows(m.cell);
@@ -471,6 +467,7 @@ pub(super) fn outlines(s: &Workspace, window: &Window, flat: bool) -> bool {
 
 /// `card_bleed` fills the pane area. Compact density also draws flat, at its own bounds.
 /// `faded` is whether Fade inactive panes dims this pane, decided once for its slot.
+/// A flat card's ring is returned separately, for the caller to paint above the dividers.
 #[allow(clippy::too_many_arguments)]
 fn pane_card(
     s: &Workspace,
@@ -484,8 +481,9 @@ fn pane_card(
     card_bleed: bool,
     faded: bool,
     toasts: &mut Option<Toasts>,
-) -> (El, Option<[f32; 2]>) {
+) -> (El, Option<[f32; 2]>, Option<El>) {
     let floating = layers::layer_of(window, block).is_some_and(layers::floating);
+    let translucent = s.background_opacity() < 1.0 && !floating;
     let flat = card_bleed || cx.id.is_some() && !floating;
     let compact = s.settings.pane_density == PaneDensity::Compact;
     let bleed = !floating && (flat || compact);
@@ -529,10 +527,8 @@ fn pane_card(
         .key(format!("pane:{block}"))
         .absolute(rect[0], rect[1])
         .size(rect[2], rect[3])
-        .fill(rgb(card()))
-        .motion(SNAPPY)
-        // Cards appear and leave at once (a tab or session switch never crossfades terminals);
-        // only a card that stays springs to its new place.
+        // Move the clipped card as a unit. The live grid takes its final size immediately.
+        .motion(chrome_motion())
         .transition(no_presence())
         .on_secondary_press(move |s: &mut Workspace, p, tx| {
             if let Some(slot) = slot {
@@ -554,6 +550,18 @@ fn pane_card(
             s.drop_hover = None;
             s.drop_files(&drop_id, paths);
         });
+    if !translucent {
+        c = c.fill(rgb(card()));
+    } else if card() != ground() {
+        c = c.child(
+            el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .fill(rgb(card()))
+                .blend_mode(rune::BlendMode::SrcAtop)
+                .instant_changes()
+                .motion(STILL)
+                .inert(),
+        );
+    }
     let top = pane_header::clearance_in(cx.area, rect);
     let reveal = s.settings.pane_header == PaneHeader::OnHover && !searching;
     if reveal {
@@ -580,7 +588,9 @@ fn pane_card(
         };
     let ring = bleed && (outlined || s.drop_hover.as_ref() == Some(&key));
     let mut frame = None;
-    if !bleed {
+    if bleed {
+        c = c.clip_rounded(0.);
+    } else {
         let (weight, mut rim) = match state {
             CardState::Focused if outlined => (1., rgb(palette().focus_border)),
             CardState::Target => (1.5, rgb(accent())),
@@ -603,7 +613,11 @@ fn pane_card(
                 c.border(weight, rim)
                     .box_shadow(shadow(0., 12., 32., drop_shadow(0.45))),
             );
-            c = col().w_full().h_full().clip_rounded(radius);
+            c = col()
+                .w_full()
+                .h_full()
+                .clip_rounded(radius)
+                .transition(no_presence());
         } else {
             c = c.clip_rounded(radius).border(weight, rim);
         }
@@ -627,7 +641,8 @@ fn pane_card(
                 if clear > 0. {
                     c = c.child(el().key("pane-header-clear").w_full().h(clear));
                 }
-                c = c.child(row);
+                // The floating variant already fades its entire surface.
+                c = c.child(row.transition(fade_in()));
                 (None, retry)
             } else {
                 (Some(pane_header::floating(row, radius, top)), retry)
@@ -656,6 +671,7 @@ fn pane_card(
                     .terminal
                     .cursor_force
                     .then(|| s.settings.terminal.cursor_style.shape()),
+                blink_off: keyboard && s.cursor_blink.hides(&key),
                 ime: (keyboard && !s.copy_mode_on(&key)).then(|| s.terminal_option_as_alt()),
                 colors,
             };
@@ -695,40 +711,33 @@ fn pane_card(
                     pane_header::touch_reveal(s, tx, top, pad_y);
                 });
             }
-            let (pad_x, pad_y) = s.settings.padding();
-            // The card draws a background of its own colour, edge included; any other sits
-            // inside the card's border, never over it.
-            let fill = t.body(&colors);
-            // Keep each inset distinct: the find bar and its apron share the grid's
-            // origin and available size, including a differently coloured body's border.
-            let (edge, radius) = if bleed { (0., 0.) } else { (1., radius - 1.) };
-            let (inner_pad, base_side) = if fill == card() {
-                (pad_x, pad_x)
-            } else {
-                let inner = (pad_x - edge).max(0.);
-                (inner, edge + inner)
+            let edge = if bleed { 0. } else { 1. };
+            let room = (rect[2] - 2. * s.settings.padding().0.max(edge)).max(0.);
+            // Max width narrows and centres the grid's cells only. Its margins still select,
+            // scroll and take focus, so pointer positions count from the first column.
+            let (left, width) = t.column(room, m.cell.0);
+            // The margin glides with the card on a zoom, or the text would jump aside first.
+            let column = || {
+                el().pin(Some(left), Some(0.), None, Some(0.))
+                    .w(width)
+                    .animated_changes()
+                    .transition(no_presence())
+                    .motion(chrome_motion())
             };
-            let uncapped_w = (rect[2] - 2. * base_side).max(0.);
-            let pane_dims = [rect[2], rect[3]];
-            let max_cols_now = t
-                .status()
-                .owner
-                .then(|| s.effective_max_columns(&key))
-                .flatten();
-            let (extra_l, extra_r) = centered_column_padding(uncapped_w, m.cell.0, max_cols_now);
-            let is_capped = extra_l > 0. || extra_r > 0.;
             let grid = grid
-                // The terminal never animates: not its cells, colours or place, even while the
-                // card around it springs. The card clips it.
+                // Cell and colour changes take effect on the frame they arrive.
                 .instant_changes()
                 .motion(STILL)
                 .on_layout_tx(move |s: &mut Workspace, r, tx| {
+                    if let Some(t) = s.terminals.get_mut(&k1) {
+                        t.pane_rect = r;
+                    }
                     if s.panel.is_none() && s.overlay_focused_block().as_ref() == Some(&k1) {
                         tx.live_only();
                         return;
                     }
                     let cell = s.metrics().cell;
-                    let max_cols = s.effective_max_columns(&k1);
+                    let visible_focused = s.pane_visible_in_focused_window(&k1);
                     let Some(t) = s.terminals.get_mut(&k1) else {
                         return;
                     };
@@ -738,10 +747,7 @@ fn pane_card(
                     let old_grid = ((t.rect[2] / cell.0).floor(), t.visible_rows(cell));
                     let old_corner = t.find.corner;
                     t.rect = r;
-                    t.pane_size = Some(pane_dims);
-                    t.pane_grid_rect = Some(r);
-                    t.capped = is_capped;
-                    t.resize_if_owner(cell, max_cols);
+                    t.resize_if_owner(cell, visible_focused);
                     let same_grid = old_grid == ((r[2] / cell.0).floor(), t.visible_rows(cell));
                     s.place_find(&k1);
                     if same_grid && s.terminals[&k1].find.corner == old_corner {
@@ -749,13 +755,14 @@ fn pane_card(
                     }
                 })
                 .on_drag(move |s: &mut Workspace, d, tx| {
+                    let mut d = *d;
+                    d.x -= left;
                     if d.phase == Phase::Down
                         && let Some(slot) = slot
                     {
                         s.focus_slot(slot, tx);
                     }
                     let cell = s.metrics().cell;
-                    let focused = s.focused_key().as_ref() == Some(&k2);
                     let copies = s.settings.terminal.copy_on_selection || s.primary_selection();
                     let button = match tx.button() {
                         PointerButton::Primary => "left",
@@ -776,10 +783,10 @@ fn pane_card(
                         if d.phase == Phase::Down {
                             let same_pane = s.copy_mode_on(&k2);
                             s.exit_copy_mode();
+                            if !same_pane {
+                                s.click_pane(&k2);
+                            }
                             if let Some(t) = s.terminals.get_mut(&k2) {
-                                if !same_pane && !focused {
-                                    let _ = t.connection.commands.focus();
-                                }
                                 t.mouse = None;
                                 t.mouse_cell = Some(t.cell_at(d.x, d.y, cell));
                                 t.pressed_link = None;
@@ -789,6 +796,11 @@ fn pane_card(
                         }
                         return;
                     }
+                    if d.phase == Phase::Down {
+                        s.click_pane(&k2);
+                    }
+                    let primary = super::platform::keys::primary(tx.mods());
+                    let options = s.link_options(k2.0, primary);
                     let Some(t) = s.terminals.get_mut(&k2) else {
                         return;
                     };
@@ -797,18 +809,15 @@ fn pane_card(
                     if d.phase == Phase::Down {
                         t.primary_press =
                             (button == "middle" && !t.tracking()).then_some((d.x, d.y));
-                        if !focused {
-                            let _ = t.connection.commands.focus();
-                        }
                         // Ctrl+click opens a link, even over a program that tracks the mouse.
                         t.pressed_link = None;
                         if button == "left"
-                            && super::platform::keys::primary(mods)
-                            && let Some((_, link)) = t.link_at(d.x, d.y, cell)
+                            && primary
+                            && let Some((_, link)) = t.link_at(d.x, d.y, cell, options)
                         {
                             t.clear_selection();
                             t.mouse = None;
-                            t.pressed_link = Some(link.uri);
+                            t.pressed_link = Some(link);
                             return;
                         }
                         // Shift keeps local selection, as Ghostty and xterm do.
@@ -821,17 +830,16 @@ fn pane_card(
                         t.mouse = None;
                     }
                     // A Ctrl+press on a link opens it if released over the same link.
-                    if let Some(uri) = &t.pressed_link {
+                    if let Some(pressed) = &t.pressed_link {
                         if d.phase != Phase::Up {
                             tx.live_only();
                             return;
                         }
                         let same = t
-                            .link_at(d.x, d.y, cell)
-                            .is_some_and(|(_, l)| &l.uri == uri);
-                        let uri = t.pressed_link.take().filter(|_| same);
-                        if let Some(uri) = uri {
-                            s.open_link(uri);
+                            .link_at(d.x, d.y, cell, options)
+                            .is_some_and(|(_, l)| &l == pressed);
+                        if let Some(link) = t.pressed_link.take().filter(|_| same) {
+                            s.activate_link(&k2, link.target);
                         }
                         return;
                     }
@@ -894,6 +902,8 @@ fn pane_card(
                     let cell = s.metrics().cell;
                     let focused = s.focused_key().as_ref() == Some(&k4);
                     let in_copy = s.copy_mode_on(&k4);
+                    let primary = super::platform::keys::primary(tx.mods());
+                    let options = s.link_options(k4.0, primary);
                     let Some(t) = s.terminals.get_mut(&k4) else {
                         tx.live_only();
                         return;
@@ -903,8 +913,8 @@ fn pane_card(
                         return;
                     }
                     // Holding Ctrl shows the link a click would open.
-                    let link = if super::platform::keys::primary(tx.mods()) {
-                        t.link_at(p.x, p.y, cell)
+                    let link = if primary {
+                        t.link_at(p.x - left, p.y, cell, options)
                     } else {
                         None
                     };
@@ -913,7 +923,7 @@ fn pane_card(
                     if same {
                         tx.live_only();
                     }
-                    let at = t.cell_at(p.x, p.y, cell);
+                    let at = t.cell_at(p.x - left, p.y, cell);
                     if in_copy
                         || tx.mods().shift
                         || !focused
@@ -945,7 +955,6 @@ fn pane_card(
                     s.clear_focus_history_walk();
                     let cell = s.metrics().cell;
                     let mods = tx.mods();
-                    let focused = s.focused_key().as_ref() == Some(&k5);
                     if s.copy_mode_on(&k5) && mods.shift {
                         return;
                     }
@@ -954,14 +963,9 @@ fn pane_card(
                         && mods.shift
                         && t.status().live
                     {
-                        if !focused {
-                            s.exit_copy_mode();
-                            if let Some(t) = s.terminals.get_mut(&k5) {
-                                let _ = t.connection.commands.focus();
-                            }
-                        }
+                        s.click_pane(&k5);
                         if let Some(t) = s.terminals.get_mut(&k5) {
-                            let at = t.cell_at(p.x, p.y, cell);
+                            let at = t.cell_at(p.x - left, p.y, cell);
                             t.clear_selection();
                             t.send_mouse("press", Some("right"), at, mods);
                             t.send_mouse("release", Some("right"), at, mods);
@@ -974,17 +978,20 @@ fn pane_card(
                 .on_wheel(move |s: &mut Workspace, e: WheelEvent, tx| {
                     let scale = if e.precise { s.ui_scale() } else { 1. };
                     let cell = s.metrics().cell;
+                    let multiplier = s.settings.terminal.scroll_multiplier();
                     let in_copy = s.copy_mode_on(&k3);
                     let lines = {
                         let Some(t) = s.terminals.get_mut(&k3) else {
                             return false;
                         };
-                        t.scroll -= e.dy / (cell.1 * scale);
-                        let lines = t.scroll.trunc();
-                        if lines != 0. {
-                            t.scroll -= lines;
-                        }
-                        lines
+                        t.wheel_lines(
+                            &e,
+                            cell.1,
+                            scale,
+                            multiplier,
+                            in_copy,
+                            &mut s.last_ticked_wheel,
+                        )
                     };
                     // Whether this turn changed what the view draws. A turn that only
                     // accumulates a sub-line delta, or forwards to the program, draws
@@ -995,7 +1002,7 @@ fn pane_card(
                         if in_copy {
                             s.copy_mode_scroll(lines as i32);
                         } else if let Some(t) = s.terminals.get_mut(&k3) {
-                            let at = t.cell_at(e.x, e.y, cell);
+                            let at = t.cell_at(e.x - left, e.y, cell);
                             let notice = t.notice.clone();
                             t.scroll_wheel(at, lines as i32, e.mods.shift);
                             visible = t.notice != notice;
@@ -1006,7 +1013,19 @@ fn pane_card(
                     }
                     true
                 })
-                .child(term::grid(&format!("g{block}"), t, m, look));
+                .child(column().key(format!("column:{block}")).child(term::grid(
+                    &format!("g{block}"),
+                    t,
+                    m,
+                    look,
+                )));
+            let (pad_x, pad_y) = s.settings.padding();
+            // The card draws a background of its own colour, edge included; any other sits
+            // inside the card's border, never over it.
+            let fill = t.body(&colors);
+            // Keep each inset distinct: the find bar and its apron share the grid's
+            // origin and available size, including a differently coloured body's border.
+            let (edge, radius) = if bleed { (0., 0.) } else { (1., radius - 1.) };
             // Under a header row the fill starts square, at the row; with none it has the
             // card's top corners too and stays inside the top border.
             let (above, crown) = if headed { (0., 0.) } else { (edge, radius) };
@@ -1018,28 +1037,49 @@ fn pane_card(
                 } else {
                     [0.; 4]
                 };
-                pane_focus::veil(block, fill, inset, [crown, crown, radius, radius])
+                let veil = pane_focus::veil(block, fill, inset, [crown, crown, radius, radius]);
+                // Over a translucent background the veil fades what is drawn and leaves the
+                // background's opacity as it is.
+                if translucent {
+                    veil.blend_mode(rune::BlendMode::SrcAtop)
+                } else {
+                    veil
+                }
             });
-            let (side_l, side_r) = (base_side + extra_l, base_side + extra_r);
-            let (body, top, lead, foot) = if fill == card() {
-                (col().w_full().pb(pad_y), pad_y, 0., pad_y)
+            let (body, top, side, lead, foot) = if fill == card() {
+                (col().w_full().px(pad_x).pb(pad_y), pad_y, pad_x, 0., pad_y)
             } else {
+                let mut body = col()
+                    .self_stretch()
+                    .mx(edge)
+                    .mb(edge)
+                    .mt(above)
+                    .px((pad_x - edge).max(0.))
+                    .pb((pad_y - edge).max(0.))
+                    .corners([crown, crown, radius, radius])
+                    .continuous_corners();
+                if translucent {
+                    body = body.child(
+                        el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                            .corners([crown, crown, radius, radius])
+                            .continuous_corners()
+                            .fill(rgb(fill))
+                            .blend_mode(rune::BlendMode::SrcAtop)
+                            .instant_changes()
+                            .motion(STILL)
+                            .inert(),
+                    );
+                } else {
+                    body = body.fill(rgb(fill));
+                }
                 (
-                    col()
-                        .self_stretch()
-                        .mx(edge)
-                        .mb(edge)
-                        .mt(above)
-                        .pb((pad_y - edge).max(0.))
-                        .corners([crown, crown, radius, radius])
-                        .continuous_corners()
-                        .fill(rgb(fill)),
+                    body,
                     (pad_y - above).max(0.),
+                    edge + (pad_x - edge).max(0.),
                     above,
                     edge + (pad_y - edge).max(0.),
                 )
             };
-            let body = body.pl(inner_pad + extra_l).pr(inner_pad + extra_r);
             // The grid and Find share one layout box, but the bar is not a child
             // of the grid's pointer target and cannot send mouse input to a program.
             let content = el().grow(1.).w_full().min_h(0.).child(grid);
@@ -1047,25 +1087,34 @@ fn pane_card(
                 Some(edit) => {
                     let above = if headed { height + clear } else { 0. } + lead + top;
                     let pane = find::Pane {
-                        size: (
-                            (rect[2] - side_l - side_r).max(0.),
-                            (rect[3] - above - foot).max(0.),
-                        ),
+                        size: (width, (rect[3] - above - foot).max(0.)),
                         cell: m.cell,
                         lowered: retry.is_some(),
                     };
                     if let Some(stack) = toasts {
                         let [x, y, w, h] = pane.bar(t.find.corner);
                         stack.avoid([
-                            cx.area[0] + rect[0] + side_l + x,
+                            cx.area[0] + rect[0] + side + left + x,
                             cx.area[1] + rect[1] + above + y,
                             w,
                             h,
                         ]);
                     }
-                    content
-                        .child(find::apron(block, t, pane, fill))
-                        .child(find::bar(s, block, &key, edit, t, pane))
+                    content.child(
+                        column()
+                            .child(find::apron(
+                                block,
+                                t,
+                                pane,
+                                fill,
+                                if translucent {
+                                    s.background_opacity()
+                                } else {
+                                    1.
+                                },
+                            ))
+                            .child(find::bar(s, block, &key, edit, t, pane)),
+                    )
                 }
                 None => content,
             };
@@ -1073,6 +1122,7 @@ fn pane_card(
                 body.grow(1.)
                     .min_h(0.)
                     .pt(top)
+                    .transition(no_presence())
                     .instant_changes()
                     .motion(STILL)
                     .child(content)
@@ -1093,18 +1143,14 @@ fn pane_card(
     };
     // Flat terminal backgrounds cover the card's own paint. Draw the cue over
     // them without adding an inset or changing the grid when focus moves.
-    let c = if ring {
-        c.child(
-            el().key(format!("pane-outline:{block}"))
-                .absolute(0., 0.)
-                .size(rect[2], rect[3])
-                .border(1., rgb(palette().focus_border))
-                .inert()
-                .motion(STILL),
-        )
-    } else {
-        c
-    };
+    let ring = ring.then(|| {
+        el().key(format!("pane-outline:{block}"))
+            .absolute(rect[0], rect[1])
+            .size(rect[2], rect[3])
+            .border(1., rgb(palette().focus_border))
+            .inert()
+            .motion(chrome_motion())
+    });
     let c = if let Some(strip) = retry {
         let y = if matches!(placement, Placement::None | Placement::Title) {
             8.
@@ -1134,7 +1180,7 @@ fn pane_card(
         Some(frame) => frame.child(c),
         None => c,
     };
-    (card, controls)
+    (card, controls, ring)
 }
 
 fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
@@ -1237,6 +1283,9 @@ fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
                     s.perform(action.clone(), tx)
                 })
             }));
+    }
+    if s.first_run() {
+        return s.first_run_view();
     }
     let model = s.model();
     let unavailable = format!("{} unavailable", s.settings.hosts[s.active].label);
@@ -1343,7 +1392,7 @@ fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
             .px(12.)
             .gap(12.)
             .items_center()
-            .children(s.logo.is_some().then(|| super::widgets::app_logo(s, 44.)))
+            .child(super::widgets::app_logo(s, 44.))
             .child(
                 text(title)
                     .key("empty-title")
@@ -1423,7 +1472,7 @@ fn workspace_empty(s: &Workspace) -> El {
         .open_workspace()
         .map_or_else(|| "Workspace".to_owned(), |ws| ws.name.clone());
     let [_, _, w, h] = s.slots.area;
-    let sidebar = s.sidebar.is_open();
+    let sidebar = s.effective_sidebar_open();
     let id = s.slots.focused;
     let hint = if sidebar {
         "Drag a session or tab here from the sidebar, or choose one."
@@ -1514,6 +1563,7 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
     let m = Metrics { px, ..s.metrics() };
     let area = el()
         .key("panes")
+        .motion(chrome_motion())
         .grow(1.)
         .h_full()
         .min_w(0.)
@@ -1525,7 +1575,11 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
     if s.slots.is_empty_canvas() {
         return area.child(workspace_empty(s));
     }
-    let mut area = area;
+    let mut area = if s.slots.is_auto_grid() && !s.slots.is_empty_canvas() {
+        area.fill(border_subtle())
+    } else {
+        area
+    };
     for (id, rect) in s.slot_rects() {
         let Some(cx) = s.slot_ctx(Some(id)) else {
             continue;
@@ -1578,7 +1632,9 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
             outline.border(1., border_subtle())
         };
         let (body, front) = slot_area(s, cx, body, &m, toasts);
-        let card = el()
+        let translucent = s.background_opacity() < 1.0;
+        let card_color = card();
+        let mut slot = el()
             .key(format!("slot:{}", id.0))
             .absolute(rect[0], rect[1])
             .size(rect[2], rect[3])
@@ -1587,8 +1643,20 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
             .radius(radius)
             .continuous_corners()
             .clip_rounded(radius)
-            .fill(rgb(card()))
-            .on_press(move |s: &mut Workspace, tx: &mut Tx| s.focus_slot(id, tx))
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| s.focus_slot(id, tx));
+        if !translucent {
+            slot = slot.fill(rgb(card_color));
+        } else if card_color != ground() {
+            slot = slot.child(
+                el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .fill(rgb(card_color))
+                    .blend_mode(rune::BlendMode::SrcAtop)
+                    .instant_changes()
+                    .motion(STILL)
+                    .inert(),
+            );
+        }
+        let card = slot
             .child(body)
             .child(slot_header(
                 s,
@@ -1605,6 +1673,20 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
                     .clip_rounded(0.)
                     .children(front)
             }));
+        let card = if matches!(s.rearrange.cue, Some(drag::Cue::SwapSlot(target)) if target == id) {
+            card.child(
+                el().key(format!("slot-drop-target:{}", id.0))
+                    .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .radius(radius)
+                    .continuous_corners()
+                    .border(2., rgb(accent()))
+                    .fill(rgb(accent()).alpha(0.10))
+                    .inert()
+                    .motion(STILL),
+            )
+        } else {
+            card
+        };
         let card = if cx.focused {
             pane_focus::watch(s, card)
         } else {
@@ -1777,19 +1859,23 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
     let width = cx.area[2];
     let merged = pane_header::merged_block(s, cx);
     let word = merged.and_then(|block| pane_word_of(s, cx.model, block));
+    let slot_zoom_chip = merged
+        .zip(cx.window)
+        .and_then(|(block, window)| pane_header::zoomed_chip(s, cx, window, block));
     let copying = cx.focused && merged.is_some_and(|block| s.copy_mode_on(&cx.key(block)));
     let strip = merged.and_then(|block| strip_in(s, cx, block, 260., m));
     let (tabs, tab_minimum) = super::tab_rail::slot_tabs(s, cx, id);
     let reconnecting = !cx.model.connected && width >= 202.;
+    let merged_buttons = if s.slot_can_zoom(Some(id)) { 4 } else { 3 };
     let extra = if reconnecting {
         rune::text::measure("Reconnecting", &[], medium(11.5), None).0 + 3.
     } else if merged.is_some() {
-        // Three pane actions and the divider precede the slot controls.
-        pane_header::action_width(3)
+        // Pane actions and the divider precede the slot controls.
+        pane_header::action_width(merged_buttons)
             + 13.
             + pane_header::extras(
                 word.as_ref().map(|(word, _)| word.as_ref()),
-                false,
+                slot_zoom_chip.is_some(),
                 strip.is_some(),
                 260.,
             )
@@ -1924,8 +2010,14 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
         } else {
             3.
         })
-        .center_y()
-        .fill(rgb(surface))
+        .center_y();
+    // Under a translucent window the header keeps the window's opacity, as its slot does.
+    let header = if s.background_opacity() < 1. {
+        header.child(see_through(surface, 0., 0.))
+    } else {
+        header.fill(rgb(surface))
+    };
+    let header = header
         .on_hover_change(move |s: &mut Workspace, inside, _| {
             if inside {
                 s.slots.hovered_header = Some(id);
@@ -1945,6 +2037,7 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
         let progress = tab_progress(&pane_activity(cx.model, block))
             .filter(|_| s.settings.notifications.show_in_tabs);
         header
+            .children(slot_zoom_chip)
             .children(copying.then(|| copy_tag(block)))
             .children(
                 word.as_ref()
@@ -1982,7 +2075,18 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
                 .color(rgb(p.warning_on_chip))
         }))
         .child(actions);
-    s.rearrange.measure_header(header, id)
+    let slot_item = drag::Item::Slot(id);
+    let header = if s.rearrange.dimmed(&slot_item) {
+        header.opacity(drag::DIM)
+    } else {
+        header
+    };
+    let header = s.rearrange.measure_header(header, id);
+    if s.slots.in_workspace() && s.slot_rects().len() > 1 {
+        drag::attach(header, slot_item)
+    } else {
+        header
+    }
 }
 
 /// Only the bottom corners shared with the slot's outer frame are rounded.
@@ -2065,7 +2169,7 @@ fn slot_area(
                     .motion(STILL),
             );
         }
-        let (card, span) = pane_card(
+        let (card, span, ring) = pane_card(
             s,
             cx,
             current,
@@ -2078,6 +2182,13 @@ fn slot_area(
             pane_focus::fades(fading, cx, current, &placement.block),
             toasts,
         );
+        // Restoring a left or upper pane reveals its neighbours underneath it.
+        // Leave the split handles and floating layers above all the tiles.
+        let card = if !is_focus && !layers::floating(&current.layers[placement.layer_index]) {
+            card.paint_order(-1)
+        } else {
+            card
+        };
         if let Some([start, end]) = span {
             controls.push((
                 placement.block.clone(),
@@ -2095,7 +2206,7 @@ fn slot_area(
         } else {
             card
         };
-        if cx.focused
+        let card = if cx.focused
             && matches!(&s.rearrange.cue, Some(drag::Cue::Swap(block)) if block == &placement.block)
         {
             let radius = if card_bleed
@@ -2118,7 +2229,8 @@ fn slot_area(
             )
         } else {
             card
-        }
+        };
+        (card, ring)
     };
 
     let emit_divider = |divider: &layout::Divider, controls: &[(String, [f32; 3])]| {
@@ -2150,10 +2262,11 @@ fn slot_area(
         };
         let d = divider.clone();
         let handle = divider_handle(
-            // Follow the pane cards so the resize band stays on the seam during reflow.
+            // Keep the resize band on the live seam.
             handle
                 .key(format!("divider:{}", divider.key()))
-                .motion(SNAPPY),
+                .motion(chrome_motion())
+                .transition(no_presence()),
             horizontal,
             dragging,
             flat,
@@ -2272,14 +2385,15 @@ fn slot_area(
     let mut controls = Vec::new();
     if layout::full_window_zoom(current).is_some() {
         for placement in &panes {
-            area = add(
-                area,
-                emit_card(placement, &mut controls),
-                layers::floating(&current.layers[placement.layer_index]),
-            );
+            let floating = layers::floating(&current.layers[placement.layer_index]);
+            let (card, ring) = emit_card(placement, &mut controls);
+            for e in std::iter::once(card).chain(ring) {
+                area = add(area, e, floating);
+            }
         }
     } else {
         // Emit layer by layer back to front: that layer's cards, then its own split dividers,
+        // then its cards' rings, so no divider line covers one,
         // then (for floating layers on API >= 13 drawn at their bounds) its outer resize grips.
         // A tiled divider behind a floating card never steals pointer input through the card.
         for (layer_index, layer) in current.layers.iter().enumerate() {
@@ -2287,12 +2401,11 @@ fn slot_area(
                 continue;
             }
             controls.clear();
+            let mut rings = Vec::new();
             for placement in panes.iter().filter(|p| p.layer_index == layer_index) {
-                area = add(
-                    area,
-                    emit_card(placement, &mut controls),
-                    layers::floating(&current.layers[placement.layer_index]),
-                );
+                let (card, ring) = emit_card(placement, &mut controls);
+                area = add(area, card, layers::floating(layer));
+                rings.extend(ring);
             }
             for divider in dividers.iter().filter(|d| d.layer_index == layer_index) {
                 area = add(
@@ -2300,6 +2413,9 @@ fn slot_area(
                     emit_divider(divider, &controls),
                     layers::floating(layer),
                 );
+            }
+            for ring in rings {
+                area = add(area, ring, layers::floating(layer));
             }
             if cx.focused && !bleed && layers::floating(layer) {
                 for grip in floating_drag::grips(s, layer) {
@@ -2401,23 +2517,4 @@ fn a_divider_drag_never_takes_a_ratio_from_an_empty_or_broken_span() {
         None,
         "moved overflows"
     );
-}
-
-/// Extra horizontal padding `(left, right)` that centres a terminal capped at `max_cols` inside
-/// a pane with `inner_w` points available. Splits and narrow panes get `(0., 0.)`.
-pub(super) fn centered_column_padding(
-    inner_w: f32,
-    cell_w: f32,
-    max_cols: Option<u16>,
-) -> (f32, f32) {
-    let Some(max_cols) = max_cols else {
-        return (0., 0.);
-    };
-    if cell_w <= 0. || inner_w <= 0. {
-        return (0., 0.);
-    }
-    let cap_w = (f32::from(max_cols) * cell_w).ceil();
-    let slack = (inner_w - cap_w).max(0.);
-    let left = (slack / 2.).floor();
-    (left, slack - left)
 }

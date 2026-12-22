@@ -642,7 +642,7 @@ fn removing_or_moving_a_host_updates_saved_workspaces() {
 }
 
 #[test]
-fn session_and_tab_menus_open_in_splits_and_add_to_workspaces() {
+fn session_menus_and_tab_commands_add_to_workspaces() {
     let (mut ws, _rx) = two_hosts((1024., 700.));
     let tx = &mut Tx::default();
     ws.new_workspace(tx);
@@ -712,14 +712,21 @@ fn session_and_tab_menus_open_in_splits_and_add_to_workspaces() {
     let rows = menu(&rt);
     assert!(rows[1..4].iter().all(|(_, d, e)| d == "Offline" && !e));
 
-    // A tab menu offers it beside its split rows.
-    rt.update(|s, _| s.tab_menu(0, "s0", "w", (10., 10.)));
-    let labels: Vec<_> = menu(&rt).into_iter().map(|(l, ..)| l).collect();
-    let at = labels
-        .iter()
-        .position(|l| l == "Open in split down")
-        .unwrap();
-    assert_eq!(labels[at + 1], "Add to workspace…");
+    rt.update(|s, _| {
+        s.set_tab_position(rex_rune::settings::TabPosition::ByState);
+        s.picker(false);
+    });
+    frames(&mut rt);
+    press(&mut rt, Key::Text("Add tab to workspace".into()));
+    assert_eq!(menu(&rt)[0].0, "Add tab to workspace…");
+    press(&mut rt, Key::Enter);
+    assert!(matches!(&rt.state.panel.as_ref().unwrap().kind,
+        PanelKind::AddToWorkspace(visit) if visit.session == "s0" && visit.window.as_deref() == Some("w")));
+    press(&mut rt, Key::Down);
+    assert_eq!(rt.state.panel.as_ref().unwrap().selected, 1);
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.panel.is_none());
+    assert_eq!(rt.state.settings.workspaces[0].slot_count(), 2);
 }
 
 #[test]
@@ -1391,4 +1398,46 @@ fn a_close_after_focusing_another_slot_leaves_that_slot_alone() {
         ws.slots.get(SlotId(1)).unwrap().window.as_deref(),
         Some("second")
     );
+}
+
+#[test]
+fn auto_grid_persists_cap_and_slots_across_relaunch_while_legacy_trees_stay_intact() {
+    let (mut ws, _rx) = two_hosts((2560., 1440.));
+    add_session(&mut ws, 0, "docs");
+    add_session(&mut ws, 1, "backup");
+    ws.set_auto_grid_cap(rex_rune::slots::AutoGridCap::Four, &mut Tx::default());
+    let id = ws.slots.workspace_id().unwrap().to_owned();
+    let v_docs = Visit {
+        host: ws.hosts[0].id,
+        session: "docs".into(),
+        window: None,
+    };
+    let v_back = Visit {
+        host: ws.hosts[1].id,
+        session: "backup".into(),
+        window: None,
+    };
+    ws.open_in_split(v_docs, SplitAxis::Horizontal, &mut Tx::default());
+    ws.open_in_split(v_back, SplitAxis::Vertical, &mut Tx::default());
+    assert_eq!(ws.slots.leaves.len(), 3);
+    assert!(matches!(
+        ws.settings.workspaces[0].layout,
+        Some(SavedLayout::AutoGrid { cap: 4, ref slots }) if slots.len() == 3
+    ));
+
+    // Relaunch restores AutoGrid mode and slots cleanly
+    let mut relaunched = two_hosts((2560., 1440.)).0;
+    add_session(&mut relaunched, 0, "docs");
+    add_session(&mut relaunched, 1, "backup");
+    relaunched.settings.workspaces = ws.settings.workspaces.clone();
+    relaunched.settings.last_workspace = Some(id.clone());
+    relaunched.restore_last_workspace();
+    assert!(relaunched.slots.is_auto_grid());
+    assert_eq!(
+        relaunched.slots.auto_grid_cap(),
+        Some(rex_rune::slots::AutoGridCap::Four)
+    );
+    assert_eq!(relaunched.slots.leaves.len(), 3);
+    std::fs::remove_file(&ws.settings_path).ok();
+    std::fs::remove_file(&relaunched.settings_path).ok();
 }

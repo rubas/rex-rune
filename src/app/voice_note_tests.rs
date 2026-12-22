@@ -1,0 +1,171 @@
+use super::*;
+use rex_rune::connection::activity::StatusRecord;
+
+#[test]
+fn voice_note_handoff() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let spec = crate::app::actions::find("pane.voice_note").unwrap();
+    assert!(spec.requires_person());
+    assert!(matches!(
+        spec.remote(),
+        crate::app::actions::Remote::Never(_)
+    ));
+    let (mut ws, rx) = tabbed_workspace("single");
+    let app = rune::App::new(AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: crate::app::fonts::TEST_FAMILIES,
+        on_key: Some(crate::app::input::on_window_key),
+        ..AppSpec::new("Rex", (1024., 700.), placeholder, view)
+    });
+    ws.handle = app.handle();
+    let tx = ws.hosts[0].connection.commands.clone();
+    live_terminal(&mut ws, "block:a", &tx);
+    let model = &mut ws.hosts[0].model;
+    model.protocol.api_revision = Some(37);
+    model.foreground.insert("block:a".into(), vec![132]);
+    model.programs.insert("block:a".into(), "zsh".into());
+    let mut rt = app
+        .init(move || ws)
+        .headless_runtime((1024., 700.), Env::new(true, 1.));
+    rt.frame(0.);
+    let model_fact = |ws: &mut Workspace, name: &str| {
+        set_activity(
+            ws,
+            "block:a",
+            &[(
+                "rex-rune/model",
+                StatusRecord {
+                    title: Some(name.into()),
+                    owner: Some(132),
+                    ..Default::default()
+                },
+            )],
+        )
+    };
+    model_fact(&mut rt.state, "astra");
+    ctrl_shift(&mut rt, 'm');
+    assert!(
+        !rt.state.voice.recording(),
+        "refuse a shell with old metadata"
+    );
+    rt.state.hosts[0]
+        .model
+        .programs
+        .insert("block:a".into(), "codex".into());
+    model_fact(&mut rt.state, "other");
+    ctrl_shift(&mut rt, 'm');
+    assert!(!rt.state.voice.recording(), "refuse a different model");
+    model_fact(&mut rt.state, "astra");
+    assert!(rt.state.last_keypress.is_some());
+    assert!(rt.state.last_terminal_input.is_none());
+    ctrl_shift(&mut rt, 'm');
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.voice.recording());
+    ctrl_shift(&mut rt, 'm');
+    rt.state.window_focus(false);
+    assert!(!rt.state.voice.recording());
+    assert!(
+        rt.state
+            .notices
+            .iter()
+            .any(|n| n.sticky && n.text.contains("lost focus"))
+    );
+    rt.state.window_focus(true);
+    rt.state.notices.clear();
+    // Until the server focuses the split an Activity row named, the pane may still change.
+    rt.state.navigation.selecting_pane = true;
+    ctrl_shift(&mut rt, 'm');
+    assert!(!rt.state.voice.recording());
+    rt.state.navigation.selecting_pane = false;
+    ctrl_shift(&mut rt, 'm');
+    assert!(rt.state.voice.recording());
+    rt.state.navigation.selecting_pane = true;
+    assert!(rt.state.check_voice_note());
+    assert!(!rt.state.voice.recording());
+    rt.state.navigation.selecting_pane = false;
+    rt.state.notices.clear();
+    ctrl_shift(&mut rt, 'm');
+    let recording = rt.state.notices.last().unwrap().id;
+    rt.state.dismiss_notice(recording);
+    assert!(rt.state.check_voice_note());
+    assert!(rt.state.notices.is_empty());
+
+    rt.state.local_keymap =
+        crate::app::actions::resolve(&rex_rune::keymap::Overrides::parse(&serde_json::json!([
+            {"keys":"ctrl+shift+m","action":null},
+            {"keys":"ctrl+shift+y","action":"pane.voice_note"}
+        ])));
+    rt.state.keymap_generation += 1;
+    ctrl_shift(&mut rt, 'm');
+    assert!(
+        !rt.state.voice.recording(),
+        "removed shortcut must reach the PTY"
+    );
+    assert!(rt.state.last_terminal_input.is_some());
+    for interrupt in ["sent", "typing", "escape", "switched"] {
+        rt.state.notices.clear();
+        rt.state.last_terminal_input = None;
+        ctrl_shift(&mut rt, 'y');
+        assert!(rt.state.voice.recording());
+        ctrl_shift(&mut rt, 'y');
+        let mut commands = rx.try_iter().filter(|cmd| {
+            matches!(
+                cmd,
+                HostCommand::Upload { .. } | HostCommand::Request { .. }
+            )
+        });
+        let HostCommand::Upload {
+            session,
+            block,
+            files,
+            on_paste,
+        } = commands.next().expect("upload")
+        else {
+            panic!("sent a request before the file")
+        };
+        assert_eq!((session.as_str(), block.as_str()), ("s", "block:a"));
+        assert_eq!(files[0].name, "voice-note.mp3");
+        assert!(commands.next().is_none());
+        assert!(
+            rt.state.last_terminal_input.is_none(),
+            "upload is not typing"
+        );
+        match interrupt {
+            "typing" => rt.state.typed_into_terminal(),
+            "escape" => press(&mut rt, Key::Escape),
+            "switched" => {
+                rt.state.hosts[0]
+                    .model
+                    .foreground
+                    .insert("block:a".into(), vec![151]);
+            }
+            _ => {}
+        }
+        on_paste.unwrap()();
+        rt.frame(0.);
+        let posted = rx.try_iter().find_map(|c| match c {
+            HostCommand::Request { method, payload }
+                if method == "com.superlogical.terminal.input" =>
+            {
+                Some(payload)
+            }
+            _ => None,
+        });
+        if interrupt != "sent" {
+            assert!(posted.is_none());
+            assert!(
+                rt.state
+                    .notices
+                    .iter()
+                    .any(|n| n.sticky && n.text.contains("uploaded but not sent"))
+            );
+        } else {
+            assert!(rt.state.last_terminal_input.is_some());
+            let payload = posted.expect("input");
+            assert_eq!(payload["block_id"], "block:a");
+            assert_eq!(payload["args"]["parts"][1]["key"], "enter");
+        }
+    }
+}

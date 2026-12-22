@@ -22,7 +22,7 @@ use super::{
 };
 use rex_rune::connection::Command;
 use rexrs::api::session::Window;
-use rune::{Cursor, El, Icon, KeyEvent, TextEdit, Tx, el, row, text};
+use rune::{Color, Cursor, El, Icon, KeyEvent, TextEdit, Tx, el, row, text};
 use rune_kit::TextInput;
 use serde_json::Value;
 
@@ -175,7 +175,7 @@ fn lowered_in(
     block: &str,
     t: &Term,
 ) -> bool {
-    !t.status().live
+    t.status().shows_strip()
         && match pane_header::placement_in(s, cx, window, block) {
             Placement::Slot => false,
             Placement::Row => {
@@ -233,7 +233,7 @@ impl Term {
             return;
         }
         let pane = Pane {
-            size: (self.rect[2], self.rect[3]),
+            size: (self.column(self.rect[2], cell.0).1, self.rect[3]),
             cell,
             lowered,
         };
@@ -331,8 +331,11 @@ fn button(key: String, icon: &'static Icon, label: &str, help: String, run: Opti
 /// The apron behind `block`'s bar, in the same layout box as the grid: the bar's
 /// whole rows and columns in `fill`, the terminal's own background. It is terminal area, not
 /// chrome, so it changes corner at once while the bar springs, and a press on it is the
-/// terminal's. Pin the outside edges to the grid even when its layout is fractional.
-pub fn apron(block: &str, t: &Term, pane: Pane, fill: u32) -> El {
+/// terminal's. Pin the outside edges to the grid even when its layout is fractional. Under a
+/// translucent window (`opacity` below 1) it is `fill` at that opacity, as the terminal's
+/// background is: it erases what is drawn there (`DstOut`) and lays the fill back behind
+/// (`DstOver`), so no glyph or cell background shows through and none stacks on the ground.
+pub fn apron(block: &str, t: &Term, pane: Pane, fill: u32, opacity: f32) -> El {
     let corner = t.find.corner;
     let [x, y, width, height] = pane.apron(corner);
     let span = corner.right() || width == pane.size.0;
@@ -345,10 +348,19 @@ pub fn apron(block: &str, t: &Term, pane: Pane, fill: u32) -> El {
     // Layout ignores opposing insets when that dimension is explicit.
     let e = if span { e } else { e.w(width) };
     let e = if corner.top() { e.h(height) } else { e };
-    e.fill(rgb(fill))
-        .inert()
-        .motion(STILL)
-        .transition(no_presence())
+    let e = if opacity < 1. {
+        let layer = |colour: Color, mode| {
+            el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .fill(colour)
+                .blend_mode(mode)
+                .motion(STILL)
+        };
+        e.child(layer(rgb(fill), rune::BlendMode::DstOut))
+            .child(layer(rgb(fill).alpha(opacity), rune::BlendMode::DstOver))
+    } else {
+        e.fill(rgb(fill))
+    };
+    e.inert().motion(STILL).transition(no_presence())
 }
 
 /// The bar over `block`'s terminal, a sibling of the grid.
@@ -434,7 +446,7 @@ pub fn bar(
         .box_shadow(shadow(0., 6., 18., drop_shadow(0.34)))
         // The bar is chrome: it springs to another corner. It comes and goes at once.
         .animated_changes()
-        .motion(SNAPPY)
+        .motion(chrome_motion())
         .transition(no_presence())
         // A press on the bar is the bar's: it neither reaches the terminal under it nor
         // takes the keyboard from the field.

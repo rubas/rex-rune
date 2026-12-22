@@ -264,21 +264,19 @@ impl Workspace {
         {
             self.send(host, HostCommand::OverlayWindow(None));
         }
-        // Restore any pane whose rect the overlay replaced while open.
-        let cell = self.metrics().cell;
-        let max_columns = self.settings.terminal.max_columns();
-        for (key, term) in self.terminals.iter_mut() {
-            if let Some(grid_rect) = term.pane_grid_rect
-                && term.rect != grid_rect
-            {
-                let cap = if self.full_width_panes.contains(key) {
-                    None
-                } else {
-                    max_columns
-                };
-                term.rect = grid_rect;
-                term.resize_if_owner(cell, cap);
-            }
+        // A pane that stayed laid out behind the overlay reports no new layout, so it takes
+        // its own size back here.
+        let shown: Vec<_> = self
+            .terminals
+            .iter_mut()
+            .filter(|(_, term)| term.pane_rect[2] > 0. && term.rect != term.pane_rect)
+            .map(|(key, term)| {
+                term.rect = term.pane_rect;
+                key.clone()
+            })
+            .collect();
+        for key in shown {
+            self.refresh_terminal(&key);
         }
         if overlay.claimed
             && let Some(target) = overlay.front_target()
@@ -595,7 +593,7 @@ fn modal_card(
 ) -> El {
     let meta = card_meta(s, target, now);
     let header = card_header(s, &meta, answer_stack, can_skip);
-    let body = terminal_body(s, target, px);
+    let body = terminal_body(s, target, px, size[0]);
 
     let inner = col()
         .w_full()
@@ -915,7 +913,7 @@ fn footnote() -> El {
         .child(text(words).font(ui(11.)).color(Color::WHITE.alpha(0.78)))
 }
 
-fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
+fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El {
     let Some(host_idx) = s.host_index(target.host) else {
         return empty_body("Waiting for host…");
     };
@@ -953,6 +951,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
             .terminal
             .cursor_force
             .then(|| s.settings.terminal.cursor_style.shape()),
+        blink_off: s.window_focused && s.cursor_blink.hides(&key),
         ime: Some(s.terminal_option_as_alt()),
         colors,
     };
@@ -964,6 +963,9 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
         key.clone(),
         key.clone(),
     );
+    let (pad_x, pad_y) = s.settings.padding();
+    // As in a pane, Max width narrows the cells and the margins still take the pointer.
+    let (left, width) = t.column((card_width - 2. * pad_x).max(0.), m.cell.0);
     let mut grid = el()
         .key(format!("overlay-grid:{block}"))
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -982,19 +984,21 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
     grid = grid
         .on_layout_tx(move |s: &mut Workspace, r, tx| {
             let cell = s.metrics().cell;
+            let visible_focused = s.window_focused;
             let Some(t) = s.terminals.get_mut(&k1) else {
                 return;
             };
             let old_grid = ((t.rect[2] / cell.0).floor(), t.visible_rows(cell));
             t.rect = r;
-            t.capped = false;
-            t.resize_if_owner(cell, None);
+            t.resize_if_owner(cell, visible_focused);
             let same_grid = old_grid == ((r[2] / cell.0).floor(), t.visible_rows(cell));
             if same_grid {
                 tx.live_only();
             }
         })
         .on_drag(move |s: &mut Workspace, d, tx| {
+            let mut d = *d;
+            d.x -= left;
             if d.phase == Phase::Down {
                 if tx
                     .focused()
@@ -1014,21 +1018,23 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
                 PointerButton::Middle => "middle",
                 _ => return,
             };
+            let mods = tx.mods();
+            let primary = super::platform::keys::primary(mods);
+            let options = s.link_options(k2.0, primary);
             let Some(t) = s.terminals.get_mut(&k2) else {
                 return;
             };
-            let mods = tx.mods();
             let at = t.cell_at(d.x, d.y, cell);
             if d.phase == Phase::Down {
                 t.primary_press = (button == "middle" && !t.tracking()).then_some((d.x, d.y));
                 t.pressed_link = None;
                 if button == "left"
-                    && super::platform::keys::primary(mods)
-                    && let Some((_, link)) = t.link_at(d.x, d.y, cell)
+                    && primary
+                    && let Some((_, link)) = t.link_at(d.x, d.y, cell, options)
                 {
                     t.clear_selection();
                     t.mouse = None;
-                    t.pressed_link = Some(link.uri);
+                    t.pressed_link = Some(link);
                     return;
                 }
                 if t.tracking() && !mods.shift && t.status().live {
@@ -1039,17 +1045,16 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
                 }
                 t.mouse = None;
             }
-            if let Some(uri) = &t.pressed_link {
+            if let Some(pressed) = &t.pressed_link {
                 if d.phase != Phase::Up {
                     tx.live_only();
                     return;
                 }
                 let same = t
-                    .link_at(d.x, d.y, cell)
-                    .is_some_and(|(_, l)| &l.uri == uri);
-                let uri = t.pressed_link.take().filter(|_| same);
-                if let Some(uri) = uri {
-                    s.open_link(uri);
+                    .link_at(d.x, d.y, cell, options)
+                    .is_some_and(|(_, l)| &l == pressed);
+                if let Some(link) = t.pressed_link.take().filter(|_| same) {
+                    s.activate_link(&k2, link.target);
                 }
                 return;
             }
@@ -1102,6 +1107,8 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
         })
         .on_pointer_move_local(move |s: &mut Workspace, p: PointerEvent, tx: &mut Tx| {
             let cell = s.metrics().cell;
+            let primary = super::platform::keys::primary(tx.mods());
+            let options = s.link_options(k3.0, primary);
             let Some(t) = s.terminals.get_mut(&k3) else {
                 tx.live_only();
                 return;
@@ -1110,8 +1117,8 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
                 tx.live_only();
                 return;
             }
-            let link = if super::platform::keys::primary(tx.mods()) {
-                t.link_at(p.x, p.y, cell)
+            let link = if primary {
+                t.link_at(p.x - left, p.y, cell, options)
             } else {
                 None
             };
@@ -1120,7 +1127,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
             if same {
                 tx.live_only();
             }
-            let at = t.cell_at(p.x, p.y, cell);
+            let at = t.cell_at(p.x - left, p.y, cell);
             if tx.mods().shift || t.mouse.is_some() || !t.tracking() || !t.status().live {
                 return;
             }
@@ -1136,22 +1143,25 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
         .on_wheel(move |s: &mut Workspace, e: WheelEvent, tx| {
             let scale = if e.precise { s.ui_scale() } else { 1. };
             let cell = s.metrics().cell;
+            let multiplier = s.settings.terminal.scroll_multiplier();
             let lines = {
                 let Some(t) = s.terminals.get_mut(&k5) else {
                     return false;
                 };
-                t.scroll -= e.dy / (cell.1 * scale);
-                let lines = t.scroll.trunc();
-                if lines != 0. {
-                    t.scroll -= lines;
-                }
-                lines
+                t.wheel_lines(
+                    &e,
+                    cell.1,
+                    scale,
+                    multiplier,
+                    false,
+                    &mut s.last_ticked_wheel,
+                )
             };
             let mut visible = false;
             if lines != 0.
                 && let Some(t) = s.terminals.get_mut(&k5)
             {
-                let at = t.cell_at(e.x, e.y, cell);
+                let at = t.cell_at(e.x - left, e.y, cell);
                 let notice = t.notice.clone();
                 t.scroll_wheel(at, lines as i32, e.mods.shift);
                 visible = t.notice != notice;
@@ -1161,9 +1171,14 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
             }
             true
         })
-        .child(term::grid(&format!("overlay-g:{block}"), t, &m, look));
+        .child(
+            el().pin(Some(left), Some(0.), None, Some(0.))
+                .w(width)
+                .instant_changes()
+                .motion(STILL)
+                .child(term::grid(&format!("overlay-g:{block}"), t, &m, look)),
+        );
 
-    let (pad_x, pad_y) = s.settings.padding();
     col()
         .w_full()
         .grow(1.)

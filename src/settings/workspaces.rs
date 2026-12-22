@@ -1,7 +1,7 @@
 //! Named multi-server workspaces: durable intent only. Each is a name and a tree of whole Rex
 //! tabs, each tab named by its host's endpoint, session and window. Runtime slot IDs, measured
 //! rectangles, focus and resolved windows are rebuilt from this on every launch.
-use crate::slots::{MAX_SLOTS, SlotId, SlotTree, SplitAxis};
+use crate::slots::{AutoGridCap, MAX_SLOTS, SlotId, SlotTree, SplitAxis};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -54,10 +54,26 @@ fn half() -> f32 {
     0.5
 }
 
-/// A split of two parts, or one slot. `first` is left of or above `second`.
+fn default_auto_grid_cap() -> u8 {
+    AutoGridCap::Four.as_u8()
+}
+
+pub fn normalize_auto_grid_cap(cap: u8) -> u8 {
+    AutoGridCap::from_u8(cap)
+        .unwrap_or_else(|| AutoGridCap::for_count(cap as usize))
+        .as_u8()
+}
+
+/// A responsive Auto-Grid, a split of two parts, or one slot. `first` is left of or above
+/// `second`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SavedLayout {
+    AutoGrid {
+        #[serde(default = "default_auto_grid_cap")]
+        cap: u8,
+        slots: Vec<SavedSlot>,
+    },
     Split {
         split: SavedSide,
         #[serde(default = "half")]
@@ -114,11 +130,21 @@ impl SavedLayout {
 
     fn collect<'a>(&'a self, out: &mut Vec<&'a SavedSlot>) {
         match self {
+            Self::AutoGrid { slots, .. } => out.extend(slots.iter()),
             Self::Slot(slot) => out.push(slot),
             Self::Split { first, second, .. } => {
                 first.collect(out);
                 second.collect(out);
             }
+        }
+    }
+
+    pub fn auto_grid_cap(&self) -> Option<AutoGridCap> {
+        match self {
+            Self::AutoGrid { cap, .. } => Some(
+                AutoGridCap::from_u8(*cap).unwrap_or_else(|| AutoGridCap::for_count(*cap as usize)),
+            ),
+            Self::Split { .. } | Self::Slot(_) => None,
         }
     }
 
@@ -146,6 +172,30 @@ impl SavedLayout {
 
     fn build(&self, start: u64, out: &mut Vec<(SlotId, SavedSlot)>) -> SlotTree {
         match self {
+            Self::AutoGrid { slots, .. } => {
+                if slots.is_empty() {
+                    let id = SlotId(start + out.len() as u64);
+                    out.push((id, SavedSlot::default()));
+                    return SlotTree::Leaf(id);
+                }
+                let mut iter = slots.iter().map(|slot| {
+                    let id = SlotId(start + out.len() as u64);
+                    out.push((id, slot.clone()));
+                    id
+                });
+                let first = iter.next().expect("non-empty slots");
+                let mut tree = SlotTree::Leaf(first);
+                for id in iter {
+                    tree = SlotTree::Split {
+                        id: id.0,
+                        axis: SplitAxis::Horizontal,
+                        ratio: 0.5,
+                        first: Box::new(tree),
+                        second: Box::new(SlotTree::Leaf(id)),
+                    };
+                }
+                tree
+            }
             Self::Slot(slot) => {
                 let id = SlotId(start + out.len() as u64);
                 out.push((id, slot.clone()));
@@ -194,6 +244,10 @@ impl SavedLayout {
     /// other part. None when nothing is left.
     pub fn without(self, drop: &impl Fn(&SavedSlot) -> bool) -> Option<Self> {
         match self {
+            Self::AutoGrid { cap, slots } => {
+                let slots: Vec<_> = slots.into_iter().filter(|slot| !drop(slot)).collect();
+                (!slots.is_empty()).then_some(Self::AutoGrid { cap, slots })
+            }
             Self::Slot(slot) => (!drop(&slot)).then_some(Self::Slot(slot)),
             Self::Split {
                 split,
@@ -216,6 +270,13 @@ impl SavedLayout {
     /// Every slot on `old` now names `new`, for a host whose endpoint was edited.
     pub fn rename_endpoint(&mut self, old: &str, new: &str) {
         match self {
+            Self::AutoGrid { slots, .. } => {
+                for slot in slots {
+                    if slot.endpoint == old {
+                        slot.endpoint = new.to_owned();
+                    }
+                }
+            }
             Self::Slot(slot) => {
                 if slot.endpoint == old {
                     slot.endpoint = new.to_owned();
@@ -233,11 +294,25 @@ impl SavedLayout {
         if self.slots().len() >= MAX_SLOTS {
             return Err(self);
         }
-        Ok(self.append_last(slot))
+        Ok(match self {
+            Self::AutoGrid { cap, mut slots } => {
+                slots.push(slot);
+                let cap =
+                    normalize_auto_grid_cap(cap).max(AutoGridCap::for_count(slots.len()).as_u8());
+                Self::AutoGrid { cap, slots }
+            }
+            other => other.append_last(slot),
+        })
     }
 
     fn append_last(self, slot: SavedSlot) -> Self {
         match self {
+            Self::AutoGrid { cap, mut slots } => {
+                slots.push(slot);
+                let cap =
+                    normalize_auto_grid_cap(cap).max(AutoGridCap::for_count(slots.len()).as_u8());
+                Self::AutoGrid { cap, slots }
+            }
             Self::Slot(last) => Self::Split {
                 split: SavedSide::Right,
                 ratio: 0.5,
@@ -328,6 +403,23 @@ fn clean_part(
     count: &mut usize,
 ) -> Option<SavedLayout> {
     match layout {
+        SavedLayout::AutoGrid { cap, slots } => {
+            let cap = normalize_auto_grid_cap(cap);
+            let mut kept = Vec::new();
+            for slot in slots {
+                if *count >= MAX_SLOTS {
+                    break;
+                }
+                if slot.is_vacant() {
+                    *count += 1;
+                    kept.push(SavedSlot::default());
+                } else if endpoints.contains(slot.endpoint.as_str()) && seen.insert(slot.target()) {
+                    *count += 1;
+                    kept.push(slot);
+                }
+            }
+            (!kept.is_empty()).then_some(SavedLayout::AutoGrid { cap, slots: kept })
+        }
         SavedLayout::Slot(slot) => {
             if *count >= MAX_SLOTS {
                 return None;
@@ -403,10 +495,33 @@ pub fn identity(ws: &Value) -> Option<Value> {
 
 /// Whether `value` is a layout tree this version understands (as opposed to a future-schema
 /// layout object, which `SavedSlot`'s all-default serde impl would otherwise misread as vacant).
+fn is_known_slot_value(value: &Value) -> bool {
+    let Value::Object(obj) = value else {
+        return false;
+    };
+    if obj.is_empty() {
+        return true;
+    }
+    obj.get("endpoint").and_then(Value::as_str).is_some()
+        && obj.get("session").and_then(Value::as_str).is_some()
+        && obj
+            .get("window")
+            .is_none_or(|w| w.is_null() || w.is_string())
+        && obj.get("label").is_none_or(Value::is_string)
+}
+
 fn is_known_layout_value(value: &Value) -> bool {
     let Value::Object(obj) = value else {
         return false;
     };
+    if obj.contains_key("slots") {
+        let cap_ok = obj.get("cap").is_none_or(|c| c.as_u64().is_some());
+        return cap_ok
+            && obj
+                .get("slots")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().all(is_known_slot_value));
+    }
     if obj.contains_key("split") || obj.contains_key("first") || obj.contains_key("second") {
         let side_ok = matches!(
             obj.get("split").and_then(Value::as_str),
@@ -441,6 +556,26 @@ fn clean_layout_value(
     let Value::Object(mut obj) = value else {
         return None;
     };
+    if let Some(Value::Array(raw_slots)) = obj.remove("slots") {
+        if let Some(cap) = obj.get("cap").and_then(Value::as_u64) {
+            let norm = normalize_auto_grid_cap(cap.min(u8::MAX as u64) as u8);
+            obj.insert("cap".into(), Value::from(norm));
+        }
+        let mut kept = Vec::new();
+        for item in raw_slots {
+            if *count >= MAX_SLOTS {
+                break;
+            }
+            if let Some(cleaned) = clean_layout_value(item, endpoints, seen, count, bound) {
+                kept.push(cleaned);
+            }
+        }
+        if kept.is_empty() {
+            return None;
+        }
+        obj.insert("slots".into(), Value::Array(kept));
+        return Some(Value::Object(obj));
+    }
     if obj.contains_key("split") && obj.contains_key("first") && obj.contains_key("second") {
         let first = obj.remove("first")?;
         let second = obj.remove("second")?;
@@ -683,7 +818,7 @@ mod tests {
     #[test]
     fn layouts_hold_four_unique_tabs_and_collapse_around_removed_hosts() {
         let endpoints: HashSet<&str> = ["a"].into();
-        let five = (0..5).fold(slot("a", "s0", None), |tree, n| {
+        let seven = (0..7).fold(slot("a", "s0", None), |tree, n| {
             split(
                 SavedSide::Right,
                 0.333_33,
@@ -691,7 +826,7 @@ mod tests {
                 slot("a", &format!("s{}", n + 1), None),
             )
         });
-        let clean = clean_layout(five, &endpoints).unwrap();
+        let clean = clean_layout(seven, &endpoints).unwrap();
         assert_eq!(clean.slots().len(), MAX_SLOTS);
         let twice = split(
             SavedSide::Down,
@@ -741,8 +876,11 @@ mod tests {
             slots.iter().find(|(s, _)| *s == id).unwrap().1.clone()
         });
         assert_eq!(back, layout);
-        let appended = back.append(SavedSlot::default()).unwrap();
-        assert_eq!(appended.slots().len(), 4);
+        let mut appended = back;
+        for expected in 4..=MAX_SLOTS {
+            appended = appended.append(SavedSlot::default()).unwrap();
+            assert_eq!(appended.slots().len(), expected);
+        }
         assert!(appended.append(SavedSlot::default()).is_err());
     }
 
@@ -835,5 +973,68 @@ mod tests {
             Value::Object(malformed_first),
             json!({"workspaces":[{"id":"w","name":"Work","layout":{"endpoint":"a","session":"s"}}]})
         );
+    }
+
+    #[test]
+    fn auto_grid_layouts_round_trip_and_preserve_backwards_compatibility() {
+        let grid = SavedLayout::AutoGrid {
+            cap: 6,
+            slots: (0..6)
+                .map(|i| SavedSlot {
+                    endpoint: "a".into(),
+                    session: format!("s{i}"),
+                    window: Some("w".into()),
+                    label: format!("Work {i}"),
+                })
+                .collect(),
+        };
+        let value = serde_json::to_value(&grid).unwrap();
+        assert_eq!(value["cap"], 6);
+        assert_eq!(value["slots"].as_array().unwrap().len(), 6);
+        assert_eq!(serde_json::from_value::<SavedLayout>(value).unwrap(), grid);
+        // Old 1..4 SlotTree JSON loads unchanged.
+        let legacy: SavedLayout = serde_json::from_value(json!({
+            "split": "right",
+            "ratio": 0.5,
+            "first": {"endpoint": "a", "session": "s0"},
+            "second": {"endpoint": "b", "session": "s1"}
+        }))
+        .unwrap();
+        assert!(matches!(legacy, SavedLayout::Split { .. }));
+        assert_eq!(legacy.auto_grid_cap(), None);
+
+        let endpoints: HashSet<&str> = ["a"].into();
+        let cleaned = clean_layout(grid.clone(), &endpoints).unwrap();
+        assert_eq!(cleaned.slots().len(), 6);
+        assert_eq!(cleaned.auto_grid_cap(), Some(AutoGridCap::Six));
+
+        let mut disk: Map<String, Value> = serde_json::from_value(json!({
+            "workspaces": [
+                {
+                    "id": "ag",
+                    "name": "Grid",
+                    "layout": {
+                        "cap": 4,
+                        "extra": "keep",
+                        "slots": [
+                            {"endpoint": "a", "session": "s0", "tag": 1},
+                            {"endpoint": "gone", "session": "s1"},
+                            {"endpoint": "a", "session": "s2"}
+                        ]
+                    }
+                }
+            ]
+        }))
+        .unwrap();
+        normalize_disk(&mut disk, &endpoints);
+        assert_eq!(disk["workspaces"][0]["layout"]["extra"], "keep");
+        assert_eq!(
+            disk["workspaces"][0]["layout"]["slots"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(disk["workspaces"][0]["layout"]["slots"][0]["tag"], 1);
     }
 }

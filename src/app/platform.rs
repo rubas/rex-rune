@@ -5,12 +5,24 @@
 //! A `cfg` for an operating system belongs in here, not at a call site. A service that a
 //! platform does not have says so through its interface, so the app can leave the feature
 //! out instead of offering something that does nothing.
+pub mod appearance;
 pub mod chrome;
 pub mod fonts;
 pub mod keys;
 pub mod notify;
 pub mod open;
 pub mod selection;
+pub mod session_link;
+pub mod voice;
+
+#[cfg(target_os = "linux")]
+mod launcher;
+#[cfg(target_os = "linux")]
+pub use launcher::update_launcher;
+#[cfg(not(target_os = "linux"))]
+pub fn update_launcher(_: &super::workspace::Workspace) -> anyhow::Result<()> {
+    Ok(())
+}
 
 /// Whether a Unix sound player can be run. Windows has no sound player backend yet.
 pub fn sound_player_executable(path: &std::path::Path) -> bool {

@@ -1,5 +1,5 @@
 //! Child tabs stay with the agent that opened them, including questions and failures.
-use super::terminals::Listed;
+use super::terminals::{Listed, Terminal};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,23 +54,25 @@ pub fn arrange(
 /// Follow opener links within a host. A missing opener ends the chain.
 /// In a cycle every member uses the first row in the cycle as its root.
 pub(super) fn roots(rows: &[Listed]) -> Vec<usize> {
+    family_roots(rows, |l| (l.host, &l.terminal))
+}
+
+pub(super) fn family_roots<T>(rows: &[T], row: impl Fn(&T) -> (usize, &Terminal)) -> Vec<usize> {
     let by_block: HashMap<(usize, &str), usize> = rows
         .iter()
         .enumerate()
-        .flat_map(|(i, l)| {
-            l.terminal
-                .blocks
-                .iter()
-                .map(move |b| ((l.host, b.as_str()), i))
+        .flat_map(|(i, entry)| {
+            let (host, terminal) = row(entry);
+            terminal.blocks.iter().map(move |b| ((host, b.as_str()), i))
         })
         .collect();
     let agent = |i: usize| {
-        rows[i]
-            .terminal
+        let (host, terminal) = row(&rows[i]);
+        terminal
             .facts
             .opener
             .as_deref()
-            .and_then(|b| by_block.get(&(rows[i].host, b)).copied())
+            .and_then(|b| by_block.get(&(host, b)).copied())
             .filter(|&a| a != i)
     };
     let root = |start: usize| {
@@ -128,6 +130,7 @@ mod tests {
                 state: State::Done { unseen: false },
                 age: None,
                 message: None,
+                pane_title: None,
                 progress: None,
                 running: false,
                 bell: false,
@@ -136,6 +139,7 @@ mod tests {
                 highlighted: false,
                 background: false,
                 word: None,
+                wake: None,
                 section: Section::Ready,
             },
         }

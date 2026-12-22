@@ -14,9 +14,11 @@ use super::{
     },
     workspace::Workspace,
 };
+pub(super) use rex_rune::connection::titles::stands_in;
 use rex_rune::connection::{
     HostModel,
     activity::{BlockedKind, Facts, ProgramState, TerminalProgress, time::Age},
+    titles::row_name,
 };
 use std::{
     borrow::Cow,
@@ -86,8 +88,7 @@ impl State {
 /// says Paused then.
 pub fn running(activity: &TabActivity) -> bool {
     match activity.progress {
-        Some(TerminalProgress::Set(_) | TerminalProgress::Indeterminate) => true,
-        Some(TerminalProgress::Paused(_) | TerminalProgress::Error(_)) => false,
+        Some(p) => p.running(),
         None => activity.state == ProgramState::Working,
     }
 }
@@ -98,16 +99,18 @@ pub enum Section {
     NeedsYou,
     Ready,
     Running,
+    Snoozed,
 }
 
 impl Section {
-    pub const ALL: [Self; 3] = [Self::NeedsYou, Self::Ready, Self::Running];
+    pub const ALL: [Self; 4] = [Self::NeedsYou, Self::Ready, Self::Running, Self::Snoozed];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => "Needs you",
             Self::Ready => "Ready",
             Self::Running => "Running",
+            Self::Snoozed => "Snoozed",
         }
     }
 
@@ -152,6 +155,8 @@ pub struct Terminal {
     pub age: Option<Age>,
     /// What its program says: the deciding record's message, else its title.
     pub message: Option<String>,
+    /// A live pane title behind a tab the user named.
+    pub pane_title: Option<String>,
     /// Its OSC 9;4 progress across its panes.
     pub progress: Option<TerminalProgress>,
     /// Its programs run ([`running`]).
@@ -167,11 +172,31 @@ pub struct Terminal {
     pub background: bool,
     /// The word its tab shows after its name, and its colour ([`tab_word`]).
     pub word: Option<(Cow<'static, str>, u32)>,
+    /// When this tab will leave Snoozed. Children can follow a snoozed parent
+    /// without having a snooze of their own.
+    pub wake: Option<Cow<'static, str>>,
     /// Where the list by state puts it now.
     pub section: Section,
 }
 
 impl Terminal {
+    /// The text below a task name and in Find. A question or result takes precedence.
+    pub fn description(&self) -> Option<&str> {
+        [
+            self.message.as_deref(),
+            self.facts.title.as_deref(),
+            self.pane_title.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|v| !v.is_empty() && !v.eq_ignore_ascii_case(&self.name))
+    }
+
+    pub fn show_snooze_clock(&self) -> bool {
+        self.section == Section::Ready && self.facts.opener.is_none()
+    }
+
     /// Its agent waits for the person: a question, a permission or a sign-in, listed under
     /// Needs you. Trouble, a bell or a failed progress bar there wait for no answer.
     pub fn waiting(&self) -> bool {
@@ -227,40 +252,38 @@ pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<L
         .collect()
 }
 
-/// Whether a tab's name only stands in for a title: the name of the model its agent runs on,
-/// or, while the name is its pane's terminal title (`titled`) and not a label someone chose, a
-/// shell's title, which says who runs it where (`me@pc:~/src`).
-pub(super) fn stands_in(name: &str, titled: bool, model: Option<&str>) -> bool {
-    let shell = titled
-        && name.split_once('@').is_some_and(|(user, place)| {
-            !user.is_empty()
-                && !user.contains(char::is_whitespace)
-                && place.split_once(':').is_some_and(|(host, _)| {
-                    !host.is_empty() && !host.contains(char::is_whitespace)
-                })
-        });
-    shell || model.is_some_and(|m| name.eq_ignore_ascii_case(m))
+fn without_spinner(title: &str) -> Option<&str> {
+    title
+        .strip_prefix(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])
+        .and_then(|s| s.strip_prefix(' '))
 }
 
-/// What a terminal's row is called: the tab's own name (`own`, a name someone chose or, under
-/// a default label, its program's terminal title: `titled`), unless that only stands in for a
-/// title ([`stands_in`]) and its agent gave one; while the tab has nothing but a default
-/// label, its agent's title, else its session's name. A default label, such as the "Window
-/// 6ec4a0f6" the server makes from the window's ID, never names a row: it tells terminals
-/// apart by nothing a person knows them by.
-pub(super) fn row_name(own: Option<String>, titled: bool, facts: &Facts, session: &str) -> String {
-    match (own, &facts.title) {
-        (Some(own), Some(title)) if stands_in(&own, titled, facts.model.as_deref()) => {
-            title.clone()
-        }
-        (Some(own), _) => own,
-        (None, Some(title)) => title.clone(),
-        (None, None) if !session.is_empty() => session.to_owned(),
-        (None, None) => "Terminal".to_owned(),
+fn pane_topic<'a>(title: &'a str, facts: &Facts, folder: Option<&str>) -> Option<&'a str> {
+    let mut title = without_spinner(title).unwrap_or(title).trim();
+    if let Some((text, suffix)) = title.rsplit_once(" | ")
+        && [facts.repo.as_deref(), folder]
+            .into_iter()
+            .flatten()
+            .any(|path| super::project_icons::basename(path).eq_ignore_ascii_case(suffix))
+    {
+        title = text.trim_end();
     }
+    (!title.is_empty() && !stands_in(title, true, facts.model.as_deref())).then_some(title)
 }
 
 impl Workspace {
+    pub(super) fn tab_has_focus(&self, host: usize, session: &str, id: &str) -> bool {
+        if self.slots.in_workspace() {
+            self.slot_ctx(Some(self.slots.focused)).is_some_and(|cx| {
+                cx.host == host
+                    && cx.session == Some(session)
+                    && cx.window.and_then(|w| w.window_id.as_deref()) == Some(id)
+            })
+        } else {
+            self.tab_in_front(host, session, id)
+        }
+    }
+
     /// Host `index`'s terminals in server order: each session, then each of its tabs. A
     /// session whose layout is not known yet has none to show.
     pub fn terminals(&self, index: usize, now: Instant) -> Vec<Terminal> {
@@ -289,6 +312,12 @@ impl Workspace {
                     &facts,
                     &session.label,
                 );
+                let folder = front.and_then(|b| model.directory_of(b));
+                let title = front.and_then(|b| model.title(b));
+                let pane_title = title
+                    .filter(|_| shown && !titled && !front.is_some_and(|b| model.shell_titled(b)))
+                    .and_then(|title| pane_topic(title, &facts, folder.as_deref()))
+                    .map(str::to_owned);
                 let mut terminal = Terminal {
                     session: session.session_id.clone(),
                     window: id.to_owned(),
@@ -300,7 +329,8 @@ impl Workspace {
                         .filter_map(|b| b.block_id.clone())
                         .collect(),
                     facts,
-                    folder: front.and_then(|b| model.directory_of(b)),
+                    folder,
+                    pane_title,
                     word: shown.then(|| tab_word(&activity, unseen, bell)).flatten(),
                     // The focused pane's, as the tab's activity has it.
                     program: PaneProgram {
@@ -322,6 +352,7 @@ impl Workspace {
                     muted: self.tab_muted(index, id),
                     highlighted: self.tab_highlighted(index, id),
                     background: session.label == BACKGROUND,
+                    wake: None,
                     section: Section::Ready,
                 };
                 terminal.section = Section::of(&terminal, self.running_held(index, id, now));
@@ -329,14 +360,17 @@ impl Workspace {
                 // from a program title, keeping custom labels and the title itself intact.
                 if terminal.section == Section::Running
                     && titled
-                    && let Some(rest) = terminal
-                        .name
-                        .strip_prefix(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])
-                        .and_then(|s| s.strip_prefix(' '))
+                    && let Some(rest) = without_spinner(&terminal.name)
                     && !rest.is_empty()
-                    && front.and_then(|b| model.title(b)) == Some(terminal.name.as_str())
+                    && title == Some(terminal.name.as_str())
                 {
                     terminal.name.drain(..terminal.name.len() - rest.len());
+                }
+                if terminal.section != Section::NeedsYou
+                    && let Some(wake) = self.snooze_label(index, id)
+                {
+                    terminal.wake = Some(wake);
+                    terminal.section = Section::Snoozed;
                 }
                 terminals.push(terminal);
             }

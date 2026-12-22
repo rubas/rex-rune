@@ -319,6 +319,117 @@ fn sidebar_mode_shortcut_and_actions_toggle_and_leave_by_state() {
 }
 
 #[test]
+fn a_snoozed_pin_stays_searchable_and_returns_to_its_place() {
+    let (mut ws, _) = focus_fixture();
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    let pins = ws.settings.pinned_tabs.clone();
+    let row = format!("focus-row:{}", pinned_row_key(&pins[0]));
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    secondary_click(&mut rt, &row);
+    settle(&mut rt);
+    assert!(has(&rt, "tab-target:rail"));
+    click(&mut rt, "entry:2h");
+    settle(&mut rt);
+    assert!(rt.state.panel.is_none());
+    assert!(has(&rt, &row));
+    let heading = "focus-section-heading:snoozed";
+    let bottom = |key: &str| {
+        let [_, y, _, h] = rect(&rt, key);
+        y + h
+    };
+    assert_eq!(bottom("focus-section:snoozed"), bottom("focus-body"));
+    click(&mut rt, heading);
+    settle(&mut rt);
+    assert!(!has(&rt, &row));
+    assert!(has(&rt, "focus-section-heading:snoozed"));
+    assert_eq!(rt.state.settings.pinned_tabs, pins);
+    rt.update(|s, _| s.focus_rail_filter.text = "ready for review".into());
+    settle(&mut rt);
+    assert!(has(&rt, &row));
+    assert!(!has(&rt, "focus-section-heading:pinned"));
+    click(&mut rt, "focus-rail-filter");
+    press(&mut rt, Key::Escape);
+    rt.frame(1. / 60.);
+    let first = rect(&rt, heading);
+    settle(&mut rt);
+    assert_eq!(first, rect(&rt, heading));
+    click(&mut rt, heading);
+    let wake = format!("wake:1:{}", pins[0].window);
+    let first = rect(&rt, &wake);
+    settle(&mut rt);
+    assert_eq!(first, rect(&rt, &wake));
+    assert!(has(&rt, &row));
+    click(&mut rt, &wake);
+    settle(&mut rt);
+    assert!(has(&rt, &row));
+    assert!(has(&rt, "focus-section-heading:pinned"));
+    assert!(!has(&rt, "focus-section-heading:snoozed"));
+    assert_eq!(rt.state.settings.pinned_tabs, pins);
+}
+
+#[test]
+fn focus_keeps_the_clock_on_the_newest_result_even_within_one_second() {
+    let (mut ws, _) = focus_fixture();
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    ws.settings.pinned_tabs.clear();
+    let now = Instant::now();
+    // Three results within a second, newest last in the hosts' session order.
+    for (host, tab, ms) in [(0, "booking", 200), (0, "imap", 100), (1, "rail", 0)] {
+        let records = ws.hosts[host].model.activity.get_mut(tab).unwrap();
+        records.get_mut("").unwrap().age = Some(Age {
+            observed: now,
+            initial: Duration::from_millis(ms),
+            reported: false,
+        });
+    }
+    let mut rt = runtime_at(ws, (1024., 900.));
+    settle(&mut rt);
+    let [x, y, w, h] = rect(&rt, "focus-row:live:1:s:rail");
+    let middle = rect(&rt, "focus-row:live:0:s:imap")[1];
+    let last = rect(&rt, "focus-row:live:0:other:booking")[1];
+    assert!(y < middle && middle < last, "{y}, {middle}, {last}");
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    settle(&mut rt);
+    click(&mut rt, "snooze:1:rail");
+    click(&mut rt, "entry:1");
+    assert!(rt.state.snooze(1, "rail").is_some());
+}
+
+#[test]
+fn focus_can_scroll_to_the_last_working_tab_above_snoozed() {
+    let (mut ws, _) = focus_fixture();
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    let mut rt = runtime_at(ws, (640., 480.));
+    settle(&mut rt);
+    let pin = rt.state.settings.pinned_tabs[0].clone();
+    let key = format!("focus-row:{}", pinned_row_key(&pin));
+    let [x, y, w, h] = rect(&rt, &key);
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    settle(&mut rt);
+    click(&mut rt, &format!("snooze:1:{}", pin.window));
+    settle(&mut rt);
+    click(&mut rt, "entry:1");
+    settle(&mut rt);
+    let foot = rect(&rt, "focus-section:snoozed");
+    let [_, top, _, height] = rect(&rt, "sidebar-list");
+    assert!(top + height <= foot[1]);
+    let title = format!("focus-title:{}", pinned_row_key(&pin));
+    let name = rect(&rt, &title);
+    assert!(!has(&rt, &format!("focus-line3:{}", pinned_row_key(&pin))));
+    rt.pointer_move(name[0] + 2., name[1] + 5.);
+    settle(&mut rt);
+    assert_eq!(name, rect(&rt, &title));
+    assert!(has(&rt, &format!("focus-pin:{}", pinned_row_key(&pin))));
+    let [x, y, w, h] = rect(&rt, &key);
+    rt.wheel(x + w / 2., y + h / 2., -10000.);
+    settle(&mut rt);
+    assert_eq!(foot, rect(&rt, "focus-section:snoozed"));
+    let [_, y, _, h] = rect(&rt, "focus-section:working");
+    assert!(y + h <= top + height);
+}
+
+#[test]
 fn focus_rail_groups_pinned_ready_and_working_without_heading_counts() {
     let (mut ws, _rx) = focus_fixture();
     assert!(!ws.multi_server_enabled());
@@ -646,6 +757,67 @@ fn focus_rail_minute_refresh_schedules_and_clears_when_inactive() {
 }
 
 #[test]
+fn project_icon_can_be_cancelled_saved_and_reset() {
+    use rex_rune::settings::{ProjectArt, ProjectMark};
+    let (mut ws, _rx) = focus_fixture();
+    ws.settings.interface.sidebar_mode = SidebarMode::Focus;
+    let key = format!("focus-icon:{}", pinned_row_key(&ws.settings.pinned_tabs[0]));
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    click(&mut rt, &key);
+    settle(&mut rt);
+    rt.use_clipboard(&rune::clipboard::memory());
+    click(&mut rt, "logo-paste");
+    settle(&mut rt);
+    let missing = "Copy a PNG image first.".to_owned();
+    assert!(element_text(&rt, "dialog").contains(&missing));
+    click(&mut rt, "shape:layers");
+    settle(&mut rt);
+    assert!(!element_text(&rt, "dialog").contains(&missing));
+    press(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert!(rt.state.panel.is_none());
+    assert!(rt.state.settings.project_marks.is_empty());
+    click(&mut rt, &key);
+    settle(&mut rt);
+    click(&mut rt, "shape:layers");
+    click(&mut rt, "hue:Violet");
+    click(&mut rt, "icon-save");
+    settle(&mut rt);
+    let saved = Settings::load(&rt.state.settings_path).unwrap();
+    assert_eq!(
+        saved.project_marks,
+        [ProjectMark {
+            project: "rex-rune".into(),
+            art: ProjectArt::Icon {
+                name: "layers".into(),
+                hue: 6
+            }
+        }]
+    );
+    // When the folder report is missing the session may use owner/repository.
+    let model = &mut rt.state.hosts[1].model;
+    model.places.remove("rail");
+    model
+        .sessions
+        .iter_mut()
+        .find(|s| s.session_id == "s")
+        .unwrap()
+        .label = "team/rex-rune".into();
+    settle(&mut rt);
+    click(&mut rt, &key);
+    settle(&mut rt);
+    click(&mut rt, "icon-reset");
+    click(&mut rt, "icon-save");
+    assert!(
+        Settings::load(&rt.state.settings_path)
+            .unwrap()
+            .project_marks
+            .is_empty()
+    );
+}
+
+#[test]
 fn focus_rail_before_and_after_draw() {
     let Some(mut camera) = Camera::new() else {
         return;
@@ -667,6 +839,20 @@ fn focus_rail_before_and_after_draw() {
     click(&mut rt, "sidebar-mode-focus");
     settle(&mut rt);
     camera.snap(&mut rt, "focus-rail-after-focus");
+
+    let first = pinned_row_key(&rt.state.settings.pinned_tabs[0]);
+    click(&mut rt, &format!("focus-icon:{first}"));
+    settle(&mut rt);
+    assert!(has(&rt, "icon-save"));
+    camera.snap(&mut rt, "project-icon");
+    click(&mut rt, "shape:layers");
+    click(&mut rt, "hue:Violet");
+    rt.pointer_move(1., 1.);
+    settle(&mut rt);
+    camera.snap(&mut rt, "project-icon-choice");
+    click(&mut rt, "icon-save");
+    settle(&mut rt);
+    camera.snap(&mut rt, "project-icon-saved");
 
     std::fs::remove_file(&rt.state.settings_path).ok();
 }

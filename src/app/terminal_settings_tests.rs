@@ -1,7 +1,9 @@
 //! Settings → Terminal and what its cursor, keyboard and selection settings do in a pane.
 use super::pane_verb_tests::{Camera, app_fonts, framed_terminal, rect};
 use super::*;
-use crate::app::{panel::SettingsSection, select_copy::memory, term};
+use crate::app::{
+    panel::SettingsSection, platform::open::PORTAL_SUPPORTED, select_copy::memory, term,
+};
 use rex_rune::{
     connection::Command,
     settings::terminal::{CursorStyle, LocalEcho, OptionKey, SelectionColor},
@@ -77,6 +79,52 @@ fn choose(rt: &mut Runtime<Workspace>, control: &str, label: &str) {
 }
 
 #[test]
+fn app_link_choices_persist_locally() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    use rex_rune::settings::terminal::AppLinks;
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut ws = workspace();
+    ws.settings_path = dir.path().join("workspace.json");
+    let mut camera = Camera::new();
+    let mut rt =
+        super::pane_verb_tests::studio(ws, (640., 480.), Env::new(true, 2.), camera.is_some());
+    rt.update(|s, tx| {
+        s.perform(Intent::Settings, tx);
+        s.open_section(SettingsSection::Terminal);
+    });
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.settings.terminal.links_open_apps,
+        AppLinks::AskFirst
+    );
+    reveal(&mut rt, "links-open-apps");
+    if let Some(camera) = &mut camera {
+        camera.snap(&mut rt, "links-settings");
+        click(&mut rt, "links-open-apps");
+        settle(&mut rt);
+        camera.snap(&mut rt, "links-menu");
+        press(&mut rt, Key::Escape);
+        settle(&mut rt);
+    }
+    for mode in [
+        AppLinks::AlwaysOpen,
+        AppLinks::NeverOpen,
+        AppLinks::AskFirst,
+    ] {
+        choose(&mut rt, "links-open-apps", mode.name());
+        assert_eq!(
+            Settings::load(&rt.state.settings_path)
+                .unwrap()
+                .terminal
+                .links_open_apps,
+            mode
+        );
+    }
+}
+
+#[test]
 fn the_page_is_headed_cards_in_order_with_a_preview_in_three_of_them() {
     let rt = terminal_settings(|_| {});
     let page = rect(&rt, "settings-scroll:terminal");
@@ -88,21 +136,23 @@ fn the_page_is_headed_cards_in_order_with_a_preview_in_three_of_them() {
         .collect();
     headings.sort_by(|a, b| a.0.total_cmp(&b.0));
     let names: Vec<&str> = headings.iter().map(|(_, name)| name.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "Typography",
-            "Layout",
-            "Colours",
-            "Cursor",
-            "Reading width",
-            "Keyboard",
-            "Selection",
-            "Default shell",
-            "Titles",
-            "Path browser"
-        ]
-    );
+    let mut expected = vec![
+        "Typography",
+        "Layout",
+        "Colours",
+        "Cursor",
+        "Reading width",
+        "Keyboard",
+        "Scrolling",
+        "Selection",
+        "Default shell",
+        "Titles",
+    ];
+    if PORTAL_SUPPORTED {
+        expected.push("Links");
+    }
+    expected.push("Path browser");
+    assert_eq!(names, expected);
     // Each preview is the first row of its card: under its heading, inside the page, an
     // image to assistive technology and never a control.
     for (key, heading) in [
@@ -199,6 +249,137 @@ fn the_cursor_preview_draws_the_chosen_shape_and_the_choice_is_saved() {
     let saved = Settings::load(&rt.state.settings_path).unwrap();
     assert_eq!(saved.terminal.cursor_style, CursorStyle::Underline);
     assert!(saved.terminal.cursor_force);
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn scroll_speed_steps_saves_omits_the_default_and_stays_in_range() {
+    let mut rt = terminal_settings(|_| {});
+    let value = |rt: &Runtime<Workspace>| rt.state.settings.terminal.scroll_multiplier();
+    let disk = |rt: &Runtime<Workspace>| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap()
+    };
+    let shows = |rt: &Runtime<Workspace>, text: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+    };
+    reveal(&mut rt, "scroll-speed-larger");
+    settle(&mut rt);
+    assert_eq!(value(&rt), 1.0);
+    assert!(shows(&rt, "1.0×"), "the control names the speed multiplier");
+
+    click(&mut rt, "scroll-speed-larger");
+    settle(&mut rt);
+    assert_eq!(value(&rt), 1.25);
+    assert!(shows(&rt, "1.25×"));
+    assert_eq!(disk(&rt)["terminal"]["scroll_multiplier"], 1.25);
+    assert_eq!(
+        Settings::load(&rt.state.settings_path)
+            .unwrap()
+            .terminal
+            .scroll_multiplier,
+        1.25
+    );
+
+    click(&mut rt, "scroll-speed-smaller");
+    settle(&mut rt);
+    assert_eq!(value(&rt), 1.0);
+    assert!(
+        disk(&rt)["terminal"].get("scroll_multiplier").is_none(),
+        "the default is omitted again"
+    );
+
+    for _ in 0..10 {
+        rt.update(|s, _| s.change_scroll_multiplier(-1));
+    }
+    assert_eq!(value(&rt), 0.25);
+    for _ in 0..40 {
+        rt.update(|s, _| s.change_scroll_multiplier(1));
+    }
+    assert_eq!(value(&rt), 5.0);
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn blink_speed_is_chosen_saved_and_shown_in_the_preview_with_a_custom_cycle() {
+    use rex_rune::settings::terminal::CursorBlink;
+    let mut rt = terminal_settings(|_| {});
+    rt.poll = Some(crate::app::poll);
+    let preview = "cursor-preview-sample/cursor";
+    let disk = |rt: &Runtime<Workspace>| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap()
+    };
+    assert_eq!(rt.state.settings.terminal.cursor_blink, CursorBlink::Off);
+    assert!(
+        !has(&rt, "cursor-blink-cycle"),
+        "no cycle field until Custom"
+    );
+    for _ in 0..8 {
+        rt.frame(0.25);
+        assert!(has(&rt, preview), "steady while off");
+    }
+
+    choose(&mut rt, "cursor-blink", "Fast");
+    assert_eq!(disk(&rt)["terminal"]["cursor_blink"], "fast");
+    assert!(disk(&rt)["terminal"].get("cursor_blink_ms").is_none());
+    // The preview blinks at the chosen speed, 400 ms on and 400 ms off, on the same cell.
+    let mut phases = Vec::new();
+    for _ in 0..32 {
+        rt.frame(0.05);
+        let cell = has(&rt, preview).then(|| rect(&rt, preview));
+        if phases.last() != Some(&cell) {
+            phases.push(cell);
+        }
+    }
+    assert!((4..=5).contains(&phases.len()), "two cycles: {phases:?}");
+    let drawn: Vec<_> = phases.iter().flatten().collect();
+    assert!(
+        drawn.windows(2).all(|pair| pair[0] == pair[1]),
+        "{phases:?}"
+    );
+    assert!(phases.iter().any(Option::is_none), "{phases:?}");
+
+    choose(&mut rt, "cursor-blink", "Custom");
+    assert_eq!(disk(&rt)["terminal"]["cursor_blink"], "custom");
+    reveal(&mut rt, "cursor-blink-cycle");
+    click(&mut rt, "cursor-blink-cycle");
+    assert!(rt.state.blink_cycle_input.is_focused());
+    assert_eq!(rt.state.blink_cycle_input.text(), "1200");
+    let retype = |rt: &mut Runtime<Workspace>, digits: &str| {
+        press(rt, Key::End);
+        for _ in 0..rt.state.blink_cycle_input.text().len() {
+            press(rt, Key::Backspace);
+        }
+        for digit in digits.chars() {
+            press(rt, Key::Text(digit.to_string()));
+        }
+    };
+    retype(&mut rt, "1500");
+    assert_eq!(rt.state.settings.terminal.cursor_blink_ms, 1200);
+    press(&mut rt, Key::Enter);
+    assert_eq!(disk(&rt)["terminal"]["cursor_blink_ms"], 1500);
+    // Leaving the field saves too, and a number out of range is held to the range.
+    retype(&mut rt, "90");
+    press(&mut rt, Key::Tab);
+    let saved = Settings::load(&rt.state.settings_path).unwrap().terminal;
+    assert_eq!(saved.blink_cycle_ms(), Some(400));
+
+    // The cycle is found by name while it is shown.
+    rt.update(|s, _| {
+        s.settings_nav.search.text = "blink cycle".into();
+        s.settings_search_changed();
+        assert!(
+            s.settings_nav
+                .hits()
+                .iter()
+                .any(|h| h.label == "Blink cycle")
+        );
+    });
+
+    choose(&mut rt, "cursor-blink", "Off");
+    assert!(disk(&rt)["terminal"].get("cursor_blink").is_none());
+    assert!(!has(&rt, "cursor-blink-cycle"));
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -1332,6 +1513,7 @@ fn terminal_controls_are_indexed_and_reachable_at_minimum_size() {
             ("osc 11", "Keep program backgrounds", "program-background"),
             ("cursor style", "Cursor style", "cursor-style"),
             ("force style", "Force style", "cursor-force"),
+            ("blink", "Blink speed", "cursor-blink"),
             (
                 "copy on selection",
                 "Copy on selection",
@@ -1346,6 +1528,10 @@ fn terminal_controls_are_indexed_and_reachable_at_minimum_size() {
             ("selection background", "Background", "selection-background"),
             ("rounded corners", "Rounded corners", "selection-rounded"),
             ("key sequence", "Show key sequence hints", "sequence-hints"),
+            ("scroll speed", "Scroll speed", "scroll-speed-larger"),
+            ("wheel", "Scroll speed", "scroll-speed-larger"),
+            ("touchpad", "Scroll speed", "scroll-speed-larger"),
+            ("multiplier", "Scroll speed", "scroll-speed-larger"),
             (
                 "recently used paths",
                 "Show recently used paths",
@@ -1356,7 +1542,13 @@ fn terminal_controls_are_indexed_and_reachable_at_minimum_size() {
                 "Prefer generated titles",
                 "generated-titles",
             ),
-        ] {
+        ]
+        .into_iter()
+        .chain(PORTAL_SUPPORTED.then_some((
+            "links",
+            "Links that open apps",
+            "links-open-apps",
+        ))) {
             rt.update(|s, tx| {
                 s.settings_nav.search.text = query.into();
                 s.settings_search_changed();

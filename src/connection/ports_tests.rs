@@ -148,7 +148,10 @@ async fn wait_model(host: &HostConnection, pred: impl Fn(&HostModel) -> bool) ->
                     return m.clone();
                 }
             }
-            let _ = host.wake.recv_async().await;
+            host.wake
+                .recv_async()
+                .await
+                .expect("host worker stopped before the expected model update");
         }
     })
     .await
@@ -518,6 +521,7 @@ async fn ports_changed_never_marks_urgent_views_or_activity() {
         .insert(SESSION.into(), view_with_blocks(SESSION, 1, &[B1]));
     let (wake_tx, _wake_rx) = flume::bounded(1);
     let shared = Shared {
+        dial: Default::default(),
         model: Arc::new(Mutex::new(model)),
         wake: title_wake::HostWake::new(wake_tx),
     };
@@ -545,7 +549,7 @@ async fn ports_changed_never_marks_urgent_views_or_activity() {
         &mut workers,
         &mut state,
         &mut sweep,
-        None,
+        &keymap::Declared::default(),
         &mut server_reads,
         &mut hosts_reads,
     )
@@ -1214,6 +1218,7 @@ async fn event_dropped_guards_unheld_mismatched_session_and_newer_watermark() {
     );
     let (wake_tx, _wake_rx) = flume::bounded(1);
     let shared = Shared {
+        dial: Default::default(),
         model: Arc::new(Mutex::new(model)),
         wake: title_wake::HostWake::new(wake_tx),
     };
@@ -1771,6 +1776,7 @@ fn host_wide_4096_port_budget_enforced_across_blocks() {
         .insert(SESSION.into(), view_with_blocks(SESSION, 1, &block_refs));
     let (wake_tx, _wake_rx) = flume::bounded(1);
     let shared = Shared {
+        dial: Default::default(),
         model: Arc::new(Mutex::new(model)),
         wake: title_wake::HostWake::new(wake_tx),
     };
@@ -1836,6 +1842,7 @@ fn late_reply_for_forgotten_block_is_ignored() {
     model.ports_reading.insert(B2.into());
     let (wake_tx, _wake_rx) = flume::bounded(1);
     let shared = Shared {
+        dial: Default::default(),
         model: Arc::new(Mutex::new(model)),
         wake: title_wake::HostWake::new(wake_tx),
     };

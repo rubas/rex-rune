@@ -255,7 +255,7 @@ async fn run(
     let listener = f.listener.clone();
     let server = tokio::spawn(async move {
         let mut ws = control(&listener, 13).await;
-        let request = recv(&mut ws).await;
+        let request = next(&mut ws).await;
         let payload = download_begin(&request);
         send(&mut ws, reply(&request, ticket_reply(hint))).await;
         let data = serve_data(&listener, steps).await;
@@ -712,7 +712,7 @@ async fn an_undecodable_reply_or_an_oversized_request_fails_only_that_transfer()
         let server = tokio::spawn(async move {
             let mut ws = control(&listener, 13).await;
             if case == "no size" {
-                let request = recv(&mut ws).await;
+                let request = next(&mut ws).await;
                 let mut payload = ticket_reply(1);
                 payload.as_object_mut().unwrap().remove("size");
                 send(&mut ws, reply(&request, payload)).await;
@@ -1412,6 +1412,7 @@ async fn a_failed_data_reference_fails_only_that_transfer() {
     let mut client = client.unwrap();
     let (wake, _woken) = flume::bounded(1);
     let shared = Shared {
+        dial: Default::default(),
         model: Arc::new(Mutex::new(HostModel::default())),
         wake: title_wake::HostWake::new(wake),
     };

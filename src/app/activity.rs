@@ -7,16 +7,22 @@ use super::{
     theme::*,
     workspace::{HostId, Workspace},
 };
+pub use rex_rune::connection::titles::default_title;
 use rex_rune::connection::{
-    DEFAULT_TAB_LABEL, HostModel,
+    HostModel,
     activity::{
         BlockedKind, Facts, ProgramState, StatusRecord, TERMINAL as TERMINAL_CREATOR,
         TerminalProgress, statuses,
     },
+    perform::sanitize_text,
 };
+use rex_rune::notify_coord::{Claim, Request, SeenSnapshot, Server};
 use rexrs::api::session;
 use rune::{El, Tx, el, row};
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabActivity {
@@ -38,7 +44,7 @@ pub struct TabActivity {
     pub progress: Option<TerminalProgress>,
 }
 
-fn blocks(window: &session::Window) -> impl Iterator<Item = &str> + Clone {
+pub(super) fn blocks(window: &session::Window) -> impl Iterator<Item = &str> + Clone {
     window
         .layers
         .iter()
@@ -54,45 +60,43 @@ pub(super) fn focused_block(window: &session::Window) -> Option<&str> {
         .or_else(|| blocks(window).next())
 }
 
-/// Whether a tab still has a default label, so it shows its program's title: no label, the
-/// label this client gives new tabs, or the one the server makes from the window's ID.
-pub fn default_title(window: &session::Window) -> bool {
-    let label = window.label.as_deref().filter(|l| !l.is_empty());
-    // The server's default uses the last eight ID characters. Match this window's
-    // own ID so an explicitly named "Window ..." on another window stays intact.
-    let generated = label
-        .and_then(|l| l.strip_prefix("Window "))
-        .is_some_and(|suffix| {
-            suffix.len() == 8
-                && window
-                    .window_id
-                    .as_deref()
-                    .is_some_and(|id| id.ends_with(suffix))
-        });
-    generated || label.is_none_or(|l| l == DEFAULT_TAB_LABEL)
-}
-
 /// What a tab calls itself: its chosen name, or for a default label, its focused program's
 /// terminal title (or generated program and directory, when preferred). None while it has only
 /// a default label.
 pub fn own_name(model: &HostModel, window: &session::Window, generated: bool) -> Option<String> {
-    if default_title(window) {
-        focused_block(window)
-            .and_then(|b| model.shown_title(b, generated))
-            .map(Cow::into_owned)
+    let title = if default_title(window) {
+        focused_block(window).and_then(|b| model.shown_title(b, generated))?
     } else {
-        window.label.clone()
-    }
+        Cow::Borrowed(window.label.as_deref()?)
+    };
+    // Toolbar, sidebar, menus and close prompts share one display title.
+    // Rename still edits the server's original label.
+    Some(sanitize_text(&title, 160))
 }
 
 /// What a tab is called: [`own_name`], else its default label, else "Terminal".
 pub fn tab_name(model: &HostModel, window: &session::Window, generated: bool) -> String {
-    own_name(model, window, generated)
-        .or_else(|| window.label.clone().filter(|l| !l.is_empty()))
-        .unwrap_or_else(|| "Terminal".to_owned())
+    tab_name_or(model, window, generated, || {
+        window
+            .label
+            .as_deref()
+            .filter(|l| !l.is_empty())
+            .unwrap_or("Terminal")
+            .to_owned()
+    })
 }
 
-fn default_pane_label(block: &session::LayerBlock) -> bool {
+/// The global inventory can give an untitled shell a name from its session.
+pub(super) fn tab_name_or(
+    model: &HostModel,
+    window: &session::Window,
+    generated: bool,
+    fallback: impl FnOnce() -> String,
+) -> String {
+    own_name(model, window, generated).unwrap_or_else(|| sanitize_text(&fallback(), 160))
+}
+
+pub(super) fn default_pane_label(block: &session::LayerBlock) -> bool {
     block.creator_name.as_deref() == Some(TERMINAL_CREATOR)
         && block.label.as_deref().is_none_or(|l| {
             l.is_empty() || block.flavor.as_deref().and_then(|f| f.rsplit('.').next()) == Some(l)
@@ -214,7 +218,9 @@ pub fn pane_activity(model: &HostModel, block: &str) -> TabActivity {
 /// The record that speaks for a set: the highest state; among equals one that reports
 /// progress, so a percentage doesn't depend on record or pane order; then the one whose state
 /// began last, so the newest task's message speaks, not the one whose id sorts last.
-fn deciding<'a>(records: impl Iterator<Item = &'a StatusRecord>) -> Option<&'a StatusRecord> {
+pub(super) fn deciding<'a>(
+    records: impl Iterator<Item = &'a StatusRecord>,
+) -> Option<&'a StatusRecord> {
     records.max_by(|a, b| {
         (a.state, a.progress.is_some())
             .cmp(&(b.state, b.progress.is_some()))
@@ -357,6 +363,67 @@ fn finished(before: ProgramState, now: ProgramState) -> bool {
 }
 
 impl Workspace {
+    fn notification_server(&self, host: usize) -> Server {
+        Server::new(&self.hosts[host].model, &self.settings.hosts[host].endpoint)
+    }
+
+    fn current_seen(&self) -> SeenSnapshot {
+        let mut seen = SeenSnapshot::default();
+        if !self.window_focused {
+            return seen;
+        }
+        let mut include = |slot| {
+            if let Some(cx) = self.slot_ctx(slot)
+                && cx.model.connected
+                && let (Some(session), Some(window)) = (cx.session, cx.window)
+                && let Some(id) = window.window_id.as_deref()
+            {
+                seen.add(
+                    &self.notification_server(cx.host),
+                    session,
+                    id,
+                    blocks(window),
+                );
+            }
+        };
+        if self.slots.in_workspace() {
+            for slot in &self.slots.leaves {
+                include(Some(slot.id));
+            }
+        } else if self.active < self.hosts.len() {
+            include(None);
+        }
+        seen
+    }
+
+    pub(super) fn sync_presence(&mut self) {
+        // During host removal the settings still have the old indices. The
+        // following update_visibility publishes the settled selection.
+        if self.hosts.len() != self.settings.hosts.len() {
+            return;
+        }
+        let seen = self.current_seen();
+        if seen != self.last_published_seen && self.notify_coord.publish(&seen) {
+            self.last_published_seen = seen;
+        }
+    }
+
+    pub(super) fn dismiss_shared_tab(&self, host: usize, session: &str, window: &str) {
+        let tab = self.hosts[host].model.views.get(session).and_then(|v| {
+            v.windows
+                .iter()
+                .find(|w| w.window_id.as_deref() == Some(window))
+        });
+        let mut seen = SeenSnapshot::default();
+        seen.add(
+            &self.notification_server(host),
+            session,
+            window,
+            tab.into_iter().flat_map(blocks),
+        );
+        self.notify_coord.dismiss(&seen);
+    }
+
     /// The tab this window shows, whether or not the window has focus.
     pub fn tab_in_front(&self, index: usize, session: &str, window: &str) -> bool {
         if self.slots.in_workspace() {
@@ -386,13 +453,24 @@ impl Workspace {
     /// Compare each tab of host `index` with its last state: latch unseen Done, clear what
     /// the user now sees, and notify about live changes in tabs they can't see.
     pub fn track_activity(&mut self, index: usize) {
+        self.sync_presence();
         self.track_activity_times_at(index, std::time::Instant::now());
         let id = self.hosts[index].id;
         let epoch = self.hosts[index].model.activity_epoch;
+        // A completed pane stays read across grouping, filter and visibility changes.
+        let mut results = super::activity_sidebar::Results::new(epoch);
         if self.activity_epochs.insert(id, epoch) != Some(epoch) {
             self.tab_states.retain(|(host, _), _| *host != id);
         }
         let mut now = HashMap::new();
+        let mut woken = HashSet::new();
+        let mut helper_alerts = HashMap::new();
+        let watching = self
+            .settings
+            .snoozed_tabs
+            .iter()
+            .any(|m| m.tab.endpoint == self.settings.hosts[index].endpoint);
+        let work_started = std::mem::take(&mut self.hosts[index].model.work_started);
         let mut notes = Vec::new();
         let mut seen_tabs = Vec::new();
         let model = &self.hosts[index].model;
@@ -404,6 +482,12 @@ impl Workspace {
                 let activity = tab_activity(model, window);
                 let key = (id, window_id.clone());
                 let seen = self.tab_seen(index, session, &window_id);
+                // Tab acknowledgement may precede the requested split's focus.
+                // Acknowledge only the pane the user actually selected.
+                let pane_seen = seen
+                    && !self.navigation.awaiting_pane()
+                    && self.tab_has_focus(index, session, &window_id);
+                results.track(&self.hosts[index].pane_results, model, window, pane_seen);
                 if seen {
                     seen_tabs.push(NoteTarget {
                         host: id,
@@ -419,11 +503,51 @@ impl Workspace {
                     && (done || (activity.live && state != ProgramState::Idle));
                 let shown = if done { ProgramState::Done } else { state };
                 let latch = news && !seen && shown == ProgramState::Done;
-                now.insert(key.clone(), (state, seen, latch));
-                if news && !seen {
-                    notes.push((shown, session.clone(), window_id, activity));
+                if watching {
+                    let visible = self.tab_activity_shown(index, &window_id);
+                    let alert = visible
+                        && super::snooze::urgent(&activity, self.unseen_bells.contains(&key));
+                    let changed = news
+                        || (!work_started.is_empty()
+                            && blocks(window).any(|b| work_started.contains(b)));
+                    if let Some(mark) = self.snooze(index, &window_id) {
+                        if alert
+                            || (mark.until.is_none()
+                                && (changed || (visible && super::terminals::running(&activity))))
+                        {
+                            woken.insert(window_id.clone());
+                        }
+                    } else if (alert || changed) && tab_facts(model, window).opener.is_some() {
+                        helper_alerts.insert(window_id.clone(), alert);
+                    }
+                }
+                now.insert(key, (state, seen, latch));
+                if news {
+                    notes.push((shown, session.clone(), window_id, activity, seen));
                 }
             }
+        }
+        self.hosts[index].pane_results = results;
+        if !helper_alerts.is_empty() {
+            let rows = self.terminals(index, std::time::Instant::now());
+            for (child, root) in super::snooze::snoozed_helpers(index, &rows) {
+                let parent = &rows[root].window;
+                if let Some(alert) = helper_alerts.get(&rows[child].window)
+                    && (*alert
+                        || self
+                            .snooze(index, parent)
+                            .is_some_and(|m| m.until.is_none()))
+                {
+                    woken.insert(parent.clone());
+                }
+            }
+        }
+        if !woken.is_empty() {
+            let endpoint = &self.settings.hosts[index].endpoint;
+            self.settings
+                .snoozed_tabs
+                .retain(|m| m.tab.endpoint != *endpoint || !woken.contains(&m.tab.window));
+            self.save();
         }
         for (key, (state, seen, latch)) in &now {
             if *latch {
@@ -444,8 +568,39 @@ impl Workspace {
         for target in seen_tabs {
             self.close_tab_notification(target);
         }
-        for (state, session, window, activity) in notes {
-            self.notify_state(index, state, session, window, &activity);
+        // A disconnect can leave reports queued. Keep the local tab state above,
+        // but let a connected window decide whether to alert.
+        if notes.is_empty() || !self.hosts[index].model.connected {
+            return;
+        }
+        let server = self.notification_server(index);
+        let config = &self.settings.notifications;
+        let requests = notes
+            .iter()
+            .map(|(state, session, window, _, seen)| {
+                let enabled = !self.tab_muted(index, window)
+                    && match state {
+                        ProgramState::Working => config.working,
+                        ProgramState::Blocked => config.blocked,
+                        ProgramState::Error => config.error,
+                        ProgramState::Done => config.done,
+                        ProgramState::Idle => false,
+                    };
+                Request {
+                    event: server.activity(session, window, *state),
+                    seen: *seen,
+                    desktop: enabled && config.system_notifications,
+                    sound: enabled
+                        && config.play_sounds
+                        && super::sounds::Sound::for_state(*state).is_some(),
+                }
+            })
+            .collect();
+        for ((state, session, window, activity, _), claim) in notes
+            .into_iter()
+            .zip(self.notify_coord.claim_batch(requests))
+        {
+            self.notify_state(index, state, session, window, &activity, claim);
         }
     }
 
@@ -456,30 +611,18 @@ impl Workspace {
         session: String,
         window: String,
         activity: &TabActivity,
+        claim: Claim,
     ) {
-        let config = &self.settings.notifications;
-        let wanted = match state {
-            ProgramState::Working => config.working,
-            ProgramState::Blocked => config.blocked,
-            ProgramState::Error => config.error,
-            ProgramState::Done => config.done,
-            ProgramState::Idle => false,
-        };
-        // A muted tab stays quiet whatever its programs do.
-        if !wanted || self.tab_muted(index, &window) {
-            return;
-        }
-        let desktop = config.system_notifications;
         // The same news, visibility, mute and event-kind decision feeds both channels, so
         // a sound is heard for exactly what a notification would be posted for. That
         // includes the usual way a program finishes: its status record is removed, which
         // leaves the tab with no record at all (and so nothing marked live).
-        if config.play_sounds
+        if claim.sound
             && let Some(sound) = super::sounds::Sound::for_state(state)
         {
             self.sound_request(super::sounds::Request::Event(sound));
         }
-        if !desktop {
+        if !claim.desktop {
             return;
         }
         let word = match state {
@@ -507,6 +650,7 @@ impl Workspace {
                 window: Some(window),
             }),
             kind: Kind::Activity(state),
+            note_gen: claim.note_gen,
         });
     }
 
@@ -516,24 +660,46 @@ impl Workspace {
         index: usize,
         notices: Vec<rex_rune::connection::activity::DesktopNotice>,
     ) {
-        let config = &self.settings.notifications;
-        if !config.system_notifications || !config.program_messages {
+        if notices.is_empty() {
             return;
         }
-        for notice in notices {
-            let window = self.hosts[index]
-                .model
-                .views
-                .get(&notice.session)
-                .and_then(|v| {
-                    v.windows
-                        .iter()
-                        .find(|w| blocks(w).any(|b| b == notice.block))
-                        .and_then(|w| w.window_id.clone())
-                });
-            if window.as_deref().is_some_and(|w| {
-                self.tab_seen(index, &notice.session, w) || self.tab_muted(index, w)
-            }) {
+        self.sync_presence();
+        if !self.hosts[index].model.connected {
+            return;
+        }
+        let enabled = self.settings.notifications.system_notifications
+            && self.settings.notifications.program_messages;
+        let server = self.notification_server(index);
+        let (notes, requests): (Vec<_>, Vec<_>) = notices
+            .into_iter()
+            .map(|notice| {
+                let window = self.hosts[index]
+                    .model
+                    .views
+                    .get(&notice.session)
+                    .and_then(|v| {
+                        v.windows
+                            .iter()
+                            .find(|w| blocks(w).any(|b| b == notice.block))
+                            .and_then(|w| w.window_id.clone())
+                    });
+                let request = Request {
+                    event: server.program(&notice, window.as_deref()),
+                    seen: window
+                        .as_deref()
+                        .is_some_and(|w| self.tab_seen(index, &notice.session, w)),
+                    desktop: enabled
+                        && !window.as_deref().is_some_and(|w| self.tab_muted(index, w)),
+                    sound: false,
+                };
+                ((notice, window), request)
+            })
+            .unzip();
+        for ((notice, window), claim) in notes
+            .into_iter()
+            .zip(self.notify_coord.claim_batch(requests))
+        {
+            if !claim.desktop {
                 continue;
             }
             let (tab, place) = self.describe_tab(index, &notice.session, window.as_deref());
@@ -557,6 +723,7 @@ impl Workspace {
                     window,
                 }),
                 kind: Kind::Program,
+                note_gen: claim.note_gen,
             });
         }
     }
@@ -614,6 +781,7 @@ impl Workspace {
             return;
         };
         if let Some(window) = target.window {
+            self.dismiss_shared_tab(index, &target.session, &window);
             self.select_window(index, target.session, window, tx);
         } else {
             self.select(index, target.session, tx);
@@ -744,6 +912,7 @@ pub type TabStates = HashMap<(HostId, String), ProgramState>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rex_rune::connection::DEFAULT_TAB_LABEL;
 
     fn tab(id: &str, label: Option<&str>) -> (HostModel, session::Window) {
         let mut model = HostModel::default();

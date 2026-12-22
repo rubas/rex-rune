@@ -155,6 +155,8 @@ fn updater_controls_are_channel_gated_and_show_progress_error_and_restart() {
         InstallChannel::Nix,
         InstallChannel::Unmanaged,
         InstallChannel::Deb { custom_hint: None },
+        InstallChannel::Rpm,
+        InstallChannel::AppImage,
         InstallChannel::Pacman {
             omarchy: false,
             custom_hint: None,
@@ -224,6 +226,31 @@ fn updater_settings_render_install_states() {
         if let Some(camera) = &mut camera {
             camera.snap(&mut rt, name);
         }
+    }
+    rt.update(|s, _| {
+        s.updates.channel = InstallChannel::Rpm;
+        s.updates.installation = Installation::Idle;
+    });
+    settle(&mut rt);
+    assert!(page_says(&rt, "System package (.rpm)"));
+    assert!(page_says(&rt, "Managed by your system package manager"));
+    assert!(!has(&rt, "updates-copy-command"));
+    assert!(!has(&rt, "updates-install-now"));
+    assert!(!has(&rt, "updates-install-auto-switch"));
+    if let Some(camera) = &mut camera {
+        camera.snap(&mut rt, "updater-rpm");
+    }
+    // A mounted AppImage is read-only: the page points at the next AppImage and offers
+    // nothing that would replace this one.
+    rt.update(|s, _| s.updates.channel = InstallChannel::AppImage);
+    settle(&mut rt);
+    assert!(page_says(&rt, "AppImage"));
+    assert!(page_says(&rt, "Gear Lever"));
+    assert!(!has(&rt, "updates-copy-command"));
+    assert!(!has(&rt, "updates-install-now"));
+    assert!(!has(&rt, "updates-install-auto-switch"));
+    if let Some(camera) = &mut camera {
+        camera.snap(&mut rt, "updater-appimage");
     }
 }
 
@@ -425,6 +452,8 @@ fn a_pacman_install_offers_update_now_only_with_its_own_helper() {
             custom_hint: Some("yay -Syu rex-rune".into()),
         },
         InstallChannel::Deb { custom_hint: None },
+        InstallChannel::Rpm,
+        InstallChannel::AppImage,
         InstallChannel::Nix,
         InstallChannel::Source,
         InstallChannel::Unmanaged,

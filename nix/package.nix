@@ -6,7 +6,6 @@
   zig,
   pkgs,
   pkg-config,
-  makeWrapper,
   fontconfig,
   libxkbcommon,
   wayland,
@@ -18,6 +17,7 @@
   libxrandr,
 }:
 let
+  version = "0.23.1";
   ghosttyArchive = fetchurl {
     url = "https://tip.files.ghostty.org/83fb95624b0439ee660c2679b43b38c8b63769cd/libghostty-vt-source.tar.gz";
     hash = "sha256-7Veum5VYHIjyYU6XbB0/FGwC1EOjwmE5IA653m5kXrQ=";
@@ -26,7 +26,20 @@ let
     mkdir -p "$out"
     tar -xzf ${ghosttyArchive} --strip-components=1 -C "$out"
   '';
-  ghosttyDepArchives = (pkgs.zig.fetchDeps.override { inherit zig; }) {
+  # Retry the fetch in the same Zig cache, as scripts/prefetch-ghostty.py does.
+  zigForFetch =
+    pkgs.writeShellScriptBin "zig" ''
+      for delay in 5 15 45; do
+        ${zig}/bin/zig "$@" && exit 0
+        echo "Retrying the Zig package fetch in $delay seconds." >&2
+        sleep "$delay"
+      done
+      exec ${zig}/bin/zig "$@"
+    ''
+    // {
+      inherit (zig) version;
+    };
+  ghosttyDepArchives = (pkgs.zig.fetchDeps.override { zig = zigForFetch; }) {
     pname = "rex-rune-ghostty";
     version = "83fb956";
     src = ghosttyArchive;
@@ -55,7 +68,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "rex-rune";
-  version = "0.20.1";
+  inherit version;
   src = lib.cleanSourceWith {
     src = lib.cleanSource ../.;
     # Keep local build trees out of `path:` builds.
@@ -73,12 +86,11 @@ rustPlatform.buildRustPackage {
     lockFile = ../Cargo.lock;
     outputHashes = {
       # All Rune git packages, including the registry patches, share this checkout.
-      "rune-kit-0.0.1" = "sha256-ulS/70Qz9IdzEhPjNZSmgtwQOUr9l1k248r6Y1AT938=";
+      "rune-kit-0.0.1" = "sha256-mX6aTkna/m2u07D8IX+4+JLcBRLHb4rjdZ2zy7LnMew=";
     };
   };
   nativeBuildInputs = [
     pkg-config
-    makeWrapper
   ];
   buildInputs = [
     fontconfig
@@ -99,7 +111,7 @@ rustPlatform.buildRustPackage {
   ];
 
   preCheck = ''
-    # Rune dlopens fontconfig; the installed launcher wrapper is not used by Cargo tests.
+    # Rune dlopens fontconfig; Cargo test binaries do not have the installed RUNPATH.
     export LD_LIBRARY_PATH="${lib.makeLibraryPath [ fontconfig ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     cargo fmt --all -- --check
     cargo clippy --offline --locked --release --all-targets --all-features -- -D warnings
@@ -108,25 +120,6 @@ rustPlatform.buildRustPackage {
   postCheck = ''
     REX_PROBE="target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/rex-probe" \
       python3 scripts/connection-only-smoke.py
-  '';
-
-  # rune-paint's build script reads six WGSL shaders from ../rune-render/src/shaders in Rune's
-  # checkout. In the flat vendor tree, stage them inside rune-paint as upstream's
-  # scripts/publish-crates.sh does. cargoDepsCopy is set until cargoSetupPostPatchHook.
-  postPatch = ''
-    vendor="''${cargoDepsCopy:?}"
-    paint="$vendor/rune-paint-0.0.1"
-    shaders="$vendor/rune-render-0.0.1/src/shaders"
-    for dir in "$paint" "$shaders"; do
-      if [ ! -d "$dir" ]; then
-        echo "Missing Rune shader staging directory: $dir. Check the vendored Rune layout in nix/package.nix." >&2
-        exit 1
-      fi
-    done
-    mkdir -p "$paint/shaders"
-    for shader in clip shader outline layer_blur backdrop_blur backdrop_composite; do
-      cp "$shaders/$shader.wgsl" "$paint/shaders/"
-    done
   '';
 
   # Cargo's Ghostty build must not fetch sources or Zig packages in the sandbox.
@@ -141,6 +134,8 @@ rustPlatform.buildRustPackage {
   '';
 
   postInstall = ''
+    # The SSH forced command is deployed separately on the Rex host.
+    rm "$out/bin/rex-rune-mobile"
     install -Dm644 resources/dev.shuv.rex-rune.desktop \
       "$out/share/applications/dev.shuv.rex-rune.desktop"
     substituteInPlace "$out/share/applications/dev.shuv.rex-rune.desktop" \
@@ -149,12 +144,51 @@ rustPlatform.buildRustPackage {
       install -Dm644 "resources/icons/''${size}x''${size}/apps/dev.shuv.rex-rune.png" \
         "$out/share/icons/hicolor/''${size}x''${size}/apps/dev.shuv.rex-rune.png"
     done
-    wrapProgram "$out/bin/rex-rune" \
-      --prefix PATH : ${lib.makeBinPath [ fontconfig ]} \
-      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibraries}
     install -Dm644 resources/lucide/LICENSE "$out/share/licenses/rex-rune/Lucide-LICENSE"
     # The command's name before the rename, for scripts and key bindings that start it.
     ln -s rex-rune "$out/bin/rex-linux"
+  '';
+
+  # Set DT_RUNPATH after stdenv's patchelf --shrink-rpath so libraries loaded only
+  # through dlopen keep their path, without wrapping the process environment.
+  postFixup = ''
+    patchelf --add-rpath ${lib.makeLibraryPath runtimeLibraries} "$out/bin/rex-rune"
+  '';
+
+  doInstallCheck = true;
+
+  installCheckPhase = ''
+    runHook preInstallCheck
+    binary="$out/bin/rex-rune"
+    if [ "$(head -c 4 "$binary" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+      echo "error: $binary is not an ELF executable" >&2
+      exit 1
+    fi
+    expected="${lib.makeLibraryPath runtimeLibraries}"
+    IFS=: read -r -a expected_entries <<< "$expected"
+    IFS=: read -r -a rpath_entries <<< "$(patchelf --print-rpath "$binary")"
+    for dir in "''${expected_entries[@]}"; do
+      found=0
+      for entry in "''${rpath_entries[@]}"; do
+        if [ "$entry" = "$dir" ]; then found=1; fi
+      done
+      if [ "$found" != 1 ]; then
+        echo "error: RUNPATH of $binary is missing $dir" >&2
+        exit 1
+      fi
+    done
+    readelf_output="$(readelf -d "$binary")"
+    if ! grep -q '(RUNPATH)' <<< "$readelf_output"; then
+      echo "error: $binary has no DT_RUNPATH" >&2
+      exit 1
+    fi
+    expected_version="rex-rune ${version}"
+    actual_version="$(env -i "$binary" --version)"
+    if [ "$actual_version" != "$expected_version" ]; then
+      echo "error: $binary --version printed '$actual_version', expected '$expected_version'" >&2
+      exit 1
+    fi
+    runHook postInstallCheck
   '';
   meta = {
     description = "Native Linux Rune client for existing Rex terminal servers";

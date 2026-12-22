@@ -25,7 +25,11 @@ use rex_rune::{
         HostCommand, UNDO_CLOSE_DISCONNECTED, UNDO_CLOSE_MIN_API_REVISION, UNDO_CLOSE_REQUIRES_API,
     },
     fuzzy, layers,
-    settings::{PaneDensity, TabPosition, interface::SidebarMode, workspaces::MAX_WORKSPACES},
+    settings::{
+        PaneDensity, TabPosition,
+        interface::{SidebarMode, UndoClose},
+        workspaces::MAX_WORKSPACES,
+    },
 };
 use rune::Tx;
 use serde_json::{Value, json};
@@ -43,7 +47,11 @@ pub const REPORT_ISSUE: &str = "client.issue.report";
 /// Registered actions with no row: each needs an argument Commands cannot ask for, or is
 /// the list itself.
 #[cfg(test)]
-pub const NOT_LISTED: [(&str, &str); 33] = [
+pub const NOT_LISTED: [(&str, &str); 34] = [
+    (
+        super::voice_note::ACTION,
+        "microphone capture requires a local shortcut in the target terminal",
+    ),
     (
         "pane.prompt_previous",
         "compatibility alias of an existing Commands row",
@@ -180,6 +188,8 @@ pub enum Group {
     Host,
     /// Actions the host's Rex server offers, not this client.
     Server,
+    /// Actions of this computer's Rex config, for a session on another host (#379).
+    Home,
     View,
     App,
 }
@@ -192,6 +202,7 @@ impl Group {
             Group::Pane => "Pane",
             Group::Host => "Host",
             Group::Server => "Server actions",
+            Group::Home => "This computer",
             Group::View => "View",
             Group::App => "App",
         }
@@ -208,6 +219,11 @@ pub enum Run {
     CloseApp,
     /// A named action of the host on screen, run there for the session and pane on screen.
     ServerAction(String),
+    /// A named action of this computer's Rex config, run on this computer's server for the
+    /// session and pane on screen, which are on another host.
+    HomeAction(String),
+    /// Reload config or Copy config file path, on the server the row names.
+    Config(super::rex_config::ConfigRow),
 }
 
 impl Run {
@@ -221,22 +237,10 @@ impl Run {
             }
             Run::CloseApp => tx.close_window(),
             Run::ServerAction(name) => {
-                // Asked once, as a bound key asks: a failure is a notice, never a retry.
-                let mut request = rexrs::api::client::Action::new(name).origin("palette");
-                request.session_id = s.model().selected.clone();
-                if request.session_id.is_some() {
-                    request.block_id = s.focused_block();
-                }
-                let window = s.focused_action_window();
-                s.send(
-                    s.active,
-                    HostCommand::Action {
-                        generation: s.keymap_generation,
-                        request: Box::new(request),
-                        window,
-                    },
-                );
+                s.run_server_action(rexrs::api::client::Action::new(name).origin("palette"));
             }
+            Run::HomeAction(name) => s.run_home_action(name, None, "palette"),
+            Run::Config(row) => s.run_config_row(row, tx),
         }
     }
 }
@@ -250,6 +254,9 @@ pub struct Command {
     pub keywords: Cow<'static, str>,
     /// A disabled row's explanation is displayed, not searched as a shortcut.
     blocked_reason: Option<Cow<'static, str>>,
+    /// The server and connection a row that names one acts on: part of its identity in
+    /// the list, so a highlight never moves to another server's row of the same id.
+    owner: Option<(super::workspace::HostId, u64)>,
     pub entry: Entry,
 }
 
@@ -292,6 +299,7 @@ impl Command {
             group,
             keywords: Cow::Borrowed(""),
             blocked_reason: None,
+            owner: None,
             entry,
         }
     }
@@ -323,6 +331,20 @@ impl Command {
         self.entry.danger = true;
         self.entry.section = LAST;
         self
+    }
+
+    /// The row acts on `row`'s server, on the connection it names.
+    fn owned_by(mut self, row: &super::rex_config::ConfigRow) -> Self {
+        self.owner = Some((row.host, row.epoch));
+        self
+    }
+
+    /// The row's identity in the list: its id, and the server it acts on if it names one.
+    fn entry_id(&self) -> Cow<'static, str> {
+        match self.owner {
+            Some((host, epoch)) => Cow::Owned(format!("{}@{}:{epoch}", self.id, host.0)),
+            None => self.id.clone(),
+        }
     }
 
     fn keywords(mut self, keywords: &'static str) -> Self {
@@ -446,8 +468,31 @@ fn split_id(way: SplitWay) -> &'static str {
     }
 }
 
+/// Why Undo close is unavailable while the Undo Close time limit is Off.
+pub(super) const UNDO_CLOSE_OFF: &str = "Undo close is off in Settings → Interface";
+
 impl Workspace {
-    fn undo_close_blocked(&self) -> Option<&'static str> {
+    /// Bound keys and Commands address the same confirmed pane. An omitted
+    /// block ID would let the server choose the previous pane during navigation.
+    pub(super) fn run_server_action(&mut self, mut request: rexrs::api::client::Action) {
+        if self.input_waits_for_pane() {
+            return;
+        }
+        request.session_id = self.model().selected.clone();
+        if request.session_id.is_some() {
+            request.block_id = self.input_block();
+        }
+        self.send(
+            self.active,
+            HostCommand::Action {
+                generation: self.keymap_generation,
+                request: Box::new(request),
+                window: self.focused_action_window(),
+            },
+        );
+    }
+
+    pub(super) fn undo_close_blocked(&self) -> Option<&'static str> {
         let model = self.model();
         if !model.connected {
             Some(UNDO_CLOSE_DISCONNECTED)
@@ -456,6 +501,17 @@ impl Workspace {
             .api_revision_at_least(UNDO_CLOSE_MIN_API_REVISION)
         {
             Some(UNDO_CLOSE_REQUIRES_API)
+        } else if self.settings.interface.undo_close == UndoClose::Off
+            && !self
+                .undo_until
+                .get(&self.hosts[self.active].id)
+                .is_some_and(|until| *until > std::time::Instant::now())
+        {
+            // Nothing this client closed can still be held. A close sent before the limit
+            // was turned off, or one that skipped its question for an idle shell, keeps the
+            // command until its hold runs out, even after an undo: pressing it then shows
+            // Rex's "Nothing to reopen", which is better than hiding a close Rex still holds.
+            Some(UNDO_CLOSE_OFF)
         } else {
             None
         }
@@ -538,11 +594,10 @@ impl Workspace {
         let host = &self.settings.hosts[self.active].label;
         let elsewhere = self.session_stop_count() > 1;
         let mut rows = vec![
-            // It finds a terminal where the sidebar lists them by state (`switch_or_find`).
             Command::action(
                 "session.switch",
                 G,
-                if self.by_state() {
+                if self.searches_terminals() {
                     "Find a terminal…"
                 } else {
                     "Switch session…"
@@ -654,7 +709,7 @@ impl Workspace {
                 .keywords("kill end")
                 .destructive(),
         ];
-        if self.by_state() {
+        if self.searches_terminals() {
             rows.insert(
                 1,
                 Command::new("session.switcher", G, "Switch session…", Intent::Switcher)
@@ -682,14 +737,6 @@ impl Workspace {
                 "Rename tab…",
                 Intent::RenameWindow(id.clone()),
             ));
-            if self.multi_server_enabled() {
-                rows.push(Command::action(
-                    "tab.pin",
-                    G,
-                    "Pin or unpin tab",
-                    super::pinned_tabs::PIN,
-                ));
-            }
         }
         rows.extend(self.shown_pins().iter().enumerate().map(|(i, pin)| {
             let n = i + 1;
@@ -770,6 +817,20 @@ impl Workspace {
                     row.enabled(in_session && several)
                 }
             },
+            Command::action(
+                "tab.move_to_previous_session",
+                G,
+                "Move tab to previous session",
+                actions::MOVE_TAB_PREVIOUS,
+            )
+            .blocked_by(self.tab_transfer(-1).err()),
+            Command::action(
+                "tab.move_to_next_session",
+                G,
+                "Move tab to next session",
+                actions::MOVE_TAB_NEXT,
+            )
+            .blocked_by(self.tab_transfer(1).err()),
         ]);
         if id.is_some() {
             let label = if id
@@ -783,13 +844,51 @@ impl Workspace {
             rows.push(
                 Command::action("tab.highlight", G, label, actions::HIGHLIGHT_TAB)
                     .keywords("mark stand out")
-                    .blocked_by((!self.by_state()).then_some(super::tabs::HIGHLIGHT_ELSEWHERE)),
+                    .blocked_by(
+                        (!self.lists_by_state()).then_some(super::tabs::HIGHLIGHT_ELSEWHERE),
+                    ),
+            );
+        }
+        if let Some(target) = self.active_tab() {
+            if self.by_state() {
+                rows.push(Command::row(
+                    "tab.background",
+                    G,
+                    self.background_action(&target),
+                ));
+            }
+            if self.multi_server_enabled() {
+                use super::tabs::TabAction;
+                rows.push(Command::new(
+                    "tab.pin",
+                    G,
+                    self.pin_label(&target),
+                    Intent::Window(target.clone(), TabAction::Pin),
+                ));
+                if let Some(visit) = self.current_visit() {
+                    rows.push(
+                        Command::new(
+                            "tab.workspace",
+                            G,
+                            "Add tab to workspace…",
+                            Intent::AddToWorkspaceMenu(visit),
+                        )
+                        .enabled(in_session),
+                    );
+                }
+            }
+            let (label, action, reason) = self.snooze_option(&target);
+            rows.push(
+                Command::new("tab.snooze", G, label, Intent::Window(target, action))
+                    .keywords("snooze unsnooze later wake restore ready")
+                    .blocked_by(reason),
             );
         }
         if let Some(entries) = self.tab_commands() {
             rows.extend(
                 [
                     "tab.mute",
+                    "tab.copy_link",
                     "tab.move_left",
                     "tab.move_right",
                     "tab.close_others",
@@ -868,18 +967,11 @@ impl Workspace {
             .keywords("maximize unzoom")
             .section(2),
         );
-        let full_width = self
-            .focused_key()
-            .is_some_and(|key| self.is_pane_full_width(&key));
         let max_on = self.settings.terminal.max_columns().is_some();
         rows.push(
             pane(
                 "pane.full_width",
-                if full_width {
-                    "Use reading width"
-                } else {
-                    "Use full width"
-                },
+                self.full_width_label(self.focused_key().as_ref()),
                 PaneAction::ToggleFullWidth,
             )
             .detail(if max_on {
@@ -1144,6 +1236,16 @@ impl Workspace {
             )
             .enabled(self.pair_address().is_some())
             .keywords("tailscale qr phone"),
+            Command::action(
+                "host.pairing.open",
+                G,
+                "Pair new device…",
+                super::server_pairing::ACTION,
+            )
+            .enabled(
+                super::server_pairing::available(&self.hosts[host].model, &saved.endpoint).is_ok(),
+            )
+            .keywords("pair qr phone device"),
             Command::new("host.reconnect", G, "Reconnect host", Intent::Retry)
                 .keywords("retry connection"),
             Command::action(actions::UNDO_CLOSE, G, "Undo close", actions::UNDO_CLOSE)
@@ -1203,12 +1305,17 @@ impl Workspace {
             Command::new(
                 "host.filter",
                 G,
-                "Filter sidebar hosts…",
+                if self.activity_sidebar() {
+                    "Filter sidebar activity…"
+                } else if self.by_state() {
+                    "Filter sidebar tabs…"
+                } else {
+                    "Filter sidebar hosts…"
+                },
                 Intent::OpenHostFilter,
             )
-            // The list by state lists every host: there is nothing to filter.
-            .enabled(self.hosts.len() > 1 && !self.by_state())
-            .keywords("online hosts hide show sidebar"),
+            .enabled(self.has_sidebar_filters())
+            .keywords("online hosts hide show sidebar idle"),
             Command::action(
                 "host.collapse_others",
                 G,
@@ -1216,7 +1323,7 @@ impl Workspace {
                 COLLAPSE_OTHER_HOSTS,
             )
             // It folds the sidebar's list, so there is nothing to see with the sidebar closed.
-            .enabled(self.sidebar.is_open() && self.other_hosts_expanded())
+            .enabled(self.effective_sidebar_open() && self.other_hosts_expanded())
             .keywords("sessions sidebar fold"),
             Command::action(
                 "host.stop_server",
@@ -1254,7 +1361,7 @@ impl Workspace {
             Command::action(
                 "view.sidebar",
                 G,
-                if self.sidebar.is_open() {
+                if self.effective_sidebar_open() {
                     "Hide sidebar"
                 } else {
                     "Show sidebar"
@@ -1265,7 +1372,7 @@ impl Workspace {
             Command::action(
                 "view.sidebar_mode",
                 G,
-                if self.settings.interface.sidebar_mode == SidebarMode::Focus {
+                if !self.by_state() && self.settings.interface.sidebar_mode == SidebarMode::Focus {
                     "Use minimal sidebar"
                 } else {
                     "Use focus sidebar"
@@ -1273,11 +1380,24 @@ impl Workspace {
                 super::actions::SIDEBAR_MODE,
             )
             .keywords("focus minimal rail mode sessions"),
+            Command::action(
+                "view.sidebar_activity",
+                G,
+                if self.activity_sidebar() {
+                    "Show all tabs in sidebar"
+                } else {
+                    "Show activity in sidebar"
+                },
+                actions::SIDEBAR_ACTIVITY_TOGGLE,
+            )
+            .keywords("toggle activity eye by state panes"),
             Command::new(
                 "view.tab_position",
                 G,
                 if position == TabPosition::Top {
                     "Show tabs in sidebar"
+                } else if self.settings.interface.keep_tabs_in_toolbar {
+                    "Show tabs in toolbar only"
                 } else {
                     "Show tabs in toolbar"
                 },
@@ -1369,7 +1489,46 @@ impl Workspace {
                     super::slots::CLOSE_SPLIT,
                 )
                 .enabled(self.slots.in_workspace() && !self.slots.is_empty_canvas()),
+                Command::action(
+                    "view.workspace.tuck",
+                    G,
+                    "Tuck active slot",
+                    super::slots::TUCK,
+                )
+                .enabled(self.slots.in_workspace() && !self.slots.is_empty_canvas())
+                .keywords("hide ready collapse"),
             ]);
+            for dir in ["left", "right", "up", "down"] {
+                rows.push(
+                    Command::new(
+                        format!("view.workspace.swap.{dir}"),
+                        G,
+                        format!("Swap slot {dir}"),
+                        Intent::ClientAction(
+                            super::slots::SWAP_DIRECTION,
+                            serde_json::json!({"direction": dir}),
+                        ),
+                    )
+                    .enabled(self.slots.in_workspace() && self.slot_rects().len() > 1),
+                );
+            }
+            for cap in rex_rune::slots::AutoGridCap::ALL {
+                let n = cap.as_u8();
+                rows.push(
+                    Command::new(
+                        format!("view.workspace.grid_cap.{n}"),
+                        G,
+                        format!("Auto-grid: {n} {}", if n == 1 { "slot" } else { "slots" }),
+                        Intent::ClientAction(super::slots::GRID_CAP, serde_json::json!({"cap": n})),
+                    )
+                    .detail(if self.slots.auto_grid_cap() == Some(cap) {
+                        "Current"
+                    } else {
+                        ""
+                    })
+                    .keywords("auto grid layout"),
+                );
+            }
             use super::slots::workspaces as ws;
             let open = self.slots.in_workspace();
             rows.extend([
@@ -1525,18 +1684,9 @@ impl Workspace {
                 .keywords("about build clipboard"),
             Command::action("app.copy_debug", G, "Copy debug info", about::COPY_DEBUG)
                 .keywords("about diagnostics support clipboard"),
-            Command::action(
-                "app.config_reload",
-                G,
-                "Reload config",
-                "client.config.reload",
-            ),
-            Command::action(
-                "app.config_path",
-                G,
-                "Copy config file path",
-                "client.config.copy_path",
-            ),
+        ]);
+        rows.extend(self.config_commands());
+        rows.extend([
             Command::action("app.mode_exit", G, "Exit key mode", "client.mode.exit"),
             Command::action(
                 "app.mode_exit_all",
@@ -1547,6 +1697,66 @@ impl Workspace {
             Command::new("app.close", G, "Close app", Intent::Command(Run::CloseApp))
                 .detail("Programs keep running")
                 .keywords("quit exit window"),
+        ]);
+        rows
+    }
+
+    /// Reload config and Copy config file path, each naming whose config it acts on: the
+    /// host on screen's, and this computer's while its config is to be layered here (#379).
+    fn config_commands(&self) -> Vec<Command> {
+        use super::rex_config::Verb;
+        use Group::App as G;
+        let row = |id: &'static str, label: String, verb, index, home| {
+            let row = self.config_row(verb, index, home);
+            Command::new(id, G, label, Intent::Command(Run::Config(row.clone()))).owned_by(&row)
+        };
+        let owner = self.config_owner(self.active);
+        let mut rows = vec![
+            row(
+                "app.config_reload",
+                format!("Reload {owner} Rex config"),
+                Verb::Reload,
+                self.active,
+                false,
+            )
+            .keywords("reload config init.lua lua"),
+            row(
+                "app.config_path",
+                format!("Copy {owner} config file path"),
+                Verb::CopyPath,
+                self.active,
+                false,
+            )
+            .keywords("copy config path init.lua clipboard"),
+        ];
+        let Some(home) = self.home_config_index() else {
+            return rows;
+        };
+        let running = self.hosts[home].model.connected;
+        let not_running = "This computer's Rex server is not running";
+        rows.extend([
+            row(
+                "app.config_reload_home",
+                "Reload this computer's Rex config".into(),
+                Verb::Reload,
+                home,
+                true,
+            )
+            .blocked_by((!running).then_some(not_running))
+            .keywords("reload config init.lua lua local"),
+            row(
+                "app.config_path_home",
+                "Copy this computer's config file path".into(),
+                Verb::CopyPath,
+                home,
+                true,
+            )
+            .blocked_by(match self.reported_config_path(home) {
+                Some(_) => None,
+                None if running => Some("Its keymap has not arrived"),
+                None => Some(not_running),
+            })
+            .keywords("copy config path init.lua clipboard local"),
         ]);
         rows
     }
@@ -1585,7 +1795,7 @@ impl Workspace {
                     Intent::Command(Run::ServerAction(action.name.clone())),
                 )
                 .enabled(!block || in_pane);
-                command.entry.keys = self.shortcut_chords(&action.name, &Value::Null);
+                command.entry.keys = self.server_action_chords(&action.name, false);
                 command.entry.detail = keycaps::spell(&command.entry.keys);
                 command.keywords = Cow::Owned(
                     [
@@ -1604,12 +1814,76 @@ impl Workspace {
             .collect()
     }
 
+    /// The actions of this computer's Rex config that need no arguments, while it is layered
+    /// over the host on screen: run on this computer's server for the session there. One
+    /// that a command above already offers by the same title is left out.
+    fn home_commands(&self, local: &[Command]) -> Vec<Command> {
+        let Some(home) = self.keymap_for(self.active).scope.home else {
+            return Vec::new();
+        };
+        // As the key path: the host connected, and a pane to act on, since Rex does not
+        // fill one in for an action run for another server.
+        let blocked = if !self.model().connected {
+            Some("Host not connected")
+        } else if self.home_action_target().is_none() {
+            Some("Needs a pane on screen")
+        } else {
+            None
+        };
+        home.iter()
+            .filter(|action| action.kind.as_deref() == Some("lua"))
+            .filter_map(|action| {
+                let label = action.title.clone().filter(|t| !t.trim().is_empty())?;
+                if needs_arguments(action.args.as_ref())
+                    || local
+                        .iter()
+                        .any(|command| plain(&command.entry.label) == plain(&label))
+                {
+                    return None;
+                }
+                let mut command = Command::new(
+                    format!("local:{}", action.name),
+                    Group::Home,
+                    label,
+                    Intent::Command(Run::HomeAction(action.name.clone())),
+                )
+                .blocked_by(blocked);
+                command.entry.keys = self.server_action_chords(&action.name, true);
+                command.entry.detail = keycaps::spell(&command.entry.keys);
+                if let Some(reason) = blocked {
+                    command.entry.keys.clear();
+                    command.entry.detail = reason.into();
+                }
+                command.keywords = Cow::Owned(
+                    [
+                        Some(&action.name),
+                        action.category.as_ref(),
+                        action.keywords.as_ref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .map(|words| fuzzy::fold(words))
+                    .chain(["this computer local".to_owned()])
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                );
+                Some(command)
+            })
+            .collect()
+    }
+
     /// Every command for the workspace as it is now, group by group, with each row's
     /// keyboard hint from the effective keymap.
     pub fn commands(&self) -> Vec<Command> {
         let mut commands = self.session_commands();
         commands.extend(self.tab_commands_group());
         commands.extend(self.pane_commands());
+        if self.awaiting_pane() {
+            for command in &mut commands {
+                command.entry.enabled = false;
+                command.blocked_reason = Some(Cow::Borrowed("Waiting for pane focus"));
+            }
+        }
         commands.extend(self.host_commands());
         let after_host = commands.len();
         commands.extend(self.view_commands());
@@ -1621,7 +1895,15 @@ impl Workspace {
                 command.entry.keys.clear();
             }
         }
-        let server = self.server_commands(&commands);
+        // This computer's actions are listed over the host's own of the same title.
+        let home = self.home_commands(&commands);
+        let mut server = self.server_commands(&commands);
+        server.retain(|row| {
+            !home
+                .iter()
+                .any(|mine| plain(&mine.entry.label) == plain(&row.entry.label))
+        });
+        server.extend(home);
         commands.splice(after_host..after_host, server);
         commands
     }
@@ -1641,7 +1923,7 @@ impl Workspace {
                 .and_then(|p| p.target.as_ref().map(|t| t.name.clone()))
                 .or_else(|| self.focused_block().map(|b| self.pane_name(&b))),
             Group::Host | Group::Server => Some(self.settings.hosts[self.active].label.clone()),
-            Group::View | Group::App => None,
+            Group::Home | Group::View | Group::App => None,
         };
         match subject.filter(|s| !s.is_empty()) {
             Some(subject) => (format!("{} · {subject}", group.title()), Some(subject)),
@@ -1660,7 +1942,7 @@ impl Workspace {
                 .map(|mut command| {
                     (command.entry.group, command.entry.group_name) =
                         self.group_heading(command.group);
-                    command.entry.id = Some(command.id);
+                    command.entry.id = Some(command.entry_id());
                     command.entry
                 })
                 .collect();
@@ -1670,7 +1952,7 @@ impl Workspace {
             .filter_map(|mut command| {
                 let (rank, highlights) = command.rank(&query)?;
                 command.entry.group = "Commands".into();
-                command.entry.id = Some(command.id);
+                command.entry.id = Some(command.entry_id());
                 command.entry.highlights = highlights;
                 Some((rank, command.entry))
             })

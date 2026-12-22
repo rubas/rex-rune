@@ -46,7 +46,7 @@ pub(super) fn merged(s: &Workspace) -> bool {
 pub(super) fn has_strip(s: &Workspace) -> bool {
     s.focused_key()
         .and_then(|key| s.terminals.get(&key))
-        .is_some_and(|t| !t.status().live)
+        .is_some_and(|t| t.status().shows_strip())
 }
 
 /// Whether `title` ends with the whole of `path`, not only its last letters.
@@ -119,14 +119,7 @@ fn title(s: &Workspace, merged: bool, shortfall: f32) -> Option<El> {
                 .child(word.truncate().shrink()),
         );
     }
-    t = tab_icons::append(
-        t,
-        "title-icon",
-        &icons,
-        lit,
-        s.settings.interface.tab_icon_color,
-        1.,
-    );
+    t = tab_icons::append(t, "title-icon", &icons, lit, &s.settings.interface, 1.);
     let mut words = row().min_w(0.).shrink().gap(6.).center_y().child(
         text(name.clone())
             .key("title-name")
@@ -195,6 +188,8 @@ pub fn title_row(s: &Workspace) -> El {
             title(s, merged(s), budget.title_shortfall)
                 .map(|title| title.mr(toolbar::GAP - budget.title_gap))
         })
+        .children(toolbar::ready_rail_pill(s))
+        .children(toolbar::autogrid_cap_switcher(s))
         .children(toolbar::live_chips(s, &budget))
         // Always some window to drag, outside the tabs.
         .child(
