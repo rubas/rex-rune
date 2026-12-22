@@ -39,7 +39,6 @@ pub enum Intent {
     Port(super::ports::PortKey),
     /// A named client action shared with the shortcut dispatcher.
     ClientAction(&'static str, Value),
-    /// The session switcher, also where Ctrl K finds a terminal instead.
     Switcher,
     /// Create a session on a host at once, named when a switcher query gave a name.
     CreateOn(usize, Option<String>),
@@ -173,14 +172,16 @@ impl Intent {
             Self::Window(_, tab) => match tab {
                 TabAction::Rename => ("client.tab.rename", Value::Null),
                 TabAction::Mute => ("client.tab.mute", Value::Null),
-                TabAction::SnoozeMenu | TabAction::Snooze(_) | TabAction::Unsnooze => return None,
                 // A menu row only: no action copies a link.
                 TabAction::CopyLink => return None,
                 TabAction::Pin => (super::pinned_tabs::PIN, Value::Null),
                 TabAction::MoveLeft => ("client.tab.move", json!({"direction":"left"})),
                 TabAction::MoveRight => ("client.tab.move", json!({"direction":"right"})),
-                // The list by state's own moves, which no shortcut names.
-                TabAction::ToBackground | TabAction::MoveBack => return None,
+                TabAction::SnoozeMenu
+                | TabAction::Snooze(_)
+                | TabAction::Unsnooze
+                | TabAction::ToBackground
+                | TabAction::MoveBack => return None,
                 TabAction::CloseOthers => ("client.tab.close_others", Value::Null),
                 TabAction::Close => ("client.tab.close", Value::Null),
             },
@@ -515,7 +516,6 @@ pub enum PanelKind {
     /// Add to workspace…: a new one or a saved one for this session or tab.
     AddToWorkspace(super::navigation::Visit),
     Activity,
-    /// The list by state's find field: its terminals, filtered by the search field.
     Terminals,
     Projects(Box<super::projects::Browser>),
     ProjectIcon(Box<super::project_icons::Editor>),
@@ -618,6 +618,14 @@ pub struct Panel {
     /// The tab a tab menu, its rename form or its close confirmations act on.
     pub tab: Option<TabTarget>,
     pub back: Option<Box<Panel>>,
+    /// For `Form::RenameWindow` while the sidebar lists terminals by state: whether Save
+    /// highlights the tab there.
+    pub highlight: bool,
+    /// For `Form::RenameWindow`: the name it opened with. Saved unchanged, it isn't sent, so a
+    /// Save that only highlights leaves a rename made elsewhere meanwhile alone.
+    pub tab_name: String,
+    /// Find a terminal's reads of what its terminals show, once its search asked for them.
+    pub text_reads: Option<super::terminal_search::TextReads>,
     pub anchor: Option<(f32, f32)>,
     /// The trigger to return focus to. A list also uses it as the anchor
     /// for positioning the popup over its parent in `back`.
@@ -626,17 +634,9 @@ pub struct Panel {
     pub rename: Option<(SessionTarget, TextEdit)>,
     /// For `Form::AddHost`: whether to save the new host to Rex's shared host list (`hosts.put`).
     pub save_shared: bool,
-    /// For `Form::RenameWindow` while the sidebar lists terminals by state: whether Save
-    /// highlights the tab there.
-    pub highlight: bool,
-    /// For `Form::RenameWindow`: the name it opened with. Saved unchanged, it isn't sent, so a
-    /// Save that only highlights leaves a rename made elsewhere meanwhile alone.
-    pub tab_name: String,
     /// For `Form::EditHost` / `PanelKind::RemoveHost`: the host's `shared.id` when the panel
     /// opened, so a stale dialog cannot mutate a host whose shared link changed meanwhile.
     pub opened_shared_id: Option<String>,
-    /// Find a terminal's reads of what its terminals show, once its search asked for them.
-    pub text_reads: Option<super::terminal_search::TextReads>,
 }
 
 impl Panel {
@@ -685,14 +685,14 @@ impl Panel {
             resume_row: false,
             tab: None,
             back: None,
+            highlight: false,
+            tab_name: String::new(),
+            text_reads: None,
             anchor: None,
             anchor_to: None,
             rename: None,
             save_shared: false,
-            highlight: false,
-            tab_name: String::new(),
             opened_shared_id: None,
-            text_reads: None,
         }
     }
 

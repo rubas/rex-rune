@@ -985,8 +985,8 @@ fn font_fallback_on_the_command_line_overrides_the_saved_list_until_the_list_cha
             collapsed: false,
             shell: None,
             session_directory: None,
-            shared: None,
             icon: None,
+            shared: None,
         }],
         font_fallbacks: vec!["Noto Color Emoji".into()],
         ..Settings::default()

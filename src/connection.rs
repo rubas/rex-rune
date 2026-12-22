@@ -1,4 +1,4 @@
-//! One persistent control connection per host, with independent terminal streams by block ID.
+//! One control connection per host; stable, independently streamed terminals by block ID.
 use crate::{
     terminal::{Frame, Renderer, TerminalStream},
     transport::{self, Client},
@@ -38,11 +38,9 @@ pub mod projects;
 pub mod quiet_close;
 mod report_seq;
 pub mod server_info;
-pub mod server_usage;
 pub mod session_close;
 mod status_sweep;
 pub mod tailscale;
-pub mod texts;
 mod title_wake;
 pub mod titles;
 mod view_fetch;
@@ -55,6 +53,20 @@ pub use focus_history::{
     FocusHistoryScope,
 };
 pub use view_fetch::ViewFetchOutcome;
+
+mod background;
+mod discovery;
+mod ended_session;
+mod headless;
+mod overlay_window;
+pub mod server_usage;
+mod session_directory;
+pub mod texts;
+mod work_started;
+use background::*;
+use discovery::*;
+use ended_session::*;
+use overlay_window::*;
 
 /// The label new tabs get. A tab that still has it shows its program's terminal title.
 pub const DEFAULT_TAB_LABEL: &str = "Shell";
@@ -279,13 +291,8 @@ impl Options {
 
     /// The session this launch creates on the active host, whose terminal starts `shell`.
     /// `--new` names the session, else `--title` does; `--title` names its tab, else the tab
-    /// gets [`DEFAULT_TAB_LABEL`], so it shows its program's terminal title. It starts in
-    /// `--dir`, else in the host's session `directory`.
-    pub fn new_session(
-        &self,
-        shell: Option<String>,
-        directory: Option<String>,
-    ) -> Option<NewSession> {
+    /// gets [`DEFAULT_TAB_LABEL`], so it shows its program's terminal title.
+    pub fn new_session(&self, shell: Option<String>) -> Option<NewSession> {
         if !self.creates_session() {
             return None;
         }
@@ -295,7 +302,7 @@ impl Options {
             tab_label: Some(title.unwrap_or_else(|| DEFAULT_TAB_LABEL.into())),
             shell,
             command: self.exec.clone(),
-            cwd: self.dir.clone().or(directory),
+            cwd: self.dir.clone(),
             hold: self.hold,
             disposable: !self.exec.is_empty()
                 && !self.hold
@@ -826,8 +833,6 @@ pub struct HostModel {
     pub ssh_problem: Option<crate::ssh::Problem>,
     pub visible: bool,
     pub visible_windows: Vec<VisibleWindow>,
-    /// Non-mirroring live overlay stream target (Answer Stack / Quick Preview).
-    pub overlay_window: Option<VisibleWindow>,
     /// The selection from before workspace slots took over this host, which mirror the
     /// foreground slot into `selected`. Some while `visible_windows` is in use.
     pub pre_split_selected: Option<Option<String>>,
@@ -882,8 +887,6 @@ pub struct HostModel {
     pub local_tabs: HashMap<String, LocalTab>,
     /// Completion of the latest client navigation request (id, success), not a notice.
     pub navigation_result: Option<(u64, bool)>,
-    /// Last focus change the UI asked to see through to its refreshed view.
-    pub focus_settled: u64,
     /// Independent of tab visits, which may supersede each other during split focus.
     pub pane_focus_result: Option<(u64, bool)>,
     /// Completion of the latest `focus_history.reverse` request on this connection epoch.
@@ -909,9 +912,6 @@ pub struct HostModel {
     pub terminals: HashMap<String, Connection>,
     /// Each terminal block's OSC 7501 records, by record id (empty for the root record).
     pub activity: HashMap<String, BTreeMap<String, StatusRecord>>,
-    /// Blocks where work began since the UI last took a snapshot. A short run can
-    /// replace Done with Working and back to Done before the UI sees either update.
-    pub work_started: HashSet<String>,
     /// Each terminal block's foreground program, when the server named one.
     pub programs: HashMap<String, String>,
     /// The executable behind each block's foreground program (a script's interpreter), for
@@ -946,15 +946,12 @@ pub struct HostModel {
     /// Initial activity coverage on this connection, not a read receipt.
     pub activity_reading: bool,
     pub activity_incomplete: bool,
-    /// The background pass still has terminal titles or processes to read, or reads out.
-    pub names_reading: bool,
     /// The server refused `set_theme` on this connection.
     pub themes_unsupported: bool,
     /// A theme was declared to this server, by `set_theme` or in a new block's layout.
     pub theme_declared: bool,
     /// What the server says about itself; see [`server_info`].
     pub server_info: server_info::ServerInfo,
-    pub server_usage: Option<(Instant, server_usage::Usage)>,
     /// Shared host list from this server (`hosts.list` / `hosts_changed`).
     pub shared: hosts::SharedHostState,
     /// Bumped whenever `shared` updates from a `hosts.list` reply.
@@ -969,26 +966,26 @@ pub struct HostModel {
     pub ports_reading: HashSet<String>,
     /// Monotonic count of completed `com.superlogical.terminal.ports` reads on this connection.
     pub ports_read_completions: u64,
+    /// Non-mirroring live overlay stream target (Answer Stack / Quick Preview).
+    pub overlay_window: Option<VisibleWindow>,
+    /// Last focus change the UI asked to see through to its refreshed view.
+    pub focus_settled: u64,
+    /// Blocks where work began since the UI last took a snapshot. A short run can
+    /// replace Done with Working and back to Done before the UI sees either update.
+    pub work_started: HashSet<String>,
+    /// The background pass still has terminal titles or processes to read, or reads out.
+    pub names_reading: bool,
+    pub server_usage: Option<(Instant, server_usage::Usage)>,
+    /// What the terminals show, for the search of Find a terminal that asked; see [`texts`].
+    pub texts: texts::Texts,
     /// Latest metadata-only resume records for terminal blocks in held views.
     pub program_resume: HashMap<String, crate::program_resume::ResumeSnapshot>,
     /// Blocks with queued or in-flight on-demand resume reads.
     pub program_resume_reading: HashSet<String>,
     /// This API 24+ connection explicitly refused the read as unsupported.
     pub program_resume_unsupported: bool,
-    /// What the terminals show, for the search of Find a terminal that asked; see [`texts`].
-    pub texts: texts::Texts,
 }
 impl HostModel {
-    pub fn offers_lua_action(&self, name: &str) -> bool {
-        self.connected
-            && self.keymap.as_ref().is_some_and(|k| {
-                k.reply
-                    .actions
-                    .iter()
-                    .any(|a| a.name == name && a.kind.as_deref() == Some("lua"))
-            })
-    }
-
     /// Record a block's owner (none when nobody owns it), in its session's view and its pane.
     fn set_owner(&mut self, block: &str, owner: Option<&str>) {
         for view in self.views.values_mut() {
@@ -1033,18 +1030,14 @@ impl HostModel {
     }
 
     pub fn apply_block_event(&mut self, session: &str, block: String, event: BlockEvent) -> bool {
+        self.note_work_started(&block, &event);
         match event {
             BlockEvent::StatusChanged { id, mut record } => {
                 let read = self.status_read.contains(&block);
                 let previous = self.activity.get(&block).and_then(|r| r.get(&id));
-                let started = record.reports_work(&id)
-                    && previous.is_none_or(|old| !old.live || old.state != record.state);
                 record.observe_at(previous, read, std::time::Instant::now());
                 if previous == Some(&record) {
                     return false;
-                }
-                if started {
-                    self.work_started.insert(block.clone());
                 }
                 self.activity.entry(block).or_default().insert(id, record);
                 true
@@ -1108,13 +1101,7 @@ impl HostModel {
                     false
                 }
             }
-            BlockEvent::Progress(progress) => {
-                let ran = self.progress.get(&block).is_some_and(|p| p.running());
-                if !ran && progress.as_ref().is_some_and(|p| p.running()) {
-                    self.work_started.insert(block.clone());
-                }
-                set_opt(&mut self.progress, &block, progress)
-            }
+            BlockEvent::Progress(progress) => set_opt(&mut self.progress, &block, progress),
             BlockEvent::Bell => {
                 // A program ringing in a loop can't grow this without bound.
                 if self.bells.len() < 32 {
@@ -1136,15 +1123,6 @@ impl HostModel {
         }
         self.titles.insert(block, value);
         true
-    }
-
-    /// What the program in `block` says about itself ([`activity::Facts`]).
-    pub fn facts(&self, block: &str) -> activity::Facts {
-        self.activity
-            .get(block)
-            .map_or_else(Default::default, |records| {
-                activity::Facts::of(records, self.foreground.get(block).map(Vec::as_slice))
-            })
     }
 
     fn forget_block(&mut self, block: &str) {
@@ -1203,31 +1181,26 @@ impl HostModel {
         store_visibility(self, visible);
     }
 
-    fn visible_targets(&self) -> Vec<(&str, &session::Window)> {
-        let mut targets = if !self.visible {
-            Vec::new()
-        } else if self.visible_windows.is_empty() {
-            self.selected
+    fn slot_targets(&self) -> Vec<(&str, &session::Window)> {
+        if !self.visible {
+            return Vec::new();
+        }
+        if self.visible_windows.is_empty() {
+            return self
+                .selected
                 .as_deref()
                 .zip(self.window())
                 .into_iter()
-                .collect()
-        } else {
-            self.visible_windows
-                .iter()
-                .filter_map(|target| {
-                    let session = target.session.as_str();
-                    self.window_in(session, target.window.as_deref())
-                        .map(|window| (session, window))
-                })
-                .collect()
-        };
-        if let Some(overlay) = &self.overlay_window
-            && let Some(window) = self.window_in(&overlay.session, overlay.window.as_deref())
-        {
-            targets.push((overlay.session.as_str(), window));
+                .collect();
         }
-        targets
+        self.visible_windows
+            .iter()
+            .filter_map(|target| {
+                let session = target.session.as_str();
+                self.window_in(session, target.window.as_deref())
+                    .map(|window| (session, window))
+            })
+            .collect()
     }
 
     pub fn block_on_screen(&self, session: &str, block: &str) -> bool {
@@ -1397,6 +1370,28 @@ impl PaneFocus {
 }
 
 pub enum HostCommand {
+    /// Read what these terminals show, as (session, block), for Find a terminal's search `id`:
+    /// besides those it asked for before, or in place of an earlier search's; see [`texts`].
+    /// Read-only, never replayed on another connection.
+    ReadTexts {
+        id: u64,
+        blocks: Vec<(String, String)>,
+    },
+    /// The search's list closed: its reads stop and what they found is dropped.
+    StopTexts,
+    /// Transfer a tab to the host's first session with this label, made for it, empty, when
+    /// there is none: Move to Background. Like a drop, never replayed on another connection,
+    /// and not sent below the transfer's API revision.
+    TransferToLabelledSession {
+        epoch: u64,
+        session: String,
+        window: String,
+        label: String,
+    },
+    /// Stream a transient overlay window without touching `selected` or workspace slots.
+    OverlayWindow(Option<VisibleWindow>),
+    /// A local marker behind competing focus requests. No server call.
+    FocusSettled(u64),
     ReadServerUsage {
         epoch: u64,
     },
@@ -1515,15 +1510,6 @@ pub enum HostCommand {
         epoch: u64,
         session: String,
     },
-    /// Read what these terminals show, as (session, block), for Find a terminal's search `id`:
-    /// besides those it asked for before, or in place of an earlier search's; see [`texts`].
-    /// Read-only, never replayed on another connection.
-    ReadTexts {
-        id: u64,
-        blocks: Vec<(String, String)>,
-    },
-    /// The search's list closed: its reads stop and what they found is dropped.
-    StopTexts,
     /// Local operations only. None of these go on the Rex connection.
     StartPortForward {
         remote_port: u16,
@@ -1567,8 +1553,6 @@ pub enum HostCommand {
     RelayedAction(Box<relay::Relayed>),
     Visibility(bool),
     VisibleWindows(Visible),
-    /// Stream a transient overlay window without touching `selected` or workspace slots.
-    OverlayWindow(Option<VisibleWindow>),
     /// False for a visible host whose slot does not have workspace focus.
     ClipboardFocus(bool),
     /// Take size ownership of these blocks, as the native Rex clients do when they attach or
@@ -1606,8 +1590,6 @@ pub enum HostCommand {
         /// height in pixels), to size it in that round trip too.
         size: Option<(u16, u16, u16, u16)>,
     },
-    /// A local marker behind competing focus requests. No server call.
-    FocusSettled(u64),
     /// The sessions whose views to load in the background, for listing their tabs; empty
     /// stops loading.
     PrefetchViews(HashSet<String>),
@@ -1619,12 +1601,12 @@ pub enum HostCommand {
         deadline: Instant,
         session: String,
     },
-    /// A new session: the server picks a unique label when `label` is none; its first
-    /// terminal starts `shell` in `cwd`, a folder on the host's machine (else the server
-    /// user's login shell in its home).
+    /// A new session: the server picks a unique label when `label` is none; `shell` starts
+    /// its first terminal.
     CreateSession {
         label: Option<String>,
         shell: Option<String>,
+        /// The folder it starts in on the host's machine; else the server user's home.
         cwd: Option<String>,
     },
     Request {
@@ -1635,15 +1617,6 @@ pub enum HostCommand {
     LayoutDrop {
         epoch: u64,
         operation: LayoutDrop,
-    },
-    /// Transfer a tab to the host's first session with this label, made for it, empty, when
-    /// there is none: Move to Background. Like a drop, never replayed on another connection,
-    /// and not sent below the transfer's API revision.
-    TransferToLabelledSession {
-        epoch: u64,
-        session: String,
-        window: String,
-        label: String,
     },
     /// Move or resize a floating layer on this connection epoch only (API revision 13).
     /// Checked against the live epoch and negotiated API revision right before sending; never
@@ -1734,9 +1707,11 @@ struct ControlState {
     pending_tab_changes: HashSet<String>,
     /// Sessions attached on this control connection (via `session.bootstrap` or `session.attach`).
     attached: HashSet<String>,
-    /// Each pane's reads asked for on this connection, by the selected session's reads or
-    /// the background pass, failures included: none is asked twice.
-    asked: HashMap<String, HashSet<status_sweep::Kind>>,
+    /// Blocks whose title and initial process metadata were asked for.
+    queried: HashSet<String>,
+    status_queried: HashSet<String>,
+    /// Each `title` or `process` read asked for, by block; see [`status_sweep::names`].
+    names_asked: HashSet<(String, &'static str)>,
     status_failed: HashSet<String>,
     /// The order of what each block reports besides its layout, by block.
     report_seqs: HashMap<String, report_seq::ReportSeqs>,
@@ -1758,14 +1733,14 @@ struct ControlState {
     // This pool is scoped to the terminal data ref and subprotocol; other sources
     // are filtered out before insertion. It lives only as long as this control socket.
     tickets: HashMap<(String, String), PendingTicket>,
+    /// The reads of Find a terminal's search on this connection.
+    text_reads: texts::Reader,
     /// Highest control `seq` applied to each block's listening-ports snapshot.
     ports_seq: HashMap<String, u64>,
     /// On-demand detached `com.superlogical.terminal.ports` reader for this connection.
     ports_reads: ports::Reader,
     resume_seq: HashMap<String, u64>,
     resume_reads: program_resume::Reader,
-    /// The reads of Find a terminal's search on this connection.
-    text_reads: texts::Reader,
 }
 
 impl ControlState {
@@ -1842,19 +1817,10 @@ impl ControlState {
         });
     }
 
-    fn asked(&self, kind: status_sweep::Kind, block: &str) -> bool {
-        self.asked
-            .get(block)
-            .is_some_and(|kinds| kinds.contains(&kind))
-    }
-
-    /// Mark a read as asked; false when it already was.
-    fn ask(&mut self, kind: status_sweep::Kind, block: &str) -> bool {
-        self.asked.entry(block.into()).or_default().insert(kind)
-    }
-
     fn forget_block(&mut self, block: &str) {
-        self.asked.remove(block);
+        self.queried.remove(block);
+        self.status_queried.remove(block);
+        self.forget_names(block);
         self.status_failed.remove(block);
         self.report_seqs.remove(block);
         self.themed.remove(block);
@@ -1993,14 +1959,6 @@ impl Drop for HostConnection {
     }
 }
 
-// The endpoint is the one already resolved by this worker, including any
-// SSH tunnel. A server action on the main control socket would stall input.
-async fn discovery(shared: &Shared, endpoint: &str, name: &str) -> Result<Client> {
-    let socket =
-        transport::socket_via(&shared.dial, endpoint, "/api/control", "rex.control.v1").await?;
-    transport::discovery_from_socket(socket, name).await
-}
-
 fn set_opt<T: PartialEq>(map: &mut HashMap<String, T>, key: &str, value: Option<T>) -> bool {
     match value {
         Some(value) => {
@@ -2048,7 +2006,6 @@ impl Shared {
             m.connected = connected;
             if !connected {
                 m.protocol.api_revision = None;
-                m.server_usage = None;
                 m.rtt.clear();
                 self.wake.reset_titles();
                 m.clipboard = None;
@@ -2065,6 +2022,7 @@ impl Shared {
                 m.program_resume_reading.clear();
                 m.program_resume_unsupported = false;
                 m.texts = Default::default();
+                m.server_usage = None;
                 m.focus_history_result = None;
                 m.session_close_checks.clear();
                 m.auto_close = None;
@@ -2353,30 +2311,6 @@ impl HostConnection {
                 tunnel_dir: None,
             },
             visible,
-        )
-    }
-
-    /// Headless clients can't answer remote UI requests. Never offer them as prompt targets.
-    pub fn spawn_headless(endpoint: String, label: String) -> Self {
-        Self::spawn_internal(
-            endpoint,
-            Startup {
-                kind: rexrs::ClientKind::Other,
-                label,
-                preferred: None,
-                create: None,
-                block: None,
-                theme: None,
-                ssh_auth_sock: None,
-                prompts_enabled: false,
-                max_api_revision: transport::API_REVISION,
-                dial: transport::DialContext::direct(),
-                #[cfg(test)]
-                ssh_program: None,
-                #[cfg(test)]
-                tunnel_dir: None,
-            },
-            false,
         )
     }
 
@@ -2694,34 +2628,6 @@ async fn refresh_for_event(
         refresh(control, shared, state, sweep, id).await
     }
 }
-
-fn session_not_found(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<rexrs::Error>(),
-        Some(rexrs::Error::Api(rexrs::ApiError::SessionNotFound { .. }))
-    )
-}
-
-/// A layout change or block close can reach us before session_destroyed.
-/// Return false if Rex confirms the session is already gone.
-async fn refresh_or_remove_session(
-    control: &mut Client,
-    shared: &Shared,
-    workers: &mut HashMap<String, PaneWorker>,
-    state: &mut ControlState,
-    sweep: &mut status_sweep::Reader,
-    id: &str,
-) -> Result<bool> {
-    match refresh_for_event(control, shared, state, sweep, id).await {
-        Ok(()) => Ok(true),
-        Err(error) if session_not_found(&error) => {
-            remove_session(shared, workers, state, sweep, id);
-            Ok(false)
-        }
-        Err(error) => Err(error),
-    }
-}
-
 async fn list(
     control: &mut Client,
     shared: &Shared,
@@ -2829,10 +2735,7 @@ fn reconcile(
     }
     let mut wanted: HashMap<String, (&str, _, u64)> = HashMap::new();
     for (session_id, window) in model.visible_targets() {
-        let is_selected_single = model.visible
-            && model.visible_windows.is_empty()
-            && model.selected.as_deref() == Some(session_id);
-        if !is_selected_single && !state.attached.contains(session_id) {
+        if !model.shows_selection(session_id) && !state.attached.contains(session_id) {
             continue;
         }
         // Per-session `view.revision` counters are independent across sessions; use the
@@ -2986,7 +2889,14 @@ fn apply_visibility(
             state.attach_restored_selection = false;
         }
     });
-    retain_slot_attach_failed(shared, state);
+    state.slot_attach_failed.retain(|id| {
+        shared
+            .model
+            .lock()
+            .expect("host model")
+            .shown_windows()
+            .any(|w| &w.session == id)
+    });
     ports::reconcile_selected(shared, state);
     program_resume::reconcile_selected(shared, state);
     state.prune(&shared.model.lock().expect("host model"));
@@ -3053,36 +2963,6 @@ fn mirror_visible_foreground(m: &mut HostModel, state: &ControlState) {
 /// The next session a visible host shows but has not attached: a slot's, or after a
 /// reconnect while split, the one view's selection restored from before the split (the
 /// bootstrap attached no selection then). Hidden hosts attach nothing eagerly.
-fn retain_slot_attach_failed(shared: &Shared, state: &mut ControlState) {
-    let m = shared.model.lock().expect("host model");
-    state.slot_attach_failed.retain(|id| {
-        m.visible_windows.iter().any(|w| &w.session == id)
-            || m.overlay_window.as_ref().is_some_and(|w| &w.session == id)
-    });
-}
-
-fn apply_overlay_window(
-    target: Option<VisibleWindow>,
-    endpoint: &str,
-    shared: &Shared,
-    sender: &flume::Sender<HostCommand>,
-    workers: &mut HashMap<String, PaneWorker>,
-    state: &mut ControlState,
-) {
-    let had_overlay = shared
-        .model
-        .lock()
-        .expect("host model")
-        .overlay_window
-        .is_some();
-    shared.update(|m| {
-        m.overlay_window = target;
-    });
-    retain_slot_attach_failed(shared, state);
-    state.prune(&shared.model.lock().expect("host model"));
-    reconcile(endpoint, shared, sender, workers, state, had_overlay);
-}
-
 fn next_slot_attach(m: &HostModel, state: &ControlState) -> Option<String> {
     let wanted = |id: &&String| {
         !state.attached.contains(*id)
@@ -3095,19 +2975,11 @@ fn next_slot_attach(m: &HostModel, state: &ControlState) -> Option<String> {
             .as_ref()
             .filter(|_| m.visible && state.attach_restored_selection)
             .filter(wanted)
-            .cloned()
-            .or_else(|| {
-                m.overlay_window
-                    .as_ref()
-                    .map(|w| &w.session)
-                    .filter(wanted)
-                    .cloned()
-            });
+            .cloned();
     }
     m.visible_windows
         .iter()
         .map(|w| &w.session)
-        .chain(m.overlay_window.iter().map(|w| &w.session))
         .find(wanted)
         .cloned()
 }
@@ -3384,14 +3256,30 @@ async fn handle_event(
                         forget.push(block);
                     }
                     if should_refresh {
-                        if !refresh_or_remove_session(control, shared, workers, state, sweep, id)
-                            .await?
-                        {
-                            return Ok(());
-                        }
-                        let m = shared.model.lock().expect("host model");
-                        if let Some(view) = m.views.get(id) {
-                            forget.extend(view_blocks(view));
+                        match refresh_for_event(control, shared, state, sweep, id).await {
+                            Ok(()) => {
+                                let new_blocks: Vec<String> = shared
+                                    .model
+                                    .lock()
+                                    .expect("host model")
+                                    .views
+                                    .get(id)
+                                    .map(|v| view_blocks(v).collect())
+                                    .unwrap_or_default();
+                                forget.extend(new_blocks);
+                            }
+                            Err(error)
+                                if matches!(
+                                    error.downcast_ref::<rexrs::Error>(),
+                                    Some(rexrs::Error::Api(
+                                        rexrs::ApiError::SessionNotFound { .. }
+                                    ))
+                                ) =>
+                            {
+                                remove_session(shared, workers, state, sweep, id);
+                                return Ok(());
+                            }
+                            Err(error) => return Err(error),
                         }
                     } else {
                         state.viewed.remove(id);
@@ -3408,7 +3296,9 @@ async fn handle_event(
                         }
                     });
                     for block in &forget {
-                        state.asked.remove(block);
+                        state.queried.remove(block);
+                        state.status_queried.remove(block);
+                        state.forget_names(block);
                         state.status_failed.remove(block);
                         sweep.cancel_block(block);
                     }
@@ -3582,15 +3472,8 @@ async fn handle_event(
             let seqs = state.report_seqs.entry(block.clone()).or_default();
             if seqs.report(&mut change, event.seq) {
                 shared.block_event(id, block, change);
-            } else if let BlockEvent::StatusChanged { id, record } = &change {
-                shared.update_if(|m| {
-                    let confirmed =
-                        report_seq::confirm(m.activity.get_mut(&block), id, record.state);
-                    if confirmed && record.reports_work(id) {
-                        m.work_started.insert(block);
-                    }
-                    confirmed
-                });
+            } else if matches!(change, BlockEvent::StatusChanged { .. }) {
+                shared.update_if(|m| m.confirm_report(&block, &change));
             }
             // Read-only, and allowed for any session once attach_all is active. The layout
             // read is left to the paced background reader, so it never holds this event up,
@@ -3994,7 +3877,7 @@ async fn run_host(
                 if !exclusive && inputs.in_flight() == 0
                     && deferred_commands.is_empty() && commands.is_empty()
                 {
-                    let next = next_slot_attach(&shared.model.lock().expect("host model"), &state);
+                    let next = next_attach(&shared.model.lock().expect("host model"), &state);
                     if let Some(id) = next {
                         let (foreground, restored) = {
                             let m = shared.model.lock().expect("host model");
@@ -4036,28 +3919,24 @@ async fn run_host(
                     state.resume_reads.pump(&mut control, shared).await?;
                 }
                 let idle_for_reads = !exclusive && commands.is_empty() && deferred_commands.is_empty();
-                let mut next = (!exclusive).then(|| status_sweep::next(shared, &state)).flatten();
+                let next = (!exclusive).then(|| status_sweep::next(shared, &state)).flatten();
                 let out = sweep.in_flight() + usize::from(prefetch.in_flight());
+                let naming = matches!(next, Some(status_sweep::Work::Name(..)));
                 if !exclusive {
-                    let reading = next.as_ref().is_some_and(status_sweep::reads_activity)
-                        || sweep.statuses_in_flight()
-                        || prefetch.in_flight();
-                    let naming = next.as_ref().is_some_and(|work| !status_sweep::reads_activity(work))
-                        || sweep.names_in_flight();
-                    status_sweep::coverage(shared, &state, reading, naming);
+                    status_sweep::coverage(shared, &state, (next.is_some() && !naming) || out > sweep.names_in_flight());
+                    status_sweep::names::coverage(shared, naming || sweep.names_in_flight() > 0);
                 }
                 // A layout the sidebar is waiting for goes before the names.
-                if next.as_ref().is_some_and(|work| !status_sweep::reads_activity(work))
-                    && prefetch
-                        .due(&shared.model.lock().expect("host model"), Instant::now())
-                        .is_some_and(|at| at <= Instant::now())
-                {
-                    next = None;
-                }
+                let next = next.filter(|_| {
+                    !naming
+                        || prefetch
+                            .due(&shared.model.lock().expect("host model"), Instant::now())
+                            .is_none_or(|at| at > Instant::now())
+                });
                 // A few reads at once, at most one of them a layout; starts stay paced.
                 let room = idle_for_reads && out < status_sweep::IN_FLIGHT;
                 let due = match &next {
-                    Some(status_sweep::Work::Read(..)) => room.then(Instant::now),
+                    Some(status_sweep::Work::Status(..) | status_sweep::Work::Name(..)) => room.then(Instant::now),
                     Some(status_sweep::Work::View(_)) => {
                         (room && !prefetch.in_flight()).then(Instant::now)
                     }
@@ -4197,9 +4076,13 @@ async fn run_host(
                     _ = prefetch::wait(&mut pace, due.unwrap_or_else(Instant::now)), if due.is_some() => {
                         busy_since = Some(Instant::now());
                         match next {
-                            Some(status_sweep::Work::Read(session, block, kind)) => {
-                                state.ask(kind, &block);
-                                sweep.start(&mut control, session, block, kind).await?;
+                            Some(status_sweep::Work::Status(session, block)) => {
+                                state.status_queried.insert(block.clone());
+                                sweep.start(&mut control, session, block, "program_status").await?;
+                            }
+                            Some(status_sweep::Work::Name(session, block, name)) => {
+                                state.ask_name(&block, name);
+                                sweep.start(&mut control, session, block, name).await?;
                             }
                             work => {
                                 let id = match work {
@@ -4240,9 +4123,8 @@ async fn run_host(
                             }
                         }
                     }
-                    answer = sweep.finished(), if !exclusive && sweep.in_flight() > 0 => {
-                        let status_sweep::Answer { session, block, kind, reply } = answer;
-                        status_sweep::record(shared, &mut state, &session, &block, kind, reply);
+                    (session, block, name, reply) = sweep.finished(), if !exclusive && sweep.in_flight() > 0 => {
+                        batch::record(shared, &mut state, &session, &block, name, reply);
                     }
                     finished = state.ports_reads.finished(), if !exclusive && state.ports_reads.in_flight() > 0 => {
                         ports::record_reply(shared, &mut state, finished);
@@ -4406,6 +4288,12 @@ async fn run_host(
                             }
                             continue;
                         }
+                        if let HostCommand::ReadServerUsage { epoch } = command {
+                            if usage_reader.start(&shared.model.lock().expect("host model"), epoch) {
+                                discovery_reads.spawn(server_usage::read(endpoint.clone(), shared.clone(), epoch));
+                            }
+                            continue;
+                        }
                         if matches!(command, HostCommand::Visibility(_) | HostCommand::VisibleWindows(_)) {
                             // Visibility does not wait on input itself, but may not overtake an older
                             // value already queued behind an input fence.
@@ -4437,12 +4325,6 @@ async fn run_host(
                         if let HostCommand::WatchPairing { epoch, enabled } = command {
                             let live_epoch = shared.model.lock().expect("host model").connection_epoch;
                             if epoch == live_epoch { pairing_change.watch(enabled); }
-                            continue;
-                        }
-                        if let HostCommand::ReadServerUsage { epoch } = command {
-                            if usage_reader.start(&shared.model.lock().expect("host model"), epoch) {
-                                discovery_reads.spawn(server_usage::read(endpoint.clone(), shared.clone(), epoch));
-                            }
                             continue;
                         }
                         // A catalog read uses its own socket and cannot overtake
@@ -4477,20 +4359,15 @@ async fn run_host(
                             };
                             state.prompts.expire(shared);
                             let prompt_deadline = state.prompts.deadline();
-                            let target = actions::Target::Commands {
-                                generation,
-                                session: request.session_id.clone(),
-                                block: request.block_id.clone(),
-                                tab,
-                            };
                             state
                                 .actions
                                 .start(
                                     &mut control,
                                     shared,
+                                    generation,
                                     *request,
-                                    target,
                                     prompt_deadline,
+                                    tab,
                                     None,
                                 )
                                 .await?;
@@ -4571,20 +4448,15 @@ async fn run_host(
                             }
                             state.prompts.expire(shared);
                             let prompt_deadline = state.prompts.deadline();
-                            let target = actions::Target::Commands {
-                                generation,
-                                session: request.session_id.clone(),
-                                block: request.block_id.clone(),
-                                tab: None,
-                            };
                             state
                                 .actions
                                 .start(
                                     &mut control,
                                     shared,
+                                    generation,
                                     request,
-                                    target,
                                     prompt_deadline,
+                                    None,
                                     Some(link),
                                 )
                                 .await?;
@@ -4854,8 +4726,7 @@ async fn run_host(
                                 continue;
                             }
                             state.prompts.expire(shared);
-                            let action = request.action();
-                            state.actions.start(&mut control, shared, action, actions::Target::Project(request), state.prompts.deadline(), None).await?;
+                            state.actions.start_project(&mut control, shared, request, state.prompts.deadline()).await?;
                             continue;
                         }
                         if let HostCommand::ListDir(request) = command {
@@ -5066,10 +4937,8 @@ async fn run_host(
                     preferred = Some(id);
                 }
                 HostCommand::Navigate { id, .. } => reject_navigation(shared, id),
-                HostCommand::FocusSettled(_) => {}
                 HostCommand::Visibility(visible) => shared.update(|m| store_visibility(m, selected_visibility(visible))),
                 HostCommand::VisibleWindows(visible) => shared.update(|m| store_visibility(m, visible)),
-                HostCommand::OverlayWindow(target) => shared.update(|m| m.overlay_window = target),
                 HostCommand::ClipboardFocus(focused) => shared.update(|m| {
                     m.clipboard_background = !focused;
                     m.clipboard = None;
@@ -5135,6 +5004,12 @@ async fn run_host(
                         });
                     }
                 }
+                HostCommand::OverlayWindow(target) => shared.update(|m| m.overlay_window = target),
+                // A search reads what it can; this host's terminals are simply not found.
+                HostCommand::ReadTexts { .. }
+                | HostCommand::StopTexts
+                | HostCommand::ReadServerUsage { .. }
+                | HostCommand::FocusSettled(_) => {}
                 HostCommand::Project { request, .. } => {
                     request.finish(shared, Err("The server disconnected before it received the request.".into()));
                 }
@@ -5192,11 +5067,7 @@ async fn run_host(
                 | HostCommand::Close { epoch: Some(_), .. }
                 | HostCommand::WatchPorts { .. }
                 | HostCommand::ReadPorts { .. }
-                | HostCommand::ReadServerUsage { .. }
                 | HostCommand::WatchProgramResume { .. }
-                // A search reads what it can; this host's terminals are simply not found.
-                | HostCommand::ReadTexts { .. }
-                | HostCommand::StopTexts
                 | HostCommand::DownloadConfirm(_)
                 | HostCommand::DownloadCancel(_)
                 // Dropping it ends the session host's hold, which tells the person.
@@ -5367,7 +5238,18 @@ async fn after_request(
 ) -> Result<()> {
     shared.update(|m| m.notice = None);
     if let Some(id) = session {
-        refresh_or_remove_session(control, shared, workers, state, sweep, id).await?;
+        // Destroying a session, or closing its last tab, ends it: nothing to re-read.
+        match refresh_for_event(control, shared, state, sweep, id).await {
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<rexrs::Error>(),
+                    Some(rexrs::Error::Api(rexrs::ApiError::SessionNotFound { .. }))
+                ) =>
+            {
+                remove_session(shared, workers, state, sweep, id)
+            }
+            result => result?,
+        }
     }
     Ok(())
 }
@@ -5390,7 +5272,12 @@ async fn refresh_destination(
         refresh(control, shared, state, sweep, id).await
     };
     match result {
-        Err(error) if session_not_found(&error) => {
+        Err(error)
+            if matches!(
+                error.downcast_ref::<rexrs::Error>(),
+                Some(rexrs::Error::Api(rexrs::ApiError::SessionNotFound { .. }))
+            ) =>
+        {
             remove_session(shared, workers, state, sweep, id);
             Ok(())
         }
@@ -6214,6 +6101,19 @@ async fn handle_command(
             shared.update(|m| m.focus_settled = id);
             return Ok(CommandEffect::None);
         }
+        HostCommand::TransferToLabelledSession {
+            epoch,
+            session,
+            window,
+            label,
+        } => {
+            let tab = (session, window);
+            let sent =
+                transfer_to_labelled(control, shared, workers, state, sweep, epoch, tab, label);
+            if !sent.await? {
+                return Ok(CommandEffect::None);
+            }
+        }
         // Declared to every block it is due for right after this command.
         HostCommand::Theme(new) => *theme = new,
         HostCommand::Claim {
@@ -6483,52 +6383,44 @@ async fn handle_command(
             {
                 return Ok(CommandEffect::None);
             }
-            layout_drop(control, shared, workers, state, sweep, operation, false).await?;
-        }
-        HostCommand::TransferToLabelledSession {
-            epoch,
-            session: from,
-            window,
-            label,
-        } => {
-            let found = {
-                let m = shared.model.lock().expect("host model");
-                if epoch != m.connection_epoch
-                    || control.welcome().api_revision < TRANSFER_WINDOW_MIN_API_REVISION
-                {
-                    return Ok(CommandEffect::None);
+            let (method, payload) = operation.wire();
+            let session = payload["session_id"].as_str().map(str::to_owned);
+            let before = session
+                .as_deref()
+                .filter(|_| MAY_MOVE_ACTIVE_TAB.contains(&method))
+                .map(|session| server_tab(shared, session));
+            request(control, method, payload).await?;
+            if matches!(operation, LayoutDrop::MoveSession(_)) {
+                shared.update(|m| m.notice = None);
+                list(control, shared, state, sweep).await?;
+            } else {
+                // On a cross-session transfer, refresh a cached destination before the source
+                // so the destination's view already lists the moved blocks when `replace_view`
+                // drops them from the source, keeping their cached metadata intact.
+                if let LayoutDrop::TransferWindow(p) = &operation {
+                    let cached = shared
+                        .model
+                        .lock()
+                        .expect("host model")
+                        .views
+                        .contains_key(&p.to_session_id);
+                    if cached {
+                        refresh_destination(
+                            control,
+                            shared,
+                            workers,
+                            state,
+                            sweep,
+                            &p.to_session_id,
+                        )
+                        .await?;
+                    }
                 }
-                // Read here, not when the person chose the move: a move queued behind the one
-                // that made the session finds it listed.
-                m.sessions
-                    .iter()
-                    .find(|s| s.label == label)
-                    .map(|s| s.session_id.clone())
-            };
-            let to = match found {
-                Some(to) => to,
-                None => {
-                    let created =
-                        request(control, "session.create", json!({"label": label})).await?;
-                    let to = created["session_id"]
-                        .as_str()
-                        .context("new session ID")?
-                        .to_owned();
-                    list(control, shared, state, sweep).await?;
-                    to
+                after_request(control, shared, workers, state, sweep, session.as_deref()).await?;
+                if let (Some(session), Some(before)) = (&session, &before) {
+                    adopt_server_tab(shared, session, before.as_deref(), None);
                 }
-            };
-            let transfer = session::TransferWindow::new(from, window, to);
-            layout_drop(
-                control,
-                shared,
-                workers,
-                state,
-                sweep,
-                LayoutDrop::TransferWindow(transfer),
-                true,
-            )
-            .await?;
+            }
         }
         HostCommand::Close { .. } | HostCommand::Request { .. } => {
             let (method, mut payload) = match command {
@@ -6801,6 +6693,9 @@ async fn handle_command(
         | HostCommand::Visibility(_)
         | HostCommand::VisibleWindows(_)
         | HostCommand::OverlayWindow(_)
+        | HostCommand::ReadServerUsage { .. }
+        | HostCommand::ReadTexts { .. }
+        | HostCommand::StopTexts
         | HostCommand::ClipboardFocus(_)
         | HostCommand::Action { .. }
         | HostCommand::HomeAction(_)
@@ -6830,13 +6725,10 @@ async fn handle_command(
         | HostCommand::WatchSharedHosts
         | HostCommand::WatchPorts { .. }
         | HostCommand::ReadPorts { .. }
-        | HostCommand::ReadServerUsage { .. }
         | HostCommand::StartPortForward { .. }
         | HostCommand::StopPortForward { .. }
         | HostCommand::StopAllPortForwards
         | HostCommand::WatchProgramResume { .. }
-        | HostCommand::ReadTexts { .. }
-        | HostCommand::StopTexts
         | HostCommand::PutSharedHost { .. }
         | HostCommand::RemoveSharedHost { .. }
         | HostCommand::Download(_)
@@ -6847,60 +6739,6 @@ async fn handle_command(
         }
     }
     Ok(CommandEffect::Full)
-}
-
-/// A layout drop that passed the worker's checks: its one request, then the views it changed
-/// read again. A transfer's destination is read when cached, or always under `read_destination`
-/// (the background session, which the list by state shows even before it is cached).
-async fn layout_drop(
-    control: &mut Client,
-    shared: &Shared,
-    workers: &mut HashMap<String, PaneWorker>,
-    state: &mut ControlState,
-    sweep: &mut status_sweep::Reader,
-    operation: LayoutDrop,
-    read_destination: bool,
-) -> Result<()> {
-    let (method, payload) = operation.wire();
-    let session = payload["session_id"].as_str().map(str::to_owned);
-    let before = session
-        .as_deref()
-        .filter(|_| MAY_MOVE_ACTIVE_TAB.contains(&method))
-        .map(|session| server_tab(shared, session));
-    request(control, method, payload).await?;
-    if matches!(operation, LayoutDrop::MoveSession(_)) {
-        shared.update(|m| m.notice = None);
-        return list(control, shared, state, sweep).await;
-    }
-    // On a cross-session transfer, refresh a cached destination before the source so the
-    // destination's view already lists the moved blocks when `replace_view` drops them from
-    // the source, keeping their cached metadata intact.
-    if let LayoutDrop::TransferWindow(p) = &operation {
-        let cached = shared
-            .model
-            .lock()
-            .expect("host model")
-            .views
-            .contains_key(&p.to_session_id);
-        if cached || read_destination {
-            refresh_destination(control, shared, workers, state, sweep, &p.to_session_id).await?;
-        }
-        // Read only for the move, as a prefetch reads it: not a session this client opened.
-        if !cached && read_destination {
-            shared.update(|m| {
-                if m.selected.as_deref() != Some(p.to_session_id.as_str())
-                    && m.views.contains_key(&p.to_session_id)
-                {
-                    m.background_views.insert(p.to_session_id.clone());
-                }
-            });
-        }
-    }
-    after_request(control, shared, workers, state, sweep, session.as_deref()).await?;
-    if let (Some(session), Some(before)) = (&session, &before) {
-        adopt_server_tab(shared, session, before.as_deref(), None);
-    }
-    Ok(())
 }
 
 /// The theme a block this client creates starts with, unless the server refused themes.

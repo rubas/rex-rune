@@ -55,7 +55,7 @@ fn main() -> Result<()> {
         Options::try_from_arguments(std::iter::once("rex-rune".to_owned()).chain(args), false)
             .map_err(|error| anyhow::anyhow!("{error}"))?;
     let new = options
-        .new_session(None, None)
+        .new_session(None)
         .context("the arguments create no session")?;
     let host = HostConnection::spawn(endpoint, None, Some(new), None, true, None);
     let (session, label, epoch, before) = wait(&host, "created session", |m| {

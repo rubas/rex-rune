@@ -1,11 +1,11 @@
 //! Every terminal of every session, opened or not, with its name, folder, program, state and
 //! how long it has been in that state.
 use super::*;
-#[path = "project_tests.rs"]
+#[path = "../project_tests.rs"]
 mod project_tests;
-#[path = "server_usage_tests.rs"]
+#[path = "../server_usage_tests.rs"]
 mod server_usage_tests;
-#[path = "snooze_tests.rs"]
+#[path = "../snooze_tests.rs"]
 mod snooze_tests;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
@@ -1122,7 +1122,13 @@ fn a_chevron_folds_helpers_in_every_section() {
     rt.update(|ws, _| ws.aim_screen(Some(row("other", 1))));
     click_delegates(&mut rt, &id("other", 1));
     settle(&mut rt);
-    let rows = &rt.state.screen_terminal.as_ref().unwrap().rows;
+    let rows = &rt
+        .state
+        .terminal_list
+        .screen_terminal
+        .as_ref()
+        .unwrap()
+        .rows;
     let at = rows.iter().position(|r| *r == row("other", 1)).unwrap();
     assert_eq!(rows[at + 1], row("s", 1));
     // The child stays under the parent in Needs you, even for a question.
@@ -1775,7 +1781,7 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
         &rt,
         &format!("terminal-project:0:{}", window_id("other", 0)),
     );
-    rt.update(|s, _| s.show_terminal_keys = true);
+    rt.update(|s, _| s.terminal_list.show_terminal_keys = true);
     settle(&mut rt);
     assert_eq!(at, super::pane_verb_tests::rect(&rt, &first));
     let numbers = |rt: &Runtime<Workspace>| {
@@ -1897,7 +1903,7 @@ fn the_list_numbers_its_open_rows_and_ctrl_and_a_digit_go_to_them() {
         );
     });
     settle(&mut rt);
-    assert!(rt.state.show_terminal_keys && numbers(&rt).is_empty());
+    assert!(rt.state.terminal_list.show_terminal_keys && numbers(&rt).is_empty());
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -2385,7 +2391,9 @@ fn a_tab_moves_to_background_and_back_through_commands() {
     };
     assert_eq!(back(&mut ws, &mut tx), "s");
     let endpoint = ws.settings.hosts[0].endpoint.clone();
-    ws.last_sessions.insert(endpoint.clone(), "other".into());
+    ws.terminal_list
+        .last_sessions
+        .insert(endpoint.clone(), "other".into());
     assert_eq!(back(&mut ws, &mut tx), "other");
     ws.hosts[0]
         .model
@@ -2426,12 +2434,18 @@ fn move_back_remembers_the_last_session_in_front_that_isnt_background() {
     };
     show(&mut ws, &mut tx, "other");
     assert_eq!(
-        ws.last_sessions.get(&endpoint).map(String::as_str),
+        ws.terminal_list
+            .last_sessions
+            .get(&endpoint)
+            .map(String::as_str),
         Some("other")
     );
     show(&mut ws, &mut tx, "third");
     assert_eq!(
-        ws.last_sessions.get(&endpoint).map(String::as_str),
+        ws.terminal_list
+            .last_sessions
+            .get(&endpoint)
+            .map(String::as_str),
         Some("other"),
         "the background session is never where a tab goes back to"
     );
@@ -4310,7 +4324,7 @@ fn a_highlighted_terminal_stands_out_where_it_is() {
             w.label = None;
         }
     }
-    rt.update(|s, _| s.show_terminal_keys = true);
+    rt.update(|s, _| s.terminal_list.show_terminal_keys = true);
     settle(&mut rt);
     let jumps = |rt: &Runtime<Workspace>| {
         keys(rt, "terminal-jump:")
@@ -4459,10 +4473,16 @@ fn a_highlight_lasts_until_its_terminal_closes() {
     ws.toggle_pin_in_rail(&target);
     ws.snooze_tab(&target, crate::app::snooze::When::Hours(24));
     let id = ws.hosts[0].id;
-    ws.moving_tabs.insert((id, moved.clone()), "s".into());
+    ws.terminal_list
+        .moving_tabs
+        .insert((id, moved.clone()), "s".into());
     // The host may answer something else first, its source's layout still listing the tab.
     ws.sync_tabs(0, &mut tx);
-    assert!(ws.moving_tabs.contains_key(&(id, moved.clone())));
+    assert!(
+        ws.terminal_list
+            .moving_tabs
+            .contains_key(&(id, moved.clone()))
+    );
     let tab = take(&mut ws, "s", &moved);
     ws.sync_tabs(0, &mut tx);
     assert!(ws.tab_highlighted(0, &moved), "a move is not a close");
@@ -4476,7 +4496,7 @@ fn a_highlight_lasts_until_its_terminal_closes() {
         .windows
         .push(tab);
     ws.sync_tabs(0, &mut tx);
-    assert!(ws.tab_highlighted(0, &moved) && ws.moving_tabs.is_empty());
+    assert!(ws.tab_highlighted(0, &moved) && ws.terminal_list.moving_tabs.is_empty());
     assert_eq!(ws.pin_index(0, "other", &moved), Some(0));
     assert_eq!(ws.snooze(0, &moved).unwrap().tab.session, "other");
     // Closed: no layout lists it any more.
@@ -4576,5 +4596,5 @@ fn highlighted_terminals_draw() {
     }
 }
 
-#[path = "project_context_tests.rs"]
+#[path = "../project_context_tests.rs"]
 mod project_context_tests;

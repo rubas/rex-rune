@@ -8,6 +8,7 @@ use crate::app::{
     sidebar::{self, host_header},
     tab_icons,
     tabs::{TabAction, muted_mark, target_ring},
+    terminal_list,
     theme::*,
     widgets::glyph,
 };
@@ -15,7 +16,6 @@ use rex_rune::{connection::activity::ProgramState, settings::ActivityView};
 use rune::{Cursor, El, PointerButton, Tx, col, row, text};
 use std::{borrow::Cow, time::Instant};
 
-const HEADER: f32 = 28.;
 const ROW_HEIGHT: f32 = 44.;
 const GAP: f32 = 2.;
 const BETWEEN: f32 = 12.;
@@ -223,29 +223,6 @@ impl Process {
     }
 }
 
-fn section_header(label: &'static str, count: Option<usize>) -> El {
-    row()
-        .h(HEADER)
-        .pt(1.)
-        .px(10.)
-        .gap(8.)
-        .center_y()
-        .child(
-            text(label)
-                .font(label_caps())
-                .text_case(rune::TextCase::Uppercase)
-                .color(rgb(muted_on_rail()))
-                .truncate()
-                .grow(1.)
-                .shrink(),
-        )
-        .children(count.map(|n| {
-            text(n.to_string())
-                .font(medium(10.5))
-                .color(rgb(muted_on_rail()))
-        }))
-}
-
 fn session_header(s: &Workspace, section: &[Process]) -> El {
     let p = &section[0];
     let label = if s.hosts.len() > 1 {
@@ -331,7 +308,7 @@ pub(in crate::app) fn list(s: &Workspace, mut list: El, viewport: [f32; 4]) -> (
             let label = p.section().label();
             (
                 format!("activity-section:{label}"),
-                section_header(label, Some(section.len())),
+                terminal_list::header(label, Some(section.len())),
             )
         };
         let mut group = col().key(group_key).gap(GAP).child(heading);
@@ -349,9 +326,9 @@ pub(in crate::app) fn list(s: &Workspace, mut list: El, viewport: [f32; 4]) -> (
         let mut machines = col()
             .key("machines")
             .gap(2.)
-            .child(section_header("Machines", None));
+            .child(terminal_list::header("Machines", None));
         for index in offline {
-            machines = machines.child(host_header(s, index));
+            machines = machines.child(host_header(s, index, None));
         }
         list = list.child(machines.pb(BETWEEN));
     }

@@ -18,11 +18,11 @@ use super::{
         panel::{Entry, Form, Intent, PanelKind},
         workspace::Workspace,
     },
-    LayoutMode, ViewMode, ViewportSlot,
+    ViewMode, ViewportSlot,
 };
 use rex_rune::{
     settings::workspaces::{self, MAX_WORKSPACES, SavedLayout, SavedSide, SavedSlot},
-    slots::{AutoGridCap, Direction, MAX_SLOTS, SlotId, SlotTree},
+    slots::{Direction, MAX_SLOTS, SlotId, SlotTree},
 };
 use rune::Tx;
 use serde_json::{Value, json};
@@ -114,22 +114,13 @@ impl Workspace {
             }
         }
         let slots = &self.slots;
-        let layout = match slots.mode {
-            LayoutMode::AutoGrid(cap) => SavedLayout::AutoGrid {
-                cap: cap.as_u8(),
-                slots: slots
-                    .leaves
-                    .iter()
-                    .map(|slot| slot.saved.clone().unwrap_or_default())
-                    .collect(),
-            },
-            LayoutMode::Tree => SavedLayout::from_tree(&slots.tree, &|id| {
-                slots
-                    .get(id)
-                    .and_then(|slot| slot.saved.clone())
-                    .unwrap_or_default()
-            }),
-        };
+        let layout = SavedLayout::from_tree(&slots.tree, &|id| {
+            slots
+                .get(id)
+                .and_then(|slot| slot.saved.clone())
+                .unwrap_or_default()
+        });
+        let layout = slots.auto_grid_layout().unwrap_or(layout);
         self.settings.workspaces[index].layout = (layout.bound() > 0).then_some(layout);
     }
 
@@ -141,23 +132,16 @@ impl Workspace {
 
     /// Runtime slots for a saved layout, with fresh IDs. A slot whose host is offline keeps
     /// its session until the host can say whether it is still there.
-    fn materialize(
-        &mut self,
-        layout: Option<&SavedLayout>,
-    ) -> (LayoutMode, SlotTree, Vec<ViewportSlot>) {
+    fn materialize(&mut self, layout: Option<&SavedLayout>) -> (SlotTree, Vec<ViewportSlot>) {
         let active = self.hosts[self.active].id;
         // Every slot is new, so IDs start again: whatever named the old ones is cancelled.
         let Some(layout) = layout else {
             self.slots.serial = 0;
             return (
-                LayoutMode::Tree,
                 SlotTree::Leaf(SlotId(0)),
                 vec![ViewportSlot::vacant(SlotId(0), active)],
             );
         };
-        let mode = layout
-            .auto_grid_cap()
-            .map_or(LayoutMode::Tree, LayoutMode::AutoGrid);
         let (tree, saved) = layout.to_tree(0);
         self.slots.serial = saved.len() as u64 - 1;
         let leaves = saved
@@ -189,7 +173,7 @@ impl Workspace {
                 }
             })
             .collect();
-        (mode, tree, leaves)
+        (tree, leaves)
     }
 
     /// Saved tabs that closed while the workspace was away: each such slot takes a tab of its
@@ -251,12 +235,9 @@ impl Workspace {
             }
         }
         self.cancel_slot_input();
-        let (mode, tree, leaves) = self.materialize(ws.layout.as_ref());
+        let (tree, leaves) = self.materialize(ws.layout.as_ref());
         let focused = leaves[focus.min(leaves.len() - 1)].id;
-        self.slots.mode = mode;
-        self.slots.folded.clear();
-        self.slots.zoomed = None;
-        self.slots.rail_peek = false;
+        self.slots.set_mode(ws.layout.as_ref());
         self.slots.tree = tree;
         self.slots.leaves = leaves;
         self.slots.hovered_header = None;
@@ -284,10 +265,7 @@ impl Workspace {
             .get(self.slots.focused)
             .cloned()
             .unwrap_or_else(|| self.slots.leaves[0].clone());
-        self.slots.mode = LayoutMode::Tree;
-        self.slots.folded.clear();
-        self.slots.zoomed = None;
-        self.slots.rail_peek = false;
+        self.slots.set_mode(None);
         self.slots.tree = SlotTree::Leaf(focused.id);
         self.slots.focused = focused.id;
         self.slots.leaves = vec![focused];
@@ -316,7 +294,7 @@ impl Workspace {
 
     /// A new workspace with `layout`, opened with its `focus`th slot focused. None at the
     /// limit, which says so.
-    pub(super) fn create_workspace_layout(
+    pub(super) fn create_workspace(
         &mut self,
         layout: Option<SavedLayout>,
         focus: usize,
@@ -340,7 +318,7 @@ impl Workspace {
     /// New workspace: empty, for sessions to be dragged or chosen into.
     pub fn new_workspace(&mut self, tx: &mut Tx) {
         if self.require_multi_server() {
-            self.create_workspace_layout(None, 0, tx);
+            self.create_workspace(None, 0, tx);
         }
     }
 
@@ -356,7 +334,7 @@ impl Workspace {
         if !self.sidebar.is_open() {
             self.toggle_sidebar();
         }
-        self.create_workspace_layout(None, 0, tx);
+        self.create_workspace(None, 0, tx);
     }
 
     /// New workspace from this view: what one server's view shows, in its first slot.
@@ -368,7 +346,7 @@ impl Workspace {
             .server_visit()
             .filter(|_| !self.slots.in_workspace())
             .map(|v| SavedLayout::Slot(self.saved_slot_of(&v)));
-        self.create_workspace_layout(layout, 0, tx);
+        self.create_workspace(layout, 0, tx);
     }
 
     /// From one server's view: a new workspace with what is on screen and `target` on its
@@ -414,7 +392,7 @@ impl Workspace {
                 )
             }
         };
-        if let Some(name) = self.create_workspace_layout(Some(layout), focus, tx) {
+        if let Some(name) = self.create_workspace(Some(layout), focus, tx) {
             self.inform(format!("Created \"{name}\"."));
         }
     }
@@ -542,7 +520,7 @@ impl Workspace {
         let visit = self.resolve_visit(&visit);
         let Some(to) = to else {
             let slot = self.saved_slot_of(&visit);
-            if let Some(name) = self.create_workspace_layout(Some(SavedLayout::Slot(slot)), 0, tx) {
+            if let Some(name) = self.create_workspace(Some(SavedLayout::Slot(slot)), 0, tx) {
                 self.inform(format!("Created \"{name}\"."));
             }
             return;
@@ -626,64 +604,26 @@ impl Workspace {
             entry
         };
         let room = self.settings.workspaces.len() < MAX_WORKSPACES;
-        let mut entries = if self.slots.in_workspace() {
+        let mut entries = if self.slots.is_auto_grid() {
+            self.auto_grid_menu()
+        } else if self.slots.in_workspace() {
             let split = self.slots.has_siblings();
-            if self.slots.is_auto_grid() {
-                let cap_row = |label: &str, cap: AutoGridCap| {
-                    let mut entry = Entry::new(
-                        label,
-                        "",
-                        "",
-                        Intent::ClientAction(super::GRID_CAP, json!({"cap": cap.as_u8()})),
-                    )
-                    .in_section(0);
-                    entry.current = self.slots.auto_grid_cap() == Some(cap);
-                    entry
-                };
-                vec![
-                    cap_row("Auto-grid: 2 slots", AutoGridCap::Two),
-                    cap_row("Auto-grid: 4 slots", AutoGridCap::Four),
-                    cap_row("Auto-grid: 6 slots", AutoGridCap::Six),
-                    row("Swap slots", super::SWAP_SLOTS, split, 1),
-                    row(
-                        "Tuck active slot",
-                        super::TUCK,
-                        !self.slots.is_empty_canvas(),
-                        1,
-                    ),
-                    row("Rename workspace…", RENAME, true, 2),
-                    row("Leave workspace", LEAVE, true, 2),
-                    row("Delete workspace…", DELETE, true, 3).destructive(),
-                ]
-            } else {
-                let mut rows = vec![
-                    row("Split right", super::SPLIT_RIGHT, self.slots.can_split(), 0),
-                    row("Split down", super::SPLIT_DOWN, self.slots.can_split(), 0),
-                    row("Swap slots", super::SWAP_SLOTS, split, 1),
-                    row("Equalize splits", super::EQUALIZE_SPLITS, split, 1),
-                ];
-                let mut grid = Entry::new(
-                    "Switch to auto-grid",
-                    "",
-                    "",
-                    Intent::ClientAction(super::GRID_CAP, json!({"cap": 4})),
-                )
-                .in_section(1);
-                grid.enabled = true;
-                rows.push(grid);
-                rows.extend([
-                    row("Rename workspace…", RENAME, true, 2),
-                    row("Leave workspace", LEAVE, true, 2),
-                    row(
-                        "Close active slot",
-                        super::CLOSE_SPLIT,
-                        !self.slots.is_empty_canvas(),
-                        2,
-                    ),
-                    row("Delete workspace…", DELETE, true, 3).destructive(),
-                ]);
-                rows
-            }
+            vec![
+                row("Split right", super::SPLIT_RIGHT, self.slots.can_split(), 0),
+                row("Split down", super::SPLIT_DOWN, self.slots.can_split(), 0),
+                row("Swap slots", super::SWAP_SLOTS, split, 1),
+                row("Equalize splits", super::EQUALIZE_SPLITS, split, 1),
+                self.switch_to_auto_grid(),
+                row("Rename workspace…", RENAME, true, 2),
+                row("Leave workspace", LEAVE, true, 2),
+                row(
+                    "Close active slot",
+                    super::CLOSE_SPLIT,
+                    !self.slots.is_empty_canvas(),
+                    2,
+                ),
+                row("Delete workspace…", DELETE, true, 3).destructive(),
+            ]
         } else {
             let mut from_view = Entry::new(
                 "New workspace from this view",

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod chain;
+mod ours;
 
 /// `cmd` in Rex means the logo/Super key, not Rune's platform shortcut modifier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -434,18 +435,12 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
         ("mod+shift+p", None, "client.palette.toggle"),
         ("mod+,", None, "client.settings"),
         ("mod+shift+b", None, "client.sidebar.toggle"),
-        ("mod+alt+b", None, "client.sidebar.mode"),
         ("mod+alt+shift+t", None, "client.toolbar.toggle"),
         ("mod+shift+n", None, "session.new"),
         ("mod+shift+t", Some("cmd+t"), "client.tab.new"),
         ("mod+shift+w", Some("cmd+w"), "client.close"),
         ("ctrl+tab", None, "client.tab.next_global"),
         ("ctrl+shift+tab", None, "client.tab.previous_global"),
-        ("mod+shift+j", None, "client.answer_stack.toggle"),
-        ("mod+alt+]", None, "client.answer_stack.next"),
-        ("mod+alt+[", None, "client.answer_stack.prev"),
-        ("mod+alt+o", None, "client.quick_preview.toggle"),
-        ("mod+shift+o", None, "client.project.open"),
         ("mod+pageup", None, "client.tab.previous"),
         ("mod+pagedown", None, "client.tab.next"),
         ("mod+shift+enter", None, "pane.zoom"),
@@ -457,8 +452,6 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
         ("mod+shift+up", None, "client.prompt.previous"),
         ("mod+shift+down", None, "client.prompt.next"),
         ("mod+shift+r", None, "pane.reconnect"),
-        ("mod+alt+p", None, "client.tab.pin"),
-        ("mod+alt+w", None, "client.slot.tuck"),
         // Of an action's bindings the last is the one Commands and menus show: the main
         // block's key, not the numpad's.
         ("mod+[NumpadAdd]", None, "client.zoom.in"),
@@ -485,9 +478,6 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
     let mut bindings = Vec::new();
     for &(control, mac, action) in ACTIONS {
         bindings.push(Binding::new([keys(control, mac)], action));
-    }
-    if platform == DefaultPlatform::Linux {
-        bindings.push(Binding::new(["ctrl+shift+m"], "pane.voice_note"));
     }
     if platform == DefaultPlatform::Windows {
         // Menus show the last paste binding.
@@ -521,13 +511,6 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
             )
             .args(json!({"direction": direction})),
         );
-        bindings.push(
-            Binding::new(
-                [canonical(format!("{primary}+alt+shift+{direction}"))],
-                "client.slot.swap_direction",
-            )
-            .args(json!({"direction": direction})),
-        );
     }
     for (control, direction) in [
         ("mod+shift+pageup", "left"),
@@ -541,22 +524,7 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
     for (keys, lines) in [("shift+pageup", -20), ("shift+pagedown", 20)] {
         bindings.push(Binding::new([keys], "pane.scroll").args(json!({"lines": lines})));
     }
-    // The rows the list by state numbers.
-    for index in 1..=9 {
-        bindings.push(
-            Binding::new([format!("{primary}+{index}")], "client.terminal.goto")
-                .args(json!({"index": index})),
-        );
-    }
-    for index in 1..=3 {
-        bindings.push(
-            Binding::new(
-                [canonical(format!("{primary}+alt+{index}"))],
-                "client.answer_stack.jump",
-            )
-            .args(json!({"index": index})),
-        );
-    }
+    ours::extend(&mut bindings, platform, primary, canonical);
     // The layer's name is its source in every report and file: it stays what it was when
     // the client was for Linux alone.
     KeymapDefault::new("linux").bindings(bindings)

@@ -7,22 +7,22 @@ use super::{
     theme::*,
     workspace::{HostId, Workspace},
 };
-pub use rex_rune::connection::titles::default_title;
 use rex_rune::connection::{
     HostModel,
     activity::{
-        BlockedKind, Facts, ProgramState, StatusRecord, TERMINAL as TERMINAL_CREATOR,
-        TerminalProgress, statuses,
+        BlockedKind, ProgramState, StatusRecord, TERMINAL as TERMINAL_CREATOR, TerminalProgress,
     },
     perform::sanitize_text,
 };
 use rex_rune::notify_coord::{Claim, Request, SeenSnapshot, Server};
 use rexrs::api::session;
 use rune::{El, Tx, el, row};
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-};
+use std::{borrow::Cow, collections::HashMap};
+
+mod tab_facts;
+use rex_rune::connection::activity::{Facts, statuses};
+pub use rex_rune::connection::titles::default_title;
+pub use tab_facts::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabActivity {
@@ -58,20 +58,6 @@ pub(super) fn focused_block(window: &session::Window) -> Option<&str> {
         .as_deref()
         .filter(|f| blocks(window).any(|b| b == *f))
         .or_else(|| blocks(window).next())
-}
-
-/// What a tab calls itself: its chosen name, or for a default label, its focused program's
-/// terminal title (or generated program and directory, when preferred). None while it has only
-/// a default label.
-pub fn own_name(model: &HostModel, window: &session::Window, generated: bool) -> Option<String> {
-    let title = if default_title(window) {
-        focused_block(window).and_then(|b| model.shown_title(b, generated))?
-    } else {
-        Cow::Borrowed(window.label.as_deref()?)
-    };
-    // Toolbar, sidebar, menus and close prompts share one display title.
-    // Rename still edits the server's original label.
-    Some(sanitize_text(&title, 160))
 }
 
 /// What a tab is called: [`own_name`], else its default label, else "Terminal".
@@ -182,32 +168,6 @@ pub fn tab_programs(model: &HostModel, window: &session::Window) -> Vec<PaneProg
 /// Fold a tab's records with Blocked > Error > Working > Done > Idle.
 pub fn tab_activity(model: &HostModel, window: &session::Window) -> TabActivity {
     fold_activity(model, blocks(window), focused_block(window))
-}
-
-/// A sibling pane is not a parent tab.
-pub(super) fn tab_facts(model: &HostModel, window: &session::Window) -> Facts {
-    let mut facts = focused_block(window)
-        .map(|b| model.facts(b))
-        .unwrap_or_default();
-    if facts
-        .opener
-        .as_deref()
-        .is_some_and(|opener| blocks(window).any(|b| b == opener))
-    {
-        facts.opener = None;
-    }
-    facts
-}
-
-/// The pane of `window` whose program waits for the person: the pane of the record that
-/// speaks for the tab ([`tab_activity`]), so it is the question the tab's row shows.
-pub(super) fn waiting_block(model: &HostModel, window: &session::Window) -> Option<String> {
-    let records = |block: &str| model.activity.get(block).into_iter().flat_map(statuses);
-    let top =
-        deciding(blocks(window).flat_map(records)).filter(|r| r.state == ProgramState::Blocked)?;
-    blocks(window)
-        .find(|block| records(block).any(|r| std::ptr::eq(r, top)))
-        .map(str::to_owned)
 }
 
 /// One pane's activity: the same fold as its tab's, over its own records.
@@ -463,14 +423,7 @@ impl Workspace {
             self.tab_states.retain(|(host, _), _| *host != id);
         }
         let mut now = HashMap::new();
-        let mut woken = HashSet::new();
-        let mut helper_alerts = HashMap::new();
-        let watching = self
-            .settings
-            .snoozed_tabs
-            .iter()
-            .any(|m| m.tab.endpoint == self.settings.hosts[index].endpoint);
-        let work_started = std::mem::take(&mut self.hosts[index].model.work_started);
+        let mut waking = super::snooze::Waking::new(self, index);
         let mut notes = Vec::new();
         let mut seen_tabs = Vec::new();
         let model = &self.hosts[index].model;
@@ -503,52 +456,15 @@ impl Workspace {
                     && (done || (activity.live && state != ProgramState::Idle));
                 let shown = if done { ProgramState::Done } else { state };
                 let latch = news && !seen && shown == ProgramState::Done;
-                if watching {
-                    let visible = self.tab_activity_shown(index, &window_id);
-                    let alert = visible
-                        && super::snooze::urgent(&activity, self.unseen_bells.contains(&key));
-                    let changed = news
-                        || (!work_started.is_empty()
-                            && blocks(window).any(|b| work_started.contains(b)));
-                    if let Some(mark) = self.snooze(index, &window_id) {
-                        if alert
-                            || (mark.until.is_none()
-                                && (changed || (visible && super::terminals::running(&activity))))
-                        {
-                            woken.insert(window_id.clone());
-                        }
-                    } else if (alert || changed) && tab_facts(model, window).opener.is_some() {
-                        helper_alerts.insert(window_id.clone(), alert);
-                    }
-                }
-                now.insert(key, (state, seen, latch));
+                waking.note(self, index, window, &activity, news);
+                now.insert(key.clone(), (state, seen, latch));
                 if news {
                     notes.push((shown, session.clone(), window_id, activity, seen));
                 }
             }
         }
         self.hosts[index].pane_results = results;
-        if !helper_alerts.is_empty() {
-            let rows = self.terminals(index, std::time::Instant::now());
-            for (child, root) in super::snooze::snoozed_helpers(index, &rows) {
-                let parent = &rows[root].window;
-                if let Some(alert) = helper_alerts.get(&rows[child].window)
-                    && (*alert
-                        || self
-                            .snooze(index, parent)
-                            .is_some_and(|m| m.until.is_none()))
-                {
-                    woken.insert(parent.clone());
-                }
-            }
-        }
-        if !woken.is_empty() {
-            let endpoint = &self.settings.hosts[index].endpoint;
-            self.settings
-                .snoozed_tabs
-                .retain(|m| m.tab.endpoint != *endpoint || !woken.contains(&m.tab.window));
-            self.save();
-        }
+        self.wake_snoozed(index, waking);
         for (key, (state, seen, latch)) in &now {
             if *latch {
                 self.unseen_done.insert(key.clone());
