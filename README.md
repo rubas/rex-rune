@@ -157,7 +157,9 @@ client, launcher and icons, never the `rex` server.
   **All Tabs** and **Activity** (one row per reporting pane, click to focus
   that split, **Show Idle Tabs** per view while hidden tabs stay searchable)
   with an optional **Keep tabs in toolbar** setting. Sidebar and switcher rows
-  show session activity words. See [Activity](docs/configuration.md#activity).
+  show session activity words. A program's question opens on a card that one key
+  answers. See [Activity](docs/configuration.md#activity) and
+  [Questions](docs/configuration.md#questions).
 - **Notifications and sounds.** Desktop notifications on Linux/BSD and macOS,
   including program-sent OSC 9 and OSC 777. Optional default-off activity
   sounds, per-kind switches, tab mute, service check and test. Windows sharing

@@ -258,9 +258,12 @@ impl Terminal {
     /// Its agent waits for the person: a question, a permission or a sign-in, listed under
     /// Needs you. Trouble, a bell or a failed progress bar there wait for no answer.
     pub fn waiting(&self) -> bool {
-        self.facts.opener.is_none()
-            && self.section == Section::NeedsYou
-            && matches!(self.state, State::NeedsYou(_))
+        self.shown && matches!(self.state, State::NeedsYou(_))
+    }
+
+    /// Another agent opened it, and it asks the person nothing, so it stays with that agent.
+    fn helper(&self) -> bool {
+        self.facts.opener.is_some() && !self.waiting()
     }
 }
 
@@ -271,18 +274,19 @@ pub struct Listed {
     pub terminal: Terminal,
 }
 
-/// Each family belongs to its root's section. Parents and children each sort
-/// newest first, with equal ages and unknown ones in the server's order.
+/// Each family belongs to its root's section, but a child that waits for the person keeps a
+/// row of its own in Needs you. Parents and children each sort newest first, with equal ages
+/// and unknown ones in the server's order.
 pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
-    // Resolve families before splitting the list. A child never promotes
-    // the parent or takes an alert row while its parent is missing.
-    if terminals.iter().any(|l| l.terminal.facts.opener.is_some()) {
+    // Resolve families before splitting the list. A child never promotes the parent. Its
+    // error takes no alert row, also while its parent is missing: the parent's agent gets it.
+    if terminals.iter().any(|l| l.terminal.helper()) {
         for (i, root) in super::terminal_rows::roots(&terminals)
             .into_iter()
             .enumerate()
         {
             let parent = &terminals[root].terminal;
-            terminals[i].terminal.section = if parent.facts.opener.is_some() {
+            terminals[i].terminal.section = if parent.helper() {
                 Section::Ready
             } else {
                 parent.section
@@ -301,7 +305,7 @@ pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<L
             // A short-lived viewer must not move its caller up the list.
             rows.sort_by_key(|l| {
                 (
-                    l.terminal.facts.opener.is_some(),
+                    l.terminal.helper(),
                     l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)),
                 )
             });

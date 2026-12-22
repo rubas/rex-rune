@@ -4,6 +4,8 @@
 use crate::terminal::CursorShape;
 use serde::{Deserialize, Serialize};
 
+mod max_columns;
+
 /// The cursor a terminal shows until its program asks for a shape of its own. A value this
 /// version doesn't know reads as Block.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -298,6 +300,9 @@ pub struct TerminalConfig {
     /// the theme's background.
     #[serde(default, skip_serializing_if = "is_default")]
     pub keep_program_background: bool,
+    /// Maximum terminal columns in wide panes; None uses the full pane width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_columns: Option<u16>,
     /// Scale applied to terminal mouse-wheel and touchpad scrolling; 1.0 is the default.
     #[serde(
         default = "default_scroll_multiplier",
@@ -377,6 +382,7 @@ impl Default for TerminalConfig {
             selection_background: SelectionColor::default(),
             selection_rounded: false,
             keep_program_background: false,
+            max_columns: None,
             scroll_multiplier: DEFAULT_SCROLL_MULTIPLIER,
         }
     }
@@ -479,6 +485,7 @@ mod tests {
                     selection_background: color,
                     selection_rounded: false,
                     keep_program_background: true,
+                    max_columns: Some(84),
                     scroll_multiplier: 1.75,
                     font: Default::default(),
                 };

@@ -35,7 +35,7 @@ program so it can handle its own selection.
 | Ctrl Shift N / T | New session on the active host / new tab | `session.new` / `client.tab.new` |
 | Ctrl Shift D / Ctrl Alt D | Split right / down (left, up and best fit have no default key) | `pane.split`, `{"direction":"right"}` / `{"direction":"down"}` |
 | Ctrl Tab / Ctrl Shift Tab | Next / previous tab across connected hosts and sessions, in sidebar order (wraps) | `client.tab.next_global` / `client.tab.previous_global` |
-| Ctrl Shift J | Open or close Answer Stack | `client.answer_stack.toggle` |
+| Ctrl Shift J | Open or close the [question card](configuration.md#questions), then Answer Stack for programs that wait on something else | `client.answer_stack.toggle` |
 | Ctrl Alt ] / Ctrl Alt [ | Next / previous waiting card while Answer Stack is open | `client.answer_stack.next` / `client.answer_stack.prev` |
 | Ctrl PageUp / PageDown | Previous / next tab within the current session (server-controlled, no wrap) | `client.tab.previous` / `client.tab.next` |
 | Ctrl Shift Up / Down | Previous / next shell prompt (OSC 133; viewport only) | `client.prompt.previous` / `client.prompt.next` |
@@ -119,6 +119,7 @@ The following actions have no default key binding:
 | `pane.reset` | None | Send Rex's `terminal.reset` for the focused terminal, once. What it resets is the server's doing; this client has not yet been checked against a live server for it |
 | `pane.send_key` | `{"key": "single chord"}` | Send a synthesizable key directly to the PTY, bypassing Lua bindings |
 | `pane.download` | None | Open the Download file… dialog for the focused pane (API revision 13). Never available to `client.perform` |
+| `pane.full_width` | None | Switch the focused pane between Max width and its full width. Does nothing while Max width is Off |
 | `client.pane_headers.toggle` | None | Float the header on every pane that has none, or put them back; not saved |
 
 Omit `args` for actions with no arguments (an empty object also works). For

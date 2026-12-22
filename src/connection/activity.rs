@@ -82,6 +82,8 @@ pub struct StatusRecord {
     pub live: bool,
     /// Presentation-only age; never used by notification or completion policy.
     pub age: Option<time::Age>,
+    /// When the server took the report, in its own words: tells a report from an equal one.
+    pub stamp: Option<String>,
     /// The pid of the terminal's foreground process when the report arrived, when the server
     /// could tell: the program the record speaks for.
     pub owner: Option<u64>,
@@ -118,6 +120,7 @@ impl StatusRecord {
             age: value["updated_at"]
                 .as_str()
                 .and_then(|s| time::Age::read_back(s, now, wall)),
+            stamp: text("updated_at"),
             owner: value["owner"]["pid"].as_u64(),
         }
     }

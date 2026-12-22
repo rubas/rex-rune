@@ -882,6 +882,7 @@ impl Workspace {
             .keywords("maximize unzoom")
             .section(2),
         );
+        rows.push(self.full_width_command(&target));
         // Floating layers: each row changes one thing on the pane's or tab's layer, and its hint
         // column says why when it can't. A minimized layer is listed by name here, so it can be
         // restored without its hidden pane's menu. Every verb is unbound by default; the pane

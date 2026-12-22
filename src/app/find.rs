@@ -233,7 +233,7 @@ impl Term {
             return;
         }
         let pane = Pane {
-            size: (self.rect[2], self.rect[3]),
+            size: (self.column(self.rect[2], cell.0).1, self.rect[3]),
             cell,
             lowered,
         };

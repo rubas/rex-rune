@@ -6,7 +6,9 @@ use rune::Tx;
 use serde_json::{Value, json};
 
 mod ours;
-pub use ours::{GOTO_TERMINAL, HIGHLIGHT_TAB, NEXT_WAITING, SIDEBAR_MODE, is_overlay_action};
+pub use ours::{
+    FULL_WIDTH, GOTO_TERMINAL, HIGHLIGHT_TAB, NEXT_WAITING, SIDEBAR_MODE, is_overlay_action,
+};
 
 pub const SEARCH: &str = "client.search";
 pub const SELECT_SESSION: &str = "session.select";
@@ -176,6 +178,7 @@ specs! {
     "session.new" => NewSession,
     "pane.split" => Split,
     "pane.zoom" => ZoomPane,
+    FULL_WIDTH => Ours(FullWidth),
     "pane.focus" => FocusPane,
     "pane.actions" => PaneActions,
     "pane.float" => FloatPane,
@@ -331,6 +334,7 @@ impl Spec {
             | NewTab | Split | ZoomPane | FocusPane | FocusNextPane | FocusPreviousPane
             | FloatPane | NewFloatingPane | MinimizeLayer | RestoreLayer | RaiseLayer
             | ReturnToTiles => true,
+            Ours(ours::Action::FullWidth) => true,
             _ => false,
         }
     }

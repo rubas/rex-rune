@@ -35,6 +35,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod bright_bold;
 #[cfg(test)]
 mod image_cache_tests;
 #[cfg(test)]
@@ -70,6 +71,10 @@ pub struct Term {
     pub last_size: Option<(u16, u16)>,
     /// The grid's rect in window points (inside the padding).
     pub rect: [f32; 4],
+    /// Where the pane itself draws the grid, while an overlay shows it at another `rect`.
+    pub pane_rect: [f32; 4],
+    /// The most columns the pane takes of its rect (`Workspace::max_columns`).
+    pub max_columns: Option<u16>,
     /// While this client owns a live pane, its frames stay hidden until one arrives at this
     /// grid's size.
     initial_size: InitialSize,
@@ -224,6 +229,7 @@ pub struct Metrics {
     /// weight is the style's.
     pub bold_weight: f32,
     pub italic: bool,
+    pub bright_bold: bool,
     pub ligatures: bool,
     /// How far right of its cell's edge a glyph starts: half the character spacing, so the
     /// space added to a cell is shared between its two sides.
@@ -289,6 +295,7 @@ pub fn metrics_in(size: f32, font: &Typography, weights: &[u16]) -> Metrics {
         bold: font.bold_italic.bold(),
         bold_weight: f32::from(font.bold_weight_in(weights)),
         italic: font.bold_italic.italic(),
+        bright_bold: font.bright_bold,
         ligatures: font.ligatures_effective(),
         inset: spacing / 2.,
         leading: ((height - natural) / 2.).floor(),
@@ -335,6 +342,8 @@ impl Term {
             frame,
             last_size: seeded_size,
             rect: [0.; 4],
+            pane_rect: [0.; 4],
+            max_columns: None,
             pending_claim: None,
             initial_size: InitialSize::default(),
             selection: None,
@@ -1188,6 +1197,7 @@ impl Term {
             return;
         }
         let cols = (self.rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
+        let cols = cols.min(self.max_columns.unwrap_or(cols));
         let rows = (self.rect[3] / cell.1).floor().clamp(1., 65535.) as u16;
         self.initial_size.layout(
             (cols, rows),
@@ -1234,6 +1244,10 @@ impl Term {
         options: LinkOptions,
     ) -> Option<(usize, Link)> {
         let index = self.index(x, y, cell);
+        // The margins beside the grid belong to no link.
+        if x < 0. || x >= f32::from(self.frame.as_ref()?.cols) * cell.0 {
+            return None;
+        }
         self.frame
             .as_ref()?
             .link_at_with(index, options)
@@ -1927,6 +1941,7 @@ fn row_pass(
             let b = b.min(cells.len().saturating_sub(1));
             let fill_at = |col: usize| {
                 let style = RunStyle::of(&cells[col], frame_bg, body);
+                let style = style.brightened(&cells[col], frame_bg, body, m);
                 selected_colors(colors, style.fg, ground_of(&cells[col], frame_bg, body)).0
             };
             let radius = if colors.selection.rounded {
@@ -1969,6 +1984,7 @@ fn row_pass(
         let mut style = RunStyle::of(&cells[col], frame_bg, body);
         style.bold &= m.bold;
         style.italic &= m.italic;
+        let mut style = style.brightened(&cells[col], frame_bg, body, m);
         if sel.is_some_and(|(a, b)| (a..=b).contains(&col)) {
             let ground = ground_of(&cells[col], frame_bg, body);
             style.fg = selected_colors(colors, style.fg, ground).1;
@@ -2500,6 +2516,7 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
                     m.bold,
                     m.bold_weight.to_bits(),
                     m.italic,
+                    m.bright_bold,
                     m.ligatures,
                     m.inset.to_bits(),
                     m.leading.to_bits(),

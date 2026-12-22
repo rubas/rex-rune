@@ -94,6 +94,8 @@ mod polish_tests;
 mod program_icon_tests;
 #[path = "prompt_tests.rs"]
 mod prompt_tests;
+#[path = "own_tests/question_card.rs"]
+mod question_card_tests;
 #[path = "recorder_tests.rs"]
 mod recorder_tests;
 #[path = "remote_session_tests.rs"]
@@ -189,6 +191,8 @@ mod drag_tests;
 mod focus_rail_tests;
 #[path = "overlay_tests.rs"]
 mod overlay_tests;
+#[path = "own_tests/reading_width.rs"]
+mod reading_width_tests;
 #[path = "voice_note_tests.rs"]
 mod voice_note_tests;
 
