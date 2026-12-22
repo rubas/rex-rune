@@ -272,6 +272,18 @@ fn pane_topic<'a>(title: &'a str, facts: &Facts, folder: Option<&str>) -> Option
 }
 
 impl Workspace {
+    pub(super) fn tab_has_focus(&self, host: usize, session: &str, id: &str) -> bool {
+        if self.slots.in_workspace() {
+            self.slot_ctx(Some(self.slots.focused)).is_some_and(|cx| {
+                cx.host == host
+                    && cx.session == Some(session)
+                    && cx.window.and_then(|w| w.window_id.as_deref()) == Some(id)
+            })
+        } else {
+            self.tab_in_front(host, session, id)
+        }
+    }
+
     /// Host `index`'s terminals in server order: each session, then each of its tabs. A
     /// session whose layout is not known yet has none to show.
     pub fn terminals(&self, index: usize, now: Instant) -> Vec<Terminal> {

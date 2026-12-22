@@ -1,7 +1,7 @@
 # Vendored rune-accesskit-atspi-common
 
 This is anomalyco/rune's `vendor/accesskit_atspi_common` at
-`8de8c1c31b394a2c3b8b6ffd0a31381d52175556`: AccessKit 0.21.1 (MIT OR
+`b6370e54e9d383dc86559bfcff6ac5f9dedf7acf`: AccessKit 0.21.1 (MIT OR
 Apache-2.0, with code derived from Chromium under `LICENSE.chromium`) plus
 Rune's `vendor/accesskit_atspi_common.patch`. Upstream
 [#4613](https://github.com/anomalyco/rune/pull/4613) renamed the package to
@@ -76,7 +76,7 @@ client to publish its tree again.
 
 ## Removing the patch
 
-At `8de8c1c3`, Rune's adapter sources are identical to `1830f3f9`.
+At `b6370e54`, Rune's adapter sources are identical to `ac6d2755`.
 One spelling test from [Rune #6039](https://github.com/anomalyco/rune/pull/6039)
 still needs `collect::<Vec<_>>()` to compile
 against `Node::set_character_positions`'s `impl Into<Vec<f32>>` parameter.

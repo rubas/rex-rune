@@ -226,10 +226,12 @@ fn large_images_take_the_cache_mip_chain_instead_of_the_shared_path() {
     };
     assert!(shares_pixels(&small));
     assert!(!shares_pixels(&large));
-    let shared = image_texture(&cache, &small);
+    let (shared, entry) = image_texture(&cache, &small);
+    assert!(entry.is_none(), "a shared handle has no cache entry");
     assert_eq!(shared.size(), (2048, 1));
     // The cache's own handle is not ready until its worker has premultiplied the image.
-    let cached = image_texture(&cache, &large);
+    let (cached, entry) = image_texture(&cache, &large);
+    assert!(entry.is_some(), "a large handle comes from the cache");
     assert_eq!(cached.size(), (0, 0));
 }
 
@@ -323,4 +325,141 @@ fn evicted_large_image_is_never_recycled() {
         handle(pane.cache.rgba(2049, 1, red_rgba).pixels()).0,
         first_id
     );
+}
+
+#[test]
+fn a_replaced_large_image_stays_drawn_until_its_successor_is_ready() {
+    let mut pane = Pane::new(&kitty(1, 2560, 1400, [255, 0, 0, 255]));
+    let key = (pane.screen(), 1);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !pane.term.images[&key].ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the red image never got ready"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let red = handle(&pane.term.images[&key].texture).0;
+    assert_eq!(handle(pane.term.images[&key].drawn()).0, red);
+
+    // Blue replaces red. Until blue is ready the pane keeps drawing red, not nothing.
+    pane.show(&kitty(1, 2560, 1400, [0, 0, 255, 255]));
+    let cached = &pane.term.images[&key];
+    let blue = handle(&cached.texture).0;
+    assert_ne!(blue, red);
+    assert!(
+        !cached.ready(),
+        "without a GPU uploader, blue waits for the 500 ms upload grace"
+    );
+    assert_eq!(
+        handle(cached.drawn()).0,
+        red,
+        "the last ready frame is drawn"
+    );
+    // Green replaces blue before blue was ready: red, the last ready frame, stays drawn.
+    pane.show(&kitty(1, 2560, 1400, [0, 255, 0, 255]));
+    let cached = &pane.term.images[&key];
+    if !cached.ready() {
+        let drawn = handle(cached.drawn()).0;
+        assert!(
+            drawn == red || drawn == blue,
+            "a ready earlier frame is drawn"
+        );
+    }
+    while !pane.term.images[&key].ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the green image never got ready"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let cached = &pane.term.images[&key];
+    assert_eq!(handle(cached.drawn()).0, handle(&cached.texture).0);
+}
+
+#[test]
+fn held_large_image_schedules_wake_and_releases_at_upload_grace() {
+    let mut pane = Pane::new(&kitty(1, 2049, 1, [255, 0, 0, 255]));
+    let key = (pane.screen(), 1);
+    let red_entry = pane.term.images[&key].entry.as_ref().unwrap().0.clone();
+    assert!(red_entry.wait().is_ok());
+    let asked = pane.term.images[&key].entry.as_ref().unwrap().1;
+    let red = handle(&pane.term.images[&key].texture).0;
+
+    // Wait until red counts as ready without a GPU uploader.
+    assert!(
+        !pane
+            .term
+            .release_held_images(asked + LARGE_IMAGE_UPLOAD_GRACE)
+    );
+    pane.term
+        .images
+        .get_mut(&key)
+        .unwrap()
+        .entry
+        .as_mut()
+        .unwrap()
+        .1 = Instant::now() - LARGE_IMAGE_UPLOAD_GRACE;
+    assert!(pane.term.images[&key].ready());
+
+    // Replace red with blue, then wait for decode (without a GPU uploader it stays non-resident).
+    pane.show(&kitty(1, 2049, 1, [0, 0, 255, 255]));
+    let blue_entry = pane.term.images[&key].entry.as_ref().unwrap().0.clone();
+    assert!(blue_entry.wait().is_ok());
+    assert!(!blue_entry.is_resident());
+    assert!(pane.term.images[&key].held.is_some());
+    assert_eq!(handle(pane.term.images[&key].drawn()).0, red);
+
+    let blue_asked = pane.term.images[&key].entry.as_ref().unwrap().1;
+    let grace_at = blue_asked + LARGE_IMAGE_UPLOAD_GRACE;
+    assert_eq!(pane.term.held_image_deadline(blue_asked), Some(grace_at));
+    assert!(!pane.term.release_held_images(blue_asked));
+    assert!(pane.term.images[&key].held.is_some());
+
+    // Once grace elapses, poll releases the held handle and requests a redraw with no further PTY bytes.
+    assert!(pane.term.release_held_images(grace_at));
+    assert!(pane.term.images[&key].held.is_none());
+    assert_eq!(pane.term.held_image_deadline(grace_at), None);
+    assert!(
+        !pane.term.release_held_images(grace_at),
+        "releasing is one-shot"
+    );
+}
+
+#[test]
+fn identical_large_image_replacement_preserves_upload_grace_timestamp() {
+    let mut pane = Pane::new(&kitty(1, 2049, 1, [255, 0, 0, 255]));
+    let key = (pane.screen(), 1);
+    let red_entry = pane.term.images[&key].entry.as_ref().unwrap().0.clone();
+    assert!(red_entry.wait().is_ok());
+    pane.term
+        .images
+        .get_mut(&key)
+        .unwrap()
+        .entry
+        .as_mut()
+        .unwrap()
+        .1 = Instant::now() - LARGE_IMAGE_UPLOAD_GRACE;
+    assert!(pane.term.images[&key].ready());
+    let red = handle(&pane.term.images[&key].texture).0;
+
+    // Replace red with blue and wait for decode (still non-resident without a GPU uploader).
+    let blue_cmd = kitty(1, 2049, 1, [0, 0, 255, 255]);
+    pane.show(&blue_cmd);
+    let blue_entry = pane.term.images[&key].entry.as_ref().unwrap().0.clone();
+    assert!(blue_entry.wait().is_ok());
+    let first_asked = pane.term.images[&key].entry.as_ref().unwrap().1;
+
+    // Retransmitting the exact same blue image yields a fresh Arc<ImagePixels> with the same
+    // content-addressed cache entry; its original grace timestamp must not reset.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    pane.show(&blue_cmd);
+    let cached = &pane.term.images[&key];
+    assert_eq!(cached.entry.as_ref().unwrap().1, first_asked);
+    assert_eq!(handle(cached.drawn()).0, red);
+    assert!(
+        pane.term
+            .release_held_images(first_asked + LARGE_IMAGE_UPLOAD_GRACE)
+    );
+    assert!(pane.term.images[&key].held.is_none());
 }

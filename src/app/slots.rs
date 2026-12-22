@@ -900,8 +900,8 @@ impl Workspace {
         self.drag = None;
         self.cancel_slot_drag();
         self.clear_focus_history_walk();
+        // Each forwarded press remembers its own pane for the matching release.
         self.bindings.sequence.clear();
-        self.forwarded.clear();
         for term in self.terminals.values_mut() {
             if let Some(edit) = &mut term.search {
                 edit.focused = false;
@@ -1257,6 +1257,11 @@ impl Workspace {
             .is_some_and(|cap| self.auto_grid_base_rects(cap).0.len() > 1)
     }
 
+    /// Whether Zoom acts on slot `id` itself: it fills the grid, or gives it back.
+    pub(super) fn slot_can_zoom(&self, id: Option<SlotId>) -> bool {
+        id.is_some_and(|id| self.slots.zoomed == Some(id) || self.auto_grid_can_zoom())
+    }
+
     pub(super) fn zoom_slot_or_pane(&mut self, tx: &mut Tx) {
         if let Some(cap) = self.slots.auto_grid_cap() {
             let next = if self.slots.zoomed.is_some() {
@@ -1272,7 +1277,9 @@ impl Workspace {
                 return;
             }
         }
-        if let Some(block) = self.focused_block() {
+        if !self.input_waits_for_pane()
+            && let Some(block) = self.input_block()
+        {
             self.request("session.zoom_block", serde_json::json!({"block_id": block}));
         }
     }

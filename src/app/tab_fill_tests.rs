@@ -192,6 +192,38 @@ fn tab_fill_handles_one_tab_and_no_session_without_moving_window_controls() {
 }
 
 #[test]
+fn keep_tabs_in_toolbar_reveals_the_selection_even_if_activity_omits_it() {
+    use rex_rune::settings::TabPosition;
+    for mode in [TabPosition::Sidebar, TabPosition::ByState] {
+        let (mut ws, _host) = tabbed_workspace("single");
+        extra_tabs(&mut ws);
+        ws.set_tab_position(mode);
+        ws.settings.interface.sidebar_activity = mode == TabPosition::ByState;
+        ws.settings.interface.keep_tabs_in_toolbar = true;
+        let mut rt = runtime_at(ws, (640., 480.));
+        settle(&mut rt);
+        assert!(in_view(&rt, "tab:single"));
+        rt.update(|s, _| {
+            s.hosts[0]
+                .model
+                .views
+                .get_mut("s")
+                .unwrap()
+                .active_window_id = Some("extra-7".into());
+        });
+        settle(&mut rt);
+        assert!(in_view(&rt, "tab:extra-7"));
+        if mode == TabPosition::Sidebar {
+            let row = element(&rt, "sidebar-tab:0:s:extra-7");
+            assert_eq!(row.visible[3], row.rect[3]);
+        } else {
+            assert!(rt.state.active_tab_place().is_none());
+        }
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+}
+
+#[test]
 fn tab_fill_overflow_scroll_reveal_click_and_context_menu() {
     let _families = rune::text::with_families("Inter", "Inter");
     for size in [(1024., 700.), (640., 480.)] {
@@ -677,6 +709,14 @@ fn a_pin_and_its_tab_both_selected_leave_the_strip_at_rest() {
         "the pin reads as selected"
     );
     assert!(has(&rt, "pinned-tab:0") && has(&rt, "tab:extra-7"));
+    // Two selected handles must never compete for the same moving highlight.
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| e.key.as_deref() == Some("tab-pill"))
+            .count(),
+        1
+    );
     assert!(rect(&rt, "tabs")[2] < rect(&rt, "tab-names")[2] / 2.);
     rename(&mut rt, 0, "Building example project 0");
     let (offset, commits) = (rt.state.tab_strip.pos.get(), rt.stats.commits);

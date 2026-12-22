@@ -1183,6 +1183,12 @@ impl Workspace {
                 _ => {}
             }
         }
+        // A terminal that closed on the way there leaves the list before its host refuses the
+        // navigation: the rows that last held it still say what is next to it.
+        let rows = match self.screen_terminal.take() {
+            Some(last) if aim.as_ref() == Some(&last.at) && !rows.contains(&last.at) => last.rows,
+            _ => rows,
+        };
         self.screen_terminal = aim.map(|at| ScreenTerminal { at, rows });
     }
 }

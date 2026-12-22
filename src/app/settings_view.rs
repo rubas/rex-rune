@@ -16,7 +16,7 @@ use super::{
 };
 use rex_rune::settings::{
     NoticePosition, NotificationsConfig, PaneDensity, PaneHeader, TabPosition,
-    interface::{CloseConfirm, InterfaceConfig, ToolbarBehavior},
+    interface::{AnimationStyle, CloseConfirm, InterfaceConfig, ToolbarBehavior, UndoClose},
     workspaces::MAX_WORKSPACES,
 };
 use rune::{El, KeyEvent, PointerButton, ScrollPos, ScrollSpec, Tx, col, el, row, text};
@@ -31,6 +31,12 @@ const PANE_HEADERS: [PaneHeader; 4] = [
     PaneHeader::Always,
     PaneHeader::OnHover,
     PaneHeader::Hidden,
+];
+
+const ANIMATIONS: [AnimationStyle; 3] = [
+    AnimationStyle::Snappy,
+    AnimationStyle::Natural,
+    AnimationStyle::Off,
 ];
 
 const TOOLBARS: [ToolbarBehavior; 3] = [
@@ -50,7 +56,15 @@ const IF_PROGRAM_CLOSE_NOTE: &str = "Best effort. Undo close can bring it back."
 const IF_PROGRAM_CLOSE_FOOTNOTE: &str = "If a program is running is a best-effort check. A \
      close goes ahead without asking only when every pane it ends shows its shell, with nothing \
      working or waiting for you. Undo close in Commands brings such a close back for up to 10 \
-     minutes. Floating layers always ask. So do servers too old to hold a close that long.";
+     minutes, whatever the Undo Close time limit. Floating layers always ask. So do servers \
+     too old to hold a close that long.";
+const UNDO_CLOSE_FOOTNOTE: &str = "Undo close in Commands reopens the last close while Rex still \
+     holds it. Choosing the time needs Rex Server API 33 or later (Rex 1.0.2-preview.1 or \
+     newer). Rex servers on API 20 to 32 hold a close for 1 minute unless this is Off, and \
+     earlier servers cannot undo a close.";
+/// Said under the limit unless the footnote above it already says so.
+const SKIPPED_CLOSE_SENTENCE: &str = " A close that skipped its question under If a program is \
+     running is held for 10 minutes, whatever this limit.";
 
 fn pane_switch(
     key: &str,
@@ -127,6 +141,83 @@ fn appearance(s: &Workspace, percent: i32) -> El {
                 })
             }),
     ));
+    if super::platform::chrome::ROUND_WINDOW && s.own_frame {
+        const LABEL: &str = "Rounded window corners";
+        rows.push(setting(
+            LABEL,
+            "Square when maximized, full screen or tiled, and on X11 without a compositor.",
+            Switch::new(s.settings.interface.rounded_window_corners)
+                .flat()
+                .label(LABEL)
+                .hide_label()
+                .on_toggle_tx(|s: &mut Workspace, tx: &mut Tx| {
+                    let rounded = &mut s.settings.interface.rounded_window_corners;
+                    *rounded = !*rounded;
+                    tx.set_window_transparent(s.window_transparent());
+                    s.check_compositing();
+                    s.save();
+                    tx.instant();
+                })
+                .build(palette().kit())
+                .key("rounded-window-corners"),
+        ));
+    }
+    if super::platform::chrome::TRANSLUCENT_WINDOW {
+        const OPACITY: &str = "Background opacity";
+        const CELLS: &str = "Background opacity for coloured cells";
+        let percent = s.background_opacity_percent();
+        let opaque = s.background_opacity_setting() >= 1.;
+        rows.push(setting(
+            OPACITY,
+            "The window and terminal background. Opaque on X11 without a compositor.",
+            row()
+                .gap(8.)
+                .center_y()
+                .child(stepper(
+                    "background-opacity",
+                    format!("{percent}%"),
+                    |s, tx| s.change_background_opacity(-1, tx),
+                    |s, tx| s.change_background_opacity(1, tx),
+                ))
+                .child(if opaque {
+                    unavailable("background-opacity-reset", "Reset", "Already at 100%")
+                } else {
+                    button(
+                        "background-opacity-reset",
+                        "Reset",
+                        Pill::Neutral,
+                        |s, tx| s.change_background_opacity(0, tx),
+                    )
+                }),
+        ));
+        const CELLS_HELP: &str = "Cells a program colours take it too; inverse video stays opaque.";
+        if !opaque {
+            rows.push(setting(
+                CELLS,
+                CELLS_HELP,
+                Switch::new(s.settings.interface.background_opacity_cells)
+                    .flat()
+                    .label(CELLS)
+                    .hide_label()
+                    .on_toggle_tx(|s: &mut Workspace, tx: &mut Tx| {
+                        let cells = &mut s.settings.interface.background_opacity_cells;
+                        *cells = !*cells;
+                        s.save();
+                        tx.instant();
+                    })
+                    .build(palette().kit())
+                    .key("background-opacity-cells"),
+            ));
+        } else {
+            super::settings_nav::index_row(
+                CELLS,
+                "Available when Background opacity is below 100%.",
+            );
+        }
+        if super::platform::chrome::blur::BLUR_WINDOW {
+            rows.extend(background_blur(s, opaque));
+        }
+    }
     let dirs = rex_rune::platform::dirs::themes_dir_for(&s.settings_path);
     let folder = super::downloads::tilde_in(&dirs, Some(&rex_rune::platform::dirs::home()));
     let colour = rgb(if super::settings_nav::will_mark(CUSTOM) {
@@ -146,6 +237,36 @@ fn appearance(s: &Workspace, percent: i32) -> El {
                 .selectable(true),
         );
     section("Appearance", [card(rows), note])
+}
+
+/// Background blur (#456), after Background opacity for coloured cells: a switch where the
+/// desktop blurs on request, the same switch dimmed with the reason everywhere else. The
+/// saved value is never changed by the desktop's state, so one file serves two sessions.
+fn background_blur(s: &Workspace, opaque: bool) -> Option<El> {
+    const LABEL: &str = "Background blur";
+    if opaque {
+        super::settings_nav::index_row(LABEL, "Available when Background opacity is below 100%.");
+        return None;
+    }
+    let state = s.blur_state();
+    let sentence = state.sentence();
+    let available = state == super::platform::chrome::blur::Blur::OnOff;
+    let switch = Switch::new(s.background_blur_on())
+        .flat()
+        .label(LABEL)
+        .hide_label()
+        .disabled(!available)
+        .on_toggle_tx(|s: &mut Workspace, tx: &mut Tx| s.toggle_background_blur(tx))
+        .build(palette().kit())
+        .append_control_description(sentence)
+        .key("background-blur");
+    // The kit dims a disabled switch and takes it out of the Tab order.
+    let switch = if available {
+        switch
+    } else {
+        switch.help(sentence.to_owned())
+    };
+    Some(setting(LABEL, sentence, switch))
 }
 
 fn interface(s: &Workspace) -> El {
@@ -168,6 +289,7 @@ fn interface(s: &Workspace) -> El {
     };
     page([
         appearance(s, percent),
+        super::app_icon::picker(s, row_room(s)),
         section(
             "Toolbar",
             [
@@ -322,6 +444,29 @@ fn interface(s: &Workspace) -> El {
             ],
         ),
         section(
+            "Animation",
+            [card([setting_wide(
+                "Animation style",
+                "Natural eases in more gradually. Off keeps only brief fades.",
+                segmented_fixed(
+                    "animation-style",
+                    (3. * each).min(row_room(s)),
+                    &[
+                        Segment::new("Snappy"),
+                        Segment::new("Natural"),
+                        Segment::new("Off"),
+                    ],
+                    ANIMATIONS
+                        .iter()
+                        .position(|style| *style == s.settings.interface.animation),
+                    |s, i, _| {
+                        s.settings.interface.animation = ANIMATIONS[i];
+                        s.save();
+                    },
+                ),
+            )])],
+        ),
+        section(
             "Sidebar and tabs",
             [card([
                 setting(
@@ -351,6 +496,23 @@ fn interface(s: &Workspace) -> El {
                             )
                         },
                     ),
+                ),
+                setting(
+                    "Keep tabs in toolbar",
+                    "Show the current session's tabs above the terminal when Tab position is Sidebar or By state.",
+                    Switch::new(s.settings.interface.keep_tabs_in_toolbar)
+                        .flat()
+                        .label("Keep tabs in toolbar")
+                        .hide_label()
+                        .on_toggle(|s: &mut Workspace| {
+                            s.cancel_rearrange();
+                            s.settings.interface.keep_tabs_in_toolbar =
+                                !s.settings.interface.keep_tabs_in_toolbar;
+                            s.reveal_tab_again = true;
+                            s.save();
+                        })
+                        .build(k)
+                        .key("keep-tabs-in-toolbar"),
                 ),
                 setting(
                     "Show tab icons",
@@ -387,6 +549,29 @@ fn interface(s: &Workspace) -> El {
                         ][i];
                         s.save();
                     },
+                ),
+                setting(
+                    "Full-colour tab icons",
+                    if s.settings.interface.tab_icon_count == 0 {
+                        "No icons are shown while Show tab icons is 0."
+                    } else if s.settings.interface.tab_icon_color
+                        == rex_rune::settings::interface::TabIconColor::Never
+                    {
+                        "Coloured icons draw each program's full-colour tile once Use colour for tab icons is on."
+                    } else {
+                        "Coloured icons draw each program's full-colour tile instead of a tinted glyph."
+                    },
+                    Switch::new(s.settings.interface.tab_icon_tiles)
+                        .flat()
+                        .label("Full-colour tab icons")
+                        .hide_label()
+                        .on_toggle(|s: &mut Workspace| {
+                            s.settings.interface.tab_icon_tiles =
+                                !s.settings.interface.tab_icon_tiles;
+                            s.save();
+                        })
+                        .build(k)
+                        .key("tab-icon-tiles"),
                 ),
                 super::tab_icons::preview(s),
                 setting(
@@ -444,31 +629,63 @@ fn interface(s: &Workspace) -> El {
         ),
         section(
             "Closing",
-            [card([select_row_with_notes(
-                "close-confirm",
-                "Ask before closing",
-                match s.settings.interface.close_confirm {
-                    CloseConfirm::Always => "Panes, tabs, sessions and floating layers.",
-                    CloseConfirm::IfProgram => "Unless every pane that closes is an idle shell.",
-                    CloseConfirm::Never => NO_UNDO_CLOSE_NOTE,
-                },
-                &["Always", "If a program is running", "Never"],
-                &[None, Some(IF_PROGRAM_CLOSE_NOTE), Some(NO_UNDO_CLOSE_NOTE)],
-                CLOSE_CONFIRMS
-                    .iter()
-                    .position(|c| *c == s.settings.interface.close_confirm)
-                    .unwrap_or_default(),
-                |s, i, _| {
-                    s.settings.interface.close_confirm =
-                        CLOSE_CONFIRMS[i.min(CLOSE_CONFIRMS.len() - 1)];
-                    s.save();
-                },
-            )])]
+            [card([
+                select_row_with_notes(
+                    "close-confirm",
+                    "Ask before closing",
+                    match s.settings.interface.close_confirm {
+                        CloseConfirm::Always => "Panes, tabs, sessions and floating layers.",
+                        CloseConfirm::IfProgram => {
+                            "Unless every pane that closes is an idle shell."
+                        }
+                        CloseConfirm::Never => NO_UNDO_CLOSE_NOTE,
+                    },
+                    &["Always", "If a program is running", "Never"],
+                    &[None, Some(IF_PROGRAM_CLOSE_NOTE), Some(NO_UNDO_CLOSE_NOTE)],
+                    CLOSE_CONFIRMS
+                        .iter()
+                        .position(|c| *c == s.settings.interface.close_confirm)
+                        .unwrap_or_default(),
+                    |s, i, _| {
+                        s.settings.interface.close_confirm =
+                            CLOSE_CONFIRMS[i.min(CLOSE_CONFIRMS.len() - 1)];
+                        s.save();
+                    },
+                ),
+                select_row(
+                    "undo-close",
+                    "Undo Close time limit",
+                    if s.settings.interface.undo_close == UndoClose::Off {
+                        "Closed programs end right away."
+                    } else {
+                        "Closed programs keep running until the time is up."
+                    },
+                    &UndoClose::ALL.map(UndoClose::name),
+                    UndoClose::ALL
+                        .iter()
+                        .position(|limit| *limit == s.settings.interface.undo_close)
+                        .unwrap_or_default(),
+                    |s, i, _| {
+                        s.settings.interface.undo_close =
+                            UndoClose::ALL[i.min(UndoClose::ALL.len() - 1)];
+                        s.save();
+                    },
+                ),
+            ])]
             .into_iter()
             .chain(
                 (s.settings.interface.close_confirm == CloseConfirm::IfProgram)
                     .then(|| footnote(IF_PROGRAM_CLOSE_FOOTNOTE).key("close-confirm-footnote")),
-            ),
+            )
+            .chain([footnote(
+                // The footnote above already says how long a skipped question is held.
+                if s.settings.interface.close_confirm == CloseConfirm::IfProgram {
+                    UNDO_CLOSE_FOOTNOTE.to_owned()
+                } else {
+                    format!("{UNDO_CLOSE_FOOTNOTE}{SKIPPED_CLOSE_SENTENCE}")
+                },
+            )
+            .key("undo-close-footnote")]),
         ),
         section(
             "Downloads",

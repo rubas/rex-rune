@@ -143,6 +143,16 @@ Background in Find a terminal to see them together.
   host other than a background one, starting with the one it reopens there; without one it
   picks the host's first other session, and with none, Move back is off.
 
+## Activity filters and Keep tabs in toolbar (#457)
+
+Based on [Peter Olofsson's sidebar filters](https://github.com/shuv1337/rex-rune/issues/457):
+
+- **All Tabs / Activity eye toggle** (`sidebar-activity-eye`, `client.sidebar.activity.toggle`, `interface.sidebar_activity`): **By state** opens in **All Tabs** by default and remembers the eye choice across launches without changing `TabPosition::Top` or `TabPosition::Sidebar`.
+- **Activity rows**: one 44 pt row per reporting pane from cached `HostModel.activity` (zero extra polling or background requests), grouped by **Priority** (`Needs you`, `Error`, `Done`, `Working`, `Idle`; default) or **Session** (`interface.activity_grouping`), with per-pane unread `Done` tracking (`Done` in `ACCENT` until that split is visited, no status dots). Clicking a row for an unfocused split sends one `session.focus_block` request plus one confirming view read (`session.attach` when already attached, else read-only `session.view`) via `HostCommand::FocusActivityPane`, holding keyboard input, IME, clipboard/PRIMARY paste and implicit-pane actions until focus is confirmed.
+- **Show Idle Tabs** (`interface.hide_idle_tabs` in **All Tabs**, `interface.hide_idle_activity` in **Activity**): remembered independently per view, toggleable in place with Space, while **Find a terminal** (`Ctrl K`) continues to search all tabs across all connected machines.
+- **Tab stepping in All Tabs**: `Ctrl+Tab` and `Ctrl+Shift+Tab` step through unopened/background sessions using only the tabs currently listed in the sidebar (skipping folded `Running` rows and idle tabs hidden by **Show Idle Tabs**; a background session with no listed tabs remains a single session stop).
+- **Keep tabs in toolbar** (`interface.keep_tabs_in_toolbar`, Settings -> Interface -> Sidebar and tabs, default off): keeps the current session's horizontal toolbar tab track visible while `TabPosition` is `Sidebar` or `ByState`.
+
 ## Checks
 
 The event-order tests in `terminals_tests.rs` cover changes in status and focus.

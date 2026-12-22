@@ -785,6 +785,12 @@ fn binary_version_has_deadline_and_glibc_is_checked_before_install() {
     let error = binary_version(&binary, Duration::from_millis(60)).unwrap_err();
     assert!(error.to_string().contains("timed out"));
     assert!(start.elapsed() < Duration::from_secs(2));
+    if crate::platform::process::glibc_version().is_none() {
+        // musl (Alpine): nothing a glibc archive needs is here, whatever it asks for.
+        let error = check_glibc("2.0").unwrap_err().to_string();
+        assert!(error.contains("package manager"), "{error}");
+        return;
+    }
     assert!(check_glibc("2.0").is_ok());
     assert!(
         check_glibc("999.0")
@@ -960,6 +966,24 @@ fn stale_click_returns_the_disk_version_before_any_install_work() {
 }
 
 #[test]
+fn an_appimage_is_never_replaced_in_place() {
+    let (_tmp, root) = temp_dir();
+    let config = CheckConfig {
+        state_path: root.join("update.json"),
+        ..CheckConfig::default()
+    };
+    let error = install_checked(
+        InstallStatus::Channel(InstallChannel::AppImage),
+        &config,
+        "0.7.2",
+        |_| panic!("unexpected install work"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("install.sh"), "{error:#}");
+    assert!(!config.state_path.exists());
+}
+
+#[test]
 fn restart_requires_a_valid_version_and_the_exact_receipted_file() {
     let (_tmp, root) = temp_dir();
     let layout = layout(&root);
@@ -1072,7 +1096,8 @@ fn signed_fixture_end_to_end() {
         allow_loopback_http: true,
     };
     let mut phases = Vec::new();
-    install_with(
+    let before = contents(&layout);
+    let installed = install_with(
         &config,
         "99.0.0",
         &layout,
@@ -1088,8 +1113,16 @@ fn signed_fixture_end_to_end() {
                 progress,
             )
         },
-    )
-    .unwrap();
+    );
+    if crate::platform::process::glibc_version().is_none() {
+        // musl: the glibc archive is refused before it is downloaded, and nothing changes.
+        let error = installed.unwrap_err().to_string();
+        assert!(error.contains("package manager"), "{error}");
+        assert!(server.finish().is_err(), "the tarball was never fetched");
+        assert_eq!(contents(&layout), before);
+        return;
+    }
+    installed.unwrap();
     server.finish().unwrap();
     assert_eq!(fs::read(&layout.binary).unwrap(), binary);
     for (path, icon) in layout.destinations()[..3].iter().zip(icons) {
@@ -1103,6 +1136,11 @@ fn signed_fixture_end_to_end() {
     assert_eq!(fs::metadata(&layout.binary).unwrap().mode() & 0o777, 0o755);
     let installed_desktop = fs::read_to_string(&layout.destinations()[3]).unwrap();
     assert!(installed_desktop.contains(&format!("TryExec={}", layout.binary.display())));
+    assert!(
+        installed_desktop.contains(&format!("Exec=\"{}\" %u\n", layout.binary.display())),
+        "{installed_desktop}"
+    );
+    assert!(installed_desktop.contains("MimeType=x-scheme-handler/rex;\n"));
     assert!(matches!(phases.last(), Some(Progress::Installing)));
     assert_eq!(
         phases
@@ -1338,4 +1376,45 @@ fn an_old_clients_journal_left_behind_a_reinstall_is_cleared_as_superseded() {
     assert_eq!(contents(&layout), installed);
     assert_eq!(recover(&layout).unwrap(), Recovery::Unchanged);
     layout.validate_receipt("0.7.3").unwrap();
+}
+
+/// The launcher hands Rex Rune the `rex://session` link a desktop opens it with (`%u`), and a
+/// `%` in the install path stays a percent sign, not a field code.
+#[test]
+fn the_launcher_passes_links_and_keeps_a_percent_in_its_path() {
+    if Command::new("desktop-file-install")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let (_temp, temp) = temp_dir();
+    let binary = temp.join("100% $rex").join("rex-rune");
+    let applications = temp.join("applications");
+    fs::create_dir_all(&applications).unwrap();
+    let template = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join(DESKTOP);
+    let desktop = render_launcher(&template, &binary, &applications).unwrap();
+    let text = fs::read_to_string(desktop).unwrap();
+    // `\$` for the Exec quoting, written `\\$` by the key file's own escaping.
+    let escaped = binary
+        .display()
+        .to_string()
+        .replace('$', "\\\\$")
+        .replace('%', "%%");
+    assert!(
+        text.contains(&format!("\nExec=\"{escaped}\" %u\n")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("\nTryExec={}\n", binary.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nMimeType=x-scheme-handler/rex;\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nX-TerminalArgExec=-e\n"), "{text}");
 }

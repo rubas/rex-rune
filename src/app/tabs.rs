@@ -13,7 +13,8 @@ use super::{
 };
 use rex_rune::{
     connection::{
-        HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION, quiet_close::Closing,
+        HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION,
+        perform::sanitize_text, quiet_close::Closing,
     },
     settings::MarkedTab,
 };
@@ -105,6 +106,9 @@ fn forget_closed<T>(
     changed
 }
 
+/// Primary selection and optional second copy in the toolbar, each with its list position.
+pub(super) type TabPlaces = [Option<(String, usize)>; 2];
+
 /// The tab a tab menu, its rename form or its close confirmations act on: any host's and any
 /// session's, not only the one on screen, so every request names it explicitly.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +128,8 @@ pub enum TabAction {
     SnoozeMenu,
     Snooze(super::snooze::When),
     Unsnooze,
+    /// Copy its `rex://session` link; nothing is sent to the server.
+    CopyLink,
     Pin,
     /// One place toward the start of the session's tab order.
     MoveLeft,
@@ -246,9 +252,81 @@ impl Workspace {
         self.current_tab(self.model().window()?.window_id.as_deref()?)
     }
 
-    /// The toolbar element of the tab on screen (its pill or its pin) and its place in the
-    /// order, so the toolbar reveals it again after it moves.
+    /// Step in this host's session order, never across hosts or around the ends.
+    /// Resolve the foreground tab again when a shortcut or Commands runs the move.
+    pub(super) fn tab_transfer(
+        &self,
+        direction: isize,
+    ) -> Result<session::TransferWindow, &'static str> {
+        let model = self.model();
+        if !model.connected {
+            return Err("Host disconnected");
+        }
+        if !model
+            .protocol
+            .api_revision_at_least(TRANSFER_WINDOW_MIN_API_REVISION)
+        {
+            return Err("Requires Rex Server API 22 or later");
+        }
+        let tab = self.active_tab().ok_or("No tab to move")?;
+        let index = model
+            .sessions
+            .iter()
+            .position(|s| s.session_id == tab.session)
+            .ok_or("Session no longer available")?;
+        let to = index
+            .checked_add_signed(direction)
+            .and_then(|i| model.sessions.get(i))
+            .ok_or(if direction < 0 {
+                "No previous session"
+            } else {
+                "No next session"
+            })?;
+        Ok(session::TransferWindow::new(
+            tab.session,
+            tab.window,
+            &to.session_id,
+        ))
+    }
+
+    pub(super) fn transfer_tab(&mut self, direction: isize) {
+        // Like a drop on a session row: append, leave focus alone and let the
+        // refreshed views choose the tab left on screen.
+        match self.tab_transfer(direction) {
+            Ok(request) => self.send(
+                self.active,
+                HostCommand::LayoutDrop {
+                    epoch: self.model().connection_epoch,
+                    operation: LayoutDrop::TransferWindow(request),
+                },
+            ),
+            Err(reason) => self.warn(reason),
+        }
+    }
+
+    /// Reveal the tab on screen after navigation. In By state the full identity
+    /// matters: two machines can have tabs with the same window ID.
     pub fn active_tab_place(&self) -> Option<(String, usize)> {
+        if self.activity_sidebar() {
+            return self.active_activity_place();
+        }
+        self.session_tab_place(self.sidebar_tabs())
+    }
+
+    /// A filtered sidebar can omit the selected tab. Reveal the toolbar independently.
+    pub(super) fn active_tab_places(&self) -> TabPlaces {
+        let toolbar = if self.sidebar_tabs()
+            && (super::toolbar::ordinary_tabs(self)
+                || !self.shown_pins().is_empty() && self.by_state())
+        {
+            self.session_tab_place(false)
+        } else {
+            None
+        };
+        [self.active_tab_place(), toolbar]
+    }
+
+    fn session_tab_place(&self, sidebar: bool) -> Option<(String, usize)> {
         let model = self.model();
         let view = model.view()?;
         let session = model.selected.as_deref()?;
@@ -257,15 +335,24 @@ impl Workspace {
         } else {
             model.active_window_id(session)?.to_owned()
         };
-        if let Some(position) = self.shown_pin_index(self.active, session, &id) {
+        if sidebar && self.by_state() {
+            // The list by state keeps its own place (`terminal_list.rs`).
+            return None;
+        }
+        if !(sidebar && super::toolbar::ordinary_tabs(self))
+            && let Some(position) = self.shown_pin_index(self.active, session, &id)
+        {
             return Some((format!("pinned-tab:{position}"), position));
+        }
+        if !sidebar && self.sidebar_tabs() && !super::toolbar::ordinary_tabs(self) {
+            return None;
         }
         let place = view
             .windows
             .iter()
             .position(|w| w.window_id.as_ref() == Some(&id))
             .unwrap_or(0);
-        if self.sidebar_tabs() {
+        if sidebar {
             return Some((format!("sidebar-tab:{}:{session}:{id}", self.active), place));
         }
         (!self.slots.in_workspace()).then(|| (format!("tab:{id}"), place))
@@ -353,13 +440,14 @@ impl Workspace {
 
     pub(super) fn session_label(&self, host: usize, session: &str) -> String {
         let model = &self.hosts[host].model;
-        model
+        let label = model
             .sessions
             .iter()
             .find(|s| s.session_id == session)
-            .map(|s| s.label.clone())
-            .or_else(|| model.views.get(session).and_then(|v| v.label.clone()))
-            .unwrap_or_else(|| "Session".into())
+            .map(|s| s.label.as_str())
+            .or_else(|| model.views.get(session)?.label.as_deref())
+            .unwrap_or("Session");
+        sanitize_text(label, 160)
     }
 
     /// Whether this client keeps `window` on host `host` quiet.
@@ -410,7 +498,9 @@ impl Workspace {
         let key = (host_id, target.window.clone());
         self.unseen_done.remove(&key);
         self.unseen_bells.remove(&key);
+        self.sync_presence();
         if muted {
+            self.dismiss_shared_tab(target.host, &target.session, &target.window);
             self.close_tab_notification(super::notify::NoteTarget {
                 host: host_id,
                 session: target.session.clone(),
@@ -532,8 +622,8 @@ impl Workspace {
     }
 
     /// The tab actions Commands lists for the tab on screen, beside Rename tab and Close tab:
-    /// mute, the two moves and Close other tabs.
-    pub fn tab_commands(&self) -> Option<[Entry; 4]> {
+    /// mute, its link, the two moves and Close other tabs.
+    pub fn tab_commands(&self) -> Option<[Entry; 5]> {
         let target = self.active_tab()?;
         let connected = self.model().connected;
         let (place, count) = self
@@ -543,6 +633,7 @@ impl Workspace {
         Some(
             [
                 (self.mute_label(&target), TabAction::Mute, true),
+                ("Copy tab link", TabAction::CopyLink, true),
                 (left, TabAction::MoveLeft, connected && place > 0),
                 (right, TabAction::MoveRight, connected && place + 1 < count),
                 (
@@ -637,7 +728,7 @@ impl Workspace {
     /// A terminal on screen that moves leaves the screen to the row after it, as its close
     /// would, before its host moves it: in By state its old place is gone, and the
     /// destination's layout can arrive after the source's.
-    fn transfer_tab(&mut self, target: &TabTarget, action: TabAction, tx: &mut Tx) {
+    fn background_transfer(&mut self, target: &TabTarget, action: TabAction, tx: &mut Tx) {
         let epoch = self.hosts[target.host].model.connection_epoch;
         let command = if action == TabAction::MoveBack {
             let Some(to) = self.return_session(target.host) else {
@@ -717,7 +808,7 @@ impl Workspace {
             self.warn("That tab is no longer available.");
             return;
         };
-        let host = self.settings.hosts[target.host].label.clone();
+        let host = sanitize_text(&self.settings.hosts[target.host].label, 160);
         match action {
             TabAction::Rename => {
                 // The display title may be generated or program-owned. Saving an untouched
@@ -745,6 +836,7 @@ impl Workspace {
                 let muted = !self.tab_muted(target.host, &target.window);
                 self.set_tab_muted(&target, muted);
             }
+            TabAction::CopyLink => self.copy_tab_link(&target, tx),
             TabAction::SnoozeMenu => self.open_snooze_menu(target, tx),
             TabAction::Snooze(when) => {
                 self.snooze_tab(&target, when);
@@ -773,7 +865,9 @@ impl Workspace {
                 }
                 self.tab_request(&target, "session.move_window", payload);
             }
-            TabAction::ToBackground | TabAction::MoveBack => self.transfer_tab(&target, action, tx),
+            TabAction::ToBackground | TabAction::MoveBack => {
+                self.background_transfer(&target, action, tx)
+            }
             TabAction::CloseOthers => {
                 let others: Vec<&String> =
                     order.iter().filter(|id| **id != target.window).collect();
@@ -837,15 +931,7 @@ impl Workspace {
     pub(super) fn confirmed_tab_close(&mut self, target: &TabTarget, payload: Value, hold: Hold) {
         let close = |s: &mut Self, mut payload: Value| {
             payload["session_id"] = json!(target.session);
-            s.send(
-                target.host,
-                HostCommand::Close {
-                    kind: HumanClose::Tab,
-                    payload,
-                    epoch: hold.epoch,
-                    undo_for_secs: hold.undo_for_secs,
-                },
-            );
+            s.send_close(target.host, HumanClose::Tab, payload, hold);
         };
         let Some(named) = payload.get("window_ids").and_then(Value::as_array) else {
             close(self, payload);

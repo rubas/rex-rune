@@ -1,4 +1,7 @@
 //! The optional sidebar. Ctrl K searches sessions or, in By state, terminals.
+mod filters;
+pub(super) use filters::Filter;
+
 use super::{
     activity::{
         progress_bar, tab_activity, tab_name, tab_programs, tab_progress, tab_word_with_working,
@@ -15,12 +18,12 @@ use super::{
     workspace::Workspace,
 };
 use rex_rune::{
-    connection::HostCommand,
+    connection::{HostCommand, perform::sanitize_text},
     settings::{HostFilter, interface::SidebarMode},
 };
 use rune::{
-    Cursor, Cx, Edge, El, GrowthSpec, PointerButton, ScrollPos, ScrollSpec, SpringPair, Transition,
-    Tx, col, el, row, text,
+    Cursor, Cx, Edge, El, GrowthSpec, PointerButton, ScrollPos, ScrollSpec, Transition, Tx, col,
+    el, row, text,
 };
 
 const HOST_ROW: f32 = 28.;
@@ -39,12 +42,30 @@ pub(super) fn width(s: &Workspace) -> f32 {
     s.sidebar.width().min(max_width(s))
 }
 
+impl Workspace {
+    /// Pane rectangles are computed before Rune reports the new flex layout. Apply the
+    /// sidebar inset to the last measured row now so splits never use the previous width.
+    pub(super) fn layout_sidebar(&mut self) {
+        let [x, y, w, h] = self.slots.area;
+        let left = if self.sidebar.is_open() {
+            width(self)
+        } else {
+            0.
+        };
+        if w > 0. && x != left {
+            self.on_workspace_layout([left, y, (x + w - left).max(0.), h]);
+        }
+    }
+}
+
 /// A host heads its sessions.
 pub(super) fn host_header(s: &Workspace, index: usize) -> El {
     let config = &s.settings.hosts[index];
     let model = &s.hosts[index].model;
     let connected = model.connected;
     let collapsed = config.collapsed;
+    // A first launch's host is not yet expected to connect: no failure words on it.
+    let first_run = index == s.active && s.first_run();
     let tone = rgb(if index == s.active && connected {
         ink()
     } else {
@@ -52,7 +73,9 @@ pub(super) fn host_header(s: &Workspace, index: usize) -> El {
     });
     // Keep exactly one creation path in an empty group. A collapsed group has no inline
     // New session row.
-    let action = if !connected {
+    let action = if first_run {
+        None
+    } else if !connected {
         Some(
             row()
                 .key(format!("retry-host:{index}"))
@@ -89,7 +112,9 @@ pub(super) fn host_header(s: &Workspace, index: usize) -> El {
     } else {
         None
     };
-    let summary = if !connected {
+    let summary = if first_run {
+        None
+    } else if !connected {
         Some(
             text("Offline")
                 .key(format!("host-offline:{index}"))
@@ -360,8 +385,9 @@ pub(super) fn current_fill(id: &'static str) -> El {
         .border(1., border_strong())
         .inert()
         .matched(id)
+        .matched_in_place()
         .transition(no_presence())
-        .motion(SNAPPY)
+        .motion(chrome_motion())
 }
 
 /// The Workspaces group at the top of the list.
@@ -675,7 +701,7 @@ fn window_row(
         &format!("sidebar-tab-icon:{index}:{session}:{id}"),
         &icons,
         active,
-        s.settings.interface.tab_icon_color,
+        &s.settings.interface,
         if model.connected { 1. } else { 0.65 },
     )
     .child(
@@ -816,11 +842,44 @@ fn host_filter_label(s: &Workspace) -> String {
     }
 }
 
-/// The sidebar header's filter button. Quiet on the rail while the filter is All and in
-/// `ACCENT` while it narrows the list.
+fn activity_eye(s: &Workspace) -> El {
+    let active = s.activity_sidebar();
+    let action = if active {
+        "Show All Tabs"
+    } else {
+        "Show Activity"
+    };
+    let help = s.shortcut_help(action, super::actions::SIDEBAR_ACTIVITY_TOGGLE);
+    let eye = chrome_button_in(
+        "sidebar-activity-eye",
+        &EYE,
+        action,
+        &help,
+        28.,
+        rgb(muted_on_rail()),
+        |s, tx| s.toggle_sidebar_activity(tx),
+    );
+    if active {
+        eye.fill(tint(0.13)).hover(tint(0.18))
+    } else {
+        eye
+    }
+}
+
+/// The sidebar header's filter button. Quiet on the rail while at default and in
+/// `ACCENT` while it narrows or regroups the list.
 fn host_filter_button(s: &Workspace) -> El {
-    let active = !matches!(s.settings.sidebar_host_filter, HostFilter::All);
-    let label = host_filter_label(s);
+    let active = s.sidebar_filter_active();
+    let label = if s.by_state() {
+        let title = s.sidebar_filter_title();
+        match &s.settings.sidebar_host_filter {
+            HostFilter::All => title.to_owned(),
+            HostFilter::Online => format!("{title} · Online Hosts"),
+            HostFilter::Selected(set) => format!("{title} · {} selected", set.len()),
+        }
+    } else {
+        host_filter_label(s)
+    };
     let mut button = chip(
         row()
             .key("sidebar-host-filter")
@@ -883,7 +942,7 @@ fn sessions(s: &Workspace, mut list: El) -> (El, usize) {
         if !config.collapsed {
             for (i, session) in host.model.sessions.iter().enumerate() {
                 let id = &session.session_id;
-                let mut heading = session_row(s, index, id, &session.label);
+                let mut heading = session_row(s, index, id, &sanitize_text(&session.label, 160));
                 if i > 0 && s.settings.vertical_tabs {
                     heading = heading.mt(6.);
                 }
@@ -915,11 +974,11 @@ fn sessions(s: &Workspace, mut list: El) -> (El, usize) {
                 }
             }
             if host.model.sessions.is_empty() {
-                group = group.child(if host.model.connected {
-                    new_session(s, index)
-                } else {
-                    note("Waiting for connection…", muted_on_rail())
-                });
+                if host.model.connected {
+                    group = group.child(new_session(s, index));
+                } else if !(index == s.active && s.first_run()) {
+                    group = group.child(note("Waiting for connection…", muted_on_rail()));
+                }
             }
         }
         list = list.child(group.pb(GROUP_GAP));
@@ -928,31 +987,43 @@ fn sessions(s: &Workspace, mut list: El) -> (El, usize) {
 }
 
 pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    if s.by_state() {
+    let activity = s.activity_sidebar();
+    if s.by_state() && !activity {
         return by_state(s, cx);
     }
-    let focus = s.settings.interface.sidebar_mode == SidebarMode::Focus;
+    let focus = !activity && s.settings.interface.sidebar_mode == SidebarMode::Focus;
     let width = width(s);
-    let total: usize = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
-    let (list, snoozed) = if focus {
+    let [inner, viewport] = cx.layout_size("sidebar-list").unwrap_or_default();
+    let (list, snoozed, total) = if focus {
         // Leave a full multiline row, the overflow hint and the gap above Snoozed.
         let dock = cx
             .layout_size("focus-body")
             .zip(cx.layout_size("focus-section:snoozed"))
             .is_none_or(|([_, room], [_, height])| room - height >= 104. + 32. + 8.);
-        super::focus_rail::list(s, std::time::Instant::now(), dock)
+        let (list, snoozed) = super::focus_rail::list(s, std::time::Instant::now(), dock);
+        (list, snoozed, None)
     } else {
         let mut list = col().key("sidebar-content").px(8.);
         if s.multi_server_enabled() {
             list = list.child(workspaces_group(s));
         }
-        let (mut list, hidden) = sessions(s, list);
+        let (mut list, hidden, total) = if activity {
+            let (list, hidden, panes) = super::activity_sidebar::list(
+                s,
+                list,
+                cx.layout("sidebar-list").unwrap_or_default(),
+            );
+            (list, hidden, count_words(panes, "pane"))
+        } else {
+            let (list, hidden) = sessions(s, list);
+            let total = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
+            (list, hidden, count_words(total, "session"))
+        };
         if hidden > 0 {
             list = list.child(hidden_hosts_note(s, hidden).mb(GROUP_GAP));
         }
-        (list, None)
+        (list, None, Some(total))
     };
-    let [inner, viewport] = cx.layout_size("sidebar-list").unwrap_or_default();
     // Measure without the overflow hint so it can disappear when the list shrinks.
     let overflow = cx
         .layout_size("sidebar-content")
@@ -974,13 +1045,15 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .measure_rail(scroller, super::drag::Rail::Sidebar);
     }
     if overflow {
-        scroller = scroller.on_scroll_offset(fx.watch(inner, viewport, |offset, max| {
-            if offset < max - 1. {
-                "More sessions and hosts below".into()
-            } else {
-                "Earlier sessions and hosts above".into()
-            }
-        }));
+        scroller =
+            scroller.on_scroll_offset(fx.watch(inner, viewport, move |offset, max| {
+                match (activity, offset < max - 1.) {
+                    (true, true) => "More activity below".into(),
+                    (true, false) => "Earlier activity above".into(),
+                    (false, true) => "More sessions and hosts below".into(),
+                    (false, false) => "Earlier sessions and hosts above".into(),
+                }
+            }));
     }
     let mut area = col().key("sidebar-area").grow(1.).min_h(0.).child(scroller);
     if overflow {
@@ -1001,9 +1074,10 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     }
     let find = if focus {
         super::focus_rail::filter_field(s)
-    } else if s.hosts.len() > 1 {
-        // One host keeps the quiet single-host default: no filter button, no filter. With more
-        // than one, the search chip and the filter button share the header.
+    } else if s.has_sidebar_filters() {
+        // One host in the session sidebar keeps the quiet single-host default: no filter
+        // button, no filter. Activity and multi-host sidebars share the header with the
+        // filter button.
         let room = (width - 16.).max(0.);
         row()
             .mx(8.)
@@ -1019,26 +1093,50 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     } else {
         session_search(s, (width - 16.).max(0.)).mx(8.)
     };
-    let toggle_w = (width - 16. - 6. - 28.).max(80.);
+    let mut heading = row()
+        .key("sidebar-heading")
+        .h(30.)
+        .px(8.)
+        .gap(6.)
+        .center_y();
+    heading = if activity {
+        heading
+            .child(
+                text("Activity")
+                    .font(strong(13.))
+                    .color(rgb(ink()))
+                    .grow(1.),
+            )
+            .child(activity_eye(s))
+    } else {
+        let toggle_w = (width - 16. - 6. - 28.).max(80.);
+        heading.child(super::focus_rail::mode_toggle(s, toggle_w))
+    };
     let mut panel = panel()
         .pt(8.)
         .gap(8.)
-        .child(
-            row()
-                .h(30.)
-                .px(8.)
-                .gap(6.)
-                .center_y()
-                .child(super::focus_rail::mode_toggle(s, toggle_w))
-                .child(chrome_button(
-                    "new-session",
-                    &PLUS,
-                    "New session… · choose a host",
-                    28.,
-                    |s, tx| s.perform(Intent::ChooseHost(String::new()), tx),
-                )),
-        )
+        .child(heading.child(chrome_button(
+            "new-session",
+            &PLUS,
+            "New session… · choose a host",
+            28.,
+            |s, tx| s.perform(Intent::ChooseHost(String::new()), tx),
+        )))
         .child(find);
+    if activity
+        && !s.first_run()
+        && let coverage = s.activity_coverage()
+        && !coverage.is_empty()
+    {
+        panel = panel.child(
+            text(coverage)
+                .key("terminal-coverage")
+                .mx(18.)
+                .font(ui(11.))
+                .color(rgb(muted_on_rail()))
+                .wrap(),
+        );
+    }
     let mut footer = row()
         .key("sidebar-footer")
         .h(38.)
@@ -1069,9 +1167,9 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 .child(glyph(&PLUS, 14., rgb(muted_on_rail())))
                 .child(text("Add host").font(ui(12.)).color(rgb(muted_on_rail()))),
         );
-    if !focus {
+    if let Some(total) = total {
         footer = footer.child(
-            text(count_words(total, "session"))
+            text(total)
                 .key("sidebar-session-count")
                 .font(ui(11.))
                 .color(rgb(muted_on_rail()))
@@ -1089,23 +1187,31 @@ fn panel() -> El {
 
 /// The sidebar: the rail's fill, its width, and the line at its edge.
 fn frame(s: &Workspace, panel: El) -> El {
-    col()
+    let p = palette();
+    let mut rail = col()
         .key("sidebar")
-        .fill(rgb(palette().surface_rail))
         .w(width(s))
         .h_full()
-        .transition(
-            Transition::move_edge(Edge::Leading)
-                .combined(Transition::opacity())
-                .springs(SpringPair::new(SNAPPY, SNAPPY)),
-        )
-        .child(panel)
-        .child(
-            el().pin(None, Some(0.), Some(0.), Some(0.))
-                .w(1.)
-                .fill(border_subtle())
+        .motion(STILL)
+        .transition(Transition::move_edge(Edge::Leading).springs(chrome_pair()));
+    if s.background_opacity() >= 1. {
+        rail = rail.fill(rgb(p.surface_rail));
+    } else if p.surface_rail != p.ground {
+        // Replace the translucent window ground with the sidebar's colour while keeping
+        // the window's alpha intact (no double-blending).
+        rail = rail.child(
+            el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .fill(rgb(p.surface_rail))
+                .blend_mode(rune::BlendMode::SrcAtop)
                 .inert(),
-        )
+        );
+    }
+    rail.child(panel).child(
+        el().pin(None, Some(0.), Some(0.), Some(0.))
+            .w(1.)
+            .fill(border_subtle())
+            .inert(),
+    )
 }
 
 /// Rebuild only when the selected row crosses an edge of the visible strip.
@@ -1334,7 +1440,12 @@ fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
 /// The sidebar's resize edge, in the gutter beside it.
 pub fn sidebar_edge(s: &Workspace) -> El {
     divider_handle(
-        el().key("sidebar-edge").w(10.).mx(-5.).h_full(),
+        el().key("sidebar-edge")
+            .w(10.)
+            .mx(-5.)
+            .h_full()
+            .motion(STILL)
+            .transition(Transition::offset(-width(s), 0.).springs(chrome_pair())),
         true,
         s.sidebar_drag_start.is_some(),
         false,
@@ -1351,6 +1462,7 @@ pub fn sidebar_edge(s: &Workspace) -> El {
         if saved > limit && (next >= limit || s.sidebar.width() >= limit) {
             s.sidebar.set_width(saved);
         }
+        s.layout_sidebar();
         tx.instant();
         if d.phase == rune::Phase::Up {
             s.sidebar_drag_start = None;
@@ -1359,6 +1471,7 @@ pub fn sidebar_edge(s: &Workspace) -> El {
     })
     .on_double_press(|s: &mut Workspace| {
         s.sidebar.reset_width();
+        s.layout_sidebar();
         s.save();
     })
 }
