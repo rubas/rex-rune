@@ -219,11 +219,12 @@ pub(super) async fn declare_themes(
         };
         for (session, block, wanted) in due.by_ref().take(limit) {
             let request = wanted.clone().on(session.clone(), block.clone());
+            let method = shared.method_on(block, SetTheme::NAME);
             pending.push(
                 Pending::send(
                     control,
-                    (session, block, wanted),
-                    SetTheme::NAME,
+                    (session, block, wanted, method == SetTheme::NAME),
+                    &method,
                     request,
                     input::TIMEOUT,
                 )
@@ -231,7 +232,7 @@ pub(super) async fn declare_themes(
             );
         }
         while !pending.is_empty() {
-            let ((session, block, wanted), text) =
+            let ((session, block, wanted, terminal), text) =
                 next(&mut pending, control, shared, state, events).await?;
             match text
                 .as_deref()
@@ -244,7 +245,7 @@ pub(super) async fn declare_themes(
                 }
                 Err(rexrs::Error::Api(
                     rexrs::ApiError::MethodNotFound { .. } | rexrs::ApiError::NotSupported { .. },
-                )) => {
+                )) if terminal => {
                     state.theme_set_supported = Some(false);
                     shared.update(|m| {
                         m.themes_unsupported = true;

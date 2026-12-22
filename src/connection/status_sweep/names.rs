@@ -2,7 +2,7 @@
 //! The sweep reads them after every status, since only a status can need the person. The selected
 //! session's reads ask for them too, and a connection asks for each once, whichever is first.
 use super::*;
-use crate::connection::HostModel;
+use crate::connection::{HostModel, blocks};
 
 const NAMES: [&str; 2] = ["title", "process"];
 
@@ -17,17 +17,26 @@ impl ControlState {
     }
 }
 
-/// The first name not asked for yet, in server order.
+/// The first name not asked for yet, in server order. No program runs in a block of another
+/// creator, so it has only a title.
 pub(super) fn next(model: &HostModel, state: &ControlState) -> Option<Work> {
     model.sessions.iter().find_map(|session| {
         let id = &session.session_id;
-        view_blocks(model.views.get(id)?).find_map(|block| {
-            let name = NAMES
-                .into_iter()
-                .find(|name| !state.names_asked.contains(&(block.clone(), *name)))?;
-            Some(Work::Name(id.clone(), block, name))
-        })
+        let view = model.views.get(id)?;
+        view_blocks(view)
+            .flat_map(|block| NAMES.map(|name| (block.clone(), name)))
+            .chain(blocks::others(view).map(|block| (block, "title")))
+            .find(|asked| !state.names_asked.contains(asked))
+            .map(|(block, name)| Work::Name(id.clone(), block, name))
     })
+}
+
+/// The title of another creator's block in the open session, which its own reads leave out. It
+/// doesn't wait for every status of the host.
+pub(super) fn next_in_view(model: &HostModel, state: &ControlState) -> Option<Work> {
+    let block = blocks::others(model.view()?)
+        .find(|block| !state.names_asked.contains(&(block.clone(), "title")))?;
+    Some(Work::Name(model.selected.clone()?, block, "title"))
 }
 
 impl Reader {

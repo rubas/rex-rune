@@ -1,4 +1,6 @@
 //! Our tests beside those of `tests.rs`.
+#[path = "blocks.rs"]
+pub(super) mod blocks_tests;
 use super::*;
 
 #[test]

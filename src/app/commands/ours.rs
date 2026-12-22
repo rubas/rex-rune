@@ -1,6 +1,6 @@
 //! The rows of this fork's own actions.
 use super::*;
-use crate::app::{overlay, slots, tabs};
+use crate::app::{block_panes, overlay, slots, tabs};
 use rex_rune::{settings::interface::SidebarMode, slots::AutoGridCap};
 
 impl Workspace {
@@ -100,6 +100,22 @@ impl Workspace {
             )
             .keywords("peek modal overlay terminal"),
         ]
+    }
+
+    /// The kinds of pane the server on screen can open beside a terminal.
+    pub(super) fn open_commands(&self) -> Vec<Command> {
+        let model = self.model();
+        let ready = model.connected && model.selected.is_some();
+        let kinds = model.kinds.iter().filter(|k| ready && k.opens);
+        let row = |kind: &rex_rune::connection::blocks::kinds::Kind| {
+            let id = format!("pane.open.{}", kind.flavor);
+            let action = Intent::Command(Run::OpenKind(kind.flavor.clone()));
+            let label = block_panes::open_label(kind);
+            let mut row = Command::new(id, Group::Pane, label, action).section(2);
+            row.keywords = kind.description.to_lowercase().into();
+            row
+        };
+        kinds.map(row).collect()
     }
 
     pub(super) fn sidebar_mode_command(&self) -> Command {

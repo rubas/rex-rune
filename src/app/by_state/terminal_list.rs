@@ -249,6 +249,7 @@ pub fn key(section: Group) -> &'static str {
         Group::Activity(Section::NeedsYou) => "needs-you",
         Group::Activity(Section::Ready) => "ready",
         Group::Activity(Section::Running) => "running",
+        Group::Activity(Section::Tools) => "tools",
         Group::Activity(Section::Snoozed) => "snoozed",
     }
 }
@@ -410,6 +411,7 @@ fn unfolded(s: &Workspace, section: Group) -> bool {
         Group::Activity(Section::NeedsYou) => !set.needs_you_folded,
         Group::Activity(Section::Ready) => !set.ready_folded,
         Group::Activity(Section::Running) => !set.running_folded,
+        Group::Activity(Section::Tools) => !set.tools_folded,
         Group::Activity(Section::Snoozed) => s.terminal_list.snoozed_open,
     }
 }
@@ -419,7 +421,7 @@ fn group_header(section: Group, open: bool) -> El {
     let rest = match section {
         Group::Activity(Section::NeedsYou) => l.amber,
         Group::Pinned | Group::Activity(Section::Ready) => l.sec,
-        Group::Activity(Section::Running | Section::Snoozed) => l.muted,
+        Group::Activity(Section::Running | Section::Tools | Section::Snoozed) => l.muted,
     };
     let id = format!("terminal-section-header:{}", key(section));
     let label = section.label();
@@ -446,6 +448,7 @@ fn group_header(section: Group, open: bool) -> El {
                 Group::Activity(Section::NeedsYou) => &mut s.settings.needs_you_folded,
                 Group::Activity(Section::Ready) => &mut s.settings.ready_folded,
                 Group::Activity(Section::Running) => &mut s.settings.running_folded,
+                Group::Activity(Section::Tools) => &mut s.settings.tools_folded,
                 Group::Activity(Section::Snoozed) => &mut s.terminal_list.snoozed_open,
             };
             *flag = !*flag;

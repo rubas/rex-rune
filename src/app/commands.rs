@@ -221,6 +221,8 @@ pub enum Run {
     HomeAction(String),
     /// Reload config or Copy config file path, on the server the row names.
     Config(super::rex_config::ConfigRow),
+    /// Open a pane of this kind, by its flavor.
+    OpenKind(String),
 }
 
 impl Run {
@@ -238,6 +240,7 @@ impl Run {
             }
             Run::HomeAction(name) => s.run_home_action(name, None, "palette"),
             Run::Config(row) => s.run_config_row(row, tx),
+            Run::OpenKind(flavor) => s.open_kind(&flavor),
         }
     }
 }
@@ -1727,6 +1730,7 @@ impl Workspace {
         let mut commands = self.session_commands();
         commands.extend(self.tab_commands_group());
         commands.extend(self.pane_commands());
+        commands.extend(self.open_commands());
         if self.awaiting_pane() {
             for command in &mut commands {
                 command.entry.enabled = false;
