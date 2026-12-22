@@ -1,0 +1,233 @@
+//! The look that Answer Stack, the question card and a page's frame share: one surface, one grid and
+//! few type sizes. Line heights are even and boxes too, so the capitals of a line stand in the
+//! middle of its box at 1x and at 2x.
+use crate::app::{
+    theme::{self, *},
+    workspace::Workspace,
+};
+use rune::{Cursor, El, Icon, TextStyle, Tx, el, icon, row, text};
+
+/// What the frame takes of a window, with the grid that its header and its bar share.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) struct Frame {
+    pub size: [f32; 2],
+    pub grid: f32,
+    pub header: f32,
+}
+
+/// The widest frame and grid: a page has room, and the eye still finds the answers together.
+const WIDEST: (f32, f32) = (1440., 1120.);
+/// Below this grid the header shows the agent alone, and the bar's actions have their own line.
+pub(in crate::app) const NARROW: f32 = 800.;
+pub(in crate::app) const RADIUS: f32 = 16.;
+
+impl Frame {
+    /// The same for every pane and every view, so nothing moves from one to the next.
+    pub fn of([width, height]: [f32; 2]) -> Self {
+        let margin = match (width, height) {
+            (w, h) if w >= 1100. && h >= 900. => 40.,
+            (w, h) if w >= 1100. && h >= 760. => 24.,
+            (w, _) if w >= 800. => 16.,
+            _ => 8.,
+        };
+        let size = [
+            (width - 2. * margin).clamp(1., WIDEST.0),
+            (height - 2. * margin).max(1.),
+        ];
+        let edge = if size[0] >= NARROW { 24. } else { 16. };
+        Self {
+            size,
+            grid: (size[0] - 2. * edge).clamp(1., WIDEST.1),
+            header: match size[0] {
+                w if w >= 1100. => 56.,
+                w if w >= NARROW => 52.,
+                _ => 48.,
+            },
+        }
+    }
+
+    /// Beside the grid.
+    pub fn side(&self) -> f32 {
+        (self.size[0] - self.grid) / 2.
+    }
+}
+
+/// The header and the bar: a little ink over the ground.
+pub(in crate::app) fn surface() -> u32 {
+    let p = palette();
+    mix(p.ink, p.ground, if p.dark { 0.06 } else { 0.03 })
+}
+
+/// A choice, with this much more ink under the pointer.
+pub(in crate::app) fn raised(more: f32) -> rune::Color {
+    let ink = if palette().dark { 0.065 } else { 0.04 };
+    rgb(theme::ink()).alpha(ink + more)
+}
+
+/// The reply: darker than the surface in a dark theme, and lighter in a light one.
+pub(in crate::app) fn well() -> u32 {
+    ground()
+}
+
+/// So much ink, and never less than small text needs to be read.
+pub(in crate::app) fn tone(strength: f32) -> u32 {
+    let (ink, surface) = (ink(), surface());
+    rex_rune::color::readable(mix(ink, surface, strength), surface, ink, 4.5)
+}
+
+/// What is asked.
+pub(in crate::app) fn headline() -> TextStyle {
+    TextStyle::new(20., 620.).lh(28.)
+}
+
+/// A line of [`title`] or [`body`].
+pub(in crate::app) const LINE: f32 = 22.;
+
+/// The agent's name and the choices.
+pub(in crate::app) fn title() -> TextStyle {
+    TextStyle::new(15., 620.).lh(LINE)
+}
+
+pub(in crate::app) fn body() -> TextStyle {
+    TextStyle::new(15., 500.).lh(LINE)
+}
+
+/// Every key: in a chip, and the number of a choice. At this size its capitals stand where those
+/// of a [`LINE`] do, at 1x and at 2x.
+fn key_type(weight: f32) -> TextStyle {
+    TextStyle::new(12.25, weight).lh(18.)
+}
+
+/// A shortcut, on one chip.
+fn chip(caps: &str) -> El {
+    el().h(22.)
+        .min_w(22.)
+        .px(6.)
+        .center()
+        .radius(5.)
+        .continuous_corners()
+        .fill(rgb(ink()).alpha(if palette().dark { 0.10 } else { 0.07 }))
+        .child(
+            text(caps.to_owned())
+                .font(key_type(500.))
+                .color(rgb(tone(0.82))),
+        )
+}
+
+/// The side of a choice's number.
+pub(in crate::app) const NUMBER: f32 = 24.;
+
+/// The number that picks a choice: solid while the key counts.
+pub(in crate::app) fn number(n: usize, counts: bool) -> El {
+    let (fill, digit) = if counts {
+        (rgb(ink()), surface())
+    } else {
+        (rgb(ink()).alpha(0.10), tone(0.65))
+    };
+    el().size(NUMBER, NUMBER)
+        .center()
+        .radius(6.)
+        .continuous_corners()
+        .fill(fill)
+        .child(
+            text(n.to_string())
+                .font(key_type(620.))
+                .font_features([TABULAR])
+                .color(rgb(digit)),
+        )
+}
+
+/// Figures as wide as each other, so a count that goes on moves nothing.
+pub(in crate::app) const TABULAR: ([u8; 4], u16) = (*b"tnum", 1);
+
+/// Whether these words stay on one line.
+pub(in crate::app) fn fits(words: &str, style: TextStyle, room: f32) -> bool {
+    rune::text::measure(words, &[], style, None).0 <= room
+}
+
+fn press(key: &'static str, label: &str, press: impl Fn(&mut Workspace, &mut Tx) + 'static) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label.to_owned())
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .tab_index(-1)
+        .hover_group_pointer()
+        .transition(no_presence())
+        .on_press(press)
+}
+
+/// What a press or its key does, without a box. `strength` is how much it asks to be seen.
+pub(in crate::app) fn action(
+    key: &'static str,
+    label: &'static str,
+    caps: &str,
+    strength: f32,
+    on_press: impl Fn(&mut Workspace, &mut Tx) + 'static,
+) -> El {
+    press(key, label, on_press)
+        .h(24.)
+        .gap(8.)
+        .child(
+            text(label)
+                .font(body())
+                .color(rgb(tone(strength)))
+                .group_color(rgb(ink())),
+        )
+        .child(chip(caps))
+}
+
+const ICON: f32 = 36.;
+
+/// What he needs less often: an icon, whose tooltip has the name and the key.
+pub(in crate::app) fn icon_action(
+    key: &'static str,
+    glyph: &'static Icon,
+    label: &str,
+    caps: &str,
+    on_press: impl Fn(&mut Workspace, &mut Tx) + 'static,
+) -> El {
+    press(key, label, on_press)
+        .size(ICON, ICON)
+        .center()
+        .radius(8.)
+        .continuous_corners()
+        .hover(rgb(ink()).alpha(0.05))
+        .press(rgb(ink()).alpha(0.09))
+        .help(format!("{label} · {caps}"))
+        .child(
+            icon(glyph, 20.)
+                .color(rgb(tone(0.70)))
+                .group_color(rgb(ink())),
+        )
+}
+
+macro_rules! lucide {
+    ($name:ident, $id:literal, $($el:literal),+) => {
+        /// Lucide's, on its 24 point grid. See resources/lucide/LICENSE.
+        pub(in crate::app) static $name: Icon = Icon::svg(
+            $id,
+            concat!(r#"<svg viewBox="0 0 24 24">"#, $("<", $el, r#" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#),+, "</svg>"),
+        );
+    };
+}
+
+lucide!(BACK, "lucide-chevron-left", r#"path d="m15 18-6-6 6-6""#);
+lucide!(
+    OPEN,
+    "lucide-square-arrow-out-up-right",
+    r#"path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6""#,
+    r#"path d="m21 3-9 9""#,
+    r#"path d="M15 3h6v6""#
+);
+lucide!(
+    COMMENT,
+    "lucide-message-circle",
+    r#"path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719""#
+);
+
+#[cfg(test)]
+#[path = "look_tests.rs"]
+mod tests;

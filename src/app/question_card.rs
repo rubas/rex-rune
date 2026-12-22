@@ -28,7 +28,7 @@ use rex_rune::{
 use rune::{Key, KeyEvent, Mods, Pixels, Tx};
 use std::{collections::HashMap, time::Instant};
 
-pub(super) use view::{action, bar, page_caps, pane_fill, row_fill, session_fill, view};
+pub(super) use view::{bar, page_caps, pane_fill, row_fill, session_fill, view};
 
 /// The card's reply field, which has the keyboard while the card is open.
 pub(super) const FIELD: &str = "question-reply";

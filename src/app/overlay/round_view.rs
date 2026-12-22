@@ -1,31 +1,41 @@
 //! Answer Stack's frame, the same for every pane: who waits and where the round is above, the
 //! pane's live terminal or its page in the middle, and below it the bar that answers
 //! ([`question_card::bar`]). While only the terminal can answer there is no bar.
-use super::*;
+use super::{
+    look::{self, Frame, RADIUS},
+    *,
+};
 use crate::app::{
     activity::{agent_name, tab_name},
     keycaps, page, project_icons,
-    question_card::{self, Place, action},
+    question_card::{self, Place},
     term::{Metrics, Term},
 };
 use rex_rune::terminal::Cell;
 
-const MARGIN: f32 = 40.;
-const TIGHT_MARGIN: f32 = 12.;
-pub(in crate::app) const HEADER: f32 = 52.;
-/// Every line of the frame starts here: the name, the terminal's first column, the question.
-pub(in crate::app) const EDGE: f32 = 28.;
-pub(super) const PADDING: (f32, f32) = (EDGE, 14.);
-/// The narrowest terminal area. A wider pane widens the frame, and then gets smaller type.
+/// Above the terminal's rows, and below the last one.
+pub(super) const PADDING: [f32; 2] = [14., 20.];
+/// Beside a terminal that takes all there is.
+const EDGE: f32 = 24.;
+/// The narrowest terminal area: a pane with fewer columns stands where one of these does.
 const COLUMNS: u16 = 100;
-pub(in crate::app) const RADIUS: f32 = 14.;
+
+/// The type a pane is drawn in, and how wide its terminal stands in the middle of the frame.
+pub(super) fn terminal_column(s: &Workspace, t: &Term, frame: f32) -> (Metrics, f32) {
+    let room = (frame - 2. * EDGE).max(0.);
+    let m = fitted(s, t, room);
+    let cols = t.frame.as_ref().map_or(0, |f| f.cols).max(COLUMNS);
+    let width = (f32::from(cols) * m.cell.0).ceil().min(room);
+    // Both sides are whole points.
+    (m, frame - 2. * ((frame - width) / 2.).floor())
+}
 
 /// The grid of a pane at its own size, in smaller type when `room` is too narrow for it.
 pub(super) fn fitted(s: &Workspace, t: &Term, room: f32) -> Metrics {
     let m = s.metrics();
     let cols = t.frame.as_ref().map_or(1, |f| f.cols.max(1));
     let need = f32::from(cols) * m.cell.0;
-    if room <= 0. || need <= room {
+    if room <= 0. || need <= room + 0.5 {
         return m;
     }
     let size = s.settings.font_size * crate::app::platform::fonts::PT_TO_PX * room / need;
@@ -99,44 +109,24 @@ impl Workspace {
     }
 }
 
-/// What the frame can take of the window.
-pub(in crate::app) fn room(viewport: [f32; 2]) -> [f32; 2] {
-    let margin = if viewport[1] < 900. {
-        TIGHT_MARGIN
-    } else {
-        MARGIN
-    };
-    viewport.map(|side| (side - 2. * margin).max(1.))
-}
-
 pub(super) fn view(s: &Workspace, round: &Round, viewport: [f32; 2], px: f32) -> El {
-    let pane = round.front();
-    let room = room(viewport);
-    let terminal = s.terminals.get(&(pane.host, pane.block.clone()));
-    let cols = terminal
-        .and_then(|t| t.frame.as_ref())
-        .map_or(0, |f| f.cols);
-    let cells = f32::from(cols.max(COLUMNS)) * s.metrics().cell.0;
+    let frame = Frame::of(viewport);
+    let [width, height] = frame.size;
+    let who = Who::of(s, round.front());
+    let bar = question_card::bar(s, frame.grid, height * 0.6);
     let page = page::content(s);
-    // A page is made for a window, and takes all there is.
-    let width = match page {
-        Some(_) => room[0],
-        None => (cells + 2. * EDGE).ceil().min(room[0]),
-    };
-    let who = Who::of(s, pane);
-    let bar = question_card::bar(s, width - 2. * EDGE, room[1] / 2.);
     let inner = col()
         .w_full()
         .h_full()
         .clip_rounded(RADIUS)
-        .child(header(s, round, &who))
+        .child(header(s, round, &who, &frame))
         .child(page.unwrap_or_else(|| terminal_body(s, &round.target(), px, width)))
-        .children(bar.map(|bar| bar.mx(EDGE).mt(18.).mb(20.)));
+        .children(bar.map(|bar| bar.mx(frame.side()).my(20.)));
     el().key("answer-stack")
         .role("dialog")
         .label(who.name)
-        .size(width, room[1])
-        .fill(rgb(popover()))
+        .size(width, height)
+        .fill(rgb(look::surface()))
         .radius(RADIUS)
         .continuous_corners()
         .box_shadow(shadow(0., 18., 60., drop_shadow(0.56)))
@@ -189,121 +179,132 @@ impl Who {
     }
 }
 
-fn header(s: &Workspace, round: &Round, who: &Who) -> El {
+fn header(s: &Workspace, round: &Round, who: &Who, frame: &Frame) -> El {
     let typing = s.types_in_answer_stack() || s.page.has_keyboard();
     // The bar's own keys are the terminal's or the page's while that has the keyboard.
     let chord = |action| keycaps::spell(&s.shortcut_chords(action, &serde_json::Value::Null));
-    let (back, skip, close) = if typing {
-        let close = if command_key() {
-            "⇧ Esc"
-        } else {
-            "Shift Esc"
-        };
-        (
+    let (back, skip, close) = match (typing, command_key()) {
+        (true, cmd) => (
             chord(ANSWER_STACK_PREV),
             chord(ANSWER_STACK_TOGGLE),
-            close.into(),
-        )
-    } else if command_key() {
-        ("⇧ Tab".into(), "Tab".into(), "Esc".to_owned())
-    } else {
-        ("Shift Tab".into(), "Tab".into(), "Esc".to_owned())
+            if cmd { "⇧ Esc" } else { "Shift Esc" },
+        ),
+        (false, true) => ("⇧ Tab".into(), "Tab".into(), "Esc"),
+        (false, false) => ("Shift Tab".into(), "Tab".into(), "Esc"),
     };
     let open = if command_key() {
         "⇧ ⌘ ↵"
     } else {
         "Ctrl Shift ↵"
     };
-
-    let mut left = row()
-        .gap(10.)
-        .center_y()
+    let quiet = |words: &str| {
+        text(words.to_owned())
+            .font(look::body())
+            .color(rgb(look::tone(0.75)))
+            .truncate()
+    };
+    let machine = who.machine.as_ref().map(|(icon, label)| {
+        row()
+            .gap(6.)
+            .center_y()
+            .child(glyph(icon, 16., rgb(look::tone(0.75))))
+            .child(quiet(label))
+    });
+    // What has no room beside the name wraps below it, out of sight.
+    let names = row()
+        .flex_wrap()
+        .gap(12.)
+        .h(22.)
+        .clip_rounded(0.)
         .grow(1.)
         .shrink()
         .min_w(0.)
-        // Its edge stands on the edge of the text below.
-        .child(
-            project_icons::task_mark(s, &who.project, 20.)
-                .ml(-project_icons::task_mark_inset(s, &who.project)),
-        )
         .child(
             text(who.name.clone())
                 .key("answer-stack-name")
-                .font(strong(15.).lh(20.))
+                .font(look::title())
                 .color(rgb(ink()))
                 .truncate()
-                .shrink(),
-        )
-        .child(
-            text(who.project.clone())
-                .key("answer-stack-project")
-                .font(ui(13.).lh(20.))
-                .color(rgb(muted_on_popover()))
-                .truncate()
-                .shrink(),
-        );
-    if let Some((icon, label)) = &who.machine {
-        left = left.child(
-            row()
-                .gap(5.)
-                .center_y()
                 .shrink()
-                .child(glyph(icon, 13., rgb(muted_on_popover())))
-                .child(
-                    text(label.clone())
-                        .font(ui(13.).lh(20.))
-                        .color(rgb(muted_on_popover()))
-                        .truncate(),
-                ),
-        );
-    }
-    let no_bar = !s.question_card.is_open();
+                .min_w(0.),
+        )
+        .children(
+            (frame.grid >= look::NARROW).then(|| quiet(&who.project).key("answer-stack-project")),
+        )
+        .children(machine);
+    let inset = project_icons::task_mark_inset(s, &who.project);
+    let mark = project_icons::task_mark(s, &who.project, 24. + 2. * inset).mx(-inset);
+
     let (at, all) = round.position();
-    let moves = (all > 1).then(|| {
-        row()
-            .gap(14.)
-            .center_y()
-            .child(action("answer-stack-back", "Back", &back, |s, tx| {
-                s.answer_stack_step(-1, tx);
-            }))
-            .child(
-                text(format!("{at} of {all}"))
-                    .key("answer-stack-at")
-                    .font(medium(13.).lh(20.))
-                    .color(rgb(ink()))
-                    // The buttons beside it stay in place from one pane to the next.
-                    .min_w(40.)
-                    .align(Align::Center),
-            )
-            .child(action("answer-stack-skip", "Skip", &skip, |s, tx| {
-                s.answer_stack_step(1, tx);
-            }))
+    let many = all > 1;
+    let back = many.then(|| {
+        look::icon_action("answer-stack-back", &look::BACK, "Back", &back, |s, tx| {
+            s.answer_stack_step(-1, tx);
+        })
+    });
+    let count = many.then(|| {
+        text(format!("{at} of {all}"))
+            .key("answer-stack-at")
+            .font(look::body())
+            .font_features([look::TABULAR])
+            .color(rgb(look::tone(0.94)))
+    });
+    let skip = many.then(|| {
+        look::action("answer-stack-skip", "Skip", &skip, 0.94, |s, tx| {
+            s.answer_stack_step(1, tx);
+        })
+    });
+    // Without a bar the way back from a page is here.
+    let page = s.page_action().filter(|_| !s.question_card.is_open());
+    let page = page.map(|label| {
+        let caps = question_card::page_caps();
+        look::action("answer-stack-page", label, caps, 0.75, |s, tx| {
+            s.switch_page(tx);
+        })
+    });
+    let tab = look::icon_action(
+        "answer-stack-tab",
+        &look::OPEN,
+        "Open tab",
+        open,
+        |s, tx| {
+            s.promote_overlay(tx);
+        },
+    );
+    let close = look::action("answer-stack-close", "Close", close, 0.94, |s, tx| {
+        s.close_overlay(tx);
     });
     row()
         .key("answer-stack-header")
         .w_full()
-        .h(HEADER)
-        .px(EDGE)
-        .gap(28.)
+        .h(frame.header)
+        .px(frame.side())
+        .gap(24.)
         .center_y()
-        .child(left)
-        .children(moves)
+        .child(
+            row()
+                .gap(12.)
+                .center_y()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .child(mark)
+                .child(names),
+        )
+        .child(
+            row()
+                .gap(4.)
+                .center_y()
+                .children(page::comments(s))
+                .child(tab),
+        )
+        .children(many.then(|| row().gap(4.).center_y().children(back).children(count)))
         .child(
             row()
                 .gap(16.)
                 .center_y()
-                .children(page::comments(s))
-                .children(no_bar.then(|| s.page_action()).flatten().map(|label| {
-                    let caps = question_card::page_caps();
-                    action("answer-stack-page", label, caps, |s, tx| {
-                        s.switch_page(tx);
-                    })
-                }))
-                .child(action("answer-stack-tab", "Open tab", open, |s, tx| {
-                    s.promote_overlay(tx);
-                }))
-                .child(action("answer-stack-close", "Close", &close, |s, tx| {
-                    s.close_overlay(tx);
-                })),
+                .children(page)
+                .children(skip)
+                .child(close),
         )
 }

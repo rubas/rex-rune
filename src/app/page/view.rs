@@ -2,9 +2,8 @@
 //! in a terminal opened it.
 use super::{COMMENT, Open, Picked, key};
 use crate::app::{
-    keycaps::keycap,
-    overlay::round_view::{EDGE, HEADER, RADIUS, room},
-    question_card::{FIELD, action},
+    overlay::look::{self, Frame, RADIUS},
+    question_card::FIELD,
     theme::*,
     workspace::Workspace,
 };
@@ -23,7 +22,8 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
     }
     let page = content(s)?;
     let name = s.page.open.as_ref()?.of.name();
-    let [width, height] = room(viewport);
+    let frame = Frame::of(viewport);
+    let [width, height] = frame.size;
     let scrim = el()
         .key("page-scrim")
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -33,19 +33,19 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
         .on_wheel(|_: &mut Workspace, _, _| true);
     let title = text(name.to_owned())
         .key("page-name")
-        .font(strong(15.).lh(20.))
+        .font(look::title())
         .color(rgb(ink()))
         .truncate()
         .grow(1.)
         .shrink()
         .min_w(0.);
-    let close = action("page-close", "Close", "Esc", |s, tx| s.close_page(tx));
+    let close = look::action("page-close", "Close", "Esc", 0.94, |s, tx| s.close_page(tx));
     let header = row()
         .key("page-header")
         .w_full()
-        .h(HEADER)
-        .px(EDGE)
-        .gap(28.)
+        .h(frame.header)
+        .px(frame.side())
+        .gap(24.)
         .center_y()
         .child(title)
         .child(close);
@@ -54,7 +54,7 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
         .role("dialog")
         .label(name.to_owned())
         .size(width, height)
-        .fill(rgb(popover()))
+        .fill(rgb(look::surface()))
         .radius(RADIUS)
         .continuous_corners()
         .box_shadow(shadow(0., 18., 60., drop_shadow(0.56)))
@@ -72,6 +72,7 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
         el().key("page-overlay")
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .center()
+            .transition(no_presence())
             .child(scrim)
             .child(frame),
     )
@@ -191,8 +192,8 @@ fn comment(s: &Workspace, picked: &Picked, place: [f32; 2]) -> [El; 2] {
     ];
     let mut kit = palette().kit().clone();
     kit.metrics.text_area = Some(TextAreaMetrics {
-        style: ui(14.).lh(20.),
-        padding: 16.,
+        style: look::body(),
+        padding: 14.,
     });
     let field = TextArea::new(&s.page.comment)
         .plain()
@@ -217,17 +218,32 @@ fn comment(s: &Workspace, picked: &Picked, place: [f32; 2]) -> [El; 2] {
     [ring, note]
 }
 
-/// How many comments wait for the answer, and the key that writes one.
+/// The key that writes a comment on what is under the pointer, and how many wait for the answer.
 pub(in crate::app) fn comments(s: &Workspace) -> Option<El> {
     if !s.page_asks() {
         return None;
     }
-    let waiting = match s.comments_waiting() {
+    let waiting = s.comments_waiting();
+    let help = match waiting {
         0 => "Comment".to_owned(),
         1 => "1 comment".to_owned(),
         n => format!("{n} comments"),
     };
-    let words = text(waiting).font(medium(13.)).color(rgb(keycap_ink()));
-    let hint = row().key("page-comments").gap(8.).center_y();
-    Some(hint.child(words).child(keycap("C", false)))
+    let count = text(waiting.to_string())
+        .font(look::body())
+        .font_features([look::TABULAR])
+        .color(rgb(look::tone(0.94)));
+    let mark = row()
+        .key("page-comments")
+        .role("img")
+        .label(help.clone())
+        .h(36.)
+        .px(8.)
+        .gap(6.)
+        .center_y()
+        .help(format!("{help} · C"))
+        .transition(no_presence())
+        .child(rune::icon(&look::COMMENT, 20.).color(rgb(look::tone(0.70))))
+        .children((waiting > 0).then_some(count));
+    Some(mark)
 }

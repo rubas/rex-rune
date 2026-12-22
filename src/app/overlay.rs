@@ -3,8 +3,9 @@
 //! State lives on `Workspace.overlay`, separate from `Workspace.panel`, so live PTY key
 //! forwarding, IME composition, and bare `Escape` keep flowing to the overlay terminal
 //! without touching workspace slots or `HostModel::selected`.
+pub(super) mod look;
 mod round;
-pub(super) mod round_view;
+mod round_view;
 
 use super::{
     machine_icons,
@@ -27,8 +28,7 @@ use rex_rune::{
 use rexrs::api::session;
 use round::Round;
 use rune::{
-    Align, Color, Cursor, El, Phase, PointerButton, PointerEvent, Tx, WheelEvent, col, el, row,
-    text,
+    Color, Cursor, El, Phase, PointerButton, PointerEvent, Tx, WheelEvent, col, el, row, text,
 };
 use std::time::Instant;
 
@@ -412,6 +412,8 @@ pub(crate) fn view(s: &Workspace, viewport: [f32; 2], px: f32) -> Option<El> {
         el().key("terminal-overlay")
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .center()
+            // He pressed a key to see it, so it is all there at once.
+            .transition(no_presence())
             .child(scrim)
             .child(content),
     )
@@ -705,17 +707,15 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
     let colors = s.term_colors();
     let fill = t.body(&colors);
     let answering = s.is_answer_stack_open();
-    let (pad_x, pad_y) = if answering {
-        round_view::PADDING
+    let (m, [pad_x, above, below]) = if answering {
+        let (m, width) = round_view::terminal_column(s, t, card_width);
+        let [above, below] = round_view::PADDING;
+        (m, [(card_width - width) / 2., above, below])
     } else {
-        s.settings.padding()
+        let (x, y) = s.settings.padding();
+        (s.metrics(), [x, y, y])
     };
     let room = (card_width - 2. * pad_x).max(0.);
-    let m = if answering {
-        round_view::fitted(s, t, room)
-    } else {
-        s.metrics()
-    };
     let m = term::Metrics { px, ..m };
     let typing = s.window_focused && (!answering || s.types_in_answer_stack());
     let look = GridLook {
@@ -981,7 +981,8 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
         .grow(1.)
         .min_h(0.)
         .px(pad_x)
-        .py(pad_y)
+        .pt(above)
+        .pb(below)
         .fill(rgb(fill))
         .instant_changes()
         .motion(STILL)

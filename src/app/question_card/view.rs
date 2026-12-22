@@ -7,7 +7,7 @@ use super::{
 use crate::app::{
     activity::{agent_name, naming_block, tab_name},
     activity_sidebar::pane_key,
-    keycaps::keycap,
+    overlay::look::{self, action},
     sidebar,
     theme::*,
     toolbar_reveal,
@@ -32,15 +32,18 @@ const RADIUS: f32 = 14.;
 const GAP: f32 = 12.;
 /// Between two choices side by side in the bar.
 const PAIR_GAP: f32 = 8.;
-/// Below a page this wide, the reply stands beside the question and the choices share one line.
-const LOW: f32 = 1100.;
+/// Beside a question that has a page: room for both of the terminal's actions, so the question
+/// wraps the same in either view.
+const ACTIONS: f32 = 368.;
 /// Between the card and the window's edges.
 const MARGIN: f32 = 8.;
 /// The side of the square that, turned and half under the card, points at the row.
 const TIP: f32 = 14.;
 const PICTURE: f32 = 226.;
-/// A choice's label line.
-const LABEL: f32 = 40.;
+/// A choice of one line.
+const LABEL: f32 = 48.;
+/// Around a choice's number and words, and between them.
+const INSET: f32 = 12.;
 /// The card without its pictures: a line of question, of reason and of labels, and the reply.
 const AROUND_PICTURES: f32 = 200.;
 
@@ -303,17 +306,18 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
         "question-terminal",
         "Open terminal",
         terminal_caps(),
+        0.75,
         |s, tx| {
             s.open_terminal_of_question(tx);
         },
     );
     let page = s.page_action().map(|label| {
         let caps = page_caps();
-        action("question-page", label, caps, |s, tx| {
+        action("question-page", label, caps, 0.75, |s, tx| {
             s.open_answer_stack(tx)
         })
     });
-    let beside = row().gap(16.).children(page).child(open);
+    let beside = row().gap(16.).center_y().children(page).child(open);
     let mut frame = col()
         // Keyed by pane: another question's card is another card, which reports its own place.
         .key(format!("question-card:{}", place.block))
@@ -329,15 +333,24 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
         .motion(STILL)
         .transition(no_presence())
         .child(asked)
-        .child(reply(card, &status, beside).mx(PADDING).mt(14.));
+        .child(
+            row()
+                .key("question-reply-row")
+                .gap(16.)
+                .center_y()
+                .mx(PADDING)
+                .mt(12.)
+                .child(reply(card, &status))
+                .child(beside),
+        );
     if let Some(line) = says(s, place.host, &status) {
         frame = frame.child(line.mx(PADDING).mt(10.));
     }
     frame.pb(PADDING)
 }
 
-/// Below the terminal or the page in Answer Stack: what its pane asks, with the answers side by
-/// side. None while only the terminal can answer.
+/// Below the terminal or the page in Answer Stack: the question, the reason, the answers side by
+/// side and the reply, all as wide as each other. None while only the terminal can answer.
 pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> {
     let card = s.question_card.flow.card()?;
     let flow::Asked { place, question } = &card.asked;
@@ -347,26 +360,38 @@ pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> 
     } else {
         "Type in terminal"
     };
-    let switch = action("question-terminal", label, terminal_caps(), |s, tx| {
-        s.switch_answer_stack_typing(tx);
-    });
+    let switch = action(
+        "question-terminal",
+        label,
+        terminal_caps(),
+        0.75,
+        |s, tx| {
+            s.switch_answer_stack_typing(tx);
+        },
+    );
     let page = s.page_action().map(|label| {
-        action("question-page", label, page_caps(), |s, tx| {
+        action("question-page", label, page_caps(), 0.75, |s, tx| {
             s.switch_page(tx);
         })
     });
     let paged = s.page.is_shown();
-    let low = paged && width >= LOW;
-    let beside = row().gap(16.).children(page);
-    let beside = beside.children((!paged).then_some(switch));
-    let reply = reply(card, &status, beside);
-    let (head, below) = if low {
-        let half = (width - PAIR_GAP) / 2.;
-        let words = words(question).w(half - 28.);
-        let head = row().w_full().justify_between().center_y();
-        (head.child(words).child(reply.w(half)), None)
+    let wide = width >= look::NARROW;
+    let reserved = if page.is_some() && wide { ACTIONS } else { 0. };
+    let actions = row()
+        .gap(16.)
+        .justify_end()
+        .min_w(reserved)
+        .children((!paged).then_some(switch))
+        .children(page);
+    let head = row()
+        .w_full()
+        .gap(24.)
+        .items_baseline()
+        .child(asks(question).grow(1.).shrink().min_w(0.));
+    let (head, below) = if wide {
+        (head.child(actions), None)
     } else {
-        (words(question), Some(reply.mt(14.)))
+        (head, Some(actions))
     };
     let mut asked = col()
         .key(ASKED)
@@ -376,14 +401,19 @@ pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> 
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(head);
+        .child(head)
+        .children(why(question).map(|why| why.mt(4.)));
     // Beside a page the pictures of the choices would only take its room.
     if !paged && question.choices.iter().any(|c| c.picture.is_some()) {
         asked = asked.child(choices(s, card, width, height).mt(16.));
     } else if !question.choices.is_empty() {
-        let columns = if low { 4 } else { 2 };
-        asked = asked.child(lines(s, question, width, columns).mt(16.));
+        asked = asked.child(lines(s, question, width).mt(16.));
     }
+    let before_reply = if question.choices.is_empty() {
+        16.
+    } else {
+        12.
+    };
     let bar = col()
         .key(format!("question-bar:{}", place.block))
         .role("group")
@@ -393,27 +423,37 @@ pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> 
         .motion(STILL)
         .transition(no_presence())
         .child(asked)
-        .children(below)
+        .child(row().w_full().mt(before_reply).child(reply(card, &status)))
+        .children(below.map(|actions| actions.w_full().mt(12.)))
         .children(says(s, place.host, &status).map(|line| line.mt(10.)));
     Some(bar)
 }
 
-fn words(question: &Question) -> El {
-    let asks = text(question.text.clone())
+fn asks(question: &Question) -> El {
+    text(question.text.clone())
         .key("question-text")
-        .font(strong(18.).lh(24.))
+        .font(look::headline())
         .color(rgb(ink()))
         .wrap()
-        .max_lines(6);
-    let why = question.why.as_ref().map(|why| {
-        text(why.clone())
-            .key("question-why")
-            .font(ui(13.5).lh(20.))
-            .color(rgb(keycap_ink()))
-            .wrap()
-            .max_lines(8)
-    });
-    col().gap(4.).w_full().child(asks).children(why)
+        .max_lines(6)
+}
+
+fn why(question: &Question) -> Option<El> {
+    let why = text(question.why.clone()?)
+        .key("question-why")
+        .font(look::body())
+        .color(rgb(look::tone(0.80)))
+        .wrap()
+        .max_lines(8);
+    Some(why)
+}
+
+fn words(question: &Question) -> El {
+    col()
+        .gap(4.)
+        .w_full()
+        .child(asks(question))
+        .children(why(question))
 }
 
 /// What the person must know about their answer, or about the page behind the question.
@@ -439,27 +479,59 @@ fn says(s: &Workspace, host: HostId, status: &Option<Status>) -> Option<El> {
     Some(line)
 }
 
-/// So many choices to a line, as wide as each other.
-fn lines(s: &Workspace, question: &Question, width: f32, columns: usize) -> El {
+/// How many choices share a line: as many as fit with their words on one line, and never one alone
+/// on the last.
+fn columns(choices: &[Choice], width: f32) -> usize {
+    let all = choices.len();
+    let widest = match width {
+        w if w >= 1100. => 4,
+        w if w >= look::NARROW => 3,
+        _ => 2,
+    };
+    let best = match all {
+        ..=4 => all,
+        5 | 6 | 9.. => 3,
+        _ => 4,
+    };
+    let fits = |columns: usize| {
+        let room = share(width, columns) - 3. * INSET - look::NUMBER;
+        let one_line = |c: &Choice| look::fits(&c.label, look::title(), room);
+        choices.iter().all(one_line)
+    };
+    (3..=best.min(widest))
+        .rev()
+        .find(|columns| all % columns != 1 && fits(*columns))
+        .unwrap_or(all.min(2))
+}
+
+/// The width of each of so many beside each other.
+fn share(width: f32, columns: usize) -> f32 {
+    let gaps = PAIR_GAP * (columns - 1) as f32;
+    ((width - gaps) / columns as f32).max(1.)
+}
+
+/// The choices, as wide as each other.
+fn lines(s: &Workspace, question: &Question, width: f32) -> El {
     // The digits are the terminal's or the page's while that has the keyboard, and count a
     // moment after the question came.
     let live = s.question_card.flow.answerable();
     let away = s.types_in_answer_stack() || s.page.has_keyboard();
     let counts = live && !away && !s.answer_stack_is_new();
-    let gaps = PAIR_GAP * (columns - 1) as f32;
-    let each = ((width - gaps) / columns as f32).max(1.);
+    let columns = columns(&question.choices, width);
+    let each = share(width, columns);
     let lines = question.choices.chunks(columns).enumerate();
     let lines = lines.map(|(line, choices)| {
         let choices = choices.iter().enumerate();
         row().w_full().gap(PAIR_GAP).children(
-            choices.map(|(i, choice)| option(line * columns + i, choice, None, live).w(each)),
+            choices
+                .map(|(i, choice)| option(line * columns + i, choice, None, live, counts).w(each)),
         )
     });
     col()
         .key("question-choices")
         .gap(PAIR_GAP)
         .w_full()
-        .opacity(if counts { 1. } else { 0.5 })
+        .opacity(if live { 1. } else { 0.5 })
         .children(lines)
 }
 
@@ -525,7 +597,7 @@ fn choices(s: &Workspace, card: &Card, width: f32, height: f32) -> El {
     let mut at = 0;
     while at < question.choices.len() {
         if shots[at].is_none() {
-            list = list.child(option(at, &question.choices[at], None, live).w_full());
+            list = list.child(option(at, &question.choices[at], None, live, live).w_full());
             at += 1;
             continue;
         }
@@ -548,6 +620,7 @@ fn choices(s: &Workspace, card: &Card, width: f32, height: f32) -> El {
                 &question.choices[i],
                 shots[i].map(|shot| (shot, [half, tall])),
                 live,
+                live,
             )
             .w(half)
         })));
@@ -562,35 +635,32 @@ fn placed(pixels: &Pixels, width: f32) -> [f32; 2] {
     [w as f32 * scale, h as f32 * scale]
 }
 
-fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: bool) -> El {
+fn option(
+    at: usize,
+    choice: &Choice,
+    shot: Option<(&Shot, [f32; 2])>,
+    live: bool,
+    counts: bool,
+) -> El {
     let n = at + 1;
-    let number = el()
-        .size(20., 20.)
-        .center()
-        .radius(5.)
-        .continuous_corners()
-        .fill(rgb(ink()))
-        .child(
-            text(n.to_string())
-                .font(medium(12.).lh(20.))
-                .color(rgb(popover())),
-        );
     let label = row()
         .w_full()
         .min_h(LABEL)
-        .px(12.)
-        .py(10.)
-        .gap(10.)
-        .child(number)
+        .px(INSET)
+        .py(INSET)
+        .gap(INSET)
+        .child(look::number(n, counts))
         .child(
             text(choice.label.clone())
                 .key(format!("question-label:{n}"))
-                .font(medium(14.).lh(20.))
+                .font(look::title())
                 .color(rgb(ink()))
                 .wrap()
                 .grow(1.)
                 .shrink()
-                .min_w(0.),
+                .min_w(0.)
+                // The number stands beside the first line.
+                .mt((look::NUMBER - look::LINE) / 2.),
         );
     let mut option = col()
         .key(format!("question-choice:{n}"))
@@ -598,14 +668,14 @@ fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: boo
         .label(format!("{n}. {}", choice.label))
         .radius(10.)
         .continuous_corners()
-        .fill(tint(0.06))
+        .fill(look::raised(0.))
         .preserve_focus_on_press(true)
         .tab_index(-1);
     if live {
         option = option
             .cursor(Cursor::Pointer)
-            .hover_fill(tint(0.13))
-            .press_fill(tint(0.17))
+            .hover_fill(look::raised(0.05))
+            .press_fill(look::raised(0.09))
             .on_press(move |s: &mut Workspace, tx: &mut Tx| s.choose_answer(n, tx));
     }
     if let Some((shot, [w, h])) = shot {
@@ -624,34 +694,6 @@ fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: boo
     option.child(label)
 }
 
-/// The label of what a press or its key does, without a box.
-pub(in crate::app) fn action(
-    key: &'static str,
-    label: &'static str,
-    caps: &str,
-    press: impl Fn(&mut Workspace, &mut Tx) + 'static,
-) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .h(36.)
-        .gap(8.)
-        .center_y()
-        .cursor(Cursor::Pointer)
-        .preserve_focus_on_press(true)
-        .tab_index(-1)
-        .hover_group_pointer()
-        .on_press(press)
-        .child(
-            text(label)
-                .font(medium(13.))
-                .color(rgb(keycap_ink()))
-                .group_color(rgb(ink())),
-        )
-        .child(keycap(caps, false))
-}
-
 fn terminal_caps() -> &'static str {
     if command_key() { "⌘ ↵" } else { "Ctrl ↵" }
 }
@@ -660,19 +702,12 @@ pub(in crate::app) fn page_caps() -> &'static str {
     if command_key() { "⌘ R" } else { "Ctrl R" }
 }
 
-/// The reply field with `beside` at its end.
-fn reply(card: &Card, status: &Option<Status>, beside: El) -> El {
-    let p = palette();
-    // Always darker than the card, so the field reads as a well. A light theme's ground isn't.
-    let well = if p.dark && p.ground != p.popover {
-        p.ground
-    } else {
-        p.card_inset
-    };
-    let mut kit = p.kit().clone();
+/// The reply field.
+fn reply(card: &Card, status: &Option<Status>) -> El {
+    let mut kit = palette().kit().clone();
     kit.metrics.text_area = Some(TextAreaMetrics {
-        style: ui(14.).lh(20.),
-        padding: 8.,
+        style: look::body(),
+        padding: 11.,
     });
     // It grows with a pasted text or Shift+Enter, and the whole of it goes as one answer.
     let field = TextArea::new(&card.reply)
@@ -697,19 +732,13 @@ fn reply(card: &Card, status: &Option<Status>, beside: El) -> El {
         .build(&kit)
         .key(FIELD);
     row()
-        .key("question-reply-row")
-        .gap(16.)
-        .child(
-            row()
-                .key("question-reply-well")
-                .grow(1.)
-                .min_w(0.)
-                // The field's own inset is 8: its text lines up with the numbers above.
-                .px(4.)
-                .radius(9.)
-                .continuous_corners()
-                .fill(rgb(well))
-                .child(field.w_full()),
-        )
-        .child(beside)
+        .key("question-reply-well")
+        .grow(1.)
+        .min_w(0.)
+        // The field has 11 of its own.
+        .px(INSET - 11.)
+        .radius(10.)
+        .continuous_corners()
+        .fill(rgb(look::well()))
+        .child(field.w_full())
 }
