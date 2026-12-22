@@ -29,7 +29,11 @@ use rex_rune::{
     settings::PageComment,
 };
 use rune::{Key, KeyEvent, Mods, Tx};
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError, Weak},
+    time::Instant,
+};
 
 pub(super) use gallery::content as pictures;
 pub(super) use view::{bar, page_caps, pane_fill, row_fill, session_fill, view};
@@ -43,7 +47,8 @@ type PictureKey = (HostId, String, Option<String>, String);
 const PICTURES: usize = 128 << 20;
 
 enum Shot {
-    Loading,
+    /// The read of it counts for as long as this one is here.
+    Loading(Arc<()>),
     Ready(Decoded),
     /// Not there, not a picture, or too large: its choice shows its words alone.
     Missing,
@@ -53,8 +58,12 @@ impl Shot {
     fn bytes(&self) -> usize {
         match self {
             Self::Ready(picture) => picture.bytes(),
-            Self::Loading | Self::Missing => 0,
+            Self::Loading(_) | Self::Missing => 0,
         }
+    }
+
+    fn waits_for(&self, read: &Weak<()>) -> bool {
+        matches!(self, Self::Loading(wanted) if Arc::downgrade(wanted).ptr_eq(read))
     }
 }
 
@@ -324,9 +333,16 @@ impl Workspace {
 
     fn question_shown(&mut self, tx: &mut Tx) {
         self.question_card.reveal = !self.is_answer_stack_open();
-        self.question_card.gallery = Gallery::All;
+        // What couldn't be read when it loaded ahead may be there by now.
+        let pictures = &mut self.question_card.pictures;
+        pictures.retain(|_, shot| !matches!(shot, Shot::Missing));
         self.read_pictures(self.question_card.asked().cloned());
         self.page_follows_question();
+        // A program that changes its question doesn't take the terminal he types in from him.
+        if self.types_in_answer_stack() {
+            return self.put_pictures_aside();
+        }
+        self.question_card.gallery = Gallery::All;
         if !self.page.is_shown() {
             self.enter_bar(tx);
         }
@@ -424,13 +440,13 @@ impl Workspace {
             .chain(next)
             .cloned()
             .collect();
-        let of = |asked: &Asked, key: &PictureKey| pictures_of(asked).any(|of| of == *key);
-        let stack = self.is_answer_stack_open();
-        let pictures = &mut self.question_card.pictures;
+        let pictures = &self.question_card.pictures;
         let bytes: usize = pictures.values().map(Shot::bytes).sum();
-        pictures.retain(|key, _| {
-            let stays = || world.open.iter().any(|asked| of(asked, key));
-            near.iter().any(|asked| of(asked, key)) || stack && bytes <= PICTURES && stays()
+        let others = self.is_answer_stack_open() && bytes <= PICTURES;
+        self.question_card.pictures.retain(|key, shot| {
+            let others = others && !matches!(shot, Shot::Loading(_));
+            near.iter().any(|asked| names(asked, key))
+                || others && world.open.iter().any(|asked| names(asked, key))
         });
         self.read_pictures(near);
     }
@@ -441,22 +457,38 @@ impl Workspace {
                 if self.question_card.pictures.contains_key(&key) {
                     continue;
                 }
+                let wanted = Arc::new(());
+                let read = Arc::downgrade(&wanted);
+                let this = read.clone();
                 self.question_card
                     .pictures
-                    .insert(key.clone(), Shot::Loading);
+                    .insert(key.clone(), Shot::Loading(wanted));
                 self.read_file(
                     (key.0, asked.place.session.clone(), key.1.clone()),
                     key.3.clone(),
-                    |bytes| picture::decode(&bytes),
+                    move |bytes| {
+                        // One at a time, so large ones don't all take their memory at once.
+                        static TURN: Mutex<()> = Mutex::new(());
+                        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+                        let wanted = read.strong_count() > 0;
+                        wanted.then(|| picture::decode(&bytes)).flatten()
+                    },
                     move |s, shot| {
-                        // One that he doesn't come back to is gone meanwhile.
-                        if let Some(slot) = s.question_card.pictures.get_mut(&key) {
+                        // One that he didn't come back to is gone, or is read again.
+                        let slot = s.question_card.pictures.get_mut(&key);
+                        if let Some(slot) = slot.filter(|slot| slot.waits_for(&this)) {
                             *slot = shot.flatten().into();
                         }
                     },
                 );
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn pictures_loaded(&self) -> usize {
+        let shots = self.question_card.pictures.values();
+        shots.filter(|shot| matches!(shot, Shot::Ready(_))).count()
     }
 
     /// Reads a file that a pane names on its host, and hands `then` what `decode` makes of
@@ -588,6 +620,15 @@ fn pictures_of(asked: &Asked) -> impl Iterator<Item = PictureKey> {
     })
 }
 
+fn names(asked: &Asked, (host, block, stamp, path): &PictureKey) -> bool {
+    let (place, question) = (&asked.place, &asked.question);
+    (place.host, &place.block, &question.stamp) == (*host, block, stamp)
+        && question
+            .choices
+            .iter()
+            .any(|c| c.picture.as_ref() == Some(path))
+}
+
 fn unsent(send: &Send, sent: &Sent) -> String {
     let question = &send.asked.question.text;
     match sent {
@@ -632,7 +673,8 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     match &ev.key {
-        Key::Command('r') if primary && s.view_action().is_some() => {
+        // In Answer Stack it is [`Workspace::switch_view`].
+        Key::Command('r') if primary && !s.is_answer_stack_open() && s.view_action().is_some() => {
             super::input::consume_key(s, ev, tx);
             s.open_answer_stack(tx);
             return true;
