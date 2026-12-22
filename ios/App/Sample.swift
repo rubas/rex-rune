@@ -18,7 +18,7 @@ extension Workspace {
             [Run(text: text, fg: text.hasPrefix("✓") ? 0x5eead4 : 0xffffff,
                  bg: 0x282c34, bold: text.hasPrefix("$"))]
         },
-        bg: 0x282c34
+        bg: 0x282c34, voice: 1
     )
 
     func loadSample() {

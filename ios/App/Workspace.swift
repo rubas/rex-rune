@@ -299,6 +299,22 @@ final class Workspace {
         link.send(Request(op: .scroll, target: target, older: older))
     }
 
+    func sendVoice(_ audio: Data, to item: Terminal, target: Target, agent: UInt64) {
+        guard let server = item.server, let link = links[server], pending[server] == nil,
+              selected?.id == item.id, frame?.target == target, target.id == item.block,
+              frame?.voice == agent else {
+            error = "The terminal changed. We couldn't send your recording."
+            return
+        }
+        let request = Request(op: .voice, target: target, audio: audio, agent: agent)
+        guard let line = request.line else {
+            error = "This recording is too large to send."
+            return
+        }
+        pending[server] = request
+        link.sendLine(line)
+    }
+
     func send(_ item: Terminal, key: TerminalKey? = nil) {
         guard let server = item.server, let link = links[server], let target = frame?.target,
               selected?.id == item.id, target.id == item.block, pending[server] == nil else { return }

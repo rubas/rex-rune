@@ -4,11 +4,27 @@ struct TerminalView: View {
     @Bindable var workspace: Workspace
     let item: Terminal
     let showingTasks: Bool
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.verticalSizeClass) private var height
     @FocusState private var replying: Bool
+    @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 23
+    @State private var replyTop: CGFloat = .infinity
+    @State private var recordingAgent: UInt64?
+    private var recording: Bool { recordingAgent != nil }
 
     private var background: UInt32 { workspace.frame?.bg ?? 0x181a21 }
 
     var body: some View {
+        GeometryReader { bounds in
+            let outer = width == .compact && height == .regular && bounds.safeAreaInsets.trailing > 0
+            // Keep the first toolbar slot clear even with larger text and a tall keyboard.
+            let available = bounds.frame(in: .global).maxY - 292 - 28
+            let lines = outer ? min(6, max(1, Int(available / lineHeight))) : 6
+            terminal(outer: outer, lines: lines)
+        }
+    }
+
+    private func terminal(outer: Bool, lines: Int) -> some View {
         VStack(spacing: 0) {
             if let frame = workspace.frame {
                 Screen(snapshot: frame)
@@ -25,7 +41,9 @@ struct TerminalView: View {
                 ProgressView("Opening terminal")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            composer
+            composer(lines: lines)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { replyTop = $0 }
+                .ignoresSafeArea(.container, edges: outer ? .trailing : [])
         }
         .background(Color(rgb: background).ignoresSafeArea())
         .preferredColorScheme(Self.scheme(for: background))
@@ -37,22 +55,54 @@ struct TerminalView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu("Terminal keys", systemImage: "keyboard") {
-                    ForEach(TerminalKey.allCases, id: \.self) { key in
-                        Button(key.label) { workspace.send(item, key: key) }
+                // Duo's native toolbar can extend over a full-width reply. Leave room for
+                // the glass around its last button as the keyboard and longer drafts move up.
+                if outer {
+                    if replyTop >= 554 {
+                        navigationKeys
+                    } else if replyTop >= 344 {
+                        terminalKey(.enter)
                     }
-                    .disabled(workspace.isSample)
-                }
-                .disabled(workspace.frame == nil || busy)
-                Button("Page up", systemImage: "arrow.up.to.line") { workspace.scroll(item, older: true) }
-                    .disabled(workspace.frame == nil)
-                Button("Page down", systemImage: "arrow.down.to.line") { workspace.scroll(item, older: false) }
-                    .disabled(workspace.frame == nil)
-                Menu("Task actions", systemImage: "ellipsis") {
-                    TaskActions(workspace: workspace, item: item)
+                    Menu("Terminal controls", systemImage: "ellipsis") {
+                        if replyTop < 554 {
+                            navigationKeys
+                            Divider()
+                        }
+                        paging
+                        Divider()
+                        TaskActions(workspace: workspace, item: item)
+                    }
+                } else {
+                    Menu("Terminal keys", systemImage: "keyboard") {
+                        ForEach(TerminalKey.allCases, id: \.self) { key in
+                            terminalKey(key)
+                        }
+                    }
+                    paging
+                    Menu("Task actions", systemImage: "ellipsis") {
+                        TaskActions(workspace: workspace, item: item)
+                    }
                 }
             }
         }
+    }
+
+    private var navigationKeys: some View {
+        ForEach(TerminalKey.navigation, id: \.self) { key in
+            terminalKey(key)
+        }
+    }
+
+    private func terminalKey(_ key: TerminalKey) -> some View {
+        Button(key.label, systemImage: key.symbol) { workspace.send(item, key: key) }
+            .disabled(workspace.frame == nil || busy || recording)
+    }
+
+    @ViewBuilder private var paging: some View {
+        Button("Page up", systemImage: "arrow.up.to.line") { workspace.scroll(item, older: true) }
+            .disabled(workspace.frame == nil)
+        Button("Page down", systemImage: "arrow.down.to.line") { workspace.scroll(item, older: false) }
+            .disabled(workspace.frame == nil)
     }
 
     // The host owns the grid colours. Match system chrome to the background by
@@ -70,25 +120,32 @@ struct TerminalView: View {
         item.server.map { workspace.pending[$0] != nil } ?? false
     }
 
-    private var composer: some View {
+    private func composer(lines: Int) -> some View {
         let text = Binding(get: { workspace.drafts[item.id] ?? "" },
                            set: { workspace.drafts[item.id] = $0 })
         return HStack(alignment: .bottom, spacing: 8) {
-            TextField("Reply", text: text, prompt: Text("Reply").foregroundStyle(Color.primary.opacity(0.7)),
-                      axis: .vertical)
-                .lineLimit(1...6)
-                .focused($replying)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .frame(minHeight: 44)
-                .background(.primary.opacity(0.1), in: .rect(cornerRadius: 22))
-                .id(item.id)
-            Button("Send", systemImage: "arrow.up.circle.fill") { workspace.send(item) }
-                .labelStyle(.iconOnly).font(.title)
-                .frame(minWidth: 44, minHeight: 44)
-                .disabled(workspace.isSample || workspace.frame == nil || text.wrappedValue.isEmpty || busy)
+            if !recording {
+                TextField("Reply", text: text, prompt: Text("Reply").foregroundStyle(Color.primary.opacity(0.7)),
+                          axis: .vertical)
+                    .lineLimit(1...lines)
+                    .focused($replying)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background(.primary.opacity(0.1), in: .rect(cornerRadius: 22))
+                    .id(item.id)
+            }
+            if recording || (workspace.frame?.voice != nil && text.wrappedValue.isEmpty && !busy) {
+                VoiceNote(workspace: workspace, item: item, recordingAgent: $recordingAgent)
+                    .id(item.id)
+            } else {
+                Button("Send", systemImage: "arrow.up.circle.fill") { workspace.send(item) }
+                    .labelStyle(.iconOnly).font(.title)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .disabled(workspace.isSample || workspace.frame == nil || text.wrappedValue.isEmpty || busy)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -96,18 +153,31 @@ struct TerminalView: View {
 }
 
 nonisolated enum TerminalKey: String, CaseIterable, Encodable {
-    case enter, escape, tab, backspace
-    case up = "arrow_up", down = "arrow_down", left = "arrow_left", right = "arrow_right"
-    case interrupt = "ctrl+c"
+    case left = "arrow_left", up = "arrow_up", down = "arrow_down", right = "arrow_right", enter
+
+    case escape, tab, backspace, interrupt = "ctrl+c"
+
+    static let navigation: [Self] = [.left, .up, .down, .right, .enter]
 
     var label: String {
         switch self {
-        case .up: "↑ Up"
-        case .down: "↓ Down"
-        case .left: "← Left"
-        case .right: "→ Right"
+        case .left: "Left"
+        case .up: "Up"
+        case .down: "Down"
+        case .right: "Right"
         case .interrupt: "Ctrl+C"
         default: rawValue.capitalized
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .enter: "return"
+        case .escape: "escape"
+        case .tab: "arrow.right.to.line"
+        case .backspace: "delete.left"
+        case .interrupt: "stop"
+        default: "arrow." + label.lowercased()
         }
     }
 }
