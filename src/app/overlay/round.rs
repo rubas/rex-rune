@@ -244,6 +244,7 @@ impl Workspace {
         round.typing = !round.typing;
         if round.typing {
             self.put_page_aside();
+            self.put_pictures_aside();
             self.leave_bar(tx);
         } else {
             self.enter_bar(tx);

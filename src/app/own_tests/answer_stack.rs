@@ -1,12 +1,14 @@
 //! Answer Stack in the window: one shortcut goes through every pane that waits, on every host,
 //! and what is pressed for one never reaches the next. The round itself is
 //! `overlay/round_tests.rs`.
-use super::question_card_tests::{answers, asking, asks, record, settle, split, wake, write};
+use super::question_card_tests::{
+    answers, asking, asks, one_asks, record, settle, split, wake, write,
+};
 use super::*;
 use rex_rune::connection::{
     Command, Connection, TerminalSender,
     activity::{BlockedKind, ProgramState, StatusRecord},
-    questions::{Refused, Sent},
+    questions::{Refused, Request, Sent},
 };
 use std::time::Duration;
 
@@ -394,4 +396,176 @@ fn quick_preview_takes_the_place_of_answer_stack_and_its_question() {
     look(&mut rt);
     digit(&mut rt, 1);
     assert!(answers(&hosts[1]).is_empty());
+}
+
+/// The pane asks with a picture of this size for each choice.
+fn pictured(ws: &mut Workspace, host: usize, block: &str, text: &str, sizes: &[(u32, u32)]) {
+    asks(
+        ws,
+        host,
+        block,
+        text,
+        &["One", "Two", "Three", "Four"][..sizes.len()],
+    );
+    let records = ws.hosts[host].model.activity.get_mut(block).unwrap();
+    for (i, (w, h)) in sizes.iter().enumerate() {
+        let choice = records.get_mut(&format!("mark/{}", i + 1)).unwrap();
+        choice.msg = Some(format!("/{text}/{w}x{h}/{i}.png"));
+    }
+}
+
+/// The same as [`asking`] in a window, which its threads can reach.
+fn window() -> (Runtime<Workspace>, flume::Receiver<HostCommand>) {
+    let (ws, mut hosts) = one_asks();
+    let size = (1920., 1200.);
+    let app = rune::App::new(AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: super::super::fonts::TEST_FAMILIES,
+        on_key: Some(super::super::input::on_window_key),
+        poll: Some(super::super::poll),
+        ..AppSpec::new("Rex", size, placeholder, view)
+    })
+    .with_state(ws);
+    let handle = app.handle();
+    let mut rt = app.headless_runtime(size, Env::new(true, 1.));
+    rt.state.handle = handle;
+    (rt, hosts.remove(1))
+}
+
+/// What the app wants to read from this host now.
+fn wanted(host: &flume::Receiver<HostCommand>) -> Vec<rex_rune::connection::questions::Picture> {
+    host.try_iter()
+        .filter_map(|command| match command {
+            HostCommand::Question(request) => match *request {
+                Request::Picture(picture) => Some(picture),
+                Request::Answer(_) => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The host sends this one, in the size that its path names.
+fn send(picture: &rex_rune::connection::questions::Picture) {
+    let size = picture.path.split('/').nth(2).unwrap();
+    let (w, h) = size.split_once('x').unwrap();
+    let image = image::RgbImage::new(w.parse().unwrap(), h.parse().unwrap());
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    picture.reply.send(Ok(bytes.into_inner())).unwrap();
+}
+
+fn until(rt: &mut Runtime<Workspace>, what: &str, is: impl Fn(&Runtime<Workspace>) -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while !is(rt) {
+        assert!(std::time::Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+        rt.frame(1. / 60.);
+    }
+}
+
+const SCREEN: (u32, u32) = (1440, 900);
+const PICTURES: [&str; 2] = ["answer-stack-picture:1", "answer-stack-picture:2"];
+
+/// Answer Stack over the pictures of two choices, and the host that asks.
+fn over_pictures() -> (Runtime<Workspace>, flume::Receiver<HostCommand>) {
+    let (mut rt, host) = window();
+    wake(&mut rt, |s| pictured(s, 1, "build", "Which?", &[SCREEN; 2]));
+    wanted(&host).iter().for_each(send);
+    shortcut(&mut rt);
+    until(&mut rt, "both pictures", |rt| has(rt, PICTURES[1]));
+    look(&mut rt);
+    (rt, host)
+}
+
+#[test]
+fn pictures_of_the_choices_are_there_large_in_the_first_frame() {
+    let (mut rt, host) = window();
+    let ask = |s: &mut Workspace| pictured(s, 1, "build", "Which?", &[SCREEN; 2]);
+    wake(&mut rt, ask);
+    let read = wanted(&host);
+    assert_eq!(read.len(), 2, "before he opens Answer Stack");
+    read.iter().for_each(send);
+    std::thread::sleep(Duration::from_millis(500));
+    wake(&mut rt, ask);
+    assert!(wanted(&host).is_empty(), "each is read once");
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    rt.frame(1. / 60.);
+    let rects = |rt: &_| PICTURES.map(|key| super::pane_verb_tests::rect(rt, key));
+    let first = rects(&rt);
+    for [_, _, w, h] in first {
+        assert!(w > 650., "a card shows them 226 wide: {first:?}");
+        assert!((w / h - 1.6).abs() < 0.01, "whole: {first:?}");
+    }
+    settle(&mut rt);
+    assert_eq!(rects(&rt), first, "nothing moves after the first frame");
+}
+
+#[test]
+fn a_picture_that_comes_late_moves_nothing() {
+    let (mut rt, host) = window();
+    wake(&mut rt, |s| {
+        pictured(s, 1, "build", "Which?", &[SCREEN, (390, 844)])
+    });
+    let read = wanted(&host);
+    shortcut(&mut rt);
+    let stage = |rt: &_| super::pane_verb_tests::rect(rt, "answer-stack-pictures");
+    let before = stage(&rt);
+    send(&read[0]);
+    std::thread::sleep(Duration::from_millis(500));
+    settle(&mut rt);
+    assert!(!has(&rt, PICTURES[0]), "its place depends on the other");
+    assert!(has(&rt, "answer-stack-pictures-wait"));
+    // This one is no picture, so the first has the place to itself.
+    read[1].reply.send(Ok(b"nothing".to_vec())).unwrap();
+    until(&mut rt, "the first", |rt| has(rt, PICTURES[0]));
+    assert_eq!(stage(&rt), before);
+    assert!(!has(&rt, PICTURES[1]) && has(&rt, "question-choice:2"));
+}
+
+#[test]
+fn one_picture_shows_by_itself_and_its_number_answers_from_there() {
+    let (mut rt, host) = over_pictures();
+    let wide = |rt: &_, key| super::pane_verb_tests::rect(rt, key)[2];
+    let beside = wide(&rt, PICTURES[0]);
+    press(&mut rt, Key::Text(" ".into()));
+    assert!(wide(&rt, PICTURES[0]) > 1.5 * beside && !has(&rt, PICTURES[1]));
+    press(&mut rt, Key::Right);
+    assert!(has(&rt, PICTURES[1]) && !has(&rt, PICTURES[0]));
+    press(&mut rt, Key::Right);
+    assert!(has(&rt, PICTURES[0]), "around");
+    press(&mut rt, Key::Escape);
+    assert!(
+        PICTURES.iter().all(|key| has(&rt, key)),
+        "back to all of them"
+    );
+    rt.click(PICTURES[1]);
+    settle(&mut rt);
+    assert!(has(&rt, PICTURES[1]) && !has(&rt, PICTURES[0]));
+    digit(&mut rt, 2);
+    let sent = answers(&host);
+    assert_eq!((sent.len(), &*sent[0].text), (1, "2. Two"));
+}
+
+#[test]
+fn a_reply_keeps_its_spaces_and_its_arrows_over_the_pictures() {
+    let (mut rt, host) = over_pictures();
+    write(&mut rt, "no more");
+    assert!(PICTURES.iter().all(|key| has(&rt, key)));
+    press(&mut rt, Key::Left);
+    write(&mut rt, "s");
+    press(&mut rt, Key::Enter);
+    assert_eq!(answers(&host)[0].text, "no morse");
+}
+
+#[test]
+fn ctrl_r_goes_from_the_pictures_to_the_terminal_and_back() {
+    let (mut rt, _host) = over_pictures();
+    chord(&mut rt, Key::Command('r'), false);
+    assert!(!has(&rt, PICTURES[0]) && !has(&rt, "answer-stack-pictures"));
+    chord(&mut rt, Key::Command('r'), false);
+    assert!(has(&rt, PICTURES[0]));
+    // To type in the terminal he has to see it.
+    chord(&mut rt, Key::Enter, false);
+    assert!(!has(&rt, PICTURES[0]) && rt.state.types_in_answer_stack());
 }

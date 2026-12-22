@@ -3,6 +3,7 @@
 use super::{
     FIELD, Shot,
     flow::{self, Asked, Card, Status},
+    picture::Picture,
 };
 use crate::app::{
     activity::{agent_name, naming_block, tab_name},
@@ -17,9 +18,7 @@ use rex_rune::{
     connection::questions::{Choice, Question, Refused},
     keymap::command_key,
 };
-use rune::{
-    Align, Color, Cursor, Cx, El, Pixels, PixelsWrap, ScrollSpec, Side, Tx, col, el, row, text,
-};
+use rune::{Align, Color, Cursor, Cx, El, PixelsWrap, ScrollSpec, Side, Tx, col, el, row, text};
 use rune_kit::{TextArea, TextAreaMetrics};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -33,8 +32,8 @@ const RADIUS: f32 = 14.;
 const GAP: f32 = 12.;
 /// Between two choices side by side in the bar.
 const PAIR_GAP: f32 = 8.;
-/// Beside a question that has a page: room for both of the terminal's actions, so the question
-/// wraps the same in either view.
+/// Beside a question that has a page or pictures: room for both of the terminal's actions, so the
+/// question wraps the same in every view.
 const ACTIONS: f32 = 368.;
 /// Between the card and the window's edges.
 const MARGIN: f32 = 8.;
@@ -312,7 +311,7 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
             s.open_terminal_of_question(tx);
         },
     );
-    let page = s.page_action().map(|label| {
+    let page = s.view_action().map(|label| {
         let caps = page_caps();
         action("question-page", label, caps, 0.80, |s, tx| {
             s.open_answer_stack(tx)
@@ -370,20 +369,20 @@ pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> 
             s.switch_answer_stack_typing(tx);
         },
     );
-    let page = s.page_action().map(|label| {
+    let next = s.view_action().map(|label| {
         action("question-page", label, page_caps(), 0.75, |s, tx| {
-            s.switch_page(tx);
+            s.switch_view(tx);
         })
     });
-    let paged = s.page.is_shown();
+    let covered = s.page.is_shown() || s.shows_pictures();
     let wide = width >= look::NARROW;
-    let reserved = if page.is_some() && wide { ACTIONS } else { 0. };
+    let reserved = if next.is_some() && wide { ACTIONS } else { 0. };
     let actions = row()
         .gap(16.)
         .justify_end()
         .min_w(reserved)
-        .children((!paged).then_some(switch))
-        .children(page);
+        .children((!covered).then_some(switch))
+        .children(next);
     let head = row()
         .w_full()
         .gap(24.)
@@ -404,10 +403,7 @@ pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> 
         })
         .child(head)
         .children(why(question).map(|why| why.mt(4.)));
-    // Beside a page the pictures of the choices would only take its room.
-    if !paged && question.choices.iter().any(|c| c.picture.is_some()) {
-        asked = asked.child(choices(s, card, width, height).mt(16.));
-    } else if !question.choices.is_empty() {
+    if !question.choices.is_empty() {
         asked = asked.child(lines(s, card, width).mt(16.));
     }
     let before_reply = if question.choices.is_empty() {
@@ -519,14 +515,18 @@ fn choices_of(asked: &Asked, live: bool) -> El {
         .instant_entrances()
 }
 
+/// Whether a digit picks a choice in Answer Stack. It is the terminal's or the page's while that has
+/// the keyboard, and counts a moment after the question came.
+pub(super) fn digits_count(s: &Workspace) -> bool {
+    let away = s.types_in_answer_stack() || s.page.has_keyboard();
+    s.question_card.flow.answerable() && !away && !s.answer_stack_is_new()
+}
+
 /// The choices, as wide as each other.
 fn lines(s: &Workspace, card: &Card, width: f32) -> El {
     let question = &card.asked.question;
-    // The digits are the terminal's or the page's while that has the keyboard, and count a
-    // moment after the question came.
     let live = s.question_card.flow.answerable();
-    let away = s.types_in_answer_stack() || s.page.has_keyboard();
-    let counts = live && !away && !s.answer_stack_is_new();
+    let counts = digits_count(s);
     let columns = columns(&question.choices, width);
     let each = share(width, columns);
     let lines = question.choices.chunks(columns).enumerate();
@@ -609,7 +609,7 @@ fn choices(s: &Workspace, card: &Card, width: f32, height: f32) -> El {
         let tall = pair
             .iter()
             .map(|i| match shots[*i] {
-                Some(Shot::Ready(pixels)) => placed(pixels, half)[1],
+                Some(Shot::Ready(picture)) => placed(picture, half)[1],
                 _ => tallest,
             })
             .fold(48_f32, f32::max)
@@ -630,10 +630,9 @@ fn choices(s: &Workspace, card: &Card, width: f32, height: f32) -> El {
 }
 
 /// A picture's size across a choice `width` wide, never drawn larger than it is.
-fn placed(pixels: &Pixels, width: f32) -> [f32; 2] {
-    let (w, h) = pixels.size();
-    let scale = (width / w.max(1) as f32).min(1.);
-    [w as f32 * scale, h as f32 * scale]
+fn placed(picture: &Picture, width: f32) -> [f32; 2] {
+    let scale = (width / picture.size[0]).min(1.);
+    picture.size.map(|side| side * scale)
 }
 
 fn option(
@@ -685,10 +684,10 @@ fn option(
             .size(w, h)
             .fill(tint(0.04))
             .inert();
-        if let Shot::Ready(pixels) = shot {
-            let [pw, ph] = placed(pixels, w);
-            let top = ((h - ph) / 2.).max(0.);
-            frame = frame.pixels_wrap(pixels, [(w - pw) / 2., top, pw, ph], PixelsWrap::Extend);
+        if let Shot::Ready(picture) = shot {
+            let [pw, ph] = placed(picture, w);
+            let place = [(w - pw) / 2., ((h - ph) / 2.).max(0.), pw, ph];
+            frame = frame.pixels_wrap(&picture.pixels, place, PixelsWrap::Extend);
         }
         option = option.clip_rounded(10.).child(frame);
     }

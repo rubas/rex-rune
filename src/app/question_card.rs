@@ -5,6 +5,7 @@
 //! press on the row do, and only then does the card take the keyboard. A waiting program with
 //! no such question, such as a permission dialog, keeps the Answer Stack and its live terminal.
 mod flow;
+mod gallery;
 pub(super) mod picture;
 mod view;
 
@@ -17,6 +18,8 @@ use super::{
 };
 pub(super) use flow::{Asked, GUARD, Place, SETTLE, Waits, World};
 use flow::{Flow, Send};
+use gallery::Gallery;
+use picture::Picture as Decoded;
 use rex_rune::{
     connection::{
         HostCommand,
@@ -25,9 +28,10 @@ use rex_rune::{
     },
     settings::PageComment,
 };
-use rune::{Key, KeyEvent, Mods, Pixels, Tx};
+use rune::{Key, KeyEvent, Mods, Tx};
 use std::{collections::HashMap, time::Instant};
 
+pub(super) use gallery::content as pictures;
 pub(super) use view::{bar, page_caps, pane_fill, row_fill, session_fill, view};
 
 /// The card's reply field, which has the keyboard while the card is open.
@@ -35,16 +39,27 @@ pub(super) const FIELD: &str = "question-reply";
 
 /// One picture of one report: the same path in a later question is read again.
 type PictureKey = (HostId, String, Option<String>, String);
+/// How many bytes all pictures may take before only those of this question and the next one stay.
+const PICTURES: usize = 128 << 20;
 
 enum Shot {
     Loading,
-    Ready(Pixels),
+    Ready(Decoded),
     /// Not there, not a picture, or too large: its choice shows its words alone.
     Missing,
 }
 
-impl From<Option<Pixels>> for Shot {
-    fn from(read: Option<Pixels>) -> Self {
+impl Shot {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Ready(picture) => picture.bytes(),
+            Self::Loading | Self::Missing => 0,
+        }
+    }
+}
+
+impl From<Option<Decoded>> for Shot {
+    fn from(read: Option<Decoded>) -> Self {
         read.map_or(Self::Missing, Self::Ready)
     }
 }
@@ -55,6 +70,8 @@ pub struct QuestionCard {
     /// The answers on their way, each with the comments on its page.
     replies: Vec<(u64, Vec<PageComment>, flume::Receiver<Sent>)>,
     pictures: HashMap<PictureKey, Shot>,
+    /// How they show in Answer Stack.
+    gallery: Gallery,
     /// Bring the row of the question on the card into view.
     reveal: bool,
     seat: Option<view::Seat>,
@@ -307,7 +324,8 @@ impl Workspace {
 
     fn question_shown(&mut self, tx: &mut Tx) {
         self.question_card.reveal = !self.is_answer_stack_open();
-        self.read_pictures();
+        self.question_card.gallery = Gallery::All;
+        self.read_pictures(self.question_card.asked().cloned());
         self.page_follows_question();
         if !self.page.is_shown() {
             self.enter_bar(tx);
@@ -391,42 +409,53 @@ impl Workspace {
         self.send(host, HostCommand::Question(Box::new(request)));
     }
 
-    fn read_pictures(&mut self) {
-        let Some(card) = self.question_card.flow.card() else {
+    /// Reads the pictures of the question that he gets to next before he does, as its page is, and
+    /// lets go of those he doesn't come back to.
+    pub(super) fn keep_pictures(&mut self, world: &World, next: Option<&Place>) {
+        let next = world.open.iter().find(|asked| Some(&asked.place) == next);
+        let next = next.filter(|asked| pictures_of(asked).next().is_some());
+        if self.question_card.pictures.is_empty() && next.is_none() {
             return;
-        };
-        let flow::Asked { place, question } = card.asked.clone();
-        // A program that asks again and again keeps one set of them.
-        let shows = |path: &str| {
-            let mut paths = question.choices.iter().filter_map(|c| c.picture.as_deref());
-            paths.any(|p| p == path)
-        };
-        self.question_card
-            .pictures
-            .retain(|(host, block, stamp, path), _| {
-                (*host, block) != (place.host, &place.block)
-                    || *stamp == question.stamp && shows(path)
-            });
-        for path in question.choices.into_iter().filter_map(|c| c.picture) {
-            let stamp = question.stamp.clone();
-            let key = (place.host, place.block.clone(), stamp, path);
-            if self.question_card.pictures.contains_key(&key) {
-                continue;
+        }
+        let near: Vec<Asked> = self
+            .question_card
+            .asked()
+            .into_iter()
+            .chain(next)
+            .cloned()
+            .collect();
+        let of = |asked: &Asked, key: &PictureKey| pictures_of(asked).any(|of| of == *key);
+        let stack = self.is_answer_stack_open();
+        let pictures = &mut self.question_card.pictures;
+        let bytes: usize = pictures.values().map(Shot::bytes).sum();
+        pictures.retain(|key, _| {
+            let stays = || world.open.iter().any(|asked| of(asked, key));
+            near.iter().any(|asked| of(asked, key)) || stack && bytes <= PICTURES && stays()
+        });
+        self.read_pictures(near);
+    }
+
+    fn read_pictures(&mut self, of: impl IntoIterator<Item = Asked>) {
+        for asked in of {
+            for key in pictures_of(&asked) {
+                if self.question_card.pictures.contains_key(&key) {
+                    continue;
+                }
+                self.question_card
+                    .pictures
+                    .insert(key.clone(), Shot::Loading);
+                self.read_file(
+                    (key.0, asked.place.session.clone(), key.1.clone()),
+                    key.3.clone(),
+                    |bytes| picture::decode(&bytes),
+                    move |s, shot| {
+                        // One that he doesn't come back to is gone meanwhile.
+                        if let Some(slot) = s.question_card.pictures.get_mut(&key) {
+                            *slot = shot.flatten().into();
+                        }
+                    },
+                );
             }
-            self.question_card
-                .pictures
-                .insert(key.clone(), Shot::Loading);
-            self.read_file(
-                (place.host, place.session.clone(), place.block.clone()),
-                key.3.clone(),
-                |bytes| picture::decode(&bytes, picture::CARD),
-                move |s, shot| {
-                    // Nothing else holds a picture: a card closed meanwhile dropped it.
-                    if let Some(slot) = s.question_card.pictures.get_mut(&key) {
-                        *slot = shot.flatten().into();
-                    }
-                },
-            );
         }
     }
 
@@ -478,7 +507,6 @@ impl Workspace {
         let now = Instant::now();
         self.keep_comments(now, tx);
         if self.question_card.replies.is_empty() && !self.question_card.is_open() {
-            self.question_card.pictures.clear();
             return false;
         }
         let world = self.questions(now);
@@ -546,6 +574,20 @@ impl Workspace {
     }
 }
 
+/// The pictures that its choices name.
+fn pictures_of(asked: &Asked) -> impl Iterator<Item = PictureKey> {
+    let (place, question) = (&asked.place, &asked.question);
+    let paths = question.choices.iter().filter_map(|c| c.picture.clone());
+    paths.map(|path| {
+        (
+            place.host,
+            place.block.clone(),
+            question.stamp.clone(),
+            path,
+        )
+    })
+}
+
 fn unsent(send: &Send, sent: &Sent) -> String {
     let question = &send.asked.question.text;
     match sent {
@@ -568,9 +610,9 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ..ev.mods
     } == Mods::default();
     let card = s.question_card.flow.card();
-    let empty = card.is_some_and(|c| c.reply.text.is_empty());
     // A page keeps the keyboard out of the reply, whatever that has already.
-    let empty = empty || s.page.is_shown() && !tx.focus_within(FIELD);
+    let empty =
+        s.question_card.flow.reply_is_empty() || s.page.is_shown() && !tx.focus_within(FIELD);
     let choices = card.map_or(0, |c| c.asked.question.choices.len());
     s.last_keypress = Some(Instant::now());
     if s.is_answer_stack_open() {
@@ -586,8 +628,11 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.key_repeat() && matches!(ev.key, Key::Enter | Key::Escape) {
         return true;
     }
+    if gallery::key(s, ev, empty, tx) {
+        return true;
+    }
     match &ev.key {
-        Key::Command('r') if primary && s.page_action().is_some() => {
+        Key::Command('r') if primary && s.view_action().is_some() => {
             super::input::consume_key(s, ev, tx);
             s.open_answer_stack(tx);
             return true;

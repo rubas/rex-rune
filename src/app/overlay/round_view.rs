@@ -1,5 +1,5 @@
 //! Answer Stack's frame, the same for every pane: who waits and where the round is above, the
-//! pane's live terminal or its page in the middle, and below it the bar that answers
+//! pane's live terminal, its page or its pictures in the middle, and below it the bar that answers
 //! ([`question_card::bar`]). While only the terminal can answer there is no bar.
 use super::{
     look::{self, Frame},
@@ -110,10 +110,10 @@ pub(super) fn view(s: &Workspace, round: &Round, viewport: [f32; 2], px: f32) ->
     let [width, height] = frame.size;
     let who = Who::of(s, round.front());
     let bar = question_card::bar(s, frame.grid, height * 0.6);
-    let page = page::content(s);
+    let over = page::content(s).or_else(|| question_card::pictures(s, &frame, px));
     let inside = col()
         .child(header(s, round, &who, &frame))
-        .child(page.unwrap_or_else(|| {
+        .child(over.unwrap_or_else(|| {
             terminal_body(s, &round.target(), px, width, Some(terminal_sides(&frame)))
         }))
         .children(bar.map(|bar| bar.mx(frame.side()).my(20.)));

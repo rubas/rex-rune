@@ -59,6 +59,13 @@ pub(super) fn wake(rt: &mut Runtime<Workspace>, change: impl FnOnce(&mut Workspa
 
 /// Two hosts. On the second the tab "build" of the session "other" asks which way to go.
 pub(super) fn asking(size: (f32, f32)) -> (Runtime<Workspace>, Vec<flume::Receiver<HostCommand>>) {
+    let (ws, hosts) = one_asks();
+    let mut rt = polled_runtime_at(ws, size);
+    wake(&mut rt, |_| {});
+    (rt, hosts)
+}
+
+pub(super) fn one_asks() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     let (mut ws, hosts) = fixture();
     for host in &mut ws.hosts {
         host.model.activity.clear();
@@ -71,9 +78,7 @@ pub(super) fn asking(size: (f32, f32)) -> (Runtime<Workspace>, Vec<flume::Receiv
         ws.sidebar.toggle();
     }
     asks(&mut ws, 1, "build", "Which way?", &["Left", "Right"]);
-    let mut rt = polled_runtime_at(ws, size);
-    wake(&mut rt, |_| {});
-    (rt, hosts)
+    (ws, hosts)
 }
 
 /// Presses the row of the first pane that asks.
