@@ -522,8 +522,8 @@ fn focus_rail_ends_the_title_line_with_machine_and_age_above_a_full_width_summar
 
     let base_row = rect(&rt, &format!("focus-row:{}", keys[0]));
     let expected_inner_w = base_row[2] - 12.;
-    // The icon before it, then the machine and the room for the age or the buttons.
-    let expected_title_w = expected_inner_w - (16. + 6.) - (6. + 12.) - (6. + 44.);
+    // The icon before it, then the room for the age and the machine, or the buttons.
+    let expected_title_w = expected_inner_w - (16. + 6.) - (6. + 26. + 22.);
     assert!(
         expected_inner_w >= 210.,
         "expected full ~216pt inner width, got {expected_inner_w}"
@@ -558,16 +558,12 @@ fn focus_rail_ends_the_title_line_with_machine_and_age_above_a_full_width_summar
             sub_r[1] >= line1_r[1] + line1_r[3] && row_r[1] + row_r[3] >= sub_r[1] + 2. * 15.,
             "{k} summary ({sub_r:?}) has room for two lines in {row_r:?}"
         );
-        assert_eq!(
-            machine_r[0],
-            title_r[0] + title_r[2] + 6.,
-            "{k} machine icon follows the title"
-        );
         assert!(
-            age_r[0] >= machine_r[0] + machine_r[2] && age_r[1] + age_r[3] <= sub_r[1],
-            "{k} age ({age_r:?}) sits beside machine icon ({machine_r:?}) above the summary"
+            age_r[0] >= title_r[0] + title_r[2]
+                && age_r[0] + age_r[2] <= machine_r[0]
+                && machine_r[0] + machine_r[2] <= line1_r[0] + line1_r[2],
+            "{k} age ({age_r:?}) and machine icon ({machine_r:?}) end the title line"
         );
-        assert!((age_r[0] + age_r[2] - line1_r[0] - line1_r[2]).abs() < 0.5);
 
         // Pure title: zero inline host name words in line 1.
         let title = element(&rt, &format!("focus-title:{k}")).text.unwrap();
@@ -596,7 +592,6 @@ fn focus_rail_hover_swaps_the_age_for_the_pin_without_shifting_layout_or_changin
         rect(&rt, &format!("focus-icon:{key}")),
         rect(&rt, &format!("focus-title:{key}")),
         rect(&rt, &format!("focus-subtitle:{key}")),
-        rect(&rt, &format!("focus-machine:{key}")),
     ];
 
     let row_r = rect(&rt, &format!("focus-row:{key}"));
@@ -604,7 +599,9 @@ fn focus_rail_hover_swaps_the_age_for_the_pin_without_shifting_layout_or_changin
     settle(&mut rt);
 
     assert!(has(&rt, &format!("focus-pin:{key}")));
-    assert!(!has(&rt, &format!("focus-age:{key}")));
+    for gone in ["focus-age", "focus-machine"] {
+        assert!(!has(&rt, &format!("{gone}:{key}")));
+    }
     let line1_r = rect(&rt, &format!("focus-line1:{key}"));
     let pin_r = rect(&rt, &format!("focus-pin:{key}"));
     assert!(
@@ -617,7 +614,6 @@ fn focus_rail_hover_swaps_the_age_for_the_pin_without_shifting_layout_or_changin
         rect(&rt, &format!("focus-icon:{key}")),
         rect(&rt, &format!("focus-title:{key}")),
         rect(&rt, &format!("focus-subtitle:{key}")),
-        rect(&rt, &format!("focus-machine:{key}")),
     ];
     assert_eq!(
         before, after,

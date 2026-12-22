@@ -27,7 +27,8 @@ const PROJECT_TILE: f32 = 16.;
 const LINE1_GAP: f32 = 6.;
 const TITLE_HEIGHT: f32 = 18.;
 const DETAIL_LINE: f32 = 15.;
-const PIN_WIDTH: f32 = 22.;
+const BUTTON_WIDTH: f32 = 22.;
+const AGE_WIDTH: f32 = 26.;
 const ROW_PAD: f32 = 6.;
 const ROW_GAP: f32 = 3.;
 /// Every row reserves its title and two lines of detail. No row moves under the pointer when
@@ -736,8 +737,7 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .grow(1.)
         .shrink()
         .min_w(0.)
-        .truncate()
-        .help_when_truncated(item.title.clone());
+        .truncate();
 
     let line1 = row()
         .key(format!("focus-line1:{row_key}"))
@@ -749,36 +749,35 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .child(title);
 
     let (machine_icon, machine_label) = host_meta(s, &item);
-    let machine = glyph(machine_icon, 12., rgb(muted_on_rail()))
-        .key(format!("focus-machine:{row_key}"))
-        .help(machine_label.to_owned());
-    // The buttons take the place of the age, or of a snoozed tab's machine, so that the title
-    // keeps its width under the pointer.
-    let (line1, mut slot) = if wake.is_some() {
-        let slot = el().size(PIN_WIDTH, TITLE_HEIGHT).center();
-        (line1, if hovered { slot } else { slot.child(machine) })
-    } else {
-        let mut slot = row()
-            .size(2. * PIN_WIDTH, TITLE_HEIGHT)
-            .center_y()
-            .child(el().grow(1.));
-        if !hovered {
+    let help = format!("{} · {machine_label}", item.title);
+    // Under the pointer the buttons take the place of the age and the machine, so the title
+    // keeps its width.
+    let aged = wake.is_none();
+    let mut slot = row()
+        .w(if aged { AGE_WIDTH } else { 0. } + BUTTON_WIDTH)
+        .h(TITLE_HEIGHT)
+        .center_y()
+        .child(el().grow(1.));
+    if !hovered {
+        if aged {
             slot = slot.child(
                 text(item.age_text.clone())
                     .key(format!("focus-age:{row_key}"))
                     .font(ui(10.5).features("'tnum' 1"))
                     .color(rgb(muted_on_rail())),
             );
-        } else if matches!(item.snooze, Some(Snooze::Clock))
-            && let Some((host, session, window)) = &item.target
-        {
-            slot = slot.child(
-                super::snooze::clock(*host, session, window, muted_on_rail())
-                    .size(PIN_WIDTH, TITLE_HEIGHT),
-            );
         }
-        (line1.child(machine), slot)
-    };
+        slot = slot.child(el().size(BUTTON_WIDTH, TITLE_HEIGHT).center().child(
+            glyph(machine_icon, 12., rgb(muted_on_rail())).key(format!("focus-machine:{row_key}")),
+        ));
+    } else if matches!(item.snooze, Some(Snooze::Clock))
+        && let Some((host, session, window)) = &item.target
+    {
+        slot = slot.child(
+            super::snooze::clock(*host, session, window, muted_on_rail())
+                .size(BUTTON_WIDTH, TITLE_HEIGHT),
+        );
+    }
     if hovered && (is_pinned || item.target.is_some()) {
         let pin_action = item.pinned.clone();
         let target_action = item.target.clone();
@@ -793,7 +792,7 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
                 .role("button")
                 .label(pin_label)
                 .help(pin_label)
-                .size(PIN_WIDTH, TITLE_HEIGHT)
+                .size(BUTTON_WIDTH, TITLE_HEIGHT)
                 .center()
                 .radius(4.5)
                 .hover(tint(0.10))
@@ -825,6 +824,7 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .role("tab")
         .focus_selected(item.active)
         .label(item.title.clone())
+        .help(help)
         .w_full()
         .h(ROW_HEIGHT)
         .px(6.)
