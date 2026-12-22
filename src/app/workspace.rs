@@ -353,6 +353,7 @@ pub struct Workspace {
     pub prompts: super::prompts::PromptStore,
     /// Live interactive terminal overlay (Answer Stack / Quick Preview), outside `Panel`.
     pub overlay: Option<super::overlay::TerminalOverlay>,
+    pub question_card: super::question_card::QuestionCard,
 }
 
 /// Each horizontal strip owns its measurements and scroll position. Compare
@@ -637,6 +638,7 @@ impl Workspace {
             downloads: Default::default(),
             prompts: Default::default(),
             overlay: None,
+            question_card: Default::default(),
         };
         // A window that opens with its default buttons has no change of theirs to reveal a
         // tab for.
@@ -1249,6 +1251,7 @@ impl Workspace {
         if changed_session && self.hosts[index].model.selected.is_some() {
             self.save();
         }
+        self.sync_question(tx);
         self.sync_overlay(tx);
         self.follow_screen(tx);
         self.claim_visible();

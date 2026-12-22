@@ -1,0 +1,346 @@
+use super::*;
+use rex_rune::connection::questions::Choice;
+
+const HOSTS: usize = 2;
+const PANES: usize = 4;
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn asked(pane: usize, words: &str, stamp: u32) -> Asked {
+    Asked {
+        place: Place {
+            host: HostId((pane % HOSTS) as u64),
+            session: "s".into(),
+            window: format!("w{pane}"),
+            block: format!("b{pane}"),
+        },
+        question: Question {
+            record: "mark".into(),
+            stamp: Some(stamp.to_string()),
+            text: words.into(),
+            why: None,
+            choices: ["Yes", "No"]
+                .map(|label| Choice {
+                    label: label.into(),
+                    picture: None,
+                })
+                .into(),
+        },
+    }
+}
+
+fn world(open: &[Asked]) -> World {
+    World {
+        open: open.to_vec(),
+        ..Default::default()
+    }
+}
+
+fn typed(flow: &mut Flow, text: &str) {
+    *flow.reply_mut() = field(text);
+}
+
+#[test]
+fn an_answer_opens_the_next_question_and_the_last_one_closes_the_card() {
+    let start = Instant::now();
+    let (a, b) = (asked(0, "a", 1), asked(1, "b", 2));
+    let both = world(&[a.clone(), b.clone()]);
+    let mut flow = Flow::default();
+    assert!(flow.open(&both, None, start));
+    let now = start + GUARD;
+    let send = flow.choose(1, now).unwrap();
+    assert_eq!((send.asked.clone(), send.text.as_str()), (a, "1. Yes"));
+    assert_eq!(flow.status(), Some(Status::Sending));
+    assert_eq!(flow.landed(send.id, Sent::Yes, &both, now), None);
+    // The program has not taken the first answer yet, and it is not asked again.
+    assert_eq!(flow.card().unwrap().asked, b);
+    typed(&mut flow, " later ");
+    let send = flow.submit(now + GUARD).unwrap();
+    assert_eq!((send.asked, send.text.as_str()), (b, "later"));
+    flow.landed(send.id, Sent::Yes, &both, now + GUARD);
+    assert!(flow.card().is_none());
+}
+
+#[test]
+fn a_key_pressed_as_the_question_appears_answers_nothing() {
+    let start = Instant::now();
+    let mut flow = Flow::default();
+    let mut open = world(&[asked(0, "a", 1)]);
+    flow.open(&open, None, start);
+    assert_eq!(flow.choose(1, start + GUARD - ms(1)), None);
+    // Another question takes its place just before the key.
+    open = world(&[asked(0, "b", 2)]);
+    let now = start + GUARD;
+    flow.sync(&open, now);
+    assert_eq!(flow.choose(1, now), None);
+    assert_eq!(
+        flow.choose(1, now + GUARD).unwrap().asked.question.text,
+        "b"
+    );
+}
+
+#[test]
+fn an_answer_that_may_have_arrived_is_never_sent_again() {
+    let start = Instant::now();
+    let open = world(&[asked(0, "a", 1)]);
+    let mut flow = Flow::default();
+    flow.open(&open, None, start);
+    typed(&mut flow, "go");
+    let send = flow.submit(start + GUARD).unwrap();
+    flow.landed(send.id, Sent::Unknown, &open, start + GUARD);
+    assert_eq!(flow.status(), Some(Status::Unsure));
+    assert_eq!(flow.card().unwrap().reply.text, "go");
+    assert_eq!(flow.submit(start + GUARD * 2), None);
+    flow.close();
+    flow.open(&open, None, start + GUARD * 3);
+    assert_eq!(flow.submit(start + GUARD * 5), None);
+}
+
+#[test]
+fn a_typed_reply_outlives_its_question_and_an_empty_one_does_not() {
+    let start = Instant::now();
+    let open = world(&[asked(0, "a", 1)]);
+    let gone = world(&[]);
+    for text in ["", "half a tho"] {
+        let mut flow = Flow::default();
+        flow.open(&open, None, start);
+        typed(&mut flow, text);
+        assert_eq!(flow.sync(&gone, start), Some(SETTLE));
+        assert!(flow.card().is_some(), "a program that reports again");
+        flow.sync(&gone, start + SETTLE);
+        assert_eq!(flow.card().is_some(), !text.is_empty());
+        if !text.is_empty() {
+            assert_eq!(flow.status(), Some(Status::Closed));
+            assert_eq!(flow.submit(start + ms(5000)), None);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Event {
+    Ask(usize, usize),
+    /// The program took an answer, or its pane closed.
+    Take(usize),
+    Offline(usize),
+    /// Connected again, and still reading what its programs reported.
+    Online(usize),
+    Heard(usize),
+    Wait(u64),
+    Open(Option<usize>),
+    Step(bool),
+    Close,
+    Type(usize),
+    Choose(usize),
+    Submit,
+    /// One of the answers on their way comes back.
+    Land(usize, usize),
+}
+
+/// A fixed-seed xorshift, so the property runs the same way every time.
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    fn event(&mut self) -> Event {
+        use Event::*;
+        match self.below(27) {
+            0..3 => Ask(self.below(PANES), self.below(3)),
+            3..5 => Take(self.below(PANES)),
+            5 => Offline(self.below(HOSTS)),
+            6 => Online(self.below(HOSTS)),
+            7 => Heard(self.below(HOSTS)),
+            8..12 => Wait([50, 200, 300, 11_000][self.below(4)]),
+            12..15 => Open([None, Some(self.below(PANES))][self.below(2)]),
+            15 => Step(self.below(2) == 0),
+            16 => Close,
+            17..19 => Type(self.below(9)),
+            19..21 => Choose(1 + self.below(3)),
+            21..23 => Submit,
+            _ => Land(self.below(2), self.below(4)),
+        }
+    }
+}
+
+/// The panes and hosts as they are, beside what the card was told of them.
+struct Real {
+    now: Instant,
+    stamp: u32,
+    panes: [Option<Asked>; PANES],
+    /// Online, and reading.
+    hosts: [(bool, bool); HOSTS],
+    flying: Vec<Send>,
+    /// Answers that arrived, or may have: `true` for one the server confirmed.
+    arrived: Vec<(Asked, Instant, bool)>,
+}
+
+impl Real {
+    fn world(&self) -> World {
+        let hosts = |pick: fn(&(bool, bool)) -> bool| {
+            let picked = self.hosts.iter().enumerate().filter(move |(_, h)| pick(h));
+            picked.map(|(i, _)| HostId(i as u64)).collect()
+        };
+        let online = |a: &&Asked| self.hosts[a.place.host.0 as usize].0;
+        World {
+            open: self
+                .panes
+                .iter()
+                .flatten()
+                .filter(online)
+                .cloned()
+                .collect(),
+            offline: hosts(|h| !h.0),
+            reading: hosts(|h| h.0 && h.1),
+        }
+    }
+}
+
+fn run(seed: u64) {
+    let mut rng = Rng(seed);
+    let mut real = Real {
+        now: Instant::now(),
+        stamp: 0,
+        panes: Default::default(),
+        hosts: [(true, false); HOSTS],
+        flying: Vec::new(),
+        arrived: Vec::new(),
+    };
+    let mut flow = Flow::default();
+    let mut shown: Option<(Asked, Instant)> = None;
+    let mut trace = Vec::new();
+    for _ in 0..80 {
+        let event = rng.event();
+        trace.push(event.clone());
+        let told = || format!("seed {seed}: {trace:?}");
+        let was_open = flow.card().is_some();
+        let before = flow.card().map(|c| c.reply.text.clone());
+        let (world, now) = (real.world(), real.now);
+        let mut sent = None;
+        // Whether this event may open the card, take it to another question, and drop what was
+        // typed.
+        let (mut opens, mut moves, mut drops) = (false, false, false);
+        match event {
+            Event::Ask(pane, words) => {
+                real.stamp += 1;
+                real.panes[pane] = Some(asked(pane, ["a", "b", "c"][words], real.stamp));
+            }
+            Event::Take(pane) => real.panes[pane] = None,
+            Event::Offline(host) => real.hosts[host] = (false, false),
+            Event::Online(host) => real.hosts[host] = (true, true),
+            Event::Heard(host) => real.hosts[host].1 = false,
+            Event::Wait(time) => real.now += ms(time),
+            Event::Open(pane) => {
+                (opens, moves) = (true, true);
+                let tab = pane.map(|pane| (HostId((pane % HOSTS) as u64), format!("w{pane}")));
+                let tab = tab
+                    .as_ref()
+                    .map(|(host, window)| (*host, "s", window.as_str()));
+                flow.open(&world, tab, now);
+            }
+            Event::Step(forward) => {
+                moves = true;
+                flow.step(&world, forward, now);
+            }
+            Event::Close => {
+                moves = true;
+                flow.close();
+                assert!(flow.card().is_none(), "{}", told());
+            }
+            // The field takes no text while an answer is on its way.
+            Event::Type(n) => {
+                if was_open && flow.status() != Some(Status::Sending) {
+                    typed(&mut flow, &format!("reply {n}"));
+                    drops = true;
+                }
+            }
+            Event::Choose(n) => sent = flow.choose(n, now),
+            Event::Submit => sent = flow.submit(now),
+            Event::Land(at, how) if at < real.flying.len() => {
+                let send = real.flying.remove(at);
+                let outcome = [
+                    Sent::Yes,
+                    Sent::Yes,
+                    Sent::No(Refused::Disconnected),
+                    Sent::Unknown,
+                ][how]
+                    .clone();
+                drops = outcome == Sent::Yes;
+                moves = drops;
+                if !matches!(outcome, Sent::No(_)) {
+                    real.arrived.push((send.asked.clone(), now, drops));
+                }
+                let visible = flow.card().is_some_and(|c| c.asked.is(&send.asked));
+                let heard = flow.landed(send.id, outcome, &world, now).is_some();
+                assert_eq!(heard, !visible && !drops, "a silent failure, {}", told());
+            }
+            Event::Land(..) => {}
+        }
+        if let Some(send) = sent {
+            let (on_card, since) = shown.clone().unwrap();
+            assert_eq!(send.asked, on_card, "not the one on the card, {}", told());
+            assert!(now >= since + GUARD, "a key from before, {}", told());
+            let twice = real.flying.iter().any(|f| f.asked.is(&send.asked))
+                || real.arrived.iter().any(|(asked, at, confirmed)| {
+                    asked.is(&send.asked) && !(*confirmed && now >= *at + ANSWERED)
+                });
+            assert!(!twice, "sent twice, {}", told());
+            let host = send.asked.place.host;
+            assert!(!world.offline.contains(&host), "offline, {}", told());
+            assert!(!send.text.is_empty(), "{}", told());
+            real.flying.push(send);
+        }
+        // The app follows the hosts after everything that happens.
+        let (world, now) = (real.world(), real.now);
+        flow.sync(&world, now);
+        let card = flow.card();
+        assert!(
+            was_open || opens || card.is_none(),
+            "opened by itself, {}",
+            told()
+        );
+        // A host that is gone says nothing of its questions, so the card stays as it was.
+        if let Some((asked, _)) = shown.as_ref().filter(|_| !moves)
+            && !world.knows(asked.place.host)
+        {
+            let stays = card.is_some_and(|c| c.asked == *asked);
+            assert!(stays, "left with its host, {}", told());
+            let status = flow.status();
+            let says = matches!(
+                status,
+                Some(Status::Offline | Status::Sending | Status::Unsure)
+            );
+            assert!(says, "{status:?} while its host is gone, {}", told());
+        }
+        if let Some(card) = card
+            && world.knows(card.asked.place.host)
+            && !flow.in_flight(&card.asked)
+            && card.reply.text.is_empty()
+            && !world.asks(&card.asked)
+        {
+            let since = card.missing.unwrap();
+            assert!(now < since + SETTLE, "a question that is gone, {}", told());
+        }
+        if let Some(text) = before.filter(|text| !text.is_empty() && !drops) {
+            let kept = card.is_some_and(|c| c.reply.text == text)
+                || flow.drafts.iter().any(|(_, draft)| *draft == text);
+            assert!(kept, "a typed reply was lost, {}", told());
+        }
+        shown = card.map(|card| match shown.take() {
+            Some((asked, since)) if asked == card.asked => (asked, since),
+            _ => (card.asked.clone(), now),
+        });
+    }
+}
+
+#[test]
+fn no_order_of_events_answers_the_wrong_question_or_twice_or_loses_a_reply() {
+    for seed in 1..=5_000_u64 {
+        run(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    }
+}

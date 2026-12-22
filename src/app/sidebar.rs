@@ -620,7 +620,7 @@ fn window_row(
                 if let Some(target) = s.tab_target(index, &target_session, &target_window) {
                     s.perform(Intent::Window(target, TabAction::Close), tx);
                 }
-            } else {
+            } else if !s.open_question_at(index, &target_session, &target_window, tx) {
                 s.leave_for_server(tx);
                 s.select_window(index, target_session.clone(), target_window.clone(), tx);
                 tx.blur();
@@ -637,6 +637,8 @@ fn window_row(
     let targeted = s.tab_targeted(index, id);
     row = if targeted {
         row
+    } else if let Some(fill) = super::question_card::row_fill(s, index, id) {
+        row.fill(fill)
     } else if active {
         row.child(current_fill("sidebar-current"))
     } else {

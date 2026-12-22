@@ -1,0 +1,393 @@
+//! What the question card shows and what it may send, without a window, a clock or a server:
+//! questions change, close and move, hosts drop, and answers come back in any order.
+use crate::app::workspace::HostId;
+use rex_rune::connection::questions::{Question, Refused, Sent};
+use rune::TextEdit;
+use std::time::{Duration, Instant};
+
+/// Keys meant for the last question, or for the terminal, never answer the one that just came.
+pub const GUARD: Duration = Duration::from_millis(300);
+/// How long a question may be gone before the card believes it: a program that reports again
+/// clears its record first.
+pub const SETTLE: Duration = Duration::from_millis(250);
+/// How long an answered question stays out of the queue while its program has not taken it.
+pub const ANSWERED: Duration = Duration::from_secs(10);
+const DRAFTS: usize = 32;
+
+/// The pane that asked, exactly.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Place {
+    pub host: HostId,
+    pub session: String,
+    pub window: String,
+    pub block: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Asked {
+    pub place: Place,
+    pub question: Question,
+}
+
+impl Asked {
+    /// The same question in the same pane, wherever its tab went.
+    fn is(&self, other: &Self) -> bool {
+        self.same_pane(other) && self.question == other.question
+    }
+
+    fn same_pane(&self, other: &Self) -> bool {
+        self.place.host == other.place.host && self.place.block == other.place.block
+    }
+}
+
+/// The questions open now, in the sidebar's order.
+#[derive(Clone, Debug, Default)]
+pub struct World {
+    pub open: Vec<Asked>,
+    /// Hosts that are not connected.
+    pub offline: Vec<HostId>,
+    /// Hosts that connected again and still read what their programs last reported.
+    pub reading: Vec<HostId>,
+}
+
+impl World {
+    fn knows(&self, host: HostId) -> bool {
+        !self.offline.contains(&host) && !self.reading.contains(&host)
+    }
+
+    fn asks(&self, asked: &Asked) -> bool {
+        self.open.iter().any(|a| a.is(asked))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Sending,
+    /// It may have arrived: only the terminal can tell.
+    Unsure,
+    Offline,
+    /// The pane no longer asks this. Only a typed reply keeps the card open.
+    Closed,
+    NotSent(Refused),
+    /// Another question took this one's place under a typed reply.
+    Changed,
+}
+
+/// An answer to send, once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Send {
+    pub id: u64,
+    pub asked: Asked,
+    pub text: String,
+}
+
+#[derive(Debug)]
+pub struct Card {
+    pub asked: Asked,
+    pub reply: TextEdit,
+    /// When its keys start to count.
+    ready: Instant,
+    /// Since when its pane does not ask it.
+    missing: Option<Instant>,
+    offline: bool,
+    note: Option<Status>,
+}
+
+#[derive(Debug, Default)]
+pub struct Flow {
+    card: Option<Card>,
+    /// Sent, and not heard of yet.
+    flights: Vec<Send>,
+    answered: Vec<(Asked, Instant)>,
+    unsure: Vec<Asked>,
+    drafts: Vec<(Asked, String)>,
+    /// Typing meant for a field that is gone lands here.
+    scratch: TextEdit,
+    next: u64,
+}
+
+fn field(text: &str) -> TextEdit {
+    let mut edit = TextEdit::new(text);
+    edit.set_caret(text.len());
+    edit
+}
+
+impl Flow {
+    pub fn card(&self) -> Option<&Card> {
+        self.card.as_ref()
+    }
+
+    pub fn reply_mut(&mut self) -> &mut TextEdit {
+        match &mut self.card {
+            Some(card) => &mut card.reply,
+            None => &mut self.scratch,
+        }
+    }
+
+    pub fn status(&self) -> Option<Status> {
+        let card = self.card.as_ref()?;
+        if self.in_flight(&card.asked) {
+            Some(Status::Sending)
+        } else if self.is_unsure(&card.asked) {
+            Some(Status::Unsure)
+        } else if card.offline {
+            Some(Status::Offline)
+        } else {
+            card.note.clone()
+        }
+    }
+
+    fn in_flight(&self, asked: &Asked) -> bool {
+        self.flights.iter().any(|f| f.asked.is(asked))
+    }
+
+    fn is_unsure(&self, asked: &Asked) -> bool {
+        self.unsure.iter().any(|a| a.is(asked))
+    }
+
+    /// The questions still to answer, in order. One whose answer may have arrived comes last.
+    fn queue(&self, world: &World) -> Vec<Asked> {
+        let mut queue: Vec<_> = world
+            .open
+            .iter()
+            .filter(|asked| {
+                !self.answered.iter().any(|(a, _)| a.is(asked)) && !self.in_flight(asked)
+            })
+            .cloned()
+            .collect();
+        queue.sort_by_key(|asked| self.is_unsure(asked));
+        queue
+    }
+
+    /// Opens the card on the question of `tab`, or on the first one. False when there is none.
+    pub fn open(&mut self, world: &World, tab: Option<(HostId, &str, &str)>, now: Instant) -> bool {
+        self.settle(world, now);
+        let found = self.queue(world).into_iter().find(|a| {
+            tab.is_none_or(|(host, session, window)| {
+                a.place.host == host && a.place.session == session && a.place.window == window
+            })
+        });
+        let Some(asked) = found else {
+            return false;
+        };
+        self.show(asked, now);
+        true
+    }
+
+    /// The next question after this one, or the one before it.
+    pub fn step(&mut self, world: &World, forward: bool, now: Instant) {
+        let Some(card) = &self.card else { return };
+        let queue = self.queue(world);
+        let at = queue.iter().position(|a| a.is(&card.asked));
+        let next = match (at, forward) {
+            (Some(at), true) => (at + 1) % queue.len(),
+            (Some(at), false) => (at + queue.len() - 1) % queue.len(),
+            (None, _) => 0,
+        };
+        if let Some(asked) = queue.into_iter().nth(next).filter(|_| at != Some(next)) {
+            self.show(asked, now);
+        }
+    }
+
+    /// Closes the card and keeps what was typed.
+    pub fn close(&mut self) -> bool {
+        let Some(card) = self.card.take() else {
+            return false;
+        };
+        self.keep(card);
+        true
+    }
+
+    fn keep(&mut self, card: Card) {
+        self.forget(&card.asked);
+        if !card.reply.text.trim().is_empty() {
+            self.drafts.push((card.asked, card.reply.text.clone()));
+            let extra = self.drafts.len().saturating_sub(DRAFTS);
+            self.drafts.drain(..extra);
+        }
+    }
+
+    /// A draft follows the words it answers: the same question asked again keeps it.
+    fn draft(&self, asked: &Asked) -> Option<usize> {
+        self.drafts
+            .iter()
+            .position(|(a, _)| a.same_pane(asked) && a.question.text == asked.question.text)
+    }
+
+    fn forget(&mut self, asked: &Asked) {
+        if let Some(at) = self.draft(asked) {
+            self.drafts.remove(at);
+        }
+    }
+
+    fn show(&mut self, asked: Asked, now: Instant) {
+        if let Some(card) = self.card.take() {
+            self.keep(card);
+        }
+        let draft = self.draft(&asked).map(|at| self.drafts.remove(at).1);
+        self.card = Some(Card {
+            reply: field(&draft.unwrap_or_default()),
+            asked,
+            ready: now + GUARD,
+            missing: None,
+            offline: false,
+            note: None,
+        });
+    }
+
+    fn advance(&mut self, world: &World, now: Instant) {
+        match self.queue(world).into_iter().next() {
+            Some(asked) => self.show(asked, now),
+            None => {
+                self.close();
+            }
+        }
+    }
+
+    /// Drops what the programs have since taken or closed.
+    fn settle(&mut self, world: &World, now: Instant) {
+        let still = |a: &Asked| !world.knows(a.place.host) || world.asks(a);
+        self.answered
+            .retain(|(a, at)| still(a) && now.saturating_duration_since(*at) < ANSWERED);
+        self.unsure.retain(still);
+    }
+
+    /// Follows the questions as they are now. Returns when to look again.
+    pub fn sync(&mut self, world: &World, now: Instant) -> Option<Duration> {
+        self.settle(world, now);
+        let card = self.card.as_mut()?;
+        if self.flights.iter().any(|f| f.asked.is(&card.asked)) {
+            return None;
+        }
+        let host = card.asked.place.host;
+        card.offline = !world.knows(host);
+        if card.offline {
+            card.missing = None;
+            return None;
+        }
+        if let Some(open) = world.open.iter().find(|a| a.is(&card.asked)) {
+            card.asked.place = open.place.clone();
+            card.missing = None;
+            if card.note == Some(Status::Closed) {
+                card.note = None;
+            }
+            return None;
+        }
+        if let Some(open) = world.open.iter().find(|a| a.same_pane(&card.asked)) {
+            // What was typed stays in the field, under the question it would now answer.
+            let same = card.asked.question.text == open.question.text;
+            let typed = !card.reply.text.trim().is_empty();
+            card.asked = open.clone();
+            card.ready = now + GUARD;
+            card.missing = None;
+            card.note = (typed && !same).then_some(Status::Changed);
+            return None;
+        }
+        let since = *card.missing.get_or_insert(now);
+        let gone = now.saturating_duration_since(since);
+        if gone < SETTLE {
+            return Some(SETTLE - gone);
+        }
+        if card.reply.text.trim().is_empty() {
+            self.advance(world, now);
+        } else {
+            card.note = Some(Status::Closed);
+        }
+        None
+    }
+
+    /// Whether the card's question still waits in its pane, so that its row is where it belongs.
+    pub fn waiting(&self) -> bool {
+        self.card
+            .as_ref()
+            .is_some_and(|c| c.missing.is_none() && !c.offline && !self.in_flight(&c.asked))
+    }
+
+    /// Whether an answer to the card's question would go out now.
+    pub fn answerable(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.missing.is_none())
+            && matches!(
+                self.status(),
+                None | Some(Status::Changed | Status::NotSent(_))
+            )
+    }
+
+    fn send(&mut self, text: String, now: Instant) -> Option<Send> {
+        if !self.answerable() || self.card.as_ref()?.ready > now {
+            return None;
+        }
+        let card = self.card.as_mut()?;
+        card.note = None;
+        self.next += 1;
+        let send = Send {
+            id: self.next,
+            asked: card.asked.clone(),
+            text,
+        };
+        self.flights.push(send.clone());
+        Some(send)
+    }
+
+    /// Answers with choice `n`, counted from 1. Its number goes first, so a label can never be
+    /// read as a command at the prompt.
+    pub fn choose(&mut self, n: usize, now: Instant) -> Option<Send> {
+        let choice = self
+            .card
+            .as_ref()?
+            .asked
+            .question
+            .choices
+            .get(n.checked_sub(1)?)?;
+        let text = format!("{n}. {}", choice.label);
+        self.send(text, now)
+    }
+
+    /// Answers with what was typed.
+    pub fn submit(&mut self, now: Instant) -> Option<Send> {
+        let text = self.card.as_ref()?.reply.text.trim().to_owned();
+        if text.is_empty() {
+            return None;
+        }
+        self.send(text, now)
+    }
+
+    /// How sending ended. Returns what the person must hear when the card no longer shows it.
+    pub fn landed(
+        &mut self,
+        id: u64,
+        sent: Sent,
+        world: &World,
+        now: Instant,
+    ) -> Option<(Send, Sent)> {
+        let at = self.flights.iter().position(|f| f.id == id)?;
+        let send = self.flights.remove(at);
+        let shown = self.card.as_ref().is_some_and(|c| c.asked.is(&send.asked));
+        match &sent {
+            Sent::Yes => {
+                self.answered.push((send.asked.clone(), now));
+                self.forget(&send.asked);
+                if shown {
+                    if let Some(card) = &mut self.card {
+                        card.reply = field("");
+                    }
+                    self.advance(world, now);
+                }
+                return None;
+            }
+            Sent::No(why) => {
+                if shown && let Some(card) = &mut self.card {
+                    card.note = Some(match why {
+                        Refused::Closed => Status::Closed,
+                        why => Status::NotSent(why.clone()),
+                    });
+                }
+            }
+            Sent::Unknown => self.unsure.push(send.asked.clone()),
+        }
+        (!shown).then_some((send, sent))
+    }
+}
+
+#[cfg(test)]
+#[path = "flow_tests.rs"]
+mod tests;

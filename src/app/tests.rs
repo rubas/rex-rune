@@ -80,6 +80,8 @@ mod polish_tests;
 mod program_icon_tests;
 #[path = "prompt_tests.rs"]
 mod prompt_tests;
+#[path = "question_card_tests.rs"]
+mod question_card_tests;
 #[path = "recorder_tests.rs"]
 mod recorder_tests;
 #[path = "remote_session_tests.rs"]

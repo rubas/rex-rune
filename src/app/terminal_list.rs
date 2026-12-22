@@ -439,7 +439,7 @@ fn terminal_row(
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             if tx.button() == PointerButton::Middle {
                 close_tab(s, host, &session, &window, tx);
-            } else {
+            } else if !s.open_question_at(host, &session, &window, tx) {
                 s.select_window(host, session.clone(), window.clone(), tx);
                 tx.blur();
             }
@@ -665,6 +665,8 @@ fn terminal_row(
         ),
         (false, false) => (None, rgb(ink()).alpha(l.hover)),
     };
+    let asks = super::question_card::row_fill(s, host, &t.window);
+    let (rest, lift) = asks.map_or((rest, lift), |fill| (Some(fill), fill));
     if let Some(rest) = rest {
         card = card.fill(rest);
     }

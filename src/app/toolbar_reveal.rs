@@ -57,7 +57,10 @@ pub fn placement(s: &Workspace) -> Placement {
     match s.settings.interface.toolbar {
         ToolbarBehavior::Always => Placement::Row,
         ToolbarBehavior::OnHover
-            if reveal.hover || reveal.pinned || s.rearrange.holding_toolbar() =>
+            if reveal.hover
+                || reveal.pinned
+                || s.rearrange.holding_toolbar()
+                || super::question_card::holds_toolbar(s) =>
         {
             Placement::Floating
         }

@@ -1,0 +1,433 @@
+//! The question card: a program's question ([`questions`]) beside its sidebar row, answered with
+//! one key or a typed reply while the terminal stays where it is.
+//!
+//! A question never opens the card on its own. The Answer waiting shortcut, the chip and a
+//! press on the row do, and only then does the card take the keyboard. A waiting program with
+//! no such question, such as a permission dialog, keeps the Answer Stack and its live terminal.
+mod flow;
+mod picture;
+mod view;
+
+use super::{navigation::Visit, workspace::HostId, workspace::Workspace};
+use flow::{Flow, Send, World};
+use rex_rune::connection::{
+    HostCommand,
+    questions::{Answer, Picture, Refused, Request, Sent, question},
+};
+use rune::{Key, KeyEvent, Mods, Pixels, Tx};
+use std::{collections::HashMap, time::Instant};
+
+pub(super) use view::{row_fill, view};
+
+/// The card's reply field, which has the keyboard while the card is open.
+const FIELD: &str = "question-reply";
+
+/// One picture of one report: the same path in a later question is read again.
+type PictureKey = (HostId, String, Option<String>, String);
+
+enum Shot {
+    Loading,
+    Ready(Pixels),
+    /// Not there, not a picture, or too large: its choice shows its words alone.
+    Missing,
+}
+
+#[derive(Default)]
+pub struct QuestionCard {
+    flow: Flow,
+    replies: Vec<(u64, flume::Receiver<Sent>)>,
+    pictures: HashMap<PictureKey, Shot>,
+    /// Bring the row of the question on the card into view.
+    reveal: bool,
+    seat: Option<view::Seat>,
+}
+
+impl QuestionCard {
+    pub fn is_open(&self) -> bool {
+        self.flow.card().is_some()
+    }
+}
+
+/// While the sidebar is closed the card hangs under the chip, so a toolbar that shows on hover
+/// stays out with it.
+pub(super) fn holds_toolbar(s: &Workspace) -> bool {
+    s.question_card.is_open() && !s.effective_sidebar_open()
+}
+
+impl Workspace {
+    fn questions(&self, now: Instant) -> World {
+        let mut world = World::default();
+        for host in &self.hosts {
+            if !host.model.connected {
+                world.offline.push(host.id);
+            } else if host.model.activity_reading {
+                world.reading.push(host.id);
+            }
+        }
+        for (_, rows) in self.terminals_by_state(now) {
+            for row in rows.iter().filter(|row| row.terminal.waiting()) {
+                let host = &self.hosts[row.host];
+                let (session, window) = (&row.terminal.session, &row.terminal.window);
+                let asked = host
+                    .model
+                    .window_in(session, Some(window))
+                    .and_then(|tab| super::activity::waiting_block(&host.model, tab))
+                    .and_then(|block| {
+                        let question = question(host.model.activity.get(&block)?)?;
+                        Some(flow::Asked {
+                            place: flow::Place {
+                                host: host.id,
+                                session: session.clone(),
+                                window: window.clone(),
+                                block,
+                            },
+                            question,
+                        })
+                    });
+                world.open.extend(asked);
+            }
+        }
+        world
+    }
+
+    /// Opens the card on the first question, and says whether there was one.
+    pub(super) fn open_question(&mut self, tx: &mut Tx) -> bool {
+        self.open_question_of(None, tx)
+    }
+
+    /// A press on a tab's row: its question on the card, or false when the press means the tab,
+    /// as it does while the card already shows this question.
+    pub(super) fn open_question_at(
+        &mut self,
+        host: usize,
+        session: &str,
+        window: &str,
+        tx: &mut Tx,
+    ) -> bool {
+        let id = self.hosts[host].id;
+        let shown = self.question_of(id, window);
+        !shown && self.open_question_of(Some((id, session, window)), tx) || {
+            self.close_question(tx);
+            false
+        }
+    }
+
+    fn open_question_of(&mut self, tab: Option<(HostId, &str, &str)>, tx: &mut Tx) -> bool {
+        if self.is_prompt_open() || self.recording().is_some() {
+            return false;
+        }
+        let now = Instant::now();
+        let world = self.questions(now);
+        if !self.question_card.flow.open(&world, tab, now) {
+            return false;
+        }
+        if self.panel.is_some() {
+            self.close_panel(tx);
+        }
+        self.close_overlay(tx);
+        self.clear_focus_history_walk();
+        self.cancel_slot_drag();
+        self.cancel_layer_drag();
+        self.cancel_rearrange();
+        self.drag = None;
+        self.question_shown(tx);
+        true
+    }
+
+    /// The Answer waiting shortcut on an open card closes it, and goes on to the terminals that
+    /// wait on something else.
+    pub(super) fn leave_question(&mut self, tx: &mut Tx) -> bool {
+        if !self.close_question(tx) {
+            return false;
+        }
+        let waiting = self
+            .terminals_by_state(Instant::now())
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .filter(|row| row.terminal.waiting())
+            .count();
+        waiting == self.questions(Instant::now()).open.len()
+    }
+
+    /// The keyboard goes back to the terminal that had it.
+    pub(super) fn close_question(&mut self, tx: &mut Tx) -> bool {
+        let closed = self.question_card.flow.close();
+        if closed {
+            self.question_closed(tx);
+        }
+        closed
+    }
+
+    fn question_closed(&mut self, tx: &mut Tx) {
+        self.question_card.seat = None;
+        if tx.focused() == Some(FIELD) {
+            tx.blur();
+        }
+        if self.option_choice && self.panel.is_none() {
+            tx.focus(super::input::TERMINAL_FOCUS, false);
+        }
+    }
+
+    pub(super) fn step_question(&mut self, forward: bool, tx: &mut Tx) -> bool {
+        if !self.question_card.is_open() {
+            return false;
+        }
+        let now = Instant::now();
+        let world = self.questions(now);
+        self.question_card.flow.step(&world, forward, now);
+        self.question_shown(tx);
+        true
+    }
+
+    /// Whether the card shows a question of this tab.
+    pub(super) fn question_of(&self, host: HostId, window: &str) -> bool {
+        self.question_card
+            .flow
+            .card()
+            .is_some_and(|c| c.asked.place.host == host && c.asked.place.window == window)
+    }
+
+    fn question_shown(&mut self, tx: &mut Tx) {
+        self.question_card.reveal = true;
+        tx.focus(FIELD, false);
+        tx.wake_after(flow::GUARD);
+        self.read_pictures();
+    }
+
+    fn open_terminal_of_question(&mut self, tx: &mut Tx) {
+        let Some(card) = self.question_card.flow.card() else {
+            return;
+        };
+        let place = card.asked.place.clone();
+        self.close_question(tx);
+        let visit = Visit {
+            host: place.host,
+            session: place.session,
+            window: Some(place.window),
+        };
+        if self.slots.in_workspace() {
+            self.choose_slot(self.slots.focused, visit, tx);
+        } else {
+            self.observe_navigation();
+            self.navigate_to(visit, tx);
+        }
+    }
+
+    fn choose_answer(&mut self, n: usize) {
+        let send = self.question_card.flow.choose(n, Instant::now());
+        self.send_answer(send);
+    }
+
+    fn submit_reply(&mut self) {
+        let send = self.question_card.flow.submit(Instant::now());
+        self.send_answer(send);
+    }
+
+    fn send_answer(&mut self, send: Option<Send>) {
+        let Some(send) = send else { return };
+        // Before anything can fail, so an answer that goes nowhere still ends.
+        let (reply, receiver) = flume::bounded(1);
+        self.question_card.replies.push((send.id, receiver));
+        let Some(host) = self.host_index(send.asked.place.host) else {
+            return;
+        };
+        let request = Request::Answer(Answer {
+            session: send.asked.place.session,
+            block: send.asked.place.block,
+            question: send.asked.question,
+            text: send.text,
+            reply,
+        });
+        self.send(host, HostCommand::Question(Box::new(request)));
+    }
+
+    fn read_pictures(&mut self) {
+        let Some(card) = self.question_card.flow.card() else {
+            return;
+        };
+        let flow::Asked { place, question } = card.asked.clone();
+        let Some(host) = self.host_index(place.host) else {
+            return;
+        };
+        for path in question.choices.into_iter().filter_map(|c| c.picture) {
+            let stamp = question.stamp.clone();
+            let key = (place.host, place.block.clone(), stamp, path);
+            if self.question_card.pictures.contains_key(&key) {
+                continue;
+            }
+            let (reply, receiver) = flume::bounded(1);
+            let request = Request::Picture(Picture {
+                session: place.session.clone(),
+                block: place.block.clone(),
+                path: key.3.clone(),
+                reply,
+            });
+            self.question_card
+                .pictures
+                .insert(key.clone(), Shot::Loading);
+            self.send(host, HostCommand::Question(Box::new(request)));
+            let handle = self.handle.clone();
+            // Reading waits on the host and decoding on the picture: neither holds up a frame.
+            let decode = std::thread::Builder::new()
+                .name("question-picture".into())
+                .spawn({
+                    let key = key.clone();
+                    move || {
+                        let bytes = receiver.recv().ok().and_then(Result::ok);
+                        let shot = bytes.and_then(|bytes| picture::decode(&bytes));
+                        handle.update(move |s: &mut Workspace, _| {
+                            // Nothing else holds a picture: a card closed meanwhile dropped it.
+                            if let Some(slot) = s.question_card.pictures.get_mut(&key) {
+                                *slot = shot.map_or(Shot::Missing, Shot::Ready);
+                            }
+                        });
+                    }
+                });
+            if decode.is_err() {
+                self.question_card.pictures.insert(key, Shot::Missing);
+            }
+        }
+    }
+
+    fn shot(&self, place: &flow::Place, stamp: &Option<String>, path: &str) -> Option<&Shot> {
+        let key = (
+            place.host,
+            place.block.clone(),
+            stamp.clone(),
+            path.to_owned(),
+        );
+        self.question_card.pictures.get(&key)
+    }
+
+    /// Follows the questions and the answers on their way: on a host's wake, and each frame
+    /// that may be due.
+    pub(super) fn sync_question(&mut self, tx: &mut Tx) -> bool {
+        if self.question_card.replies.is_empty() && !self.question_card.is_open() {
+            self.question_card.pictures.clear();
+            return false;
+        }
+        let now = Instant::now();
+        let world = self.questions(now);
+        let before = (self.shown_question(), self.question_card.flow.status());
+        let mut landed = Vec::new();
+        self.question_card.replies.retain(|(id, receiver)| {
+            let sent = match receiver.try_recv() {
+                Ok(sent) => sent,
+                Err(flume::TryRecvError::Empty) => return true,
+                // The worker ended with it under way.
+                Err(flume::TryRecvError::Disconnected) => Sent::Unknown,
+            };
+            landed.push((*id, sent));
+            false
+        });
+        for (id, sent) in landed {
+            if let Some((send, sent)) = self.question_card.flow.landed(id, sent, &world, now) {
+                self.warn(unsent(&send, &sent));
+            }
+        }
+        if let Some(later) = self.question_card.flow.sync(&world, now) {
+            tx.wake_after(later);
+        }
+        let after = (self.shown_question(), self.question_card.flow.status());
+        if after.0.is_some() && before.0 != after.0 {
+            self.question_shown(tx);
+        } else if after.0.is_none() && before.0.is_some() {
+            self.question_closed(tx);
+        }
+        before != after
+    }
+
+    fn shown_question(&self) -> Option<flow::Asked> {
+        self.question_card.flow.card().map(|c| c.asked.clone())
+    }
+
+    pub(super) fn poll_question(&mut self, tx: &mut Tx) -> bool {
+        let changed = self.sync_question(tx);
+        if !self.question_card.is_open() {
+            return changed;
+        }
+        if std::mem::take(&mut self.question_card.reveal) {
+            for row in view::row_keys(self) {
+                tx.scroll_into_view(row);
+            }
+        }
+        // A dialog over the card has the keyboard until it closes.
+        if self.panel.is_none() && tx.focused() != Some(FIELD) {
+            tx.focus(FIELD, false);
+        }
+        changed
+    }
+}
+
+fn unsent(send: &Send, sent: &Sent) -> String {
+    let question = &send.asked.question.text;
+    match sent {
+        Sent::No(Refused::Closed) => {
+            format!("Your answer wasn't sent because the question had closed: {question}")
+        }
+        Sent::No(_) => format!("Your answer wasn't sent. Try again: {question}"),
+        _ => format!("Your answer may not have arrived. Check the terminal: {question}"),
+    }
+}
+
+/// Every key while the card is open. What the card has no use for goes to the reply field, and
+/// nothing to a terminal.
+pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let primary = super::platform::keys::primary(ev.mods);
+    let bare = ev.mods == Mods::default();
+    // Shift types the digits of some layouts.
+    let typed = Mods {
+        shift: false,
+        ..ev.mods
+    } == Mods::default();
+    let card = s.question_card.flow.card();
+    let empty = card.is_some_and(|c| c.reply.text.is_empty());
+    let choices = card.map_or(0, |c| c.asked.question.choices.len());
+    s.last_keypress = Some(Instant::now());
+    if tx.key_repeat() && matches!(ev.key, Key::Enter | Key::Escape) {
+        return true;
+    }
+    match &ev.key {
+        Key::Escape if bare => {
+            super::input::consume_key(s, ev, tx);
+            s.close_question(tx);
+            return true;
+        }
+        Key::Enter if primary => {
+            super::input::consume_key(s, ev, tx);
+            s.open_terminal_of_question(tx);
+            return true;
+        }
+        Key::Enter if bare => {
+            super::input::consume_key(s, ev, tx);
+            s.submit_reply();
+            return true;
+        }
+        Key::Text(digit) if typed && empty => {
+            let n = digit.parse().ok();
+            if let Some(n) = n.filter(|n| (1..=choices).contains(n)) {
+                super::input::consume_key(s, ev, tx);
+                if !tx.key_repeat() {
+                    s.choose_answer(n);
+                }
+                return true;
+            }
+        }
+        Key::Tab => {
+            super::input::consume_key(s, ev, tx);
+            s.step_question(!ev.mods.shift, tx);
+            return true;
+        }
+        // What is asked scrolls in a low window. The arrows are the reply's once it has text.
+        Key::PageUp | Key::PageDown | Key::Up | Key::Down
+            if bare && (empty || matches!(ev.key, Key::PageUp | Key::PageDown)) =>
+        {
+            super::input::consume_key(s, ev, tx);
+            let down = matches!(ev.key, Key::Down | Key::PageDown);
+            tx.scroll_page(view::ASKED, if down { 1 } else { -1 });
+            return true;
+        }
+        _ => {}
+    }
+    super::input::global_key(s, ev, tx)
+}

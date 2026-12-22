@@ -2080,7 +2080,7 @@ fn slot_area(
             rect,
             m,
             state,
-            is_focus && s.panel.is_none() && s.overlay.is_none(),
+            is_focus && s.panel.is_none() && s.overlay.is_none() && !s.question_card.is_open(),
             card_bleed,
             pane_focus::fades(fading, cx, current, &placement.block),
             toasts,

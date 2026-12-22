@@ -196,6 +196,11 @@ fn open_rail_row(
     active: bool,
     tx: &mut Tx,
 ) {
+    if let Some((host, session, window)) = target
+        && s.open_question_at(*host, session, window, tx)
+    {
+        return;
+    }
     if pin.is_some() || active {
         navigate_target(s, pin, target, tx);
     } else if let Some((host, session, window)) = target
@@ -829,12 +834,18 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         })
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             open_rail_row(s, nav_pin.as_ref(), nav_target.as_ref(), is_active, tx);
-            if !s.is_quick_preview_open() {
+            if !s.is_quick_preview_open() && !s.question_card.is_open() {
                 tx.blur();
             }
         });
 
-    if item.active {
+    let asks = item
+        .target
+        .as_ref()
+        .and_then(|(host, _, window)| super::question_card::row_fill(s, *host, window));
+    if let Some(fill) = asks {
+        e = e.fill(fill);
+    } else if item.active {
         let fill = if !*first_active {
             *first_active = true;
             current_fill("focus-rail-current")

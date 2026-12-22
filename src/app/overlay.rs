@@ -199,6 +199,12 @@ impl Workspace {
     /// Open Answer Stack on the ordered `NeedsYou` queue. Does nothing if none await or if a
     /// `rex.ui` prompt or shortcut recorder owns the window.
     pub fn open_answer_stack(&mut self, tx: &mut Tx) {
+        if !self.open_question(tx) {
+            self.open_waiting_terminals(tx);
+        }
+    }
+
+    fn open_waiting_terminals(&mut self, tx: &mut Tx) {
         if self.overlay_blocked_by_modal() {
             return;
         }
@@ -220,6 +226,10 @@ impl Workspace {
         }
         if self.is_answer_stack_open() {
             self.close_overlay(tx);
+        } else if self.question_card.is_open() {
+            if !self.leave_question(tx) {
+                self.open_waiting_terminals(tx);
+            }
         } else {
             self.open_answer_stack(tx);
         }
