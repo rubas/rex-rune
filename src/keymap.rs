@@ -399,6 +399,8 @@ pub fn defaults() -> KeymapDefault {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DefaultPlatform {
+    /// Shared Control shortcuts without platform-specific bindings.
+    Control,
     Linux,
     Windows,
     Macos,

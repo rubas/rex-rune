@@ -25,8 +25,10 @@ pub const PIXELS_ARE_NOT_POINTS: bool = !cfg!(target_os = "macos");
 /// The Control-key preset used when the app has not opted into Command shortcuts.
 pub const CONTROL_KEYMAP: crate::keymap::DefaultPlatform = if cfg!(target_os = "windows") {
     crate::keymap::DefaultPlatform::Windows
-} else {
+} else if cfg!(target_os = "linux") {
     crate::keymap::DefaultPlatform::Linux
+} else {
+    crate::keymap::DefaultPlatform::Control
 };
 
 /// Capture Unix download permissions before starting threads. Windows has no POSIX umask.
