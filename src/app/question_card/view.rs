@@ -108,12 +108,12 @@ enum Spot {
     Corner(f32, f32),
 }
 
-/// Where a pane's card stood beside its row or chip, and whether it named its tab there.
+/// Where a pane's card stood beside its row or chip, and who it said asks there.
 #[derive(Clone)]
 pub(super) struct Seat {
     block: String,
     at: [f32; 2],
-    named: bool,
+    from: Option<String>,
 }
 
 fn anchor(s: &Workspace, cx: &Cx<Workspace>) -> Option<Spot> {
@@ -192,11 +192,11 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>
     let from = match &spot {
         Spot::Row(..) if s.activity_sidebar() => None,
         Spot::Row(row, _) => asker(s, card, !row.starts_with("session:")),
-        Spot::Stay(seat) => seat.named.then(|| asker(s, card, false)).flatten(),
+        // Its pane may be gone, and its tab go by another agent.
+        Spot::Stay(seat) => seat.from.clone(),
         Spot::Chip | Spot::Corner(..) => asker(s, card, false),
     };
-    let named = from.is_some();
-    let mut body = card_view(s, card, from, width, height);
+    let mut body = card_view(s, card, from.clone(), width, height);
     if matches!(spot, Spot::Row(..) | Spot::Chip) {
         let block = card.asked.place.block.clone();
         body = body.on_layout(move |s: &mut Workspace, r| {
@@ -204,7 +204,7 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>
             s.question_card.seat = Some(Seat {
                 block: block.clone(),
                 at: [r[0] / scale, r[1] / scale],
-                named,
+                from: from.clone(),
             });
         });
     }
