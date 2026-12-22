@@ -3,6 +3,8 @@
 //! State lives on `Workspace.overlay`, separate from `Workspace.panel`, so live PTY key
 //! forwarding, IME composition, and bare `Escape` keep flowing to the overlay terminal
 //! without touching workspace slots or `HostModel::selected`.
+mod question;
+
 use super::{
     keycaps, machine_icons,
     navigation::Visit,
@@ -220,6 +222,9 @@ impl Workspace {
         if self.overlay_blocked_by_modal() {
             return;
         }
+        if self.open_question(tx) {
+            return;
+        }
         let cards = self.waiting_targets();
         if cards.is_empty() {
             if self.is_answer_stack_open() {
@@ -234,6 +239,9 @@ impl Workspace {
 
     pub fn toggle_answer_stack(&mut self, tx: &mut Tx) {
         if self.overlay_blocked_by_modal() {
+            return;
+        }
+        if self.go_on_from_question(tx) {
             return;
         }
         if self.is_answer_stack_open() {

@@ -869,3 +869,52 @@ most pressing activity word. See [view ordering](parity-2026-11/M3.2-activity-by
 [chip display rules](parity-2026-11/M3.2-activity-chip.md),
 [background coverage](parity-2026-11/M3.2-status-sweep.md) and
 [session words](parity-2026-11/M3.2-session-words.md).
+
+### Questions
+
+When a program asks a question, press Ctrl Shift J (Shift Cmd J on macOS), the chip
+or the row that says so. That is the tab's row, the pane's in Activity, or the session's
+while the toolbar has the tabs. A card opens beside the row, or under the chip while the
+sidebar is closed. The terminal stays where it is. A question never opens the card by itself.
+
+| Key | What it does |
+| --- | --- |
+| 1 to 4 | Send that choice |
+| Any letter | Start a reply. Enter sends it and Shift Enter adds a line |
+| Up / Down, PageUp / PageDown | Scroll a card that doesn't fit the window |
+| Tab / Shift Tab | Next / previous question |
+| Ctrl Enter (Cmd Enter on macOS) | Open the terminal |
+| Esc | Close the card and keep what you typed |
+
+After an answer the next question opens. A program that waits on something else, such
+as a permission dialog, opens in Answer Stack with its live terminal.
+
+Right before it sends an answer, Rex Rune checks that the pane still asks the same question. If the connection
+drops on the way, the card says that the answer may not have arrived. Rex Rune never
+sends it again by itself, so check the terminal. It says the same when the program still
+asks ten seconds after your answer. A program that is working can take longer, so the card
+waits until it stops.
+
+A program asks with OSC 7501 status records of its pane. Choose any `<id>` that isn't
+empty.
+
+| Record | State | Holds |
+| --- | --- | --- |
+| `<id>` | `blocked`, kind `question` | The question in `msg` |
+| `<id>/why` | `idle` | The reason in `msg` |
+| `<id>/1` to `<id>/4` | `idle` | A choice's label in `title` and, if it has one, the absolute path of its picture in `msg` |
+
+Report the question last, so its choices are there when it shows. The answer arrives in
+the pane as one paste with Enter, such as `1. Staging`. This asks which way to go.
+
+```sh
+b64() { printf %s "$1" | base64 | tr -d '\n'; }
+printf '\033]7501;state=idle:id=deploy/1:title=%s\033\\' "$(b64 Staging)"
+printf '\033]7501;state=idle:id=deploy/2:title=%s\033\\' "$(b64 Production)"
+printf '\033]7501;state=blocked:kind=question:id=deploy:msg=%s\033\\' "$(b64 'Deploy where?')"
+```
+
+Pictures can be PNG, JPEG or WebP files of up to 8 MiB on the program's host. A choice
+whose picture can't be read shows its label alone, and so does every choice on Windows. All text shows as plain text. A pane
+with a second blocked record opens in Answer Stack, because its dialog could take the
+typed answer.

@@ -35,6 +35,7 @@ pub mod ports;
 mod prefetch;
 mod program_resume;
 pub mod projects;
+pub mod questions;
 pub mod quiet_close;
 mod report_seq;
 pub mod server_info;
@@ -1400,6 +1401,8 @@ pub enum HostCommand {
         request: Box<projects::Request>,
     },
     FocusActivityPane(PaneFocus),
+    /// Answer a program's question, or read a picture of one; see [`questions`]. Never replayed.
+    Question(Box<questions::Request>),
     Close {
         kind: HumanClose,
         payload: Value,
@@ -4729,6 +4732,15 @@ async fn run_host(
                             state.actions.start_project(&mut control, shared, request, state.prompts.deadline()).await?;
                             continue;
                         }
+                        if let HostCommand::Question(request) = command {
+                            match *request {
+                                questions::Request::Answer(answer) => answer.send(&mut control, shared).await?,
+                                questions::Request::Picture(picture) => {
+                                    discovery_reads.spawn(picture.read(endpoint.clone(), shared.clone()));
+                                }
+                            }
+                            continue;
+                        }
                         if let HostCommand::ListDir(request) = command {
                             directory_reads.start(&mut control, shared, *request).await?;
                             continue;
@@ -5013,6 +5025,7 @@ async fn run_host(
                 HostCommand::Project { request, .. } => {
                     request.finish(shared, Err("The server disconnected before it received the request.".into()));
                 }
+                HostCommand::Question(request) => request.disconnected(shared),
                 HostCommand::ListDir(request) => {
                     directory::finish(shared, &request, Err(directory::Failure::Disconnected))
                 }
@@ -6688,6 +6701,7 @@ async fn handle_command(
             }
         }
         HostCommand::Project { .. }
+        | HostCommand::Question(_)
         | HostCommand::ListDir(_)
         | HostCommand::CheckEmptySession { .. }
         | HostCommand::Visibility(_)
