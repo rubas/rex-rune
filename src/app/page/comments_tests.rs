@@ -1,46 +1,28 @@
 use super::*;
 
 const PANES: usize = 2;
-const CHANGES: usize = 3;
+const PARTS: usize = 3;
 
-fn comment(pane: usize, change: usize, text: &str) -> ReviewComment {
-    ReviewComment {
+fn comment(pane: usize, quote: usize, text: &str) -> PageComment {
+    PageComment {
         endpoint: "unix:///a.sock".into(),
         block: format!("block:{pane}"),
-        review: "/srv/review.json".into(),
-        change: format!("Change {change}"),
+        page: "/srv/page.html".into(),
+        quote: format!("Part {quote}"),
         text: text.into(),
     }
 }
 
-fn changes() -> Vec<Change> {
-    let change = |n| {
-        serde_json::json!({
-            "title": format!("Change {n}"),
-            "link": (n == 1).then_some("https://example.com/pull/72"),
-            "after": {"picture": "/srv/a.png"},
-        })
-    };
-    let changes = (0..CHANGES).map(|n| serde_json::from_value(change(n)).unwrap());
-    changes.collect()
-}
-
 #[test]
-fn comments_stand_in_the_order_of_the_changes_and_a_dropped_change_comes_last() {
-    let mut comments = [
-        comment(0, 9, "Where did it go?"),
-        comment(0, 2, "Fine"),
-        comment(0, 1, " Smaller\nplease "),
-    ];
-    let behind = behind(&mut comments, &changes());
+fn comments_name_what_they_are_on() {
+    let comments = [comment(0, 2, "Fine"), comment(0, 1, " Smaller\nplease ")];
     let lines = [
-        "\n\nMy comments on the review:",
-        "- #72 Change 1: Smaller\n  please",
-        "- Change 2: Fine",
-        "- Change 9: Where did it go?",
+        "\n\nMy comments on the page:",
+        "- On \"Part 2\": Fine",
+        "- On \"Part 1\": Smaller\n  please",
     ];
-    assert_eq!(behind, lines.join("\n"));
-    assert_eq!(super::behind(&mut [], &changes()), "");
+    assert_eq!(behind(&comments), lines.join("\n"));
+    assert_eq!(behind(&[]), "");
 }
 
 #[derive(Debug)]
@@ -70,8 +52,8 @@ impl Rng {
     fn event(&mut self) -> Event {
         use Event::*;
         match self.below(16) {
-            0..5 => Write(self.below(PANES), self.below(CHANGES)),
-            5 => Blank(self.below(PANES), self.below(CHANGES)),
+            0..5 => Write(self.below(PANES), self.below(PARTS)),
+            5 => Blank(self.below(PANES), self.below(PARTS)),
             6..9 => Send(self.below(PANES)),
             9..11 => Land(self.below(3), self.below(2) == 0),
             11 => Ask(self.below(PANES)),
@@ -89,11 +71,11 @@ fn run(seed: u64) {
     let (mut kept, mut gone) = (Vec::new(), Gone::default());
     let mut now = Instant::now();
     // What he wrote last on each change, and since when each question is gone.
-    let mut written: [[Option<String>; CHANGES]; PANES] = Default::default();
+    let mut written: [[Option<String>; PARTS]; PANES] = Default::default();
     let mut away: [Option<Instant>; PANES] = [None; PANES];
     let mut asked = [true; PANES];
     let mut online = true;
-    let mut flying: Vec<Vec<ReviewComment>> = Vec::new();
+    let mut flying: Vec<Vec<PageComment>> = Vec::new();
     let mut arrived: Vec<String> = Vec::new();
     for step in 0..60 {
         let event = rng.event();
@@ -108,10 +90,10 @@ fn run(seed: u64) {
                 written[pane][change] = None;
             }
             Event::Send(pane) => {
-                let on = |c: &&ReviewComment| c.block == format!("block:{pane}");
+                let on = |c: &&PageComment| c.block == format!("block:{pane}");
                 let mut along: Vec<_> = kept.iter().filter(on).cloned().collect();
                 drop_all(&mut along, flying.iter().flatten());
-                let text = behind(&mut along, &changes());
+                let text = behind(&along);
                 assert!(along.iter().all(|c| text.contains(&c.text)));
                 flying.push(along);
             }
@@ -134,7 +116,7 @@ fn run(seed: u64) {
             Event::Wait(ms) => now += Duration::from_millis(ms),
         }
         let asks = |pane: usize| !online || asked[pane];
-        let block = |c: &ReviewComment| usize::from(c.block == "block:1");
+        let block = |c: &PageComment| usize::from(c.block == "block:1");
         let later = gone.sweep(&mut kept, |c| asks(block(c)), now);
         for pane in 0..PANES {
             let has = written[pane].iter().any(Option::is_some);

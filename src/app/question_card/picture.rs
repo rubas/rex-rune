@@ -14,6 +14,19 @@ pub const CARD: [u32; 2] = [1200, 1600];
 /// PNG, JPEG and WebP only, by what the bytes are, whatever the file is called. A larger one
 /// shrinks to `keep`.
 pub fn decode(bytes: &[u8], keep: [u32; 2]) -> Option<Pixels> {
+    let (width, height, rgba) = rgba(bytes, keep)?;
+    Some(Pixels::from_shared(width, height, rgba.into()))
+}
+
+/// How wide the picture is, by its header alone.
+pub fn width(bytes: &[u8]) -> Option<u32> {
+    let reader = ImageReader::new(Cursor::new(bytes));
+    let size = reader.with_guessed_format().ok()?.into_dimensions().ok()?;
+    Some(size.0)
+}
+
+/// The same as its size and its pixels.
+pub fn rgba(bytes: &[u8], keep: [u32; 2]) -> Option<(u32, u32, Vec<u8>)> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -37,7 +50,7 @@ pub fn decode(bytes: &[u8], keep: [u32; 2]) -> Option<Pixels> {
     }
     let image = image.into_rgba8();
     let (width, height) = image.dimensions();
-    (width > 0 && height > 0).then(|| Pixels::from_shared(width, height, image.into_raw().into()))
+    (width > 0 && height > 0).then(|| (width, height, image.into_raw()))
 }
 
 #[cfg(test)]

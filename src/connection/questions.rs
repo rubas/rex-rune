@@ -22,8 +22,6 @@ use rexrs::api::{BlockMethod, session, terminal::DownloadBegin};
 use serde_json::json;
 use std::{collections::BTreeMap, time::Duration};
 
-pub mod review;
-
 /// The API revision with `terminal.input`, which types a paste and its Enter in one write.
 const INPUT_MIN_API_REVISION: u32 = 35;
 const INPUT: &str = "com.superlogical.terminal.input";
@@ -55,8 +53,8 @@ pub struct Question {
     pub text: String,
     pub why: Option<String>,
     pub choices: Vec<Choice>,
-    /// The file of the review behind it, an absolute path on the pane's host.
-    pub review: Option<String>,
+    /// The web page it names, an absolute path on the pane's host.
+    pub page: Option<String>,
 }
 
 /// One line of a program's text: no control characters, no direction overrides or invisible
@@ -110,16 +108,15 @@ pub fn question(records: &BTreeMap<String, StatusRecord>) -> Option<Question> {
         text: plain(asks.msg.as_deref().or(asks.title.as_deref())?, MAX_TEXT)?,
         why: beneath("why").and_then(|r| plain(r.msg.as_deref()?, MAX_TEXT)),
         choices,
-        review: beneath("review").and_then(|r| picture(r.msg.as_deref()?)),
+        page: beneath("page").and_then(|r| picture(r.msg.as_deref()?)),
     })
 }
 
-/// Whether a pane still names this review, also while something else hides its question.
-pub fn names_review(records: &BTreeMap<String, StatusRecord>, path: &str) -> bool {
-    let of_review = |(id, r): (&String, &StatusRecord)| {
-        id.ends_with("/review") && r.msg.as_deref() == Some(path)
-    };
-    records.iter().any(of_review)
+/// Whether a pane still names this page, also while something else hides its question.
+pub fn names_page(records: &BTreeMap<String, StatusRecord>, path: &str) -> bool {
+    let names =
+        |(id, r): (&String, &StatusRecord)| id.ends_with("/page") && r.msg.as_deref() == Some(path);
+    records.iter().any(names)
 }
 
 /// How sending an answer ended.

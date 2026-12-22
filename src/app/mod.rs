@@ -46,6 +46,7 @@ mod tailnet_relay;
 mod terminal_links;
 pub use notify::notify_restart_failure;
 mod host_key;
+mod page;
 mod pair_device;
 mod pane_focus;
 mod pane_header;
@@ -305,6 +306,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .children(under)
         .children(overlay::view(s, viewport, cx.env().scale * scale))
         .children(question_card::view(s, viewport, cx))
+        .children(page::view(s, viewport))
         .child(open.unwrap_or_else(popups::overlay))
         .children(over);
     let mut window = el()
@@ -480,6 +482,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_projects(tx);
     changed |= s.check_voice_note();
     changed |= s.poll_question(tx);
+    s.poll_page(tx);
     changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);
     if let Some(panel) = &mut s.panel
         && std::mem::take(&mut panel.reveal)

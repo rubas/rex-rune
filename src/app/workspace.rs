@@ -374,6 +374,7 @@ pub struct Workspace {
     pub(super) background_projects: Vec<super::projects::Pending>,
     pub(super) usage_preview: super::server_usage::Preview,
     pub question_card: super::question_card::QuestionCard,
+    pub page: super::page::Pages,
     /// Only the Focus row under the pointer shows pin and snooze controls.
     pub hovered_rail_row: Option<String>,
     /// Inline filter text in the Focus Rail.
@@ -701,6 +702,7 @@ impl Workspace {
             background_projects: Vec::new(),
             usage_preview: Default::default(),
             question_card: Default::default(),
+            page: Default::default(),
             hovered_rail_row: None,
             focus_rail_filter: TextEdit::new(""),
             focus_rail_refresh: None,

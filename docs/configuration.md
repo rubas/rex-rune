@@ -913,7 +913,7 @@ empty.
 | `<id>` | `blocked`, kind `question` | The question in `msg` |
 | `<id>/why` | `idle` | The reason in `msg` |
 | `<id>/1` to `<id>/4` | `idle` | A choice's label in `title` and, if it has one, the absolute path of its picture in `msg` |
-| `<id>/review` | `idle` | The absolute path of a [review](#reviews) in `msg` |
+| `<id>/page` | `idle` | The absolute path of a [web page](#pages) in `msg` |
 
 Report the question last, so its choices are there when it shows. The answer arrives in
 the pane as one paste with Enter, such as `1. Staging`. This asks which way to go.
@@ -930,51 +930,30 @@ whose picture can't be read shows its label alone, and so does every choice on W
 with a second blocked record opens in Answer Stack, because its dialog could take the
 typed answer.
 
-### Reviews
+### Pages
 
-A question can bring a review, which shows each change with a large picture before and
-after. Press Ctrl R (Cmd R on macOS) on the card or choose **Open review**. The review
-covers the window until you answer or go back.
+A question can bring a web page, such as a report or a prototype to click through. Press
+Ctrl R (Cmd R on macOS) on the card or choose **Open page**. Any other page opens with a
+Ctrl click (Cmd click on macOS) on its absolute path in a terminal.
+
+The page fills the window, with the question and its choices below. You can click, scroll,
+select and type in it.
 
 | Key | What it does |
 | --- | --- |
 | 1 to 4 | Send that choice with your comments |
-| Left / Right | Previous / next change |
-| Space | Flip between before and after |
-| Enter, or a click on the picture | Show the picture at full size. Drag or scroll to move it, and press + or - to zoom |
-| C | Comment on the change. Enter or Esc leaves the field and Shift Enter adds a line |
+| C | Comment on the selected text, or else on what is under the pointer |
+| Ctrl R (Cmd R on macOS) | Load the page again |
 | Ctrl Enter (Cmd Enter on macOS) | Open the terminal |
-| Esc | Go back |
+| Esc | Go back, or first leave the field you type in |
 
 Your comments go out behind your answer in the same message, also when you answer from the
 card. Until then Rex Rune keeps them in `workspace.json`, so a restart loses none. It drops
-them when the question is gone. If it can't read the file or a picture, it says which one
-and you can still answer.
+them when the question is gone.
 
-The program writes the review as a JSON file on its host.
-
-```json
-{
-  "title": "New checkout",
-  "summary": "People pay on one page.",
-  "changes": [
-    {
-      "title": "Pay with one tap",
-      "link": "https://example.com/pull/72",
-      "before": { "picture": "before.png", "text": "Three steps." },
-      "after": { "picture": "after.png", "text": "One step." },
-      "proof": ["A test order went through."],
-      "risk": ["Nobody has paid with a gift card yet."]
-    }
-  ],
-  "choices": [
-    { "label": "Staging", "text": "We deploy it there now.", "pick": true },
-    { "label": "Production" }
-  ]
-}
-```
-
-It needs 1 to 24 changes, each with a `title` of its own and an `after` picture. The rest
-can be left out. A picture is a path beside the file or an absolute one. `proof` and `risk`
-take up to four lines each. An entry in `choices` says what the question's choice with the
-same label does, and `pick` marks the one the program would take.
+Rex Rune reads the page from the program's host through Rex, so nothing is uploaded. The
+page can load files of up to 8 MiB from its own folder and the folders in it, except hidden
+ones. Everything else is refused, the internet included. A link to a website opens in your
+browser. Rex Rune draws the page with Chrome, Chromium, Edge or Brave, so one of them has to
+be installed where Rex Rune runs. It starts with an empty profile, which is deleted when you
+close the page.

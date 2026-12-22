@@ -1,18 +1,17 @@
-//! What the person wrote on a review and hasn't sent yet.
+//! What the person wrote on a page and hasn't sent yet.
 use super::*;
 
-/// A comment on one change of a review, kept until an answer takes it along or its question is
-/// gone.
+/// A comment on one part of a page, kept until an answer takes it along or its question is gone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewComment {
+pub struct PageComment {
     /// The saved host's endpoint.
     pub endpoint: String,
     /// The pane that asked.
     pub block: String,
-    /// The review's file on that host.
-    pub review: String,
-    /// The change by its title, which is its own within a review.
-    pub change: String,
+    /// The page's file on that host.
+    pub page: String,
+    /// What it is on: the words there.
+    pub quote: String,
     pub text: String,
 }
 
@@ -21,7 +20,7 @@ pub(super) fn comment_identity(comment: &Value) -> Option<Value> {
     Some(Value::Array(vec![
         field("endpoint")?,
         field("block")?,
-        field("review")?,
-        field("change")?,
+        field("page")?,
+        field("quote")?,
     ]))
 }

@@ -5,8 +5,7 @@
 //! press on the row do, and only then does the card take the keyboard. A waiting program with
 //! no such question, such as a permission dialog, keeps the Answer Stack and its live terminal.
 mod flow;
-mod picture;
-mod review;
+pub(super) mod picture;
 mod view;
 
 use super::{
@@ -16,6 +15,7 @@ use super::{
     terminal_search::PendingFind,
     workspace::{HostId, Workspace},
 };
+pub(super) use flow::Asked;
 use flow::{Flow, Place, Send, World};
 use rex_rune::{
     connection::{
@@ -23,15 +23,16 @@ use rex_rune::{
         activity::{ProgramState, statuses},
         questions::{Answer, Picture, Refused, Request, Sent, question},
     },
-    settings::ReviewComment,
+    settings::PageComment,
 };
 use rune::{Key, KeyEvent, Mods, Pixels, Tx};
 use std::{collections::HashMap, time::Instant};
+pub(super) use view::status_line;
 
 pub(super) use view::{pane_fill, row_fill, session_fill, view};
 
 /// The card's reply field, which has the keyboard while the card is open.
-const FIELD: &str = "question-reply";
+pub(super) const FIELD: &str = "question-reply";
 
 /// One picture of one report: the same path in a later question is read again.
 type PictureKey = (HostId, String, Option<String>, String);
@@ -52,18 +53,33 @@ impl From<Option<Pixels>> for Shot {
 #[derive(Default)]
 pub struct QuestionCard {
     flow: Flow,
-    /// The answers on their way, each with the comments of its review.
-    replies: Vec<(u64, Vec<ReviewComment>, flume::Receiver<Sent>)>,
+    /// The answers on their way, each with the comments on its page.
+    replies: Vec<(u64, Vec<PageComment>, flume::Receiver<Sent>)>,
     pictures: HashMap<PictureKey, Shot>,
     /// Bring the row of the question on the card into view.
     reveal: bool,
     seat: Option<view::Seat>,
-    reviews: review::Reviews,
 }
 
 impl QuestionCard {
     pub fn is_open(&self) -> bool {
         self.flow.card().is_some()
+    }
+
+    pub(super) fn asked(&self) -> Option<&Asked> {
+        self.flow.card().map(|card| &card.asked)
+    }
+
+    pub(super) fn status(&self) -> Option<flow::Status> {
+        self.flow.status()
+    }
+
+    pub(super) fn answerable(&self) -> bool {
+        self.flow.answerable()
+    }
+
+    pub(super) fn comments_under_way(&self) -> impl Iterator<Item = &PageComment> {
+        self.replies.iter().flat_map(|reply| &reply.1)
     }
 }
 
@@ -215,7 +231,7 @@ impl Workspace {
 
     fn question_closed(&mut self, tx: &mut Tx) {
         self.question_card.seat = None;
-        self.question_card.reviews.open = false;
+        self.page_follows_question();
         if tx.focused() == Some(FIELD) {
             tx.blur();
         }
@@ -244,15 +260,13 @@ impl Workspace {
     fn question_shown(&mut self, tx: &mut Tx) {
         self.question_card.reveal = true;
         self.read_pictures();
-        self.read_review();
-        // A question asked again keeps its review open, and another one starts with its card.
-        self.question_card.reviews.open &= self.review().is_some();
-        if !self.reviewing() {
+        self.page_follows_question();
+        if !self.page.is_open() {
             tx.focus(FIELD, false);
         }
     }
 
-    fn open_terminal_of_question(&mut self, tx: &mut Tx) {
+    pub(super) fn open_terminal_of_question(&mut self, tx: &mut Tx) {
         let Some(card) = self.question_card.flow.card() else {
             return;
         };
@@ -277,10 +291,7 @@ impl Workspace {
         self.pending_find = Some(PendingFind::new(tab, place.block, None));
     }
 
-    fn choose_answer(&mut self, n: usize) {
-        if self.reviewing() && !self.review_current() {
-            return;
-        }
+    pub(super) fn choose_answer(&mut self, n: usize) {
         let send = self.question_card.flow.choose(n, Instant::now());
         self.send_answer(send);
     }
@@ -338,7 +349,7 @@ impl Workspace {
                 .pictures
                 .insert(key.clone(), Shot::Loading);
             self.read_file(
-                &place,
+                (place.host, place.session.clone(), place.block.clone()),
                 key.3.clone(),
                 |bytes| picture::decode(&bytes, picture::CARD),
                 move |s, shot| {
@@ -351,23 +362,23 @@ impl Workspace {
         }
     }
 
-    /// Reads a file that a question names on its host, and hands `then` what `decode` makes of
+    /// Reads a file that a pane names on its host, and hands `then` what `decode` makes of
     /// it, or none when it can't be read. Reading waits on the host and decoding on the file:
     /// neither holds up a frame.
-    fn read_file<T: std::marker::Send + 'static>(
+    pub(super) fn read_file<T: std::marker::Send + 'static>(
         &mut self,
-        place: &Place,
+        (host, session, block): (HostId, String, String),
         path: String,
         decode: impl FnOnce(Vec<u8>) -> T + std::marker::Send + 'static,
         then: impl FnOnce(&mut Self, Option<T>) + std::marker::Send + 'static,
     ) {
-        let Some(host) = self.host_index(place.host) else {
+        let Some(host) = self.host_index(host) else {
             return then(self, None);
         };
         let (reply, receiver) = flume::bounded(1);
         let request = Request::Picture(Picture {
-            session: place.session.clone(),
-            block: place.block.clone(),
+            session,
+            block,
             path,
             reply,
         });
@@ -400,7 +411,6 @@ impl Workspace {
         self.keep_comments(now, tx);
         if self.question_card.replies.is_empty() && !self.question_card.is_open() {
             self.question_card.pictures.clear();
-            self.question_card.reviews.rest();
             return false;
         }
         let world = self.questions(now);
@@ -455,8 +465,7 @@ impl Workspace {
                 tx.scroll_into_view(row);
             }
         }
-        if self.panel.is_none() && self.reviewing() {
-            self.poll_review(tx);
+        if self.page.is_open() {
             return changed;
         }
         // A dialog over the card has the keyboard until it closes.
@@ -495,13 +504,10 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.key_repeat() && matches!(ev.key, Key::Enter | Key::Escape) {
         return true;
     }
-    if s.reviewing() {
-        return review::key(s, ev, tx);
-    }
     match &ev.key {
-        Key::Command('r') if primary && s.review().is_some() => {
+        Key::Command('r') if primary && s.page_action().is_some() => {
             super::input::consume_key(s, ev, tx);
-            s.open_review(tx);
+            s.open_asked_page();
             return true;
         }
         Key::Escape if bare => {

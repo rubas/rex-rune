@@ -749,6 +749,10 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if s.page.is_open() {
+        super::page::key(s, ev, tx);
+        return true;
+    }
     if s.question_card.is_open() {
         super::question_card::key(s, ev, tx);
         return true;
@@ -953,7 +957,7 @@ pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
         // composition cancelled by the recorder) must never become terminal paste.
         return true;
     }
-    if s.question_card.is_open() {
+    if s.question_card.is_open() || s.page.is_open() {
         return true;
     }
     if s.awaiting_pane() {

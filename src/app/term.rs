@@ -570,6 +570,7 @@ impl Term {
                         index,
                         LinkOptions {
                             files: live && matches!(previous.target, Target::LocalPath(_)),
+                            pages: live && matches!(previous.target, Target::Page(_)),
                             apps: live && matches!(previous.target, Target::App(_)),
                         },
                     )
@@ -2808,6 +2809,7 @@ fn link_marks(
         Target::Url(uri) => format!("{key_name}+click to open {uri}"),
         Target::App(uri) => format!("{key_name}+click for app link {}", uri.as_str()),
         Target::LocalPath(path) => format!("{key_name}+click to review local path {path}"),
+        Target::Page(path) => format!("{key_name}+click to open the page {path}"),
     };
     let color = frame
         .cells

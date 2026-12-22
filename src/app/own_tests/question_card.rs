@@ -1,8 +1,5 @@
 //! The question card in the window: which keys it takes, what leaves for the asking pane, and
 //! where it stands. The order of events is `question_card/flow_tests.rs`.
-#[path = "question_review.rs"]
-mod question_review;
-
 use super::activity_list_tests::fixture;
 use super::pane_verb_tests::rect;
 use super::*;

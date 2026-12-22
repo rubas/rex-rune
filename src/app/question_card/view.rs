@@ -24,7 +24,7 @@ use rune_kit::{TextArea, TextAreaMetrics};
 
 /// What is asked, with the choices: it scrolls in a low window, and the reply stays below it.
 pub(super) const ASKED: &str = "question-asked";
-pub(super) const COMMENTS_GO_ALONG: &str = "We'll send your comments with your answer.";
+const COMMENTS_GO_ALONG: &str = "We'll send your comments with your answer.";
 const WIDTH: f32 = 600.;
 const PADDING: f32 = 20.;
 const RADIUS: f32 = 14.;
@@ -163,8 +163,8 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>
     let Some(card) = s.question_card.flow.card() else {
         return Vec::new();
     };
-    if s.reviewing() {
-        return super::review::view(s, viewport);
+    if s.page.is_open() {
+        return Vec::new();
     }
     let (spot, left) = (spot(s, card, cx), left(s));
     let top = toolbar_reveal::shown_height(s);
@@ -328,14 +328,13 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
     let host = s
         .host_index(place.host)
         .map_or("This server", |host| s.settings.hosts[host].label.as_str());
-    let missing = s.review_missing();
+    let missing = s.page_failed();
     let missing = missing.map(|why| {
         let words = format!("{why} You can still answer.");
         (words, warning_on_tint())
     });
-    let said = s
-        .has_comments()
-        .then(|| (COMMENTS_GO_ALONG.to_owned(), muted_on_popover()));
+    let said =
+        (s.comments_waiting() > 0).then(|| (COMMENTS_GO_ALONG.to_owned(), muted_on_popover()));
     let line = status.as_ref().map(|status| status_line(status, host));
     if let Some((words, tone)) = line.or(missing).or(said) {
         frame = frame.child(
@@ -352,7 +351,7 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
     frame.pb(PADDING)
 }
 
-pub(super) fn status_line(status: &Status, host: &str) -> (String, u32) {
+pub(in crate::app) fn status_line(status: &Status, host: &str) -> (String, u32) {
     match status {
         Status::Sending => ("Sending…".into(), muted_on_popover()),
         Status::Unsure => (
@@ -568,11 +567,9 @@ fn reply(s: &Workspace, card: &Card, status: &Option<Status>) -> El {
             )
             .child(keycap(caps, false))
     };
-    let review = s.review_action().map(|label| {
-        action("question-review", label, caps[0], |s, tx| {
-            s.open_review(tx);
-        })
-    });
+    let page = s
+        .page_action()
+        .map(|label| action("question-page", label, caps[0], |s, _| s.open_asked_page()));
     let open = action("question-terminal", "Open terminal", caps[1], |s, tx| {
         s.open_terminal_of_question(tx);
     });
@@ -591,6 +588,6 @@ fn reply(s: &Workspace, card: &Card, status: &Option<Status>) -> El {
                 .fill(rgb(well))
                 .child(field.w_full()),
         )
-        .children(review)
+        .children(page)
         .child(open)
 }
