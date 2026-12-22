@@ -216,8 +216,6 @@ fn the_question_card_names_the_agent_that_asks_unless_its_row_does() {
 #[test]
 fn a_reply_keeps_the_name_of_the_agent_whose_pane_closed() {
     let mut rt = asked(TabPosition::ByState, false, LEFT, None);
-    // The card takes no key in its first moment.
-    std::thread::sleep(Duration::from_millis(400));
     press(&mut rt, Key::Text("a".into()));
     rt.update(|s, tx| {
         let model = &mut s.hosts[1].model;
@@ -233,9 +231,12 @@ fn a_reply_keeps_the_name_of_the_agent_whose_pane_closed() {
             s.sync(host, tx);
         }
     });
+    // Without a reply the card would leave now.
+    std::thread::sleep(Duration::from_millis(300));
     for _ in 0..9 {
         rt.frame(1. / 60.);
     }
+    assert!(has(&rt, "question-status"), "the card says what happened");
     assert!(!has(&rt, "question-tip"), "the row no longer asks");
     assert_eq!(asker(&rt), "Write the guide");
 }
