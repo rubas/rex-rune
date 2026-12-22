@@ -8,16 +8,23 @@ mod flow;
 mod picture;
 mod view;
 
-use super::{navigation::Visit, workspace::HostId, workspace::Workspace};
+use super::{
+    activity::{blocks, waiting_block},
+    navigation::Visit,
+    notify::NoteTarget,
+    terminal_search::PendingFind,
+    workspace::{HostId, Workspace},
+};
 use flow::{Flow, Place, Send, World};
 use rex_rune::connection::{
     HostCommand,
+    activity::{ProgramState, statuses},
     questions::{Answer, Picture, Refused, Request, Sent, question},
 };
 use rune::{Key, KeyEvent, Mods, Pixels, Tx};
 use std::{collections::HashMap, time::Instant};
 
-pub(super) use view::{pane_fill, row_fill, view};
+pub(super) use view::{pane_fill, row_fill, session_fill, view};
 
 /// The card's reply field, which has the keyboard while the card is open.
 const FIELD: &str = "question-reply";
@@ -66,28 +73,47 @@ impl Workspace {
         }
         for (_, rows) in self.terminals_by_state(now) {
             for row in rows.iter().filter(|row| row.terminal.waiting()) {
-                let host = &self.hosts[row.host];
-                let (session, window) = (&row.terminal.session, &row.terminal.window);
-                let asked = host
-                    .model
-                    .window_in(session, Some(window))
-                    .and_then(|tab| super::activity::waiting_block(&host.model, tab))
-                    .and_then(|block| {
-                        let question = question(host.model.activity.get(&block)?)?;
-                        Some(flow::Asked {
-                            place: Place {
-                                host: host.id,
-                                session: session.clone(),
-                                window: window.clone(),
-                                block,
-                            },
-                            question,
-                        })
-                    });
+                let tab = &row.terminal;
+                let (asked, _) = self.asked_in(row.host, &tab.session, &tab.window);
                 world.open.extend(asked);
             }
         }
         world
+    }
+
+    /// What the panes of a tab ask that the card can answer, the question its row shows first,
+    /// and whether one of them waits on something only its terminal can answer.
+    pub(super) fn asked_in(
+        &self,
+        host: usize,
+        session: &str,
+        window: &str,
+    ) -> (Vec<flow::Asked>, bool) {
+        let host = &self.hosts[host];
+        let (mut asked, mut other) = (Vec::new(), false);
+        let Some(tab) = host.model.window_in(session, Some(window)) else {
+            return (asked, other);
+        };
+        let first = waiting_block(&host.model, tab);
+        let mut panes: Vec<&str> = blocks(tab).collect();
+        panes.sort_by_key(|block| first.as_deref() != Some(block));
+        for block in panes {
+            let Some(records) = host.model.activity.get(block) else {
+                continue;
+            };
+            if let Some(question) = question(records) {
+                let place = Place {
+                    host: host.id,
+                    session: session.into(),
+                    window: window.into(),
+                    block: block.into(),
+                };
+                asked.push(flow::Asked { place, question });
+            } else {
+                other |= statuses(records).any(|r| r.state == ProgramState::Blocked);
+            }
+        }
+        (asked, other)
     }
 
     /// Opens the card on the first question, and says whether there was one.
@@ -114,6 +140,15 @@ impl Workspace {
         self.press_question(|p| p.host == host && p.block == block, tx)
     }
 
+    /// The same for a session's row, which says that a tab waits only while the toolbar has the
+    /// tabs and another session is on screen.
+    pub(super) fn open_question_of(&mut self, host: usize, session: &str, tx: &mut Tx) -> bool {
+        let id = self.hosts[host].id;
+        let on_screen = host == self.active && self.model().selected.as_deref() == Some(session);
+        let says = !self.settings.vertical_tabs && !on_screen;
+        self.press_question(|p| says && p.host == id && p.session == session, tx)
+    }
+
     fn press_question(&mut self, at: impl Fn(&Place) -> bool, tx: &mut Tx) -> bool {
         !self.question_at(&at) && self.open_question_where(at, tx) || {
             self.close_question(tx);
@@ -134,28 +169,9 @@ impl Workspace {
             self.close_panel(tx);
         }
         self.close_overlay(tx);
-        self.clear_focus_history_walk();
-        self.cancel_slot_drag();
-        self.cancel_layer_drag();
-        self.cancel_rearrange();
-        self.drag = None;
+        self.prepare_overlay(tx);
         self.question_shown(tx);
         true
-    }
-
-    /// The Answer waiting shortcut on an open card closes it, and goes on to the terminals that
-    /// wait on something else.
-    pub(super) fn leave_question(&mut self, tx: &mut Tx) -> bool {
-        if !self.close_question(tx) {
-            return false;
-        }
-        let waiting = self
-            .terminals_by_state(Instant::now())
-            .iter()
-            .flat_map(|(_, rows)| rows)
-            .filter(|row| row.terminal.waiting())
-            .count();
-        waiting == self.questions(Instant::now()).open.len()
     }
 
     /// The keyboard goes back to the terminal that had it.
@@ -197,7 +213,6 @@ impl Workspace {
     fn question_shown(&mut self, tx: &mut Tx) {
         self.question_card.reveal = true;
         tx.focus(FIELD, false);
-        tx.wake_after(flow::GUARD);
         self.read_pictures();
     }
 
@@ -209,8 +224,8 @@ impl Workspace {
         self.close_question(tx);
         let visit = Visit {
             host: place.host,
-            session: place.session,
-            window: Some(place.window),
+            session: place.session.clone(),
+            window: Some(place.window.clone()),
         };
         if self.slots.in_workspace() {
             self.choose_slot(self.slots.focused, visit, tx);
@@ -218,6 +233,12 @@ impl Workspace {
             self.observe_navigation();
             self.navigate_to(visit, tx);
         }
+        let tab = NoteTarget {
+            host: place.host,
+            session: place.session,
+            window: Some(place.window),
+        };
+        self.pending_find = Some(PendingFind::new(tab, place.block, None));
     }
 
     fn choose_answer(&mut self, n: usize) {
@@ -256,6 +277,12 @@ impl Workspace {
         let Some(host) = self.host_index(place.host) else {
             return;
         };
+        // A program that asks again and again keeps one set of them.
+        self.question_card
+            .pictures
+            .retain(|(host, block, stamp, _), _| {
+                (*host, block) != (place.host, &place.block) || *stamp == question.stamp
+            });
         for path in question.choices.into_iter().filter_map(|c| c.picture) {
             let stamp = question.stamp.clone();
             let key = (place.host, place.block.clone(), stamp, path);
@@ -328,6 +355,9 @@ impl Workspace {
             false
         });
         for (id, sent) in landed {
+            if sent == Sent::Yes {
+                self.typed_into_terminal();
+            }
             if let Some((send, sent)) = self.question_card.flow.landed(id, sent, &world, now) {
                 self.warn(unsent(&send, &sent));
             }

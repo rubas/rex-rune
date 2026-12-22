@@ -11,6 +11,7 @@ pub const GUARD: Duration = Duration::from_millis(300);
 /// clears its record first.
 pub const SETTLE: Duration = Duration::from_millis(250);
 /// How long an answered question stays out of the queue while its program has not taken it.
+/// After that only its terminal can tell why.
 pub const ANSWERED: Duration = Duration::from_secs(10);
 const DRAFTS: usize = 32;
 
@@ -48,16 +49,6 @@ pub struct World {
     pub offline: Vec<HostId>,
     /// Hosts that connected again and still read what their programs last reported.
     pub reading: Vec<HostId>,
-}
-
-impl World {
-    fn knows(&self, host: HostId) -> bool {
-        !self.offline.contains(&host) && !self.reading.contains(&host)
-    }
-
-    fn asks(&self, asked: &Asked) -> bool {
-        self.open.iter().any(|a| a.is(asked))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,12 +231,15 @@ impl Flow {
         }
     }
 
-    /// Drops what the programs have since taken or closed.
+    /// An answer is remembered until its pane asks something else: a question that was hidden
+    /// for a while, by a dialog or a lost connection, comes back as the same one.
     fn settle(&mut self, world: &World, now: Instant) {
-        let still = |a: &Asked| !world.knows(a.place.host) || world.asks(a);
-        self.answered
-            .retain(|(a, at)| still(a) && now.saturating_duration_since(*at) < ANSWERED);
-        self.unsure.retain(still);
+        let late = |(_, at): &mut (Asked, Instant)| now.saturating_duration_since(*at) >= ANSWERED;
+        let late = self.answered.extract_if(.., late);
+        self.unsure.extend(late.map(|(asked, _)| asked));
+        let last = |a: &Asked| !world.open.iter().any(|o| o.same_pane(a) && !o.is(a));
+        self.answered.retain(|(a, _)| last(a));
+        self.unsure.retain(last);
     }
 
     /// Follows the questions as they are now. Returns when to look again.
@@ -256,27 +250,25 @@ impl Flow {
             return None;
         }
         let host = card.asked.place.host;
-        card.offline = !world.knows(host);
+        let open = world.open.iter().find(|a| a.same_pane(&card.asked));
+        card.offline =
+            world.offline.contains(&host) || open.is_none() && world.reading.contains(&host);
         if card.offline {
             card.missing = None;
             return None;
         }
-        if let Some(open) = world.open.iter().find(|a| a.is(&card.asked)) {
-            card.asked.place = open.place.clone();
-            card.missing = None;
-            if card.note == Some(Status::Closed) {
+        if let Some(open) = open {
+            if !open.is(&card.asked) {
+                // What was typed stays in the field, under the question it would now answer.
+                let same = card.asked.question.text == open.question.text;
+                let typed = !card.reply.text.trim().is_empty();
+                card.ready = now + GUARD;
+                card.note = (typed && !same).then_some(Status::Changed);
+            } else if card.note == Some(Status::Closed) {
                 card.note = None;
             }
-            return None;
-        }
-        if let Some(open) = world.open.iter().find(|a| a.same_pane(&card.asked)) {
-            // What was typed stays in the field, under the question it would now answer.
-            let same = card.asked.question.text == open.question.text;
-            let typed = !card.reply.text.trim().is_empty();
             card.asked = open.clone();
-            card.ready = now + GUARD;
             card.missing = None;
-            card.note = (typed && !same).then_some(Status::Changed);
             return None;
         }
         let since = *card.missing.get_or_insert(now);
@@ -372,9 +364,15 @@ impl Flow {
             }
             Sent::No(why) => {
                 if shown && let Some(card) = &mut self.card {
-                    card.note = Some(match why {
-                        Refused::Closed => Status::Closed,
-                        why => Status::NotSent(why.clone()),
+                    let closed = *why == Refused::Closed;
+                    // Without a reply to keep, the card moves on and can't say it.
+                    if closed && card.reply.text.trim().is_empty() {
+                        return Some((send, sent));
+                    }
+                    card.note = Some(if closed {
+                        Status::Closed
+                    } else {
+                        Status::NotSent(why.clone())
                     });
                 }
             }

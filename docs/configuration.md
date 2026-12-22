@@ -873,8 +873,9 @@ most pressing activity word. See [view ordering](parity-2026-11/M3.2-activity-by
 ### Questions
 
 When a program asks a question, press Ctrl Shift J (Shift Cmd J on macOS), the chip
-or the tab's row, which in Activity is the pane's own row. A card opens beside the row,
-or under the chip while the sidebar is closed. The terminal stays where it is. A question never opens the card by itself.
+or the row that says so. That is the tab's row, the pane's in Activity, or the session's
+while the toolbar has the tabs. A card opens beside the row, or under the chip while the
+sidebar is closed. The terminal stays where it is. A question never opens the card by itself.
 
 | Key | What it does |
 | --- | --- |
@@ -890,7 +891,8 @@ as a permission dialog, opens in Answer Stack with its live terminal.
 
 An answer goes out only while the pane still asks the same question. If the connection
 drops on the way, the card says that the answer may not have arrived. Rex Rune never
-sends it again by itself, so check the terminal.
+sends it again by itself, so check the terminal. It says the same when the program still
+asks ten seconds after your answer.
 
 A program asks with OSC 7501 status records of its pane. Choose any `<id>` that isn't
 empty.
@@ -912,6 +914,6 @@ printf '\033]7501;state=blocked:kind=question:id=deploy:msg=%s\033\\' "$(b64 'De
 ```
 
 Pictures can be PNG, JPEG or WebP files of up to 8 MiB on the program's host. A choice
-whose picture can't be read shows its label alone. All text shows as plain text. A pane
+whose picture can't be read shows its label alone, and so does every choice on Windows. All text shows as plain text. A pane
 with a second blocked record opens in Answer Stack, because its dialog could take the
 typed answer.

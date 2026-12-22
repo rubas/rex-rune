@@ -234,6 +234,18 @@ async fn an_answer_to_a_question_that_changed_types_nothing() {
 }
 
 #[tokio::test]
+async fn an_answer_too_long_for_the_server_costs_nothing_and_a_shorter_one_goes_out() {
+    let (mut rex, q) = rex(35).await;
+    let refused = sent(rex.answer(&q, &"x".repeat(70_000))).await;
+    assert_eq!(refused, Sent::No(Refused::TooLong));
+    let outcome = rex.answer(&q, "short");
+    let request = rex.typed().await;
+    assert_eq!(request["payload"]["args"]["parts"][0]["paste"], "short");
+    reply(&mut rex.ws, &request, 2, json!({})).await;
+    assert_eq!(sent(outcome).await, Sent::Yes);
+}
+
+#[tokio::test]
 async fn an_answer_cut_off_on_its_way_is_never_sent_again() {
     let (mut rex, q) = rex(35).await;
     let outcome = rex.answer(&q, "1. Left");

@@ -149,7 +149,7 @@ impl Workspace {
             })
     }
 
-    fn prepare_overlay(&mut self, tx: &mut Tx) {
+    pub(super) fn prepare_overlay(&mut self, tx: &mut Tx) {
         self.clear_focus_history_walk();
         self.cancel_slot_drag();
         self.cancel_layer_drag();
@@ -199,13 +199,7 @@ impl Workspace {
     /// Open Answer Stack on the ordered `NeedsYou` queue. Does nothing if none await or if a
     /// `rex.ui` prompt or shortcut recorder owns the window.
     pub fn open_answer_stack(&mut self, tx: &mut Tx) {
-        if !self.open_question(tx) {
-            self.open_waiting_terminals(tx);
-        }
-    }
-
-    fn open_waiting_terminals(&mut self, tx: &mut Tx) {
-        if self.overlay_blocked_by_modal() {
+        if self.overlay_blocked_by_modal() || self.open_question(tx) {
             return;
         }
         let cards = self.waiting_targets();
@@ -226,9 +220,18 @@ impl Workspace {
         }
         if self.is_answer_stack_open() {
             self.close_overlay(tx);
-        } else if self.question_card.is_open() {
-            if !self.leave_question(tx) {
-                self.open_waiting_terminals(tx);
+        } else if self.close_question(tx) {
+            // On to the programs that wait on something else.
+            let cards: Vec<_> = self
+                .waiting_targets()
+                .into_iter()
+                .filter(|card| {
+                    self.host_index(card.host)
+                        .is_some_and(|host| self.asked_in(host, &card.session, &card.window).1)
+                })
+                .collect();
+            if !cards.is_empty() {
+                self.install_overlay(Mode::AnswerStack { cards, cursor: 0 }, tx);
             }
         } else {
             self.open_answer_stack(tx);

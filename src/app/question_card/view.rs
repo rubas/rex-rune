@@ -65,8 +65,10 @@ pub(super) fn row_keys(s: &Workspace) -> Vec<String> {
             .chain([format!("live:{tab}")])
             .map(|key| format!("focus-row:{key}"))
             .collect()
-    } else {
+    } else if s.settings.vertical_tabs {
         vec![format!("sidebar-tab:{tab}")]
+    } else {
+        vec![format!("session:{host}:{}", place.session)]
     }
 }
 
@@ -74,6 +76,13 @@ pub(super) fn row_keys(s: &Workspace) -> Vec<String> {
 pub(in crate::app) fn row_fill(s: &Workspace, host: usize, window: &str) -> Option<Color> {
     let id = s.hosts[host].id;
     let asks = s.question_at(|p| p.host == id && p.window == window);
+    asks.then(asking_fill)
+}
+
+/// The same for a session's row, while the toolbar has the tabs.
+pub(in crate::app) fn session_fill(s: &Workspace, host: usize, session: &str) -> Option<Color> {
+    let id = s.hosts[host].id;
+    let asks = !s.settings.vertical_tabs && s.question_at(|p| p.host == id && p.session == session);
     asks.then(asking_fill)
 }
 
@@ -350,6 +359,10 @@ fn status_line(status: &Status, host: &str) -> (String, u32) {
             format!("Your answer wasn't sent: {why}"),
             danger_on_popover(),
         ),
+        Status::NotSent(Refused::TooLong) => (
+            "Your answer wasn't sent because it's too long. Make it shorter.".into(),
+            danger_on_popover(),
+        ),
         Status::NotSent(_) => (
             "Your answer wasn't sent. Try again.".into(),
             danger_on_popover(),
@@ -448,7 +461,6 @@ fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: boo
                 .font(medium(14.).lh(20.))
                 .color(rgb(ink()))
                 .wrap()
-                .max_lines(4)
                 .grow(1.)
                 .shrink()
                 .min_w(0.),

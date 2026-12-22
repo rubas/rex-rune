@@ -469,6 +469,9 @@ fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
         .preserve_focus_on_press(true)
         .tab_index(-1)
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+            if s.open_question_of(index, &target, tx) {
+                return;
+            }
             s.leave_for_server(tx);
             s.select(index, target.clone(), tx);
             tx.blur();
@@ -478,6 +481,8 @@ fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
         });
     if transfer {
         e = e.fill(rgb(accent()).alpha(0.10)).motion(STILL);
+    } else if let Some(fill) = super::question_card::session_fill(s, index, id) {
+        e = e.fill(fill);
     } else if !targeted {
         e = if selected && !s.settings.vertical_tabs {
             e.child(current_fill("sidebar-current"))

@@ -126,6 +126,8 @@ pub enum Refused {
     /// The pane no longer asks this question.
     Closed,
     Disconnected,
+    /// The server takes no message of this size.
+    TooLong,
     /// The server's own words.
     Server(String),
 }
@@ -222,6 +224,10 @@ fn outcome(reply: Result<serde_json::Value>, typed: bool) -> (Sent, Result<()>) 
                 let words = crate::download::display_text(api.message());
                 (Sent::No(Refused::Server(words)), Ok(()))
             }
+            // Checked before the first byte leaves, so the connection is as it was.
+            Some(rexrs::Error::RequestTooLarge { .. }) if !typed => {
+                (Sent::No(Refused::TooLong), Ok(()))
+            }
             Some(_) => (Sent::Unknown, Err(error)),
             // The timeout of `request`: the connection itself may still be fine.
             None => (Sent::Unknown, Ok(())),
@@ -236,7 +242,6 @@ impl Picture {
             tokio::time::timeout(PICTURE_TIMEOUT, self.receive(&shared.dial, &endpoint)).await;
         let result = read.unwrap_or_else(|_| Err(anyhow::anyhow!("The picture took too long.")));
         let _ = self.reply.send(result);
-        shared.wake.notify();
     }
 
     /// A server opens a file only for a connection attached to the session, and the app itself

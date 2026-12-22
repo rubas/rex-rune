@@ -99,6 +99,64 @@ fn an_answer_that_may_have_arrived_is_never_sent_again() {
 }
 
 #[test]
+fn an_answer_its_program_never_took_is_left_to_the_terminal() {
+    let start = Instant::now();
+    let open = world(&[asked(0, "a", 1)]);
+    let mut flow = Flow::default();
+    flow.open(&open, |_| true, start);
+    let now = start + GUARD;
+    let send = flow.choose(1, now).unwrap();
+    flow.landed(send.id, Sent::Yes, &open, now);
+    assert!(!flow.open(&open, |_| true, now + ANSWERED - ms(1)));
+    assert!(flow.open(&open, |_| true, now + ANSWERED));
+    assert_eq!(flow.status(), Some(Status::Unsure));
+    assert_eq!(flow.choose(1, now + ANSWERED + GUARD), None);
+}
+
+/// A permission dialog in the same pane hides the question until it is settled.
+#[test]
+fn a_question_that_comes_back_still_has_its_answer() {
+    let start = Instant::now();
+    let open = world(&[asked(0, "a", 1)]);
+    let mut flow = Flow::default();
+    flow.open(&open, |_| true, start);
+    typed(&mut flow, "go");
+    let send = flow.submit(start + GUARD).unwrap();
+    flow.landed(send.id, Sent::Unknown, &open, start + GUARD);
+    flow.sync(&world(&[]), start + ms(1000));
+    flow.sync(&open, start + ms(2000));
+    assert_eq!(flow.status(), Some(Status::Unsure));
+    assert_eq!(flow.submit(start + ms(3000)), None);
+}
+
+#[test]
+fn a_choice_that_came_too_late_is_said_although_the_card_moves_on() {
+    let start = Instant::now();
+    let mut flow = Flow::default();
+    flow.open(&world(&[asked(0, "a", 1)]), |_| true, start);
+    let now = start + GUARD;
+    let send = flow.choose(1, now).unwrap();
+    let next = world(&[asked(0, "b", 2)]);
+    let late = Sent::No(Refused::Closed);
+    let said = flow.landed(send.id, late.clone(), &next, now);
+    assert_eq!(said, Some((send, late)));
+    flow.sync(&next, now);
+    assert_eq!(flow.card().unwrap().asked.question.text, "b");
+}
+
+#[test]
+fn a_question_already_read_takes_an_answer_while_its_host_reads_the_rest() {
+    let start = Instant::now();
+    let mut open = world(&[asked(0, "a", 1)]);
+    open.reading.push(HostId(0));
+    let mut flow = Flow::default();
+    flow.open(&open, |_| true, start);
+    flow.sync(&open, start);
+    assert_eq!(flow.status(), None);
+    assert!(flow.choose(1, start + GUARD).is_some());
+}
+
+#[test]
 fn a_typed_reply_outlives_its_question_and_an_empty_one_does_not() {
     let start = Instant::now();
     let open = world(&[asked(0, "a", 1)]);
@@ -124,8 +182,11 @@ enum Event {
     /// The program took an answer, or its pane closed.
     Take(usize),
     Offline(usize),
-    /// Connected again, and still reading what its programs reported.
+    /// Connected again, with nothing of its programs read yet.
     Online(usize),
+    /// What this pane last reported is read.
+    Read(usize),
+    /// All of the host is.
     Heard(usize),
     Wait(u64),
     Open(Option<usize>),
@@ -150,7 +211,7 @@ impl Rng {
 
     fn event(&mut self) -> Event {
         use Event::*;
-        match self.below(27) {
+        match self.below(29) {
             0..3 => Ask(self.below(PANES), self.below(3)),
             3..5 => Take(self.below(PANES)),
             5 => Offline(self.below(HOSTS)),
@@ -163,6 +224,7 @@ impl Rng {
             17..19 => Type(self.below(9)),
             19..21 => Choose(1 + self.below(3)),
             21..23 => Submit,
+            23..25 => Read(self.below(PANES)),
             _ => Land(self.below(2), self.below(4)),
         }
     }
@@ -173,11 +235,13 @@ struct Real {
     now: Instant,
     stamp: u32,
     panes: [Option<Asked>; PANES],
+    /// The panes whose records the app has.
+    read: [bool; PANES],
     /// Online, and reading.
     hosts: [(bool, bool); HOSTS],
     flying: Vec<Send>,
-    /// Answers that arrived, or may have: `true` for one the server confirmed.
-    arrived: Vec<(Asked, Instant, bool)>,
+    /// Answers that arrived, or may have.
+    arrived: Vec<Asked>,
 }
 
 impl Real {
@@ -186,15 +250,9 @@ impl Real {
             let picked = self.hosts.iter().enumerate().filter(move |(_, h)| pick(h));
             picked.map(|(i, _)| HostId(i as u64)).collect()
         };
-        let online = |a: &&Asked| self.hosts[a.place.host.0 as usize].0;
+        let read = self.panes.iter().zip(self.read).filter(|(_, read)| *read);
         World {
-            open: self
-                .panes
-                .iter()
-                .flatten()
-                .filter(online)
-                .cloned()
-                .collect(),
+            open: read.filter_map(|(pane, _)| pane.clone()).collect(),
             offline: hosts(|h| !h.0),
             reading: hosts(|h| h.0 && h.1),
         }
@@ -207,6 +265,7 @@ fn run(seed: u64) {
         now: Instant::now(),
         stamp: 0,
         panes: Default::default(),
+        read: [true; PANES],
         hosts: [(true, false); HOSTS],
         flying: Vec::new(),
         arrived: Vec::new(),
@@ -228,12 +287,31 @@ fn run(seed: u64) {
         match event {
             Event::Ask(pane, words) => {
                 real.stamp += 1;
+                // A host that is connected tells of it at once.
+                real.read[pane] |= real.hosts[pane % HOSTS].0;
                 real.panes[pane] = Some(asked(pane, ["a", "b", "c"][words], real.stamp));
             }
             Event::Take(pane) => real.panes[pane] = None,
-            Event::Offline(host) => real.hosts[host] = (false, false),
-            Event::Online(host) => real.hosts[host] = (true, true),
-            Event::Heard(host) => real.hosts[host].1 = false,
+            Event::Offline(host) => {
+                real.hosts[host] = (false, false);
+                (host..PANES)
+                    .step_by(HOSTS)
+                    .for_each(|p| real.read[p] = false);
+            }
+            Event::Online(host) => {
+                real.hosts[host] = (true, true);
+                (host..PANES)
+                    .step_by(HOSTS)
+                    .for_each(|p| real.read[p] = false);
+            }
+            Event::Read(pane) => real.read[pane] |= real.hosts[pane % HOSTS].0,
+            Event::Heard(host) if real.hosts[host].0 => {
+                real.hosts[host].1 = false;
+                (host..PANES)
+                    .step_by(HOSTS)
+                    .for_each(|p| real.read[p] = true);
+            }
+            Event::Heard(_) => {}
             Event::Wait(time) => real.now += ms(time),
             Event::Open(pane) => {
                 (opens, moves) = (true, true);
@@ -266,7 +344,7 @@ fn run(seed: u64) {
                 let send = real.flying.remove(at);
                 let outcome = [
                     Sent::Yes,
-                    Sent::Yes,
+                    Sent::No(Refused::Closed),
                     Sent::No(Refused::Disconnected),
                     Sent::Unknown,
                 ][how]
@@ -274,11 +352,15 @@ fn run(seed: u64) {
                 drops = outcome == Sent::Yes;
                 moves = drops;
                 if !matches!(outcome, Sent::No(_)) {
-                    real.arrived.push((send.asked.clone(), now, drops));
+                    real.arrived.push(send.asked.clone());
                 }
-                let visible = flow.card().is_some_and(|c| c.asked.is(&send.asked));
+                // The card keeps the note of a failure only while it keeps the question.
+                let closed = outcome == Sent::No(Refused::Closed);
+                let noted = flow.card().is_some_and(|c| {
+                    c.asked.is(&send.asked) && !(closed && c.reply.text.is_empty())
+                });
                 let heard = flow.landed(send.id, outcome, &world, now).is_some();
-                assert_eq!(heard, !visible && !drops, "a silent failure, {}", told());
+                assert_eq!(heard, !noted && !drops, "a silent failure, {}", told());
             }
             Event::Land(..) => {}
         }
@@ -286,10 +368,8 @@ fn run(seed: u64) {
             let (on_card, since) = shown.clone().unwrap();
             assert_eq!(send.asked, on_card, "not the one on the card, {}", told());
             assert!(now >= since + GUARD, "a key from before, {}", told());
-            let twice = real.flying.iter().any(|f| f.asked.is(&send.asked))
-                || real.arrived.iter().any(|(asked, at, confirmed)| {
-                    asked.is(&send.asked) && !(*confirmed && now >= *at + ANSWERED)
-                });
+            let before = real.flying.iter().map(|f| &f.asked).chain(&real.arrived);
+            let twice = before.into_iter().any(|asked| asked.is(&send.asked));
             assert!(!twice, "sent twice, {}", told());
             let host = send.asked.place.host;
             assert!(!world.offline.contains(&host), "offline, {}", told());
@@ -305,9 +385,16 @@ fn run(seed: u64) {
             "opened by itself, {}",
             told()
         );
-        // A host that is gone says nothing of its questions, so the card stays as it was.
+        let asks = |asked: &Asked| world.open.iter().any(|a| a.is(asked));
+        // Its host is gone, or came back and has not read this pane yet.
+        let silent = |asked: &Asked| {
+            let host = asked.place.host;
+            world.offline.contains(&host)
+                || world.reading.contains(&host) && !world.open.iter().any(|a| a.same_pane(asked))
+        };
+        // Nothing is known of its question then, so the card stays as it was.
         if let Some((asked, _)) = shown.as_ref().filter(|_| !moves)
-            && !world.knows(asked.place.host)
+            && silent(asked)
         {
             let stays = card.is_some_and(|c| c.asked == *asked);
             assert!(stays, "left with its host, {}", told());
@@ -319,10 +406,10 @@ fn run(seed: u64) {
             assert!(says, "{status:?} while its host is gone, {}", told());
         }
         if let Some(card) = card
-            && world.knows(card.asked.place.host)
+            && !silent(&card.asked)
             && !flow.in_flight(&card.asked)
             && card.reply.text.is_empty()
-            && !world.asks(&card.asked)
+            && !asks(&card.asked)
         {
             let since = card.missing.unwrap();
             assert!(now < since + SETTLE, "a question that is gone, {}", told());
