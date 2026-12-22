@@ -20,7 +20,7 @@ use super::{
     workspace::{HostId, Workspace},
 };
 use rex_rune::{
-    connection::{HostCommand, HostModel, OwnMode, VisibleWindow},
+    connection::{HostCommand, HostModel, OverlayWindows, OwnMode, VisibleWindow},
     keymap::command_key,
     ports::HostLocality,
     terminal::selection::Phase as SelectionPhase,
@@ -59,10 +59,6 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalOverlay {
     pub mode: Mode,
-    /// Host that currently holds `HostCommand::OverlayWindow(Some(...))`.
-    pub streaming_host: Option<HostId>,
-    /// Target currently requested via `HostCommand::OverlayWindow(Some(...))`.
-    pub streaming_target: Option<Target>,
     /// True once the person clicked, typed, or committed IME text into this card.
     pub claimed: bool,
     /// Next 60-second elapsed-age redraw deadline while this overlay stays open.
@@ -175,15 +171,8 @@ impl Workspace {
             }
         }
         self.prepare_overlay(tx);
-        let (streaming_host, streaming_target) = self
-            .overlay
-            .as_ref()
-            .map(|o| (o.streaming_host, o.streaming_target.clone()))
-            .unwrap_or((None, None));
         self.overlay = Some(TerminalOverlay {
             mode,
-            streaming_host,
-            streaming_target,
             claimed: false,
             activity_refresh: None,
         });
@@ -243,12 +232,8 @@ impl Workspace {
         let Some(overlay) = self.overlay.take() else {
             return;
         };
-        if let Some(host_id) = overlay.streaming_host
-            && let Some(host) = self.host_index(host_id)
-        {
-            self.send(host, HostCommand::OverlayWindow(None));
-        }
         self.put_question_away(tx);
+        self.sync_overlay_stream();
         self.drop_page();
         self.restore_pane_rects();
         if overlay.claimed
@@ -324,55 +309,45 @@ impl Workspace {
         );
     }
 
-    /// Keep `OverlayWindow` streaming the tab of the front pane, and clear the previous host if
-    /// the target moved across hosts.
+    /// Has each host stream the tab that the overlay shows and the one Answer Stack goes to next,
+    /// so a pane is drawn the moment he gets to it. While Answer Stack is closed that is the one
+    /// it would open with. A session he hasn't joined waits until he opens Answer Stack.
     fn sync_overlay_stream(&mut self) {
-        let Some(next_target) = self.overlay_target() else {
-            return;
-        };
-        if let Some(overlay) = &mut self.overlay
-            && overlay.streaming_target.as_ref() != Some(&next_target)
-        {
-            overlay.claimed = false;
+        let shown = self.overlay_target();
+        let mut next = self.next_waiting_place().map(|place| place.tab());
+        if self.round().is_none() {
+            next.take_if(|next| {
+                let host = self.host_index(next.host);
+                !host.is_some_and(|h| self.hosts[h].model.attached.contains(&next.session))
+            });
         }
-        let prev_host = self.overlay.as_ref().and_then(|o| o.streaming_host);
-        let prev_target = self
-            .overlay
-            .as_ref()
-            .and_then(|o| o.streaming_target.clone());
-        if prev_target.as_ref() == Some(&next_target) {
-            return;
-        }
-        if let Some(old_host) = prev_host
-            && old_host != next_target.host
-            && let Some(idx) = self.host_index(old_host)
-        {
-            self.send(idx, HostCommand::OverlayWindow(None));
-        }
-        let Some(next_idx) = self.host_index(next_target.host) else {
-            return;
-        };
-        self.send(
-            next_idx,
-            HostCommand::OverlayWindow(Some(VisibleWindow {
-                session: next_target.session.clone(),
-                window: Some(next_target.window.clone()),
-            })),
-        );
-        if let Some(overlay) = &mut self.overlay {
-            overlay.streaming_host = Some(next_target.host);
-            overlay.streaming_target = Some(next_target);
+        for host in 0..self.hosts.len() {
+            let id = self.hosts[host].id;
+            let here = |tab: &Option<Target>| {
+                let tab = tab.as_ref().filter(|tab| tab.host == id)?;
+                Some(VisibleWindow {
+                    session: tab.session.clone(),
+                    window: Some(tab.window.clone()),
+                })
+            };
+            let windows = OverlayWindows {
+                shown: here(&shown),
+                next: here(&next),
+            };
+            let asked = self.overlay_windows.entry(id).or_default();
+            if *asked != windows {
+                asked.clone_from(&windows);
+                self.send(host, HostCommand::OverlayWindows(windows));
+            }
         }
     }
 
-    /// Reconcile an open overlay on host wake: Answer Stack follows its round, and Quick Preview
+    /// On a host's wake: Answer Stack follows its round, and Quick Preview
     /// closes with its tab.
     pub(super) fn sync_overlay(&mut self, tx: &mut Tx) {
-        let Some(overlay) = self.overlay.as_ref() else {
-            return;
-        };
-        match &overlay.mode {
-            Mode::QuickPreview { target } => {
+        match self.overlay.as_ref().map(|overlay| &overlay.mode) {
+            None => self.sync_overlay_stream(),
+            Some(Mode::QuickPreview { target }) => {
                 let alive = self.host_index(target.host).is_some_and(|h| {
                     let m = &self.hosts[h].model;
                     m.connected && m.window_in(&target.session, Some(&target.window)).is_some()
@@ -383,7 +358,7 @@ impl Workspace {
                     self.sync_overlay_stream();
                 }
             }
-            Mode::AnswerStack(_) => {
+            Some(Mode::AnswerStack(_)) => {
                 self.sync_round(tx);
             }
         }
@@ -725,10 +700,8 @@ fn terminal_body(
     let m = if answering {
         round_view::fitted(s, t, room)
     } else {
-        let (x, y) = s.settings.padding();
-        (s.metrics(), [x, y, y])
+        s.metrics()
     };
-    let room = (card_width - 2. * pad_x).max(0.);
     let m = term::Metrics { px, ..m };
     let typing = s.window_focused && (!answering || s.types_in_answer_stack());
     let look = GridLook {

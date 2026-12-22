@@ -288,7 +288,7 @@ fn live_chip_click_is_local_preserves_latches_notes_focus_and_pane_geometry() {
     for h in &hosts {
         let non_overlay: Vec<_> = h
             .try_iter()
-            .filter(|cmd| !matches!(cmd, HostCommand::OverlayWindow(_)))
+            .filter(|cmd| !matches!(cmd, HostCommand::OverlayWindows(_)))
             .collect();
         assert!(
             non_overlay.is_empty(),

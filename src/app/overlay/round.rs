@@ -51,12 +51,7 @@ impl Round {
 
     /// The tab of the front pane.
     pub(super) fn target(&self) -> Target {
-        let pane = self.front();
-        Target {
-            host: pane.host,
-            session: pane.session.clone(),
-            window: pane.window.clone(),
-        }
+        self.front().tab()
     }
 
     /// Where the round is, from 1, and how many panes it has.
@@ -97,7 +92,29 @@ fn waits<'a>(left: &'a [Waits], pane: &Place) -> Option<&'a Waits> {
     left.iter().find(|w| w.place.same_pane(pane))
 }
 
+impl Place {
+    pub(super) fn tab(&self) -> Target {
+        Target {
+            host: self.host,
+            session: self.session.clone(),
+            window: self.window.clone(),
+        }
+    }
+}
+
 impl Workspace {
+    /// The pane Answer Stack goes to next. While it is closed, the one it would open with: the one
+    /// that a question card shows, or the first.
+    pub(in crate::app) fn next_waiting_place(&self) -> Option<Place> {
+        let left = self.waiting_panes(Instant::now());
+        if let Some(round) = self.round() {
+            return Some(round.panes[round.next(&left, true)?].clone());
+        }
+        let card = self.question_card.place();
+        let first = card.and_then(|card| waits(&left, card)).or(left.first());
+        first.map(|waits| waits.place.clone())
+    }
+
     pub(super) fn round(&self) -> Option<&Round> {
         match &self.overlay.as_ref()?.mode {
             Mode::AnswerStack(round) => Some(round),
@@ -141,14 +158,14 @@ impl Workspace {
             return;
         }
         let now = Instant::now();
+        let first = self.next_waiting_place();
         let Some(mut round) = Round::new(&self.waiting_panes(now), now) else {
             self.inform("Nothing needs you right now.");
             return;
         };
-        let card = self.question_card.place();
-        let card = card.and_then(|card| round.panes.iter().position(|p| p.same_pane(card)));
-        round.at = card.unwrap_or(0);
-        let at = round.at;
+        let at = round.panes.iter().position(|p| Some(p) == first.as_ref());
+        let at = at.unwrap_or(0);
+        round.at = at;
         self.put_question_away(tx);
         self.install_overlay(Mode::AnswerStack(round), tx);
         self.show_pane(at, GUARD, tx);
