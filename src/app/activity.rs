@@ -22,7 +22,6 @@ use std::{borrow::Cow, collections::HashMap};
 mod tab_facts;
 use rex_rune::connection::activity::{Facts, statuses};
 pub use rex_rune::connection::titles::default_title;
-use std::collections::HashSet;
 pub use tab_facts::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -424,14 +423,7 @@ impl Workspace {
             self.tab_states.retain(|(host, _), _| *host != id);
         }
         let mut now = HashMap::new();
-        let mut woken = HashSet::new();
-        let mut helper_alerts = HashMap::new();
-        let watching = self
-            .settings
-            .snoozed_tabs
-            .iter()
-            .any(|m| m.tab.endpoint == self.settings.hosts[index].endpoint);
-        let work_started = std::mem::take(&mut self.hosts[index].model.work_started);
+        let mut waking = super::snooze::Waking::new(self, index);
         let mut notes = Vec::new();
         let mut seen_tabs = Vec::new();
         let model = &self.hosts[index].model;
@@ -464,52 +456,15 @@ impl Workspace {
                     && (done || (activity.live && state != ProgramState::Idle));
                 let shown = if done { ProgramState::Done } else { state };
                 let latch = news && !seen && shown == ProgramState::Done;
-                if watching {
-                    let visible = self.tab_activity_shown(index, &window_id);
-                    let alert = visible
-                        && super::snooze::urgent(&activity, self.unseen_bells.contains(&key));
-                    let changed = news
-                        || (!work_started.is_empty()
-                            && blocks(window).any(|b| work_started.contains(b)));
-                    if let Some(mark) = self.snooze(index, &window_id) {
-                        if alert
-                            || (mark.until.is_none()
-                                && (changed || (visible && super::terminals::running(&activity))))
-                        {
-                            woken.insert(window_id.clone());
-                        }
-                    } else if (alert || changed) && tab_facts(model, window).opener.is_some() {
-                        helper_alerts.insert(window_id.clone(), alert);
-                    }
-                }
-                now.insert(key, (state, seen, latch));
+                waking.note(self, index, window, &activity, news);
+                now.insert(key.clone(), (state, seen, latch));
                 if news {
                     notes.push((shown, session.clone(), window_id, activity, seen));
                 }
             }
         }
         self.hosts[index].pane_results = results;
-        if !helper_alerts.is_empty() {
-            let rows = self.terminals(index, std::time::Instant::now());
-            for (child, root) in super::snooze::snoozed_helpers(index, &rows) {
-                let parent = &rows[root].window;
-                if let Some(alert) = helper_alerts.get(&rows[child].window)
-                    && (*alert
-                        || self
-                            .snooze(index, parent)
-                            .is_some_and(|m| m.until.is_none()))
-                {
-                    woken.insert(parent.clone());
-                }
-            }
-        }
-        if !woken.is_empty() {
-            let endpoint = &self.settings.hosts[index].endpoint;
-            self.settings
-                .snoozed_tabs
-                .retain(|m| m.tab.endpoint != *endpoint || !woken.contains(&m.tab.window));
-            self.save();
-        }
+        self.wake_snoozed(index, waking);
         for (key, (state, seen, latch)) in &now {
             if *latch {
                 self.unseen_done.insert(key.clone());

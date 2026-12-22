@@ -442,7 +442,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     if s.option_choice && s.panel.is_none() && tx.focused().is_none() {
         tx.focus(input::TERMINAL_FOCUS, false);
     }
-    let (activity_changed, next_activity) = s.refresh_activity_at(now);
+    let (activity_changed, next_activity) = s.refresh_ages(now);
     if let Some(delay) = next_activity {
         tx.wake_after(delay);
     }

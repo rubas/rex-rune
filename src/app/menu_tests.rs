@@ -102,8 +102,8 @@ fn every_menu_separates_its_groups_and_ends_with_its_destructive_row() {
         prompts: true,
         collapsed: false,
         shell: None,
-        session_directory: None,
         shared: None,
+        session_directory: None,
         icon: None,
     });
     ws.hosts[0].model.sessions = vec![session("s"), session("next")];

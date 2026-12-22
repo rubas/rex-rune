@@ -510,8 +510,8 @@ impl Workspace {
             prompts: true,
             collapsed: false,
             shell: None,
-            session_directory: None,
             shared: None,
+            session_directory: None,
             icon: None,
         };
         let back = self.settings_back();

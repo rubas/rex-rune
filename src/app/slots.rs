@@ -20,7 +20,6 @@ pub use workspaces::WorkspaceAction;
 
 mod auto_grid;
 pub use auto_grid::*;
-use rex_rune::slots::AutoGridCap;
 
 pub const SPLIT_RIGHT: &str = "client.workspace.split.right";
 pub const SPLIT_DOWN: &str = "client.workspace.split.down";
@@ -198,22 +197,7 @@ impl Slots {
     }
     fn remove(&mut self, id: SlotId) -> bool {
         if self.is_auto_grid() {
-            if self.leaves.len() <= 1 {
-                return false;
-            }
-            let before = self.leaves.len();
-            self.leaves.retain(|s| s.id != id);
-            if self.leaves.len() == before {
-                return false;
-            }
-            self.folded.retain(|&f| f != id);
-            if self.zoomed == Some(id) || self.leaves.len() <= 1 {
-                self.zoomed = None;
-            }
-            if self.focused == id {
-                self.focused = self.leaves[0].id;
-            }
-            return true;
+            return self.remove_auto_grid(id);
         }
         if !self.tree.remove(id) {
             return false;
@@ -514,12 +498,9 @@ impl Workspace {
 
     fn slot_gap(&self) -> f32 {
         if self.slots.is_auto_grid() {
-            1.
-        } else if self.compact_slots() {
-            2.
-        } else {
-            GAP
+            return 1.;
         }
+        if self.compact_slots() { 2. } else { GAP }
     }
 
     /// Where the slots go, in the pane area's own points: inset from its sides and bottom,
@@ -543,7 +524,12 @@ impl Workspace {
     }
 
     pub fn slot_rects(&self) -> Vec<(SlotId, Rect)> {
-        self.slot_rects_and_folded().0
+        if let Some(cap) = self.slots.auto_grid_cap() {
+            return self.auto_grid_slot_rects(cap);
+        }
+        self.slots
+            .tree
+            .rects(self.slot_bounds(), self.slot_gap(), FLOOR)
     }
 
     pub fn slot_dividers(&self) -> Vec<slots::Divider> {
@@ -588,29 +574,7 @@ impl Workspace {
         if self.slots.in_workspace() {
             self.place_slots();
             if self.slots.is_auto_grid() {
-                let mut refocused = false;
-                if self.slots.is_folded(self.slots.focused)
-                    && let Some((first_visible, _)) = self.slot_rects().into_iter().next()
-                {
-                    self.slots.focused = first_visible;
-                    if let Some(slot) = self.slots.get(first_visible).cloned() {
-                        self.area = slot.area;
-                        if let Some(host) = self.host_index(slot.host) {
-                            self.active = host;
-                            if let Some(session) = slot.session {
-                                self.hosts[host].model.selected = Some(session);
-                                self.hosts[host].model.foreground_window = slot.window;
-                            }
-                        }
-                    }
-                    self.clear_focus_history_walk();
-                    self.send_clipboard_focus();
-                    refocused = true;
-                }
-                self.send_slot_visibility();
-                if refocused {
-                    self.claim_visible();
-                }
+                self.show_auto_grid();
             }
         } else {
             self.area = area;
@@ -619,19 +583,8 @@ impl Workspace {
 
     pub fn place_slots(&mut self) {
         let [x, y, ..] = self.slots.area;
-        if let Some(cap) = self.slots.auto_grid_cap() {
-            let (base_rects, _) = self.auto_grid_base_rects(cap);
-            if self.slots.zoomed.is_some_and(|z| {
-                base_rects.len() <= 1 || !base_rects.iter().any(|(id, _)| *id == z)
-            }) {
-                self.slots.zoomed = None;
-            }
-        } else {
-            self.slots.zoomed = None;
-        }
-        let (rects, folded) = self.slot_rects_and_folded();
-        self.slots.folded = folded;
-        for (id, mut rect) in rects {
+        self.fold_auto_grid();
+        for (id, mut rect) in self.slot_rects() {
             let header = self.slot_header_height(rect);
             rect[0] += x;
             rect[1] += y + header;
@@ -946,28 +899,7 @@ impl Workspace {
     /// is bound.
     fn add_slot(&mut self, direction: Direction, beside: SlotId) -> Option<SlotId> {
         if self.slots.is_auto_grid() {
-            if !self.slots.can_split() {
-                return None;
-            }
-            let id = self.slots.next_id();
-            let slot = ViewportSlot::vacant(id, self.hosts[self.active].id);
-            let pos = self
-                .slots
-                .leaves
-                .iter()
-                .position(|s| s.id == beside)
-                .map_or(self.slots.leaves.len(), |idx| match direction {
-                    Direction::Left | Direction::Up => idx,
-                    Direction::Right | Direction::Down => idx + 1,
-                });
-            self.slots.leaves.insert(pos, slot);
-            if let LayoutMode::AutoGrid(cap) = &mut self.slots.mode
-                && self.slots.leaves.len() > cap.count()
-            {
-                *cap = AutoGridCap::for_count(self.slots.leaves.len());
-            }
-            self.slots.zoomed = None;
-            return Some(id);
+            return self.add_auto_grid_slot(direction, beside);
         }
         let id = self.slots.next_id();
         if !self.slots.tree.split_side(beside, direction, id) {

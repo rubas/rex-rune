@@ -9,7 +9,7 @@ use rex_rune::{
         server_info::{Answer, Process},
     },
     hosts::{SharedHost, SharedHostDiagnostic, SharedHostList},
-    settings::{MarkedTab, SharedLink, recent_paths::RecentPath},
+    settings::{MutedTab, SharedLink, recent_paths::RecentPath},
     ssh::setup,
 };
 use serde_json::json;
@@ -124,7 +124,7 @@ fn linking_and_renaming_preserve_all_local_preferences_and_suppress_self() {
             directory: true,
         }],
     );
-    ws.settings.muted_tabs.push(MarkedTab {
+    ws.settings.muted_tabs.push(MutedTab {
         endpoint: saved_ep.clone(),
         session: "session:keep".into(),
         window: "win:1".into(),
@@ -1926,8 +1926,8 @@ fn shared_write_collision_guards_upfront_pending_and_reply_time_preserve_unique_
             prompts: true,
             collapsed: false,
             shell: None,
-            session_directory: None,
             shared: None,
+            session_directory: None,
             icon: None,
         },
         &mut tx,

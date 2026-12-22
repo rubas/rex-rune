@@ -79,7 +79,7 @@ pub(super) fn return_to_task(
 
 /// Leave Snoozed at the foot. On overflow keep the two ends in sight
 /// only while there is still space to scroll through the other sections.
-pub(super) fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
+pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     use crate::app::terminal_list::{ROW, SECTION_GAP, key, list};
     const FADE: f32 = 16.;
     const SOLID: f32 = 4.;
@@ -223,11 +223,11 @@ pub(super) fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     if let Some(back) = back {
         body = body.child(back);
     }
-    frame(
-        s,
-        panel()
-            .py(10.)
-            .child(body)
-            .child(crate::app::projects::server_buttons(s)),
-    )
+    col()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .py(10.)
+        .child(body)
+        .child(crate::app::projects::server_buttons(s))
 }

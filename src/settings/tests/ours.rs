@@ -41,58 +41,6 @@ fn a_host_keeps_its_session_directory_and_saves_none_it_lacks() {
 }
 
 #[test]
-fn by_state_keeps_the_tabs_in_the_sidebar_for_clients_that_predate_it() {
-    for (position, vertical, by_state) in [
-        (TabPosition::Top, false, None),
-        (TabPosition::Sidebar, true, None),
-        (TabPosition::ByState, true, Some(true)),
-    ] {
-        let mut settings = Settings::default();
-        settings.set_tab_position(TabPosition::ByState);
-        settings.set_tab_position(position);
-        let saved = serde_json::to_value(&settings).unwrap();
-        assert_eq!(saved["vertical_tabs"], vertical);
-        assert_eq!(
-            saved.get("tabs_by_state").and_then(Value::as_bool),
-            by_state
-        );
-        let back: Settings = serde_json::from_value(saved).unwrap();
-        assert_eq!(back.tab_position(), position);
-    }
-    // By state means nothing once the tabs are back in the toolbar.
-    let top: Settings =
-        serde_json::from_str(r#"{"vertical_tabs":false,"tabs_by_state":true}"#).unwrap();
-    assert_eq!(top.tab_position(), TabPosition::Top);
-}
-
-#[test]
-fn a_window_saving_its_tab_position_writes_all_of_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("workspace.json");
-    Settings::default().save(&path).unwrap();
-    let mut by_state = Settings::load(&path).unwrap();
-    let mut sidebar = Settings::load(&path).unwrap();
-    by_state.set_tab_position(TabPosition::ByState);
-    by_state.save_merged(&path).unwrap();
-    sidebar.set_tab_position(TabPosition::Sidebar);
-    sidebar.save_merged(&path).unwrap();
-    assert_eq!(
-        Settings::load(&path).unwrap().tab_position(),
-        TabPosition::Sidebar,
-        "the last window's choice, not a mix of both"
-    );
-    // A window that left the position alone keeps the other's.
-    let mut other = Settings::load(&path).unwrap();
-    by_state.save_merged(&path).unwrap();
-    other.font_size = 19.;
-    other.save_merged(&path).unwrap();
-    assert_eq!(
-        Settings::load(&path).unwrap().tab_position(),
-        TabPosition::Sidebar
-    );
-}
-
-#[test]
 fn project_marks_merge_resets_and_additions_in_both_orders() {
     let mark = |project: &str| ProjectMark {
         project: project.into(),

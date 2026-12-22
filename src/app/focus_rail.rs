@@ -1,9 +1,9 @@
 //! Status-first Focus Rail for the docked sidebar: segmented Focus | Minimal toggle,
 //! inline filter, pinned, ready, working and snoozed tabs in full-width rows.
 use super::{
-    activity_list::short_elapsed,
     machine_icons, project_icons,
     sidebar::current_fill,
+    terminals::short_elapsed,
     terminals::{Section, State, Terminal},
     theme::*,
     widgets::glyph,
@@ -503,7 +503,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     let mut pinned_keys = HashSet::new();
     let mut pinned_rows = Vec::new();
     let mut snoozed_rows = Vec::new();
-    for pin in s.focus_rail_pins() {
+    for pin in &s.settings.pinned_tabs {
         let resolved = s.pin_host(pin).and_then(|host| {
             if !s.hosts[host].model.connected {
                 return None;
@@ -870,6 +870,16 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
             .child(subtitle_el(&item.subtitle, &row_key))
             .child(meta)
     }
+}
+
+/// [`list`] for the sidebar as it was last laid out.
+pub(super) fn docked(s: &Workspace, cx: &rune::Cx<Workspace>) -> (El, Option<El>) {
+    // Leave a full multiline row, the overflow hint and the gap above Snoozed.
+    let dock = cx
+        .layout_size("focus-body")
+        .zip(cx.layout_size("focus-section:snoozed"))
+        .is_none_or(|([_, room], [_, height])| room - height >= 104. + 32. + 8.);
+    list(s, Instant::now(), dock)
 }
 
 /// The scrolling list and, when it fits, a separate Snoozed section below it.

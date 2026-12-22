@@ -24,10 +24,11 @@ pub struct Pending {
     pub id: u64,
     pub deadline: Instant,
     pub dispatch_at: Option<Instant>,
-    control_tab: bool,
     /// True when started from a remote or returned server action: cannot focus a sibling slot
     /// on completion or cross hosts inside a workspace.
     pub remote: bool,
+    /// Ctrl+Tab started it, so letting go of Control settles it.
+    control_tab: bool,
     /// The terminal in front when the person set off, kept across a navigation that
     /// replaces this one: one sent to another host makes that host active before it
     /// answers, while the screen still shows where they were.
@@ -51,11 +52,6 @@ pub struct History {
     pub(super) pane_focus: Option<super::activity_sidebar::PendingFocus>,
 }
 impl History {
-    pub(super) fn next_id(&mut self) -> u64 {
-        self.serial += 1;
-        self.serial
-    }
-
     pub fn recent(&self) -> impl Iterator<Item = &Visit> {
         self.entries.iter().rev()
     }
@@ -212,19 +208,6 @@ impl Workspace {
         }
     }
 
-    pub fn finish_control_tab(&mut self, tx: &mut Tx) -> bool {
-        if self.window_focused
-            && let Some(pending) = &mut self.navigation.pending
-            && pending.control_tab
-            && let Some(at) = &mut pending.dispatch_at
-        {
-            let now = Instant::now();
-            *at = now;
-            return self.poll_navigation(now, tx);
-        }
-        false
-    }
-
     /// Poll navigation deadlines without per-frame server requests or background prefetch.
     pub fn poll_navigation(&mut self, now: Instant, tx: &mut Tx) -> bool {
         let mut delayed = false;
@@ -330,24 +313,27 @@ impl Workspace {
         self.exit_copy_mode();
         self.cancel_rearrange();
         let aim = Row::aimed(&visit);
-        let (from, origin_host) = match self.navigation.pending.take() {
-            Some(p) => (p.from, p.origin_host),
-            None => (
-                self.row_on_screen(),
-                self.hosts.get(self.active).map(|h| h.id),
-            ),
-        };
+        let from = self
+            .navigation
+            .pending
+            .as_ref()
+            .map_or_else(|| self.row_on_screen(), |pending| pending.from.clone());
+        self.navigation.serial += 1;
         let now = Instant::now();
+        let origin_host = self.navigation.pending.as_ref().map_or_else(
+            || self.hosts.get(self.active).map(|h| h.id),
+            |pending| pending.origin_host,
+        );
         self.navigation.pending = Some(Pending {
             visit,
             pane: None,
-            from,
-            id: self.navigation.next_id(),
+            id: self.navigation.serial,
             deadline: now + timeout,
             dispatch_at: defer.then_some(now + SETTLE),
+            remote: self.remote_dispatch.is_some(),
             control_tab: tx.physical_key() == Some(rune::PhysicalKeyCode::Tab)
                 && super::platform::keys::control(tx.mods()),
-            remote: self.remote_dispatch.is_some(),
+            from,
             origin,
             origin_host,
         });
@@ -717,8 +703,8 @@ mod tests {
             id: 1,
             deadline: Instant::now() + TIMEOUT,
             dispatch_at: None,
-            control_tab: false,
             remote: false,
+            control_tab: false,
             from: None,
             origin: 2,
             origin_host: Some(HostId(0)),
@@ -765,8 +751,8 @@ mod tests {
                     id: 1,
                     deadline: Instant::now() + TIMEOUT,
                     dispatch_at: None,
-                    control_tab: false,
                     remote: false,
+                    control_tab: false,
                     from: None,
                     origin,
                     origin_host: Some(HostId(0)),

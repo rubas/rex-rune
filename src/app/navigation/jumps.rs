@@ -4,7 +4,27 @@ use crate::app::{
     activity::waiting_block, notify::NoteTarget, terminal_search::PendingFind, terminals::Listed,
 };
 
+impl History {
+    pub(in crate::app) fn next_id(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+}
+
 impl Workspace {
+    pub fn finish_control_tab(&mut self, tx: &mut Tx) -> bool {
+        if self.window_focused
+            && let Some(pending) = &mut self.navigation.pending
+            && pending.control_tab
+            && let Some(at) = &mut pending.dispatch_at
+        {
+            let now = Instant::now();
+            *at = now;
+            return self.poll_navigation(now, tx);
+        }
+        false
+    }
+
     /// `client.tab.next_waiting`: show the next terminal whose agent waits for the person
     /// ([`Terminal::waiting`](crate::app::terminals::Terminal::waiting)), in the list by state's
     /// order across connected hosts, wrapping, or the first from anywhere else, and focus its

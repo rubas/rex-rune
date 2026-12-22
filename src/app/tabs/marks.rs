@@ -2,10 +2,6 @@
 use super::*;
 use rex_rune::settings::MarkedTab;
 
-/// Muted and highlighted tabs are remembered until they close; a server that is never visited
-/// again can't grow either list without end.
-pub const MARKED_LIMIT: usize = 256;
-
 /// Why a tab can't be highlighted: only the list by state shows it.
 pub const HIGHLIGHT_ELSEWHERE: &str = "Only with tabs by state";
 
@@ -16,7 +12,7 @@ pub fn marked(marks: &[MarkedTab], endpoint: &str, window: &str) -> bool {
         .any(|m| m.window == window && m.endpoint == endpoint)
 }
 
-/// Add `target` to `marks` or take it out, keeping each host's newest [`MARKED_LIMIT`].
+/// Add `target` to `marks` or take it out, keeping each host's newest [`MUTED_LIMIT`].
 pub fn set_mark(marks: &mut Vec<MarkedTab>, endpoint: &str, target: &TabTarget, on: bool) {
     marks.retain(|m| !(m.endpoint == endpoint && m.window == target.window));
     if !on {
@@ -31,7 +27,7 @@ pub fn set_mark(marks: &mut Vec<MarkedTab>, endpoint: &str, target: &TabTarget, 
         .iter()
         .filter(|m| m.endpoint == endpoint)
         .count()
-        .saturating_sub(MARKED_LIMIT);
+        .saturating_sub(MUTED_LIMIT);
     marks.retain(|m| {
         if extra > 0 && m.endpoint == endpoint {
             extra -= 1;
@@ -105,5 +101,58 @@ impl Workspace {
         set_mark(&mut self.settings.highlighted_tabs, &endpoint, target, on);
         self.save();
         true
+    }
+
+    /// Forget the marks and the pins of host `index`'s tabs that closed ([`forget_closed`]).
+    pub(super) fn forget_closed_marks(&mut self, index: usize) {
+        let id = self.hosts[index].id;
+        let model = &self.hosts[index].model;
+        // Arrived: another session than the one it left lists it.
+        let arrived = |window: &str, from: &str| {
+            model.views.iter().any(|(session, v)| {
+                session != from
+                    && v.windows
+                        .iter()
+                        .any(|w| w.window_id.as_deref() == Some(window))
+            })
+        };
+        self.terminal_list
+            .moving_tabs
+            .retain(|(host, window), from| *host != id || !arrived(window, from));
+        let moving = |window: &str| {
+            self.terminal_list
+                .moving_tabs
+                .contains_key(&(id, window.to_owned()))
+        };
+        let hosts = &self.settings.hosts;
+        let endpoint = &hosts[index].endpoint;
+        let muted = forget_closed(
+            &mut self.settings.muted_tabs,
+            |m| m,
+            hosts,
+            endpoint,
+            model,
+            moving,
+        );
+        let highlighted = forget_closed(
+            &mut self.settings.highlighted_tabs,
+            |m| m,
+            hosts,
+            endpoint,
+            model,
+            moving,
+        );
+        let snoozed = forget_closed(
+            &mut self.settings.snoozed_tabs,
+            |m| &mut m.tab,
+            hosts,
+            endpoint,
+            model,
+            moving,
+        );
+        let pins_changed = self.sync_closed_pins(index);
+        if muted || highlighted || snoozed || pins_changed {
+            self.save();
+        }
     }
 }

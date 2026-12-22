@@ -482,8 +482,8 @@ impl Workspace {
                                 prompts: true,
                                 collapsed: false,
                                 shell: None,
-                                session_directory: None,
                                 shared: Some(link),
+                                session_directory: None,
                                 icon: None,
                             },
                             show,
@@ -905,8 +905,8 @@ impl Workspace {
                         prompts: true,
                         collapsed: false,
                         shell: None,
-                        session_directory: None,
                         shared: Some(add.shared),
+                        session_directory: None,
                         icon: None,
                     });
                     let new_index = self.settings.hosts.len() - 1;

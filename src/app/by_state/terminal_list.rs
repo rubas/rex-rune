@@ -69,6 +69,30 @@ impl Default for List {
     }
 }
 
+/// The heading of a section of Activity.
+pub(super) fn header(label: &'static str, count: Option<usize>) -> El {
+    row()
+        .h(28.)
+        .pt(1.)
+        .px(10.)
+        .gap(8.)
+        .center_y()
+        .child(
+            text(label)
+                .font(label_caps())
+                .text_case(rune::TextCase::Uppercase)
+                .color(rgb(muted_on_rail()))
+                .truncate()
+                .grow(1.)
+                .shrink(),
+        )
+        .children(count.map(|n| {
+            text(n.to_string())
+                .font(medium(10.5))
+                .color(rgb(muted_on_rail()))
+        }))
+}
+
 struct TaskLayout<'a> {
     topic: Option<&'a str>,
     delegate: bool,
@@ -290,7 +314,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
             let mut body = col()
                 .key(section_key)
                 .instant_changes()
-                .child(header(a.section, open));
+                .child(group_header(a.section, open));
             let mut current = None;
             for (i, entry) in a.entries.iter().enumerate() {
                 let listed = &a.rows[entry.index];
@@ -353,7 +377,7 @@ fn unfolded(s: &Workspace, section: Group) -> bool {
     }
 }
 
-fn header(section: Group, open: bool) -> El {
+fn group_header(section: Group, open: bool) -> El {
     let l = list_inks();
     let rest = match section {
         Group::Activity(Section::NeedsYou) => l.amber,

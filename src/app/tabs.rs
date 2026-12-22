@@ -9,9 +9,12 @@ use super::{
     widgets::glyph,
     workspace::{Hold, Workspace},
 };
-use rex_rune::connection::{
-    HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION, perform::sanitize_text,
-    quiet_close::Closing,
+use rex_rune::{
+    connection::{
+        HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION,
+        perform::sanitize_text, quiet_close::Closing,
+    },
+    settings::MutedTab,
 };
 use rexrs::api::session;
 use rune::{El, Tx, el, row, text};
@@ -19,7 +22,12 @@ use serde_json::{Value, json};
 
 mod background;
 mod marks;
+mod menu;
 pub use marks::*;
+
+/// Muted tabs are remembered until they close; a server that is never visited again can't
+/// grow the list without end.
+const MUTED_LIMIT: usize = 256;
 
 /// Primary selection and optional second copy in the toolbar, each with its list position.
 pub(super) type TabPlaces = [Option<(String, usize)>; 2];
@@ -367,11 +375,11 @@ impl Workspace {
 
     /// Whether this client keeps `window` on host `host` quiet.
     pub fn tab_muted(&self, host: usize, window: &str) -> bool {
-        marked(
-            &self.settings.muted_tabs,
-            &self.settings.hosts[host].endpoint,
-            window,
-        )
+        let endpoint = &self.settings.hosts[host].endpoint;
+        self.settings
+            .muted_tabs
+            .iter()
+            .any(|m| m.window == window && m.endpoint == *endpoint)
     }
 
     /// Whether `window` shows its activity word and progress bar: Show activity in tabs is
@@ -388,7 +396,33 @@ impl Workspace {
             return false;
         }
         let endpoint = self.settings.hosts[target.host].endpoint.clone();
-        set_mark(&mut self.settings.muted_tabs, &endpoint, target, muted);
+        self.settings
+            .muted_tabs
+            .retain(|m| !(m.endpoint == endpoint && m.window == target.window));
+        if muted {
+            self.settings.muted_tabs.push(MutedTab {
+                endpoint: endpoint.clone(),
+                session: target.session.clone(),
+                window: target.window.clone(),
+            });
+            let mut extra = self
+                .settings
+                .muted_tabs
+                .iter()
+                .filter(|m| m.endpoint == endpoint)
+                .count()
+                .saturating_sub(MUTED_LIMIT);
+            if extra > 0 {
+                self.settings.muted_tabs.retain(|m| {
+                    if extra > 0 && m.endpoint == endpoint {
+                        extra -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        }
         let host_id = self.hosts[target.host].id;
         let key = (host_id, target.window.clone());
         self.unseen_done.remove(&key);
@@ -406,58 +440,11 @@ impl Workspace {
         true
     }
 
-    /// After host `index` changed: forget the marked tabs that closed
-    /// ([`forget_closed`]), and leave a panel whose tab closed.
+    /// After host `index` changed: forget muted tabs that closed (their session's view is
+    /// loaded and no longer lists them), whose session ended (the host is connected and no
+    /// longer lists it) or whose host was removed, and leave a panel whose tab closed.
     pub(super) fn sync_tabs(&mut self, index: usize, tx: &mut Tx) {
-        let id = self.hosts[index].id;
-        let model = &self.hosts[index].model;
-        // Arrived: another session than the one it left lists it.
-        let arrived = |window: &str, from: &str| {
-            model.views.iter().any(|(session, v)| {
-                session != from
-                    && v.windows
-                        .iter()
-                        .any(|w| w.window_id.as_deref() == Some(window))
-            })
-        };
-        self.terminal_list
-            .moving_tabs
-            .retain(|(host, window), from| *host != id || !arrived(window, from));
-        let moving = |window: &str| {
-            self.terminal_list
-                .moving_tabs
-                .contains_key(&(id, window.to_owned()))
-        };
-        let hosts = &self.settings.hosts;
-        let endpoint = &hosts[index].endpoint;
-        let muted = forget_closed(
-            &mut self.settings.muted_tabs,
-            |m| m,
-            hosts,
-            endpoint,
-            model,
-            moving,
-        );
-        let highlighted = forget_closed(
-            &mut self.settings.highlighted_tabs,
-            |m| m,
-            hosts,
-            endpoint,
-            model,
-            moving,
-        );
-        let snoozed = forget_closed(
-            &mut self.settings.snoozed_tabs,
-            |m| &mut m.tab,
-            hosts,
-            endpoint,
-            model,
-            moving,
-        );
-        let pins_changed = self.sync_closed_pins(index);
-        if muted || highlighted || snoozed || pins_changed {
-            self.save();
-        }
+        self.forget_closed_marks(index);
         if self
             .panel
             .as_ref()
@@ -467,42 +454,6 @@ impl Workspace {
             self.close_panel(tx);
             self.warn("That tab is no longer available.");
         }
-    }
-
-    /// Keep all the common snooze times on the tab itself. The clock and
-    /// Commands still open the full list.
-    pub fn tab_entries(&self, target: &TabTarget) -> Vec<Entry> {
-        let connected =
-            self.hosts[target.host].model.connected && self.tab_window(target).is_some();
-        let item = |label: &'static str, action, enabled| {
-            let mut entry = Entry::new(label, "", "", Intent::Window(target.clone(), action));
-            entry.enabled = enabled;
-            entry.id = Some(label.into());
-            entry
-        };
-        let mut entries = vec![item("Rename…", TabAction::Rename, connected)];
-        if self.snooze(target.host, &target.window).is_some() {
-            entries.push(item(super::snooze::WAKE_NOW, TabAction::Unsnooze, true));
-        } else if self.lists_by_state() || self.focus_rail_active() {
-            if let Some(reason) = self.snooze_blocked(target) {
-                let mut snooze = item("Snooze", TabAction::SnoozeMenu, false);
-                snooze.detail = reason.into();
-                entries.push(snooze);
-            } else {
-                for (label, _, time) in super::snooze::QUICK {
-                    entries.push(item(label, TabAction::Snooze(time), true).in_section(1));
-                }
-            }
-        }
-        if self.lists_by_state() {
-            entries.push(item(self.pin_label(target), TabAction::Pin, connected).in_section(2));
-        }
-        entries.push(
-            item("Close…", TabAction::Close, connected)
-                .in_section(2)
-                .destructive(),
-        );
-        entries
     }
 
     /// The tab actions Commands lists for the tab on screen, beside Rename tab and Close tab:
@@ -535,10 +486,6 @@ impl Workspace {
         )
     }
 
-    fn tabs_in_order_down_the_sidebar(&self) -> bool {
-        self.sidebar_tabs() && !self.by_state()
-    }
-
     fn mute_label(&self, target: &TabTarget) -> &'static str {
         if self.tab_muted(target.host, &target.window) {
             "Unmute tab"
@@ -548,10 +495,9 @@ impl Workspace {
     }
 
     /// Commands' names for the moves: tabs run left to right in the toolbar and top to
-    /// bottom in the sidebar. A list by state keeps its own order, so there a move is the
-    /// toolbar's.
+    /// bottom in the sidebar.
     fn move_labels(&self) -> (&'static str, &'static str) {
-        if self.tabs_in_order_down_the_sidebar() {
+        if self.sidebar_tabs() && !self.by_state() {
             ("Move tab up", "Move tab down")
         } else {
             ("Move tab left", "Move tab right")

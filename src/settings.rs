@@ -47,19 +47,30 @@ pub struct Host {
     /// user's login shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    /// Present when this host is linked to a record in a Rex server's shared host list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<SharedLink>,
     /// The folder new sessions on this host start their first terminal in: an absolute path
     /// on the host's machine, such as `/home/me/Work`. None starts it in the server user's
     /// home, and so does a folder the server can't enter; Rex expands no `~`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_directory: Option<String>,
-    /// Present when this host is linked to a record in a Rex server's shared host list.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shared: Option<SharedLink>,
     /// The Lucide icon for this machine in By state and the project browser: `laptop`,
     /// `monitor`, `server` or `cloud`. None, or a name the list has no icon for, shows a
     /// hard drive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+}
+
+/// A tab this client keeps quiet: no activity word or progress bar on it and no desktop
+/// notification from it. Local to this client; the server and other clients never see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MutedTab {
+    /// The saved host's endpoint.
+    pub endpoint: String,
+    pub session: String,
+    /// The Rex window id, unique on its server.
+    pub window: String,
 }
 
 pub const MAX_PINNED_TABS: usize = 9;
@@ -81,6 +92,14 @@ pub enum NoticePosition {
     #[default]
     TopRight,
     BottomRight,
+}
+
+/// Where this client lists tabs while the sidebar is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabPosition {
+    Top,
+    Sidebar,
+    ByState,
 }
 
 /// The space and decorations around terminal panes.
@@ -381,11 +400,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_size: Option<[f32; 2]>,
     pub interface: interface::InterfaceConfig,
-    /// Tabs leave the toolbar for the sidebar while it is open (Sidebar or By state).
     pub vertical_tabs: bool,
-    /// With `vertical_tabs`, the sidebar lists every terminal by state across hosts instead
-    /// of under its session (By state). Kept apart from `vertical_tabs` so a client that
-    /// predates it still finds its tabs in the sidebar. Read through [`Settings::tab_position`].
+    /// Read the pair through `tab_position`. Older clients see Sidebar.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tabs_by_state: bool,
     /// Default server for projects without a previous launch.
@@ -406,6 +422,11 @@ pub struct Settings {
     pub ready_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub running_folded: bool,
+    /// Tabs highlighted from their rename form, until unhighlighted or closed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub highlighted_tabs: Vec<MutedTab>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub snoozed_tabs: Vec<SnoozedTab>,
     pub pane_density: PaneDensity,
     pub pane_header: PaneHeader,
     pub pane_padding: f32,
@@ -457,12 +478,7 @@ pub struct Settings {
     pub prompt_cancel_cooldown: bool,
     /// Tabs muted from their menu, until unmuted or closed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub muted_tabs: Vec<MarkedTab>,
-    /// Tabs highlighted from their rename form, until unhighlighted or closed.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub highlighted_tabs: Vec<MarkedTab>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub snoozed_tabs: Vec<SnoozedTab>,
+    pub muted_tabs: Vec<MutedTab>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_tabs: Vec<PinnedTab>,
     #[serde(skip_serializing_if = "experimental::ExperimentalConfig::is_default")]
@@ -569,8 +585,8 @@ impl Default for Settings {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                session_directory: None,
                 shared: None,
+                session_directory: None,
                 icon: None,
             }],
             sync_shared_hosts: true,
@@ -591,6 +607,8 @@ impl Default for Settings {
             needs_you_folded: false,
             ready_folded: false,
             running_folded: false,
+            highlighted_tabs: Vec::new(),
+            snoozed_tabs: Vec::new(),
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),
             pane_padding: 8.,
@@ -619,8 +637,6 @@ impl Default for Settings {
             generated_titles: false,
             prompt_cancel_cooldown: true,
             muted_tabs: Vec::new(),
-            highlighted_tabs: Vec::new(),
-            snoozed_tabs: Vec::new(),
             pinned_tabs: Vec::new(),
             experimental: experimental::ExperimentalConfig::default(),
             workspaces: Vec::new(),
@@ -633,16 +649,6 @@ impl Default for Settings {
             hosts_read: false,
         }
     }
-}
-/// Where a window's tabs are listed: Settings → Interface → Tab position.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TabPosition {
-    /// In the toolbar.
-    Top,
-    /// In the sidebar under their sessions, while it is open.
-    Sidebar,
-    /// In the sidebar by state across every host, while it is open.
-    ByState,
 }
 
 impl Settings {
@@ -920,9 +926,10 @@ fn read_object(path: &Path) -> Result<Option<Map<String, Value>>> {
 type Identity = fn(&Value) -> Option<Value>;
 
 /// Lists merged item by item: `hosts` by endpoint, so another window's consent changes stay,
-/// muted, highlighted and snoozed tabs by endpoint and window, and `pinned_tabs` by their
-/// full target. Project pins use the same owner/repository path across all hosts.
+/// `muted_tabs` by endpoint and window, and `pinned_tabs` by their full target.
 const KEYED_LISTS: [(&str, Identity); 8] = [
+    ("highlighted_tabs", marked_identity),
+    ("snoozed_tabs", marked_identity),
     ("project_marks", |mark| {
         mark.get("project").filter(|v| v.is_string()).cloned()
     }),
@@ -932,9 +939,10 @@ const KEYED_LISTS: [(&str, Identity); 8] = [
     ("hosts", |host| {
         host.get("endpoint").filter(|e| e.is_string()).cloned()
     }),
-    ("muted_tabs", marked_identity),
-    ("highlighted_tabs", marked_identity),
-    ("snoozed_tabs", marked_identity),
+    ("muted_tabs", |tab| {
+        let field = |name| tab.get(name).filter(|v| v.is_string()).cloned();
+        Some(Value::Array(vec![field("endpoint")?, field("window")?]))
+    }),
     ("pinned_tabs", pin_identity),
     ("workspaces", workspaces::identity),
 ];
@@ -1117,16 +1125,16 @@ fn merge_settings(
     let font_before = typography::saved_font(disk).cloned();
     merge_object(disk, &base, &next);
     typography::merge_face(disk, font_before.as_ref(), &base, &next);
-    // The tab position is one choice in two keys: a window that changed it writes both, or
-    // another window's By state would outlive this window's Sidebar.
+    // One choice in two keys. Otherwise a window picking Sidebar from Top
+    // could keep another window's By state bit (absent in both base and next).
     const TAB_POSITION: [&str; 2] = ["vertical_tabs", "tabs_by_state"];
     if TAB_POSITION
         .iter()
         .any(|key| base.get(*key) != next.get(*key))
     {
         for key in TAB_POSITION {
-            match next.get(key) {
-                Some(value) => disk.insert(key.to_owned(), value.clone()),
+            match next.remove(key) {
+                Some(value) => disk.insert(key.to_owned(), value),
                 None => disk.remove(key),
             };
         }
@@ -1677,6 +1685,52 @@ mod tests {
             let back: Settings = serde_json::from_value(saved).unwrap();
             assert_eq!(back.generated_titles, generated_titles);
         }
+    }
+
+    #[test]
+    fn tab_position_round_trips_and_older_clients_see_sidebar() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.tab_position(), TabPosition::Top);
+        for position in [TabPosition::ByState, TabPosition::Sidebar, TabPosition::Top] {
+            settings.set_tab_position(position);
+            let saved = serde_json::to_value(&settings).unwrap();
+            assert_eq!(saved["vertical_tabs"], position != TabPosition::Top);
+            assert_eq!(
+                saved.get("tabs_by_state"),
+                (position == TabPosition::ByState).then_some(&Value::Bool(true))
+            );
+            let back: Settings = serde_json::from_value(saved).unwrap();
+            assert_eq!(back.tab_position(), position);
+        }
+        let top: Settings =
+            serde_json::from_str(r#"{"vertical_tabs":false,"tabs_by_state":true}"#).unwrap();
+        assert_eq!(top.tab_position(), TabPosition::Top);
+    }
+
+    #[test]
+    fn a_window_saving_its_tab_position_writes_both_keys_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        Settings::default().save(&path).unwrap();
+        let mut first = Settings::load(&path).unwrap();
+        let mut second = Settings::load(&path).unwrap();
+        first.set_tab_position(TabPosition::ByState);
+        first.save_merged(&path).unwrap();
+        second.set_tab_position(TabPosition::Sidebar);
+        second.save_merged(&path).unwrap();
+        first.font_size = 19.;
+        first.save_merged(&path).unwrap();
+        let back = Settings::load(&path).unwrap();
+        assert_eq!(back.tab_position(), TabPosition::Sidebar);
+        assert_eq!(back.font_size, 19.);
+        first.set_tab_position(TabPosition::Top);
+        first.save_merged(&path).unwrap();
+        second.set_tab_position(TabPosition::ByState);
+        second.save_merged(&path).unwrap();
+        assert_eq!(
+            Settings::load(&path).unwrap().tab_position(),
+            TabPosition::ByState
+        );
     }
 
     #[test]
@@ -2250,7 +2304,7 @@ mod tests {
             (
                 "a muted tab",
                 Box::new(|s| {
-                    s.muted_tabs.push(MarkedTab {
+                    s.muted_tabs.push(MutedTab {
                         endpoint: s.hosts[0].endpoint.clone(),
                         session: "a".into(),
                         window: "w".into(),
@@ -2540,8 +2594,8 @@ mod tests {
             prompts: true,
             collapsed: false,
             shell: None,
-            session_directory: None,
             shared: None,
+            session_directory: None,
             icon: None,
         }
     }
@@ -2723,7 +2777,7 @@ mod tests {
     fn muted_tabs_merge_as_a_set() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workspace.json");
-        let tab = |window: &str| MarkedTab {
+        let tab = |window: &str| MutedTab {
             endpoint: E1.into(),
             session: "work".into(),
             window: window.into(),

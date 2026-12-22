@@ -4,10 +4,10 @@
 //! forwarding, IME composition, and bare `Escape` keep flowing to the overlay terminal
 //! without touching workspace slots or `HostModel::selected`.
 use super::{
-    activity_list::short_elapsed,
     keycaps, machine_icons,
     navigation::Visit,
     term::{self, CursorLook, GridLook, MouseGesture},
+    terminals::short_elapsed,
     terminals::{Section, Terminal},
     theme::*,
     widgets::glyph,

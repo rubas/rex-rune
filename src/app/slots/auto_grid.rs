@@ -28,6 +28,25 @@ impl Slots {
         }
     }
 
+    pub(super) fn remove_auto_grid(&mut self, id: SlotId) -> bool {
+        if self.leaves.len() <= 1 {
+            return false;
+        }
+        let before = self.leaves.len();
+        self.leaves.retain(|s| s.id != id);
+        if self.leaves.len() == before {
+            return false;
+        }
+        self.folded.retain(|&f| f != id);
+        if self.zoomed == Some(id) || self.leaves.len() <= 1 {
+            self.zoomed = None;
+        }
+        if self.focused == id {
+            self.focused = self.leaves[0].id;
+        }
+        true
+    }
+
     pub fn is_folded(&self, id: SlotId) -> bool {
         self.folded.contains(&id)
     }
@@ -79,26 +98,93 @@ impl Workspace {
         )
     }
 
-    pub fn slot_rects_and_folded(&self) -> (Vec<(SlotId, Rect)>, Vec<SlotId>) {
-        if let Some(cap) = self.slots.auto_grid_cap() {
-            let (rects, folded) = self.auto_grid_base_rects(cap);
-            if let Some(zoomed) = self.slots.zoomed
-                && rects.len() > 1
-                && rects.iter().any(|(id, _)| *id == zoomed)
-            {
-                return (vec![(zoomed, self.slot_bounds())], folded);
+    /// Where the grid's slots show: the zoomed one alone, or those that fit.
+    pub(super) fn auto_grid_slot_rects(&self, cap: AutoGridCap) -> Vec<(SlotId, Rect)> {
+        let (rects, _) = self.auto_grid_base_rects(cap);
+        match self.slots.zoomed {
+            Some(zoomed) if rects.len() > 1 && rects.iter().any(|(id, _)| *id == zoomed) => {
+                vec![(zoomed, self.slot_bounds())]
             }
-            return (rects, folded);
+            _ => rects,
         }
-        (
-            self.slots
-                .tree
-                .rects(self.slot_bounds(), self.slot_gap(), FLOOR),
-            Vec::new(),
-        )
     }
 
-    /// Trade places between two slots (`a` and `b`), preserving tree or Auto-Grid mode.
+    /// Fold the slots that don't fit, and end the zoom of one that is folded or alone.
+    pub(super) fn fold_auto_grid(&mut self) {
+        let Some(cap) = self.slots.auto_grid_cap() else {
+            self.slots.zoomed = None;
+            self.slots.folded = Vec::new();
+            return;
+        };
+        let (rects, folded) = self.auto_grid_base_rects(cap);
+        if self
+            .slots
+            .zoomed
+            .is_some_and(|z| rects.len() <= 1 || !rects.iter().any(|(id, _)| *id == z))
+        {
+            self.slots.zoomed = None;
+        }
+        self.slots.folded = folded;
+    }
+
+    /// After a layout: focus a slot that shows if the focused one folded, and tell the hosts
+    /// which slots show.
+    pub(super) fn show_auto_grid(&mut self) {
+        let mut refocused = false;
+        if self.slots.is_folded(self.slots.focused)
+            && let Some((first_visible, _)) = self.slot_rects().into_iter().next()
+        {
+            self.slots.focused = first_visible;
+            if let Some(slot) = self.slots.get(first_visible).cloned() {
+                self.area = slot.area;
+                if let Some(host) = self.host_index(slot.host) {
+                    self.active = host;
+                    if let Some(session) = slot.session {
+                        self.hosts[host].model.selected = Some(session);
+                        self.hosts[host].model.foreground_window = slot.window;
+                    }
+                }
+            }
+            self.clear_focus_history_walk();
+            self.send_clipboard_focus();
+            refocused = true;
+        }
+        self.send_slot_visibility();
+        if refocused {
+            self.claim_visible();
+        }
+    }
+
+    pub(super) fn add_auto_grid_slot(
+        &mut self,
+        direction: Direction,
+        beside: SlotId,
+    ) -> Option<SlotId> {
+        if !self.slots.can_split() {
+            return None;
+        }
+        let id = self.slots.next_id();
+        let slot = ViewportSlot::vacant(id, self.hosts[self.active].id);
+        let pos = self
+            .slots
+            .leaves
+            .iter()
+            .position(|s| s.id == beside)
+            .map_or(self.slots.leaves.len(), |idx| match direction {
+                Direction::Left | Direction::Up => idx,
+                Direction::Right | Direction::Down => idx + 1,
+            });
+        self.slots.leaves.insert(pos, slot);
+        if let LayoutMode::AutoGrid(cap) = &mut self.slots.mode
+            && self.slots.leaves.len() > cap.count()
+        {
+            *cap = AutoGridCap::for_count(self.slots.leaves.len());
+        }
+        self.slots.zoomed = None;
+        Some(id)
+    }
+
+    /// Trade places between two slots    /// Trade places between two slots (`a` and `b`), preserving tree or Auto-Grid mode.
     pub fn swap_slot_pair(&mut self, a: SlotId, b: SlotId, tx: &mut Tx) {
         if !self.require_multi_server() || !self.slots.has_siblings() {
             return;

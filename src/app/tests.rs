@@ -218,8 +218,8 @@ fn workspace_before_focus(count: usize) -> Workspace {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                session_directory: None,
                 shared: None,
+                session_directory: None,
                 icon: None,
             })
             .collect(),

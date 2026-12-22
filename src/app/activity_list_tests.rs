@@ -963,7 +963,7 @@ fn states_order_mute_hosts_sessions_and_filter() {
             .kind = kind;
         assert_eq!(ws.entries()[0].detail, word);
     }
-    ws.settings.muted_tabs.push(rex_rune::settings::MarkedTab {
+    ws.settings.muted_tabs.push(rex_rune::settings::MutedTab {
         endpoint: ws.settings.hosts[0].endpoint.clone(),
         session: "s".into(),
         window: "blocked".into(),
