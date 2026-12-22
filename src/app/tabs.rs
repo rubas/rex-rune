@@ -420,9 +420,14 @@ impl Workspace {
                         .any(|w| w.window_id.as_deref() == Some(window))
             })
         };
-        self.moving_tabs
+        self.terminal_list
+            .moving_tabs
             .retain(|(host, window), from| *host != id || !arrived(window, from));
-        let moving = |window: &str| self.moving_tabs.contains_key(&(id, window.to_owned()));
+        let moving = |window: &str| {
+            self.terminal_list
+                .moving_tabs
+                .contains_key(&(id, window.to_owned()))
+        };
         let hosts = &self.settings.hosts;
         let endpoint = &hosts[index].endpoint;
         let muted = forget_closed(

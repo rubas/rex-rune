@@ -1,6 +1,23 @@
 //! Move to Background and Move back.
 use super::*;
-use crate::app::terminals::{BACKGROUND, in_background};
+use crate::app::{
+    terminal_list::List,
+    terminals::{BACKGROUND, in_background},
+};
+use rex_rune::connection::HostModel;
+
+impl List {
+    /// Remember the session in front on a host as where Move back takes a background tab.
+    pub fn note_front_session(&mut self, endpoint: &str, model: &HostModel) {
+        if let Some(selected) = &model.selected
+            && model.sessions.iter().any(|s| s.session_id == *selected)
+            && !in_background(model, selected)
+        {
+            self.last_sessions
+                .insert(endpoint.to_owned(), selected.clone());
+        }
+    }
+}
 
 impl Workspace {
     pub fn background_action(&self, target: &TabTarget) -> Entry {
@@ -29,7 +46,8 @@ impl Workspace {
                 .iter()
                 .any(|s| s.session_id == id && s.label != BACKGROUND)
         };
-        self.last_sessions
+        self.terminal_list
+            .last_sessions
             .get(&self.settings.hosts[host].endpoint)
             .map(String::as_str)
             .filter(|id| usable(id))
@@ -69,7 +87,7 @@ impl Workspace {
                 label: BACKGROUND.into(),
             }
         };
-        self.moving_tabs.insert(
+        self.terminal_list.moving_tabs.insert(
             (self.hosts[target.host].id, target.window.clone()),
             target.session.clone(),
         );

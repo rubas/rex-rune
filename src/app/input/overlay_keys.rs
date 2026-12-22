@@ -69,5 +69,5 @@ pub(super) fn overlay_key(
         s.promote_overlay(tx);
         return true;
     }
-    dispatch(s, ev, tx, DispatchScope::OverlayOnly)
+    dispatch_over(s, ev, tx, true, true)
 }

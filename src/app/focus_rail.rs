@@ -575,7 +575,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
         sections.push((RailSection::Working, working_rows));
     }
     if !snoozed_rows.is_empty() {
-        if !s.snoozed_open && query.is_empty() {
+        if !s.terminal_list.snoozed_open && query.is_empty() {
             snoozed_rows.retain(|r| r.active);
         }
         sections.push((RailSection::Snoozed, snoozed_rows));
@@ -621,7 +621,7 @@ fn section_heading(s: &Workspace, section: RailSection) -> El {
     }
     heading
         .role("button")
-        .label(if s.snoozed_open {
+        .label(if s.terminal_list.snoozed_open {
             "Fold Snoozed"
         } else {
             "Show Snoozed"
@@ -632,13 +632,17 @@ fn section_heading(s: &Workspace, section: RailSection) -> El {
         .center_y()
         .preserve_focus_on_press(true)
         .on_press(|s: &mut Workspace, tx: &mut Tx| {
-            s.snoozed_open = !s.snoozed_open;
+            s.terminal_list.snoozed_open = !s.terminal_list.snoozed_open;
             // Wake now must already be under the pointer as the section opens.
             tx.instant();
         })
         .child(el().grow(1.))
         .child(glyph(
-            if s.snoozed_open { &STEP_DOWN } else { &RIGHT },
+            if s.terminal_list.snoozed_open {
+                &STEP_DOWN
+            } else {
+                &RIGHT
+            },
             14.,
             rgb(muted_on_rail()),
         ))

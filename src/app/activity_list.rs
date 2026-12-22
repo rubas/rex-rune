@@ -232,22 +232,25 @@ impl Workspace {
     /// redraw and the delay to the next one.
     pub(super) fn poll_terminal_list(&mut self, now: Instant) -> (bool, Option<Duration>) {
         if !self.by_state() && !self.focus_rail_active() {
-            self.running_hold_ends = None;
+            self.terminal_list.running_hold_ends = None;
             return (false, None);
         }
-        let held = self.running_hold_ends.is_some_and(|end| end <= now);
+        let held = self
+            .terminal_list
+            .running_hold_ends
+            .is_some_and(|end| end <= now);
         if held {
             // A terminal left Running with no host event to say so: an open find field keeps
             // the keyboard's row, as it does when a host wakes.
             self.restore_row_selection();
         }
-        self.running_hold_ends = self
+        self.terminal_list.running_hold_ends = self
             .activity_times
             .values()
             .filter_map(|t| Some(t.stopped? + RUNNING_HOLD))
             .filter(|end| *end > now)
             .min();
-        let next = self.running_hold_ends.map(|end| end - now);
+        let next = self.terminal_list.running_hold_ends.map(|end| end - now);
         (held, next)
     }
 

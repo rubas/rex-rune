@@ -17,3 +17,8 @@ pub(super) fn switching(s: &mut Workspace) -> bool {
     }
     waiting
 }
+
+/// Keep a key's press, repeats and release from every terminal.
+pub fn consume_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) {
+    take_unnamed_chord(s, ev, tx);
+}

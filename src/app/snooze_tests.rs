@@ -270,7 +270,7 @@ fn snooze_moves_only_the_chosen_tab_out_of_ready_and_finds_it_again() {
 #[test]
 fn commands_snoozes_the_active_tab_without_losing_it_or_typing_into_it() {
     let (mut ws, rx, _) = by_state();
-    ws.snoozed_open = false;
+    ws.terminal_list.snoozed_open = false;
     let (sender, sent) = flume::unbounded();
     super::super::pane_verb_tests::framed_terminal(&mut ws, "s-0-0", &sender, b"$ ");
     let tab = ws.active_tab().unwrap();
@@ -284,7 +284,7 @@ fn commands_snoozes_the_active_tab_without_losing_it_or_typing_into_it() {
     assert_eq!(rt.state.active_tab(), Some(tab.clone()));
     assert!(has(&rt, &format!("terminal:0:s:{}", tab.window)));
     assert!(has(&rt, "terminal-section-header:snoozed"));
-    assert!(!rt.state.snoozed_open);
+    assert!(!rt.state.terminal_list.snoozed_open);
     assert!(
         !rt.state
             .numbered_rows(Instant::now())
@@ -495,7 +495,7 @@ fn helpers_follow_the_snoozed_parent_and_have_no_timer_of_their_own() {
     assert!(!has(&rt, &row), "Focus kept the helper in Ready");
     click(&mut rt, "focus-section-heading:snoozed");
     settle(&mut rt);
-    assert!(rt.state.snoozed_open);
+    assert!(rt.state.terminal_list.snoozed_open);
     assert!(has(&rt, &row));
 }
 

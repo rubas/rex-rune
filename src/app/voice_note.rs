@@ -88,7 +88,7 @@ impl Workspace {
         if let Some(r) = self.voice.capture.take() {
             self.dismiss_notice(r.notice);
             if let Some(message) = message {
-                self.push_notice(message.to_owned(), NoticeTone::Warning, true);
+                self.push_sticky_notice(message, NoticeTone::Warning);
             }
             return true;
         }
@@ -133,11 +133,8 @@ impl Workspace {
             return;
         };
         let keys = self.shortcut_detail(ACTION, &serde_json::Value::Null);
-        let id = self.push_notice(
-            format!("Recording. {keys} sends. Esc cancels."),
-            NoticeTone::Info,
-            true,
-        );
+        let text = format!("Recording. {keys} sends. Esc cancels.");
+        let id = self.push_sticky_notice(&text, NoticeTone::Info);
         let handle = self.handle.clone();
         let finished =
             Box::new(move |bytes| handle.update(move |s, _| s.voice_finished(id, bytes)));
@@ -186,10 +183,9 @@ impl Workspace {
         if !self.voice.upload.ptr_eq(&Arc::downgrade(&target))
             || self.voice_target().as_ref() != Some(&target)
         {
-            self.push_notice(
-                "Voice note uploaded but not sent. Check the original tab.".into(),
+            self.push_sticky_notice(
+                "Voice note uploaded but not sent. Check the original tab.",
                 NoticeTone::Warning,
-                true,
             );
             return;
         }
@@ -200,7 +196,10 @@ impl Workspace {
                 "args": {"parts": [{"paste": NOTE}, {"key": "enter"}]}
             }),
         };
-        if self.try_send_host(self.active, input) {
+        let host = &self.hosts[self.active].connection;
+        let stopped = host.commands.is_disconnected();
+        self.send(self.active, input);
+        if !stopped {
             self.typed_into_terminal();
         }
     }

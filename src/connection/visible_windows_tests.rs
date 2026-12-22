@@ -995,7 +995,7 @@ async fn overlay_window_streams_without_mutating_selected_and_cleans_up() {
             assert_eq!(workers.len(), 1);
             assert!(workers.contains_key("1"));
 
-            // Unattached OTHER session is requested by next_slot_attach, never mirrored into selected.
+            // Unattached OTHER session is requested by next_attach, never mirrored into selected.
             apply_overlay_window(
                 Some(target(OTHER, Some("c"))),
                 "unused",
@@ -1005,7 +1005,7 @@ async fn overlay_window_streams_without_mutating_selected_and_cleans_up() {
                 &mut state,
             );
             assert_eq!(
-                next_slot_attach(&shared.model.lock().unwrap(), &state).as_deref(),
+                next_attach(&shared.model.lock().unwrap(), &state).as_deref(),
                 Some(OTHER)
             );
             assert!(

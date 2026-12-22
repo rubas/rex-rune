@@ -180,6 +180,16 @@ impl Workspace {
         id.is_some_and(|id| self.slots.zoomed == Some(id) || self.auto_grid_can_zoom())
     }
 
+    /// Whether Zoom acts on the focused slot rather than on a pane of its tab.
+    pub fn zooms_slot(&self) -> bool {
+        self.slots.is_auto_grid()
+            && !self
+                .model()
+                .window()
+                .is_some_and(rex_rune::layout::any_zoomed)
+            && (self.slots.zoomed.is_some() || self.auto_grid_can_zoom())
+    }
+
     pub fn zoom_slot_or_pane(&mut self, tx: &mut Tx) {
         if let Some(cap) = self.slots.auto_grid_cap() {
             let next = if self.slots.zoomed.is_some() {

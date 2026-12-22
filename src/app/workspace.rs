@@ -44,6 +44,7 @@ mod host_updates;
 mod input_target;
 mod list_rows;
 mod sidebar_mode;
+mod sticky_notice;
 use super::appearance::ThemeWatch;
 pub(super) use host_updates::HostUpdates;
 use rex_rune::platform::dirs::themes_dir_for;
@@ -164,7 +165,6 @@ pub struct Workspace {
     pub panel: Option<Panel>,
     pub(super) ports_watch: Option<super::ports::Watch>,
     pub(super) program_resume_watch: Option<super::program_resume::Watch>,
-    pub(super) voice: super::voice_note::VoiceNote,
     pub(super) pairing_watch: Option<(HostId, u64)>,
     pub notices: Vec<Notice>,
     next_notice: u64,
@@ -187,22 +187,7 @@ pub struct Workspace {
     /// Shortcut hints derived from one effective keymap, rebuilt when its identity changes.
     shortcut_cache: std::cell::RefCell<Option<super::keycaps::Cache>>,
     pub navigation: super::navigation::History,
-    /// The reads Find a terminal's searches asked for, counted.
-    pub text_serial: u64,
-    /// What Find a terminal's search found in each terminal's text, for the search typed last.
-    pub text_memo: std::cell::RefCell<super::terminal_search::Memo>,
-    /// The find bar a matching line opens, once its terminal is on screen.
-    pub pending_find: Option<super::terminal_search::PendingFind>,
     pub pending_pin: Option<super::pinned_tabs::PendingPin>,
-    /// The order before tabs disappeared, until the next pin or host edit.
-    /// Only live pins take a slot or go into the settings file.
-    pub(super) pins_before_close: Option<Vec<rex_rune::settings::PinnedTab>>,
-    /// A server can finish a launch after the person dismisses the browser.
-    pub project_launch: Option<super::projects::Launch>,
-    pub(super) project_logos: std::cell::RefCell<HashMap<String, rune::Pixels>>,
-    pub(super) project_cache: std::cell::RefCell<super::projects::ProjectCache>,
-    pub(super) project_history: rex_rune::settings::project_history::History,
-    pub(super) background_projects: Vec<super::projects::Pending>,
     pub focus_history: super::focus_history::State,
     /// The last key in the main view or edit of a terminal's search field, shortcuts and
     /// other keys that never reach a terminal included. `rex.ui` prompts wait for a pause
@@ -327,36 +312,11 @@ pub struct Workspace {
     /// Each tab's folded activity state when last synced.
     pub tab_states: TabStates,
     pub activity_times: HashMap<(HostId, String), super::activity_list::TabTime>,
+    pub terminal_list: super::terminal_list::List,
     /// Tabs whose programs finished while the user wasn't looking; they show "Done".
     pub unseen_done: HashSet<(HostId, String)>,
     /// Tabs whose programs rang the bell while the user wasn't looking; they show "Bell".
     pub unseen_bells: HashSet<(HostId, String)>,
-    /// The session last in front on each host that isn't its background session, by endpoint:
-    /// where Move back takes a background tab.
-    pub last_sessions: HashMap<String, String>,
-    /// When the next terminal that stopped running leaves the list's Running section.
-    pub running_hold_ends: Option<std::time::Instant>,
-    /// Both sidebars share the person's choice to show or fold Snoozed.
-    pub snoozed_open: bool,
-    /// The person's terminal while the sidebar lists terminals by state.
-    pub screen_terminal: Option<super::terminal_list::ScreenTerminal>,
-    /// The shortcut modifier temporarily replaces machine icons with jump keys.
-    pub show_terminal_keys: bool,
-    pub(super) usage_preview: super::server_usage::Preview,
-    /// The row under the pointer can swap its machine icon for a tab action.
-    pub hovered_terminal: Option<(HostId, String)>,
-    /// Only the Focus row under the pointer shows pin and snooze controls.
-    pub hovered_rail_row: Option<String>,
-    /// Inline filter text in the Focus Rail.
-    pub focus_rail_filter: TextEdit,
-    /// Next minute refresh for Focus ages or By state's local wake times.
-    pub focus_rail_refresh: Option<std::time::Instant>,
-    /// The agents whose helpers the person listed under them in the list by state.
-    pub helpers_open: std::collections::HashSet<(HostId, String)>,
-    /// Tabs this client moved to another session, with the session they left, until another
-    /// session's layout lists them: the source's layout arrives before the destination's, and a
-    /// mark must not take that gap for a close.
-    pub moving_tabs: HashMap<(HostId, String), String>,
     pub activity_epochs: HashMap<HostId, u64>,
     pub notifier: Option<Notifier>,
     pub notify_coord: rex_rune::notify_coord::Coordinator,
@@ -394,6 +354,29 @@ pub struct Workspace {
     pub downloads: super::downloads::Downloads,
     /// Arrival-ordered `rex.ui` prompt queue and modal drafts (kept outside `Panel`).
     pub prompts: super::prompts::PromptStore,
+    pub(super) voice: super::voice_note::VoiceNote,
+    /// The reads Find a terminal's searches asked for, counted.
+    pub text_serial: u64,
+    /// What Find a terminal's search found in each terminal's text, for the search typed last.
+    pub text_memo: std::cell::RefCell<super::terminal_search::Memo>,
+    /// The find bar a matching line opens, once its terminal is on screen.
+    pub pending_find: Option<super::terminal_search::PendingFind>,
+    /// The order before tabs disappeared, until the next pin or host edit.
+    /// Only live pins take a slot or go into the settings file.
+    pub(super) pins_before_close: Option<Vec<rex_rune::settings::PinnedTab>>,
+    /// A server can finish a launch after the person dismisses the browser.
+    pub project_launch: Option<super::projects::Launch>,
+    pub(super) project_logos: std::cell::RefCell<HashMap<String, rune::Pixels>>,
+    pub(super) project_cache: std::cell::RefCell<super::projects::ProjectCache>,
+    pub(super) project_history: rex_rune::settings::project_history::History,
+    pub(super) background_projects: Vec<super::projects::Pending>,
+    pub(super) usage_preview: super::server_usage::Preview,
+    /// Only the Focus row under the pointer shows pin and snooze controls.
+    pub hovered_rail_row: Option<String>,
+    /// Inline filter text in the Focus Rail.
+    pub focus_rail_filter: TextEdit,
+    /// Next minute refresh for Focus ages or By state's local wake times.
+    pub focus_rail_refresh: Option<std::time::Instant>,
     /// Live interactive terminal overlay (Answer Stack / Quick Preview), outside `Panel`.
     pub overlay: Option<super::overlay::TerminalOverlay>,
     /// `rex://session` links this window opens; see `session_link.rs`.
@@ -586,7 +569,6 @@ impl Workspace {
             program_resume_watch: None,
             pairing_watch: None,
             notices: Vec::new(),
-            voice: Default::default(),
             next_notice: 0,
             zoom_notice: None,
             drag: None,
@@ -601,16 +583,7 @@ impl Workspace {
             tailnet_relay: super::tailnet_relay::Relay::new(launch_only),
             shortcut_cache: Default::default(),
             navigation: Default::default(),
-            text_serial: 0,
-            text_memo: Default::default(),
-            pending_find: None,
             pending_pin: None,
-            pins_before_close: None,
-            project_launch: None,
-            project_cache: Default::default(),
-            project_logos: Default::default(),
-            project_history: Default::default(),
-            background_projects: Vec::new(),
             focus_history: Default::default(),
             last_keypress: None,
             last_terminal_input: None,
@@ -679,20 +652,9 @@ impl Workspace {
             settings_nav: Default::default(),
             tab_states: HashMap::new(),
             activity_times: HashMap::new(),
+            terminal_list: Default::default(),
             unseen_done: HashSet::new(),
             unseen_bells: HashSet::new(),
-            last_sessions: HashMap::new(),
-            running_hold_ends: None,
-            snoozed_open: true,
-            screen_terminal: None,
-            show_terminal_keys: false,
-            usage_preview: Default::default(),
-            hovered_terminal: None,
-            hovered_rail_row: None,
-            focus_rail_filter: TextEdit::new(""),
-            focus_rail_refresh: None,
-            helpers_open: Default::default(),
-            moving_tabs: HashMap::new(),
             activity_epochs: HashMap::new(),
             notifier: None,
             // Only native app startup joins the runtime directory. Headless windows
@@ -723,6 +685,20 @@ impl Workspace {
             restart: Default::default(),
             downloads: Default::default(),
             prompts: Default::default(),
+            voice: Default::default(),
+            text_serial: 0,
+            text_memo: Default::default(),
+            pending_find: None,
+            pins_before_close: None,
+            project_launch: None,
+            project_cache: Default::default(),
+            project_logos: Default::default(),
+            project_history: Default::default(),
+            background_projects: Vec::new(),
+            usage_preview: Default::default(),
+            hovered_rail_row: None,
+            focus_rail_filter: TextEdit::new(""),
+            focus_rail_refresh: None,
             overlay: None,
             links: Default::default(),
             first_run,
@@ -1091,13 +1067,12 @@ impl Workspace {
             let shared_writes = std::mem::take(&mut shared.shared_writes);
             let view_fetches = std::mem::take(&mut shared.view_fetches);
             let session_close_checks = std::mem::take(&mut shared.session_close_checks);
-            let work_started = std::mem::take(&mut shared.work_started);
             let auto_close = shared.auto_close.take();
             config_reloads = std::mem::take(&mut shared.config_reloads);
             bring_up_claimed = std::mem::take(&mut shared.bring_up_claimed);
             claim_results = std::mem::take(&mut shared.claim_results);
             let mut cloned = shared.clone();
-            cloned.work_started = work_started;
+            shared.work_started.clear();
             cloned.prompt_events.clear();
             (
                 cloned,
@@ -1238,19 +1213,12 @@ impl Workspace {
         let remembers = self.launch_endpoint.as_ref() != Some(endpoint);
         let changed_session =
             remembers && self.settings.sessions.get(endpoint) != model.selected.as_ref();
-        if let Some(selected) = &model.selected {
-            if remembers {
-                self.settings
-                    .sessions
-                    .insert(endpoint.clone(), selected.clone());
-            }
-            if model.sessions.iter().any(|s| s.session_id == *selected)
-                && !super::terminals::in_background(&model, selected)
-            {
-                self.last_sessions
-                    .insert(endpoint.clone(), selected.clone());
-            }
+        if remembers && let Some(selected) = &model.selected {
+            self.settings
+                .sessions
+                .insert(endpoint.clone(), selected.clone());
         }
+        self.terminal_list.note_front_session(endpoint, &model);
         if model.theme_declared {
             self.note_theme_declared();
         }
@@ -1794,7 +1762,8 @@ impl Workspace {
             self.check_compositing();
         } else {
             self.cancel_voice_note(Some("Recording cancelled. Rex lost focus."));
-            self.show_terminal_keys = false;
+            self.terminal_list.show_terminal_keys = false;
+            self.usage_preview = Default::default();
             self.claimed.clear();
             self.claimed_tabs.clear();
             self.bindings.consumed.clear();
@@ -1804,7 +1773,6 @@ impl Workspace {
             self.toolbar_reveal.clear_hover();
             // Coming back with the pointer where it was focuses nothing.
             self.pane_follow.forget();
-            self.usage_preview = Default::default();
         }
         if !focused {
             if self.panel.as_ref().is_some_and(Panel::is_context_menu) {
@@ -2063,15 +2031,15 @@ impl Workspace {
     }
 
     pub fn notify(&mut self, text: impl Into<String>) {
-        self.push_notice(text.into(), NoticeTone::Error, true);
+        self.push_notice(text.into(), NoticeTone::Error);
     }
 
     pub fn inform(&mut self, text: impl Into<String>) {
-        self.push_notice(text.into(), NoticeTone::Info, false);
+        self.push_notice(text.into(), NoticeTone::Info);
     }
 
     pub(super) fn warn(&mut self, text: impl Into<String>) {
-        self.push_notice(text.into(), NoticeTone::Warning, false);
+        self.push_notice(text.into(), NoticeTone::Warning);
     }
 
     /// Hand `uri` to the desktop's handler (`platform::open`), off the UI thread. A failure
@@ -2219,23 +2187,22 @@ impl Workspace {
         self.zoom_notice = Some(self.next_notice);
     }
 
-    pub(super) fn push_notice(&mut self, text: String, tone: NoticeTone, sticky: bool) -> u64 {
-        if let Some(notice) = self.notices.iter().find(|n| n.text == text) {
-            return notice.id;
+    fn push_notice(&mut self, text: String, tone: NoticeTone) {
+        if self.notices.iter().any(|n| n.text == text) {
+            return;
         }
         self.next_notice += 1;
         self.notices.push(Notice {
             id: self.next_notice,
             text,
             tone,
-            sticky,
+            sticky: tone == NoticeTone::Error,
             at: std::time::Instant::now(),
         });
         if self.notices.len() > 3 {
             let oldest = self.notices.iter().position(|n| !n.sticky).unwrap_or(0);
             self.notices.remove(oldest);
         }
-        self.next_notice
     }
 
     pub fn expire_notices(&mut self) -> bool {
@@ -2428,20 +2395,15 @@ impl Workspace {
     }
 
     pub fn focused_key(&self) -> Option<(HostId, String)> {
-        if self.panel.is_none()
-            && let Some(key) = self.overlay_focused_block()
-        {
-            return Some(key);
-        }
-        Some(self.term_key(self.model().focused()?))
+        Some(self.term_key(&self.focused_block()?))
     }
 
     pub fn active_terminal(&self) -> Option<&Term> {
-        self.terminals.get(&self.focused_key()?)
+        self.terminals.get(&self.term_key(&self.focused_block()?))
     }
 
     pub fn active_terminal_mut(&mut self) -> Option<&mut Term> {
-        let key = self.focused_key()?;
+        let key = self.term_key(&self.focused_block()?);
         self.terminals.get_mut(&key)
     }
 
@@ -2495,19 +2457,13 @@ impl Workspace {
     }
 
     pub fn send(&mut self, index: usize, command: HostCommand) {
-        self.try_send_host(index, command);
-    }
-
-    pub(super) fn try_send_host(&mut self, index: usize, command: HostCommand) -> bool {
         if matches!(command, HostCommand::Reconnect) {
             // Asked to connect: from now on a failure says so.
             self.end_first_run();
         }
         if self.hosts[index].connection.commands.send(command).is_err() {
             self.notify("Host worker stopped. Restart Rex to reconnect.");
-            return false;
         }
-        true
     }
 
     pub fn request(&mut self, method: &str, mut payload: Value) {
@@ -2981,8 +2937,8 @@ impl Workspace {
             Intent::ClientAction(name, args) => {
                 super::actions::run(self, name, &args, tx);
             }
-            Intent::InsertPath(index) => self.insert_path(index, tx),
             Intent::Switcher => self.picker(true),
+            Intent::InsertPath(index) => self.insert_path(index, tx),
             Intent::NewSession => self.create_session(self.active, None, tx),
             Intent::CreateOn(host, name) => self.create_session(host, name, tx),
             Intent::SwitchHost(host) => {
@@ -3189,7 +3145,14 @@ impl Workspace {
                 ),
             },
             Intent::Window(target, action) => self.tab_action(target, action, tx),
-            Intent::Zoom => self.zoom_slot_or_pane(tx),
+            Intent::Zoom if self.slots.is_auto_grid() => self.zoom_slot_or_pane(tx),
+            Intent::Zoom => {
+                if !self.input_waits_for_pane()
+                    && let Some(block) = self.input_block()
+                {
+                    self.request("session.zoom_block", json!({"block_id":block}));
+                }
+            }
             Intent::Sidebar => self.toggle_sidebar(),
             Intent::Settings => {
                 self.cancel_slot_drag();
@@ -3321,8 +3284,7 @@ impl Workspace {
     }
 
     /// The one way to create a session: at once, on `host`, named only when a name was
-    /// typed (else the server picks a unique one), starting the host's default shell in its
-    /// session directory.
+    /// typed (else the server picks a unique one), starting the host's default shell.
     pub fn create_session(&mut self, host: usize, label: Option<String>, tx: &mut Tx) {
         if !self.hosts[host].model.connected {
             return;
@@ -3343,8 +3305,8 @@ impl Workspace {
         self.aim_screen(self.row_on_screen());
         self.save();
         self.update_title(tx);
-        let saved = &self.settings.hosts[host];
-        let (shell, cwd) = (saved.shell.clone(), saved.session_directory.clone());
+        let shell = self.settings.hosts[host].shell.clone();
+        let cwd = self.settings.hosts[host].session_directory.clone();
         self.send(host, HostCommand::CreateSession { label, shell, cwd });
     }
 
@@ -3843,24 +3805,14 @@ impl Workspace {
                     Some(&target.block),
                 )
             }
+            PaneAction::Zoom if self.zooms_slot() => self.zoom_slot_or_pane(tx),
             PaneAction::Zoom => {
-                let intra_tab_zoomed = self
-                    .model()
-                    .window()
-                    .is_some_and(rex_rune::layout::any_zoomed);
-                if self.slots.is_auto_grid()
-                    && !intra_tab_zoomed
-                    && (self.slots.zoomed.is_some() || self.auto_grid_can_zoom())
-                {
-                    self.zoom_slot_or_pane(tx);
-                } else {
-                    request(
-                        self,
-                        "session.focus_block",
-                        json!({"block_id":target.block}),
-                    );
-                    request(self, "session.zoom_block", json!({"block_id":target.block}));
-                }
+                request(
+                    self,
+                    "session.focus_block",
+                    json!({"block_id":target.block}),
+                );
+                request(self, "session.zoom_block", json!({"block_id":target.block}));
             }
             PaneAction::Rename => {
                 let label = target.label.clone();
@@ -4191,24 +4143,33 @@ impl Workspace {
         };
         while selected >= 0 && (selected as usize) < entries.len() {
             if entries[selected as usize].enabled {
-                self.select_row_id(selected as usize, entries[selected as usize].id.as_deref());
+                self.select_row(selected as usize);
                 break;
             }
             selected += delta.signum();
         }
     }
 
-    /// Remember the row so a host wake cannot hand Enter a different action.
+    /// Point the keyboard at entry `index` and remember which row that is: a host wake that
+    /// reorders the list keeps the highlight on this row instead of on whatever moved into its
+    /// place (`restore_row_selection`), and Enter runs it (`submit`). Only the paths that move
+    /// the keyboard record it; a row chosen some other way is acted on where it is.
     pub fn select_row(&mut self, index: usize) {
-        let entries = self.entries();
-        self.select_row_id(
-            index,
-            entries.get(index).and_then(|entry| entry.id.as_deref()),
-        );
+        let row = self
+            .entries()
+            .get(index)
+            .and_then(|entry| entry.id.as_deref().map(str::to_owned));
+        if let Some(panel) = self.panel.as_mut() {
+            panel.reveal |= index != panel.selected;
+            panel.row = row.map(|row| (index, row));
+            panel.selected = index;
+        }
     }
 
-    /// Follow an identified row as the list changes. If it disappears,
-    /// Enter does nothing until another row is selected.
+    /// Keep the keyboard's row while a host wake rebuilds the list it points at: the row the
+    /// keyboard left its highlight on is followed to its new position, and one that is gone
+    /// leaves the highlight alone and runs nothing (`submit`). A selection made some other way
+    /// — a pointer hover, a row with no identity — is left exactly as it was.
     pub fn restore_row_selection(&mut self) {
         let Some(panel) = self.panel.as_ref() else {
             return;

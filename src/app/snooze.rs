@@ -236,6 +236,26 @@ pub(super) fn snoozed_helpers(host: usize, rows: &[Terminal]) -> Vec<(usize, usi
 }
 
 impl Workspace {
+    /// Left and Right step between the hour choices of a tab menu's snooze row.
+    pub(super) fn step_snooze_hour(&mut self, forward: bool) -> bool {
+        let entries = self.entries();
+        let hour = |i: usize| {
+            matches!(
+                entries.get(i).and_then(Entry::snooze_time),
+                Some(When::Hours(_))
+            )
+        };
+        if let Some(i) = self.highlighted_row(&entries)
+            && hour(i)
+            && let Some(next) = i.checked_add_signed(if forward { 1 } else { -1 })
+            && hour(next)
+        {
+            self.select_row_id(next, entries[next].id.as_deref());
+            return true;
+        }
+        false
+    }
+
     pub(super) fn snooze_label(&self, host: usize, window: &str) -> Option<Cow<'static, str>> {
         let mark = self.snooze(host, window)?;
         let Some(end) = mark.until else {

@@ -26,6 +26,7 @@ impl Workspace {
             }
             self.pin_window(index, pin).is_some()
                 || self
+                    .terminal_list
                     .moving_tabs
                     .keys()
                     .any(|(id, window)| *id == host.id && window == &pin.window)
