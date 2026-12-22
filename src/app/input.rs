@@ -127,6 +127,16 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
     let global_only = scope.global_only();
     let step = s.bindings.sequence.advance(map, input, |i| {
         let binding = &map.bindings[i].binding;
+        // A host may bind client actions, but must never choose a microphone shortcut.
+        if binding.action == super::voice_note::ACTION
+            && !s.local_keymap.bindings.iter().any(|row| {
+                row.binding.action == binding.action
+                    && row.binding.keys == binding.keys
+                    && row.binding.mode == binding.mode
+            })
+        {
+            return false;
+        }
         if !in_mode && binding.mode.is_some() {
             return false;
         }
@@ -782,6 +792,10 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // The main view consumes both shortcuts (including sequence prefixes) and PTY keys.
     s.last_keypress = Some(std::time::Instant::now());
+    if ev.key == Key::Escape && s.cancel_voice_note(None) {
+        consume_key(s, ev, tx);
+        return true;
+    }
     // Dispatch can clear a sequence hint or leave a mode even on a key the PTY gets.
     let plain = s.bindings.sequence.depth == 0 && s.bindings.modes.is_empty();
     if dispatch(s, ev, tx, DispatchScope::All) {

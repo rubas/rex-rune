@@ -62,6 +62,16 @@ is saved as `ui_scale`, and is independent of the terminal font size. `Ctrl =` a
 the numpad `+`/`−` also work. Commands lists the zoom actions too, and every other
 action here that needs no argument.
 
+On Linux, press Ctrl Shift M in a Codex pane running Astra to start a voice
+note. Press it again to send, or Esc to cancel. Changing panes while recording
+also cancels. Rex uses FFmpeg with the default PulseAudio input and uploads
+the MP3 to the terminal host. It asks the agent to listen directly. The host
+keeps the recording like any other upload. Sending also submits any text
+already in the prompt.
+
+To change or remove this shortcut, find **Record or send a voice note** in
+**Settings → Shortcuts**. Only a local shortcut can start `pane.voice_note`.
+
 Windows also binds Ctrl V to `pane.paste`. To send Ctrl V to terminal programs
 while keeping Ctrl Shift V for paste, remove the Ctrl V binding in
 **Settings → Shortcuts**, or add `{"keys":"ctrl+v","action":null}` to the

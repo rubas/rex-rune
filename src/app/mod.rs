@@ -92,6 +92,7 @@ mod toolbar;
 mod toolbar_reveal;
 mod updates;
 mod upload;
+mod voice_note;
 mod widgets;
 mod window_controls;
 mod workspace;
@@ -411,6 +412,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     // After the navigation, whose arrival opens a matching line's find bar.
     changed |= s.poll_pending_find(now, tx);
     changed |= s.poll_projects(tx);
+    changed |= s.check_voice_note();
     changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);
     if let Some(panel) = &mut s.panel
         && std::mem::take(&mut panel.reveal)

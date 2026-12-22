@@ -72,6 +72,7 @@ impl Workspace {
                 session,
                 block: block.to_owned(),
                 files,
+                on_paste: None,
             },
         );
     }
@@ -474,6 +475,7 @@ mod tests {
                         session,
                         block,
                         files,
+                        ..
                     } => Some((
                         session,
                         block,
