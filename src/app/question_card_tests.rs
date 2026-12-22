@@ -194,3 +194,27 @@ fn in_a_low_window_the_down_key_shows_the_last_choice_and_its_number_picks_it() 
     press(&mut rt, Key::Text("4".into()));
     assert_eq!(answers(&hosts[1])[0].text, format!("4. {long}"));
 }
+
+/// The sidebar's Activity lists panes: two of one tab may ask.
+#[test]
+fn in_activity_the_row_of_the_pane_that_asks_opens_the_card_beside_itself() {
+    let (mut rt, hosts) = asking((1280., 800.));
+    wake(&mut rt, |s| s.settings.interface.sidebar_activity = true);
+    let (id, epoch) = (rt.state.hosts[1].id, rt.state.hosts[1].model.activity_epoch);
+    let row = crate::app::activity_sidebar::pane_key(id, epoch, "build");
+    click(&mut rt, &row);
+    settle(&mut rt);
+    assert!(has(&rt, CARD), "a press on the row opens its question");
+    let middle = |r: [f32; 4]| r[1] + r[3] / 2.;
+    let (tip, beside) = (rect(&rt, "question-tip"), rect(&rt, &row));
+    assert!(
+        (middle(tip) - middle(beside)).abs() <= 0.5,
+        "{tip:?} {beside:?}"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    press(&mut rt, Key::Text("1".into()));
+    assert_eq!(answers(&hosts[1])[0].text, "1. Left");
+    click(&mut rt, &row);
+    settle(&mut rt);
+    assert!(!has(&rt, CARD), "a second press goes to the pane");
+}

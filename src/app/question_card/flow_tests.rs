@@ -48,7 +48,7 @@ fn an_answer_opens_the_next_question_and_the_last_one_closes_the_card() {
     let (a, b) = (asked(0, "a", 1), asked(1, "b", 2));
     let both = world(&[a.clone(), b.clone()]);
     let mut flow = Flow::default();
-    assert!(flow.open(&both, None, start));
+    assert!(flow.open(&both, |_| true, start));
     let now = start + GUARD;
     let send = flow.choose(1, now).unwrap();
     assert_eq!((send.asked.clone(), send.text.as_str()), (a, "1. Yes"));
@@ -68,7 +68,7 @@ fn a_key_pressed_as_the_question_appears_answers_nothing() {
     let start = Instant::now();
     let mut flow = Flow::default();
     let mut open = world(&[asked(0, "a", 1)]);
-    flow.open(&open, None, start);
+    flow.open(&open, |_| true, start);
     assert_eq!(flow.choose(1, start + GUARD - ms(1)), None);
     // Another question takes its place just before the key.
     open = world(&[asked(0, "b", 2)]);
@@ -86,7 +86,7 @@ fn an_answer_that_may_have_arrived_is_never_sent_again() {
     let start = Instant::now();
     let open = world(&[asked(0, "a", 1)]);
     let mut flow = Flow::default();
-    flow.open(&open, None, start);
+    flow.open(&open, |_| true, start);
     typed(&mut flow, "go");
     let send = flow.submit(start + GUARD).unwrap();
     flow.landed(send.id, Sent::Unknown, &open, start + GUARD);
@@ -94,7 +94,7 @@ fn an_answer_that_may_have_arrived_is_never_sent_again() {
     assert_eq!(flow.card().unwrap().reply.text, "go");
     assert_eq!(flow.submit(start + GUARD * 2), None);
     flow.close();
-    flow.open(&open, None, start + GUARD * 3);
+    flow.open(&open, |_| true, start + GUARD * 3);
     assert_eq!(flow.submit(start + GUARD * 5), None);
 }
 
@@ -105,7 +105,7 @@ fn a_typed_reply_outlives_its_question_and_an_empty_one_does_not() {
     let gone = world(&[]);
     for text in ["", "half a tho"] {
         let mut flow = Flow::default();
-        flow.open(&open, None, start);
+        flow.open(&open, |_| true, start);
         typed(&mut flow, text);
         assert_eq!(flow.sync(&gone, start), Some(SETTLE));
         assert!(flow.card().is_some(), "a program that reports again");
@@ -237,11 +237,12 @@ fn run(seed: u64) {
             Event::Wait(time) => real.now += ms(time),
             Event::Open(pane) => {
                 (opens, moves) = (true, true);
-                let tab = pane.map(|pane| (HostId((pane % HOSTS) as u64), format!("w{pane}")));
-                let tab = tab
-                    .as_ref()
-                    .map(|(host, window)| (*host, "s", window.as_str()));
-                flow.open(&world, tab, now);
+                let at = |p: &Place| {
+                    pane.is_none_or(|pane| {
+                        p.host == HostId((pane % HOSTS) as u64) && p.window == format!("w{pane}")
+                    })
+                };
+                flow.open(&world, at, now);
             }
             Event::Step(forward) => {
                 moves = true;

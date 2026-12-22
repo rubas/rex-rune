@@ -9,7 +9,7 @@ mod picture;
 mod view;
 
 use super::{navigation::Visit, workspace::HostId, workspace::Workspace};
-use flow::{Flow, Send, World};
+use flow::{Flow, Place, Send, World};
 use rex_rune::connection::{
     HostCommand,
     questions::{Answer, Picture, Refused, Request, Sent, question},
@@ -17,7 +17,7 @@ use rex_rune::connection::{
 use rune::{Key, KeyEvent, Mods, Pixels, Tx};
 use std::{collections::HashMap, time::Instant};
 
-pub(super) use view::{row_fill, view};
+pub(super) use view::{pane_fill, row_fill, view};
 
 /// The card's reply field, which has the keyboard while the card is open.
 const FIELD: &str = "question-reply";
@@ -75,7 +75,7 @@ impl Workspace {
                     .and_then(|block| {
                         let question = question(host.model.activity.get(&block)?)?;
                         Some(flow::Asked {
-                            place: flow::Place {
+                            place: Place {
                                 host: host.id,
                                 session: session.clone(),
                                 window: window.clone(),
@@ -92,7 +92,7 @@ impl Workspace {
 
     /// Opens the card on the first question, and says whether there was one.
     pub(super) fn open_question(&mut self, tx: &mut Tx) -> bool {
-        self.open_question_of(None, tx)
+        self.open_question_where(|_| true, tx)
     }
 
     /// A press on a tab's row: its question on the card, or false when the press means the tab,
@@ -105,20 +105,29 @@ impl Workspace {
         tx: &mut Tx,
     ) -> bool {
         let id = self.hosts[host].id;
-        let shown = self.question_of(id, window);
-        !shown && self.open_question_of(Some((id, session, window)), tx) || {
+        let tab = |p: &Place| p.host == id && p.session == session && p.window == window;
+        self.press_question(tab, tx)
+    }
+
+    /// The same for a pane's row in Activity, where a tab has a row for each of its panes.
+    pub(super) fn open_question_in(&mut self, host: HostId, block: &str, tx: &mut Tx) -> bool {
+        self.press_question(|p| p.host == host && p.block == block, tx)
+    }
+
+    fn press_question(&mut self, at: impl Fn(&Place) -> bool, tx: &mut Tx) -> bool {
+        !self.question_at(&at) && self.open_question_where(at, tx) || {
             self.close_question(tx);
             false
         }
     }
 
-    fn open_question_of(&mut self, tab: Option<(HostId, &str, &str)>, tx: &mut Tx) -> bool {
+    fn open_question_where(&mut self, at: impl Fn(&Place) -> bool, tx: &mut Tx) -> bool {
         if self.is_prompt_open() || self.recording().is_some() {
             return false;
         }
         let now = Instant::now();
         let world = self.questions(now);
-        if !self.question_card.flow.open(&world, tab, now) {
+        if !self.question_card.flow.open(&world, at, now) {
             return false;
         }
         if self.panel.is_some() {
@@ -179,12 +188,10 @@ impl Workspace {
         true
     }
 
-    /// Whether the card shows a question of this tab.
-    pub(super) fn question_of(&self, host: HostId, window: &str) -> bool {
-        self.question_card
-            .flow
-            .card()
-            .is_some_and(|c| c.asked.place.host == host && c.asked.place.window == window)
+    /// Whether the card shows a question from here.
+    fn question_at(&self, at: impl Fn(&Place) -> bool) -> bool {
+        let card = self.question_card.flow.card();
+        card.is_some_and(|c| at(&c.asked.place))
     }
 
     fn question_shown(&mut self, tx: &mut Tx) {
@@ -289,7 +296,7 @@ impl Workspace {
         }
     }
 
-    fn shot(&self, place: &flow::Place, stamp: &Option<String>, path: &str) -> Option<&Shot> {
+    fn shot(&self, place: &Place, stamp: &Option<String>, path: &str) -> Option<&Shot> {
         let key = (
             place.host,
             place.block.clone(),

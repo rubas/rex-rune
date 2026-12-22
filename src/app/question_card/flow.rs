@@ -159,14 +159,10 @@ impl Flow {
         queue
     }
 
-    /// Opens the card on the question of `tab`, or on the first one. False when there is none.
-    pub fn open(&mut self, world: &World, tab: Option<(HostId, &str, &str)>, now: Instant) -> bool {
+    /// Opens the card on the first question `at` one of these places. False when there is none.
+    pub fn open(&mut self, world: &World, at: impl Fn(&Place) -> bool, now: Instant) -> bool {
         self.settle(world, now);
-        let found = self.queue(world).into_iter().find(|a| {
-            tab.is_none_or(|(host, session, window)| {
-                a.place.host == host && a.place.session == session && a.place.window == window
-            })
-        });
+        let found = self.queue(world).into_iter().find(|a| at(&a.place));
         let Some(asked) = found else {
             return false;
         };

@@ -5,7 +5,13 @@ use super::{
     flow::{self, Card, Status},
 };
 use crate::app::{
-    activity::tab_name, keycaps::keycap, sidebar, theme::*, toolbar_reveal, workspace::Workspace,
+    activity::tab_name,
+    activity_sidebar::pane_key,
+    keycaps::keycap,
+    sidebar,
+    theme::*,
+    toolbar_reveal,
+    workspace::{HostId, Workspace},
 };
 use rex_rune::{
     connection::questions::{Choice, Refused},
@@ -33,7 +39,7 @@ const LABEL: f32 = 40.;
 /// The card without its pictures: a line of question, of reason and of labels, and the reply.
 const AROUND_PICTURES: f32 = 200.;
 
-/// The keys a tab's row may have, by the sidebar that shows it.
+/// The keys the row that asks may have, by the sidebar that shows it.
 pub(super) fn row_keys(s: &Workspace) -> Vec<String> {
     let Some(card) = s.question_card.flow.card() else {
         return Vec::new();
@@ -46,7 +52,10 @@ pub(super) fn row_keys(s: &Workspace) -> Vec<String> {
         return Vec::new();
     };
     let tab = format!("{host}:{}:{}", place.session, place.window);
-    if s.by_state() {
+    if s.activity_sidebar() {
+        let epoch = s.hosts[host].model.activity_epoch;
+        vec![pane_key(place.host, epoch, &place.block)]
+    } else if s.by_state() {
         vec![format!("terminal:{tab}")]
     } else if s.focus_rail_active() {
         s.focus_rail_pins()
@@ -63,8 +72,19 @@ pub(super) fn row_keys(s: &Workspace) -> Vec<String> {
 
 /// The fill of the row whose question the card shows.
 pub(in crate::app) fn row_fill(s: &Workspace, host: usize, window: &str) -> Option<Color> {
-    s.question_of(s.hosts[host].id, window)
-        .then(|| rgb(warning()).alpha(0.15))
+    let id = s.hosts[host].id;
+    let asks = s.question_at(|p| p.host == id && p.window == window);
+    asks.then(asking_fill)
+}
+
+/// The same for a pane's row in Activity.
+pub(in crate::app) fn pane_fill(s: &Workspace, host: HostId, block: &str) -> Option<Color> {
+    let asks = s.question_at(|p| p.host == host && p.block == block);
+    asks.then(asking_fill)
+}
+
+fn asking_fill() -> Color {
+    rgb(warning()).alpha(0.15)
 }
 
 enum Spot {
