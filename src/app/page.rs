@@ -754,6 +754,15 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.stop_comment(tx);
             return true;
         }
+        // As in a terminal. The field takes Ctrl V itself.
+        if ev.key == Key::Command('v') && ev.mods.ctrl && ev.mods.shift && tx.focus_within(COMMENT)
+        {
+            input::consume_key(s, ev, tx);
+            tx.read_clipboard(|s: &mut Workspace, content, _| {
+                s.page.comment.paste(content.text());
+            });
+            return true;
+        }
         // Copy and paste are the field's, and never the pane's behind it. Until the field has
         // the keyboard, no digit may answer.
         return !edits && shortcut(s, ev, tx) || tx.focused().is_none();
