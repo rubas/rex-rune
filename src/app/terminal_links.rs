@@ -1,5 +1,6 @@
 //! Confirm a terminal link against the live pane that offered it.
 use super::{
+    page::PAGES,
     panel::PanelKind,
     platform::open::{PORTAL_SUPPORTED, portal},
     workspace::{HostId, HostState, Workspace},
@@ -23,12 +24,12 @@ impl Workspace {
     pub(super) fn link_options(&self, id: HostId, primary: bool) -> LinkOptions {
         if !primary || !PORTAL_SUPPORTED {
             return LinkOptions {
-                pages: primary,
+                pages: primary && PAGES,
                 ..LinkOptions::default()
             };
         }
         LinkOptions {
-            pages: true,
+            pages: PAGES,
             files: self.local_file_host(id).is_some(),
             apps: self.settings.terminal.links_open_apps != AppLinks::NeverOpen,
         }

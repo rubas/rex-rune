@@ -16,9 +16,13 @@ use crate::download::{
     Config, Destination, Limits, MIN_API_REVISION, Records, name, new_ref,
     stream::{self, Job, Outcome, Stop},
 };
+use crate::links::is_page;
 use crate::transport;
 use anyhow::{Context, Result, ensure};
-use rexrs::api::{BlockMethod, session, terminal::DownloadBegin};
+use rexrs::api::{
+    BlockMethod, session,
+    terminal::{DownloadBegin, ListDir},
+};
 use serde_json::json;
 use std::{collections::BTreeMap, time::Duration};
 
@@ -108,7 +112,9 @@ pub fn question(records: &BTreeMap<String, StatusRecord>) -> Option<Question> {
         text: plain(asks.msg.as_deref().or(asks.title.as_deref())?, MAX_TEXT)?,
         why: beneath("why").and_then(|r| plain(r.msg.as_deref()?, MAX_TEXT)),
         choices,
-        page: beneath("page").and_then(|r| picture(r.msg.as_deref()?)),
+        page: beneath("page")
+            .and_then(|r| r.msg.clone())
+            .filter(|path| is_page(path)),
     })
 }
 
@@ -165,6 +171,8 @@ pub struct Answer {
 pub struct Picture {
     pub session: String,
     pub block: String,
+    /// The folder that the file has to be in, with no symbolic link below it that leads out.
+    pub folder: Option<String>,
     pub path: String,
     pub reply: flume::Sender<Result<Vec<u8>>>,
 }
@@ -275,6 +283,9 @@ impl Picture {
         client
             .call(session::Attach::new(self.session.clone()))
             .await?;
+        if let Some(folder) = &self.folder {
+            self.check_links(&mut client, folder).await?;
+        }
         let begin = DownloadBegin::new(new_ref()?, self.path.clone())
             .on(self.session.clone(), self.block.clone());
         let opened = client.call(begin).await?;
@@ -283,6 +294,23 @@ impl Picture {
         let bytes = fetch(dial, endpoint, &ticket, size).await;
         let _ = tokio::time::timeout(Duration::from_secs(1), client.close()).await;
         bytes
+    }
+
+    /// Refuses the file when it or a folder on its way is a symbolic link, which the server
+    /// would follow.
+    async fn check_links(&self, client: &mut Client, folder: &str) -> Result<()> {
+        let mut at = folder.to_owned();
+        let below = self.path.strip_prefix(folder);
+        for part in below.context("not in its folder")?.split('/') {
+            let list = ListDir::new().path(at.clone()).prefix(part).files(true);
+            let list = list.on(self.session.clone(), self.block.clone());
+            let found = client.call(list).await?.entries;
+            let entry = found.iter().find(|entry| entry.name == part);
+            let entry = entry.with_context(|| format!("{at} has no {part}."))?;
+            ensure!(entry.symlink != Some(true), "{part} is a symbolic link.");
+            at = format!("{at}{part}/");
+        }
+        Ok(())
     }
 }
 
@@ -299,9 +327,7 @@ async fn fetch(
         anyhow::bail!("The picture is {hint} bytes.");
     }
     // Private to this user, and deleted with everything in it however this ends.
-    let folder = tempfile::Builder::new()
-        .prefix("rex-rune-picture-")
-        .tempdir()?;
+    let folder = crate::platform::dirs::scratch("rex-rune-picture-")?;
     // The folder's real path: a download is never saved through a symbolic link.
     let path = folder.path().canonicalize()?;
     let destination = Destination::open(&path)?;

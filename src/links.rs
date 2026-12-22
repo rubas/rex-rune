@@ -59,7 +59,7 @@ impl LinkOptions {
     }
 
     fn path(self, path: String) -> Option<Target> {
-        if self.pages && [".html", ".htm"].iter().any(|end| path.ends_with(end)) {
+        if self.pages && is_page(&path) {
             return Some(Target::Page(path));
         }
         self.files.then_some(Target::LocalPath(path))
@@ -205,6 +205,11 @@ fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
     }
     let end = trimmed;
     (byte < end).then_some(start..end)
+}
+
+/// A web page by its name. Its folder is what comes before that, so no part leads elsewhere.
+pub fn is_page(path: &str) -> bool {
+    valid_path(path) && [".html", ".htm"].iter().any(|end| path.ends_with(end))
 }
 
 fn valid_path(path: &str) -> bool {

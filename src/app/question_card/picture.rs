@@ -37,7 +37,7 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
     }
     let image = image.into_rgba8();
     let (width, height) = image.dimensions();
-    let pixels = Pixels::from_shared(width, height, image.into_raw().into());
+    let pixels = Pixels::from_rgba(width, height, image.into_raw());
     Some(Picture { pixels, size })
 }
 
