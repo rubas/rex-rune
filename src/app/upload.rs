@@ -122,10 +122,7 @@ impl Workspace {
                 let files = content.files().iter().cloned().map(File::path).collect();
                 s.upload(&asked.1, files);
             } else if !content.text().is_empty() {
-                let live = s.terminals.get(&asked).is_some_and(|t| t.status().live);
-                if live && s.panel.is_none() && s.overlay.is_some() {
-                    s.claim_overlay_terminal();
-                }
+                s.claim_overlay_terminal();
                 if let Some(term) = s.terminals.get_mut(&asked) {
                     let live = term.status().live;
                     if term.try_send(Command::Paste(content.text().to_owned())) && live {
