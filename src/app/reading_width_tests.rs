@@ -219,8 +219,35 @@ fn full_width_switches_one_pane_and_back() {
     assert!(sized(&sent).last().is_some_and(|cols| *cols > 100));
     assert_eq!(rect(&rt, "column:block:a")[0], rect(&rt, "grid:block:a")[0]);
     assert_eq!(label(&rt), ("Reading width".into(), true));
+    assert_eq!(
+        rt.state
+            .single_pane_grid(rt.state.active)
+            .map(|grid| grid.0),
+        Some(100),
+        "the next tab's pane opens at Max width"
+    );
+
+    // Off and on again keeps the pane's switch.
+    rt.update(|s, _| s.settings.terminal.max_columns = Some(40));
+    rt.update(|s, _| s.step_max_columns(-1));
+    assert_eq!(rt.state.settings.terminal.max_columns(), None);
+    rt.update(|s, _| s.step_max_columns(1));
+    settle(&mut rt);
+    assert_eq!(label(&rt), ("Reading width".into(), true));
+    assert!(sized(&sent).is_empty(), "its size never changed");
     run(&mut rt);
     assert_eq!(sized(&sent), [100]);
+}
+
+#[test]
+fn off_leaves_the_grid_all_of_its_room() {
+    let (mut ws, _host) = tabbed_workspace("split");
+    ws.settings.pane_density = PaneDensity::Comfortable;
+    ws.settings.pane_padding = 0.;
+    framed_terminal(&mut ws, "block:b", &flume::unbounded().0, b"hello");
+    let mut rt = runtime_at(ws, (1440., 900.));
+    settle(&mut rt);
+    assert_eq!(rect(&rt, "column:block:b"), rect(&rt, "grid:block:b"));
 }
 
 #[test]

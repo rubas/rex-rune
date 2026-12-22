@@ -1186,11 +1186,11 @@ impl Term {
         })
     }
 
-    /// The columns and rows this client sizes the pane to.
-    pub fn fitting_grid(&self, cell: (f32, f32)) -> (u16, u16) {
+    /// The columns and rows that fit the pane, of `most` columns at most.
+    pub fn fitting_grid(&self, cell: (f32, f32), most: Option<u16>) -> (u16, u16) {
         let cols = (self.rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
         let rows = (self.rect[3] / cell.1).floor().clamp(1., 65535.) as u16;
-        (cols.min(self.max_columns.unwrap_or(cols)), rows)
+        (cols.min(most.unwrap_or(cols)), rows)
     }
 
     /// A non-owner never resizes; an owner sends its grid size whenever it changes.
@@ -1202,7 +1202,7 @@ impl Term {
         if self.rect[2] <= 0. || self.rect[3] <= 0. {
             return;
         }
-        let (cols, rows) = self.fitting_grid(cell);
+        let (cols, rows) = self.fitting_grid(cell, self.max_columns);
         self.initial_size.layout(
             (cols, rows),
             self.frame.as_ref().map(|frame| (frame.cols, frame.rows)),

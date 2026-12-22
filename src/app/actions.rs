@@ -349,7 +349,7 @@ impl Spec {
             | StopServer | RenameTab | RenameSession | MoveTab | MoveTabPrevious | MoveTabNext
             | NewTab | Split | ZoomPane | FocusPane | FocusNextPane | FocusPreviousPane
             | FloatPane | NewFloatingPane | MinimizeLayer | RestoreLayer | RaiseLayer
-            | ReturnToTiles => true,
+            | ReturnToTiles | ToggleFullWidth => true,
             _ => false,
         }
     }

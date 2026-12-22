@@ -742,9 +742,9 @@ keep Rune's own wheel step.
 default and omitted when Off, 40 to 240 columns in steps of 4, starting at 100) draws
 a wider pane's terminal as a centred column of that many columns. A narrower pane is
 unchanged. The program is resized to the column, so other clients see that size while
-this one has the focus. A wider size from another client is shown whole. The margins
-still select, scroll and take focus. **Full width** in a pane's menu or in Commands
-(`pane.full_width`) lifts the limit for that pane until the app closes.
+this one has the focus. A wider size from another client takes the room that the pane
+has. The margins still select, scroll and take focus. **Full width** in a pane's menu
+or in Commands (`pane.full_width`) lifts the limit for that pane until the app closes.
 
 **Copy on
 selection** and **Primary selection** work as described in [Terminal, search,

@@ -1743,7 +1743,8 @@ impl Workspace {
         if term.rect[2] <= 0. || term.rect[3] <= 0. {
             return None;
         }
-        let (cols, rows) = term.fitting_grid(cell);
+        // The next pane need not share this one's Full width.
+        let (cols, rows) = term.fitting_grid(cell, self.settings.terminal.max_columns());
         Some((cols, rows, cell.0.ceil() as u16, cell.1.ceil() as u16))
     }
 

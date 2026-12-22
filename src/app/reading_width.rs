@@ -7,7 +7,7 @@ use super::{
 
 impl Term {
     /// The grid's left margin and width within `room` points. A frame that is wider than Max
-    /// width, because another client sized it, keeps the width it needs.
+    /// width, because another client sized it, takes the room it needs.
     pub fn column(&self, room: f32, cell_w: f32) -> (f32, f32) {
         let Some(most) = self.max_columns else {
             return (0., room);
@@ -44,24 +44,23 @@ impl Workspace {
         if !self.full_width_panes.remove(&key) {
             self.full_width_panes.insert(key.clone());
         }
-        let most = self.max_columns(&key);
-        if let Some(term) = self.terminals.get_mut(&key) {
-            term.max_columns = most;
-        }
-        self.refresh_terminal(&key);
+        self.apply_max_columns(&key);
     }
 
     /// Step Max width, resize every pane to it and save.
     pub fn step_max_columns(&mut self, direction: i16) {
         self.settings.terminal.step_max_columns(direction);
-        let most = self.settings.terminal.max_columns();
-        if most.is_none() {
-            self.full_width_panes.clear();
+        for key in self.terminals.keys().cloned().collect::<Vec<_>>() {
+            self.apply_max_columns(&key);
         }
-        for (key, term) in self.terminals.iter_mut() {
-            term.max_columns = most.filter(|_| !self.full_width_panes.contains(key));
-        }
-        self.resize_terminals();
         self.save();
+    }
+
+    fn apply_max_columns(&mut self, key: &(HostId, String)) {
+        let most = self.max_columns(key);
+        if let Some(term) = self.terminals.get_mut(key) {
+            term.max_columns = most;
+        }
+        self.refresh_terminal(key);
     }
 }

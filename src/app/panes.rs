@@ -711,8 +711,13 @@ fn pane_card(
                     pane_header::touch_reveal(s, tx, top, pad_y);
                 });
             }
-            let edge = if bleed { 0. } else { 1. };
-            let room = (rect[2] - 2. * s.settings.padding().0.max(edge)).max(0.);
+            // The inset is `side` below: a fill of the card's own colour covers its border.
+            let border = if bleed || t.body(&colors) == card() {
+                0.
+            } else {
+                1.
+            };
+            let room = (rect[2] - 2. * s.settings.padding().0.max(border)).max(0.);
             // Max width narrows and centres the grid's cells only. Its margins still select,
             // scroll and take focus, so pointer positions count from the first column.
             let (left, width) = t.column(room, m.cell.0);

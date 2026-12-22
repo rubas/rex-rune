@@ -83,7 +83,12 @@ pub(super) fn preview(
 }
 
 /// A switch for one of the terminal settings, saved as soon as it flips.
-fn toggle(key: &str, label: &str, on: bool, field: fn(&mut TerminalConfig) -> &mut bool) -> El {
+pub(super) fn toggle(
+    key: &str,
+    label: &str,
+    on: bool,
+    field: fn(&mut TerminalConfig) -> &mut bool,
+) -> El {
     rune_kit::Switch::new(on)
         .flat()
         .label(label.to_owned())

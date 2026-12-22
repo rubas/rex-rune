@@ -314,16 +314,9 @@ fn metrics_card(s: &Workspace, inks: &Inks) -> El {
         setting(
             "Brighter bold",
             "Lift bold text slightly toward higher contrast so headings stand out.",
-            Switch::new(font.bright_bold)
-                .flat()
-                .label("Brighter bold")
-                .hide_label()
-                .on_toggle(|s: &mut Workspace| {
-                    s.settings.terminal.font.bright_bold = !s.settings.terminal.font.bright_bold;
-                    s.save();
-                })
-                .build(palette().kit())
-                .key("bright-bold"),
+            super::terminal_page::toggle("bright-bold", "Brighter bold", font.bright_bold, |t| {
+                &mut t.font.bright_bold
+            }),
         ),
     ])
 }
