@@ -230,17 +230,13 @@ mod tests {
         };
         let mut senders = Vec::new();
         let mut reader = Reader::default();
-        for block in ["a", "b", "c"] {
+        for (block, name) in [("a", "program_status"), ("b", "title"), ("c", "process")] {
             let (sender, reply) = oneshot::channel();
             senders.push(sender);
             reader.reads.push(Read {
                 session: "s".into(),
                 block: block.into(),
-                name: if block == "b" {
-                    "title"
-                } else {
-                    "program_status"
-                },
+                name,
                 reply,
                 deadline: far(),
             });
@@ -259,8 +255,8 @@ mod tests {
         // The last one sent answers first, then the first; the middle one never does.
         let c = senders.pop().unwrap();
         c.send(answer("c")).unwrap();
-        let (_, block, _, reply) = reader.finished().await;
-        assert_eq!(block, "c");
+        let (session, block, name, reply) = reader.finished().await;
+        assert_eq!((&*session, &*block, name), ("s", "c", "process"));
         assert_eq!(reply.unwrap().value["records"][0]["id"], "c");
         senders.remove(0).send(answer("a")).unwrap();
         assert_eq!(reader.finished().await.1, "a");

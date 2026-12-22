@@ -119,3 +119,28 @@ fn the_shell_in_the_foreground_is_the_terminals_child_or_below_login() {
         &json!({"child":login,"foreground":vim,"ancestors":[zsh,login]})
     ));
 }
+
+#[test]
+fn a_transferred_windows_blocks_keep_their_name_reads() {
+    let view = |id: &str, blocks: &[&str]| {
+        let blocks: Vec<_> = blocks.iter().map(|block| (*block, None)).collect();
+        (id.to_owned(), terminal_view(id, 1, &blocks))
+    };
+    let shared = test_shared(HostModel {
+        views: [
+            view(SESSION, &["block:moved", "block:closed"]),
+            view(OTHER, &["block:moved"]),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    let mut state = ControlState::default();
+    for block in ["block:moved", "block:closed"] {
+        assert!(state.ask_name(block, "title"));
+    }
+    let mut sweep = status_sweep::Reader::default();
+    let empty = terminal_view(SESSION, 2, &[]);
+    replace_view(&shared, &mut state, &mut sweep, SESSION, empty);
+    assert!(!state.ask_name("block:moved", "title"), "asked for already");
+    assert!(state.ask_name("block:closed", "title"), "forgotten");
+}

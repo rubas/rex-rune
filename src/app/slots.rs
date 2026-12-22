@@ -573,9 +573,7 @@ impl Workspace {
         self.slots.area = area;
         if self.slots.in_workspace() {
             self.place_slots();
-            if self.slots.is_auto_grid() {
-                self.show_auto_grid();
-            }
+            self.show_auto_grid();
         } else {
             self.area = area;
         }
@@ -1502,7 +1500,7 @@ impl Workspace {
         (changed, focus)
     }
 
-    pub(super) fn send_clipboard_focus(&mut self) {
+    pub(super) fn send_slot_visibility(&mut self) {
         let active = self.hosts[self.active].id;
         if self.slots.clipboard_host != Some(active) {
             for index in 0..self.hosts.len() {
@@ -1513,10 +1511,6 @@ impl Workspace {
             self.send(self.active, HostCommand::ClipboardFocus(true));
             self.slots.clipboard_host = Some(active);
         }
-    }
-
-    pub(super) fn send_slot_visibility(&mut self) {
-        self.send_clipboard_focus();
         for index in 0..self.hosts.len() {
             let host = &self.hosts[index];
             let list: Vec<_> = self

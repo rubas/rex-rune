@@ -615,6 +615,7 @@ pub struct Panel {
     pub resume_row: bool,
     /// The tab a tab menu, its rename form or its close confirmations act on.
     pub tab: Option<TabTarget>,
+    pub back: Option<Box<Panel>>,
     /// For `Form::RenameWindow` while the sidebar lists terminals by state: whether Save
     /// highlights the tab there.
     pub highlight: bool,
@@ -623,7 +624,6 @@ pub struct Panel {
     pub tab_name: String,
     /// Find a terminal's reads of what its terminals show, once its search asked for them.
     pub text_reads: Option<super::terminal_search::TextReads>,
-    pub back: Option<Box<Panel>>,
     pub anchor: Option<(f32, f32)>,
     /// The trigger to return focus to. A list also uses it as the anchor
     /// for positioning the popup over its parent in `back`.
@@ -682,10 +682,10 @@ impl Panel {
             layer_invalid: false,
             resume_row: false,
             tab: None,
+            back: None,
             highlight: false,
             tab_name: String::new(),
             text_reads: None,
-            back: None,
             anchor: None,
             anchor_to: None,
             rename: None,

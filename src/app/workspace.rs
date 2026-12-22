@@ -4143,7 +4143,7 @@ impl Workspace {
         };
         while selected >= 0 && (selected as usize) < entries.len() {
             if entries[selected as usize].enabled {
-                self.select_row(selected as usize);
+                self.select_row_id(selected as usize, entries[selected as usize].id.as_deref());
                 break;
             }
             selected += delta.signum();

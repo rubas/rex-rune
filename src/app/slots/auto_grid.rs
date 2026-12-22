@@ -158,6 +158,9 @@ impl Workspace {
     /// After a layout: focus a slot that shows if the focused one folded, and tell the hosts
     /// which slots show.
     pub(super) fn show_auto_grid(&mut self) {
+        if !self.slots.is_auto_grid() {
+            return;
+        }
         let mut refocused = false;
         if self.slots.is_folded(self.slots.focused)
             && let Some((first_visible, _)) = self.slot_rects().into_iter().next()
@@ -174,7 +177,6 @@ impl Workspace {
                 }
             }
             self.clear_focus_history_walk();
-            self.send_clipboard_focus();
             refocused = true;
         }
         self.send_slot_visibility();

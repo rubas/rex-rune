@@ -16,6 +16,8 @@ use rex_rune::slots::SplitAxis;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::TextInput;
 
+mod outside;
+
 const HEADER: f32 = 26.;
 /// Commands shows about this many rows and scrolls to the rest, whatever the window's height.
 const COMMAND_ROWS: f32 = 13.;
@@ -151,34 +153,6 @@ fn submenu(action: &Intent) -> bool {
             | Intent::AddToWorkspaceMenu(_)
             | Intent::Window(_, super::tabs::TabAction::SnoozeMenu)
     )
-}
-
-/// What a press outside a list lands on. Beside a menu, a right-click on the docked sidebar
-/// or toolbar closes it and goes on to what is under it. A terminal may send
-/// Shift+right-click to the running program, so it gets none.
-fn outside(s: &Workspace, panel: &super::panel::Panel) -> El {
-    let mut outside = dismiss_layer();
-    if panel.is_context_menu()
-        && !super::settings_kit::has_settings_ancestor(panel)
-        && s.overlay.is_none()
-    {
-        let switch = || {
-            el().on_secondary_press(|s: &mut Workspace, _, tx| dismiss(s, tx))
-                .modal_secondary_repost(true)
-        };
-        if s.effective_sidebar_open() {
-            outside = outside.child(
-                switch()
-                    .pin(Some(0.), Some(0.), None, Some(0.))
-                    .w(super::sidebar::width(s)),
-            );
-        }
-        let bar = super::toolbar_reveal::row_height(s);
-        if bar > 0. {
-            outside = outside.child(switch().absolute(0., 0.).w_full().h(bar));
-        }
-    }
-    outside
 }
 
 /// A press outside a list closes it; one opened from a Settings control goes back to Settings.
@@ -1296,7 +1270,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     } else {
         overlay()
     }
-    .child(outside(s, panel));
+    .child(outside::layer(s, panel));
     // The page under the list is inert, so the control lost focus when the list opened. The
     // list holds the keyboard as a modal (its field, or the surface itself when it has none),
     // and this empty marker, removed with the list, hands focus back to the control: Rune

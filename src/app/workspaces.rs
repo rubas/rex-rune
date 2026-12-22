@@ -608,11 +608,12 @@ impl Workspace {
             self.auto_grid_menu()
         } else if self.slots.in_workspace() {
             let split = self.slots.has_siblings();
-            let mut entries = vec![
+            vec![
                 row("Split right", super::SPLIT_RIGHT, self.slots.can_split(), 0),
                 row("Split down", super::SPLIT_DOWN, self.slots.can_split(), 0),
                 row("Swap slots", super::SWAP_SLOTS, split, 1),
                 row("Equalize splits", super::EQUALIZE_SPLITS, split, 1),
+                self.switch_to_auto_grid(),
                 row("Rename workspace…", RENAME, true, 2),
                 row("Leave workspace", LEAVE, true, 2),
                 row(
@@ -622,10 +623,7 @@ impl Workspace {
                     2,
                 ),
                 row("Delete workspace…", DELETE, true, 3).destructive(),
-            ];
-            // Beside the splits it replaces.
-            entries.insert(4, self.switch_to_auto_grid());
-            entries
+            ]
         } else {
             let mut from_view = Entry::new(
                 "New workspace from this view",
