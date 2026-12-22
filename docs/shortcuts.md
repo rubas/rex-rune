@@ -35,8 +35,8 @@ program so it can handle its own selection.
 | Ctrl Shift N / T | New session on the active host / new tab | `session.new` / `client.tab.new` |
 | Ctrl Shift D / Ctrl Alt D | Split right / down (left, up and best fit have no default key) | `pane.split`, `{"direction":"right"}` / `{"direction":"down"}` |
 | Ctrl Tab / Ctrl Shift Tab | Next / previous tab across connected hosts and sessions, in sidebar order (wraps) | `client.tab.next_global` / `client.tab.previous_global` |
-| Ctrl Shift J | Open or close Answer Stack | `client.answer_stack.toggle` |
-| Ctrl Alt ] / Ctrl Alt [ | Next / previous waiting card while Answer Stack is open | `client.answer_stack.next` / `client.answer_stack.prev` |
+| Ctrl Shift J | Open or close the [question card](configuration.md#questions), then Answer Stack for programs that wait on something else | `client.answer_stack.toggle` |
+| Ctrl Alt ] / Ctrl Alt [ | Next / previous question or waiting card while either is open | `client.answer_stack.next` / `client.answer_stack.prev` |
 | Ctrl PageUp / PageDown | Previous / next tab within the current session (server-controlled, no wrap) | `client.tab.previous` / `client.tab.next` |
 | Ctrl Shift Up / Down | Previous / next shell prompt (OSC 133; viewport only) | `client.prompt.previous` / `client.prompt.next` |
 | Ctrl Shift PageUp / PageDown | Move the current tab left / right in its session's tab order (the server's order, so every client sees it) | `client.tab.move`, `{"direction":"left"}` / `{"direction":"right"}` |

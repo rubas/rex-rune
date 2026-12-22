@@ -100,7 +100,8 @@ client, launcher and icons, never the `rex` server.
   unseen bells. OSC 9;4 draws progress; program icons mark tabs and headers.
   Activity groups by priority or session with filters, ages, a chip and
   unopened-session coverage. Sidebar and switcher rows show session activity
-  words. See [Activity](docs/configuration.md#activity).
+  words. A program's question opens on a card that one key answers. See
+  [Activity](docs/configuration.md#activity) and [Questions](docs/configuration.md#questions).
 - **Notifications and sounds.** Desktop notifications on Linux/BSD and macOS,
   including program-sent OSC 9 and OSC 777. Optional default-off activity
   sounds, per-kind switches, tab mute, service check and test.
