@@ -119,6 +119,7 @@ The following actions have no default key binding:
 | `pane.reset` | None | Send Rex's `terminal.reset` for the focused terminal, once. What it resets is the server's doing; this client has not yet been checked against a live server for it |
 | `pane.send_key` | `{"key": "single chord"}` | Send a synthesizable key directly to the PTY, bypassing Lua bindings |
 | `pane.download` | None | Open the Download file… dialog for the focused pane (API revision 13). Never available to `client.perform` |
+| `pane.full_width` | None | Switch the focused pane between Max width and its full width. Does nothing while Max width is Off |
 | `client.pane_headers.toggle` | None | Float the header on every pane that has none, or put them back; not saved |
 
 Omit `args` for actions with no arguments (an empty object also works). For

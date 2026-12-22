@@ -28,6 +28,9 @@ pub(super) fn next(shared: &Shared, state: &ControlState) -> Option<Work> {
     }) {
         return Some(Work::View(id.clone()));
     }
+    if let Some(work) = names::next_in_view(&model, state) {
+        return Some(work);
+    }
     for session in &model.sessions {
         let id = &session.session_id;
         if let Some(view) = model.views.get(id) {
@@ -139,6 +142,7 @@ impl Reader {
     pub async fn start(
         &mut self,
         control: &mut Client,
+        shared: &Shared,
         session: String,
         block: String,
         name: &'static str,
@@ -146,7 +150,7 @@ impl Reader {
         let reply = control
             .transport()
             .detach(
-                &format!("{}.{name}", activity::TERMINAL),
+                &shared.member_on(&block, name),
                 json!({"session_id":session,"block_id":block,"args":{}}),
             )
             .await?;

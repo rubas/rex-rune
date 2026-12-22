@@ -655,6 +655,7 @@ fn pane_card(
         Placement::Title | Placement::Slot => (None, None),
     };
     let c = match s.terminals.get(&key) {
+        _ if let Some(note) = super::block_panes::note(cx.model, block, rect[2]) => c.child(note),
         Some(t) => {
             let keyboard =
                 input && s.window_focused && !t.search.as_ref().is_some_and(|edit| edit.focused);
@@ -711,11 +712,32 @@ fn pane_card(
                     pane_header::touch_reveal(s, tx, top, pad_y);
                 });
             }
+            // The inset is `side` below: a fill of the card's own colour covers its border.
+            let border = if bleed || t.body(&colors) == card() {
+                0.
+            } else {
+                1.
+            };
+            let room = (rect[2] - 2. * s.settings.padding().0.max(border)).max(0.);
+            // Max width narrows and centres the grid's cells only. Its margins still select,
+            // scroll and take focus, so pointer positions count from the first column.
+            let (left, width) = t.column(room, m.cell.0);
+            // The margin glides with the card on a zoom, or the text would jump aside first.
+            let column = || {
+                el().pin(Some(left), Some(0.), None, Some(0.))
+                    .w(width)
+                    .animated_changes()
+                    .transition(no_presence())
+                    .motion(chrome_motion())
+            };
             let grid = grid
                 // Cell and colour changes take effect on the frame they arrive.
                 .instant_changes()
                 .motion(STILL)
                 .on_layout_tx(move |s: &mut Workspace, r, tx| {
+                    if let Some(t) = s.terminals.get_mut(&k1) {
+                        t.pane_rect = r;
+                    }
                     if s.panel.is_none() && s.overlay_focused_block().as_ref() == Some(&k1) {
                         tx.live_only();
                         return;
@@ -739,6 +761,8 @@ fn pane_card(
                     }
                 })
                 .on_drag(move |s: &mut Workspace, d, tx| {
+                    let mut d = *d;
+                    d.x -= left;
                     if d.phase == Phase::Down
                         && let Some(slot) = slot
                     {
@@ -896,7 +920,7 @@ fn pane_card(
                     }
                     // Holding Ctrl shows the link a click would open.
                     let link = if primary {
-                        t.link_at(p.x, p.y, cell, options)
+                        t.link_at(p.x - left, p.y, cell, options)
                     } else {
                         None
                     };
@@ -905,7 +929,7 @@ fn pane_card(
                     if same {
                         tx.live_only();
                     }
-                    let at = t.cell_at(p.x, p.y, cell);
+                    let at = t.cell_at(p.x - left, p.y, cell);
                     if in_copy
                         || tx.mods().shift
                         || !focused
@@ -947,7 +971,7 @@ fn pane_card(
                     {
                         s.click_pane(&k5);
                         if let Some(t) = s.terminals.get_mut(&k5) {
-                            let at = t.cell_at(p.x, p.y, cell);
+                            let at = t.cell_at(p.x - left, p.y, cell);
                             t.clear_selection();
                             t.send_mouse("press", Some("right"), at, mods);
                             t.send_mouse("release", Some("right"), at, mods);
@@ -984,7 +1008,7 @@ fn pane_card(
                         if in_copy {
                             s.copy_mode_scroll(lines as i32);
                         } else if let Some(t) = s.terminals.get_mut(&k3) {
-                            let at = t.cell_at(e.x, e.y, cell);
+                            let at = t.cell_at(e.x - left, e.y, cell);
                             let notice = t.notice.clone();
                             t.scroll_wheel(at, lines as i32, e.mods.shift);
                             visible = t.notice != notice;
@@ -995,7 +1019,12 @@ fn pane_card(
                     }
                     true
                 })
-                .child(term::grid(&format!("g{block}"), t, m, look));
+                .child(column().key(format!("column:{block}")).child(term::grid(
+                    &format!("g{block}"),
+                    t,
+                    m,
+                    look,
+                )));
             let (pad_x, pad_y) = s.settings.padding();
             // The card draws a background of its own colour, edge included; any other sits
             // inside the card's border, never over it.
@@ -1064,35 +1093,34 @@ fn pane_card(
                 Some(edit) => {
                     let above = if headed { height + clear } else { 0. } + lead + top;
                     let pane = find::Pane {
-                        size: (
-                            (rect[2] - 2. * side).max(0.),
-                            (rect[3] - above - foot).max(0.),
-                        ),
+                        size: (width, (rect[3] - above - foot).max(0.)),
                         cell: m.cell,
                         lowered: retry.is_some(),
                     };
                     if let Some(stack) = toasts {
                         let [x, y, w, h] = pane.bar(t.find.corner);
                         stack.avoid([
-                            cx.area[0] + rect[0] + side + x,
+                            cx.area[0] + rect[0] + side + left + x,
                             cx.area[1] + rect[1] + above + y,
                             w,
                             h,
                         ]);
                     }
-                    content
-                        .child(find::apron(
-                            block,
-                            t,
-                            pane,
-                            fill,
-                            if translucent {
-                                s.background_opacity()
-                            } else {
-                                1.
-                            },
-                        ))
-                        .child(find::bar(s, block, &key, edit, t, pane))
+                    content.child(
+                        column()
+                            .child(find::apron(
+                                block,
+                                t,
+                                pane,
+                                fill,
+                                if translucent {
+                                    s.background_opacity()
+                                } else {
+                                    1.
+                                },
+                            ))
+                            .child(find::bar(s, block, &key, edit, t, pane)),
+                    )
                 }
                 None => content,
             };

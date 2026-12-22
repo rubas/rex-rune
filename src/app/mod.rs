@@ -100,12 +100,14 @@ mod window_controls;
 mod workspace;
 
 // Ours, apart from upstream's list so that a module added there never meets one of these.
+mod block_panes;
 mod focus_rail;
 mod machine_icons;
 mod overlay;
 mod project_context;
 mod project_icons;
 mod projects;
+mod reading_width;
 mod server_usage;
 mod snooze;
 mod terminal_rows;

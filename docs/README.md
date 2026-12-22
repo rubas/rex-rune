@@ -31,6 +31,7 @@ What is in this folder, one line per document or subfolder.
 
 - [server-preview14.md](server-preview14.md): compatibility with Rex server preview.14, verified on 2026-11-09 (PST) for 0.4.1, which advertises API revisions 10–12.
 - [server-api13.md](server-api13.md): compatibility with Rex API 13, verified on 2026-11-10 (PST), from which the client advertises API revisions 10–13.
+- [server-api64.md](server-api64.md): API 42-64, plugins, the kinds of UI a block presents, and what offering 64 changes for ordinary sessions on `1.1.0-preview.1` and `preview.2`.
 - [server-api41.md](server-api41.md): API 38-41, Program Resume paths, device policy, audio and the pane move check on `1.0.2-preview.3`.
 - [server-api37.md](server-api37.md): API revisions 0-37, Undo Close durations, terminal input, block event details, layer IDs, and partial format on `1.0.2-preview.1`.
 - [server-api28.md](server-api28.md): API revisions 0-31 and the tunnel, pairing, and Program Resume changes on `0.1.0-snapshot.2870`.

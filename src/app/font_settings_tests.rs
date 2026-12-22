@@ -790,6 +790,7 @@ fn the_style_spacing_unit_and_bold_italic_choices_save_and_apply_at_once() {
             spacing_unit: SpacingUnit::Percent,
             ligatures: false,
             bold_italic: BoldItalic::ItalicOnly,
+            bright_bold: false,
         }
     );
     // The Terminal page's row says what is away from its default; more than two would
@@ -1287,6 +1288,7 @@ fn the_font_settings_draw_their_picker_and_pages() {
             spacing_unit: SpacingUnit::Percent,
             ligatures: false,
             bold_italic: BoldItalic::BoldOnly,
+            bright_bold: false,
         };
     });
     let mut camera = Camera::new();

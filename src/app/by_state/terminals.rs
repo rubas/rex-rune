@@ -143,17 +143,26 @@ pub enum Section {
     NeedsYou,
     Ready,
     Running,
+    /// Tabs with only file browsers, viewers and plugin panes, where no program runs.
+    Tools,
     Snoozed,
 }
 
 impl Section {
-    pub const ALL: [Self; 4] = [Self::NeedsYou, Self::Ready, Self::Running, Self::Snoozed];
+    pub const ALL: [Self; 5] = [
+        Self::NeedsYou,
+        Self::Ready,
+        Self::Running,
+        Self::Tools,
+        Self::Snoozed,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => "Needs you",
             Self::Ready => "Ready",
             Self::Running => "Running",
+            Self::Tools => "Tools",
             Self::Snoozed => "Snoozed",
         }
     }
@@ -164,6 +173,9 @@ impl Section {
     /// Ready, whatever its programs do.
     pub fn of(terminal: &Terminal, held: bool) -> Self {
         use TerminalProgress::{Error, Paused};
+        if terminal.tools {
+            return Self::Tools;
+        }
         if !terminal.shown {
             return Self::Ready;
         }
@@ -212,6 +224,8 @@ pub struct Terminal {
     pub muted: bool,
     /// The person highlighted it: it stays in its section and place, and stands out there.
     pub highlighted: bool,
+    /// No program runs in any of its panes ([`only_tools`](super::block_panes::only_tools)).
+    pub tools: bool,
     /// Its session is labelled [`BACKGROUND`].
     pub background: bool,
     /// The word its tab shows after its name, and its colour ([`tab_word`]).
@@ -361,7 +375,8 @@ impl Workspace {
                     &session.label,
                 );
                 let folder = front.and_then(|b| model.directory_of(b));
-                let title = front.and_then(|b| model.title(b));
+                let tool = front.and_then(|b| model.tool_title(b));
+                let title = tool.as_deref().or_else(|| model.title(front?));
                 let pane_title = title
                     .filter(|_| shown && !titled && !front.is_some_and(|b| model.shell_titled(b)))
                     .and_then(|title| pane_topic(title, &facts, folder.as_deref()))
@@ -399,6 +414,7 @@ impl Workspace {
                     shown,
                     muted: self.tab_muted(index, id),
                     highlighted: self.tab_highlighted(index, id),
+                    tools: super::block_panes::only_tools(window),
                     background: session.label == BACKGROUND,
                     wake: None,
                     section: Section::Ready,

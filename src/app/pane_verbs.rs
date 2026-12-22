@@ -47,11 +47,17 @@ impl Workspace {
                 term.is_some_and(|t| t.status().live)
             }
             PaneAction::Zoom => self.pane_window(target).is_some_and(pane_header::can_zoom),
+            PaneAction::ToggleFullWidth => self.settings.terminal.max_columns().is_some(),
             PaneAction::Ports => {
                 target.host == self.active
                     && self.model().selected.as_ref() == Some(&target.session)
             }
             PaneAction::ProgramResume => self.program_resume_menu_detail(target).is_some(),
+            // Rex reads files only through a terminal of its own.
+            PaneAction::Download | PaneAction::InsertPath | PaneAction::GoToDirectory => {
+                let block = self.hosts[target.host].model.block(&target.block);
+                !block.is_some_and(rex_rune::connection::blocks::is_foreign)
+            }
             _ => true,
         }
     }

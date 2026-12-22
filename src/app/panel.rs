@@ -190,6 +190,7 @@ impl Intent {
             Self::Pane(_, pane) => match pane {
                 PaneAction::Split(way) => ("pane.split", json!({"direction":way.arg()})),
                 PaneAction::Zoom => ("pane.zoom", Value::Null),
+                PaneAction::ToggleFullWidth => (super::actions::FULL_WIDTH, Value::Null),
                 PaneAction::Reconnect => ("pane.reconnect", Value::Null),
                 PaneAction::Download => (super::actions::DOWNLOAD, Value::Null),
                 PaneAction::Ports => (super::ports::ACTION, Value::Null),
@@ -380,6 +381,7 @@ impl LayerAction {
 pub enum PaneAction {
     Split(SplitWay),
     Zoom,
+    ToggleFullWidth,
     Rename,
     Close,
     Reconnect,
@@ -1457,6 +1459,7 @@ impl Workspace {
                 ("Reconnect terminal", 3, PaneAction::Reconnect),
                 ("Close pane…", 4, PaneAction::Close),
             ]);
+            self.add_full_width_row(&mut rows, &target);
             for (label, section, action) in rows {
                 let detail = if matches!(action, PaneAction::ProgramResume) {
                     if !panel.resume_row {

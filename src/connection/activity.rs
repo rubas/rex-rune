@@ -211,9 +211,9 @@ pub enum BlockEvent {
     Bell,
 }
 
-/// A terminal `block_event`'s block and meaning; none for other creators and other events.
+/// A terminal `block_event`'s block and meaning; none for other events.
 pub fn parse_block_event(payload: &Value) -> Option<(String, BlockEvent)> {
-    if payload["creator_name"] != TERMINAL {
+    if !super::blocks::takes_report(payload) {
         return None;
     }
     let block = payload["block_id"].as_str()?.to_owned();

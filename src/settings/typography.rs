@@ -242,6 +242,9 @@ pub struct Typography {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ligatures: bool,
     pub bold_italic: BoldItalic,
+    /// Lift bold text slightly toward higher contrast so headings stand out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bright_bold: bool,
 }
 impl Typography {
     /// The weight ordinary text is drawn in: the saved number, else what the style says.
@@ -674,6 +677,7 @@ mod tests {
                         spacing_unit,
                         ligatures: true,
                         bold_italic,
+                        bright_bold: true,
                     };
                     let mut settings = Settings::default();
                     settings.terminal.font = font.clone();

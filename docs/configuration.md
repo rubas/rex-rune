@@ -736,7 +736,17 @@ forwarding caps each wheel event at 8 lines. On Linux and Windows, Shift+wheel s
 local and scrolls vertically; macOS converts Shift+wheel to horizontal before Rune
 receives it. Fractional remainders stay within one destination, and whole notches after
 fractional high-resolution ticks are recovered. Sidebar, Settings and popup scrolling
-keep Rune's own wheel step. **Copy on
+keep Rune's own wheel step.
+
+**Max width** (Settings → Terminal → Reading width, `terminal.max_columns`, Off by
+default and omitted when Off, 40 to 240 columns in steps of 4, starting at 100) draws
+a wider pane's terminal as a centred column of that many columns. A narrower pane is
+unchanged. The program is resized to the column, so other clients see that size while
+this one has the focus. A wider size from another client takes the room that the pane
+has. The margins still select, scroll and take focus. **Full width** in a pane's menu
+or in Commands (`pane.full_width`) lifts the limit for that pane until the app closes.
+
+**Copy on
 selection** and **Primary selection** work as described in [Terminal, search,
 selection and clipboard](terminal.md#selection-and-local-history); both default off. Selection
 foreground/background each offer Theme, Cell foreground and Cell background; equal
