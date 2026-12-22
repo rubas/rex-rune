@@ -16,6 +16,7 @@
 
 ### Changed
 
+- Rows in By state and Focus keep their height. Each has room for its title and two lines of text, so the list no longer moves when an agent's text changes. In Focus, a long title now ends in an ellipsis, and the age and machine are at the end of the title line. Hover over a row to read its whole title and the machine's name.
 - In By state, a tab with an agent keeps the agent's name, project and icon when you click into a shell or another pane beside it.
 - **This computer's Rex config stays on this computer unless you ask.** **Use this computer's Rex config in every session** in Settings → Shortcuts starts off, so a session on another host keeps that host's own keys and actions. Turn it on to use yours there too. An action of yours that reads every session (`session.attach_all`) can't run on another host.
 
