@@ -1,14 +1,14 @@
 //! Every terminal of every session, opened or not, with its name, folder, program, state and
 //! how long it has been in that state.
 use super::*;
-#[path = "../own_tests/agent_names.rs"]
-mod agent_names;
 #[path = "../project_tests.rs"]
 mod project_tests;
 #[path = "../server_usage_tests.rs"]
 mod server_usage_tests;
 #[path = "../snooze_tests.rs"]
 mod snooze_tests;
+#[path = "../own_tests/tab_names.rs"]
+mod tab_names;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
 use crate::app::terminal_list::Row;
