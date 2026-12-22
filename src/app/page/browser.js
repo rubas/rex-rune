@@ -78,7 +78,8 @@
     line(e.localName === "img" ? e.alt || e.src.split("/").pop() : e.innerText) ||
     line(e.getAttribute("aria-label") ?? e.placeholder);
   // What a comment is on: the selected text, or else the smallest thing with words under the pointer.
-  globalThis.rexPick = () => {
+  globalThis.rexPick = (...place) => {
+    if (place.length) at = place;
     const selection = getSelection();
     let quote = line(String(selection));
     let on = quote && selection.getRangeAt(0);

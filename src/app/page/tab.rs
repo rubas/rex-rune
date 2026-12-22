@@ -263,9 +263,11 @@ impl Page {
         self.0.ask(Answer::Copy, "Runtime.evaluate", call);
     }
 
-    /// Asks what a comment here would be on, which [`Told::Picked`] brings.
-    pub fn pick(&self) {
-        let call = self.0.call(&self.0.world, "rexPick()");
+    /// Asks what a comment there, or else under the pointer, would be on, which [`Told::Picked`]
+    /// brings.
+    pub fn pick(&self, at: Option<[f32; 2]>) {
+        let place = at.map_or(String::new(), |[x, y]| format!("{x}, {y}"));
+        let call = self.0.call(&self.0.world, &format!("rexPick({place})"));
         self.0.ask(Answer::Pick, "Runtime.evaluate", call);
     }
 
