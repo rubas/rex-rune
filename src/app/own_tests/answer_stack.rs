@@ -96,12 +96,11 @@ fn too_early(
     guard: u64,
     press: impl FnOnce(&mut Runtime<Workspace>),
 ) {
-    let later = Duration::from_secs(600);
-    let ready = rt.state.answer_stack_ready();
-    assert!(*ready >= since + Duration::from_millis(guard));
-    *ready += later;
+    let ready = *rt.state.answer_stack_ready();
+    assert!(ready >= since + Duration::from_millis(guard));
+    *rt.state.answer_stack_ready() = ready + Duration::from_secs(600);
     press(rt);
-    *rt.state.answer_stack_ready() -= later;
+    *rt.state.answer_stack_ready() = ready;
 }
 
 /// The pane whose terminal shows, and where the round is.
@@ -235,14 +234,16 @@ fn a_dialog_gets_the_keys_at_its_own_size_and_none_that_came_too_early() {
     };
     assert!(!hosts.iter().any(claims), "typing takes no size either");
     // The program goes on by itself: a key he presses just then is not the next one's.
-    let now = Instant::now();
+    let mut now = Instant::now();
     wake(&mut rt, |s| {
         let records = [(String::new(), record(ProgramState::Working))].into();
         s.hosts[1].model.activity.insert("beside".into(), records);
     });
-    std::thread::sleep(Duration::from_millis(300));
-    settle(&mut rt);
-    assert_ne!(shown(&rt).unwrap().0, "beside");
+    while shown(&rt).unwrap().0 == "beside" {
+        now = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        rt.frame(1. / 60.);
+    }
     too_early(&mut rt, now, 700, |rt| digit(rt, 1));
     assert!(hosts.iter().flat_map(answers).next().is_none());
 }
@@ -330,7 +331,11 @@ fn a_paste_reaches_the_terminal_only_while_that_takes_his_keys() {
     let now = Instant::now();
     press(&mut rt, Key::Tab);
     assert_eq!(shown(&rt).unwrap().0, "beside");
-    too_early(&mut rt, now, 300, paste);
+    too_early(&mut rt, now, 300, |rt| {
+        paste(rt);
+        press(rt, Key::Tab);
+        press(rt, Key::Tab);
+    });
     assert!(!pasted(&rt));
     assert_eq!(typed(&terminal), [""; 0]);
     look(&mut rt);
