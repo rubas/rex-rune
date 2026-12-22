@@ -562,12 +562,12 @@ fn the_page_draws_a_row_for_every_action_with_its_keys_or_not_set() {
     let title = text_rects(&rt, "Next tab")[0];
     let keys = rect(&rt, "shortcut-keys:client.tab.next");
     assert!(close(title[0], frame[0] + 12.) && title[0] + title[2] < keys[0]);
-    // The keys are the keycaps menus and Commands draw: 17 pt chips on a 7% white fill.
+    // The keys are the keycaps menus and Commands draw: 18 pt chips on a 7% white fill.
     let chip = crate::app::theme::tint(crate::app::theme::KEYCAP_FILL);
     let caps = rt
         .elements()
         .iter()
-        .filter(|e| !e.exiting && e.fill == chip && close(e.rect[3], 17.))
+        .filter(|e| !e.exiting && e.fill == chip && close(e.rect[3], 18.))
         .count();
     let bound: usize = rt
         .state

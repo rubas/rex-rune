@@ -306,14 +306,14 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
         "question-terminal",
         "Open terminal",
         terminal_caps(),
-        0.75,
+        0.80,
         |s, tx| {
             s.open_terminal_of_question(tx);
         },
     );
     let page = s.page_action().map(|label| {
         let caps = page_caps();
-        action("question-page", label, caps, 0.75, |s, tx| {
+        action("question-page", label, caps, 0.80, |s, tx| {
             s.open_answer_stack(tx)
         })
     });
