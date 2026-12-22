@@ -11,7 +11,7 @@ rex://session?host=<endpoint>&session=<session ID>&tab=<tab ID>
 ## Copying a link
 
 Right-click a session in the sidebar or the toolbar's session chip for **Copy
-session link**, or a tab in the toolbar or the sidebar for **Copy tab link**.
+session link**. **Copy tab link** in Commands copies a link to the tab on screen.
 Both work while the host is offline and send nothing to the server.
 
 `host` is the saved host's endpoint in its canonical form (lower-case scheme and

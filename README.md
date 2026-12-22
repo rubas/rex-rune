@@ -285,8 +285,8 @@ which opens the saved workspace as usual.
 
 ### Session and tab links
 
-Right-click a session for **Copy session link**, or a tab for **Copy tab link**,
-to copy a `rex://session` link. Opening the link (clicking it, `xdg-open`, or
+Right-click a session for **Copy session link**, or choose **Copy tab link** in
+Commands, to copy a `rex://session` link. Opening the link (clicking it, `xdg-open`, or
 `rex-rune <link>`) switches to that session or tab in a Rex Rune window already
 open on the same display, or opens one. A link only opens hosts you have saved:
 it never adds or connects to another. Copied links never contain a password,
