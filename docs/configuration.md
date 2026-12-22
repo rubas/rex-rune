@@ -979,6 +979,15 @@ them when the question is gone.
 Rex Rune reads the page from the program's host through Rex, so nothing is uploaded. The
 page can load files of up to 8 MiB from its own folder and the folders in it, except hidden
 ones. Everything else is refused, the internet included. A link to a website opens in your
-browser. Rex Rune draws the page with Chrome, Chromium, Edge or Brave, so one of them has to
-be installed where Rex Rune runs. It starts with an empty profile, which is deleted when you
-close the page.
+browser.
+
+Rex Rune draws the page with Chrome, Chromium, Edge or Brave, so one of them has to be
+installed where Rex Rune runs. With `chrome-headless-shell` in your `PATH` it takes that one,
+which needs about half the memory. The browser has no window. It starts with an empty
+profile, which is deleted when the browser ends.
+
+So that the page is there when you open Answer Stack, the browser starts when a question
+names one and keeps it ready for 15 minutes. That takes about 210 MB with
+`chrome-headless-shell` and 400 MB with Chrome. While you go through Answer Stack, the page
+after the current one loads ahead and the last ones stay as you left them. The browser ends
+when no page is ready or open.
