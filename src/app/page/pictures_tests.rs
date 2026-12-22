@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::VecDeque;
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -63,7 +64,8 @@ fn a_page_that_moves_by_itself_shows_and_a_late_repeat_does_not() {
     assert_eq!(shows, [false, false, true, true, true]);
 }
 
-/// Whatever comes in any order: a page nobody sees soon stands still, and one he sees ends sharp.
+/// Whatever comes in any order: a page nobody sees soon stands still, and one he sees ends sharp,
+/// with a picture of the page as it is.
 #[test]
 fn no_page_runs_on_unseen_and_none_stays_blurred() {
     for seed in 1..=400_u64 {
@@ -76,33 +78,52 @@ fn no_page_runs_on_unseen_and_none_stays_blurred() {
         };
         let (mut page, mut now) = started();
         let mut stirred = None;
-        // When the still that is on its way arrives.
-        let mut comes: Option<Instant> = None;
+        // When the stills that are on their way arrive, and which page each one shows.
+        let mut comes: VecDeque<(Instant, u32)> = VecDeque::new();
+        let mut shows = 0;
+        // Whether its pictures come as it moves, and whether it does.
+        let (mut casts, mut awake) = (true, true);
+        let comes_at = |now: Instant, before: Option<&(Instant, u32)>, below: u64| {
+            let at = now + (40 + below as u32) * MS;
+            before.map_or(at, |(before, _)| at.max(*before))
+        };
         for _ in 0..80 {
             match below(7) {
-                0 => _ = page.looks(below(2) == 0, now),
-                1 => page.changed(now),
+                0 => {
+                    let runs = page.looks(below(2) == 0, now);
+                    (casts, awake) = (casts || runs, awake || runs);
+                }
+                1 => {
+                    page.changed(now);
+                    shows += 1;
+                    (casts, awake) = (true, true);
+                }
                 2 => page.loads = below(2) == 0,
                 3 => stirred = Some(now),
-                _ if page.runs => _ = page.moved(now, stirred),
+                _ if casts => _ = page.moved(now, stirred),
                 _ => {}
             }
             let until = now + below(400) as u32 * MS;
             loop {
                 let next = page.next().filter(|(at, _)| *at <= until);
-                let still = comes.filter(|at| *at <= until);
+                let still = comes.front().copied().filter(|(at, _)| *at <= until);
                 match (next, still) {
-                    (Some((at, act)), still) if still.is_none_or(|still| at < still) => {
+                    (Some((at, act)), still) if still.is_none_or(|(still, _)| at < still) => {
                         now = now.max(at);
                         page.does(act, now);
                         if act == Act::AskStill {
-                            comes = Some(now + 40 * MS);
+                            comes.push_back((comes_at(now, comes.back(), below(300)), shows));
+                        } else {
+                            (casts, awake) = (false, false);
                         }
                     }
-                    (_, Some(at)) => {
+                    (_, Some((at, shown))) => {
                         now = now.max(at);
-                        comes = None;
-                        page.stilled(now, stirred);
+                        comes.pop_front();
+                        awake = true;
+                        if page.stilled(now, stirred) {
+                            assert_eq!(shown, shows, "seed {seed}: an earlier page counts");
+                        }
                     }
                     _ => break,
                 }
@@ -111,24 +132,28 @@ fn no_page_runs_on_unseen_and_none_stays_blurred() {
         }
         // Nothing comes any more, or a page that never rests goes on.
         let restless = below(2) == 0;
-        let end = now + MOST + 2 * SETTLE;
+        let end = now + MOST + 3 * SETTLE;
         while now < end {
             now += 16 * MS;
-            if restless && !page.front && page.runs {
+            if restless && !page.front && casts {
                 page.moved(now, stirred);
             }
-            if comes.is_some_and(|at| at <= now) {
-                comes = None;
+            if comes.pop_front_if(|(at, _)| *at <= now).is_some() {
+                awake = true;
                 page.stilled(now, stirred);
             }
             if let Some((_, act)) = page.next().filter(|(at, _)| *at <= now) {
                 page.does(act, now);
                 if act == Act::AskStill {
-                    comes = Some(now + 40 * MS);
+                    comes.push_back((comes_at(now, comes.back(), 0), shows));
+                } else {
+                    (casts, awake) = (false, false);
                 }
             }
         }
-        assert!(page.front || !page.runs, "seed {seed}: runs on unseen");
+        assert!(page.front || !awake, "seed {seed}: runs on unseen");
         assert!(page.blurred.is_none(), "seed {seed}: stays blurred");
+        let sharp = page.settled.is_some() || page.last < end - MOST;
+        assert!(sharp || restless || !page.front, "seed {seed}: never sharp");
     }
 }

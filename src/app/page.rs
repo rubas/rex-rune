@@ -16,10 +16,11 @@ use rex_rune::{
 };
 use rune::{Cursor, Key, KeyEvent, Mods, Pixels, TextEdit, Tx};
 use std::{
+    collections::VecDeque,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
-use tab::{Page, Picked, Size, Told};
+use tab::{Page, Picked, Size, Told, Wanted};
 
 mod browser;
 mod comments;
@@ -40,6 +41,14 @@ const KEPT: usize = 4;
 /// How high the bar below a page is with four choices, until one was there to say it.
 const BAR: f32 = 214.;
 
+/// How many files of a page are read at once, as many as a browser reads from one server. The rest
+/// waits, because Rex sends no more than sixteen at once from a pane.
+const READS: usize = 6;
+/// How long the page may take to say where the keyboard is after a press in it.
+const SAYS: Duration = Duration::from_secs(1);
+/// Whether pages open here. On Windows we have no way to talk to a browser yet.
+pub(super) const PAGES: bool = cfg!(unix);
+
 /// Which page: the pane that named it, and its file on that pane's machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Of {
@@ -50,10 +59,11 @@ struct Of {
 
 impl Of {
     fn new(asked: &Asked) -> Option<Self> {
+        let path = asked.question.page.clone().filter(|_| PAGES)?;
         Some(Self {
             host: asked.place.host,
             block: asked.place.block.clone(),
-            path: asked.question.page.clone()?,
+            path,
         })
     }
 
@@ -79,19 +89,37 @@ struct Open {
     cursor: Cursor,
     /// The keyboard is in a field of the page.
     typing: bool,
+    /// His last press in the page, until it says where the keyboard is now.
+    pressed: Option<Instant>,
+    /// The files that it waits for, and how many are on their way.
+    wants: VecDeque<Wanted>,
+    reads: usize,
     picked: Option<Picked>,
     /// The next click says what a comment is on.
     picks: bool,
 }
 
 impl Open {
-    /// A program that asks again wrote the page again.
-    fn asked_again(&mut self, asked: Option<Option<String>>) {
+    /// A program that asks again wrote the page again. Its pane may be in another session now.
+    fn asked_again(&mut self, session: String, asked: Option<Option<String>>) {
+        self.session = session;
         if self.asked != asked {
             // He clicked the path of a page that a question named, and it stays with that.
             self.asked = asked.or(self.asked.take());
-            self.page.reload();
+            self.page.start_over();
         }
+    }
+
+    /// Whether what he types is for a field of the page, also right after a click into one.
+    fn has_keys(&self) -> bool {
+        self.typing || self.pressed.is_some_and(|at| at.elapsed() < SAYS)
+    }
+
+    fn mouse(&mut self, kind: &str, at: [f32; 2], mods: Mods, clicks: u32) {
+        if kind == "mousePressed" {
+            self.pressed = Some(Instant::now());
+        }
+        self.page.mouse(kind, at, mods, clicks);
     }
 
     fn put_aside(&mut self, aside: bool) {
@@ -275,7 +303,7 @@ impl Workspace {
         if let Some((of, session, stamp)) = ahead.clone().filter(|_| self.page.ahead != ahead) {
             let open = self.page.open.as_ref().is_some_and(|open| open.of == of);
             match self.page.kept.iter_mut().find(|open| open.of == of) {
-                Some(kept) => kept.asked_again(Some(stamp)),
+                Some(kept) => kept.asked_again(session, Some(stamp)),
                 None if open => {}
                 None => {
                     let page = self.load_page(of, session, Some(stamp));
@@ -320,9 +348,9 @@ impl Workspace {
         let kept = self.page.kept.iter().position(|open| open.of == of);
         let mut open = match kept {
             Some(at) => self.page.kept.remove(at),
-            None => self.load_page(of, session, asked.clone()),
+            None => self.load_page(of, session.clone(), asked.clone()),
         };
-        open.asked_again(asked);
+        open.asked_again(session, asked);
         open.put_aside(false);
         self.page.open = Some(open);
     }
@@ -351,6 +379,9 @@ impl Workspace {
             place,
             cursor: Cursor::Default,
             typing: false,
+            pressed: None,
+            wants: VecDeque::new(),
+            reads: 0,
             picked: None,
             picks: false,
         }
@@ -375,13 +406,14 @@ impl Workspace {
     /// The page comes and goes with its question in Answer Stack.
     pub(super) fn page_follows_question(&mut self) {
         let asked = self.question_card.asked();
-        let asked = asked.and_then(|a| Some((Of::new(a)?, a.question.stamp.clone())));
+        let asked = asked.and_then(|asked| Some((Of::new(asked)?, asked)));
         if let Some(open) = &mut self.page.open {
             match (&open.asked, &asked) {
                 // It opened from its path, and he closes it.
                 (None, _) => return,
-                (Some(_), Some((of, now))) if *of == open.of => {
-                    return open.asked_again(Some(now.clone()));
+                (Some(_), Some((of, asked))) if *of == open.of => {
+                    let session = asked.place.session.clone();
+                    return open.asked_again(session, Some(asked.question.stamp.clone()));
                 }
                 _ => self.leave_page(),
             }
@@ -397,10 +429,16 @@ impl Workspace {
             return;
         };
         match told {
-            Told::Wants(request, path) => self.page_wants(run, request, path),
+            Told::Wants(wanted) => {
+                open.wants.push_back(wanted);
+                self.read_for_page(run);
+            }
             Told::Drawn(pixels, size) => open.drawn = Some((pixels, size)),
             Told::Under { cursor, typing } => {
-                (open.cursor, open.typing) = (view::cursor(&cursor), typing);
+                open.cursor = view::cursor(&cursor);
+                if let Some(typing) = typing {
+                    (open.typing, open.pressed) = (typing, None);
+                }
             }
             // It loads again when he gets there, and says then what is wrong.
             Told::Ended(_) if !front => self.page.kept.retain(|open| open.run != run),
@@ -442,26 +480,42 @@ impl Workspace {
         self.page.open.as_ref().is_some_and(|open| open.picks)
     }
 
-    /// Reads a file beside the page, on the machine that has it.
-    fn page_wants(&mut self, run: u64, request: String, path: String) {
+    /// Reads the next files that the page waits for, on the machine that has it.
+    fn read_for_page(&mut self, run: u64) {
+        while let Some(open) = self.page.find(run).filter(|open| open.reads < READS)
+            && let Some(wanted) = open.wants.pop_front()
+        {
+            open.reads += 1;
+            self.read_page_file(run, wanted);
+        }
+    }
+
+    fn read_page_file(&mut self, run: u64, wanted: Wanted) {
         let Some(open) = self.page.find(run) else {
             return;
         };
         let of = open.of.clone();
         let folder = of.path.strip_suffix(of.name()).unwrap_or("/");
         let (tab, session) = (open.page.tab(), open.session.clone());
-        let (main, full) = (path == of.name(), format!("{folder}{path}"));
-        let (missing, name, id) = (tab.clone(), path.clone(), request.clone());
+        let full = format!("{folder}{}", wanted.path);
+        let (missing, lost) = (tab.clone(), wanted.clone());
         self.read_file(
             (of.host, session, of.block.clone()),
             full,
-            move |bytes| tab::file(&tab, &request, &path, Some(&bytes)),
+            move |bytes| tab.hand(&wanted, Some(&bytes)),
             move |s, read| {
+                s.handle.update(move |s: &mut Self, _| {
+                    if let Some(open) = s.page.find(run) {
+                        open.reads -= 1;
+                        s.read_for_page(run);
+                    }
+                });
                 if read.is_some() {
                     return;
                 }
-                if !main {
-                    return tab::file(&missing, &id, &name, None);
+                let name = &lost.path;
+                if name != of.name() {
+                    return missing.hand(&lost, None);
                 }
                 let host = s.host_index(of.host);
                 let host = host.map_or("its server", |at| &s.settings.hosts[at].label);
@@ -691,6 +745,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(open) = &s.page.open else {
         return false;
     };
+    let edits = primary && matches!(ev.key, Key::Command('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
     // A press in the field may come in the same frame as the key.
     if open.picked.is_some() || tx.focus_within(COMMENT) {
         // Shift+Enter breaks the line, and everything else is typing.
@@ -699,15 +754,16 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.stop_comment(tx);
             return true;
         }
-        return shortcut(s, ev, tx);
+        // Copy and paste are the field's, and never the pane's behind it. Until the field has
+        // the keyboard, no digit may answer.
+        return !edits && shortcut(s, ev, tx) || tx.focused().is_none();
     }
     if open.picks && ev.key == Key::Escape && bare {
         input::consume_key(s, ev, tx);
         s.pick_in_page();
         return true;
     }
-    let typing = open.typing;
-    let edits = primary && matches!(ev.key, Key::Command('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
+    let typing = open.has_keys();
     let asked = s.question_card.asked();
     if let Some(asked) = asked.filter(|_| !typing) {
         let choices = asked.question.choices.len();
@@ -757,15 +813,8 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             page.blur();
         }
         Key::Command('c') => page.copy(),
-        Key::Command('x') if typing => {
-            page.copy();
-            let delete = KeyEvent {
-                key: Key::Delete,
-                mods: Mods::default(),
-            };
-            page.key(&delete, false);
-        }
-        Key::Command('v') => {
+        Key::Command('x') if typing => page.cut(),
+        Key::Command('v') if typing => {
             let run = open.run;
             tx.read_clipboard(move |s: &mut Workspace, content, _| {
                 let open = s.page.open.as_ref().filter(|open| open.run == run);

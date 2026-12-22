@@ -16,6 +16,7 @@ use crate::download::{
     Config, Destination, Limits, MIN_API_REVISION, Records, name, new_ref,
     stream::{self, Job, Outcome, Stop},
 };
+use crate::links::is_page;
 use crate::transport;
 use anyhow::{Context, Result, ensure};
 use rexrs::api::{BlockMethod, session, terminal::DownloadBegin};
@@ -108,7 +109,9 @@ pub fn question(records: &BTreeMap<String, StatusRecord>) -> Option<Question> {
         text: plain(asks.msg.as_deref().or(asks.title.as_deref())?, MAX_TEXT)?,
         why: beneath("why").and_then(|r| plain(r.msg.as_deref()?, MAX_TEXT)),
         choices,
-        page: beneath("page").and_then(|r| picture(r.msg.as_deref()?)),
+        page: beneath("page")
+            .and_then(|r| r.msg.clone())
+            .filter(|path| is_page(path)),
     })
 }
 
@@ -299,9 +302,7 @@ async fn fetch(
         anyhow::bail!("The picture is {hint} bytes.");
     }
     // Private to this user, and deleted with everything in it however this ends.
-    let folder = tempfile::Builder::new()
-        .prefix("rex-rune-picture-")
-        .tempdir()?;
+    let folder = crate::platform::dirs::scratch("rex-rune-picture-")?;
     // The folder's real path: a download is never saved through a symbolic link.
     let path = folder.path().canonicalize()?;
     let destination = Destination::open(&path)?;

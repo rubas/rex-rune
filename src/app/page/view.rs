@@ -117,8 +117,8 @@ fn surface(open: &Open) -> El {
             if d.phase == Phase::Down && tx.focus_within(FIELD) {
                 tx.blur();
             }
-            if let Some(open) = &s.page.open {
-                open.page.mouse(kind, [d.x, d.y], tx.mods(), d.clicks);
+            if let Some(open) = &mut s.page.open {
+                open.mouse(kind, [d.x, d.y], tx.mods(), d.clicks);
             }
         })
 }

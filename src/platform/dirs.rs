@@ -105,6 +105,18 @@ fn user_temp() -> PathBuf {
     std::env::temp_dir()
 }
 
+/// A new folder for a short while, that only this user can enter. It goes with what is in it.
+pub fn scratch(prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
+
 /// A folder under the current user's app data inherits its account permissions.
 #[cfg(windows)]
 pub fn private(path: &Path) -> std::io::Result<()> {

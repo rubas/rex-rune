@@ -104,6 +104,14 @@ pub(super) fn text(value: &Value, name: &str) -> String {
     value[name].as_str().unwrap_or_default().to_owned()
 }
 
+/// The same without a copy, for a picture.
+pub(super) fn taken(value: &mut Value, name: &str) -> String {
+    match value[name].take() {
+        Value::String(text) => text,
+        _ => String::new(),
+    }
+}
+
 impl Pipe {
     pub fn send(&self, session: Option<&str>, method: &str, params: Value) {
         self.order(self.number(), session, method, params);
@@ -163,7 +171,7 @@ impl Pipe {
         if let Some(id) = message["id"].as_u64() {
             let asked = lock(&self.asked).remove(&id);
             if let Some(asked) = asked {
-                self.answered(asked, &message);
+                self.answered(asked, message);
             }
             return;
         }
@@ -177,12 +185,12 @@ impl Pipe {
         };
         let mut tabs = lock(&self.tabs).clone().into_iter();
         if let Some(tab) = tabs.find(|tab| tab.is(session)) {
-            tab.told(method, &params);
+            tab.told(method, params);
         }
     }
 
-    fn answered(&self, asked: Asked, message: &Value) {
-        let (result, refused) = (&message["result"], message.get("error").is_some());
+    fn answered(&self, asked: Asked, mut message: Value) {
+        let (result, refused) = (message["result"].take(), message.get("error").is_some());
         match asked {
             Asked::Graphics => {
                 let gpu = &result["gpu"];
@@ -199,7 +207,7 @@ impl Pipe {
             Asked::Context(tab) | Asked::Opened(tab) if refused => {
                 tab.end("The browser couldn't open the page.");
             }
-            Asked::Context(tab) => tab.create(text(result, "browserContextId")),
+            Asked::Context(tab) => tab.create(text(&result, "browserContextId")),
             Asked::Opened(_) => {}
             Asked::Page(tab, answer) => tab.answered(answer, result),
         }
@@ -222,9 +230,7 @@ impl Pipe {
 }
 
 fn run(pipe: &Pipe, orders: flume::Receiver<Option<String>>) -> Result<()> {
-    let profile = tempfile::Builder::new()
-        .prefix("rex-rune-page-")
-        .tempdir()?;
+    let profile = rex_rune::platform::dirs::scratch("rex-rune-page-")?;
     let mut child = launch(profile.path(), pipe.fine)?;
     let pipes = child.stdin.take().zip(child.stdout.take());
     let (stdin, stdout) = pipes.context("The browser has no pipes.")?;
@@ -236,7 +242,10 @@ fn run(pipe: &Pipe, orders: flume::Receiver<Option<String>>) -> Result<()> {
         let mut message = Vec::new();
         from.read_until(0, &mut message)?;
         ensure!(message.pop() == Some(0), "The browser closed.");
-        pipe.told(serde_json::from_slice(&message)?);
+        // A page can put half a character into a message, which is no JSON then.
+        if let Ok(message) = serde_json::from_slice(&message) {
+            pipe.told(message);
+        }
     }
 }
 
@@ -300,6 +309,8 @@ fn launch(profile: &Path, fine: bool) -> Result<Child> {
             "--proxy-bypass-list=<-loopback>",
             "--host-resolver-rules=MAP * ~NOTFOUND",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            // A page within the page would get a process of its own, whose requests we don't see.
+            "--disable-features=IsolateSandboxedIframes",
         ]);
     if fine {
         // The most pixels that a point of a moving page can have. Each page sets its own.

@@ -15,7 +15,7 @@ pub const CARD: [u32; 2] = [1200, 1600];
 /// shrinks to `keep`.
 pub fn decode(bytes: &[u8], keep: [u32; 2]) -> Option<Pixels> {
     let (width, height, rgba) = rgba(bytes, keep)?;
-    Some(Pixels::from_shared(width, height, rgba.into()))
+    Some(Pixels::from_rgba(width, height, rgba))
 }
 
 /// The same as its size and its pixels.

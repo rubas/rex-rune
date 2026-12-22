@@ -1,5 +1,6 @@
-// Runs beside the page in a world of its own: tells the app what is under the pointer and whether
-// the keyboard types, and answers what the app asks. The page sees none of it.
+// Runs beside the page, and beside each page within it, in a world of its own: tells the app what is
+// under the pointer and whether the keyboard types, and answers what the app asks. The page sees
+// none of it.
 (() => {
   let at = [0, 0];
   let said = "";
@@ -33,14 +34,25 @@
     const over = (b) => at[0] >= b.left && at[0] <= b.right && at[1] >= b.top && at[1] <= b.bottom;
     return [...range.getClientRects()].some(over) ? "text" : "default";
   };
-  const tell = () => {
-    const now = JSON.stringify({ cursor: cursor(under()), typing: types(focused()) });
-    if (now !== said) rexTell((said = now));
+  // Only the frame that has the keyboard knows if a field of it does.
+  const typing = () =>
+    document.hasFocus() && focused()?.localName !== "iframe" ? types(focused()) : undefined;
+  const tell = (again) => {
+    const now = JSON.stringify({ cursor: cursor(under()), typing: typing() });
+    if (again || now !== said) rexTell((said = now));
   };
   const heard = { capture: true, passive: true };
   addEventListener("mousemove", (e) => ((at = [e.clientX, e.clientY]), tell()), heard);
-  for (const kind of ["focusin", "focusout", "mouseup", "keyup", "scroll"])
-    addEventListener(kind, () => setTimeout(tell), heard);
+  for (const kind of ["keyup", "scroll"]) addEventListener(kind, () => setTimeout(tell), heard);
+  // After a press the app waits for the answer, also for the same one.
+  for (const kind of ["focusin", "focusout", "mousedown", "mouseup"])
+    addEventListener(kind, () => setTimeout(tell, 0, true), heard);
+
+  // Chrome hands an address such as one for mail to this computer. Only his click may do that.
+  navigation.addEventListener("navigate", (e) => {
+    const stays = /^(https?|about|blob|data):/.test(e.destination.url);
+    if (!stays && !e.userInitiated) e.preventDefault();
+  });
 
   const line = (text) => (text ?? "").replace(/\s+/g, " ").trim();
   const name = (e) =>
@@ -57,13 +69,20 @@
       if (!quote || on === document.body) return null;
     }
     const b = on.getBoundingClientRect();
-    if (quote.length > 100) quote = quote.slice(0, 99).trimEnd() + "…";
-    return { quote, box: [b.x, b.y, b.width, b.height] };
+    const letters = [...quote.toWellFormed()];
+    if (letters.length > 100) letters.splice(99, Infinity, "…");
+    return { quote: letters.join(""), box: [b.x, b.y, b.width, b.height] };
   };
   globalThis.rexCopy = () => {
     const e = focused();
     const own = types(e) && typeof e.selectionStart === "number";
-    return own ? e.value.slice(e.selectionStart, e.selectionEnd) : String(getSelection());
+    const text = own ? e.value.slice(e.selectionStart, e.selectionEnd) : String(getSelection());
+    return text.toWellFormed();
+  };
+  globalThis.rexCut = () => {
+    const text = rexCopy();
+    if (text) document.execCommand("delete");
+    return text;
   };
   globalThis.rexBlur = () => focused()?.blur();
 

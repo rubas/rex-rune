@@ -1,10 +1,11 @@
 //! One page in the browser: we draw its pictures and hand it the pointer and the keys. Its files
 //! come from its own folder on its own machine, and every other request ends here.
 use super::{
-    browser::{Asked, Browser, Pipe, lock, text},
+    browser::{Asked, Browser, Pipe, lock, taken, text},
     pictures::{self, Shot},
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
+use rex_rune::download::display_text;
 use rune::{Key, KeyEvent, Mods, Pixels};
 use serde_json::{Value, json};
 use std::{
@@ -17,26 +18,42 @@ use std::{
 
 /// Where a page thinks it is. The name can never exist.
 const ORIGIN: &str = "https://page.invalid";
-/// How long after a press or a key the page may open a link: only the person does.
+/// How long after a click or Enter the page may open a link: only the person does.
 const HIS: Duration = Duration::from_secs(2);
+/// What each file says to the browser: no script reads a file, as in a page that a browser opens
+/// from the disk. So a link that he clicks takes nothing along but what is in the page itself.
+const POLICY: &str = "default-src https://page.invalid data: blob: 'unsafe-inline' 'unsafe-eval'; \
+    connect-src data: blob:; object-src 'none'";
+/// A page within the page stays apart from it, or the page would read it there.
+const APART: &str = "; sandbox allow-scripts allow-forms allow-modals allow-popups";
 /// Our functions beside the page have a world of their own.
 const WORLD: &str = "rex";
 
 /// What the page tells the window.
 pub(super) enum Told {
-    /// Its request with this name wants this file of its folder, and [`file`] answers.
-    Wants(String, String),
+    Wants(Wanted),
     /// Its picture has this size now, in points.
     Drawn(Pixels, [f32; 2]),
     Under {
         cursor: String,
-        typing: bool,
+        /// Whether a field has the keyboard. The one frame that has it says so.
+        typing: Option<bool>,
     },
     Link(String),
     Copied(String),
     Picked(Option<Picked>),
     /// It is over, in words for the card.
     Ended(String),
+}
+
+/// A file of its folder that it asks for, and [`Tab::hand`] answers.
+#[derive(Clone)]
+pub(super) struct Wanted {
+    request: String,
+    /// Its path within the folder.
+    pub path: String,
+    /// For a page within the page.
+    inner: bool,
 }
 
 /// What a comment is on, and where that is on the page.
@@ -83,10 +100,14 @@ pub(super) struct Tab {
     asked: AtomicBool,
     /// Something of it is drawn. Until then a picture is empty.
     drawn: AtomicBool,
+    /// A link led to another page of its folder.
+    strayed: AtomicBool,
     /// Our own world beside the page.
     world: AtomicU64,
+    /// The one that has the keyboard, beside a page within the page or the same.
+    keys: AtomicU64,
     size: Mutex<Size>,
-    /// His last press or key.
+    /// His last click or Enter, until a link opened with it.
     touched: Mutex<Option<Instant>>,
     /// The last thing we handed the page, a move of the pointer included.
     stirred: Mutex<Option<Instant>>,
@@ -120,7 +141,9 @@ impl Page {
             gone: AtomicBool::new(false),
             asked: AtomicBool::new(false),
             drawn: AtomicBool::new(false),
+            strayed: AtomicBool::new(false),
             world: AtomicU64::new(0),
+            keys: AtomicU64::new(0),
             size: Mutex::new(size),
             touched: Mutex::default(),
             stirred: Mutex::default(),
@@ -151,6 +174,16 @@ impl Page {
         self.0.draw_again();
     }
 
+    /// Loads its own file again, wherever his clicks led since. Where he scrolled to stays only
+    /// if they led nowhere.
+    pub fn start_over(&self) {
+        if !self.0.strayed.load(Ordering::Relaxed) {
+            return self.reload();
+        }
+        self.0.send("Page.navigate", json!({"url": self.0.url}));
+        self.0.draw_again();
+    }
+
     /// The way back for a file that [`Told::Wants`] asked for, from beside the window.
     pub fn tab(&self) -> Arc<Tab> {
         self.0.clone()
@@ -159,7 +192,7 @@ impl Page {
     pub fn mouse(&self, kind: &str, at: [f32; 2], mods: Mods, clicks: u32) {
         let held = matches!(kind, "mousePressed" | "mouseDragged");
         let moved = matches!(kind, "mouseMoved" | "mouseDragged");
-        if !moved {
+        if kind == "mouseReleased" {
             self.touched();
         }
         let params = json!({"type": if moved { "mouseMoved" } else { kind },
@@ -177,7 +210,9 @@ impl Page {
     }
 
     pub fn key(&self, ev: &KeyEvent, repeat: bool) {
-        self.touched();
+        if ev.key == Key::Enter {
+            self.touched();
+        }
         let Some(mut key) = key(ev) else { return };
         key["modifiers"] = modifiers(ev.mods).into();
         key["autoRepeat"] = repeat.into();
@@ -194,24 +229,30 @@ impl Page {
     }
 
     pub fn insert(&self, text: &str) {
-        self.touched();
         self.input("Input.insertText", json!({"text": text}));
     }
 
     /// The keyboard leaves the page's field.
     pub fn blur(&self) {
-        self.0.send("Runtime.evaluate", self.0.call("rexBlur()"));
+        let call = self.0.call(&self.0.keys, "rexBlur()");
+        self.0.send("Runtime.evaluate", call);
     }
 
     /// Asks for the selected text, which [`Told::Copied`] brings.
     pub fn copy(&self) {
-        let call = self.0.call("rexCopy()");
+        let call = self.0.call(&self.0.keys, "rexCopy()");
+        self.0.ask(Answer::Copy, "Runtime.evaluate", call);
+    }
+
+    /// The same, and the text goes from its field.
+    pub fn cut(&self) {
+        let call = self.0.call(&self.0.keys, "rexCut()");
         self.0.ask(Answer::Copy, "Runtime.evaluate", call);
     }
 
     /// Asks what a comment here would be on, which [`Told::Picked`] brings.
     pub fn pick(&self) {
-        let call = self.0.call("rexPick()");
+        let call = self.0.call(&self.0.world, "rexPick()");
         self.0.ask(Answer::Pick, "Runtime.evaluate", call);
     }
 
@@ -249,8 +290,8 @@ impl Tab {
         }
     }
 
-    fn call(&self, function: &str) -> Value {
-        json!({"expression": function, "contextId": self.world.load(Ordering::Relaxed),
+    fn call(&self, world: &AtomicU64, function: &str) -> Value {
+        json!({"expression": function, "contextId": world.load(Ordering::Relaxed),
             "returnByValue": true})
     }
 
@@ -269,14 +310,20 @@ impl Tab {
         self.send("Emulation.setDeviceMetricsOverride", params);
     }
 
-    /// Whether the page moves and sends its pictures, or stands still as a tab behind another
-    /// does. It keeps what is in it.
+    /// Whether the page moves and sends its pictures, or stands still with its timers and its
+    /// workers. It keeps what is in it.
     pub fn run(&self, runs: bool) {
-        let focus = json!({"enabled": runs});
+        let state = |state: &str| self.send("Page.setWebLifecycleState", json!({"state": state}));
         self.send("Page.stopScreencast", json!({}));
-        self.send("Emulation.setFocusEmulationEnabled", focus);
+        // A page with the focus never freezes, and one that a picture woke counts as frozen until
+        // it is active again.
+        self.send(
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled": runs}),
+        );
+        state("active");
         if !runs {
-            return;
+            return state("frozen");
         }
         let [width, height] = self.pixels(self.size(), false);
         let pictures = json!({"format": "jpeg", "quality": 90,
@@ -382,22 +429,29 @@ impl Tab {
         true
     }
 
-    pub fn told(&self, method: &str, params: &Value) {
+    pub fn told(&self, method: &str, mut params: Value) {
         match method {
             "Page.screencastFrame" => {
                 let ack = json!({"sessionId": params["sessionId"]});
                 self.send("Page.screencastFrameAck", ack);
                 if self.drawn.load(Ordering::Relaxed) {
-                    self.shot(Shot::Moving(text(params, "data")));
+                    self.shot(Shot::Moving(taken(&mut params, "data")));
                 }
             }
-            "Fetch.requestPaused" => self.requested(params),
+            "Fetch.requestPaused" => self.requested(&params),
             "Runtime.bindingCalled" => {
-                let said = serde_json::from_str(&text(params, "payload"));
+                let said = serde_json::from_str(&text(&params, "payload"));
                 let said: Value = said.unwrap_or_default();
+                let typing = said["typing"].as_bool();
+                if let Some(id) = params["executionContextId"]
+                    .as_u64()
+                    .filter(|_| typing.is_some())
+                {
+                    self.keys.store(id, Ordering::Relaxed);
+                }
                 self.tell(Told::Under {
                     cursor: text(&said, "cursor"),
-                    typing: said["typing"] == true,
+                    typing,
                 });
             }
             "Runtime.executionContextCreated" => {
@@ -405,13 +459,14 @@ impl Tab {
                 if context["name"] == WORLD && self.is_whole(&context["auxData"]["frameId"]) {
                     let id = context["id"].as_u64().unwrap_or(0);
                     self.world.store(id, Ordering::Relaxed);
+                    self.keys.store(id, Ordering::Relaxed);
                 }
             }
             // A dialog holds the page until it is answered.
             "Page.javascriptDialogOpening" => {
                 self.send("Page.handleJavaScriptDialog", json!({"accept": true}));
             }
-            "Page.windowOpen" => self.link(text(params, "url")),
+            "Page.windowOpen" => self.link(text(&params, "url")),
             "Page.frameStartedLoading" if self.is_whole(&params["frameId"]) => {
                 self.shot(Shot::Loads(true));
             }
@@ -424,6 +479,8 @@ impl Tab {
             }
             "Page.frameNavigated" if self.is_whole(&params["frame"]["id"]) => {
                 self.drawn.store(false, Ordering::Relaxed);
+                let strayed = params["frame"]["url"] != *self.url;
+                self.strayed.store(strayed, Ordering::Relaxed);
             }
             "Page.lifecycleEvent"
                 if params["name"] == "firstPaint" && self.is_whole(&params["frameId"]) =>
@@ -441,10 +498,10 @@ impl Tab {
         self.target.get().is_some_and(|target| *frame == **target)
     }
 
-    pub fn answered(&self, answer: Answer, result: &Value) {
+    pub fn answered(&self, answer: Answer, mut result: Value) {
         let value = &result["result"]["value"];
         match answer {
-            Answer::Still => self.shot(Shot::Still(text(result, "data"))),
+            Answer::Still => self.shot(Shot::Still(taken(&mut result, "data"))),
             Answer::Copy => {
                 let copied = value.as_str().unwrap_or_default().to_owned();
                 self.tell(Told::Copied(copied));
@@ -452,8 +509,11 @@ impl Tab {
             Answer::Pick => {
                 let side = |at: usize| Some(value["box"][at].as_f64()? as f32);
                 let picked = || {
+                    // It stands between quotation marks behind his answer, as the page's words
+                    // and not his.
+                    let quote = display_text(value["quote"].as_str()?).replace('"', "'");
                     Some(Picked {
-                        quote: value["quote"].as_str()?.to_owned(),
+                        quote,
                         at: [side(0)?, side(1)?, side(2)?, side(3)?],
                     })
                 };
@@ -465,17 +525,18 @@ impl Tab {
     fn requested(&self, params: &Value) {
         let id = text(params, "requestId");
         let asks = &params["request"];
-        let document = params["resourceType"] == "Document" && self.is_whole(&params["frameId"]);
+        let document = params["resourceType"] == "Document";
+        let whole = document && self.is_whole(&params["frameId"]);
         let (method, address) = (text(asks, "method"), text(asks, "url"));
-        match request(&method, &address, document) {
-            Request::File(path) => self.tell(Told::Wants(id, path)),
+        match request(&method, &address, whole) {
+            Request::File(path) => self.tell(Told::Wants(Wanted {
+                request: id,
+                path,
+                inner: document && !whole,
+            })),
             other => {
                 // Aborted leaves the page as it is.
-                let why = if document {
-                    "Aborted"
-                } else {
-                    "BlockedByClient"
-                };
+                let why = if whole { "Aborted" } else { "BlockedByClient" };
                 let params = json!({"requestId": id, "errorReason": why});
                 self.send("Fetch.failRequest", params);
                 if let Request::Link(address) = other {
@@ -485,13 +546,32 @@ impl Tab {
         }
     }
 
-    /// A link leads to his own browser, and one to another page of the folder leads there.
+    /// Hands the page a file it wanted, or says that there is none.
+    pub fn hand(&self, wanted: &Wanted, bytes: Option<&[u8]>) {
+        let header = |name: &str, value: &str| json!({"name": name, "value": value});
+        let policy = format!("{POLICY}{}", if wanted.inner { APART } else { "" });
+        let params = json!({"requestId": wanted.request,
+            "responseCode": if bytes.is_some() { 200 } else { 404 },
+            "responseHeaders": [header("Content-Type", kind(&wanted.path)),
+                header("Cache-Control", "no-store"),
+                header("Content-Security-Policy", &policy),
+                // A page within the page still gets its fonts and its scripts.
+                header("Access-Control-Allow-Origin", "*")],
+            "body": BASE64_STANDARD.encode(bytes.unwrap_or_default())});
+        self.send("Fetch.fulfillRequest", params);
+    }
+
+    /// A link leads to his own browser, and one to another page of the folder leads there. One
+    /// click opens one.
     fn link(&self, address: String) {
         let web = ["https://", "http://"]
             .iter()
             .any(|s| address.starts_with(s));
-        let touched = *lock(&self.touched);
-        if !web || touched.is_none_or(|at| at.elapsed() > HIS) {
+        if !web {
+            return;
+        }
+        let touched = lock(&self.touched).take();
+        if touched.is_none_or(|at| at.elapsed() > HIS) {
             return;
         }
         if address.starts_with(&format!("{ORIGIN}/")) {
@@ -592,9 +672,8 @@ fn within(path: &str) -> Option<String> {
         let part = percent_encoding::percent_decode_str(part)
             .decode_utf8()
             .ok()?;
-        let fine =
-            !part.starts_with('.') && !part.contains('/') && !part.contains(char::is_control);
-        fine.then(|| part.into_owned())
+        let leads_out = |c: char| matches!(c, '/' | '\\') || c.is_control();
+        (!part.starts_with('.') && !part.contains(leads_out)).then(|| part.into_owned())
     });
     let mut parts: Vec<String> = parts.collect::<Option<_>>()?;
     if let Some(last) = parts.last_mut().filter(|last| last.is_empty()) {
@@ -632,16 +711,6 @@ fn kind(path: &str) -> &'static str {
     }
 }
 
-/// Hands the page a file it wanted, or says that there is none.
-pub(super) fn file(tab: &Tab, request: &str, path: &str, bytes: Option<&[u8]>) {
-    let header = |name: &str, value: &str| json!({"name": name, "value": value});
-    let params = json!({"requestId": request,
-        "responseCode": if bytes.is_some() { 200 } else { 404 },
-        "responseHeaders": [header("Content-Type", kind(path)), header("Cache-Control", "no-store")],
-        "body": BASE64_STANDARD.encode(bytes.unwrap_or_default())});
-    tab.send("Fetch.fulfillRequest", params);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,6 +731,7 @@ mod tests {
             "https://page.invalid/.ssh/id",
             "https://page.invalid/a//b",
             "https://page.invalid/a%00b",
+            "https://page.invalid/a%5C..%5C..%5Csecret",
             "https://example.com/a.js",
             "http://127.0.0.1:8080/",
             "file:///etc/passwd",

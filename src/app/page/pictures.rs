@@ -52,6 +52,8 @@ struct Rests {
     blurred: Option<Instant>,
     /// Since when a sharp picture is on its way.
     asked: Option<Instant>,
+    /// How many are, with those of the page before it changed.
+    flying: u32,
     /// When a sharp picture showed the page as it is, and how many blurred ones came since.
     settled: Option<(Instant, u32)>,
     /// When something last changed.
@@ -68,6 +70,7 @@ impl Rests {
             loads: true,
             blurred: None,
             asked: None,
+            flying: 0,
             settled: None,
             last: now,
             since: now,
@@ -97,7 +100,7 @@ impl Rests {
     fn does(&mut self, act: Act, now: Instant) {
         self.blurred = None;
         match act {
-            Act::AskStill => self.asked = Some(now),
+            Act::AskStill => (self.asked, self.flying) = (Some(now), self.flying + 1),
             Act::Stop => (self.runs, self.asked) = (false, None),
         }
     }
@@ -115,7 +118,11 @@ impl Rests {
 
     /// The sharp picture came. False when the page moved on since, and another one follows.
     fn stilled(&mut self, now: Instant, stirred: Option<Instant>) -> bool {
-        let Some(asked) = self.asked.take() else {
+        self.flying -= 1;
+        // The browser wakes a page to draw it, and one that stood still has to stop once more.
+        self.runs |= self.flying == 0;
+        // They come in turn, and only the last one shows the page as it is.
+        let Some(asked) = self.asked.take_if(|_| self.flying == 0) else {
             return false;
         };
         if self.blurred.is_some() && stirred > Some(asked) {
