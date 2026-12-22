@@ -14,16 +14,12 @@ impl Workspace {
             return false;
         }
         let cards = self.waiting_targets();
-        let other = cards.iter().enumerate().find_map(|(cursor, card)| {
-            let host = self.host_index(card.host)?;
-            let (_, pane) = self.asked_in(host, &card.session, &card.window);
-            Some((cursor, pane?))
+        let other = cards.iter().position(|card| {
+            self.host_index(card.host)
+                .is_some_and(|host| self.asked_in(host, &card.session, &card.window).1.is_some())
         });
-        if let Some((cursor, pane)) = other {
+        if let Some(cursor) = other {
             self.install_overlay(Mode::AnswerStack { cards, cursor }, tx);
-            if let Some(overlay) = &mut self.overlay {
-                overlay.waiting = Some(pane);
-            }
         }
         true
     }

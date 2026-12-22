@@ -109,11 +109,14 @@ impl Workspace {
     }
 
     /// The pane that waits in Answer Stack's front card: the one it shows while that still
-    /// waits, else the one whose question the tab's row shows.
+    /// waits, else one that only its terminal can answer, as the question card has the others,
+    /// else the one whose question the tab's row shows.
     fn front_waiting_block(&self) -> Option<String> {
         if !self.is_answer_stack_open() {
             return None;
         }
+        let target = self.overlay_target()?;
+        let host = self.host_index(target.host)?;
         let (model, window) = self.front_tab()?;
         let shown = self.overlay.as_ref()?.waiting.as_deref();
         blocks(window)
@@ -121,6 +124,7 @@ impl Workspace {
                 shown == Some(*block) && pane_activity(model, block).state == ProgramState::Blocked
             })
             .map(str::to_owned)
+            .or_else(|| self.asked_in(host, &target.session, &target.window).1)
             .or_else(|| waiting_block(model, window))
     }
 

@@ -276,21 +276,25 @@ fn the_shortcut_goes_on_from_the_card_to_a_dialog_and_not_to_the_question_again(
     assert!(rt.state.overlay.is_none(), "nothing else waits");
 }
 
-/// The tab's row shows the question of the other pane, which the card has just had.
+/// The tab's row shows the question of the other pane, which is the card's to answer.
 #[test]
-fn in_one_tab_the_shortcut_goes_on_from_the_card_to_the_pane_of_the_dialog() {
+fn in_a_tab_with_both_the_shortcut_goes_on_from_the_card_to_the_pane_of_the_dialog() {
     let (mut rt, _hosts) = asking((1280., 800.));
     wake(&mut rt, |s| {
         split(s);
+        asks(s, 0, "front", "Which way?", &[]);
         asks(s, 1, "beside", "How far?", &["Near"]);
         dialog(s, "build");
     });
     open(&mut rt);
-    assert!(has(&rt, "question-card:beside"));
     rt.update(|s, tx| s.toggle_answer_stack(tx));
-    wake(&mut rt, |_| {});
-    let shown = rt.state.overlay_focused_block().map(|(_, block)| block);
-    assert_eq!(shown.as_deref(), Some("build"));
+    let mut shown = || {
+        wake(&mut rt, |_| {});
+        let shown = rt.state.overlay_focused_block().map(|(_, block)| block);
+        rt.update(|s, _| s.answer_stack_step(1));
+        shown.unwrap()
+    };
+    assert_eq!([shown(), shown(), shown()], ["build", "front", "build"]);
 }
 
 #[test]
