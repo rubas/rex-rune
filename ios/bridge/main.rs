@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use projects::{Launch, Projects};
 use rex_rune::{
     connection::{
-        Command, HostCommand, HostConnection, HostModel, VisibleWindow,
+        Command, HostCommand, HostConnection, HostModel, OverlayWindows, VisibleWindow,
         activity::{ProgramState, TERMINAL, statuses},
         shut_down_hosts,
         titles::{default_title, row_name, stands_in},
@@ -384,8 +384,12 @@ fn main() -> Result<()> {
             window: e.window.clone(),
         });
         if overlay != wanted {
+            let windows = OverlayWindows {
+                shown: wanted.clone(),
+                next: None,
+            };
             host.commands
-                .send(HostCommand::OverlayWindow(wanted.clone()))
+                .send(HostCommand::OverlayWindows(windows))
                 .ok()
                 .context("worker stopped")?;
             overlay = wanted;
