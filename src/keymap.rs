@@ -966,7 +966,7 @@ mod tests {
         let layer = defaults_on(false);
         assert_eq!(layer.name, "linux");
         assert!(layer.removals.is_empty());
-        assert_eq!(layer.bindings.len(), 64);
+        assert_eq!(layer.bindings.len(), 63);
         // The terminal font size actions have no default: Ctrl Alt + / - / 0 belong to the
         // program in the terminal until the user binds them.
         assert!(
@@ -985,8 +985,7 @@ mod tests {
             ("ctrl+tab", "client.tab.next_global"),
             ("ctrl+shift+tab", "client.tab.previous_global"),
             ("ctrl+shift+j", "client.answer_stack.toggle"),
-            ("ctrl+alt+]", "client.answer_stack.next"),
-            ("ctrl+alt+[", "client.answer_stack.prev"),
+            ("ctrl+shift+k", "client.answer_stack.prev"),
             ("ctrl+alt+o", "client.quick_preview.toggle"),
             ("ctrl+shift+o", "client.project.open"),
             ("ctrl+shift+f", "client.search"),
@@ -1111,8 +1110,7 @@ mod tests {
             ("ctrl+cmd+f", "client.full_screen.toggle"),
             ("ctrl+tab", "client.tab.next_global"),
             ("shift+cmd+j", "client.answer_stack.toggle"),
-            ("alt+cmd+]", "client.answer_stack.next"),
-            ("alt+cmd+[", "client.answer_stack.prev"),
+            ("shift+cmd+k", "client.answer_stack.prev"),
             ("alt+cmd+o", "client.quick_preview.toggle"),
             ("shift+cmd+o", "client.project.open"),
         ] {

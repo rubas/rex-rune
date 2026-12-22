@@ -24,6 +24,21 @@ pub struct Place {
     pub block: String,
 }
 
+impl Place {
+    /// The same pane, wherever its tab went.
+    pub fn same_pane(&self, other: &Self) -> bool {
+        self.host == other.host && self.block == other.block
+    }
+}
+
+/// A pane that waits for him: with a question of its own, or on what only its terminal can
+/// answer, such as a permission dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waits {
+    pub place: Place,
+    pub asks: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Asked {
     pub place: Place,
@@ -39,7 +54,7 @@ impl Asked {
     }
 
     fn same_pane(&self, other: &Self) -> bool {
-        self.place.host == other.place.host && self.place.block == other.place.block
+        self.place.same_pane(&other.place)
     }
 }
 
@@ -47,6 +62,8 @@ impl Asked {
 #[derive(Clone, Debug, Default)]
 pub struct World {
     pub open: Vec<Asked>,
+    /// Every pane that waits, in the same order: also one that only its terminal can answer.
+    pub panes: Vec<Place>,
     /// Those of them whose program works. It takes an answer after the step it is at.
     pub working: Vec<Place>,
     /// Hosts that are not connected.
@@ -91,6 +108,8 @@ pub struct Card {
 #[derive(Debug, Default)]
 pub struct Flow {
     card: Option<Card>,
+    /// Answer Stack shows one question and goes on by itself, also to panes that ask none.
+    alone: bool,
     /// Sent, and not heard of yet.
     flights: Vec<Send>,
     answered: Vec<(Asked, Instant)>,
@@ -99,6 +118,12 @@ pub struct Flow {
     /// Typing meant for a field that is gone lands here.
     scratch: TextEdit,
     next: u64,
+}
+
+/// Whether a program had long enough to take this answer and hasn't.
+fn ignored((asked, at): &(Asked, Instant), world: &World, now: Instant) -> bool {
+    let works = world.working.iter().any(|p| p.same_pane(&asked.place));
+    now.saturating_duration_since(*at) >= ANSWERED && !works
 }
 
 fn field(text: &str) -> TextEdit {
@@ -110,6 +135,10 @@ fn field(text: &str) -> TextEdit {
 impl Flow {
     pub fn card(&self) -> Option<&Card> {
         self.card.as_ref()
+    }
+
+    pub fn reply_is_empty(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.reply.text.is_empty())
     }
 
     pub fn reply_mut(&mut self) -> &mut TextEdit {
@@ -140,14 +169,32 @@ impl Flow {
         self.unsure.iter().any(|a| a.is(asked))
     }
 
+    /// Its answer arrived or is on its way.
+    fn is_out(&self, asked: &Asked) -> bool {
+        self.answered.iter().any(|(a, _)| a.is(asked)) || self.in_flight(asked)
+    }
+
+    /// The panes that still wait for him, in order. One that asks on long after its answer is
+    /// among them again.
+    pub fn left(&self, world: &World, now: Instant) -> Vec<Waits> {
+        let answered = self.answered.iter().filter(|a| !ignored(a, world, now));
+        let waits = |place: &Place| {
+            let asked = world.open.iter().find(|a| a.place.same_pane(place));
+            let out = |a: &Asked| self.in_flight(a) || answered.clone().any(|(b, _)| b.is(a));
+            (!asked.is_some_and(out)).then(|| Waits {
+                place: place.clone(),
+                asks: asked.is_some(),
+            })
+        };
+        world.panes.iter().filter_map(waits).collect()
+    }
+
     /// The questions still to answer, in order. One whose answer may have arrived comes last.
     fn queue(&self, world: &World) -> Vec<Asked> {
         let mut queue: Vec<_> = world
             .open
             .iter()
-            .filter(|asked| {
-                !self.answered.iter().any(|(a, _)| a.is(asked)) && !self.in_flight(asked)
-            })
+            .filter(|asked| !self.is_out(asked))
             .cloned()
             .collect();
         queue.sort_by_key(|asked| self.is_unsure(asked));
@@ -156,6 +203,7 @@ impl Flow {
 
     /// Opens the card on the first question `at` one of these places. False when there is none.
     pub fn open(&mut self, world: &World, at: impl Fn(&Place) -> bool, now: Instant) -> bool {
+        self.alone = false;
         self.settle(world, now);
         let found = self.queue(world).into_iter().find(|a| at(&a.place));
         let Some(asked) = found else {
@@ -163,6 +211,13 @@ impl Flow {
         };
         self.show(asked, now);
         true
+    }
+
+    /// Shows what this pane asks, and nothing after it.
+    pub fn open_alone(&mut self, world: &World, pane: &Place, now: Instant) -> bool {
+        let shown = self.open(world, |place| place.same_pane(pane), now);
+        self.alone = true;
+        shown
     }
 
     /// The next question after this one, or the one before it.
@@ -227,7 +282,8 @@ impl Flow {
     }
 
     fn advance(&mut self, world: &World, now: Instant) {
-        match self.queue(world).into_iter().next() {
+        let next = (!self.alone).then(|| self.queue(world).into_iter().next());
+        match next.flatten() {
             Some(asked) => self.show(asked, now),
             None => {
                 self.close();
@@ -238,10 +294,9 @@ impl Flow {
     /// An answer is remembered until its pane asks something else: a question that was hidden
     /// for a while, by a dialog or a lost connection, comes back as the same one.
     fn settle(&mut self, world: &World, now: Instant) {
-        let late = |(a, at): &mut (Asked, Instant)| {
-            now.saturating_duration_since(*at) >= ANSWERED && !world.working.contains(&a.place)
-        };
-        let late = self.answered.extract_if(.., late);
+        let late = self
+            .answered
+            .extract_if(.., |answered| ignored(answered, world, now));
         self.unsure.extend(late.map(|(asked, _)| asked));
         let last = |a: &Asked| !world.open.iter().any(|o| o.same_pane(a) && !o.is(a));
         self.answered.retain(|(a, _)| last(a));

@@ -73,6 +73,8 @@ pub struct Term {
     pub rect: [f32; 4],
     /// Where the pane itself draws the grid, while an overlay shows it at another `rect`.
     pub pane_rect: [f32; 4],
+    /// Answer Stack shows it, at the size its own tab gave its program.
+    pub lent: bool,
     /// The most columns the pane takes of its rect (`Workspace::max_columns`).
     pub max_columns: Option<u16>,
     /// While this client owns a live pane, its frames stay hidden until one arrives at this
@@ -343,6 +345,7 @@ impl Term {
             last_size: seeded_size,
             rect: [0.; 4],
             pane_rect: [0.; 4],
+            lent: false,
             max_columns: None,
             pending_claim: None,
             initial_size: InitialSize::default(),
@@ -570,6 +573,7 @@ impl Term {
                         index,
                         LinkOptions {
                             files: live && matches!(previous.target, Target::LocalPath(_)),
+                            pages: live && matches!(previous.target, Target::Page(_)),
                             apps: live && matches!(previous.target, Target::App(_)),
                         },
                     )
@@ -699,7 +703,7 @@ impl Term {
     }
 
     fn display_frame(&self) -> Option<&Arc<Frame>> {
-        if self.initial_size.renders(&self.status()) {
+        if self.lent || self.initial_size.renders(&self.status()) {
             self.frame.as_ref()
         } else {
             None
@@ -1159,6 +1163,12 @@ impl Term {
     }
 
     pub fn visible_rows(&self, cell: (f32, f32)) -> usize {
+        if self.rect[3] <= 0. {
+            return self
+                .frame
+                .as_ref()
+                .map_or(1, |f| usize::from(f.rows).max(1));
+        }
         (self.rect[3] / cell.1).floor().max(1.) as usize
     }
 
@@ -1193,7 +1203,7 @@ impl Term {
     pub fn resize_if_owner(&mut self, cell: (f32, f32), visible_focused: bool) {
         let status = self.status();
         self.initial_size.transition(&status);
-        if self.rect[2] <= 0. || self.rect[3] <= 0. {
+        if self.lent || self.rect[2] <= 0. || self.rect[3] <= 0. {
             return;
         }
         let cols = (self.rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
@@ -2808,6 +2818,7 @@ fn link_marks(
         Target::Url(uri) => format!("{key_name}+click to open {uri}"),
         Target::App(uri) => format!("{key_name}+click for app link {}", uri.as_str()),
         Target::LocalPath(path) => format!("{key_name}+click to review local path {path}"),
+        Target::Page(path) => format!("{key_name}+click to open the page {path}"),
     };
     let color = frame
         .cells

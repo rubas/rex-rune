@@ -2862,6 +2862,7 @@ dependencies = [
  "url",
  "x11rb",
  "zbus 6.1.0",
+ "zune-jpeg",
 ]
 
 [[package]]

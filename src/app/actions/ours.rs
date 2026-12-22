@@ -158,11 +158,11 @@ impl Action {
             }
             NextWaiting => s.next_waiting(tx),
             AnswerStackToggle => s.toggle_answer_stack(tx),
-            AnswerStackNext => s.answer_stack_step(1),
-            AnswerStackPrev => s.answer_stack_step(-1),
+            AnswerStackNext => s.answer_stack_step(1, tx),
+            AnswerStackPrev => s.answer_stack_step(-1, tx),
             AnswerStackJump => {
                 if let Some(number) = index(args) {
-                    s.answer_stack_jump(number);
+                    s.answer_stack_jump(number, tx);
                 }
             }
             QuickPreviewToggle => s.toggle_quick_preview(tx),

@@ -374,6 +374,7 @@ pub struct Workspace {
     pub(super) background_projects: Vec<super::projects::Pending>,
     pub(super) usage_preview: super::server_usage::Preview,
     pub question_card: super::question_card::QuestionCard,
+    pub page: super::page::Pages,
     /// Only the Focus row under the pointer shows pin and snooze controls.
     pub hovered_rail_row: Option<String>,
     /// Inline filter text in the Focus Rail.
@@ -382,6 +383,8 @@ pub struct Workspace {
     pub focus_rail_refresh: Option<std::time::Instant>,
     /// Live interactive terminal overlay (Answer Stack / Quick Preview), outside `Panel`.
     pub overlay: Option<super::overlay::TerminalOverlay>,
+    /// What each host was last asked to stream for the overlay.
+    pub(super) overlay_windows: HashMap<HostId, rex_rune::connection::OverlayWindows>,
     /// `rex://session` links this window opens; see `session_link.rs`.
     pub links: super::session_link::Links,
     /// The setup view a first launch shows instead of a connection failure; see `first_run.rs`.
@@ -701,10 +704,12 @@ impl Workspace {
             background_projects: Vec::new(),
             usage_preview: Default::default(),
             question_card: Default::default(),
+            page: Default::default(),
             hovered_rail_row: None,
             focus_rail_filter: TextEdit::new(""),
             focus_rail_refresh: None,
             overlay: None,
+            overlay_windows: HashMap::new(),
             links: Default::default(),
             first_run,
         };
@@ -880,6 +885,7 @@ impl Workspace {
         self.unseen_done.retain(|(host, _)| *host != id);
         self.unseen_bells.retain(|(host, _)| *host != id);
         self.activity_epochs.remove(&id);
+        self.overlay_windows.remove(&id);
         self.shared_hosts.last_reconciled.remove(&id);
         self.shared_hosts.last_host_id.remove(&id);
         self.forget_host_prompts(id);

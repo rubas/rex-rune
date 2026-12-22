@@ -46,6 +46,7 @@ mod tailnet_relay;
 mod terminal_links;
 pub use notify::notify_restart_failure;
 mod host_key;
+mod page;
 mod pair_device;
 mod pane_focus;
 mod pane_header;
@@ -252,8 +253,10 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             }))
         }
     };
-    if let Some(toasts) = toasts {
-        root = root.child(toasts.place(s, viewport));
+    let mut toasts = toasts.map(|toasts| toasts.place(s, viewport));
+    // An overlay would dim a warning about the answer he just gave: there they come in front.
+    if s.overlay.is_none() && !s.page.is_shown() {
+        root = root.children(toasts.take());
     }
     let open = match &s.panel {
         Some(panel) if matches!(panel.kind, panel::PanelKind::Fonts(_)) => {
@@ -305,6 +308,8 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .children(under)
         .children(overlay::view(s, viewport, cx.env().scale * scale))
         .children(question_card::view(s, viewport, cx))
+        .children(page::view(s, viewport))
+        .children(toasts)
         .child(open.unwrap_or_else(popups::overlay))
         .children(over);
     let mut window = el()
@@ -480,6 +485,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_projects(tx);
     changed |= s.check_voice_note();
     changed |= s.poll_question(tx);
+    s.poll_page(tx);
     changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);
     if let Some(panel) = &mut s.panel
         && std::mem::take(&mut panel.reveal)
@@ -727,7 +733,10 @@ pub fn run(
                 .transparent(transparent)
                 .min_size((640., 480.)),
         )
-        .on_quit(|s, _| s.save_project_draft())
+        .on_quit(|s, _| {
+            s.save_project_draft();
+            s.save_comment();
+        })
         .on_modifiers(terminal_list::modifiers)
         .on_ime(input::on_ime)
         .srgb_blend(true);

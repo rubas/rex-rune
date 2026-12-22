@@ -1,5 +1,6 @@
 //! Confirm a terminal link against the live pane that offered it.
 use super::{
+    page::PAGES,
     panel::PanelKind,
     platform::open::{PORTAL_SUPPORTED, portal},
     workspace::{HostId, HostState, Workspace},
@@ -22,9 +23,13 @@ pub struct PendingLink {
 impl Workspace {
     pub(super) fn link_options(&self, id: HostId, primary: bool) -> LinkOptions {
         if !primary || !PORTAL_SUPPORTED {
-            return LinkOptions::default();
+            return LinkOptions {
+                pages: primary && PAGES,
+                ..LinkOptions::default()
+            };
         }
         LinkOptions {
+            pages: PAGES,
             files: self.local_file_host(id).is_some(),
             apps: self.settings.terminal.links_open_apps != AppLinks::NeverOpen,
         }
@@ -71,6 +76,10 @@ impl Workspace {
     pub(super) fn activate_link(&mut self, key: &(HostId, String), target: Target) {
         if let Target::Url(uri) = target {
             self.open_link(uri);
+            return;
+        }
+        if let Target::Page(path) = target {
+            self.open_page_at(key.0, &key.1, path);
             return;
         }
         if self.panel.is_some() {
@@ -140,7 +149,7 @@ impl Workspace {
                 Ok((_, false)) => self.opened_links.push(path),
                 Err(error) => self.notify(error.to_string()),
             },
-            Target::Url(_) => unreachable!(),
+            Target::Url(_) | Target::Page(_) => unreachable!(),
         }
     }
 }

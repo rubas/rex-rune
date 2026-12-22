@@ -54,6 +54,7 @@ pub use focus_history::{
     FOCUS_HISTORY_SYNC_TIMEOUT_NOTICE, FOCUS_HISTORY_UNSUPPORTED_NOTICE, FocusHistoryResult,
     FocusHistoryScope,
 };
+pub use overlay_window::OverlayWindows;
 pub use view_fetch::ViewFetchOutcome;
 
 mod background;
@@ -970,8 +971,8 @@ pub struct HostModel {
     pub ports_reading: HashSet<String>,
     /// Monotonic count of completed `com.superlogical.terminal.ports` reads on this connection.
     pub ports_read_completions: u64,
-    /// Non-mirroring live overlay stream target (Answer Stack / Quick Preview).
-    pub overlay_window: Option<VisibleWindow>,
+    /// What Answer Stack and Quick Preview stream here, besides the selection and the slots.
+    pub overlay_windows: OverlayWindows,
     /// Last focus change the UI asked to see through to its refreshed view.
     pub focus_settled: u64,
     /// Blocks where work began since the UI last took a snapshot. A short run can
@@ -1392,8 +1393,8 @@ pub enum HostCommand {
         window: String,
         label: String,
     },
-    /// Stream a transient overlay window without touching `selected` or workspace slots.
-    OverlayWindow(Option<VisibleWindow>),
+    /// Stream the windows of an overlay without touching `selected` or workspace slots.
+    OverlayWindows(OverlayWindows),
     /// A local marker behind competing focus requests. No server call.
     FocusSettled(u64),
     ReadServerUsage {
@@ -1693,6 +1694,8 @@ struct PendingTicket {
 
 #[derive(Default)]
 struct ControlState {
+    /// Panes that stream because he opened their tab, not for an overlay.
+    opened: HashSet<String>,
     slot_attach_failed: HashSet<String>,
     /// Back to one view after slots on this connection: the selection restored from before
     /// the split may never have been attached (a reconnect while split attaches none), so
@@ -2745,7 +2748,7 @@ fn reconcile(
         });
     }
     let mut wanted: HashMap<String, (&str, _, u64)> = HashMap::new();
-    for (session_id, window) in model.visible_targets() {
+    for (session_id, window) in model.streamed_targets() {
         if !model.shows_selection(session_id) && !state.attached.contains(session_id) {
             continue;
         }
@@ -2761,7 +2764,7 @@ fn reconcile(
                     continue;
                 }
                 if !crate::layout::block_visible(window, layer, id)
-                    && !model.overlay_shows(session_id, window)
+                    && !model.overlay_streams(session_id, window)
                 {
                     continue;
                 }
@@ -3035,9 +3038,7 @@ fn remove_session(
         if m.selected.as_deref() == Some(id) {
             m.selected = None;
         }
-        if m.overlay_window.as_ref().is_some_and(|w| w.session == id) {
-            m.overlay_window = None;
-        }
+        m.overlay_windows.forget(id);
         if m.auto_close
             .as_ref()
             .is_some_and(|request| request.session == id)
@@ -4287,12 +4288,12 @@ async fn run_host(
                             });
                             continue;
                         }
-                        if let HostCommand::OverlayWindow(target) = command {
+                        if let HostCommand::OverlayWindows(windows) = command {
                             if exclusive || blocked_front {
-                                deferred_commands.push_back(HostCommand::OverlayWindow(target));
+                                deferred_commands.push_back(HostCommand::OverlayWindows(windows));
                             } else {
-                                apply_overlay_window(
-                                    target,
+                                apply_overlay_windows(
+                                    windows,
                                     &endpoint,
                                     shared,
                                     &sender,
@@ -5028,7 +5029,7 @@ async fn run_host(
                         });
                     }
                 }
-                HostCommand::OverlayWindow(target) => shared.update(|m| m.overlay_window = target),
+                HostCommand::OverlayWindows(windows) => shared.update(|m| m.overlay_windows = windows),
                 // A search reads what it can; this host's terminals are simply not found.
                 HostCommand::ReadTexts { .. }
                 | HostCommand::StopTexts
@@ -6719,7 +6720,7 @@ async fn handle_command(
         | HostCommand::CheckEmptySession { .. }
         | HostCommand::Visibility(_)
         | HostCommand::VisibleWindows(_)
-        | HostCommand::OverlayWindow(_)
+        | HostCommand::OverlayWindows(_)
         | HostCommand::ReadServerUsage { .. }
         | HostCommand::ReadTexts { .. }
         | HostCommand::StopTexts

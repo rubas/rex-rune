@@ -2,40 +2,48 @@
 //! the sidebar is closed, and inside the window at every size.
 use super::{
     FIELD, Shot,
-    flow::{self, Card, Status},
+    flow::{self, Asked, Card, Status},
+    picture::Picture,
 };
 use crate::app::{
     activity::{agent_name, naming_block, tab_name},
     activity_sidebar::pane_key,
-    keycaps::keycap,
+    overlay::look::{self, action},
     sidebar,
     theme::*,
     toolbar_reveal,
     workspace::{HostId, Workspace},
 };
 use rex_rune::{
-    connection::questions::{Choice, Refused},
+    connection::questions::{Choice, Question, Refused},
     keymap::command_key,
 };
-use rune::{
-    Align, Color, Cursor, Cx, El, Pixels, PixelsWrap, ScrollSpec, Side, Tx, col, el, row, text,
-};
+use rune::{Align, Color, Cursor, Cx, El, PixelsWrap, ScrollSpec, Side, Tx, col, el, row, text};
 use rune_kit::{TextArea, TextAreaMetrics};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// What is asked, with the choices: it scrolls in a low window, and the reply stays below it.
 pub(super) const ASKED: &str = "question-asked";
+const COMMENTS_GO_ALONG: &str = "We'll send your comments with your answer.";
 const WIDTH: f32 = 600.;
 const PADDING: f32 = 20.;
 const RADIUS: f32 = 14.;
 /// Between the card and what it belongs to, and between two choices.
 const GAP: f32 = 12.;
+/// Between two choices side by side in the bar.
+const PAIR_GAP: f32 = 8.;
+/// Beside a question that has a page or pictures: room for both of the terminal's actions, so the
+/// question wraps the same in every view.
+const ACTIONS: f32 = 368.;
 /// Between the card and the window's edges.
 const MARGIN: f32 = 8.;
 /// The side of the square that, turned and half under the card, points at the row.
 const TIP: f32 = 14.;
 const PICTURE: f32 = 226.;
-/// A choice's label line.
-const LABEL: f32 = 40.;
+/// A choice of one line.
+const LABEL: f32 = 48.;
+/// Around a choice's number and words, and between them.
+const INSET: f32 = 12.;
 /// The card without its pictures: a line of question, of reason and of labels, and the reply.
 const AROUND_PICTURES: f32 = 200.;
 
@@ -162,6 +170,9 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>
     let Some(card) = s.question_card.flow.card() else {
         return Vec::new();
     };
+    if s.is_answer_stack_open() || s.page.is_shown() {
+        return Vec::new();
+    }
     let (spot, left) = (spot(s, card, cx), left(s));
     let top = toolbar_reveal::shown_height(s);
     let room = viewport[0]
@@ -267,33 +278,14 @@ fn asker(s: &Workspace, card: &Card, beside_tab: bool) -> Option<String> {
 
 fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, height: f32) -> El {
     let flow::Asked { place, question } = &card.asked;
-    let mut words = col().gap(4.).w_full();
+    let mut words = words(question);
     if let Some(from) = from {
-        words = words.child(
-            text(from)
-                .key("question-from")
-                .font(medium(12.5).lh(18.))
-                .color(rgb(muted_on_popover()))
-                .truncate(),
-        );
-    }
-    words = words.child(
-        text(question.text.clone())
-            .key("question-text")
-            .font(strong(18.).lh(24.))
-            .color(rgb(ink()))
-            .wrap()
-            .max_lines(6),
-    );
-    if let Some(why) = &question.why {
-        words = words.child(
-            text(why.clone())
-                .key("question-why")
-                .font(ui(13.5).lh(20.))
-                .color(rgb(keycap_ink()))
-                .wrap()
-                .max_lines(8),
-        );
+        let from = text(from)
+            .key("question-from")
+            .font(medium(12.5).lh(18.))
+            .color(rgb(muted_on_popover()))
+            .truncate();
+        words = col().gap(4.).w_full().child(from).child(words);
     }
     let mut asked = col()
         .key(ASKED)
@@ -310,6 +302,22 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
         asked = asked.child(choices(s, card, width - 2. * PADDING, height).mt(16.));
     }
     let status = s.question_card.flow.status();
+    let open = action(
+        "question-terminal",
+        "Open terminal",
+        terminal_caps(),
+        0.80,
+        |s, tx| {
+            s.open_terminal_of_question(tx);
+        },
+    );
+    let page = s.view_action().map(|label| {
+        let caps = page_caps();
+        action("question-page", label, caps, 0.80, |s, tx| {
+            s.open_answer_stack(tx)
+        })
+    });
+    let beside = row().gap(16.).center_y().children(page).child(open);
     let mut frame = col()
         // Keyed by pane: another question's card is another card, which reports its own place.
         .key(format!("question-card:{}", place.block))
@@ -325,23 +333,211 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
         .motion(STILL)
         .transition(no_presence())
         .child(asked)
-        .child(reply(card, &status).mx(PADDING).mt(14.));
-    let host = s
-        .host_index(place.host)
-        .map_or("This server", |host| s.settings.hosts[host].label.as_str());
-    if let Some((words, tone)) = status.as_ref().map(|status| status_line(status, host)) {
-        frame = frame.child(
-            text(words)
-                .key("question-status")
-                .role("status")
-                .font(ui(12.5).lh(18.))
-                .color(rgb(tone))
-                .wrap()
+        .child(
+            row()
+                .key("question-reply-row")
+                .gap(16.)
+                .center_y()
                 .mx(PADDING)
-                .mt(10.),
+                .mt(12.)
+                .child(reply(card, &status))
+                .child(beside),
         );
+    if let Some(line) = says(s, place.host, &status) {
+        frame = frame.child(line.mx(PADDING).mt(10.));
     }
     frame.pb(PADDING)
+}
+
+/// Below the terminal or the page in Answer Stack: the question, the reason, the answers side by
+/// side and the reply, all as wide as each other. None while only the terminal can answer.
+pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> {
+    let card = s.question_card.flow.card()?;
+    let flow::Asked { place, question } = &card.asked;
+    let status = s.question_card.flow.status();
+    let label = if s.types_in_answer_stack() {
+        "Back to the question"
+    } else {
+        "Type in terminal"
+    };
+    let switch = action(
+        "question-terminal",
+        label,
+        terminal_caps(),
+        0.75,
+        |s, tx| {
+            s.switch_answer_stack_typing(tx);
+        },
+    );
+    let next = s.view_action().map(|label| {
+        action("question-page", label, page_caps(), 0.75, |s, tx| {
+            s.switch_view(tx);
+        })
+    });
+    let covered = s.page.is_shown() || s.shows_pictures();
+    let wide = width >= look::NARROW;
+    let reserved = if next.is_some() && wide { ACTIONS } else { 0. };
+    let actions = row()
+        .gap(16.)
+        .justify_end()
+        .min_w(reserved)
+        .children((!covered).then_some(switch))
+        .children(next);
+    let head = row()
+        .w_full()
+        .gap(24.)
+        .items_baseline()
+        .child(asks(question).grow(1.).shrink().min_w(0.));
+    let (head, below) = if wide {
+        (head.child(actions), None)
+    } else {
+        (head, Some(actions))
+    };
+    let mut asked = col()
+        .key(ASKED)
+        .w_full()
+        .shrink()
+        .min_h(0.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(head)
+        .children(why(question).map(|why| why.mt(4.)));
+    if !question.choices.is_empty() {
+        asked = asked.child(lines(s, card, width).mt(16.));
+    }
+    let before_reply = if question.choices.is_empty() {
+        16.
+    } else {
+        12.
+    };
+    let bar = col()
+        .key(format!("question-bar:{}", place.block))
+        .role("group")
+        .label(question.text.clone())
+        .w(width)
+        .max_h(height.max(1.))
+        .motion(STILL)
+        .transition(no_presence())
+        .child(asked)
+        .child(row().w_full().mt(before_reply).child(reply(card, &status)))
+        .children(below.map(|actions| actions.w_full().mt(12.)))
+        .children(says(s, place.host, &status).map(|line| line.mt(10.)));
+    Some(bar)
+}
+
+fn asks(question: &Question) -> El {
+    text(question.text.clone())
+        .key("question-text")
+        .font(look::headline())
+        .color(rgb(ink()))
+        .wrap()
+        .max_lines(6)
+}
+
+fn why(question: &Question) -> Option<El> {
+    let why = text(question.why.clone()?)
+        .key("question-why")
+        .font(look::body())
+        .color(rgb(look::tone(0.80)))
+        .wrap()
+        .max_lines(8);
+    Some(why)
+}
+
+fn words(question: &Question) -> El {
+    col()
+        .gap(4.)
+        .w_full()
+        .child(asks(question))
+        .children(why(question))
+}
+
+/// What the person must know about their answer, or about the page behind the question.
+fn says(s: &Workspace, host: HostId, status: &Option<Status>) -> Option<El> {
+    let host = s
+        .host_index(host)
+        .map_or("This server", |host| s.settings.hosts[host].label.as_str());
+    let status = status.as_ref().map(|status| status_line(status, host));
+    let missing = s.page_failed().map(|why| {
+        let words = format!("{why} You can still answer.");
+        (words, warning_on_tint())
+    });
+    // Over the page itself, its header counts them.
+    let comments = s.comments_waiting() > 0 && !s.page.is_shown();
+    let comments = comments.then(|| (COMMENTS_GO_ALONG.to_owned(), muted_on_popover()));
+    let (words, tone) = status.or(missing).or(comments)?;
+    let line = text(words)
+        .key("question-status")
+        .role("status")
+        .font(ui(12.5).lh(18.))
+        .color(rgb(tone))
+        .wrap();
+    Some(line)
+}
+
+/// How many choices share a line: as many as fit with their words on one line, and never one alone
+/// on the last.
+fn columns(choices: &[Choice], width: f32) -> usize {
+    let all = choices.len();
+    let widest = match width {
+        w if w >= 1100. => 4,
+        w if w >= look::NARROW => 3,
+        _ => 2,
+    };
+    let fits = |columns: usize| {
+        let room = share(width, columns) - 3. * INSET - look::NUMBER;
+        let one_line = |c: &Choice| look::fits(&c.label, look::title(), room);
+        choices.iter().all(one_line)
+    };
+    (3..=all.min(widest))
+        .rev()
+        .find(|columns| all % columns != 1 && fits(*columns))
+        .unwrap_or(all.min(2))
+}
+
+/// The width of each of so many beside each other.
+fn share(width: f32, columns: usize) -> f32 {
+    let gaps = PAIR_GAP * (columns - 1) as f32;
+    ((width - gaps) / columns as f32).max(1.)
+}
+
+/// The choices of one question. Another question's are other elements, so a press that began
+/// before it came does nothing.
+fn choices_of(asked: &Asked, live: bool) -> El {
+    let mut hasher = DefaultHasher::new();
+    asked.hash(&mut hasher);
+    col()
+        .key(format!("question-choices:{:x}", hasher.finish()))
+        .w_full()
+        .opacity(if live { 1. } else { 0.5 })
+        .transition(no_presence())
+        .instant_entrances()
+}
+
+/// Whether a digit picks a choice in Answer Stack. It is the terminal's or the page's while that has
+/// the keyboard, and counts a moment after the question came.
+pub(super) fn digits_count(s: &Workspace) -> bool {
+    let away = s.types_in_answer_stack() || s.page.has_keyboard();
+    s.question_card.flow.answerable() && !away && !s.answer_stack_is_new()
+}
+
+/// The choices, as wide as each other.
+fn lines(s: &Workspace, card: &Card, width: f32) -> El {
+    let question = &card.asked.question;
+    let live = s.question_card.flow.answerable();
+    let counts = digits_count(s);
+    let columns = columns(&question.choices, width);
+    let each = share(width, columns);
+    let lines = question.choices.chunks(columns).enumerate();
+    let lines = lines.map(|(line, choices)| {
+        let choices = choices.iter().enumerate();
+        row().w_full().gap(PAIR_GAP).children(
+            choices
+                .map(|(i, choice)| option(line * columns + i, choice, None, live, counts).w(each)),
+        )
+    });
+    choices_of(&card.asked, live).gap(PAIR_GAP).children(lines)
 }
 
 fn status_line(status: &Status, host: &str) -> (String, u32) {
@@ -398,15 +594,11 @@ fn choices(s: &Workspace, card: &Card, width: f32, height: f32) -> El {
     let left = height - AROUND_PICTURES - plain * (LABEL + GAP);
     let tallest = (left / rows - LABEL - GAP).clamp(72., PICTURE);
     let half = ((width - GAP) / 2.).max(1.);
-    let mut list = col()
-        .key("question-choices")
-        .gap(GAP)
-        .w_full()
-        .opacity(if live { 1. } else { 0.5 });
+    let mut list = choices_of(&card.asked, live).gap(GAP);
     let mut at = 0;
     while at < question.choices.len() {
         if shots[at].is_none() {
-            list = list.child(option(at, &question.choices[at], None, live).w_full());
+            list = list.child(option(at, &question.choices[at], None, live, live).w_full());
             at += 1;
             continue;
         }
@@ -417,7 +609,7 @@ fn choices(s: &Workspace, card: &Card, width: f32, height: f32) -> El {
         let tall = pair
             .iter()
             .map(|i| match shots[*i] {
-                Some(Shot::Ready(pixels)) => placed(pixels, half)[1],
+                Some(Shot::Ready(picture)) => placed(picture, half)[1],
                 _ => tallest,
             })
             .fold(48_f32, f32::max)
@@ -429,6 +621,7 @@ fn choices(s: &Workspace, card: &Card, width: f32, height: f32) -> El {
                 &question.choices[i],
                 shots[i].map(|shot| (shot, [half, tall])),
                 live,
+                live,
             )
             .w(half)
         })));
@@ -437,41 +630,37 @@ fn choices(s: &Workspace, card: &Card, width: f32, height: f32) -> El {
 }
 
 /// A picture's size across a choice `width` wide, never drawn larger than it is.
-fn placed(pixels: &Pixels, width: f32) -> [f32; 2] {
-    let (w, h) = pixels.size();
-    let scale = (width / w.max(1) as f32).min(1.);
-    [w as f32 * scale, h as f32 * scale]
+fn placed(picture: &Picture, width: f32) -> [f32; 2] {
+    let scale = (width / picture.size[0]).min(1.);
+    picture.size.map(|side| side * scale)
 }
 
-fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: bool) -> El {
+fn option(
+    at: usize,
+    choice: &Choice,
+    shot: Option<(&Shot, [f32; 2])>,
+    live: bool,
+    counts: bool,
+) -> El {
     let n = at + 1;
-    let number = el()
-        .size(20., 20.)
-        .center()
-        .radius(5.)
-        .continuous_corners()
-        .fill(rgb(ink()))
-        .child(
-            text(n.to_string())
-                .font(medium(12.).lh(20.))
-                .color(rgb(popover())),
-        );
     let label = row()
         .w_full()
         .min_h(LABEL)
-        .px(12.)
-        .py(10.)
-        .gap(10.)
-        .child(number)
+        .px(INSET)
+        .py(INSET)
+        .gap(INSET)
+        .child(look::number(n, counts))
         .child(
             text(choice.label.clone())
                 .key(format!("question-label:{n}"))
-                .font(medium(14.).lh(20.))
+                .font(look::title())
                 .color(rgb(ink()))
                 .wrap()
                 .grow(1.)
                 .shrink()
-                .min_w(0.),
+                .min_w(0.)
+                // The number stands beside the first line.
+                .mt((look::NUMBER - look::LINE) / 2.),
         );
     let mut option = col()
         .key(format!("question-choice:{n}"))
@@ -479,15 +668,15 @@ fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: boo
         .label(format!("{n}. {}", choice.label))
         .radius(10.)
         .continuous_corners()
-        .fill(tint(0.06))
+        .fill(look::raised(0.))
         .preserve_focus_on_press(true)
         .tab_index(-1);
     if live {
         option = option
             .cursor(Cursor::Pointer)
-            .hover_fill(tint(0.13))
-            .press_fill(tint(0.17))
-            .on_press(move |s: &mut Workspace| s.choose_answer(n));
+            .hover_fill(look::raised(0.05))
+            .press_fill(look::raised(0.09))
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| s.choose_answer(n, tx));
     }
     if let Some((shot, [w, h])) = shot {
         let mut frame = el()
@@ -495,28 +684,30 @@ fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: boo
             .size(w, h)
             .fill(tint(0.04))
             .inert();
-        if let Shot::Ready(pixels) = shot {
-            let [pw, ph] = placed(pixels, w);
-            let top = ((h - ph) / 2.).max(0.);
-            frame = frame.pixels_wrap(pixels, [(w - pw) / 2., top, pw, ph], PixelsWrap::Extend);
+        if let Shot::Ready(picture) = shot {
+            let [pw, ph] = placed(picture, w);
+            let place = [(w - pw) / 2., ((h - ph) / 2.).max(0.), pw, ph];
+            frame = frame.pixels_wrap(&picture.pixels, place, PixelsWrap::Extend);
         }
         option = option.clip_rounded(10.).child(frame);
     }
     option.child(label)
 }
 
+fn terminal_caps() -> &'static str {
+    if command_key() { "⌘ ↵" } else { "Ctrl ↵" }
+}
+
+pub(in crate::app) fn page_caps() -> &'static str {
+    if command_key() { "⌘ R" } else { "Ctrl R" }
+}
+
+/// The reply field.
 fn reply(card: &Card, status: &Option<Status>) -> El {
-    let p = palette();
-    // Always darker than the card, so the field reads as a well. A light theme's ground isn't.
-    let well = if p.dark && p.ground != p.popover {
-        p.ground
-    } else {
-        p.card_inset
-    };
-    let mut kit = p.kit().clone();
+    let mut kit = palette().kit().clone();
     kit.metrics.text_area = Some(TextAreaMetrics {
-        style: ui(14.).lh(20.),
-        padding: 8.,
+        style: look::body(),
+        padding: 11.,
     });
     // It grows with a pasted text or Shift+Enter, and the whole of it goes as one answer.
     let field = TextArea::new(&card.reply)
@@ -531,43 +722,23 @@ fn reply(card: &Card, status: &Option<Status>) -> El {
         .read_only(*status == Some(Status::Sending))
         .on_edit(|s: &mut Workspace| s.question_card.flow.reply_mut())
         .on_key(super::key)
+        // A click into it takes the keyboard from Answer Stack's terminal.
+        .on_focus_change(|s: &mut Workspace, focused, _: &mut Tx| {
+            if focused {
+                s.type_in_answer_stack(false);
+            }
+        })
         .width(None)
         .build(&kit)
         .key(FIELD);
-    let caps = if command_key() { "⌘ ↵" } else { "Ctrl ↵" };
-    let open = row()
-        .key("question-terminal")
-        .role("button")
-        .label("Open terminal")
-        .h(36.)
-        .gap(8.)
-        .center_y()
-        .cursor(Cursor::Pointer)
-        .preserve_focus_on_press(true)
-        .tab_index(-1)
-        .hover_group_pointer()
-        .on_press(|s: &mut Workspace, tx: &mut Tx| s.open_terminal_of_question(tx))
-        .child(
-            text("Open terminal")
-                .font(medium(13.))
-                .color(rgb(keycap_ink()))
-                .group_color(rgb(ink())),
-        )
-        .child(keycap(caps, false));
     row()
-        .key("question-reply-row")
-        .gap(16.)
-        .child(
-            row()
-                .key("question-reply-well")
-                .grow(1.)
-                .min_w(0.)
-                // The field's own inset is 8: its text lines up with the numbers above.
-                .px(4.)
-                .radius(9.)
-                .continuous_corners()
-                .fill(rgb(well))
-                .child(field.w_full()),
-        )
-        .child(open)
+        .key("question-reply-well")
+        .grow(1.)
+        .min_w(0.)
+        // The field has 11 of its own.
+        .px(INSET - 11.)
+        .radius(10.)
+        .continuous_corners()
+        .fill(rgb(look::well()))
+        .child(field.w_full())
 }
