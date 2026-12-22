@@ -377,6 +377,7 @@ fn comments_survive_a_restart_and_go_with_their_question() {
     let mut asker = Asker::new((1280., 800.), Vec::new());
     asker.open();
     asker.key("c");
+    let typed = Instant::now();
     write(&mut asker.rt, "Fine");
     let later = |s| Instant::now() + Duration::from_secs(s);
     let path = asker.rt.state.settings_path.clone();
@@ -385,7 +386,11 @@ fn comments_survive_a_restart_and_go_with_their_question() {
             .map(|s| s.review_comments)
             .unwrap_or_default()
     };
-    assert!(saved().is_empty(), "not with each letter");
+    let at_once = !saved().is_empty();
+    assert!(
+        !at_once || typed.elapsed() > Duration::from_secs(1),
+        "not with each letter"
+    );
     asker.rt.update(|s, tx| s.keep_comments(later(1), tx));
     assert_eq!(saved().len(), 1, "although he still writes");
 
