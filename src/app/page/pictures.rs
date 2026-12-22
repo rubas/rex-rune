@@ -8,11 +8,17 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use zune_jpeg::{
+    JpegDecoder,
+    zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
+};
 
 /// A page rests once no new picture came for this long.
 const REST: Duration = Duration::from_millis(70);
-/// How long after a sharp picture the browser may send a blurred one of the same page. A page that
-/// nobody sees has to rest as long before it stands still, because more of it may come.
+/// So many blurred pictures may follow a sharp one of the same page. One that moves by itself sends
+/// more.
+const REPEATS: u32 = 2;
+/// How long a page that nobody sees rests before it stands still, because more of it may come.
 const SETTLE: Duration = Duration::from_millis(500);
 /// How long a page that never rests goes on when nobody sees it.
 const MOST: Duration = Duration::from_secs(5);
@@ -46,8 +52,8 @@ struct Rests {
     blurred: Option<Instant>,
     /// Since when a sharp picture is on its way.
     asked: Option<Instant>,
-    /// When a sharp picture showed the page as it is.
-    settled: Option<Instant>,
+    /// When a sharp picture showed the page as it is, and how many blurred ones came since.
+    settled: Option<(Instant, u32)>,
     /// When something last changed.
     last: Instant,
     /// Since when it runs with nobody looking.
@@ -100,8 +106,11 @@ impl Rests {
     /// shows.
     fn moved(&mut self, now: Instant, stirred: Option<Instant>) -> bool {
         (self.blurred, self.last) = (Some(now), now);
-        let repeats = |at: Instant| now < at + SETTLE && stirred < Some(at);
-        !self.settled.is_some_and(repeats)
+        let Some((at, since)) = &mut self.settled else {
+            return true;
+        };
+        *since += 1;
+        *since > REPEATS || stirred > Some(*at)
     }
 
     /// The sharp picture came. False when the page moved on since, and another one follows.
@@ -112,7 +121,7 @@ impl Rests {
         if self.blurred.is_some() && stirred > Some(asked) {
             return false;
         }
-        (self.settled, self.last) = (Some(now), now);
+        (self.settled, self.last) = (Some((now, 0)), now);
         true
     }
 
@@ -124,7 +133,7 @@ impl Rests {
             return false;
         }
         // It shows as it was, until it is drawn sharp as it is now.
-        (self.runs, self.settled) = (true, self.settled.map(|_| now));
+        (self.runs, self.settled) = (true, self.settled.map(|_| (now, 0)));
         true
     }
 
@@ -139,6 +148,7 @@ pub(super) fn draw(tab: &Arc<Tab>, shots: &flume::Receiver<Shot>) {
     let mut rests = Rests::new(Instant::now());
     let mut last = String::new();
     let mut shown: Option<(Pixels, [f32; 2])> = None;
+    let mut spare = Vec::new();
     loop {
         let next = rests.next();
         let shot = match next {
@@ -194,7 +204,12 @@ pub(super) fn draw(tab: &Arc<Tab>, shots: &flume::Receiver<Shot>) {
             continue;
         };
         let bytes = BASE64_STANDARD.decode(data).unwrap_or_default();
-        let Some((width, height, rgba)) = picture::rgba(&bytes, [8192; 2]) else {
+        let decoded = if sharp {
+            picture::rgba(&bytes, [8192; 2])
+        } else {
+            moving(&bytes, std::mem::take(&mut spare))
+        };
+        let Some((width, height, rgba)) = decoded else {
             continue;
         };
         // One from before the last resize would show stretched. Another one follows.
@@ -206,15 +221,27 @@ pub(super) fn draw(tab: &Arc<Tab>, shots: &flume::Receiver<Shot>) {
         let size = [size.width as f32, size.height as f32];
         match &shown {
             Some((pixels, before)) if *before == size => {
-                pixels.set_shared(width, height, rgba.into());
+                spare = pixels.replace(width, height, rgba);
             }
             _ => {
-                let pixels = Pixels::from_shared(width, height, rgba.into());
+                let pixels = Pixels::from_rgba(width, height, rgba);
                 shown = Some((pixels.clone(), size));
                 tab.tell(Told::Drawn(pixels, size));
             }
         }
     }
+}
+
+/// A picture of the page as it moves, in the memory of an earlier one: 17 MB of new memory sixty
+/// times a second makes the whole machine stutter.
+fn moving(jpeg: &[u8], mut rgba: Vec<u8>) -> Option<(u32, u32, Vec<u8>)> {
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+    decoder.decode_headers().ok()?;
+    let (width, height) = decoder.dimensions()?;
+    rgba.resize(decoder.output_buffer_size()?, 0);
+    decoder.decode_into(&mut rgba).ok()?;
+    Some((width as u32, height as u32, rgba))
 }
 
 #[cfg(test)]
