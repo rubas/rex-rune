@@ -47,7 +47,7 @@ fn a_page_shows_as_he_left_it_until_it_is_sharp_again() {
 #[test]
 fn a_page_that_moves_by_itself_shows_and_a_late_repeat_does_not() {
     let (mut page, t) = started();
-    let mut rests = |page: &mut Rests, at: Instant| {
+    let rests = |page: &mut Rests, at: Instant| {
         page.does(Act::AskStill, at);
         assert!(page.stilled(at + 40 * MS, None));
     };
