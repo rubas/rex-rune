@@ -228,6 +228,7 @@ enum Event {
     Wait(u64),
     Open(Option<usize>),
     Step(bool),
+    Hold,
     Close,
     Type(usize),
     Choose(usize),
@@ -248,7 +249,7 @@ impl Rng {
 
     fn event(&mut self) -> Event {
         use Event::*;
-        match self.below(31) {
+        match self.below(32) {
             0..3 => Ask(self.below(PANES), self.below(3)),
             3..5 => Take(self.below(PANES)),
             5 => Offline(self.below(HOSTS)),
@@ -263,6 +264,7 @@ impl Rng {
             21..23 => Submit,
             23..25 => Read(self.below(PANES)),
             25..27 => Work(self.below(PANES)),
+            27 => Hold,
             _ => Land(self.below(2), self.below(4)),
         }
     }
@@ -372,6 +374,10 @@ fn run(seed: u64) {
             Event::Step(forward) => {
                 moves = true;
                 flow.step(&world, forward, now);
+            }
+            Event::Hold => {
+                flow.hold(now);
+                shown = shown.map(|(asked, _)| (asked, now));
             }
             Event::Close => {
                 moves = true;

@@ -52,6 +52,9 @@ pub(super) struct Review {
     /// The report that named it: the same file in a later one is read again.
     stamp: Option<String>,
     file: File,
+    /// The file is the one that this report named. Until it is read, the one before it stays, as
+    /// he may be writing on it, but takes no answer.
+    current: bool,
     pictures: HashMap<String, Shot>,
     at: usize,
     before: bool,
@@ -155,6 +158,11 @@ impl Workspace {
                 .is_some_and(|r| matches!(r.file, File::Ready(_)))
     }
 
+    /// Whether the review shows what the question names now.
+    pub(super) fn review_current(&self) -> bool {
+        self.review().is_some_and(|review| review.current)
+    }
+
     /// What the card offers to do with the review of its question.
     pub(super) fn review_action(&self) -> Option<&'static str> {
         Some(match self.review()?.file {
@@ -191,6 +199,7 @@ impl Workspace {
                 return self.read_review_pictures();
             }
             review.stamp.clone_from(&stamp);
+            review.current = false;
             review.pictures.clear();
             if matches!(review.file, File::Missing(_)) {
                 review.file = File::Loading;
@@ -200,6 +209,7 @@ impl Workspace {
                 of: of.clone(),
                 stamp: stamp.clone(),
                 file: File::Loading,
+                current: false,
                 pictures: HashMap::new(),
                 at: 0,
                 before: false,
@@ -216,14 +226,17 @@ impl Workspace {
 
     fn review_read(&mut self, of: &Of, stamp: &Option<String>, read: Option<Result<file::Review>>) {
         // The file may have changed under what he writes.
-        self.store_comment(Instant::now());
+        let now = Instant::now();
+        self.store_comment(now);
         let host = self.host_index(of.host);
         let host = host.map_or("its server", |host| &self.settings.hosts[host].label);
         let unread = || anyhow!("We couldn't read {} on {host}.", file::name(&of.path));
+        let shown = self.reviewing();
         let reviews = &mut self.question_card.reviews;
         let Some(review) = reviews.read(of, stamp) else {
             return;
         };
+        review.current = true;
         match read.unwrap_or_else(|| Err(unread())) {
             Ok(file) => {
                 // A file written again stays at the change that shows, if it still has it.
@@ -238,6 +251,9 @@ impl Workspace {
                 review.file = File::Missing(why.to_string());
                 (reviews.open, reviews.writing, reviews.full) = (false, false, false);
             }
+        }
+        if shown {
+            self.question_card.flow.hold(now);
         }
         self.show_comment();
         self.read_review_pictures();
@@ -488,10 +504,10 @@ impl Workspace {
             };
             let model = &host.model;
             let records = model.activity.get(&c.block);
-            // Nothing is known of its question while its host is away, or a pane isn't read.
+            // Nothing is known of its question while its host is away or its pane isn't read.
             !model.connected
                 || model.activity_reading
-                || model.activity_incomplete
+                || model.activity_incomplete && !model.status_read.contains(&c.block)
                 || records.is_some_and(|records| names_review(records, &c.review))
         };
         let before = self.settings.review_comments.len();

@@ -226,6 +226,13 @@ impl Flow {
         });
     }
 
+    /// The card's words changed without its question, so a key already on its way answers nothing.
+    pub fn hold(&mut self, now: Instant) {
+        if let Some(card) = &mut self.card {
+            card.ready = now + GUARD;
+        }
+    }
+
     fn advance(&mut self, world: &World, now: Instant) {
         match self.queue(world).into_iter().next() {
             Some(asked) => self.show(asked, now),

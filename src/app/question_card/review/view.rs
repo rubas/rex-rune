@@ -422,12 +422,19 @@ fn sides(review: &Review, change: &file::Change) -> El {
         side
     };
     // Both on one surface, which starts where the picture does.
-    let mut control = row().radius(8.).continuous_corners().fill(tint(0.07));
+    let mut control = row()
+        .key("review-sides")
+        .radius(8.)
+        .continuous_corners()
+        .fill(tint(0.07));
     if change.before.is_some() {
         control = control.child(side("Before", before, |s, _| s.show_before(true)));
     }
     control = control.child(side("After", !before, |s, _| s.show_before(false)));
-    let flips = change.before.is_some().then(|| keycap("Space", false));
+    let flips = change
+        .before
+        .is_some()
+        .then(|| keycap("Space", false).key("review-flip"));
     let words = review.side().map_or("", |side| side.text.as_str());
     row()
         .w_full()
@@ -615,7 +622,7 @@ fn aside(s: &Workspace, review: &Review, file: &file::Review, room: &Room) -> El
 fn decision(s: &Workspace, asked: &Asked, outcomes: &[file::Outcome]) -> El {
     let question = &asked.question;
     let status = s.question_card.flow.status();
-    let live = s.question_card.flow.answerable();
+    let live = s.question_card.flow.answerable() && s.review_current();
     let writing = s.question_card.reviews.writing;
     let mut words = col().w_full().gap(4.).child(
         text(question.text.clone())
@@ -635,9 +642,12 @@ fn decision(s: &Workspace, asked: &Asked, outcomes: &[file::Outcome]) -> El {
         .host_index(asked.place.host)
         .map_or("This server", |host| s.settings.hosts[host].label.as_str());
     let status = status.map(|status| status_line(&status, host));
-    col()
-        .key("review-decision")
+    // Long choices scroll, and what became of an answer stays in view below them.
+    let scrolls = col()
+        .key("review-choices")
         .w_full()
+        .shrink()
+        .min_h(0.)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -649,7 +659,11 @@ fn decision(s: &Workspace, asked: &Asked, outcomes: &[file::Outcome]) -> El {
                 .gap(8.)
                 .opacity(if live { 1. } else { 0.5 })
                 .children(choices),
-        )
+        );
+    col()
+        .key("review-decision")
+        .w_full()
+        .child(scrolls)
         .children(status.map(|(words, tone)| {
             body(words)
                 .key("review-status")

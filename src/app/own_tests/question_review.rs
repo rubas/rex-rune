@@ -242,6 +242,7 @@ fn a_comment_on_its_way_does_not_go_out_with_the_next_answer_too() {
     asker.open();
     asker.key("right");
     asker.comment("This too");
+    past_the_first_moment();
     asker.key("2");
     let second = asker.sent();
     let too = "2. Right\n\nMy comments on the review:\n- The total shows tax: This too";
@@ -424,8 +425,9 @@ fn comments_survive_a_restart_and_go_with_their_question() {
     });
     pass(&mut asker);
     assert_eq!(asker.saved(), ["Fine too"]);
+    // The other pane still couldn't be read, which says nothing about this one.
     wake(&mut asker.rt, |s| {
-        s.hosts[1].model.activity_incomplete = false;
+        s.hosts[1].model.status_read.insert("build".into());
         let records = [("mark/review".into(), mark)].into();
         s.hosts[1].model.activity.insert("build".into(), records);
     });
@@ -513,8 +515,43 @@ fn long_choices_scroll_and_leave_the_change_in_view() {
         let [_, y, _, h] = rect(&asker.rt, "review-column:0");
         assert!(h >= 100. && y + h <= top + height, "{size:?} {y} {h}");
         asker.key("4");
-        assert_eq!(asker.sent()[0].text, "4. Way 4");
+        let sent = asker.sent();
+        assert_eq!(sent[0].text, "4. Way 4");
+        sent[0].reply.send(Sent::Unknown).unwrap();
+        asker.until("the warning", |rt| has(rt, "review-status"));
+        let [_, y, _, h] = rect(&asker.rt, "review-status");
+        assert!(y + h <= top + height, "it shows without a scroll: {size:?}");
+        let choices = rect(&asker.rt, "review-choices");
+        assert!(choices[1] + choices[3] <= y, "{size:?}");
     }
+}
+
+/// The file may be another one by then, and he answers what he read.
+#[test]
+fn a_review_asked_again_takes_no_answer_until_its_new_file_shows() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    asker.open();
+    let mut newer: serde_json::Value = serde_json::from_slice(&review()).unwrap();
+    newer["changes"] = serde_json::json!([newer["changes"][1]]);
+    asker
+        .files
+        .insert(FILE.into(), newer.to_string().into_bytes());
+    wake(&mut asker.rt, |s| {
+        asks(s, 1, "build", "Which way now?", &["Left", "Right"]);
+        names_review(s);
+    });
+    past_the_first_moment();
+    assert!(has(&asker.rt, "review"), "it stays, also under a comment");
+    press(&mut asker.rt, Key::Text("1".into()));
+    assert!(asker.sent().is_empty(), "he hasn't seen the new one");
+    asker.until("the new file", |rt| {
+        has(rt, "review") && !has(rt, "review-flip")
+    });
+    press(&mut asker.rt, Key::Text("1".into()));
+    assert!(asker.sent().is_empty(), "a key meant for the old one");
+    past_the_first_moment();
+    asker.key("1");
+    assert_eq!(asker.sent()[0].text, "1. Left");
 }
 
 /// He steps through faster than a slow host sends.

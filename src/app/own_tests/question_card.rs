@@ -87,7 +87,11 @@ fn asker() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
 fn open(rt: &mut Runtime<Workspace>) {
     rt.update(|s, tx| s.open_answer_stack(tx));
     settle(rt);
-    // The card takes no answer in its first moment, so a key already on its way answers nothing.
+    past_the_first_moment();
+}
+
+/// The card takes no answer in its first moment, so a key already on its way answers nothing.
+fn past_the_first_moment() {
     std::thread::sleep(Duration::from_millis(400));
 }
 

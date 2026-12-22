@@ -278,6 +278,9 @@ impl Workspace {
     }
 
     fn choose_answer(&mut self, n: usize) {
+        if self.reviewing() && !self.review_current() {
+            return;
+        }
         let send = self.question_card.flow.choose(n, Instant::now());
         self.send_answer(send);
     }
