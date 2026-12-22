@@ -873,8 +873,8 @@ most pressing activity word. See [view ordering](parity-2026-11/M3.2-activity-by
 ### Questions
 
 When a program asks a question, press Ctrl Shift J (Shift Cmd J on macOS), the chip
-or the tab's row. A card opens beside the row, or under the chip while the sidebar is
-closed. The terminal stays where it is. A question never opens the card by itself.
+or the tab's row, which in Activity is the pane's own row. A card opens beside the row,
+or under the chip while the sidebar is closed. The terminal stays where it is. A question never opens the card by itself.
 
 | Key | What it does |
 | --- | --- |
