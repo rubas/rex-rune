@@ -4,10 +4,10 @@ struct TerminalView: View {
     @Bindable var workspace: Workspace
     let item: Terminal
     let showingTasks: Bool
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.verticalSizeClass) private var height
     @FocusState private var replying: Bool
+    @State private var replyTop: CGFloat = .infinity
     @State private var recordingAgent: UInt64?
     private var recording: Bool { recordingAgent != nil }
 
@@ -15,58 +15,13 @@ struct TerminalView: View {
 
     var body: some View {
         GeometryReader { bounds in
-            let side = bounds.safeAreaInsets.trailing
-            let outer = width == .compact && height == .regular && side > 0
-            terminal(outer: outer, side: side)
+            let outer = width == .compact && height == .regular && bounds.safeAreaInsets.trailing > 0
+            terminal(outer: outer, compactReply: outer && bounds.size.height < 400)
         }
     }
 
-    private func terminal(outer: Bool, side: CGFloat) -> some View {
+    private func terminal(outer: Bool, compactReply: Bool) -> some View {
         VStack(spacing: 0) {
-            if outer {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 8) {
-                        Button("Back", systemImage: "chevron.left") { dismiss() }
-                            .buttonStyle(.glass)
-                            .buttonBorderShape(.circle)
-                            .controlSize(.large)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(.headline)
-                            Text("\(item.project) / \(item.host)").font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        .lineLimit(1)
-                        Spacer(minLength: 0)
-                        Menu("Task actions", systemImage: "ellipsis") {
-                            paging
-                            Divider()
-                            TaskActions(workspace: workspace, item: item)
-                        }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
-                        .controlSize(.large)
-                    }
-                    HStack(spacing: 0) {
-                        ForEach(TerminalKey.navigation, id: \.self) { key in
-                            Button {
-                                workspace.send(item, key: key)
-                            } label: {
-                                Image(systemName: key.symbol)
-                                    .frame(maxWidth: .infinity, minHeight: 48)
-                                    .contentShape(.rect)
-                            }
-                            .accessibilityLabel(key.label)
-                        }
-                    }
-                    .disabled(workspace.frame == nil || busy || recording)
-                    .buttonStyle(.plain)
-                    .glassEffect()
-                }
-                .labelStyle(.iconOnly)
-                // The folded display keeps its clock and connection indicator along the upper right edge.
-                .frame(maxWidth: .infinity, minHeight: 152, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.trailing, side)
-            }
             if let frame = workspace.frame {
                 Screen(snapshot: frame)
                     .id(item.id)
@@ -82,7 +37,9 @@ struct TerminalView: View {
                 ProgressView("Opening terminal")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            composer
+            composer(compact: compactReply)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { replyTop = $0 }
+                .ignoresSafeArea(.container, edges: outer ? .trailing : [])
         }
         .background(Color(rgb: background).ignoresSafeArea())
         .preferredColorScheme(Self.scheme(for: background))
@@ -94,20 +51,49 @@ struct TerminalView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu("Terminal keys", systemImage: "keyboard") {
-                    ForEach(TerminalKey.allCases, id: \.self) { key in
-                        Button(key.label, systemImage: key.symbol) { workspace.send(item, key: key) }
+                // Duo's native toolbar can extend over a full-width reply. Leave room for
+                // the glass around its last button as the keyboard and longer drafts move up.
+                if outer {
+                    if replyTop >= 554 {
+                        navigationKeys
+                    } else if replyTop >= 344 {
+                        terminalKey(.enter)
                     }
-                }
-                .disabled(workspace.frame == nil || busy || recording)
-                paging
-                Menu("Task actions", systemImage: "ellipsis") {
-                    TaskActions(workspace: workspace, item: item)
+                    if replyTop >= 292 {
+                        Menu("Terminal controls", systemImage: "ellipsis") {
+                            if replyTop < 554 {
+                                navigationKeys
+                                Divider()
+                            }
+                            paging
+                            Divider()
+                            TaskActions(workspace: workspace, item: item)
+                        }
+                    }
+                } else {
+                    Menu("Terminal keys", systemImage: "keyboard") {
+                        ForEach(TerminalKey.allCases, id: \.self) { key in
+                            terminalKey(key)
+                        }
+                    }
+                    paging
+                    Menu("Task actions", systemImage: "ellipsis") {
+                        TaskActions(workspace: workspace, item: item)
+                    }
                 }
             }
         }
-        .toolbar(outer ? .hidden : .automatic, for: .navigationBar)
-        .ignoresSafeArea(.container, edges: outer ? .trailing : [])
+    }
+
+    private var navigationKeys: some View {
+        ForEach(TerminalKey.navigation, id: \.self) { key in
+            terminalKey(key)
+        }
+    }
+
+    private func terminalKey(_ key: TerminalKey) -> some View {
+        Button(key.label, systemImage: key.symbol) { workspace.send(item, key: key) }
+            .disabled(workspace.frame == nil || busy || recording)
     }
 
     @ViewBuilder private var paging: some View {
@@ -132,14 +118,14 @@ struct TerminalView: View {
         item.server.map { workspace.pending[$0] != nil } ?? false
     }
 
-    private var composer: some View {
+    private func composer(compact: Bool) -> some View {
         let text = Binding(get: { workspace.drafts[item.id] ?? "" },
                            set: { workspace.drafts[item.id] = $0 })
         return HStack(alignment: .bottom, spacing: 8) {
             if !recording {
                 TextField("Reply", text: text, prompt: Text("Reply").foregroundStyle(Color.primary.opacity(0.7)),
                           axis: .vertical)
-                    .lineLimit(1...6)
+                    .lineLimit(1...(compact ? 4 : 6))
                     .focused($replying)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)

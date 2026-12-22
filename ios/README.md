@@ -75,8 +75,10 @@ remove the chosen server.
 
 ## Using the terminal
 
-Send pastes the reply and presses Enter. On the Duo outer display, tap an arrow or Enter above the
-terminal. Open the menu on the right for Page up, Page down and task actions.
+Send pastes the reply and presses Enter. On the Duo outer display,
+the reply field spans the screen. Tap an arrow or Enter on the right.
+When the keyboard opens, the arrows move into the menu with Page up,
+Page down and task actions. A longer draft moves Enter there too.
 On other displays, the keyboard menu also offers Escape, Tab, Backspace and Ctrl+C.
 Scroll the grid in either direction.
 
