@@ -443,8 +443,7 @@ impl Workspace {
         let pictures = &self.question_card.pictures;
         let bytes: usize = pictures.values().map(Shot::bytes).sum();
         let others = self.is_answer_stack_open() && bytes <= PICTURES;
-        self.question_card.pictures.retain(|key, shot| {
-            let others = others && !matches!(shot, Shot::Loading(_));
+        self.question_card.pictures.retain(|key, _| {
             near.iter().any(|asked| names(asked, key))
                 || others && world.open.iter().any(|asked| names(asked, key))
         });
