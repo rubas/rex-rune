@@ -39,26 +39,13 @@ impl Workspace {
     /// Upload `files` to `block` of the active session. The block is fixed now; later focus
     /// changes don't move where the paths are typed.
     pub fn upload(&mut self, block: &str, files: Vec<File>) {
-        let (host, session) = if self.panel.is_none()
-            && let Some(target) = self.overlay_target()
-            && self
-                .overlay_focused_block()
-                .as_ref()
-                .map(|(_, b)| b.as_str())
-                == Some(block)
-        {
-            let Some(host) = self.host_index(target.host) else {
-                return;
-            };
-            (host, target.session)
-        } else {
-            let Some(session) = self.model().selected.clone() else {
-                return;
-            };
-            (self.active, session)
+        let Some((host, session)) = self.input_session(block) else {
+            return;
         };
-        let key = (self.hosts[host].id, block.to_owned());
-        let live = self.terminals.get(&key).is_some_and(|t| t.status().live);
+        let live = self
+            .terminals
+            .get(&self.term_key(block))
+            .is_some_and(|t| t.status().live);
         if !live {
             self.inform("Files can be uploaded only to a live terminal.");
             return;
@@ -111,14 +98,7 @@ impl Workspace {
         let Some(term) = self.terminals.get(&asked).filter(|t| t.status().live) else {
             return;
         };
-        let session = if self.panel.is_none()
-            && let Some(target) = self.overlay_target()
-            && self.overlay_focused_block().as_ref() == Some(&asked)
-        {
-            Some(target.session)
-        } else {
-            self.model().selected.clone()
-        };
+        let session = self.input_session(block).map(|(_, session)| session);
         // Clipboard replies can arrive after an undo restores the same block ID.
         // Neither the first reply nor an image fallback may follow it to a new terminal.
         let original = Arc::downgrade(&term.connection.model);
@@ -146,11 +126,11 @@ impl Workspace {
                 if live && s.panel.is_none() && s.overlay.is_some() {
                     s.claim_overlay_terminal();
                 }
-                if let Some(term) = s.terminals.get_mut(&asked)
-                    && term.try_send(Command::Paste(content.text().to_owned()))
-                    && live
-                {
-                    s.typed_into_terminal();
+                if let Some(term) = s.terminals.get_mut(&asked) {
+                    let live = term.status().live;
+                    if term.try_send(Command::Paste(content.text().to_owned())) && live {
+                        s.typed_into_terminal();
+                    }
                 }
             } else if let Some(image) = content.image() {
                 s.upload(&asked.1, vec![File::bytes("clipboard.png", image.png())]);
@@ -184,10 +164,7 @@ impl Workspace {
         while_focused: bool,
         session: &Option<String>,
     ) -> bool {
-        if self.panel.is_some() {
-            return false;
-        }
-        if self.overlay.is_some() {
+        if self.panel.is_none() && self.overlay.is_some() {
             return while_focused
                 && self
                     .overlay_target()
@@ -197,12 +174,15 @@ impl Workspace {
         let still = self.hosts[self.active].id == asked.0
             && &self.model().selected == session
             && if while_focused {
-                self.input_key().as_ref() == Some(asked)
+                self.input_block()
+                    .map(|block| self.term_key(&block))
+                    .as_ref()
+                    == Some(asked)
             } else {
                 self.target(&asked.1)
                     .is_some_and(|t| self.target_exists(&t))
             };
-        still && !self.in_copy_mode()
+        still && self.panel.is_none() && !self.in_copy_mode()
     }
 }
 

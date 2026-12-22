@@ -157,30 +157,7 @@ impl SavedLayout {
 
     fn build(&self, start: u64, out: &mut Vec<(SlotId, SavedSlot)>) -> SlotTree {
         match self {
-            Self::AutoGrid { slots, .. } => {
-                if slots.is_empty() {
-                    let id = SlotId(start + out.len() as u64);
-                    out.push((id, SavedSlot::default()));
-                    return SlotTree::Leaf(id);
-                }
-                let mut iter = slots.iter().map(|slot| {
-                    let id = SlotId(start + out.len() as u64);
-                    out.push((id, slot.clone()));
-                    id
-                });
-                let first = iter.next().expect("non-empty slots");
-                let mut tree = SlotTree::Leaf(first);
-                for id in iter {
-                    tree = SlotTree::Split {
-                        id: id.0,
-                        axis: SplitAxis::Horizontal,
-                        ratio: 0.5,
-                        first: Box::new(tree),
-                        second: Box::new(SlotTree::Leaf(id)),
-                    };
-                }
-                tree
-            }
+            Self::AutoGrid { slots, .. } => auto_grid::tree(slots, start, out),
             Self::Slot(slot) => {
                 let id = SlotId(start + out.len() as u64);
                 out.push((id, slot.clone()));
@@ -279,25 +256,12 @@ impl SavedLayout {
         if self.slots().len() >= MAX_SLOTS {
             return Err(self);
         }
-        Ok(match self {
-            Self::AutoGrid { cap, mut slots } => {
-                slots.push(slot);
-                let cap =
-                    normalize_auto_grid_cap(cap).max(AutoGridCap::for_count(slots.len()).as_u8());
-                Self::AutoGrid { cap, slots }
-            }
-            other => other.append_last(slot),
-        })
+        Ok(self.append_last(slot))
     }
 
     fn append_last(self, slot: SavedSlot) -> Self {
         match self {
-            Self::AutoGrid { cap, mut slots } => {
-                slots.push(slot);
-                let cap =
-                    normalize_auto_grid_cap(cap).max(AutoGridCap::for_count(slots.len()).as_u8());
-                Self::AutoGrid { cap, slots }
-            }
+            Self::AutoGrid { cap, slots } => auto_grid::append(cap, slots, slot),
             Self::Slot(last) => Self::Split {
                 split: SavedSide::Right,
                 ratio: 0.5,
@@ -389,21 +353,7 @@ fn clean_part(
 ) -> Option<SavedLayout> {
     match layout {
         SavedLayout::AutoGrid { cap, slots } => {
-            let cap = normalize_auto_grid_cap(cap);
-            let mut kept = Vec::new();
-            for slot in slots {
-                if *count >= MAX_SLOTS {
-                    break;
-                }
-                if slot.is_vacant() {
-                    *count += 1;
-                    kept.push(SavedSlot::default());
-                } else if endpoints.contains(slot.endpoint.as_str()) && seen.insert(slot.target()) {
-                    *count += 1;
-                    kept.push(slot);
-                }
-            }
-            (!kept.is_empty()).then_some(SavedLayout::AutoGrid { cap, slots: kept })
+            auto_grid::clean(cap, slots, endpoints, seen, count)
         }
         SavedLayout::Slot(slot) => {
             if *count >= MAX_SLOTS {
@@ -478,17 +428,14 @@ pub fn identity(ws: &Value) -> Option<Value> {
         .cloned()
 }
 
+/// Whether `value` is a layout tree this version understands (as opposed to a future-schema
+/// layout object, which `SavedSlot`'s all-default serde impl would otherwise misread as vacant).
 fn is_known_layout_value(value: &Value) -> bool {
     let Value::Object(obj) = value else {
         return false;
     };
     if obj.contains_key("slots") {
-        let cap_ok = obj.get("cap").is_none_or(|c| c.as_u64().is_some());
-        return cap_ok
-            && obj
-                .get("slots")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| arr.iter().all(is_known_slot_value));
+        return auto_grid::is_known(obj);
     }
     if obj.contains_key("split") || obj.contains_key("first") || obj.contains_key("second") {
         let side_ok = matches!(
@@ -524,25 +471,8 @@ fn clean_layout_value(
     let Value::Object(mut obj) = value else {
         return None;
     };
-    if let Some(Value::Array(raw_slots)) = obj.remove("slots") {
-        if let Some(cap) = obj.get("cap").and_then(Value::as_u64) {
-            let norm = normalize_auto_grid_cap(cap.min(u8::MAX as u64) as u8);
-            obj.insert("cap".into(), Value::from(norm));
-        }
-        let mut kept = Vec::new();
-        for item in raw_slots {
-            if *count >= MAX_SLOTS {
-                break;
-            }
-            if let Some(cleaned) = clean_layout_value(item, endpoints, seen, count, bound) {
-                kept.push(cleaned);
-            }
-        }
-        if kept.is_empty() {
-            return None;
-        }
-        obj.insert("slots".into(), Value::Array(kept));
-        return Some(Value::Object(obj));
+    if let Some(Value::Array(slots)) = obj.remove("slots") {
+        return auto_grid::clean_value(obj, slots, endpoints, seen, count, bound);
     }
     if obj.contains_key("split") && obj.contains_key("first") && obj.contains_key("second") {
         let first = obj.remove("first")?;

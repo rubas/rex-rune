@@ -70,6 +70,21 @@ impl Entry {
     }
 }
 
+/// The snooze times that a tab menu shows as one block in place of row `i`. The block stands
+/// at the first of them, and the others draw nothing. Each stays an item for the keyboard.
+pub(super) fn run(entries: &[Entry], i: usize) -> Option<&[Entry]> {
+    let group = entries
+        .chunk_by(|a, b| a.snooze_time().is_some() && b.snooze_time().is_some())
+        .scan(0, |end, group| {
+            let start = *end;
+            *end += group.len();
+            Some((start, group))
+        })
+        .find(|(start, group)| (*start..start + group.len()).contains(&i));
+    let (start, group) = group.filter(|(_, group)| group.len() > 1)?;
+    Some(if start == i { group } else { &[] })
+}
+
 // The tab menu and the clock offer the same timers, with shorter labels
 // where the hours sit side by side.
 pub(super) const QUICK: [(&str, &str, When); 5] = [

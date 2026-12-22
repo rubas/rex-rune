@@ -16,7 +16,9 @@ use super::{
 use rune::{Cursor, El, Tx, el, row, text};
 
 mod auto_grid;
+mod project;
 pub(super) use auto_grid::*;
+use project::project;
 
 /// The identity chip's width limits.
 const IDENTITY_MIN: f32 = 112.;
@@ -108,7 +110,7 @@ pub(super) fn has_tab_track(s: &Workspace) -> bool {
 
 /// The minimum widths of the children actually mounted, in layout points. Both
 /// bars reserve the drag area, including when a desktop supplies no controls.
-fn excess(s: &Workspace, split: bool) -> f32 {
+fn over(s: &Workspace, split: bool) -> f32 {
     let buttons = !s.settings.interface.hide_toolbar_buttons;
     let unified = s.unified_title;
     let sequence = has_sequence(s);
@@ -172,7 +174,7 @@ fn excess(s: &Workspace, split: bool) -> f32 {
 /// Split workspace yields to the other buttons and live status chips.
 pub(super) fn split_fits(s: &Workspace) -> bool {
     s.multi_server_enabled()
-        && excess(s, true)
+        && over(s, true)
             <= if s.settings.interface.hide_toolbar_buttons {
                 0.
             } else {
@@ -193,7 +195,7 @@ pub(super) struct Budget {
 }
 
 pub(super) fn shortfall(s: &Workspace) -> Budget {
-    let over = excess(s, split_fits(s));
+    let over = over(s, split_fits(s));
     let mut left = over.max(0.);
     let mut squeeze = |present: bool, full: f32, floor: f32| {
         let give = if present { left.min(full - floor) } else { 0. };
@@ -677,19 +679,6 @@ pub(super) fn activity_chip(s: &Workspace) -> Option<El> {
     let label = summary.label();
     let color = rgb(chip_ink(summary.tone()));
     let needs_you = summary.needs_you;
-    let help = if needs_you {
-        format!(
-            "{} · {}",
-            summary.breakdown(),
-            s.shortcut_help("Answer waiting", super::overlay::ANSWER_STACK_TOGGLE)
-        )
-    } else {
-        format!(
-            "{} · {}",
-            summary.breakdown(),
-            s.shortcut_help("Show activity", super::activity_list::ACTION)
-        )
-    };
     Some(chip_press(chip(
         row()
             .key("activity-chip")
@@ -700,14 +689,12 @@ pub(super) fn activity_chip(s: &Workspace) -> Option<El> {
             .gap(4.)
             .center_y()
             .hover(tint(0.08))
-            .help(help)
-            .on_press(move |s: &mut Workspace, tx: &mut Tx| {
-                if needs_you {
-                    s.open_answer_stack(tx);
-                } else {
-                    s.show_activity_elsewhere();
-                }
-            })
+            .help(format!(
+                "{} · {}",
+                summary.breakdown(),
+                s.activity_chip_shortcut(needs_you)
+            ))
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| s.press_activity_chip(needs_you, tx))
             .child(
                 glyph(summary.icon(), 12., color)
                     .key("activity-chip-icon")
@@ -931,15 +918,8 @@ pub fn toolbar(s: &Workspace) -> El {
     let at_right = !window_buttons.is_empty();
     let show_buttons = !s.settings.interface.hide_toolbar_buttons;
     let has_end = show_buttons || at_right;
-    let identity_growth = if show_buttons {
-        IDENTITY_MAX - IDENTITY_MIN
-    } else {
-        0.
-    };
-    let project = super::project_context::enabled(s)
-        && !super::project_context::separate(s)
-        && !has_tab_track(s)
-        && budget.spare >= GAP + 300. + identity_growth;
+    let project = project(s, &budget, show_buttons);
+    let has_project = project.is_some();
     let (split, end_split) = if has_end {
         (None, split)
     } else {
@@ -970,13 +950,7 @@ pub fn toolbar(s: &Workspace) -> El {
             )
         }))
         .children(show_buttons.then(|| identity(s, &budget)))
-        .children(project.then(|| {
-            // Only take spare space. A long branch must never squeeze a live chip.
-            super::project_context::context(s, !show_buttons)
-                .pr(12.)
-                .w(0.)
-                .grow(1.)
-        }))
+        .children(project)
         // A part that is absent is no child at all: an empty one would still take a gap.
         .children(has_tab_track(s).then(|| tab_track(s, 28., 26.)))
         .children(ready_rail_pill(s))
@@ -985,7 +959,7 @@ pub fn toolbar(s: &Workspace) -> El {
         // Always at least 48pt of window to drag, outside the tabs.
         .child(
             el().key("title-drag")
-                .grow(if fill || project { 0. } else { 1. })
+                .grow(if fill || has_project { 0. } else { 1. })
                 .min_w(DRAG_SPACE)
                 .h_full(),
         )

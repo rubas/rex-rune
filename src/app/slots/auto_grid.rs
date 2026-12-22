@@ -1,6 +1,10 @@
 //! Auto Grid in a workspace: slots that place themselves, fold when they don't fit, and zoom.
 use super::*;
-use rex_rune::slots::{AUTO_GRID_MIN_CELL, AutoGridCap};
+use rex_rune::{
+    settings::workspaces::SavedLayout,
+    slots::{AUTO_GRID_MIN_CELL, AutoGridCap},
+};
+use serde_json::json;
 
 pub const SWAP_DIRECTION: &str = "client.slot.swap_direction";
 
@@ -26,6 +30,29 @@ impl Slots {
             LayoutMode::AutoGrid(cap) if self.in_workspace() => Some(cap),
             _ => None,
         }
+    }
+
+    /// Take the mode of a saved layout, or of one server's view.
+    pub(super) fn set_mode(&mut self, layout: Option<&SavedLayout>) {
+        self.mode = layout
+            .and_then(SavedLayout::auto_grid_cap)
+            .map_or(LayoutMode::Tree, LayoutMode::AutoGrid);
+        self.folded.clear();
+        self.zoomed = None;
+        self.rail_peek = false;
+    }
+
+    pub(super) fn auto_grid_layout(&self) -> Option<SavedLayout> {
+        let LayoutMode::AutoGrid(cap) = self.mode else {
+            return None;
+        };
+        let slots = self.leaves.iter();
+        Some(SavedLayout::AutoGrid {
+            cap: cap.as_u8(),
+            slots: slots
+                .map(|slot| slot.saved.clone().unwrap_or_default())
+                .collect(),
+        })
     }
 
     pub(super) fn remove_auto_grid(&mut self, id: SlotId) -> bool {
@@ -184,7 +211,38 @@ impl Workspace {
         Some(id)
     }
 
-    /// Trade places between two slots    /// Trade places between two slots (`a` and `b`), preserving tree or Auto-Grid mode.
+    /// The toolbar's workspace menu over a grid.
+    pub(super) fn auto_grid_menu(&self) -> Vec<Entry> {
+        let row = |label: &str, action: &'static str, args: Value, section: u8| {
+            Entry::new(label, "", "", Intent::ClientAction(action, args)).in_section(section)
+        };
+        let cap_row = |label: &str, cap: AutoGridCap| {
+            let mut entry = row(label, GRID_CAP, json!({"cap": cap.as_u8()}), 0);
+            entry.current = self.slots.auto_grid_cap() == Some(cap);
+            entry
+        };
+        let mut swap = row("Swap slots", SWAP_SLOTS, Value::Null, 1);
+        swap.enabled = self.slots.has_siblings();
+        let mut tuck = row("Tuck active slot", TUCK, Value::Null, 1);
+        tuck.enabled = !self.slots.is_empty_canvas();
+        vec![
+            cap_row("Auto-grid: 2 slots", AutoGridCap::Two),
+            cap_row("Auto-grid: 4 slots", AutoGridCap::Four),
+            cap_row("Auto-grid: 6 slots", AutoGridCap::Six),
+            swap,
+            tuck,
+            row("Rename workspace…", workspaces::RENAME, Value::Null, 2),
+            row("Leave workspace", workspaces::LEAVE, Value::Null, 2),
+            row("Delete workspace…", workspaces::DELETE, Value::Null, 3).destructive(),
+        ]
+    }
+
+    pub(super) fn switch_to_auto_grid(&self) -> Entry {
+        let action = Intent::ClientAction(GRID_CAP, json!({"cap": 4}));
+        Entry::new("Switch to auto-grid", "", "", action).in_section(1)
+    }
+
+    /// Trade places between two slots (`a` and `b`), preserving tree or Auto-Grid mode.
     pub fn swap_slot_pair(&mut self, a: SlotId, b: SlotId, tx: &mut Tx) {
         if !self.require_multi_server() || !self.slots.has_siblings() {
             return;
@@ -234,13 +292,11 @@ impl Workspace {
             return;
         }
         if !self.slots.in_workspace() {
-            let layout = self.server_visit().map(|v| {
-                rex_rune::settings::workspaces::SavedLayout::AutoGrid {
-                    cap: cap.as_u8(),
-                    slots: vec![self.saved_slot_of(&v)],
-                }
+            let layout = self.server_visit().map(|v| SavedLayout::AutoGrid {
+                cap: cap.as_u8(),
+                slots: vec![self.saved_slot_of(&v)],
             });
-            self.create_workspace_layout(layout, 0, tx);
+            self.create_workspace(layout, 0, tx);
             if self.slots.in_workspace() {
                 self.slots.mode = LayoutMode::AutoGrid(cap);
                 self.place_slots();

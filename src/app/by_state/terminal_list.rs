@@ -5,7 +5,7 @@ use super::{
     navigation::Visit,
     notify::NoteTarget,
     panel::{Entry, Intent, PanelKind},
-    project_icons,
+    project_icons, projects,
     tabs::{TabAction, target_ring},
     terminal_rows::{self, Helpers, arrange},
     terminals::{Listed, Section, State, Terminal},
@@ -15,6 +15,7 @@ use super::{
 };
 use rex_rune::connection::activity::TerminalProgress;
 use rune::{Cursor, El, PointerButton, TextStyle, Tx, col, el, row, text};
+use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     time::Instant,
@@ -67,6 +68,42 @@ impl Default for List {
             moving_tabs: HashMap::new(),
         }
     }
+}
+
+/// Title, detail, button and its action over an empty canvas.
+///
+/// The list by state never shows a session, so neither does this: with terminals on some
+/// machine it asks for one, and with none it offers one here. An empty session stays on its
+/// host as it is.
+pub(super) fn nothing_selected(s: &Workspace) -> (&'static str, String, &'static str, Intent) {
+    let none = s.terminals_by_state(Instant::now()).is_empty();
+    if s.hosts.iter().any(|h| projects::available(&h.model)) {
+        let (title, detail) = if none {
+            ("No open agents", "Choose a project to start a task.")
+        } else {
+            (
+                "Choose an agent",
+                "Select an agent in the sidebar or open a project.",
+            )
+        };
+        let open = Intent::ClientAction(projects::ACTION, Value::Null);
+        return (title, detail.to_owned(), "Open project", open);
+    }
+    let (title, detail) = if none {
+        (
+            "No terminals open",
+            format!("Start one on {}.", s.settings.hosts[s.active].label),
+        )
+    } else {
+        (
+            "Choose a terminal",
+            match s.shortcut_detail("session.switch", &Value::Null) {
+                keys if keys.is_empty() => "Select a terminal in the sidebar.".into(),
+                keys => format!("Select a terminal in the sidebar or press {keys}."),
+            },
+        )
+    };
+    (title, detail, "New terminal", Intent::NewSession)
 }
 
 /// The heading of a section of Activity.

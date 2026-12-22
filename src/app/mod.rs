@@ -184,24 +184,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     // Device pixels per point, so terminal box drawing lands on whole pixels.
     let mut toasts = dialogs::toasts(s, viewport);
     let panes = panes::area(s, cx.env().scale * scale, &mut toasts);
-    body = body.child(if project_context::separate(s) {
-        // The hover toolbar covers this strip without moving the terminal.
-        col()
-            .key("project-pane")
-            .grow(1.)
-            .h_full()
-            .min_w(0.)
-            .child(
-                project_context::context(s, true)
-                    .w_full()
-                    .pl(2.)
-                    .pr(12.)
-                    .window_drag(),
-            )
-            .child(panes.h(0.).min_h(0.))
-    } else {
-        panes
-    });
+    body = body.child(project_context::above(s, panes));
     // A floating window only: one that is maximized, full screen or tiled against an edge
     // stays square, as does one whose corners the desktop would show as black.
     let rounded = s.rounds_window()
@@ -446,12 +429,12 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     if let Some(delay) = next_activity {
         tx.wake_after(delay);
     }
-    let (server_changed, next_server) = s.refresh_server_at(now);
-    if let Some(delay) = next_server {
+    let (terminals_changed, next_terminal) = s.poll_terminal_list(now);
+    if let Some(delay) = next_terminal {
         tx.wake_after(delay);
     }
-    let (holds_changed, next_hold) = s.poll_terminal_list(now);
-    if let Some(delay) = next_hold {
+    let (server_changed, next_server) = s.refresh_server_at(now);
+    if let Some(delay) = next_server {
         tx.wake_after(delay);
     }
     let (snoozes_changed, next_snooze) = s.expire_snoozes(std::time::SystemTime::now());
@@ -484,10 +467,10 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         || cursor_changed
         || toolbar_changed
         || activity_changed
+        || terminals_changed
         || server_changed
-        || holds_changed
-        || snoozes_changed
         || appearance_changed;
+    changed |= snoozes_changed;
     // After the navigation, whose arrival opens a matching line's find bar.
     changed |= s.poll_pending_find(now, tx);
     changed |= s.poll_projects(tx);
@@ -566,7 +549,11 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     if s.settings.terminal.local_echo != rex_rune::settings::terminal::LocalEcho::Off {
-        let active = s.window_focused.then(|| s.focused_key()).flatten();
+        let active = s
+            .window_focused
+            .then(|| s.focused_block())
+            .flatten()
+            .map(|id| s.term_key(&id));
         for (key, term) in &mut s.terminals {
             if Some(key) != active.as_ref() || s.panel.is_some() || term.search.is_some() {
                 term.clear_local_echo();

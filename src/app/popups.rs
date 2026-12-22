@@ -153,6 +153,34 @@ fn submenu(action: &Intent) -> bool {
     )
 }
 
+/// What a press outside a list lands on. Beside a menu, a right-click on the docked sidebar
+/// or toolbar closes it and goes on to what is under it. A terminal may send
+/// Shift+right-click to the running program, so it gets none.
+fn outside(s: &Workspace, panel: &super::panel::Panel) -> El {
+    let mut outside = dismiss_layer();
+    if panel.is_context_menu()
+        && !super::settings_kit::has_settings_ancestor(panel)
+        && s.overlay.is_none()
+    {
+        let switch = || {
+            el().on_secondary_press(|s: &mut Workspace, _, tx| dismiss(s, tx))
+                .modal_secondary_repost(true)
+        };
+        if s.effective_sidebar_open() {
+            outside = outside.child(
+                switch()
+                    .pin(Some(0.), Some(0.), None, Some(0.))
+                    .w(super::sidebar::width(s)),
+            );
+        }
+        let bar = super::toolbar_reveal::row_height(s);
+        if bar > 0. {
+            outside = outside.child(switch().absolute(0., 0.).w_full().h(bar));
+        }
+    }
+    outside
+}
+
 /// A press outside a list closes it; one opened from a Settings control goes back to Settings.
 fn dismiss(s: &mut Workspace, tx: &mut Tx) {
     if s.panel
@@ -316,7 +344,6 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let search_focused = panel.inputs.first().is_some_and(|input| input.focused);
     let host_filter = matches!(panel.kind, PanelKind::HostFilter);
     let activity = matches!(panel.kind, PanelKind::Activity);
-    // The list by state's find field draws its terminals as Activity rows.
     let terminals = matches!(panel.kind, PanelKind::Terminals);
     let coverage = (activity || terminals)
         .then(|| s.activity_coverage())
@@ -552,15 +579,11 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     // rows are matches, not a menu.
     let mut section = None;
     let grouped = s.query().is_empty();
-    // A run of snooze choices shares a single block on screen, while
-    // each time remains a distinct menu item for the keyboard.
-    let mut index = 0;
-    for group in
-        entries.chunk_by(|a, b| tab_menu && a.snooze_time().is_some() && b.snooze_time().is_some())
-    {
-        let i = index;
-        index += group.len();
-        let entry = &group[0];
+    for (i, entry) in entries.iter().enumerate() {
+        let times = tab_menu.then(|| super::snooze::run(&entries, i)).flatten();
+        if times.is_some_and(<[_]>::is_empty) {
+            continue;
+        }
         if i == 1 && matches!(panel.kind, PanelKind::Directory(_)) {
             list = list.child(hairline().key("typed-path-rule"));
             y += 2.;
@@ -643,8 +666,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             }
             section = Some(entry.section);
         }
-        if group.len() > 1 {
-            list = list.child(super::snooze::quick_times(panel, group, i, selected));
+        if let Some(times) = times {
+            list = list.child(super::snooze::quick_times(panel, times, i, selected));
             let bottom = y + super::snooze::QUICK_HEIGHT + 1.;
             spans.push((y, bottom, Hidden::Other));
             y = bottom;
@@ -1268,33 +1291,12 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let x = ax.clamp(8., (vw - width - 8.).max(8.));
     let y = ay.clamp(8., (vh - estimated - 8.).max(8.));
     // Over Settings when opened from one of its controls: the page stays where it was, inert.
-    let settings = super::settings_kit::has_settings_ancestor(panel);
-    let mut outside = dismiss_layer();
-    if pane && !settings && s.overlay.is_none() {
-        // Only the docked sidebar and toolbar can accept the same right-click.
-        // A terminal may send Shift+right-click to the running program.
-        let switch = || {
-            el().on_secondary_press(|s: &mut Workspace, _, tx| dismiss(s, tx))
-                .modal_secondary_repost(true)
-        };
-        if s.effective_sidebar_open() {
-            outside = outside.child(
-                switch()
-                    .pin(Some(0.), Some(0.), None, Some(0.))
-                    .w(super::sidebar::width(s)),
-            );
-        }
-        let bar = super::toolbar_reveal::row_height(s);
-        if bar > 0. {
-            outside = outside.child(switch().absolute(0., 0.).w_full().h(bar));
-        }
-    }
-    let mut layer = if settings {
+    let mut layer = if super::settings_kit::has_settings_ancestor(panel) {
         super::settings_view::settings_under(s, viewport)
     } else {
         overlay()
     }
-    .child(outside);
+    .child(outside(s, panel));
     // The page under the list is inert, so the control lost focus when the list opened. The
     // list holds the keyboard as a modal (its field, or the surface itself when it has none),
     // and this empty marker, removed with the list, hands focus back to the control: Rune

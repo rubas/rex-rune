@@ -196,6 +196,24 @@ impl Workspace {
         self.sync_overlay_stream();
     }
 
+    /// The toolbar's activity chip opens Answer stack while an agent waits, and the Activity
+    /// list otherwise.
+    pub(super) fn press_activity_chip(&mut self, needs_you: bool, tx: &mut Tx) {
+        if needs_you {
+            self.open_answer_stack(tx);
+        } else {
+            self.show_activity_elsewhere();
+        }
+    }
+
+    pub(super) fn activity_chip_shortcut(&self, needs_you: bool) -> String {
+        if needs_you {
+            self.shortcut_help("Answer waiting", ANSWER_STACK_TOGGLE)
+        } else {
+            self.shortcut_help("Show activity", super::activity_list::ACTION)
+        }
+    }
+
     /// Open Answer Stack on the ordered `NeedsYou` queue. Does nothing if none await or if a
     /// `rex.ui` prompt or shortcut recorder owns the window.
     pub fn open_answer_stack(&mut self, tx: &mut Tx) {

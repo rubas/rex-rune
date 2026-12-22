@@ -22,9 +22,105 @@ impl SavedLayout {
     }
 }
 
-/// Whether `value` is a layout tree this version understands (as opposed to a future-schema
-/// layout object, which `SavedSlot`'s all-default serde impl would otherwise misread as vacant).
-pub(super) fn is_known_slot_value(value: &Value) -> bool {
+/// The grid's slots as a tree, for code that walks one.
+pub(super) fn tree(
+    slots: &[SavedSlot],
+    start: u64,
+    out: &mut Vec<(SlotId, SavedSlot)>,
+) -> SlotTree {
+    if slots.is_empty() {
+        let id = SlotId(start + out.len() as u64);
+        out.push((id, SavedSlot::default()));
+        return SlotTree::Leaf(id);
+    }
+    let mut iter = slots.iter().map(|slot| {
+        let id = SlotId(start + out.len() as u64);
+        out.push((id, slot.clone()));
+        id
+    });
+    let first = iter.next().expect("non-empty slots");
+    let mut tree = SlotTree::Leaf(first);
+    for id in iter {
+        tree = SlotTree::Split {
+            id: id.0,
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(tree),
+            second: Box::new(SlotTree::Leaf(id)),
+        };
+    }
+    tree
+}
+
+pub(super) fn append(cap: u8, mut slots: Vec<SavedSlot>, slot: SavedSlot) -> SavedLayout {
+    slots.push(slot);
+    let cap = normalize_auto_grid_cap(cap).max(AutoGridCap::for_count(slots.len()).as_u8());
+    SavedLayout::AutoGrid { cap, slots }
+}
+
+pub(super) fn clean(
+    cap: u8,
+    slots: Vec<SavedSlot>,
+    endpoints: &HashSet<&str>,
+    seen: &mut HashSet<(String, String, Option<String>)>,
+    count: &mut usize,
+) -> Option<SavedLayout> {
+    let cap = normalize_auto_grid_cap(cap);
+    let mut kept = Vec::new();
+    for slot in slots {
+        if *count >= MAX_SLOTS {
+            break;
+        }
+        if slot.is_vacant() {
+            *count += 1;
+            kept.push(SavedSlot::default());
+        } else if endpoints.contains(slot.endpoint.as_str()) && seen.insert(slot.target()) {
+            *count += 1;
+            kept.push(slot);
+        }
+    }
+    (!kept.is_empty()).then_some(SavedLayout::AutoGrid { cap, slots: kept })
+}
+
+pub(super) fn is_known(obj: &serde_json::Map<String, Value>) -> bool {
+    let cap_ok = obj.get("cap").is_none_or(|c| c.as_u64().is_some());
+    cap_ok
+        && obj
+            .get("slots")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().all(is_known_slot_value))
+}
+
+pub(super) fn clean_value(
+    mut obj: serde_json::Map<String, Value>,
+    slots: Vec<Value>,
+    endpoints: &HashSet<&str>,
+    seen: &mut HashSet<(String, String, Option<String>)>,
+    count: &mut usize,
+    bound: &mut usize,
+) -> Option<Value> {
+    if let Some(cap) = obj.get("cap").and_then(Value::as_u64) {
+        let norm = normalize_auto_grid_cap(cap.min(u8::MAX as u64) as u8);
+        obj.insert("cap".into(), Value::from(norm));
+    }
+    let mut kept = Vec::new();
+    for item in slots {
+        if *count >= MAX_SLOTS {
+            break;
+        }
+        if let Some(cleaned) = clean_layout_value(item, endpoints, seen, count, bound) {
+            kept.push(cleaned);
+        }
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    obj.insert("slots".into(), Value::Array(kept));
+    Some(Value::Object(obj))
+}
+
+/// Whether `value` is a saved slot this version understands.
+fn is_known_slot_value(value: &Value) -> bool {
     let Value::Object(obj) = value else {
         return false;
     };
