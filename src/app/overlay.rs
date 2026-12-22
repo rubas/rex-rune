@@ -6,7 +6,7 @@
 mod question;
 
 use super::{
-    activity::{blocks, pane_activity, waiting_block},
+    activity::{agent_name, blocks, pane_activity, waiting_block},
     keycaps, machine_icons,
     navigation::Visit,
     notify::NoteTarget,
@@ -102,21 +102,21 @@ impl Workspace {
     }
 
     fn front_tab(&self) -> Option<(&HostModel, &session::Window)> {
-        let target = self.overlay.as_ref()?.front_target()?;
+        self.tab_of(self.overlay.as_ref()?.front_target()?)
+    }
+
+    fn tab_of(&self, target: &Target) -> Option<(&HostModel, &session::Window)> {
         let model = &self.hosts[self.host_index(target.host)?].model;
         let window = model.window_in(&target.session, Some(&target.window))?;
         Some((model, window))
     }
 
     /// The pane that waits in Answer Stack's front card: the one it shows while that still
-    /// waits, else one that only its terminal can answer, as the question card has the others,
-    /// else the one whose question the tab's row shows.
+    /// waits, else the one its card opens on.
     fn front_waiting_block(&self) -> Option<String> {
         if !self.is_answer_stack_open() {
             return None;
         }
-        let target = self.overlay_target()?;
-        let host = self.host_index(target.host)?;
         let (model, window) = self.front_tab()?;
         let shown = self.overlay.as_ref()?.waiting.as_deref();
         blocks(window)
@@ -124,8 +124,33 @@ impl Workspace {
                 shown == Some(*block) && pane_activity(model, block).state == ProgramState::Blocked
             })
             .map(str::to_owned)
-            .or_else(|| self.asked_in(host, &target.session, &target.window).1)
-            .or_else(|| waiting_block(model, window))
+            .or_else(|| self.first_waiting_block(self.overlay.as_ref()?.front_target()?))
+    }
+
+    /// The pane an Answer Stack card opens on: one that only its terminal can answer, as the
+    /// question card has the others, else the one whose question the tab's row shows.
+    fn first_waiting_block(&self, target: &Target) -> Option<String> {
+        let host = self.host_index(target.host)?;
+        let (model, window) = self.tab_of(target)?;
+        let (_, other) = self.asked_in(host, &target.session, &target.window);
+        other.or_else(|| waiting_block(model, window))
+    }
+
+    /// The name of the agent whose pane an Answer Stack card shows, or would open on. Its tab can
+    /// go by another agent.
+    fn card_agent(&self, target: &Target) -> Option<String> {
+        if !self.is_answer_stack_open() {
+            return None;
+        }
+        let front = self.overlay.as_ref()?.front_target();
+        let block = if front == Some(target) {
+            self.overlay_focused_block()?.1
+        } else {
+            self.first_waiting_block(target)?
+        };
+        let (model, window) = self.tab_of(target)?;
+        let generated = self.generated_titles();
+        agent_name(model, &target.session, window, &block, generated)
     }
 
     /// The `(HostId, block_id)` of the pane the active overlay card shows, when live: in Answer
@@ -700,7 +725,8 @@ fn card_meta(s: &Workspace, target: &Target, now: Instant) -> CardMeta {
                 .map(|(w, tone)| (w.to_string(), *tone))
                 .unwrap_or_else(|| ("Ready".to_owned(), muted_on_popover()));
             let age = t.age.map(|a| short_elapsed(a, now));
-            (t.name, word.0, age, word.1)
+            let name = s.card_agent(target).unwrap_or(t.name);
+            (name, word.0, age, word.1)
         }
         None => (
             "Terminal".to_owned(),

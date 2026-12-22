@@ -1,5 +1,6 @@
 //! What a tab's programs say about themselves, for the list by state.
 use super::*;
+use rex_rune::connection::titles::row_name;
 
 /// The pane a tab goes by, for its name, project, folder and icon: its agent, wherever the
 /// focus is, so a shell or a tool beside it never renames the tab. The focused pane comes first
@@ -12,7 +13,7 @@ pub fn naming_block<'a>(model: &HostModel, window: &'a session::Window) -> Optio
     }
     let agents: Vec<_> = blocks(window)
         .map(|block| (block, model.facts(block)))
-        .filter(|(_, facts)| facts.model.is_some() || facts.repo.is_some())
+        .filter(|(_, facts)| is_agent(facts))
         .collect();
     let helper = |facts: &Facts| {
         agents
@@ -22,6 +23,29 @@ pub fn naming_block<'a>(model: &HostModel, window: &'a session::Window) -> Optio
     let mut leads = agents.iter().filter(|(_, f)| !helper(f)).map(|(b, _)| *b);
     let first = leads.clone().next();
     leads.find(|b| *b == focused).or(first).or(Some(focused))
+}
+
+fn is_agent(facts: &Facts) -> bool {
+    facts.model.is_some() || facts.repo.is_some()
+}
+
+/// What the agent in `block` is called where only its pane shows: as its tab's row, if the tab
+/// went by it. None without an agent there, and in a tab that someone named.
+pub fn agent_name(
+    model: &HostModel,
+    session: &str,
+    window: &session::Window,
+    block: &str,
+    generated: bool,
+) -> Option<String> {
+    let facts = model.facts(block);
+    if !default_title(window) || !is_agent(&facts) {
+        return None;
+    }
+    let session = model.sessions.iter().find(|s| s.session_id == session)?;
+    let title = model.shown_title(block, generated);
+    let title = title.map(|title| sanitize_text(&title, 160));
+    Some(row_name(title, true, &facts, &session.label))
 }
 
 /// What a tab calls itself: its chosen name, or for a default label, its program's terminal
