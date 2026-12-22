@@ -15,8 +15,8 @@ use super::{
     terminal_search::PendingFind,
     workspace::{HostId, Workspace},
 };
-pub(super) use flow::{Asked, GUARD, Place, SETTLE, Waits};
-use flow::{Flow, Send, World};
+pub(super) use flow::{Asked, GUARD, Place, SETTLE, Waits, World};
+use flow::{Flow, Send};
 use rex_rune::{
     connection::{
         HostCommand,
@@ -86,7 +86,7 @@ pub(super) fn holds_toolbar(s: &Workspace) -> bool {
 }
 
 impl Workspace {
-    fn questions(&self, now: Instant) -> World {
+    pub(super) fn questions(&self, now: Instant) -> World {
         let mut world = World::default();
         for host in &self.hosts {
             if !host.model.connected {

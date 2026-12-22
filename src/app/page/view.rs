@@ -97,38 +97,49 @@ pub(in crate::app) fn content(s: &Workspace) -> Option<El> {
 
 /// The page's picture, which hands it the pointer.
 fn surface(open: &Open) -> El {
-    let writing = open.picked.is_some();
     let surface = el()
         .key("page-surface")
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .on_layout_tx(|s: &mut Workspace, r, tx| s.page_sized([r[2], r[3]], tx))
-        .preserve_focus_on_press(true);
-    let surface = if open.shown {
-        surface
-            .pixels(&open.browser.pixels)
-            .image_filter(ImageFilter::Linear)
-    } else {
-        surface
-    };
+        .preserve_focus_on_press(true)
+        .children(open.drawn.as_ref().map(|(pixels, [width, height])| {
+            // At its own size, also while the browser draws it for another one.
+            el().key("page-picture")
+                .absolute(0., 0.)
+                .size(*width, *height)
+                .pixels(pixels)
+                .image_filter(ImageFilter::Linear)
+                .inert()
+        }));
     // What a comment is on stays where it is until the comment is written.
-    if writing {
+    if open.picked.is_some() {
         return surface.on_press(|s: &mut Workspace, tx: &mut Tx| s.stop_comment(tx));
     }
-    surface
-        .cursor(open.cursor)
+    let surface = surface
         .on_pointer_move_local(|s: &mut Workspace, p: PointerEvent, tx: &mut Tx| {
             tx.live_only();
             if let Some(open) = s.page.open.as_ref().filter(|_| !p.pressing) {
-                open.browser.mouse("mouseMoved", [p.x, p.y], tx.mods(), 0);
+                open.page.mouse("mouseMoved", [p.x, p.y], tx.mods(), 0);
             }
         })
         .on_wheel(|s: &mut Workspace, e: WheelEvent, tx| {
             tx.live_only();
             if let Some(open) = &s.page.open {
-                open.browser.wheel([e.x, e.y], [e.dx, e.dy], e.mods);
+                open.page.wheel([e.x, e.y], [e.dx, e.dy], e.mods);
             }
             true
-        })
+        });
+    if open.picks {
+        let pick = |s: &mut Workspace| {
+            if let Some(open) = &mut s.page.open {
+                open.picks = false;
+                open.page.pick();
+            }
+        };
+        return surface.cursor(Cursor::Crosshair).on_press(pick);
+    }
+    surface
+        .cursor(open.cursor)
         .on_drag(|s: &mut Workspace, d, tx: &mut Tx| {
             tx.live_only();
             let kind = match d.phase {
@@ -141,7 +152,7 @@ fn surface(open: &Open) -> El {
                 tx.blur();
             }
             if let Some(open) = &s.page.open {
-                open.browser.mouse(kind, [d.x, d.y], tx.mods(), d.clicks);
+                open.page.mouse(kind, [d.x, d.y], tx.mods(), d.clicks);
             }
         })
 }

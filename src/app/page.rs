@@ -1,23 +1,33 @@
 //! A web page that a program wrote, straight from its machine's disk. In Answer Stack it stands
 //! where the terminal does, for a question that names it, and one key shows the other. A click on
 //! its path in a terminal opens it over the window. Nothing is copied or uploaded, and nobody
-//! prepares it.
+//! prepares it. The page he gets to next is loaded before he does.
 use super::{
     input,
+    overlay::look::Frame,
     platform::keys,
-    question_card::{Asked, FIELD},
+    question_card::{Asked, FIELD, World},
     workspace::{HostId, Workspace},
 };
-use browser::{Browser, Picked, Size, Told};
-use rex_rune::{connection::questions::names_page, settings::PageComment};
-use rune::{Cursor, Key, KeyEvent, Mods, TextEdit, Tx};
+use browser::Browser;
+use rex_rune::{
+    connection::{
+        activity::time::reported_elapsed,
+        questions::{names_a_page, names_page},
+    },
+    settings::PageComment,
+};
+use rune::{Cursor, Key, KeyEvent, Mods, Pixels, TextEdit, Tx};
 use std::{
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
+use tab::{Page, Picked, Size, Told};
 
 mod browser;
 mod comments;
+mod pictures;
+mod tab;
 mod view;
 pub(super) use view::{comments, content, view};
 
@@ -25,9 +35,16 @@ pub(super) use view::{comments, content, view};
 const COMMENT: &str = "page-comment";
 /// How long a comment may wait to be saved while more of it comes.
 const SAVE: Duration = Duration::from_secs(1);
+/// How long after its question a page stays ready while Answer Stack is closed. He answers most
+/// questions sooner, and a browser takes a few hundred megabytes.
+const READY: Duration = Duration::from_secs(15 * 60);
+/// How many pages behind the one he is on stay as he left them.
+const KEPT: usize = 4;
+/// How high the bar below a page is with four choices, until one was there to say it.
+const BAR: f32 = 214.;
 
 /// Which page: the pane that named it, and its file on that pane's machine.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Of {
     host: HostId,
     block: String,
@@ -55,9 +72,10 @@ struct Open {
     asked: Option<Option<String>>,
     /// Which opening this is: what an earlier one still says is about another page.
     run: u64,
-    browser: Browser,
-    shown: bool,
-    /// The terminal is in its place in Answer Stack, and the browser waits as it is.
+    page: Page,
+    /// Its picture, and the size of that.
+    drawn: Option<(Pixels, [f32; 2])>,
+    /// The terminal is in its place in Answer Stack.
     aside: bool,
     /// The size it is drawn at.
     place: [f32; 2],
@@ -65,11 +83,42 @@ struct Open {
     /// The keyboard is in a field of the page.
     typing: bool,
     picked: Option<Picked>,
+    /// The next click says what a comment is on.
+    picks: bool,
+}
+
+impl Open {
+    /// A program that asks again wrote the page again.
+    fn asked_again(&mut self, asked: Option<Option<String>>) {
+        if self.asked != asked {
+            // He clicked the path of a page that a question named, and it stays with that.
+            self.asked = asked.or(self.asked.take());
+            self.page.reload();
+        }
+    }
+
+    fn put_aside(&mut self, aside: bool) {
+        self.page.look(!aside);
+        (self.aside, self.picks) = (aside, false);
+        self.picked.take_if(|_| aside);
+    }
 }
 
 #[derive(Default)]
 pub struct Pages {
+    /// Of the pane he is on.
     open: Option<Open>,
+    /// Those he was on, the last one last, and the one he gets to next.
+    kept: Vec<Open>,
+    browser: Option<Browser>,
+    /// What was loaded ahead last, so one that failed isn't tried again and again.
+    ahead: Option<(Of, String, Option<String>)>,
+    /// When the one that waits for him has waited long enough.
+    until: Option<Instant>,
+    /// The window, and the room that Answer Stack had for a page in it.
+    room: Option<([f32; 2], [f32; 2])>,
+    /// How many of the screen's pixels a point has.
+    scale: f32,
     runs: u64,
     /// Why the last page didn't open.
     failed: Option<(Of, String)>,
@@ -81,6 +130,12 @@ pub struct Pages {
 }
 
 impl Pages {
+    /// The page of this opening, whether he is on it or not.
+    fn find(&mut self, run: u64) -> Option<&mut Open> {
+        let mut pages = self.open.iter_mut().chain(&mut self.kept);
+        pages.find(|open| open.run == run)
+    }
+
     pub fn is_shown(&self) -> bool {
         self.open.as_ref().is_some_and(|open| !open.aside)
     }
@@ -139,7 +194,7 @@ impl Workspace {
             return true;
         }
         if let Some(open) = &mut self.page.open {
-            open.aside = false;
+            open.put_aside(false);
         } else if self.page_asked().is_some() {
             self.open_asked_page();
         } else {
@@ -154,15 +209,84 @@ impl Workspace {
     pub(super) fn put_page_aside(&mut self) {
         self.save_comment();
         if let Some(open) = &mut self.page.open {
-            (open.aside, open.picked) = (true, None);
+            open.put_aside(true);
         }
         self.page.open.take_if(|open| open.asked.is_none());
     }
 
-    /// Ends the page with its browser. Its comments stay until their question is answered.
-    pub(super) fn drop_page(&mut self) {
-        self.save_comment();
-        self.page.open = None;
+    /// He leaves the page. The one of a question stays as it is until [`Workspace::look_ahead`]
+    /// lets go of it. Its comments stay until their question is answered.
+    pub(super) fn leave_page(&mut self) {
+        self.put_page_aside();
+        if let Some(mut open) = self.page.open.take() {
+            // The next key there is for the question again.
+            open.page.blur();
+            open.typing = false;
+            self.page.kept.push(open);
+        }
+    }
+
+    /// The question he gets to next, if it names a page. While Answer Stack is closed that is the
+    /// one it would open with, for as long as it is new.
+    fn page_ahead(&mut self, world: &World, now: Instant, tx: &mut Tx) -> Option<(Of, Asked)> {
+        self.page.until = None;
+        let place = self.next_waiting_place()?;
+        let asked = world.open.iter().find(|asked| asked.place == place)?;
+        let of = Of::new(asked)?;
+        if !self.is_answer_stack_open() {
+            let age = reported_elapsed(asked.question.stamp.as_deref()?, SystemTime::now())?;
+            let rest = READY.checked_sub(age).filter(|rest| !rest.is_zero())?;
+            self.page.until = Some(now + rest);
+            tx.wake_after(rest);
+        }
+        Some((of, asked.clone()))
+    }
+
+    /// Loads the page that he gets to next before he does, and lets go of those he doesn't come
+    /// back to. Without a page there is no browser.
+    pub(super) fn look_ahead(&mut self, tx: &mut Tx) {
+        let mut activity = self.hosts.iter().map(|host| &host.model.activity);
+        let idle = self.page.open.is_none() && self.page.kept.is_empty();
+        if idle && !activity.any(|panes| panes.values().any(names_a_page)) {
+            (self.page.ahead, self.page.until) = (None, None);
+            return;
+        }
+        let now = Instant::now();
+        let world = self.questions(now);
+        let next = self.page_ahead(&world, now, tx);
+        let stack = self.is_answer_stack_open();
+        // Nothing is known of a question while its host is away or still reads.
+        let asked = |of: &Of| {
+            let asks = world
+                .open
+                .iter()
+                .any(|asked| Of::new(asked).as_ref() == Some(of));
+            asks || world.offline.contains(&of.host) || world.reading.contains(&of.host)
+        };
+        let is_next = |open: &Open| next.as_ref().is_some_and(|(next, _)| *next == open.of);
+        let kept = &mut self.page.kept;
+        kept.retain(|open| is_next(open) || stack && asked(&open.of));
+        while kept.len() > KEPT
+            && let Some(oldest) = kept.iter().position(|open| !is_next(open))
+        {
+            kept.remove(oldest);
+        }
+        let ahead = next.map(|(of, asked)| (of, asked.place.session, asked.question.stamp));
+        if let Some((of, session, stamp)) = ahead.clone().filter(|_| self.page.ahead != ahead) {
+            let open = self.page.open.as_ref().is_some_and(|open| open.of == of);
+            match self.page.kept.iter_mut().find(|open| open.of == of) {
+                Some(kept) => kept.asked_again(Some(stamp)),
+                None if open => {}
+                None => {
+                    let page = self.load_page(of, session, Some(stamp));
+                    self.page.kept.push(page);
+                }
+            }
+        }
+        self.page.ahead = ahead;
+        if self.page.open.is_none() && self.page.kept.is_empty() {
+            self.page.browser = None;
+        }
     }
 
     fn open_asked_page(&mut self) {
@@ -184,38 +308,72 @@ impl Workspace {
         let of = Of { host, block, path };
         // The question's own page, whose place the terminal has.
         match self.page.open.as_mut().filter(|open| open.of == of) {
-            Some(open) => open.aside = false,
+            Some(open) => open.put_aside(false),
             None => self.open_page(of, session, None),
         }
         self.type_in_answer_stack(false);
     }
 
     fn open_page(&mut self, of: Of, session: String, asked: Option<Option<String>>) {
-        self.drop_page();
+        self.leave_page();
+        self.page.failed = None;
+        let kept = self.page.kept.iter().position(|open| open.of == of);
+        let mut open = match kept {
+            Some(at) => self.page.kept.remove(at),
+            None => self.load_page(of, session, asked.clone()),
+        };
+        open.asked_again(asked);
+        open.put_aside(false);
+        self.page.open = Some(open);
+    }
+
+    fn load_page(&mut self, of: Of, session: String, asked: Option<Option<String>>) -> Open {
         self.page.runs += 1;
         let (run, handle) = (self.page.runs, self.handle.clone());
         let tell = move |told| handle.update(move |s: &mut Self, tx| s.page_told(run, told, tx));
-        let browser = Browser::open(of.name(), super::theme::palette().dark, Arc::new(tell));
-        self.page.failed = None;
-        self.page.open = Some(Open {
+        let window = self.viewport.map(|side| side / self.ui_scale());
+        let room = self.page.room.filter(|room| room.0 == window);
+        let place = room.map_or_else(
+            || {
+                let frame = Frame::of(window);
+                let height = frame.size[1] - frame.header - BAR;
+                [frame.size[0], height.max(1.)]
+            },
+            |room| room.1,
+        );
+        let size = Size::of(place, self.page.scale);
+        self.page.browser.take_if(|browser| browser.is_over());
+        let browser = self.page.browser.get_or_insert_with(|| {
+            // Its pages keep moving at a pixel for each point where a point has no more.
+            Browser::start(size.scale > 1.)
+        });
+        let dark = super::theme::palette().dark;
+        let page = Page::open(browser, of.name(), dark, size, Arc::new(tell));
+        Open {
             of,
             session,
             asked,
             run,
-            browser,
-            shown: false,
-            aside: false,
-            place: [0.; 2],
+            page,
+            drawn: None,
+            aside: true,
+            place,
             cursor: Cursor::Default,
             typing: false,
             picked: None,
-        });
+            picks: false,
+        }
     }
 
     /// Back to what is behind it.
     fn close_page(&mut self, tx: &mut Tx) {
         self.stop_comment(tx);
-        self.drop_page();
+        self.leave_page();
+        self.look_ahead(tx);
+        self.type_behind_page(tx);
+    }
+
+    fn type_behind_page(&mut self, tx: &mut Tx) {
         if self.question_card.is_open() && !self.types_in_answer_stack() {
             self.enter_bar(tx);
         } else if self.option_choice {
@@ -223,23 +381,18 @@ impl Workspace {
         }
     }
 
-    /// The page comes and goes with its question in Answer Stack. A program that asks again
-    /// wrote the page again.
+    /// The page comes and goes with its question in Answer Stack.
     pub(super) fn page_follows_question(&mut self) {
         let asked = self.question_card.asked();
         let asked = asked.and_then(|a| Some((Of::new(a)?, a.question.stamp.clone())));
         if let Some(open) = &mut self.page.open {
-            match (&mut open.asked, &asked) {
+            match (&open.asked, &asked) {
                 // It opened from its path, and he closes it.
                 (None, _) => return,
-                (Some(stamp), Some((of, now))) if *of == open.of => {
-                    if stamp != now {
-                        stamp.clone_from(now);
-                        open.browser.reload();
-                    }
-                    return;
+                (Some(_), Some((of, now))) if *of == open.of => {
+                    return open.asked_again(Some(now.clone()));
                 }
-                _ => self.drop_page(),
+                _ => self.leave_page(),
             }
         }
         if self.is_answer_stack_open() {
@@ -248,57 +401,76 @@ impl Workspace {
     }
 
     fn page_told(&mut self, run: u64, told: Told, tx: &mut Tx) {
-        let Some(open) = self.page.open.as_mut().filter(|open| open.run == run) else {
+        let front = self.page.open.as_ref().is_some_and(|open| open.run == run);
+        let Some(open) = self.page.find(run) else {
             return;
         };
         match told {
             Told::Wants(request, path) => self.page_wants(run, request, path),
-            Told::Shown => open.shown = true,
+            Told::Drawn(pixels, size) => open.drawn = Some((pixels, size)),
             Told::Under { cursor, typing } => {
                 (open.cursor, open.typing) = (view::cursor(&cursor), typing);
             }
-            Told::Link(address) => self.open_link(address),
-            Told::Copied(text) if !text.is_empty() => tx.copy(text),
-            Told::Copied(_) => {}
-            Told::Picked(picked) => {
-                if let Some(picked) = picked {
-                    open.picked = Some(picked);
-                    self.show_comment();
-                    tx.focus(COMMENT, false);
-                }
-            }
+            // It loads again when he gets there, and says then what is wrong.
+            Told::Ended(_) if !front => self.page.kept.retain(|open| open.run != run),
             Told::Ended(why) => self.page_ended(why, tx),
+            Told::Link(address) if front => self.open_link(address),
+            Told::Copied(text) if front && !text.is_empty() => tx.copy(text),
+            Told::Picked(Some(picked)) if front => {
+                open.picked = Some(picked);
+                self.show_comment();
+                tx.focus(COMMENT, false);
+            }
+            Told::Link(_) | Told::Copied(_) | Told::Picked(_) => {}
         }
     }
 
     fn page_ended(&mut self, why: String, tx: &mut Tx) {
-        let Some(open) = &self.page.open else { return };
+        self.stop_comment(tx);
+        let Some(open) = self.page.open.take() else {
+            return;
+        };
         if open.asked.is_some() {
-            self.page.failed = Some((open.of.clone(), why));
+            self.page.failed = Some((open.of, why));
         } else {
             self.inform(&why);
         }
-        self.close_page(tx);
+        self.look_ahead(tx);
+        self.type_behind_page(tx);
+    }
+
+    /// The next click in the page says what a comment is on, as the pointer does with C. False
+    /// once more.
+    pub(super) fn pick_in_page(&mut self) {
+        if let Some(open) = &mut self.page.open {
+            open.picks = !open.picks;
+        }
+    }
+
+    pub(super) fn picks_in_page(&self) -> bool {
+        self.page.open.as_ref().is_some_and(|open| open.picks)
     }
 
     /// Reads a file beside the page, on the machine that has it.
     fn page_wants(&mut self, run: u64, request: String, path: String) {
-        let Some(open) = &self.page.open else { return };
+        let Some(open) = self.page.find(run) else {
+            return;
+        };
         let of = open.of.clone();
         let folder = of.path.strip_suffix(of.name()).unwrap_or("/");
-        let (wire, session) = (open.browser.wire(), open.session.clone());
+        let (tab, session) = (open.page.tab(), open.session.clone());
         let (main, full) = (path == of.name(), format!("{folder}{path}"));
-        let (missing, name, id) = (wire.clone(), path.clone(), request.clone());
+        let (missing, name, id) = (tab.clone(), path.clone(), request.clone());
         self.read_file(
             (of.host, session, of.block.clone()),
             full,
-            move |bytes| browser::file(&wire, &request, &path, Some(&bytes)),
+            move |bytes| tab::file(&tab, &request, &path, Some(&bytes)),
             move |s, read| {
                 if read.is_some() {
                     return;
                 }
                 if !main {
-                    return browser::file(&missing, &id, &name, None);
+                    return tab::file(&missing, &id, &name, None);
                 }
                 let host = s.host_index(of.host);
                 let host = host.map_or("its server", |at| &s.settings.hosts[at].label);
@@ -311,22 +483,29 @@ impl Workspace {
 
     fn page_sized(&mut self, place: [f32; 2], tx: &mut Tx) {
         let zoom = self.ui_scale();
-        let scale = tx.scale() * zoom;
+        let place = place.map(|side| side / zoom);
+        self.page.scale = tx.scale() * zoom;
+        if self.is_answer_stack_open() {
+            self.page.room = Some((self.viewport.map(|side| side / zoom), place));
+        }
         if let Some(open) = &mut self.page.open {
-            open.place = place.map(|side| side / zoom);
-            let [width, height] = open.place;
-            open.browser.resize(Size {
-                width: width.round() as u32,
-                height: height.round() as u32,
-                scale,
-            });
+            open.place = place;
+            open.page.resize(Size::of(place, self.page.scale));
         }
         tx.live_only();
     }
 
     /// Keeps the keyboard in the comment while one is written, in the reply after a click into
-    /// it, and else nowhere, so that Enter presses no button behind the page.
-    pub(super) fn poll_page(&self, tx: &mut Tx) {
+    /// it, and else nowhere, so that Enter presses no button behind the page. Lets a page go that
+    /// was ready for long enough.
+    pub(super) fn poll_page(&mut self, tx: &mut Tx) {
+        self.page.scale = tx.scale() * self.ui_scale();
+        if let Some(until) = self.page.until {
+            match until.checked_duration_since(Instant::now()) {
+                Some(rest) if !rest.is_zero() => tx.wake_after(rest),
+                _ => self.look_ahead(tx),
+            }
+        }
         let open = self.page.open.as_ref().filter(|open| !open.aside);
         let Some(open) = open.filter(|_| self.panel.is_none()) else {
             return;
@@ -483,6 +662,11 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return shortcut(s, ev, tx);
     }
+    if open.picks && ev.key == Key::Escape && bare {
+        input::consume_key(s, ev, tx);
+        s.pick_in_page();
+        return true;
+    }
     let typing = open.typing;
     let edits = primary && matches!(ev.key, Key::Command('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
     let asked = s.question_card.asked();
@@ -506,7 +690,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !shortcut(s, ev, tx) && ev.key == Key::Command('r') && primary {
             input::consume_key(s, ev, tx);
             if let Some(open) = &s.page.open {
-                open.browser.reload();
+                open.page.reload();
             }
         }
         return true;
@@ -527,7 +711,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(open) = &s.page.open else {
         return true;
     };
-    let page = &open.browser;
+    let page = &open.page;
     match &ev.key {
         Key::Escape => {
             page.key(ev, repeat);
@@ -547,7 +731,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.read_clipboard(move |s: &mut Workspace, content, _| {
                 let open = s.page.open.as_ref().filter(|open| open.run == run);
                 if let Some(open) = open {
-                    open.browser.insert(content.text());
+                    open.page.insert(content.text());
                 }
             });
         }

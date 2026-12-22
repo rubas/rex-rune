@@ -234,7 +234,8 @@ impl Workspace {
         };
         self.put_question_away(tx);
         self.sync_overlay_stream();
-        self.drop_page();
+        self.leave_page();
+        self.look_ahead(tx);
         self.restore_pane_rects();
         if overlay.claimed
             && let Some(shown) = shown
@@ -346,7 +347,10 @@ impl Workspace {
     /// closes with its tab.
     pub(super) fn sync_overlay(&mut self, tx: &mut Tx) {
         match self.overlay.as_ref().map(|overlay| &overlay.mode) {
-            None => self.sync_overlay_stream(),
+            None => {
+                self.sync_overlay_stream();
+                self.look_ahead(tx);
+            }
             Some(Mode::QuickPreview { target }) => {
                 let alive = self.host_index(target.host).is_some_and(|h| {
                     let m = &self.hosts[h].model;

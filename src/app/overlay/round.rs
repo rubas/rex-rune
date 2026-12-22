@@ -209,7 +209,7 @@ impl Workspace {
 
     fn show_pane(&mut self, at: usize, guard: Duration, tx: &mut Tx) {
         self.put_question_away(tx);
-        self.drop_page();
+        self.leave_page();
         self.restore_pane_rects();
         let Some(round) = self.round_mut() else {
             return;
@@ -226,6 +226,7 @@ impl Workspace {
         }
         tx.wake_after(guard);
         self.sync_overlay_stream();
+        self.look_ahead(tx);
     }
 
     /// The keyboard goes from the bar or the page to the terminal, and back to the bar. False
@@ -289,6 +290,7 @@ impl Workspace {
             }
         }
         self.sync_overlay_stream();
+        self.look_ahead(tx);
         changed
     }
 }

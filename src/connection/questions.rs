@@ -112,6 +112,11 @@ pub fn question(records: &BTreeMap<String, StatusRecord>) -> Option<Question> {
     })
 }
 
+/// Whether a pane names a page.
+pub fn names_a_page(records: &BTreeMap<String, StatusRecord>) -> bool {
+    records.keys().any(|id| id.ends_with("/page"))
+}
+
 /// Whether a pane still names this page, also while something else hides its question.
 pub fn names_page(records: &BTreeMap<String, StatusRecord>, path: &str) -> bool {
     let names =

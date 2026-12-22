@@ -18,13 +18,6 @@ pub fn decode(bytes: &[u8], keep: [u32; 2]) -> Option<Pixels> {
     Some(Pixels::from_shared(width, height, rgba.into()))
 }
 
-/// How wide the picture is, by its header alone.
-pub fn width(bytes: &[u8]) -> Option<u32> {
-    let reader = ImageReader::new(Cursor::new(bytes));
-    let size = reader.with_guessed_format().ok()?.into_dimensions().ok()?;
-    Some(size.0)
-}
-
 /// The same as its size and its pixels.
 pub fn rgba(bytes: &[u8], keep: [u32; 2]) -> Option<(u32, u32, Vec<u8>)> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
