@@ -353,7 +353,6 @@ impl Workspace {
     pub fn answer_stack_step(&mut self, delta: isize) {
         let Some(TerminalOverlay {
             mode: Mode::AnswerStack { cards, cursor },
-            claimed,
             ..
         }) = &mut self.overlay
         else {
@@ -363,14 +362,12 @@ impl Workspace {
             return;
         }
         *cursor = (*cursor as isize + delta).rem_euclid(cards.len() as isize) as usize;
-        *claimed = false;
         self.sync_overlay_stream();
     }
 
     pub fn answer_stack_jump(&mut self, index: usize) {
         let Some(TerminalOverlay {
             mode: Mode::AnswerStack { cards, cursor },
-            claimed,
             ..
         }) = &mut self.overlay
         else {
@@ -379,7 +376,6 @@ impl Workspace {
         let next = index.saturating_sub(1);
         if next < cards.len() && *cursor != next {
             *cursor = next;
-            *claimed = false;
             self.sync_overlay_stream();
         }
     }
@@ -414,16 +410,17 @@ impl Workspace {
     /// Keep the front card on the pane that waits, and `OverlayWindow` streaming its tab, and
     /// clear the previous host if the target moved across hosts.
     fn sync_overlay_stream(&mut self) {
+        let Some(next_target) = self.overlay_target() else {
+            return;
+        };
         let waiting = self.front_waiting_block();
         if let Some(overlay) = &mut self.overlay
-            && overlay.waiting != waiting
+            && (overlay.waiting != waiting
+                || overlay.streaming_target.as_ref() != Some(&next_target))
         {
             overlay.waiting = waiting;
             overlay.claimed = false;
         }
-        let Some(next_target) = self.overlay_target() else {
-            return;
-        };
         let prev_host = self.overlay.as_ref().and_then(|o| o.streaming_host);
         let prev_target = self
             .overlay
@@ -481,30 +478,25 @@ impl Workspace {
                     return;
                 }
                 let old_front = old_cards.get(old_cursor);
-                let (next_cursor, front_changed) = if let Some(front) = old_front
+                let next_cursor = if let Some(front) = old_front
                     && let Some(pos) = fresh.iter().position(|t| t == front)
                 {
-                    (pos, false)
+                    pos
                 } else {
-                    let next_pos = old_cards
+                    old_cards
                         .get(old_cursor + 1..)
                         .into_iter()
                         .flatten()
                         .find_map(|after| fresh.iter().position(|t| t == after))
-                        .unwrap_or(0);
-                    (next_pos, true)
+                        .unwrap_or(0)
                 };
                 if let Some(TerminalOverlay {
                     mode: Mode::AnswerStack { cards, cursor },
-                    claimed,
                     ..
                 }) = &mut self.overlay
                 {
                     *cards = fresh;
                     *cursor = next_cursor;
-                    if front_changed {
-                        *claimed = false;
-                    }
                 }
                 self.sync_overlay_stream();
             }

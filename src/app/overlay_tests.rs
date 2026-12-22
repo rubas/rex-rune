@@ -655,9 +655,6 @@ fn split_waiting_tab(ws: &mut Workspace, term_tx: &flume::Sender<HostCommand>) {
     window.focused_block_id = Some("block:beside".into());
     window.layers = serde_json::from_value(json!([{
         "kind": "tiled",
-        "layout": {"direction": "horizontal", "children": [
-            {"block_id": "block:beside"}, {"block_id": "block:wait1"}
-        ]},
         "blocks": [{"block_id": "block:beside"}, {"block_id": "block:wait1"}]
     }]))
     .unwrap();
@@ -692,7 +689,7 @@ fn press(rt: &mut Runtime<Workspace>, key: Key, mods: Mods) {
     settle(rt);
 }
 
-/// The panes that got a key press, and the claimed panes of the split tab's session.
+/// The panes that got a key press, and the claimed panes, without those of the tab on screen.
 fn typed_and_claimed(
     term_rx: &flume::Receiver<HostCommand>,
     rx: &[flume::Receiver<HostCommand>],
@@ -707,7 +704,7 @@ fn typed_and_claimed(
         .filter_map(|(_, command)| match command {
             HostCommand::Claim {
                 session, blocks, ..
-            } if session == "bg0" => Some(blocks),
+            } if session != "s0" => Some(blocks),
             _ => None,
         })
         .flatten()
@@ -735,6 +732,12 @@ fn answer_stack_shows_and_types_into_the_pane_that_waits() {
     press(&mut rt, Key::Text("y".into()), Mods::default());
     let waiting = || vec!["block:wait1".to_owned()];
     assert_eq!(typed_and_claimed(&term_rx, &rx), (waiting(), waiting()));
+
+    rt.update(|s, _| s.answer_stack_step(1));
+    settle(&mut rt);
+    press(&mut rt, Key::Text("y".into()), Mods::default());
+    let next = || vec!["block:wait2".to_owned()];
+    assert_eq!(typed_and_claimed(&term_rx, &rx), (next(), next()));
 
     // Quick Preview shows the tab as it is: its focused pane.
     rt.update(|s, tx| s.open_quick_preview(tab, tx));

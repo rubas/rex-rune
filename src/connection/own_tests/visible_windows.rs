@@ -132,9 +132,6 @@ async fn the_overlay_streams_every_pane_of_its_tab_also_a_hidden_one() {
             let mut split = view(&[("a", "1")]);
             split.windows[0].layers = serde_json::from_value(json!([{
                 "kind": "tiled",
-                "layout": {"direction": "horizontal", "children": [
-                    {"block_id": "1"}, {"block_id": "2"}
-                ]},
                 "blocks": [
                     {"block_id": "1", "creator_name": activity::TERMINAL},
                     {"block_id": "2", "creator_name": activity::TERMINAL}
