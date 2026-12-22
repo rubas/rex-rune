@@ -9,7 +9,7 @@ mod server_usage_tests;
 mod snooze_tests;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
-use crate::app::terminal_list::Row;
+use crate::app::terminal_list::{Group, Row};
 use crate::app::terminals::{BACKGROUND, RUNNING_HOLD, Section, State, Terminal};
 use rex_rune::connection::activity::{
     self, BlockEvent, BlockedKind, ProgramState, StatusRecord, TerminalProgress, time::Age,
@@ -560,7 +560,7 @@ fn check(ws: &Workspace, run: usize) {
             .iter()
             .map(|l| {
                 (
-                    l.terminal.facts.opener.is_some(),
+                    l.terminal.facts.opener.is_some() && !l.terminal.waiting(),
                     l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)),
                 )
             })
@@ -571,7 +571,12 @@ fn check(ws: &Workspace, run: usize) {
         );
         for row in rows.iter().filter(|r| r.terminal.facts.opener.is_some()) {
             // The random script's opener values are never real block IDs.
-            assert_eq!(*section, Section::Ready, "run {run}: {}", row.terminal.name);
+            let place = if row.terminal.waiting() {
+                Section::NeedsYou
+            } else {
+                Section::Ready
+            };
+            assert_eq!(*section, place, "run {run}: {}", row.terminal.name);
         }
     }
     for h in 0..2 {
@@ -955,7 +960,7 @@ fn the_grid_groups_by_attention_and_keeps_the_selected_tab_visible() {
 }
 
 #[test]
-fn children_stay_under_the_caller_even_for_errors_and_questions() {
+fn children_stay_under_the_caller_also_with_an_error_and_a_question_takes_its_own_row() {
     let (mut ws, _rx) = drawn_terminals();
     let mut camera = super::pane_verb_tests::Camera::new();
     let child = "s-1-0";
@@ -996,15 +1001,74 @@ fn children_stay_under_the_caller_even_for_errors_and_questions() {
     settle(&mut rt);
     assert!(has(&rt, &format!("terminal-helpers:{parent}")));
     assert!(!has(&rt, &child_row));
-    // A child that asks a question stays folded even when its parent asks too.
-    let parent_chip = chip(&rt.state);
-    rt.update(|s, _| report(s, 1, child, status(ProgramState::Blocked, None)));
-    settle(&mut rt);
-    assert!(!has(&rt, &child_row));
-    assert_eq!(chip(&rt.state), parent_chip);
-    assert!(!find(&rt.state.terminals(1, Instant::now()), "s", 1).waiting());
-    click_delegates(&mut rt, &parent);
-    assert!(has(&rt, &child_row));
+    // A child that asks has a row of its own, whether its parent asks, works or rests, and
+    // goes back under it once it has its answer.
+    let asks = |s: &Workspace| {
+        s.terminals_by_state(Instant::now())
+            .iter()
+            .filter(|(section, _)| *section == Section::NeedsYou)
+            .flat_map(|(_, rows)| rows)
+            .any(|l| l.host == 1 && l.terminal.window == window_id("s", 1) && l.terminal.waiting())
+    };
+    for parent_state in [
+        ProgramState::Working,
+        ProgramState::Blocked,
+        ProgramState::Done,
+    ] {
+        rt.update(|s, _| report(s, 1, "other-1-0", status(parent_state, None)));
+        settle(&mut rt);
+        let quiet = chip(&rt.state);
+        rt.update(|s, _| {
+            report(s, 1, child, status(ProgramState::Blocked, None));
+            let records = s.hosts[1].model.activity.get_mut(child).unwrap();
+            records.get_mut("").unwrap().msg = Some("Which layout do you want?".into());
+        });
+        settle(&mut rt);
+        if let Some(c) = &mut camera {
+            rt.pointer_move(700., 500.);
+            settle(&mut rt);
+            c.snap(&mut rt, &format!("asking-child-{parent_state:?}"));
+        }
+        assert!(has(&rt, &child_row) && asks(&rt.state), "{parent_state:?}");
+        assert!(!has(&rt, &format!("terminal-helpers:{parent}")));
+        assert_ne!(chip(&rt.state), quiet);
+        rt.update(|s, _| report(s, 1, child, status(ProgramState::Working, None)));
+        settle(&mut rt);
+        assert!(!has(&rt, &child_row) && !asks(&rt.state));
+        assert_eq!(chip(&rt.state), quiet);
+    }
+    // It asks also when its parent is gone, and says nothing once muted.
+    let (mut ws, _, _) = by_state();
+    report(&mut ws, 1, child, fact("opener", "gone", 7));
+    report(&mut ws, 1, child, status(ProgramState::Blocked, None));
+    assert!(asks(&ws));
+    let tab = ws.tab_target(1, "s", &window_id("s", 1)).unwrap();
+    ws.set_tab_muted(&tab, true);
+    assert!(!asks(&ws));
+    // A tab that it opened stays under it while it asks. Only the pinned child keeps its
+    // whole family in Pinned, also then.
+    let (mut ws, _, _) = by_state();
+    let place = |s: &Workspace, session: &str, i: usize| {
+        let window = window_id(session, i);
+        let group = s.sidebar_sections(Instant::now()).into_iter();
+        let mut group = group
+            .filter(|(_, rows)| (rows.iter()).any(|l| l.host == 1 && l.terminal.window == window));
+        group.next().unwrap().0
+    };
+    report(&mut ws, 1, "other-1-0", status(ProgramState::Working, None));
+    report(&mut ws, 1, child, fact("opener", "other-1-0", 7));
+    report(&mut ws, 1, "s-0-0", fact("opener", child, 7));
+    report(&mut ws, 1, "s-0-0", status(ProgramState::Error, None));
+    let running = Group::Activity(Section::Running);
+    assert!(place(&ws, "s", 0) == running);
+    report(&mut ws, 1, child, status(ProgramState::Blocked, None));
+    assert!(place(&ws, "other", 1) == running);
+    let asking = Group::Activity(Section::NeedsYou);
+    assert!(place(&ws, "s", 1) == asking && place(&ws, "s", 0) == asking);
+    ws.toggle_pin_in_rail(&tab);
+    for (session, i) in [("s", 0), ("s", 1), ("other", 1)] {
+        assert!(place(&ws, session, i) == Group::Pinned, "{session} {i}");
+    }
     // Regardless of which report arrives first, a failed child never displaces
     // the parent's question.
     for child_first in [true, false] {
@@ -1131,7 +1195,7 @@ fn a_chevron_folds_helpers_in_every_section() {
         .rows;
     let at = rows.iter().position(|r| *r == row("other", 1)).unwrap();
     assert_eq!(rows[at + 1], row("s", 1));
-    // The child stays under the parent in Needs you, even for a question.
+    // A child that asks has a row of its own, which names its parent.
     rt.update(|ws, _| report(ws, 0, "third-0-0", fact("opener", "other-0-1", 7)));
     settle(&mut rt);
     assert_eq!(
@@ -1140,6 +1204,11 @@ fn a_chevron_folds_helpers_in_every_section() {
     );
     let child = format!("0:{}", window_id("third", 0));
     let parent = format!("0:{}", window_id("other", 0));
+    assert!(has(&rt, &format!("terminal-name:{child}")));
+    assert!(has(&rt, &format!("terminal-origin:{child}")));
+    // With an error it stays under the parent in Needs you.
+    rt.update(|ws, _| report(ws, 0, "third-0-0", status(ProgramState::Error, None)));
+    settle(&mut rt);
     assert!(!has(&rt, &format!("terminal-name:{child}")));
     click_delegates(&mut rt, &parent);
     assert!(has(&rt, &format!("terminal-name:{child}")));

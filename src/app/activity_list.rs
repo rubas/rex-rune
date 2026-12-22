@@ -320,14 +320,14 @@ impl Workspace {
     }
 
     /// The list and its toolbar entry point share this unmuted inventory. In By state a tab
-    /// its agent opened speaks through its parent's row.
+    /// its agent opened speaks through its parent's row, unless it waits for the person.
     pub fn activity_tabs(&self) -> impl Iterator<Item = (usize, &str, &str, TabActivity)> {
         self.known_tabs()
             .filter(|t| {
+                let model = &self.hosts[t.host].model;
                 !self.by_state()
-                    || tab_facts(&self.hosts[t.host].model, t.window)
-                        .opener
-                        .is_none()
+                    || tab_facts(model, t.window).opener.is_none()
+                    || tab_activity(model, t.window).state == ProgramState::Blocked
             })
             .filter(|t| !self.tab_muted(t.host, t.id))
             .map(|t| {
