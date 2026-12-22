@@ -16,7 +16,7 @@ impl Workspace {
         let cards = self.waiting_targets();
         let other = cards.iter().position(|card| {
             self.host_index(card.host)
-                .is_some_and(|host| self.asked_in(host, &card.session, &card.window).1)
+                .is_some_and(|host| self.asked_in(host, &card.session, &card.window).1.is_some())
         });
         if let Some(cursor) = other {
             self.install_overlay(Mode::AnswerStack { cards, cursor }, tx);
