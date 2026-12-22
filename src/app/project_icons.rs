@@ -328,6 +328,19 @@ pub(super) fn task_mark(s: &Workspace, key: &str, size: f32) -> El {
     render(s, key, size, s.by_state())
 }
 
+/// How far a task mark's own edge lies inside its slot: a letter's tile is 1 pt smaller all round.
+pub(super) fn task_mark_inset(s: &Workspace, key: &str) -> f32 {
+    let symbol = match override_for(s, key) {
+        Some(item) => Symbol::read(&item.art),
+        None => Some(Symbol::generate(key, s.by_state())),
+    };
+    if symbol.is_some_and(|symbol| symbol.icon.is_none()) {
+        1.
+    } else {
+        0.
+    }
+}
+
 fn render(s: &Workspace, key: &str, size: f32, initial: bool) -> El {
     if let Some(item) = override_for(s, key) {
         if let Some(symbol) = Symbol::read(&item.art) {

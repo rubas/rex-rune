@@ -12,7 +12,7 @@ use rex_rune::connection::{
 
 const CARD: &str = "question-card:build";
 
-fn record(state: ProgramState) -> StatusRecord {
+pub(super) fn record(state: ProgramState) -> StatusRecord {
     StatusRecord {
         state,
         live: true,
@@ -21,7 +21,7 @@ fn record(state: ProgramState) -> StatusRecord {
 }
 
 /// The pane `block` asks `text`, with these choices.
-fn asks(ws: &mut Workspace, host: usize, block: &str, text: &str, choices: &[&str]) {
+pub(super) fn asks(ws: &mut Workspace, host: usize, block: &str, text: &str, choices: &[&str]) {
     let choices = choices.iter().enumerate().map(|(i, label)| {
         let record = StatusRecord {
             title: Some((*label).into()),
@@ -39,14 +39,14 @@ fn asks(ws: &mut Workspace, host: usize, block: &str, text: &str, choices: &[&st
     ws.hosts[host].model.activity.insert(block.into(), records);
 }
 
-fn settle(rt: &mut Runtime<Workspace>) {
+pub(super) fn settle(rt: &mut Runtime<Workspace>) {
     for _ in 0..90 {
         rt.frame(1. / 60.);
     }
 }
 
 /// What the hosts report changes, as a worker's wake brings it.
-fn wake(rt: &mut Runtime<Workspace>, change: impl FnOnce(&mut Workspace)) {
+pub(super) fn wake(rt: &mut Runtime<Workspace>, change: impl FnOnce(&mut Workspace)) {
     rt.update(|s, tx| {
         change(s);
         for host in 0..s.hosts.len() {
@@ -58,7 +58,7 @@ fn wake(rt: &mut Runtime<Workspace>, change: impl FnOnce(&mut Workspace)) {
 }
 
 /// Two hosts. On the second the tab "build" of the session "other" asks which way to go.
-fn asking(size: (f32, f32)) -> (Runtime<Workspace>, Vec<flume::Receiver<HostCommand>>) {
+pub(super) fn asking(size: (f32, f32)) -> (Runtime<Workspace>, Vec<flume::Receiver<HostCommand>>) {
     let (mut ws, hosts) = fixture();
     for host in &mut ws.hosts {
         host.model.activity.clear();
@@ -76,14 +76,20 @@ fn asking(size: (f32, f32)) -> (Runtime<Workspace>, Vec<flume::Receiver<HostComm
     (rt, hosts)
 }
 
+/// Presses the row of the first pane that asks.
 fn open(rt: &mut Runtime<Workspace>) {
-    rt.update(|s, tx| s.open_answer_stack(tx));
+    rt.update(|s, tx| {
+        let panes = s.waiting_panes(std::time::Instant::now());
+        if let Some(asks) = panes.into_iter().find(|pane| pane.asks) {
+            s.open_question_in(asks.place.host, &asks.place.block, tx);
+        }
+    });
     settle(rt);
     // The card takes no answer in its first moment, so a key already on its way answers nothing.
     std::thread::sleep(Duration::from_millis(400));
 }
 
-fn answers(host: &flume::Receiver<HostCommand>) -> Vec<Answer> {
+pub(super) fn answers(host: &flume::Receiver<HostCommand>) -> Vec<Answer> {
     host.try_iter()
         .filter_map(|command| match command {
             HostCommand::Question(request) => match *request {
@@ -95,7 +101,7 @@ fn answers(host: &flume::Receiver<HostCommand>) -> Vec<Answer> {
         .collect()
 }
 
-fn write(rt: &mut Runtime<Workspace>, text: &str) {
+pub(super) fn write(rt: &mut Runtime<Workspace>, text: &str) {
     for c in text.chars() {
         press(rt, Key::Text(c.to_string()));
     }
@@ -192,7 +198,7 @@ fn in_a_low_window_the_down_key_shows_the_last_choice_and_its_number_picks_it() 
 }
 
 /// A second pane beside "build" in its tab, which has the keyboard there.
-fn split(ws: &mut Workspace) {
+pub(super) fn split(ws: &mut Workspace) {
     let view = ws.hosts[1].model.views.get_mut("other").unwrap();
     let tab = &mut view.windows[0];
     let mut pane = tab.layers[0].blocks[0].clone();
@@ -243,67 +249,12 @@ fn the_terminal_of_a_question_opens_on_the_pane_that_asked() {
     );
 }
 
-/// The pane `block` of the second host waits on a permission dialog.
-fn dialog(ws: &mut Workspace, block: &str) {
-    let dialog = StatusRecord {
-        kind: Some(BlockedKind::Permission),
-        ..record(ProgramState::Blocked)
-    };
-    let records = [(String::new(), dialog)].into();
-    ws.hosts[1].model.activity.insert(block.into(), records);
-}
-
-/// The first host's question stands above the second's permission dialog.
-#[test]
-fn the_shortcut_goes_on_from_the_card_to_a_dialog_and_not_to_the_question_again() {
-    let (mut rt, _hosts) = asking((1280., 800.));
-    wake(&mut rt, |s| {
-        asks(s, 0, "front", "Which way?", &[]);
-        dialog(s, "build");
-    });
-    open(&mut rt);
-    assert!(has(&rt, "question-card:front"));
-    rt.update(|s, tx| s.toggle_answer_stack(tx));
-    settle(&mut rt);
-    let front = rt.state.overlay_target().map(|card| card.window);
-    assert_eq!(front.as_deref(), Some("build"));
-    rt.update(|s, tx| s.close_overlay(tx));
-    wake(&mut rt, |s| {
-        s.hosts[1].model.activity.remove("build");
-    });
-    open(&mut rt);
-    rt.update(|s, tx| s.toggle_answer_stack(tx));
-    assert!(rt.state.overlay.is_none(), "nothing else waits");
-}
-
-/// The tab's row shows the question of the other pane, which is the card's to answer.
-#[test]
-fn in_a_tab_with_both_the_shortcut_goes_on_from_the_card_to_the_pane_of_the_dialog() {
-    let (mut rt, _hosts) = asking((1280., 800.));
-    wake(&mut rt, |s| {
-        split(s);
-        asks(s, 0, "front", "Which way?", &[]);
-        asks(s, 1, "beside", "How far?", &["Near"]);
-        dialog(s, "build");
-    });
-    open(&mut rt);
-    rt.update(|s, tx| s.toggle_answer_stack(tx));
-    let mut shown = || {
-        wake(&mut rt, |_| {});
-        let shown = rt.state.overlay_focused_block().map(|(_, block)| block);
-        rt.update(|s, _| s.answer_stack_step(1));
-        shown.unwrap()
-    };
-    assert_eq!([shown(), shown(), shown()], ["build", "front", "build"]);
-}
-
 #[test]
 fn a_pane_shows_no_question_before_its_other_reports_are_read() {
     let (mut rt, _hosts) = asking((1280., 800.));
     wake(&mut rt, |s| s.hosts[1].model.activity_reading = true);
     open(&mut rt);
     assert!(!has(&rt, CARD));
-    rt.update(|s, tx| s.close_overlay(tx));
     wake(&mut rt, |s| {
         s.hosts[1].model.status_read.insert("build".into());
     });

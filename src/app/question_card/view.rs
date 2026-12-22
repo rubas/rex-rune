@@ -14,7 +14,7 @@ use crate::app::{
     workspace::{HostId, Workspace},
 };
 use rex_rune::{
-    connection::questions::{Choice, Refused},
+    connection::questions::{Choice, Question, Refused},
     keymap::command_key,
 };
 use rune::{
@@ -29,6 +29,8 @@ const PADDING: f32 = 20.;
 const RADIUS: f32 = 14.;
 /// Between the card and what it belongs to, and between two choices.
 const GAP: f32 = 12.;
+/// Between two choices side by side in the bar.
+const PAIR_GAP: f32 = 8.;
 /// Between the card and the window's edges.
 const MARGIN: f32 = 8.;
 /// The side of the square that, turned and half under the card, points at the row.
@@ -162,6 +164,9 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>
     let Some(card) = s.question_card.flow.card() else {
         return Vec::new();
     };
+    if s.is_answer_stack_open() {
+        return Vec::new();
+    }
     let (spot, left) = (spot(s, card, cx), left(s));
     let top = toolbar_reveal::shown_height(s);
     let room = viewport[0]
@@ -267,33 +272,14 @@ fn asker(s: &Workspace, card: &Card, beside_tab: bool) -> Option<String> {
 
 fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, height: f32) -> El {
     let flow::Asked { place, question } = &card.asked;
-    let mut words = col().gap(4.).w_full();
+    let mut words = words(question);
     if let Some(from) = from {
-        words = words.child(
-            text(from)
-                .key("question-from")
-                .font(medium(12.5).lh(18.))
-                .color(rgb(muted_on_popover()))
-                .truncate(),
-        );
-    }
-    words = words.child(
-        text(question.text.clone())
-            .key("question-text")
-            .font(strong(18.).lh(24.))
-            .color(rgb(ink()))
-            .wrap()
-            .max_lines(6),
-    );
-    if let Some(why) = &question.why {
-        words = words.child(
-            text(why.clone())
-                .key("question-why")
-                .font(ui(13.5).lh(20.))
-                .color(rgb(keycap_ink()))
-                .wrap()
-                .max_lines(8),
-        );
+        let from = text(from)
+            .key("question-from")
+            .font(medium(12.5).lh(18.))
+            .color(rgb(muted_on_popover()))
+            .truncate();
+        words = col().gap(4.).w_full().child(from).child(words);
     }
     let mut asked = col()
         .key(ASKED)
@@ -310,6 +296,14 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
         asked = asked.child(choices(s, card, width - 2. * PADDING, height).mt(16.));
     }
     let status = s.question_card.flow.status();
+    let open = action(
+        "question-terminal",
+        "Open terminal",
+        terminal_caps(),
+        |s, tx| {
+            s.open_terminal_of_question(tx);
+        },
+    );
     let mut frame = col()
         // Keyed by pane: another question's card is another card, which reports its own place.
         .key(format!("question-card:{}", place.block))
@@ -325,23 +319,108 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
         .motion(STILL)
         .transition(no_presence())
         .child(asked)
-        .child(reply(card, &status).mx(PADDING).mt(14.));
-    let host = s
-        .host_index(place.host)
-        .map_or("This server", |host| s.settings.hosts[host].label.as_str());
-    if let Some((words, tone)) = status.as_ref().map(|status| status_line(status, host)) {
-        frame = frame.child(
-            text(words)
-                .key("question-status")
-                .role("status")
-                .font(ui(12.5).lh(18.))
-                .color(rgb(tone))
-                .wrap()
-                .mx(PADDING)
-                .mt(10.),
-        );
+        .child(reply(card, &status, open).mx(PADDING).mt(14.));
+    if let Some(line) = says(s, place.host, &status) {
+        frame = frame.child(line.mx(PADDING).mt(10.));
     }
     frame.pb(PADDING)
+}
+
+/// Below the terminal in Answer Stack: what its pane asks, with the answers side by side. None
+/// while only the terminal can answer.
+pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> {
+    let card = s.question_card.flow.card()?;
+    let flow::Asked { place, question } = &card.asked;
+    let mut asked = col()
+        .key(ASKED)
+        .w_full()
+        .shrink()
+        .min_h(0.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(words(question));
+    if question.choices.iter().any(|c| c.picture.is_some()) {
+        asked = asked.child(choices(s, card, width, height).mt(16.));
+    } else if !question.choices.is_empty() {
+        asked = asked.child(pairs(s, question, width).mt(16.));
+    }
+    let status = s.question_card.flow.status();
+    let label = if s.types_in_answer_stack() {
+        "Back to the question"
+    } else {
+        "Type in terminal"
+    };
+    let switch = action("question-terminal", label, terminal_caps(), |s, tx| {
+        s.switch_answer_stack_typing(tx);
+    });
+    let bar = col()
+        .key(format!("question-bar:{}", place.block))
+        .role("group")
+        .label(question.text.clone())
+        .w(width)
+        .max_h(height.max(1.))
+        .motion(STILL)
+        .transition(no_presence())
+        .child(asked)
+        .child(reply(card, &status, switch).mt(14.))
+        .children(says(s, place.host, &status).map(|line| line.mt(10.)));
+    Some(bar)
+}
+
+fn words(question: &Question) -> El {
+    let asks = text(question.text.clone())
+        .key("question-text")
+        .font(strong(18.).lh(24.))
+        .color(rgb(ink()))
+        .wrap()
+        .max_lines(6);
+    let why = question.why.as_ref().map(|why| {
+        text(why.clone())
+            .key("question-why")
+            .font(ui(13.5).lh(20.))
+            .color(rgb(keycap_ink()))
+            .wrap()
+            .max_lines(8)
+    });
+    col().gap(4.).w_full().child(asks).children(why)
+}
+
+/// What the person must know about their answer.
+fn says(s: &Workspace, host: HostId, status: &Option<Status>) -> Option<El> {
+    let host = s
+        .host_index(host)
+        .map_or("This server", |host| s.settings.hosts[host].label.as_str());
+    let (words, tone) = status_line(status.as_ref()?, host);
+    let line = text(words)
+        .key("question-status")
+        .role("status")
+        .font(ui(12.5).lh(18.))
+        .color(rgb(tone))
+        .wrap();
+    Some(line)
+}
+
+/// Two choices to a line, as wide as each other.
+fn pairs(s: &Workspace, question: &Question, width: f32) -> El {
+    // The digits are the terminal's while it has the keyboard, and count a moment after the
+    // question came.
+    let live = s.question_card.flow.answerable();
+    let counts = live && !s.types_in_answer_stack() && !s.answer_stack_is_new();
+    let half = ((width - PAIR_GAP) / 2.).max(1.);
+    let lines = question.choices.chunks(2).enumerate().map(|(line, pair)| {
+        let pair = pair.iter().enumerate();
+        row()
+            .w_full()
+            .gap(PAIR_GAP)
+            .children(pair.map(|(i, choice)| option(line * 2 + i, choice, None, live).w(half)))
+    });
+    col()
+        .key("question-choices")
+        .gap(PAIR_GAP)
+        .w_full()
+        .opacity(if counts { 1. } else { 0.5 })
+        .children(lines)
 }
 
 fn status_line(status: &Status, host: &str) -> (String, u32) {
@@ -487,7 +566,7 @@ fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: boo
             .cursor(Cursor::Pointer)
             .hover_fill(tint(0.13))
             .press_fill(tint(0.17))
-            .on_press(move |s: &mut Workspace| s.choose_answer(n));
+            .on_press(move |s: &mut Workspace, tx: &mut Tx| s.choose_answer(n, tx));
     }
     if let Some((shot, [w, h])) = shot {
         let mut frame = el()
@@ -505,7 +584,40 @@ fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: boo
     option.child(label)
 }
 
-fn reply(card: &Card, status: &Option<Status>) -> El {
+/// The label of what a press or its key does, without a box.
+pub(in crate::app) fn action(
+    key: &'static str,
+    label: &'static str,
+    caps: &str,
+    press: impl Fn(&mut Workspace, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(36.)
+        .gap(8.)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .tab_index(-1)
+        .hover_group_pointer()
+        .on_press(press)
+        .child(
+            text(label)
+                .font(medium(13.))
+                .color(rgb(keycap_ink()))
+                .group_color(rgb(ink())),
+        )
+        .child(keycap(caps, false))
+}
+
+fn terminal_caps() -> &'static str {
+    if command_key() { "⌘ ↵" } else { "Ctrl ↵" }
+}
+
+/// The reply field with `beside` at its end.
+fn reply(card: &Card, status: &Option<Status>, beside: El) -> El {
     let p = palette();
     // Always darker than the card, so the field reads as a well. A light theme's ground isn't.
     let well = if p.dark && p.ground != p.popover {
@@ -531,29 +643,15 @@ fn reply(card: &Card, status: &Option<Status>) -> El {
         .read_only(*status == Some(Status::Sending))
         .on_edit(|s: &mut Workspace| s.question_card.flow.reply_mut())
         .on_key(super::key)
+        // A click into it takes the keyboard from Answer Stack's terminal.
+        .on_focus_change(|s: &mut Workspace, focused, _: &mut Tx| {
+            if focused {
+                s.type_in_answer_stack(false);
+            }
+        })
         .width(None)
         .build(&kit)
         .key(FIELD);
-    let caps = if command_key() { "⌘ ↵" } else { "Ctrl ↵" };
-    let open = row()
-        .key("question-terminal")
-        .role("button")
-        .label("Open terminal")
-        .h(36.)
-        .gap(8.)
-        .center_y()
-        .cursor(Cursor::Pointer)
-        .preserve_focus_on_press(true)
-        .tab_index(-1)
-        .hover_group_pointer()
-        .on_press(|s: &mut Workspace, tx: &mut Tx| s.open_terminal_of_question(tx))
-        .child(
-            text("Open terminal")
-                .font(medium(13.))
-                .color(rgb(keycap_ink()))
-                .group_color(rgb(ink())),
-        )
-        .child(keycap(caps, false));
     row()
         .key("question-reply-row")
         .gap(16.)
@@ -569,5 +667,5 @@ fn reply(card: &Card, status: &Option<Status>) -> El {
                 .fill(rgb(well))
                 .child(field.w_full()),
         )
-        .child(open)
+        .child(beside)
 }

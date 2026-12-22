@@ -16,7 +16,7 @@ pub(super) fn overlay_matches_char(ev: &KeyEvent, tx: &Tx, wanted: char) -> bool
     }
 }
 
-pub(super) fn overlay_key(
+pub(in crate::app) fn overlay_key(
     s: &mut Workspace,
     ev: &KeyEvent,
     tx: &mut Tx,
@@ -64,9 +64,18 @@ pub(super) fn overlay_key(
             ..Default::default()
         }
     };
-    if ev.key == Key::Enter && mods == promote_mods {
+    let open_tab = Modifiers {
+        shift: true,
+        ..promote_mods
+    };
+    let answering = s.is_answer_stack_open();
+    if ev.key == Key::Enter && mods == if answering { open_tab } else { promote_mods } {
         s.bindings.consumed.insert(identity, true);
         s.promote_overlay(tx);
+        return true;
+    }
+    if ev.key == Key::Enter && mods == promote_mods && s.switch_answer_stack_typing(tx) {
+        s.bindings.consumed.insert(identity, true);
         return true;
     }
     dispatch_over(s, ev, tx, true, true)

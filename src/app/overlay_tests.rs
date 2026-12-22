@@ -733,7 +733,7 @@ fn answer_stack_shows_and_types_into_the_pane_that_waits() {
     let waiting = || vec!["block:wait1".to_owned()];
     assert_eq!(typed_and_claimed(&term_rx, &rx), (waiting(), waiting()));
 
-    rt.update(|s, _| s.answer_stack_step(1));
+    rt.update(|s, tx| s.answer_stack_step(1, tx));
     settle(&mut rt);
     press(&mut rt, Key::Text("y".into()), Mods::default());
     let next = || vec!["block:wait2".to_owned()];
@@ -849,7 +849,7 @@ fn ctrl_enter_promotes_answer_stack_target_and_dismisses() {
     rt.update(|s, tx| s.open_answer_stack(tx));
     settle(&mut rt);
     // Step to card 2 on host 1.
-    rt.update(|s, _| s.answer_stack_step(1));
+    rt.update(|s, tx| s.answer_stack_step(1, tx));
     settle(&mut rt);
     let _ = drain_hosts(&rx);
     let _ = sent_keys(&term_rx);
@@ -999,7 +999,7 @@ fn workspace_slots_stay_untouched_on_open_and_ctrl_enter_promotes_into_focused_s
     assert_eq!(rt.state.slots.focused, focused_slot);
 
     // Promote card 2 (host 1, s1, wait2) into focused workspace slot.
-    rt.update(|s, _| s.answer_stack_step(1));
+    rt.update(|s, tx| s.answer_stack_step(1, tx));
     settle(&mut rt);
     rt.key(KeyEvent {
         key: Key::Enter,
@@ -1135,7 +1135,7 @@ fn copy_and_paste_work_inside_live_overlay_terminal_on_non_active_host() {
     // Open Answer Stack and move to card 2 on host 1 (non-active host!).
     rt.update(|s, tx| s.open_answer_stack(tx));
     settle(&mut rt);
-    rt.update(|s, _| s.answer_stack_step(1));
+    rt.update(|s, tx| s.answer_stack_step(1, tx));
     settle(&mut rt);
     let _ = drain_hosts(&rx);
     let _ = term_rx.try_iter().count();

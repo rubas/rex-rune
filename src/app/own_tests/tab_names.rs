@@ -126,7 +126,7 @@ fn answer_stack_names_the_agent_whose_pane_it_shows() {
     let other = "third-label";
     let cards = |rt: &mut Runtime<Workspace>| {
         let mut cards = [0, 1].map(|_| {
-            rt.update(|s, _| s.answer_stack_step(1));
+            rt.update(|s, tx| s.answer_stack_step(1, tx));
             rt.frame(1. / 60.);
             let shown = rt.elements();
             ["answer-stack-card", "overlay-peek-1"].map(|key| {
@@ -181,7 +181,10 @@ fn asked(
     ws.settings.interface.sidebar_activity = activity;
     ws.sidebar.set_open(true);
     let mut rt = polled_runtime_at(ws, (1440., 1040.));
-    rt.update(|s, tx| s.open_answer_stack(tx));
+    rt.update(|s, tx| {
+        let host = s.hosts[1].id;
+        s.open_question_in(host, RIGHT, tx);
+    });
     for _ in 0..9 {
         rt.frame(1. / 60.);
     }
