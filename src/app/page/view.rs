@@ -96,14 +96,17 @@ fn surface(open: &Open) -> El {
             true
         });
     if open.picks {
-        let pick = |s: &mut Workspace, tx: &mut Tx| {
+        let surface = surface.cursor(Cursor::Crosshair);
+        return surface.on_drag(|s: &mut Workspace, d, tx: &mut Tx| {
+            if d.phase != Phase::Up || d.cancelled() {
+                return tx.live_only();
+            }
             // What he types next is for the comment, not for the reply.
             tx.blur();
             if let Some(open) = &mut s.page.open {
-                open.pick();
+                open.pick(Some([d.x, d.y]));
             }
-        };
-        return surface.cursor(Cursor::Crosshair).on_press(pick);
+        });
     }
     surface
         .cursor(open.cursor)

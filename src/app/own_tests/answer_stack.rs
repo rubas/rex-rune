@@ -2,7 +2,7 @@
 //! and what is pressed for one never reaches the next. The round itself is
 //! `overlay/round_tests.rs`.
 use super::question_card_tests::{
-    answers, asking, asks, one_asks, record, settle, split, wake, write,
+    answers, asking, asks, one_asks, record, report, settle, split, wake, write,
 };
 use super::*;
 use rex_rune::connection::{
@@ -10,7 +10,7 @@ use rex_rune::connection::{
     activity::{BlockedKind, ProgramState, StatusRecord},
     questions::{Refused, Request, Sent},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const GRID: &str = "overlay-grid:";
 
@@ -88,6 +88,21 @@ fn digit(rt: &mut Runtime<Workspace>, n: u8) {
     press(rt, Key::Text(n.to_string()));
 }
 
+/// Presses a key before the pane in front takes any, on a machine of any speed. The pane came
+/// after `since` and takes none for at least `guard` milliseconds.
+fn too_early(
+    rt: &mut Runtime<Workspace>,
+    since: Instant,
+    guard: u64,
+    press: impl FnOnce(&mut Runtime<Workspace>),
+) {
+    let ready = *rt.state.answer_stack_ready();
+    assert!(ready >= since + Duration::from_millis(guard));
+    *rt.state.answer_stack_ready() = ready + Duration::from_secs(600);
+    press(rt);
+    *rt.state.answer_stack_ready() = ready;
+}
+
 /// The pane whose terminal shows, and where the round is.
 fn shown(rt: &Runtime<Workspace>) -> Option<(String, String)> {
     let (_, block) = rt.state.overlay_focused_block()?;
@@ -113,13 +128,14 @@ fn one_shortcut_answers_every_pane_that_waits_and_ends_where_he_was() {
         "no card beside it"
     );
     look(&mut rt);
+    let now = Instant::now();
     digit(&mut rt, 2);
     // The next one shows although nothing has come back yet.
     let second = shown(&rt).unwrap();
     assert_ne!(second.0, first.0);
     assert_eq!(second.1, "2 of 2");
     // The second press of a double tap comes too early to be meant for it.
-    digit(&mut rt, 2);
+    too_early(&mut rt, now, 300, |rt| digit(rt, 2));
     let sent: Vec<_> = hosts.iter().map(answers).collect();
     assert_eq!(sent.iter().flatten().count(), 1);
     look(&mut rt);
@@ -196,6 +212,7 @@ fn a_dialog_gets_the_keys_at_its_own_size_and_none_that_came_too_early() {
         });
         keys.filter(|k| k["action"] == "press").count()
     };
+    let now = Instant::now();
     shortcut(&mut rt);
     while shown(&rt).unwrap().0 != "beside" {
         press(&mut rt, Key::Tab);
@@ -206,7 +223,7 @@ fn a_dialog_gets_the_keys_at_its_own_size_and_none_that_came_too_early() {
         None,
         "nothing behind the overlay has the keyboard"
     );
-    digit(&mut rt, 1);
+    too_early(&mut rt, now, 300, |rt| digit(rt, 1));
     assert_eq!(typed(), 0, "it was meant for the one before");
     look(&mut rt);
     press(&mut rt, Key::Escape);
@@ -217,15 +234,21 @@ fn a_dialog_gets_the_keys_at_its_own_size_and_none_that_came_too_early() {
     };
     assert!(!hosts.iter().any(claims), "typing takes no size either");
     // The program goes on by itself: a key he presses just then is not the next one's.
-    wake(&mut rt, |s| {
+    let now = std::cell::Cell::new(Instant::now());
+    report(&mut rt, |s| {
         let records = [(String::new(), record(ProgramState::Working))].into();
         s.hosts[1].model.activity.insert("beside".into(), records);
     });
-    std::thread::sleep(Duration::from_millis(300));
-    settle(&mut rt);
-    assert_ne!(shown(&rt).unwrap().0, "beside");
+    until(&mut rt, "the next pane", |rt| {
+        let left = shown(rt).unwrap().0 != "beside";
+        if !left {
+            now.set(Instant::now());
+        }
+        left
+    });
+    // The question's own guard is over by then, and only the longer one of the round is left.
     std::thread::sleep(Duration::from_millis(400));
-    digit(&mut rt, 1);
+    too_early(&mut rt, now.get(), 700, |rt| digit(rt, 1));
     assert!(hosts.iter().flat_map(answers).next().is_none());
 }
 
@@ -301,19 +324,26 @@ fn a_paste_reaches_the_terminal_only_while_that_takes_his_keys() {
     });
     shortcut(&mut rt);
     look(&mut rt);
-    for block in ["build", "beside"] {
-        assert_eq!(shown(&rt).unwrap().0, block);
-        chord(&mut rt, Key::Command('v'), true);
-        let early = typed(&terminal);
-        assert!(early.is_empty(), "{block} got {early:?}");
+    let paste = |rt: &mut Runtime<Workspace>| chord(rt, Key::Command('v'), true);
+    let pasted = |rt: &Runtime<Workspace>| {
         let mut texts = rt.elements().into_iter().filter_map(|e| e.text);
-        assert_eq!(texts.any(|text| text == "yes"), block == "build");
-        press(&mut rt, Key::Tab);
-    }
+        texts.any(|text| text == "yes")
+    };
+    assert_eq!(shown(&rt).unwrap().0, "build");
+    paste(&mut rt);
+    assert!(pasted(&rt), "the reply gets it");
+    let now = Instant::now();
     press(&mut rt, Key::Tab);
     assert_eq!(shown(&rt).unwrap().0, "beside");
+    too_early(&mut rt, now, 300, |rt| {
+        paste(rt);
+        press(rt, Key::Tab);
+    });
+    assert_eq!(shown(&rt).unwrap().0, "beside");
+    assert!(!pasted(&rt));
+    assert_eq!(typed(&terminal), [""; 0]);
     look(&mut rt);
-    chord(&mut rt, Key::Command('v'), true);
+    paste(&mut rt);
     assert_eq!(typed(&terminal), ["beside"]);
 }
 
@@ -456,9 +486,9 @@ fn send(picture: &rex_rune::connection::questions::Picture) {
 }
 
 fn until(rt: &mut Runtime<Workspace>, what: &str, is: impl Fn(&Runtime<Workspace>) -> bool) {
-    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(20);
     while !is(rt) {
-        assert!(std::time::Instant::now() < end, "{what}");
+        assert!(Instant::now() < end, "{what}");
         std::thread::sleep(Duration::from_millis(5));
         rt.frame(1. / 60.);
     }

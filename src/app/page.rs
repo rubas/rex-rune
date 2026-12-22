@@ -115,9 +115,10 @@ impl Open {
         self.typing || self.unsure.is_some_and(|at| at.elapsed() < SAYS)
     }
 
-    fn pick(&mut self) {
+    /// Begins a comment on what is there, or else under the pointer.
+    fn pick(&mut self, at: Option<[f32; 2]>) {
         (self.picks, self.unsure) = (false, Some(Instant::now()));
-        self.page.pick();
+        self.page.pick(at);
     }
 
     fn mouse(&mut self, kind: &str, at: [f32; 2], mods: Mods, clicks: u32) {
@@ -466,6 +467,8 @@ impl Workspace {
                 self.show_comment();
                 tx.focus(COMMENT, false);
             }
+            // The page doesn't know the pointer until it moves there. The next click says where.
+            Told::Picked(None) if front => open.picks = true,
             Told::Link(_) | Told::Copied(_) | Told::Picked(_) => {}
         }
     }
@@ -862,7 +865,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
             });
         }
-        Key::Text(text) if comments && matches!(text.as_str(), "c" | "C") => open.pick(),
+        Key::Text(text) if comments && matches!(text.as_str(), "c" | "C") => open.pick(None),
         _ => page.key(ev, repeat),
     }
     true

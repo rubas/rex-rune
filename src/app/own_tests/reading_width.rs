@@ -50,6 +50,12 @@ fn pane(size: (f32, f32), output: &[u8]) -> (Runtime<Workspace>, flume::Receiver
     framed_terminal(&mut ws, "block:a", &sender, output);
     let key = ws.term_key("block:a");
     ws.terminals[&key].connection.model.lock().unwrap().owner = true;
+    {
+        // The same cell on every machine: without its font, another and often wider one stands in.
+        use crate::app::fonts::TEST_FAMILIES;
+        let _fonts = rune::text::with_fonts(rune_theme_opencode::FONTS, TEST_FAMILIES);
+        ws.settings.font_size *= 8. / ws.metrics().cell.0;
+    }
     let mut rt = runtime_at(ws, size);
     settle(&mut rt);
     host.drain();
