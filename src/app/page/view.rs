@@ -73,6 +73,8 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .center()
             .transition(no_presence())
+            .instant_entrances()
+            .instant_changes()
             .child(scrim)
             .child(frame),
     )

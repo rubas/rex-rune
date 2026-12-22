@@ -46,6 +46,14 @@ impl Frame {
         }
     }
 
+    /// How far below the top and left of the right edge of the window a notice stands in front
+    /// of the frame: below its header and on its grid.
+    pub fn corner(&self, [width, height]: [f32; 2]) -> [f32; 2] {
+        let above = (height - self.size[1]) / 2.;
+        let beside = (width - self.size[0]) / 2.;
+        [above + self.header + 12., beside + self.side()]
+    }
+
     /// Beside the grid.
     pub fn side(&self) -> f32 {
         (self.size[0] - self.grid) / 2.

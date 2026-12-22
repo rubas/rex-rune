@@ -880,12 +880,38 @@ most pressing activity word. See [view ordering](parity-2026-11/M3.2-activity-by
 [background coverage](parity-2026-11/M3.2-status-sweep.md) and
 [session words](parity-2026-11/M3.2-session-words.md).
 
+### Answer Stack
+
+Press Ctrl Shift J (Shift Cmd J on macOS) or the chip to answer everything under Needs you,
+on every connected host. Answer Stack shows one waiting pane at a time over the window, with
+its live terminal or its [page](#pages) and, if it asks a question, the question and its
+choices. An answer or a skip shows the next one. A skipped pane keeps its number and comes
+back after the last. When nothing waits anymore, you are back where you were.
+
+| Key | What it does |
+| --- | --- |
+| 1 to 4 | Send that choice |
+| Any letter | Start a reply. Enter sends it and Shift Enter adds a line |
+| Tab / Shift Tab | Skip to the next pane / go back to the one before |
+| Ctrl Enter (Cmd Enter on macOS) | Type in the terminal, and go back to the question |
+| Ctrl R (Cmd R on macOS) | Switch between the page and the terminal |
+| Ctrl Shift Enter (Shift Cmd Enter on macOS) | Open the pane's tab |
+| Esc | Close Answer Stack and keep what you typed |
+
+A program that waits on something else, such as a permission dialog, shows its terminal alone
+and gets every key, also Tab and Esc. There Ctrl Shift J skips, Ctrl Shift K goes back and
+Shift Esc closes.
+
+A pane takes no key in its first 0.3 seconds, so a key meant for one never answers the next.
+Answer Stack shows a pane at the size its own tab gave it. It draws a very wide one in smaller
+type and never resizes the program.
+
 ### Questions
 
-When a program asks a question, press Ctrl Shift J (Shift Cmd J on macOS), the chip
-or the row that says so. That is the tab's row, the pane's in Activity, or the session's
-while the toolbar has the tabs. A card opens beside the row, or under the chip while the
-sidebar is closed. The terminal stays where it is. A question never opens the card by itself.
+When a program asks a question, the tab's row under Needs you shows it. So does the pane's row
+in Activity, and the session's row while the toolbar has the tabs. Press the row and a card
+opens beside it, or under the chip while the sidebar is closed. The terminal stays where it
+is. A question never opens the card by itself.
 
 | Key | What it does |
 | --- | --- |
@@ -896,11 +922,10 @@ sidebar is closed. The terminal stays where it is. A question never opens the ca
 | Ctrl Enter (Cmd Enter on macOS) | Open the terminal |
 | Esc | Close the card and keep what you typed |
 
-After an answer the next question opens. A program that waits on something else, such
-as a permission dialog, opens in Answer Stack with its live terminal.
+After an answer the next question opens.
 
 Right before it sends an answer, Rex Rune checks that the pane still asks the same question. If the connection
-drops on the way, the card says that the answer may not have arrived. Rex Rune never
+drops on the way, a notice says that the answer may not have arrived. Rex Rune never
 sends it again by itself, so check the terminal. It says the same when the program still
 asks ten seconds after your answer. A program that is working can take longer, so the card
 waits until it stops.
@@ -927,7 +952,7 @@ printf '\033]7501;state=blocked:kind=question:id=deploy:msg=%s\033\\' "$(b64 'De
 
 Pictures can be PNG, JPEG or WebP files of up to 8 MiB on the program's host. A choice
 whose picture can't be read shows its label alone, and so does every choice on Windows. All text shows as plain text. A pane
-with a second blocked record opens in Answer Stack, because its dialog could take the
+with a second blocked record shows only its terminal, because its dialog could take the
 typed answer.
 
 ### Pages
