@@ -976,10 +976,16 @@ Your comments go out behind your answer in the same message, also when you answe
 card. Until then Rex Rune keeps them in `workspace.json`, so a restart loses none. It drops
 them when the question is gone.
 
+delegate: thread c156843e-08d0-48a5-a595-b0f096190f63
+delegate: took 3m04s
 Rex Rune reads the page from the program's host through Rex, so nothing is uploaded. The
-page can load files of up to 8 MiB from its own folder and the folders in it, except hidden
-ones. Everything else is refused, the internet included. A link to a website opens in your
-browser.
+page can load images, styles, fonts, scripts and pages in a frame from its own folder and
+the folders in it, except hidden ones. Each file can be up to 8 MiB. Everything else is
+refused, the internet included. Scripts can't fetch files, not even from the page's own
+folder. So data has to be in the page itself or in a script file it loads. A page in a frame
+can't read the outer page, be read by it or store anything. A link to a website opens in
+your browser only when you click it, one link per click. Pages don't open on Windows yet.
+The question still shows there without its page.
 
 Rex Rune draws the page with Chrome, Chromium, Edge or Brave, so one of them has to be
 installed where Rex Rune runs. With `chrome-headless-shell` in your `PATH` it takes that one,
