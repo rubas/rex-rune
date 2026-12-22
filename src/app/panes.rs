@@ -1274,40 +1274,8 @@ fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
             "Retry connection",
             Intent::Retry,
         )
-    } else if s.by_state() && s.hosts.iter().any(|h| super::projects::available(&h.model)) {
-        let (title, detail) = if s.terminals_by_state(std::time::Instant::now()).is_empty() {
-            ("No open agents", "Choose a project to start a task.")
-        } else {
-            (
-                "Choose an agent",
-                "Select an agent in the sidebar or open a project.",
-            )
-        };
-        (
-            title,
-            detail.to_owned(),
-            "Open project",
-            Intent::ClientAction(super::projects::ACTION, serde_json::Value::Null),
-        )
     } else if s.by_state() {
-        // The list by state never shows a session, so neither does this: with terminals on
-        // some machine it asks for one, and with none it offers one here. An empty session
-        // stays on its host as it is.
-        let (title, detail) = if s.terminals_by_state(std::time::Instant::now()).is_empty() {
-            (
-                "No terminals open",
-                format!("Start one on {}.", s.settings.hosts[s.active].label),
-            )
-        } else {
-            (
-                "Choose a terminal",
-                match s.shortcut_detail("session.switch", &serde_json::Value::Null) {
-                    keys if keys.is_empty() => "Select a terminal in the sidebar.".into(),
-                    keys => format!("Select a terminal in the sidebar or press {keys}."),
-                },
-            )
-        };
-        (title, detail, "New terminal", Intent::NewSession)
+        super::terminal_list::nothing_selected(s)
     } else if model.selected.is_some() {
         (
             "This session has no tabs",
@@ -1323,11 +1291,16 @@ fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
             Intent::NewSession,
         )
     } else {
+        let (title, what) = if s.by_state() {
+            ("Choose a terminal", "a terminal")
+        } else {
+            ("Choose a session", "a session")
+        };
         (
-            "Choose a session",
+            title,
             match s.shortcut_detail("session.switch", &serde_json::Value::Null) {
-                keys if keys.is_empty() => "Select a session in the sidebar.".into(),
-                keys => format!("Select a session in the sidebar or press {keys}."),
+                keys if keys.is_empty() => format!("Select {what} in the sidebar."),
+                keys => format!("Select {what} in the sidebar or press {keys}."),
             },
             "New session",
             Intent::NewSession,
@@ -1553,11 +1526,10 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
     if s.slots.is_empty_canvas() {
         return area.child(workspace_empty(s));
     }
-    let mut area = if s.slots.is_auto_grid() && !s.slots.is_empty_canvas() {
-        area.fill(border_subtle())
-    } else {
-        area
-    };
+    let mut area = area;
+    if s.slots.is_auto_grid() {
+        area = area.fill(border_subtle());
+    }
     for (id, rect) in s.slot_rects() {
         let Some(cx) = s.slot_ctx(Some(id)) else {
             continue;
@@ -1651,20 +1623,7 @@ pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
                     .clip_rounded(0.)
                     .children(front)
             }));
-        let card = if matches!(s.rearrange.cue, Some(drag::Cue::SwapSlot(target)) if target == id) {
-            card.child(
-                el().key(format!("slot-drop-target:{}", id.0))
-                    .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                    .radius(radius)
-                    .continuous_corners()
-                    .border(2., rgb(accent()))
-                    .fill(rgb(accent()).alpha(0.10))
-                    .inert()
-                    .motion(STILL),
-            )
-        } else {
-            card
-        };
+        let card = card.children(drag::swap_target(s, id, radius));
         let card = if cx.focused {
             pane_focus::watch(s, card)
         } else {
@@ -1844,12 +1803,11 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
     let strip = merged.and_then(|block| strip_in(s, cx, block, 260., m));
     let (tabs, tab_minimum) = super::tab_rail::slot_tabs(s, cx, id);
     let reconnecting = !cx.model.connected && width >= 202.;
-    let merged_buttons = if s.slot_can_zoom(Some(id)) { 4 } else { 3 };
     let extra = if reconnecting {
         rune::text::measure("Reconnecting", &[], medium(11.5), None).0 + 3.
     } else if merged.is_some() {
-        // Pane actions and the divider precede the slot controls.
-        pane_header::action_width(merged_buttons)
+        // Three pane actions, or four with Zoom slot, and the divider precede the slot controls.
+        pane_header::action_width(3 + usize::from(s.slot_can_zoom(Some(id))))
             + 13.
             + pane_header::extras(
                 word.as_ref().map(|(word, _)| word.as_ref()),
@@ -2053,18 +2011,7 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
                 .color(rgb(p.warning_on_chip))
         }))
         .child(actions);
-    let slot_item = drag::Item::Slot(id);
-    let header = if s.rearrange.dimmed(&slot_item) {
-        header.opacity(drag::DIM)
-    } else {
-        header
-    };
-    let header = s.rearrange.measure_header(header, id);
-    if s.slots.in_workspace() && s.slot_rects().len() > 1 {
-        drag::attach(header, slot_item)
-    } else {
-        header
-    }
+    drag::swap_handle(s, s.rearrange.measure_header(header, id), cx.host_id, id)
 }
 
 /// Only the bottom corners shared with the slot's outer frame are rounded.

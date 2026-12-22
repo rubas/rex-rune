@@ -658,8 +658,8 @@ mod tests {
             collapsed: false,
             shell: None,
             session_directory: None,
-            shared: None,
             icon: None,
+            shared: None,
         }
     }
 

@@ -82,7 +82,7 @@ machine it says No terminals open, with one action, New terminal, on the machine
   as Ctrl Tab does, so a repeat while it settles goes on from where the last one is going,
   and once the terminal is on screen its waiting pane takes the focus, as a matching line in
   Find a terminal does. It types nothing.
-- **The 2 s hold** is `TabTime::stopped`: `track_activity_times_at` records when a tab's
+- **The 2 s hold** is `Run::stopped` in `app/by_state/terminals.rs`: `track_activity_times_at` records when a tab's
   programs stop running and clears it when they run again, pause, ask or fail, which show at
   once. `Section::of` checks trouble and
   questions before the hold, so a run that stops to ask moves to Needs you at once.
@@ -127,7 +127,7 @@ Background in Find a terminal to see them together.
   comes (`HostCommand::TransferToLabelledSession`), and when there is none it makes one with
   `session.create` and only the label, so two moves queued before the first one's session is
   listed share it. In Background the row says Move back instead, which moves the tab to the
-  session last selected on its host (`Workspace::last_sessions`, kept per window), else to the
+  session last selected on its host (`List::last_sessions`, kept per window), else to the
   host's first other session. Both actions need API 22 and By state.
   Moving the terminal on screen, to Background or back,
   first sends the screen to the row below it, else the row above, as its close would

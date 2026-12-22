@@ -25,15 +25,13 @@ use rex_rune::{
         HostCommand, UNDO_CLOSE_DISCONNECTED, UNDO_CLOSE_MIN_API_REVISION, UNDO_CLOSE_REQUIRES_API,
     },
     fuzzy, layers,
-    settings::{
-        PaneDensity, TabPosition,
-        interface::{SidebarMode, UndoClose},
-        workspaces::MAX_WORKSPACES,
-    },
+    settings::{PaneDensity, TabPosition, interface::UndoClose, workspaces::MAX_WORKSPACES},
 };
 use rune::Tx;
 use serde_json::{Value, json};
 use std::{borrow::Cow, cmp::Reverse, ops::Range};
+
+mod ours;
 
 pub const CLOSE_SESSION: &str = "session.close";
 pub const NEXT_SESSION: &str = "session.next";
@@ -48,10 +46,6 @@ pub const REPORT_ISSUE: &str = "client.issue.report";
 /// the list itself.
 #[cfg(test)]
 pub const NOT_LISTED: [(&str, &str); 34] = [
-    (
-        super::voice_note::ACTION,
-        "microphone capture requires a local shortcut in the target terminal",
-    ),
     (
         "pane.prompt_previous",
         "compatibility alias of an existing Commands row",
@@ -151,10 +145,6 @@ pub const NOT_LISTED: [(&str, &str); 34] = [
     ),
     ("client.tab.goto", "needs a tab number; a search lists tabs"),
     (
-        "client.terminal.goto",
-        "needs a terminal number; a search lists terminals",
-    ),
-    (
         super::pinned_tabs::GOTO,
         "needs a pin number; Commands lists existing pins",
     ),
@@ -162,13 +152,21 @@ pub const NOT_LISTED: [(&str, &str); 34] = [
         super::slots::workspaces::GOTO,
         "needs a workspace number; Commands lists saved workspaces",
     ),
-    ("pane.scroll", "needs a line count"),
-    ("pane.send_key", "needs a key"),
-    ("pane.actions", "opens the pane menu, whose rows are here"),
+    (
+        super::voice_note::ACTION,
+        "microphone capture requires a local shortcut in the target terminal",
+    ),
+    (
+        "client.terminal.goto",
+        "needs a terminal number; a search lists terminals",
+    ),
     (
         super::overlay::ANSWER_STACK_JUMP,
         "needs a card number; Answer Stack shows 1–3",
     ),
+    ("pane.scroll", "needs a line count"),
+    ("pane.send_key", "needs a key"),
+    ("pane.actions", "opens the pane menu, whose rows are here"),
 ];
 
 /// The section of a group's destructive rows, after every other.
@@ -213,7 +211,6 @@ impl Group {
 /// itself, or an action of the host's server.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Run {
-    /// List tabs under their sessions in the sidebar, or in the toolbar.
     TabPosition(TabPosition),
     PaneDensity(PaneDensity),
     CloseApp,
@@ -765,43 +762,9 @@ impl Workspace {
                 "Previous tab across hosts",
                 actions::PREVIOUS_GLOBAL,
             ),
-            Command::action(
-                "tab.next_waiting",
-                G,
-                "Next waiting agent",
-                actions::NEXT_WAITING,
-            )
-            .keywords("needs you question approval permission blocked jump"),
-            Command::action(
-                "answer_stack.toggle",
-                G,
-                "Answer stack",
-                super::overlay::ANSWER_STACK_TOGGLE,
-            )
-            .keywords("needs you waiting overlay modal"),
-            Command::action(
-                "answer_stack.next",
-                G,
-                "Next waiting card",
-                super::overlay::ANSWER_STACK_NEXT,
-            )
-            .enabled(self.is_answer_stack_open())
-            .keywords("skip answer stack"),
-            Command::action(
-                "answer_stack.prev",
-                G,
-                "Previous waiting card",
-                super::overlay::ANSWER_STACK_PREV,
-            )
-            .enabled(self.is_answer_stack_open())
-            .keywords("answer stack"),
-            Command::action(
-                "quick_preview.toggle",
-                G,
-                "Quick preview",
-                super::overlay::QUICK_PREVIEW_TOGGLE,
-            )
-            .keywords("peek modal overlay terminal"),
+        ]);
+        rows.extend(self.agent_commands());
+        rows.extend([
             {
                 let blocked = self.focus_history_blocked();
                 let row = Command::new(
@@ -832,58 +795,7 @@ impl Workspace {
             )
             .blocked_by(self.tab_transfer(1).err()),
         ]);
-        if id.is_some() {
-            let label = if id
-                .as_deref()
-                .is_some_and(|w| self.tab_highlighted(self.active, w))
-            {
-                "Unhighlight tab"
-            } else {
-                "Highlight tab"
-            };
-            rows.push(
-                Command::action("tab.highlight", G, label, actions::HIGHLIGHT_TAB)
-                    .keywords("mark stand out")
-                    .blocked_by(
-                        (!self.lists_by_state()).then_some(super::tabs::HIGHLIGHT_ELSEWHERE),
-                    ),
-            );
-        }
-        if let Some(target) = self.active_tab() {
-            if self.by_state() {
-                rows.push(Command::row(
-                    "tab.background",
-                    G,
-                    self.background_action(&target),
-                ));
-            }
-            if self.multi_server_enabled() {
-                use super::tabs::TabAction;
-                rows.push(Command::new(
-                    "tab.pin",
-                    G,
-                    self.pin_label(&target),
-                    Intent::Window(target.clone(), TabAction::Pin),
-                ));
-                if let Some(visit) = self.current_visit() {
-                    rows.push(
-                        Command::new(
-                            "tab.workspace",
-                            G,
-                            "Add tab to workspace…",
-                            Intent::AddToWorkspaceMenu(visit),
-                        )
-                        .enabled(in_session),
-                    );
-                }
-            }
-            let (label, action, reason) = self.snooze_option(&target);
-            rows.push(
-                Command::new("tab.snooze", G, label, Intent::Window(target, action))
-                    .keywords("snooze unsnooze later wake restore ready")
-                    .blocked_by(reason),
-            );
-        }
+        rows.extend(self.own_tab_commands(in_session));
         if let Some(entries) = self.tab_commands() {
             rows.extend(
                 [
@@ -1354,17 +1266,7 @@ impl Workspace {
                 "client.sidebar.toggle",
             )
             .keywords("toggle sessions"),
-            Command::action(
-                "view.sidebar_mode",
-                G,
-                if !self.by_state() && self.settings.interface.sidebar_mode == SidebarMode::Focus {
-                    "Use minimal sidebar"
-                } else {
-                    "Use focus sidebar"
-                },
-                super::actions::SIDEBAR_MODE,
-            )
-            .keywords("focus minimal rail mode sessions"),
+            self.sidebar_mode_command(),
             Command::action(
                 "view.sidebar_activity",
                 G,
@@ -1379,12 +1281,12 @@ impl Workspace {
             Command::new(
                 "view.tab_position",
                 G,
-                if position == TabPosition::Top {
-                    "Show tabs in sidebar"
-                } else if self.settings.interface.keep_tabs_in_toolbar {
+                if position != TabPosition::Top && self.settings.interface.keep_tabs_in_toolbar {
                     "Show tabs in toolbar only"
-                } else {
+                } else if position != TabPosition::Top {
                     "Show tabs in toolbar"
+                } else {
+                    "Show tabs in sidebar"
                 },
                 Intent::Command(Run::TabPosition(if position == TabPosition::Top {
                     TabPosition::Sidebar
@@ -1474,46 +1376,8 @@ impl Workspace {
                     super::slots::CLOSE_SPLIT,
                 )
                 .enabled(self.slots.in_workspace() && !self.slots.is_empty_canvas()),
-                Command::action(
-                    "view.workspace.tuck",
-                    G,
-                    "Tuck active slot",
-                    super::slots::TUCK,
-                )
-                .enabled(self.slots.in_workspace() && !self.slots.is_empty_canvas())
-                .keywords("hide ready collapse"),
             ]);
-            for dir in ["left", "right", "up", "down"] {
-                rows.push(
-                    Command::new(
-                        format!("view.workspace.swap.{dir}"),
-                        G,
-                        format!("Swap slot {dir}"),
-                        Intent::ClientAction(
-                            super::slots::SWAP_DIRECTION,
-                            serde_json::json!({"direction": dir}),
-                        ),
-                    )
-                    .enabled(self.slots.in_workspace() && self.slot_rects().len() > 1),
-                );
-            }
-            for cap in rex_rune::slots::AutoGridCap::ALL {
-                let n = cap.as_u8();
-                rows.push(
-                    Command::new(
-                        format!("view.workspace.grid_cap.{n}"),
-                        G,
-                        format!("Auto-grid: {n} {}", if n == 1 { "slot" } else { "slots" }),
-                        Intent::ClientAction(super::slots::GRID_CAP, serde_json::json!({"cap": n})),
-                    )
-                    .detail(if self.slots.auto_grid_cap() == Some(cap) {
-                        "Current"
-                    } else {
-                        ""
-                    })
-                    .keywords("auto grid layout"),
-                );
-            }
+            rows.extend(self.grid_commands());
             use super::slots::workspaces as ws;
             let open = self.slots.in_workspace();
             rows.extend([

@@ -5,7 +5,7 @@ use super::{
     navigation::Visit,
     notify::NoteTarget,
     panel::{Entry, Intent, PanelKind},
-    project_icons,
+    project_icons, projects,
     tabs::{TabAction, target_ring},
     terminal_rows::{self, Helpers, arrange},
     terminals::{Listed, Section, State, Terminal},
@@ -15,6 +15,7 @@ use super::{
 };
 use rex_rune::connection::activity::TerminalProgress;
 use rune::{Cursor, El, PointerButton, TextStyle, Tx, col, el, row, text};
+use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     time::Instant,
@@ -30,6 +31,104 @@ const MARK_GAP: f32 = 5.;
 const TITLE_INSET: f32 = MARK + MARK_GAP;
 const HELPER_INSET: f32 = TITLE_INSET + 20.;
 pub(super) const INSET: f32 = 5.;
+
+/// What the window keeps for the list.
+pub struct List {
+    /// The session last in front on each host that isn't its background session, by endpoint:
+    /// where Move back takes a background tab.
+    pub last_sessions: HashMap<String, String>,
+    /// When the next terminal that stopped running leaves the list's Running section.
+    pub running_hold_ends: Option<Instant>,
+    /// Both sidebars share the person's choice to show or fold Snoozed.
+    pub snoozed_open: bool,
+    /// The person's terminal while the sidebar lists terminals by state.
+    pub screen_terminal: Option<ScreenTerminal>,
+    /// The shortcut modifier temporarily replaces machine icons with jump keys.
+    pub show_terminal_keys: bool,
+    /// The row under the pointer can swap its machine icon for a tab action.
+    pub hovered_terminal: Option<(HostId, String)>,
+    /// The agents whose helpers the person listed under them in the list by state.
+    pub helpers_open: HashSet<(HostId, String)>,
+    /// Tabs this client moved to another session, with the session they left, until another
+    /// session's layout lists them: the source's layout arrives before the destination's, and a
+    /// mark must not take that gap for a close.
+    pub moving_tabs: HashMap<(HostId, String), String>,
+}
+
+impl Default for List {
+    fn default() -> Self {
+        Self {
+            last_sessions: HashMap::new(),
+            running_hold_ends: None,
+            snoozed_open: true,
+            screen_terminal: None,
+            show_terminal_keys: false,
+            hovered_terminal: None,
+            helpers_open: HashSet::new(),
+            moving_tabs: HashMap::new(),
+        }
+    }
+}
+
+/// Title, detail, button and its action over an empty canvas.
+///
+/// The list by state never shows a session, so neither does this: with terminals on some
+/// machine it asks for one, and with none it offers one here. An empty session stays on its
+/// host as it is.
+pub(super) fn nothing_selected(s: &Workspace) -> (&'static str, String, &'static str, Intent) {
+    let none = s.terminals_by_state(Instant::now()).is_empty();
+    if s.hosts.iter().any(|h| projects::available(&h.model)) {
+        let (title, detail) = if none {
+            ("No open agents", "Choose a project to start a task.")
+        } else {
+            (
+                "Choose an agent",
+                "Select an agent in the sidebar or open a project.",
+            )
+        };
+        let open = Intent::ClientAction(projects::ACTION, Value::Null);
+        return (title, detail.to_owned(), "Open project", open);
+    }
+    let (title, detail) = if none {
+        (
+            "No terminals open",
+            format!("Start one on {}.", s.settings.hosts[s.active].label),
+        )
+    } else {
+        (
+            "Choose a terminal",
+            match s.shortcut_detail("session.switch", &Value::Null) {
+                keys if keys.is_empty() => "Select a terminal in the sidebar.".into(),
+                keys => format!("Select a terminal in the sidebar or press {keys}."),
+            },
+        )
+    };
+    (title, detail, "New terminal", Intent::NewSession)
+}
+
+/// The heading of a section of Activity.
+pub(super) fn header(label: &'static str, count: Option<usize>) -> El {
+    row()
+        .h(28.)
+        .pt(1.)
+        .px(10.)
+        .gap(8.)
+        .center_y()
+        .child(
+            text(label)
+                .font(label_caps())
+                .text_case(rune::TextCase::Uppercase)
+                .color(rgb(muted_on_rail()))
+                .truncate()
+                .grow(1.)
+                .shrink(),
+        )
+        .children(count.map(|n| {
+            text(n.to_string())
+                .font(medium(10.5))
+                .color(rgb(muted_on_rail()))
+        }))
+}
 
 struct TaskLayout<'a> {
     topic: Option<&'a str>,
@@ -100,10 +199,10 @@ pub fn modifiers(s: &mut Workspace, mods: rune::Mods, tx: &mut Tx) {
             ..Default::default()
         };
     let stepped = !held.ctrl && s.finish_control_tab(tx);
-    if !stepped && (s.show_terminal_keys == only_primary || !s.lists_by_state()) {
+    if !stepped && (s.terminal_list.show_terminal_keys == only_primary || !s.lists_by_state()) {
         tx.live_only();
     }
-    s.show_terminal_keys = only_primary;
+    s.terminal_list.show_terminal_keys = only_primary;
 }
 
 fn jump_hint(s: &Workspace, n: usize) -> Option<String> {
@@ -252,7 +351,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
             let mut body = col()
                 .key(section_key)
                 .instant_changes()
-                .child(header(a.section, open));
+                .child(group_header(a.section, open));
             let mut current = None;
             for (i, entry) in a.entries.iter().enumerate() {
                 let listed = &a.rows[entry.index];
@@ -311,11 +410,11 @@ fn unfolded(s: &Workspace, section: Group) -> bool {
         Group::Activity(Section::NeedsYou) => !set.needs_you_folded,
         Group::Activity(Section::Ready) => !set.ready_folded,
         Group::Activity(Section::Running) => !set.running_folded,
-        Group::Activity(Section::Snoozed) => s.snoozed_open,
+        Group::Activity(Section::Snoozed) => s.terminal_list.snoozed_open,
     }
 }
 
-fn header(section: Group, open: bool) -> El {
+fn group_header(section: Group, open: bool) -> El {
     let l = list_inks();
     let rest = match section {
         Group::Activity(Section::NeedsYou) => l.amber,
@@ -347,7 +446,7 @@ fn header(section: Group, open: bool) -> El {
                 Group::Activity(Section::NeedsYou) => &mut s.settings.needs_you_folded,
                 Group::Activity(Section::Ready) => &mut s.settings.ready_folded,
                 Group::Activity(Section::Running) => &mut s.settings.running_folded,
-                Group::Activity(Section::Snoozed) => &mut s.snoozed_open,
+                Group::Activity(Section::Snoozed) => &mut s.terminal_list.snoozed_open,
             };
             *flag = !*flag;
             if section != Group::Activity(Section::Snoozed) {
@@ -459,7 +558,7 @@ fn terminal_row(
         .center_y();
     let show_project = !layout.delegate && t.wake.is_none();
     let hint = number
-        .filter(|_| s.show_terminal_keys)
+        .filter(|_| s.terminal_list.show_terminal_keys)
         .and_then(|n| jump_hint(s, n));
     let icon = |hint: Option<&str>| match hint {
         Some(shortcut) => el().size(MARK, MARK).center().child(
@@ -569,7 +668,8 @@ fn terminal_row(
     let helper = t.facts.opener.is_some();
     if helper || t.show_snooze_clock() {
         let hover_id = (s.hosts[host].id, t.window.clone());
-        let hovered = !s.show_terminal_keys && s.hovered_terminal.as_ref() == Some(&hover_id);
+        let hovered = !s.terminal_list.show_terminal_keys
+            && s.terminal_list.hovered_terminal.as_ref() == Some(&hover_id);
         let action = if helper {
             let (session, window) = (t.session.clone(), t.window.clone());
             let close = rune::TxHandler::new(move |s: &mut Workspace, tx| {
@@ -595,9 +695,9 @@ fn terminal_row(
         }
         card = card.on_hover_change(move |s: &mut Workspace, inside, _| {
             if inside {
-                s.hovered_terminal = Some(hover_id.clone());
-            } else if s.hovered_terminal.as_ref() == Some(&hover_id) {
-                s.hovered_terminal = None;
+                s.terminal_list.hovered_terminal = Some(hover_id.clone());
+            } else if s.terminal_list.hovered_terminal.as_ref() == Some(&hover_id) {
+                s.terminal_list.hovered_terminal = None;
             }
         });
     }
@@ -616,8 +716,8 @@ fn terminal_row(
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut Workspace| {
                     let id = (s.hosts[host].id, window.clone());
-                    if !s.helpers_open.remove(&id) {
-                        s.helpers_open.insert(id);
+                    if !s.terminal_list.helpers_open.remove(&id) {
+                        s.terminal_list.helpers_open.insert(id);
                     }
                     s.relist();
                 })
@@ -1014,7 +1114,8 @@ impl Workspace {
                     &rows,
                     |l| self.lights(l.host, &l.terminal.session, &l.terminal.window),
                     |l| {
-                        self.helpers_open
+                        self.terminal_list
+                            .helpers_open
                             .contains(&(self.hosts[l.host].id, l.terminal.window.clone()))
                     },
                 );
@@ -1118,7 +1219,7 @@ impl Workspace {
     /// The person picked what the screen shows: `at`, or nothing yet. A close passes the screen
     /// on from there.
     pub(super) fn aim_screen(&mut self, at: Option<Row>) {
-        self.screen_terminal = at.map(|at| ScreenTerminal {
+        self.terminal_list.screen_terminal = at.map(|at| ScreenTerminal {
             at,
             rows: self.listed_rows(),
         });
@@ -1128,7 +1229,7 @@ impl Workspace {
     /// they stand now.
     pub(super) fn relist(&mut self) {
         let rows = self.listed_rows();
-        if let Some(screen) = &mut self.screen_terminal {
+        if let Some(screen) = &mut self.terminal_list.screen_terminal {
             screen.rows = rows;
         }
     }
@@ -1156,7 +1257,7 @@ impl Workspace {
             None => self.row_on_screen(),
         };
         if self.lists_by_state()
-            && let Some(last) = &self.screen_terminal
+            && let Some(last) = &self.terminal_list.screen_terminal
             && aim.as_ref() != Some(&last.at)
         {
             let next = self
@@ -1188,10 +1289,10 @@ impl Workspace {
         }
         // A terminal that closed on the way there leaves the list before its host refuses the
         // navigation: the rows that last held it still say what is next to it.
-        let rows = match self.screen_terminal.take() {
+        let rows = match self.terminal_list.screen_terminal.take() {
             Some(last) if aim.as_ref() == Some(&last.at) && !rows.contains(&last.at) => last.rows,
             _ => rows,
         };
-        self.screen_terminal = aim.map(|at| ScreenTerminal { at, rows });
+        self.terminal_list.screen_terminal = aim.map(|at| ScreenTerminal { at, rows });
     }
 }

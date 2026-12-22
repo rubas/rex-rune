@@ -11,8 +11,6 @@ use super::{
     panes::divider_handle,
     tab_icons,
     tabs::{TabAction, muted_mark, number_digits, tab_number, target_ring},
-    terminal_list::Group,
-    terminals::Section,
     theme::*,
     widgets::{SESSION_TILE, chrome_button, chrome_button_in, glyph, program_tile},
     workspace::Workspace,
@@ -21,10 +19,9 @@ use rex_rune::{
     connection::{HostCommand, perform::sanitize_text},
     settings::{HostFilter, interface::SidebarMode},
 };
-use rune::{
-    Cursor, Cx, Edge, El, GrowthSpec, PointerButton, ScrollPos, ScrollSpec, Transition, Tx, col,
-    el, row, text,
-};
+use rune::{Cursor, Cx, Edge, El, PointerButton, ScrollSpec, Transition, Tx, col, el, row, text};
+
+mod by_state;
 
 const HOST_ROW: f32 = 28.;
 const SESSION_ROW: f32 = 32.;
@@ -58,21 +55,21 @@ impl Workspace {
     }
 }
 
-/// A host heads its sessions.
-pub(super) fn host_header(s: &Workspace, index: usize) -> El {
+/// A host heads its sessions, or has a terminal count in Machines.
+pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>) -> El {
     let config = &s.settings.hosts[index];
     let model = &s.hosts[index].model;
     let connected = model.connected;
-    let collapsed = config.collapsed;
     // A first launch's host is not yet expected to connect: no failure words on it.
     let first_run = index == s.active && s.first_run();
+    let collapsed = terminals.is_none() && config.collapsed;
     let tone = rgb(if index == s.active && connected {
         ink()
     } else {
         muted_on_rail()
     });
-    // Keep exactly one creation path in an empty group. A collapsed group has no inline
-    // New session row.
+    // Keep exactly one creation path in an empty group. A collapsed group and
+    // a machine in By state have no inline New session row.
     let action = if first_run {
         None
     } else if !connected {
@@ -98,7 +95,7 @@ pub(super) fn host_header(s: &Workspace, index: usize) -> El {
                 })
                 .child(text("Retry").font(medium(11.5)).color(rgb(ink()))),
         )
-    } else if collapsed || !model.sessions.is_empty() {
+    } else if collapsed || terminals.is_some() || !model.sessions.is_empty() {
         let label = format!("New session on {}", config.label);
         Some(chrome_button_in(
             format!("host-new-session:{index}"),
@@ -137,10 +134,11 @@ pub(super) fn host_header(s: &Workspace, index: usize) -> El {
     row()
         .key(format!("host:{index}"))
         .h(HOST_ROW)
+        .pl(if terminals.is_some() { 10. } else { 0. })
         .gap(4.)
         .center_y()
         .on_secondary_press(move |s: &mut Workspace, p, _| s.host_menu(index, (p.x, p.y)))
-        .child(
+        .children(terminals.is_none().then(|| {
             el().key(format!("host-disclosure:{index}"))
                 .role("button")
                 .label(if config.collapsed {
@@ -170,8 +168,8 @@ pub(super) fn host_header(s: &Workspace, index: usize) -> El {
                     if config.collapsed { &RIGHT } else { &CHEVRON },
                     13.,
                     rgb(muted_on_rail()),
-                )),
-        )
+                ))
+        }))
         .child(
             row()
                 .key(format!("host-label:{index}"))
@@ -197,15 +195,19 @@ pub(super) fn host_header(s: &Workspace, index: usize) -> El {
                     palette().surface_rail,
                 ))
                 .child(
-                    text(config.label.clone())
-                        .font(label_caps())
-                        .text_case(rune::TextCase::Uppercase)
-                        .color(tone)
-                        .truncate()
-                        .help_when_truncated(config.label.clone())
-                        .grow(1.)
-                        .min_w(0.)
-                        .shrink(),
+                    if terminals.is_some() {
+                        text(config.label.clone()).font(ui(12.5))
+                    } else {
+                        text(config.label.clone())
+                            .font(label_caps())
+                            .text_case(rune::TextCase::Uppercase)
+                    }
+                    .color(tone)
+                    .truncate()
+                    .help_when_truncated(config.label.clone())
+                    .grow(1.)
+                    .min_w(0.)
+                    .shrink(),
                 ),
         )
         .children(summary)
@@ -217,6 +219,17 @@ pub(super) fn host_header(s: &Workspace, index: usize) -> El {
                 .font(medium(10.5))
                 .color(rgb(muted_on_rail()))
         }))
+        .children(
+            terminals
+                .filter(|_| connected && !s.hosts[index].model.activity_reading)
+                .map(|count| {
+                    text(count.to_string())
+                        .key(format!("machine-count:{index}"))
+                        .label(count_words(count, "terminal"))
+                        .font(medium(10.5))
+                        .color(rgb(muted_on_rail()))
+                }),
+        )
         .children(action)
 }
 
@@ -793,10 +806,10 @@ fn new_session(s: &Workspace, index: usize) -> El {
         )
 }
 
-/// The chip that finds a session, or a terminal where the sidebar lists those. Its shortcut shows only while it fits, so the words stay whole
+/// The Find a session chip. Its shortcut shows only while it fits, so the words stay whole
 /// in a narrow sidebar: the keycaps are the first thing to go.
 fn session_search(s: &Workspace, width: f32) -> El {
-    let label = if s.searches_terminals() {
+    let label = if s.by_state() {
         "Find a terminal"
     } else {
         "Find a session"
@@ -949,7 +962,7 @@ fn sessions(s: &Workspace, mut list: El) -> (El, usize) {
         let mut group = col()
             .key(format!("group:{index}"))
             .gap(2.)
-            .child(host_header(s, index));
+            .child(host_header(s, index, None));
         if !config.collapsed {
             for (i, session) in host.model.sessions.iter().enumerate() {
                 let id = &session.session_id;
@@ -998,43 +1011,40 @@ fn sessions(s: &Workspace, mut list: El) -> (El, usize) {
 }
 
 pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    let activity = s.activity_sidebar();
-    if s.lists_by_state() {
-        return by_state(s, cx);
-    }
-    let focus = !activity && s.settings.interface.sidebar_mode == SidebarMode::Focus;
-    let width = width(s);
-    let [inner, viewport] = cx.layout_size("sidebar-list").unwrap_or_default();
-    let (list, snoozed, total) = if focus {
-        // Leave a full multiline row, the overflow hint and the gap above Snoozed.
-        let dock = cx
-            .layout_size("focus-body")
-            .zip(cx.layout_size("focus-section:snoozed"))
-            .is_none_or(|([_, room], [_, height])| room - height >= 104. + 32. + 8.);
-        let (list, snoozed) = super::focus_rail::list(s, std::time::Instant::now(), dock);
-        (list, snoozed, None)
+    let panel = if s.lists_by_state() {
+        by_state::panel(s, cx)
     } else {
-        let mut list = col().key("sidebar-content").px(8.);
-        if s.multi_server_enabled() {
-            list = list.child(workspaces_group(s));
-        }
-        let (mut list, hidden, total) = if activity {
-            let (list, hidden, panes) = super::activity_sidebar::list(
-                s,
-                list,
-                cx.layout("sidebar-list").unwrap_or_default(),
-            );
-            (list, hidden, count_words(panes, "pane"))
-        } else {
-            let (list, hidden) = sessions(s, list);
-            let total = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
-            (list, hidden, count_words(total, "session"))
-        };
-        if hidden > 0 {
-            list = list.child(hidden_hosts_note(s, hidden).mb(GROUP_GAP));
-        }
-        (list, None, Some(total))
+        panel(s, cx)
     };
+    frame(s, panel)
+}
+
+/// The panel of Focus, of Minimal and, in By state, of Activity.
+fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
+    let focus = !s.by_state() && s.settings.interface.sidebar_mode == SidebarMode::Focus;
+    let mut snoozed = None;
+    let mut list = col().key("sidebar-content").px(8.);
+    if !focus && s.multi_server_enabled() {
+        list = list.child(workspaces_group(s));
+    }
+    let by_state = s.by_state();
+    let activity = s.activity_sidebar();
+    let [inner, viewport] = cx.layout_size("sidebar-list").unwrap_or_default();
+    let (mut list, hidden, total) = if activity {
+        super::activity_sidebar::list(s, list, cx.layout("sidebar-list").unwrap_or_default())
+    } else if focus {
+        let (list, group) = super::focus_rail::docked(s, cx);
+        snoozed = group;
+        (list, 0, 0)
+    } else {
+        let (list, hidden) = sessions(s, list);
+        let total = s.hosts.iter().map(|h| h.model.sessions.len()).sum();
+        (list, hidden, total)
+    };
+    if hidden > 0 {
+        list = list.child(hidden_hosts_note(s, hidden).mb(GROUP_GAP));
+    }
+    let width = width(s);
     // Measure without the overflow hint so it can disappear when the list shrinks.
     let overflow = cx
         .layout_size("sidebar-content")
@@ -1056,15 +1066,21 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .measure_rail(scroller, super::drag::Rail::Sidebar);
     }
     if overflow {
-        scroller =
-            scroller.on_scroll_offset(fx.watch(inner, viewport, move |offset, max| {
-                match (activity, offset < max - 1.) {
-                    (true, true) => "More activity below".into(),
-                    (true, false) => "Earlier activity above".into(),
-                    (false, true) => "More sessions and hosts below".into(),
-                    (false, false) => "Earlier sessions and hosts above".into(),
-                }
-            }));
+        scroller = scroller.on_scroll_offset(fx.watch(inner, viewport, move |offset, max| {
+            if activity {
+                return if offset < max - 1. {
+                    "More activity below".into()
+                } else {
+                    "Earlier activity above".into()
+                };
+            }
+            match (by_state, offset < max - 1.) {
+                (true, true) => "More terminals below".into(),
+                (true, false) => "Earlier terminals above".into(),
+                (false, true) => "More sessions and hosts below".into(),
+                (false, false) => "Earlier sessions and hosts above".into(),
+            }
+        }));
     }
     let mut area = col().key("sidebar-area").grow(1.).min_h(0.).child(scroller);
     if overflow {
@@ -1078,17 +1094,14 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .grow(1.)
             .min_h(0.)
             .gap(8.)
-            .child(area);
-        if let Some(group) = snoozed {
-            area = area.child(group.mx(4.).wheel_scrolls("sidebar-list"));
-        }
+            .child(area)
+            .children(snoozed.map(|group| group.mx(4.).wheel_scrolls("sidebar-list")));
     }
+    // One host in the session sidebar keeps the quiet single-host default: no filter button,
+    // no filter. By state and multi-host sidebars share the header with the filter button.
     let find = if focus {
         super::focus_rail::filter_field(s)
     } else if s.has_sidebar_filters() {
-        // One host in the session sidebar keeps the quiet single-host default: no filter
-        // button, no filter. Activity and multi-host sidebars share the header with the
-        // filter button.
         let room = (width - 16.).max(0.);
         row()
             .mx(8.)
@@ -1104,37 +1117,38 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     } else {
         session_search(s, (width - 16.).max(0.)).mx(8.)
     };
-    let mut heading = row()
-        .key("sidebar-heading")
-        .h(30.)
-        .px(8.)
-        .gap(6.)
-        .center_y();
-    heading = if activity {
-        heading
-            .child(
-                text("Activity")
-                    .font(strong(13.))
-                    .color(rgb(ink()))
-                    .grow(1.),
-            )
-            .child(activity_eye(s))
-    } else {
-        let toggle_w = (width - 16. - 6. - 28.).max(80.);
-        heading.child(super::focus_rail::mode_toggle(s, toggle_w))
-    };
-    let mut panel = panel()
+    let mut panel = col()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
         .pt(8.)
         .gap(8.)
-        .child(heading.child(chrome_button(
-            "new-session",
-            &PLUS,
-            "New session… · choose a host",
-            28.,
-            |s, tx| s.perform(Intent::ChooseHost(String::new()), tx),
-        )))
+        .child(
+            row()
+                .key("sidebar-heading")
+                .h(30.)
+                .px(8.)
+                .gap(6.)
+                .center_y()
+                .child(if activity {
+                    text("Activity")
+                        .font(strong(13.))
+                        .color(rgb(ink()))
+                        .grow(1.)
+                } else {
+                    super::focus_rail::mode_toggle(s, (width - 16. - 6. - 28.).max(80.))
+                })
+                .children(by_state.then(|| activity_eye(s)))
+                .child(chrome_button(
+                    "new-session",
+                    &PLUS,
+                    "New session… · choose a host",
+                    28.,
+                    |s, tx| s.perform(Intent::ChooseHost(String::new()), tx),
+                )),
+        )
         .child(find);
-    if activity
+    if by_state
         && !s.first_run()
         && let coverage = s.activity_coverage()
         && !coverage.is_empty()
@@ -1148,64 +1162,69 @@ pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 .wrap(),
         );
     }
-    let mut footer = row()
-        .key("sidebar-footer")
-        .h(38.)
-        .child(
-            el().pin(Some(0.), Some(0.), Some(0.), None)
-                .h(1.)
-                .fill(border_subtle())
-                .inert(),
-        )
-        .px(8.)
-        .center_y()
-        .justify_between()
-        .child(
-            row()
-                .key("add-host")
-                .role("button")
-                .label("Add host")
-                .h(28.)
-                .px(8.)
-                .gap(6.)
-                .center_y()
-                .radius(8.)
-                .hover(tint(0.06))
-                .cursor(Cursor::Pointer)
-                .preserve_focus_on_press(true)
-                .tab_index(-1)
-                .on_press(|s: &mut Workspace, tx: &mut Tx| s.perform(Intent::AddHost, tx))
-                .child(glyph(&PLUS, 14., rgb(muted_on_rail())))
-                .child(text("Add host").font(ui(12.)).color(rgb(muted_on_rail()))),
-        );
-    if let Some(total) = total {
-        footer = footer.child(
-            text(total)
+    panel = panel.child(area).child(
+        row()
+            .key("sidebar-footer")
+            .h(38.)
+            .child(
+                el().pin(Some(0.), Some(0.), Some(0.), None)
+                    .h(1.)
+                    .fill(border_subtle())
+                    .inert(),
+            )
+            .px(8.)
+            .center_y()
+            .justify_between()
+            .child(
+                row()
+                    .key("add-host")
+                    .role("button")
+                    .label("Add host")
+                    .h(28.)
+                    .px(8.)
+                    .gap(6.)
+                    .center_y()
+                    .radius(8.)
+                    .hover(tint(0.06))
+                    .cursor(Cursor::Pointer)
+                    .preserve_focus_on_press(true)
+                    .tab_index(-1)
+                    .on_press(|s: &mut Workspace, tx: &mut Tx| s.perform(Intent::AddHost, tx))
+                    .child(glyph(&PLUS, 14., rgb(muted_on_rail())))
+                    .child(text("Add host").font(ui(12.)).color(rgb(muted_on_rail()))),
+            )
+            .children((!focus).then(|| {
+                text(count_words(
+                    total,
+                    if activity {
+                        "pane"
+                    } else if by_state {
+                        "terminal"
+                    } else {
+                        "session"
+                    },
+                ))
                 .key("sidebar-session-count")
                 .font(ui(11.))
                 .color(rgb(muted_on_rail()))
-                .pr(6.),
-        );
-    }
-    panel = panel.child(area).child(footer);
-    frame(s, panel)
-}
-
-/// The sidebar's column inside its frame.
-fn panel() -> El {
-    col().w_full().grow(1.).min_h(0.)
+                .pr(6.)
+            })),
+    );
+    panel
 }
 
 /// The sidebar: the rail's fill, its width, and the line at its edge.
 fn frame(s: &Workspace, panel: El) -> El {
+    let width = width(s);
     let p = palette();
+    let translucent = s.background_opacity() < 1.0;
     let mut rail = col()
         .key("sidebar")
-        .w(width(s))
+        .w(width)
         .h_full()
         .motion(STILL)
         .transition(Transition::move_edge(Edge::Leading).springs(chrome_pair()));
-    if s.background_opacity() >= 1. {
+    if !translucent {
         rail = rail.fill(rgb(p.surface_rail));
     } else if p.surface_rail != p.ground {
         // Replace the translucent window ground with the sidebar's colour while keeping
@@ -1222,229 +1241,6 @@ fn frame(s: &Workspace, panel: El) -> El {
             .w(1.)
             .fill(border_subtle())
             .inert(),
-    )
-}
-
-/// Rebuild only when the selected row crosses an edge of the visible strip.
-/// Center inside that strip so neither sticky section can cover the target.
-fn return_to_task(cx: &Cx<Workspace>, key: &str, name: &str, top: f32, bottom: f32) -> Option<El> {
-    let origin = cx.layout_with("sidebar-list", |r| r[1])?;
-    let above = cx.window_layout_with(key, move |r| {
-        let center = r[1] + r[3] / 2. - origin;
-        if center < top {
-            Some(true)
-        } else if center > bottom {
-            Some(false)
-        } else {
-            None
-        }
-    })??;
-    let center = cx.layout_with(key, |r| r[1] + r[3] / 2.)? - origin;
-    let offset = (center - (top + bottom) / 2.).max(0.);
-    let l = list_inks();
-    let label = format!("Back to {name}");
-    let button = row()
-        .key("return-to-task")
-        .h(30.)
-        .radius(8.)
-        .pl(4.5)
-        .pr(8.)
-        .gap(6.)
-        .center_y()
-        .role("button")
-        .label(label.clone())
-        .help(label.clone())
-        .fill(rgb(l.rail))
-        .border(1., rgb(l.guide))
-        .hover_group_pointer()
-        .cursor(Cursor::Pointer)
-        .preserve_focus_on_press(true)
-        .wheel_scrolls("sidebar-list")
-        .on_press(move |_: &mut Workspace, tx: &mut Tx| tx.scroll_to_y("sidebar-list", offset))
-        .child(
-            glyph(if above { &STEP_UP } else { &STEP_DOWN }, 16., rgb(l.sec))
-                .group_color(rgb(l.ink)),
-        )
-        .child(
-            text(label)
-                .font(medium(12.))
-                .color(rgb(l.ink))
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        );
-    Some(
-        col()
-            .pin(
-                Some(0.),
-                Some(if above { top } else { bottom - 42. }),
-                Some(0.),
-                None,
-            )
-            .h(42.)
-            // The fixed header already leaves a gap below its last row.
-            .pt(if above && top > 0. { 0. } else { 6. })
-            .px(super::terminal_list::INSET)
-            .fill(rgb(l.rail))
-            .wheel_scrolls("sidebar-list")
-            .preserve_focus_on_press(true)
-            .on_press(|_: &mut Workspace| {})
-            .child(button),
-    )
-}
-
-/// Leave Snoozed at the foot. On overflow keep the two ends in sight
-/// only while there is still space to scroll through the other sections.
-fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    use super::terminal_list::{ROW, SECTION_GAP, key, list};
-    const FADE: f32 = 16.;
-    const SOLID: f32 = 4.;
-    const CLEAR: f32 = 10.;
-    const FOLD: rune::Spring = rune::Spring::new(0.18, 0.);
-    let sections = list(s, std::time::Instant::now(), cx);
-    let l = list_inks();
-    let width = width(s);
-    let room = cx
-        .layout_size("sidebar-body")
-        .map_or(0., |[_, height]| height);
-    let height = sections.iter().map(|d| d.height).sum::<f32>()
-        + SECTION_GAP * sections.len().saturating_sub(1) as f32;
-    let extra = (room - height).max(0.);
-    let overflow = room > 0. && height > room + 0.5;
-    let pinned = |section, available: f32| {
-        sections
-            .iter()
-            .find(|d| d.section == section)
-            .map(|d| d.height + SECTION_GAP)
-            .filter(|h| overflow && available - h >= 2. * ROW + FADE)
-            .unwrap_or_default()
-    };
-    let top = if sections.first().is_some_and(|d| d.section == Group::Pinned) {
-        Group::Pinned
-    } else {
-        Group::Activity(Section::NeedsYou)
-    };
-    let above = pinned(top, room);
-    let below = pinned(Group::Activity(Section::Snoozed), room - above);
-    let mut content = col()
-        .key("sidebar-content")
-        .growth(GrowthSpec::default())
-        .instant_entrances();
-    let mut back = None;
-    for (i, d) in sections.into_iter().enumerate() {
-        let head = above > 0. && d.section == top;
-        let foot = below > 0. && d.section == Group::Activity(Section::Snoozed);
-        if overflow
-            && !head
-            && !foot
-            && let Some((key, name)) = &d.current
-        {
-            back = return_to_task(cx, key, name, above, room - below - FADE);
-        }
-        let mut slot = col()
-            .key(format!("terminal-slot:{}", key(d.section)))
-            .fold_glide(FOLD)
-            .fold_feather(0.);
-        if head || foot {
-            slot = slot
-                .preserve_focus_on_press(true)
-                .on_press(|_: &mut Workspace| {})
-                .child(
-                    el().key("cover")
-                        .transition(super::theme::no_presence())
-                        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                        .fill(rgb(l.rail))
-                        .inert(),
-                );
-        }
-        if head {
-            slot = slot.sticky_top(0.).pb(SECTION_GAP).child(
-                el().key("sidebar-fade-top")
-                    .pin(Some(0.), None, Some(0.), Some(-FADE))
-                    .h(FADE)
-                    .gradient(rgb(l.rail), rgb(l.rail).alpha(0.))
-                    .stuck_reveal(FADE)
-                    .inert(),
-            );
-        } else if foot {
-            slot = slot.sticky_bottom(0.).pt(SECTION_GAP).mt(FADE);
-        } else {
-            let mut gap = if i == 0 || (i == 1 && above > 0.) {
-                0.
-            } else {
-                SECTION_GAP
-            };
-            if d.section == Group::Activity(Section::Snoozed) {
-                gap += extra;
-            }
-            slot = slot.pt(gap);
-        }
-        content = content.child(slot.child(d.el));
-    }
-    if overflow && below == 0. {
-        content = content.pb(FADE);
-    }
-    let mut list = col()
-        .key("sidebar-list")
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(content);
-    let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
-    // Fade out the scrolling rows above the foot.
-    if overflow && room > 2. * CLEAR {
-        let fade = col()
-            .pin(Some(0.), Some(room - below - FADE), Some(0.), None)
-            .h(FADE)
-            .child(
-                el().key("sidebar-fade")
-                    .h(FADE - SOLID)
-                    .gradient(rgb(l.rail).alpha(0.), rgb(l.rail))
-                    .inert(),
-            )
-            // Where nothing of a row shows, a press is the fade's own, as between the rows of
-            // a part that stays put.
-            .child(
-                el().key("sidebar-fade-floor")
-                    .h(SOLID)
-                    .fill(rgb(l.rail))
-                    .preserve_focus_on_press(true)
-                    .on_press(|_: &mut Workspace| {})
-                    .wheel_scrolls("sidebar-list")
-                    .a11y_hidden(),
-            );
-        let thumb = s.sidebar_fx.thumb.clone();
-        let x = width - 3.;
-        let shown = room - above - below;
-        let track = shown - 2. * CLEAR;
-        list = list.on_scroll_offset(move |p: ScrollPos| {
-            let content = shown + p.max[1];
-            let h = (track * shown / content.max(1.)).round().min(track);
-            let y = track * p.offset[1] / content.max(1.);
-            thumb.set([x, above + CLEAR + y, 2., h]);
-        });
-        body = body.child(list).child(fade).child(
-            el().absolute(0., 0.)
-                .size(2., 16.)
-                .radius(1.)
-                .fill(rgb(l.thumb))
-                .live_rect(&s.sidebar_fx.thumb)
-                .inert(),
-        );
-    } else {
-        body = body.child(list);
-    }
-    if let Some(back) = back {
-        body = body.child(back);
-    }
-    frame(
-        s,
-        panel()
-            .py(10.)
-            .child(body)
-            .child(super::projects::server_buttons(s)),
     )
 }
 

@@ -483,8 +483,8 @@ impl Workspace {
                                 collapsed: false,
                                 shell: None,
                                 session_directory: None,
-                                shared: Some(link),
                                 icon: None,
+                                shared: Some(link),
                             },
                             show,
                             tx,
@@ -906,8 +906,8 @@ impl Workspace {
                         collapsed: false,
                         shell: None,
                         session_directory: None,
-                        shared: Some(add.shared),
                         icon: None,
+                        shared: Some(add.shared),
                     });
                     let new_index = self.settings.hosts.len() - 1;
                     self.connect_host(new_index, false);

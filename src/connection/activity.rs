@@ -4,12 +4,12 @@
 //! `program_status`, `process` and `title` methods.
 use super::titles::Place;
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    time::{Instant, SystemTime},
-};
+use std::time::{Instant, SystemTime};
 
 pub mod time;
+
+mod facts;
+pub use facts::*;
 
 pub const TERMINAL: &str = "com.superlogical.terminal";
 
@@ -55,10 +55,6 @@ pub enum TerminalProgress {
 }
 
 impl TerminalProgress {
-    pub fn running(self) -> bool {
-        matches!(self, Self::Set(_) | Self::Indeterminate)
-    }
-
     /// Which report a tab shows when several of its terminals report: errors, then pauses,
     /// then progress.
     pub fn rank(self) -> u8 {
@@ -94,10 +90,6 @@ pub struct StatusRecord {
 }
 
 impl StatusRecord {
-    pub(super) fn reports_work(&self, id: &str) -> bool {
-        self.live && self.state == ProgramState::Working && !is_fact(id)
-    }
-
     pub fn parse(value: &Value) -> Self {
         Self::parse_at(value, Instant::now(), SystemTime::now())
     }
@@ -150,71 +142,6 @@ impl StatusRecord {
                 None => self.age,
             };
         }
-    }
-}
-
-/// The id under which a program tells this client about itself, in idle records that say no
-/// state: `rex-rune/model`, `rex-rune/repo`, `rex-rune/github`, `rex-rune/opener` and `rex-rune/title`, each
-/// with its value as the record's title. A program reports them as it reports its status
-/// (OSC 7501), and may change them at any time.
-pub const FACTS: &str = "rex-rune";
-
-/// Whether record `id` is one of the [`FACTS`], which are never a status.
-pub fn is_fact(id: &str) -> bool {
-    id.split('/').next() == Some(FACTS)
-}
-
-/// A pane's status records, without its [`FACTS`].
-pub fn statuses(records: &BTreeMap<String, StatusRecord>) -> impl Iterator<Item = &StatusRecord> {
-    records
-        .iter()
-        .filter(|(id, _)| !is_fact(id))
-        .map(|(_, record)| record)
-}
-
-/// What the program in a pane says about itself ([`FACTS`]), for the list by state.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Facts {
-    /// The model its agent runs on, as it should read: `opus`.
-    pub model: Option<String>,
-    /// The repository its folder belongs to, a worktree counted as its repository.
-    pub repo: Option<String>,
-    /// GitHub slug and optional branch and PR, reported together by the pane.
-    pub github: Option<String>,
-    /// The block of the agent that opened its terminal.
-    pub opener: Option<String>,
-    /// Its agent's own title for its work, such as a conversation's.
-    pub title: Option<String>,
-}
-
-impl Facts {
-    /// The facts in a pane's `records`, from programs still running in it: a record reported
-    /// while another process was in the pane's foreground speaks for a program that has ended
-    /// when that process is gone from the foreground chain (`foreground`, foreground first).
-    /// Without a chain, or a record without an owner, nothing says it ended.
-    pub fn of(records: &BTreeMap<String, StatusRecord>, foreground: Option<&[u64]>) -> Self {
-        let mut facts = Self::default();
-        for (id, record) in records {
-            let Some(name) = id.strip_prefix(FACTS).and_then(|n| n.strip_prefix('/')) else {
-                continue;
-            };
-            let ended = record
-                .owner
-                .zip(foreground)
-                .is_some_and(|(owner, chain)| !chain.contains(&owner));
-            let slot = match name {
-                "model" => &mut facts.model,
-                "repo" => &mut facts.repo,
-                "github" => &mut facts.github,
-                "opener" => &mut facts.opener,
-                "title" => &mut facts.title,
-                _ => continue,
-            };
-            if !ended {
-                *slot = record.title.clone();
-            }
-        }
-        facts
     }
 }
 
@@ -378,29 +305,6 @@ pub fn shell_dir(process: &Value) -> Option<String> {
         .as_str()
         .filter(|dir| dir.starts_with('/'))
         .map(str::to_owned)
-}
-
-/// Whether a server `process` reply has the shell itself in the foreground, running no
-/// program.
-pub fn shell_in_foreground(process: &Value) -> bool {
-    let pid = |p: &Value| p["pid"].as_u64();
-    shell(process)
-        .is_some_and(|shell| pid(shell).is_some() && pid(shell) == pid(&process["foreground"]))
-}
-
-/// The terminal's shell in a server `process` reply: its child. macOS wraps the shell in
-/// login; use the process just below it only when the ancestry is available.
-fn shell(process: &Value) -> Option<&Value> {
-    let child = &process["child"];
-    if child["name"] != "login" {
-        return Some(child);
-    }
-    let shell = match process["ancestors"].as_array().map(Vec::as_slice) {
-        Some([.., below, _login]) => below,
-        Some([_login]) => &process["foreground"],
-        _ => return None,
-    };
-    (shell["name"] != "login").then_some(shell)
 }
 
 /// An OSC 9 or OSC 777 notification a program sent, with where it came from.

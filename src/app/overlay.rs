@@ -4,10 +4,10 @@
 //! forwarding, IME composition, and bare `Escape` keep flowing to the overlay terminal
 //! without touching workspace slots or `HostModel::selected`.
 use super::{
-    activity_list::short_elapsed,
     keycaps, machine_icons,
     navigation::Visit,
     term::{self, CursorLook, GridLook, MouseGesture},
+    terminals::short_elapsed,
     terminals::{Section, Terminal},
     theme::*,
     widgets::glyph,
@@ -194,6 +194,24 @@ impl Workspace {
             activity_refresh: None,
         });
         self.sync_overlay_stream();
+    }
+
+    /// The toolbar's activity chip opens Answer stack while an agent waits, and the Activity
+    /// list otherwise.
+    pub(super) fn press_activity_chip(&mut self, needs_you: bool, tx: &mut Tx) {
+        if needs_you {
+            self.open_answer_stack(tx);
+        } else {
+            self.show_activity_elsewhere();
+        }
+    }
+
+    pub(super) fn activity_chip_shortcut(&self, needs_you: bool) -> String {
+        if needs_you {
+            self.shortcut_help("Answer waiting", ANSWER_STACK_TOGGLE)
+        } else {
+            self.shortcut_help("Show activity", super::activity_list::ACTION)
+        }
     }
 
     /// Open Answer Stack on the ordered `NeedsYou` queue. Does nothing if none await or if a

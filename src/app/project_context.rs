@@ -12,7 +12,7 @@ use rex_rune::{
     connection::{activity::ProgramState, prompt::PromptIcon},
     settings::interface::ToolbarBehavior,
 };
-use rune::{El, Icon, Tx, el, row, text};
+use rune::{El, Icon, Tx, col, el, row, text};
 use std::time::Instant;
 
 pub(super) fn enabled(s: &Workspace) -> bool {
@@ -169,6 +169,21 @@ fn running(s: &Workspace, compact: bool) -> Option<String> {
     } else {
         format!("Running {time}")
     })
+}
+
+/// The panes, under this line of their own while the toolbar shows only on hover.
+pub(super) fn above(s: &Workspace, panes: El) -> El {
+    if !separate(s) {
+        return panes;
+    }
+    // The hover toolbar covers this strip without moving the terminal.
+    col()
+        .key("project-pane")
+        .grow(1.)
+        .h_full()
+        .min_w(0.)
+        .child(context(s, true).w_full().pl(2.).pr(12.).window_drag())
+        .child(panes.h(0.).min_h(0.))
 }
 
 pub(super) fn context(s: &Workspace, show_host: bool) -> El {
