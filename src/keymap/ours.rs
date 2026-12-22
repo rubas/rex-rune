@@ -5,8 +5,7 @@ use super::*;
 const ACTIONS: &[(&str, &str)] = &[
     ("mod+alt+b", "client.sidebar.mode"),
     ("mod+shift+j", "client.answer_stack.toggle"),
-    ("mod+alt+]", "client.answer_stack.next"),
-    ("mod+alt+[", "client.answer_stack.prev"),
+    ("mod+shift+k", "client.answer_stack.prev"),
     ("mod+alt+o", "client.quick_preview.toggle"),
     ("mod+shift+o", "client.project.open"),
     ("mod+alt+p", "client.tab.pin"),

@@ -155,3 +155,41 @@ fn highlighted_tabs_merge_as_a_set_and_load_without_the_key() {
     a.save_merged(&path).unwrap();
     assert_eq!(Settings::load(&path).unwrap().highlighted_tabs, [tab("y")]);
 }
+
+/// A second window saves too, and must neither lose a comment nor bring back one that was sent.
+#[test]
+fn comments_on_pages_merge_by_what_they_are_on() {
+    let comment = |block: &str, quote: &str, text: &str| PageComment {
+        endpoint: E1.into(),
+        block: block.into(),
+        page: "/srv/page.html".into(),
+        quote: quote.into(),
+        text: text.into(),
+    };
+    for swap in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let initial = Settings {
+            page_comments: vec![comment("a", "One", "Sent"), comment("a", "Two", "Old")],
+            ..two_hosts()
+        };
+        initial.save(&path).unwrap();
+        let mut a = Settings::load(&path).unwrap();
+        let mut b = Settings::load(&path).unwrap();
+        a.page_comments.remove(0);
+        a.page_comments[0].text = "New".into();
+        b.page_comments.push(comment("b", "One", "Other pane"));
+        if swap {
+            std::mem::swap(&mut a, &mut b)
+        }
+        a.save_merged(&path).unwrap();
+        b.save_merged(&path).unwrap();
+        assert_eq!(
+            Settings::load(&path).unwrap().page_comments,
+            [
+                comment("a", "Two", "New"),
+                comment("b", "One", "Other pane")
+            ]
+        );
+    }
+}

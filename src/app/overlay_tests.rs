@@ -4,7 +4,7 @@ use super::*;
 use crate::app::{input, overlay::Target, poll};
 use rex_rune::{
     connection::{
-        Command, Connection, HostCommand, OwnMode, TerminalSender, VisibleWindow,
+        Command, Connection, HostCommand, OverlayWindows, TerminalSender, VisibleWindow,
         activity::{BlockedKind, ProgramState, StatusRecord, time::Age},
     },
     terminal::Renderer,
@@ -318,6 +318,33 @@ fn drain_hosts(rx: &[flume::Receiver<HostCommand>]) -> Vec<(usize, HostCommand)>
     out
 }
 
+/// What the host was asked last to stream for the overlay: the tab on screen, and the next one.
+fn streams(
+    commands: &[(usize, HostCommand)],
+    host: usize,
+) -> Option<(Option<String>, Option<String>)> {
+    let tab = |window: &Option<VisibleWindow>| window.clone().and_then(|window| window.window);
+    commands
+        .iter()
+        .rev()
+        .find_map(|(h, command)| match command {
+            HostCommand::OverlayWindows(OverlayWindows { shown, next }) if *h == host => {
+                Some((tab(shown), tab(next)))
+            }
+            _ => None,
+        })
+}
+
+fn tabs(shown: Option<&str>, next: Option<&str>) -> Option<(Option<String>, Option<String>)> {
+    Some((shown.map(str::to_owned), next.map(str::to_owned)))
+}
+
+/// He looks at the pane that came before he presses a key.
+fn look(rt: &mut Runtime<Workspace>) {
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    settle(rt);
+}
+
 fn sent_keys(rx: &flume::Receiver<HostCommand>) -> Vec<(String, String, String)> {
     rx.try_iter()
         .filter_map(|cmd| match cmd {
@@ -342,7 +369,11 @@ fn answer_stack_opens_without_mutating_selected_slots_or_claiming() {
     let h1_selected = ws.hosts[1].model.selected.clone();
     let mut rt = polled_runtime_at(ws, (1440., 1040.));
     settle(&mut rt);
-    let _ = drain_hosts(&rx);
+    let before = drain_hosts(&rx);
+    assert!(
+        streams(&before, 0).is_none(),
+        "it joins no session before he opens it"
+    );
 
     rt.key(KeyEvent {
         key: Key::Command('j'),
@@ -361,14 +392,11 @@ fn answer_stack_opens_without_mutating_selected_slots_or_claiming() {
     assert!(!rt.state.slots.in_workspace());
 
     let cmds = drain_hosts(&rx);
-    assert!(
-        cmds.iter().any(|(h, c)| *h == 0
-            && matches!(
-                c,
-                HostCommand::OverlayWindow(Some(VisibleWindow { session, window: Some(w) }))
-                if session == "bg0" && w == "wait1"
-            )),
-        "front waiting card should stream via OverlayWindow"
+    assert_eq!(streams(&cmds, 0), tabs(Some("wait1"), None));
+    assert_eq!(
+        streams(&cmds, 1),
+        tabs(None, Some("wait2")),
+        "the next one already streams"
     );
     assert!(
         !cmds
@@ -383,14 +411,74 @@ fn answer_stack_opens_without_mutating_selected_slots_or_claiming() {
         "opening Answer Stack must not mutate selection or navigate"
     );
 
-    let card = rect(&rt, "answer-stack-card");
-    assert!((card[2] - 920.).abs() < 1.);
-    assert!(has(&rt, "overlay-peek-1"));
-    assert!(has(&rt, "overlay-peek-2"));
-    let p1 = rect(&rt, "overlay-peek-1");
-    let p2 = rect(&rt, "overlay-peek-2");
-    assert!((p1[2] - 920. * 0.96).abs() < 2.);
-    assert!((p2[2] - 920. * 0.92).abs() < 2.);
+    let frame = rect(&rt, "answer-stack");
+    assert_eq!((frame[2], frame[3]), (1360., 960.));
+}
+
+/// A tab he never opened has no size here yet, and is drawn whole in the first frame all the same.
+#[test]
+fn a_pane_he_never_opened_is_whole_in_its_first_frame() {
+    let (ws, _rx, _term_rx, _tx) = overlay_fixture();
+    let mut rt = polled_runtime_at(ws, (1440., 1040.));
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    rt.frame(1. / 60.);
+    let shown = element_text(&rt, "overlay-grid:block:wait1").concat();
+    assert!(shown.contains("Approval requested"), "{shown}");
+}
+
+/// A warning about an answer stands in front, below the header, and its button works there.
+#[test]
+fn a_notice_stands_in_front_of_answer_stack() {
+    let (ws, _rx, _term_rx, _tx) = overlay_fixture();
+    let mut rt = polled_runtime_at(ws, (1440., 1040.));
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    rt.update(|s, _| s.warn("Your answer may not have arrived."));
+    settle(&mut rt);
+
+    let [x, y, w, h] = rect(&rt, "toast-1");
+    let frame = rect(&rt, "answer-stack");
+    let header = rect(&rt, "answer-stack-header");
+    assert!(y >= header[1] + header[3], "{y} {header:?}");
+    assert!(x + w <= frame[0] + frame[2], "{x} {w} {frame:?}");
+
+    let close = (x + w - 18., y + h / 2.);
+    rt.pointer_down(close.0, close.1);
+    rt.pointer_up(close.0, close.1);
+    settle(&mut rt);
+    assert!(rt.state.notices.is_empty());
+    assert!(rt.state.is_answer_stack_open());
+}
+
+/// Before he opens it, the pane it would open with streams, so it is drawn at once.
+#[test]
+fn the_first_waiting_pane_streams_before_answer_stack_opens() {
+    let (mut ws, rx, _term_rx, _tx) = overlay_fixture();
+    ws.hosts[0].model.attached.insert("bg0".into());
+    let mut rt = polled_runtime_at(ws, (1440., 1040.));
+    settle(&mut rt);
+    report(&mut rt, |_| {});
+    let before = drain_hosts(&rx);
+    assert_eq!(streams(&before, 0), tabs(None, Some("wait1")));
+    assert!(streams(&before, 1).is_none());
+    let touched = |c: &HostCommand| match c {
+        HostCommand::Claim { session, .. } => session == "bg0",
+        c => matches!(c, HostCommand::Navigate { .. } | HostCommand::Select(_)),
+    };
+    assert!(!before.iter().any(|(_, c)| touched(c)));
+
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    rt.update(|s, tx| s.close_overlay(tx));
+    let after = drain_hosts(&rx);
+    assert_eq!(streams(&after, 0), tabs(None, Some("wait1")));
+    assert_eq!(streams(&after, 1), tabs(None, None));
+
+    report(&mut rt, |s| {
+        let work = (ProgramState::Working, None);
+        set_status(s, 0, "block:wait1", work, "Deploy staging", None, 0);
+    });
+    let done = drain_hosts(&rx);
+    assert_eq!(streams(&done, 0), tabs(None, None), "it waits no more");
+    assert!(!done.iter().any(|(_, c)| touched(c)));
 }
 
 #[test]
@@ -403,7 +491,7 @@ fn bare_escape_forwards_to_overlay_terminal_and_shift_esc_or_close_dismisses_wit
     let _ = sent_keys(&term_rx);
 
     rt.update(|s, tx| s.open_answer_stack(tx));
-    settle(&mut rt);
+    look(&mut rt);
     let _ = drain_hosts(&rx);
 
     // 1. Bare Escape goes straight to the overlay terminal PTY (press + release), never closes.
@@ -429,20 +517,7 @@ fn bare_escape_forwards_to_overlay_terminal_and_shift_esc_or_close_dismisses_wit
             ("block:wait1".into(), "release".into(), "escape".into()),
         ]
     );
-    // First interaction claims overlay terminal ONCE.
-    let cmds = drain_hosts(&rx);
-    let claims: Vec<_> = cmds
-        .iter()
-        .filter(|(_, c)| matches!(c, HostCommand::Claim { .. }))
-        .collect();
-    assert_eq!(claims.len(), 1);
-    assert!(matches!(
-        claims[0],
-        (0, HostCommand::Claim { session, blocks, mode: OwnMode::Request })
-        if session == "bg0" && blocks == &vec!["block:wait1".to_owned()]
-    ));
-
-    // Second keystroke forwards to overlay PTY without claiming again.
+    // So does the next key, and neither takes the size of the pane.
     rt.key(KeyEvent {
         key: Key::Text("y".into()),
         mods: Mods::default(),
@@ -480,11 +555,7 @@ fn bare_escape_forwards_to_overlay_terminal_and_shift_esc_or_close_dismisses_wit
         sent_keys(&term_rx).is_empty(),
         "Shift+Esc release must not leak"
     );
-    assert!(
-        drain_hosts(&rx)
-            .iter()
-            .any(|(h, c)| *h == 0 && matches!(c, HostCommand::OverlayWindow(None)))
-    );
+    assert_eq!(streams(&drain_hosts(&rx), 0), tabs(None, None));
 
     // 3. Ctrl+Shift+W (Linux/Win close chord) dismisses without leaking key-up.
     rt.update(|s, tx| s.open_answer_stack(tx));
@@ -516,68 +587,46 @@ fn bare_escape_forwards_to_overlay_terminal_and_shift_esc_or_close_dismisses_wit
 }
 
 #[test]
-fn answer_stack_navigation_and_peek_strip_clicks_switch_cards() {
+fn answer_stack_goes_on_and_back_by_key_and_by_click() {
     let (ws, rx, _term_rx, _tx) = overlay_fixture();
     let mut rt = polled_runtime_at(ws, (1440., 1040.));
     settle(&mut rt);
     rt.update(|s, tx| s.open_answer_stack(tx));
     settle(&mut rt);
     let _ = drain_hosts(&rx);
+    let front = |rt: &Runtime<Workspace>| rt.state.focused_block().unwrap();
+    assert_eq!(front(&rt), "block:wait1");
 
-    assert_eq!(rt.state.focused_block().as_deref(), Some("block:wait1"));
-
-    let ctrl_alt = Mods {
+    let ctrl = |shift, alt| Mods {
         ctrl: true,
-        alt: true,
+        shift,
+        alt,
         ..Mods::default()
     };
-    // mod+alt+] -> card 2 (host 1, wait2)
-    rt.key(KeyEvent {
-        key: Key::Command(']'),
-        mods: ctrl_alt,
-    });
-    settle(&mut rt);
-    assert_eq!(rt.state.focused_block().as_deref(), Some("block:wait2"));
-    let cmds = drain_hosts(&rx);
-    assert!(
-        cmds.iter()
-            .any(|(h, c)| *h == 0 && matches!(c, HostCommand::OverlayWindow(None)))
+    press(&mut rt, Key::Command('j'), ctrl(true, false));
+    assert_eq!(front(&rt), "block:wait2");
+    let sent = drain_hosts(&rx);
+    assert_eq!(streams(&sent, 0), tabs(None, None));
+    assert_eq!(streams(&sent, 1), tabs(Some("wait2"), Some("wait3")));
+
+    press(&mut rt, Key::Command('j'), ctrl(true, false));
+    assert_eq!(front(&rt), "block:wait3");
+    assert_eq!(
+        streams(&drain_hosts(&rx), 0),
+        tabs(None, Some("wait1")),
+        "after the last one comes the first"
     );
-    assert!(cmds.iter().any(|(h, c)| *h == 1
-        && matches!(
-            c,
-            HostCommand::OverlayWindow(Some(VisibleWindow { session, window: Some(w) }))
-            if session == "s1" && w == "wait2"
-        )));
+    press(&mut rt, Key::Command('k'), ctrl(true, false));
+    assert_eq!(front(&rt), "block:wait2");
+    press(&mut rt, Key::Text("1".into()), ctrl(false, true));
+    assert_eq!(front(&rt), "block:wait1");
 
-    // mod+alt+] -> card 3 (wait3)
-    rt.key(KeyEvent {
-        key: Key::Command(']'),
-        mods: ctrl_alt,
-    });
+    click(&mut rt, "answer-stack-back");
     settle(&mut rt);
-    assert_eq!(rt.state.focused_block().as_deref(), Some("block:wait3"));
-
-    // mod+alt+[ -> card 2 (wait2)
-    rt.key(KeyEvent {
-        key: Key::Command('['),
-        mods: ctrl_alt,
-    });
+    assert_eq!(front(&rt), "block:wait3");
+    click(&mut rt, "answer-stack-skip");
     settle(&mut rt);
-    assert_eq!(rt.state.focused_block().as_deref(), Some("block:wait2"));
-
-    // mod+alt+1 -> card 1 (wait1), mod+alt+3 -> card 3 (wait3)
-    rt.key(KeyEvent {
-        key: Key::Text("1".into()),
-        mods: ctrl_alt,
-    });
-    settle(&mut rt);
-    assert_eq!(rt.state.focused_block().as_deref(), Some("block:wait1"));
-
-    // Clicking second peeking strip jumps straight to card 3.
-    click(&mut rt, "overlay-peek-2");
-    settle(&mut rt);
-    assert_eq!(rt.state.focused_block().as_deref(), Some("block:wait3"));
+    assert_eq!(front(&rt), "block:wait1");
 }
 
 #[test]
@@ -611,16 +660,11 @@ fn resolving_front_card_auto_advances_and_last_card_auto_dismisses() {
     });
     settle(&mut rt);
 
+    look(&mut rt);
+
     assert!(rt.state.is_answer_stack_open());
     assert_eq!(rt.state.focused_block().as_deref(), Some("block:wait2"));
-    assert!(drain_hosts(&rx).iter().any(|(h, c)| {
-        *h == 1
-            && matches!(
-                c,
-                HostCommand::OverlayWindow(Some(VisibleWindow { window: Some(w), .. }))
-                if w == "wait2"
-            )
-    }));
+    assert_eq!(streams(&drain_hosts(&rx), 1), tabs(Some("wait2"), None));
 
     // Answer last waiting card (wait2 -> Done) and wake host 1 -> auto-dismisses!
     rt.update(|s, tx| {
@@ -639,14 +683,11 @@ fn resolving_front_card_auto_advances_and_last_card_auto_dismisses() {
         s.sync(1, tx);
     });
     settle(&mut rt);
+    look(&mut rt);
 
     assert!(rt.state.overlay.is_none());
     assert_eq!(rt.state.focused_block().as_deref(), Some("block:front"));
-    assert!(
-        drain_hosts(&rx)
-            .iter()
-            .any(|(h, c)| *h == 1 && matches!(c, HostCommand::OverlayWindow(None)))
-    );
+    assert_eq!(streams(&drain_hosts(&rx), 1), tabs(None, None));
 }
 
 /// Split the tab of `block:wait1`: the new pane `block:beside` has the focus, and its agent works.
@@ -724,22 +765,21 @@ fn answer_stack_shows_and_types_into_the_pane_that_waits() {
     let mut rt = polled_runtime_at(ws, (1440., 1040.));
     settle(&mut rt);
     rt.update(|s, tx| s.open_answer_stack(tx));
-    settle(&mut rt);
+    look(&mut rt);
     let _ = typed_and_claimed(&term_rx, &rx);
 
     assert!(has(&rt, "overlay-grid:block:wait1"));
     assert!(!has(&rt, "overlay-grid:block:beside"));
     press(&mut rt, Key::Text("y".into()), Mods::default());
-    let waiting = || vec!["block:wait1".to_owned()];
-    assert_eq!(typed_and_claimed(&term_rx, &rx), (waiting(), waiting()));
+    let typed = |pane: &str| (vec![pane.to_owned()], vec![]);
+    assert_eq!(typed_and_claimed(&term_rx, &rx), typed("block:wait1"));
 
-    rt.update(|s, _| s.answer_stack_step(1));
-    settle(&mut rt);
+    rt.update(|s, tx| s.answer_stack_step(1, tx));
+    look(&mut rt);
     press(&mut rt, Key::Text("y".into()), Mods::default());
-    let next = || vec!["block:wait2".to_owned()];
-    assert_eq!(typed_and_claimed(&term_rx, &rx), (next(), next()));
+    assert_eq!(typed_and_claimed(&term_rx, &rx), typed("block:wait2"));
 
-    // Quick Preview shows the tab as it is: its focused pane.
+    // Quick Preview shows the tab as it is: its focused pane, at its own size.
     rt.update(|s, tx| s.open_quick_preview(tab, tx));
     settle(&mut rt);
     assert!(has(&rt, "overlay-grid:block:beside"));
@@ -755,7 +795,7 @@ fn a_second_question_in_the_tab_waits_until_the_first_is_answered() {
     let mut rt = polled_runtime_at(ws, (1440., 1040.));
     settle(&mut rt);
     rt.update(|s, tx| s.open_answer_stack(tx));
-    settle(&mut rt);
+    look(&mut rt);
     press(&mut rt, Key::Text("1".into()), Mods::default());
     let _ = typed_and_claimed(&term_rx, &rx);
 
@@ -788,10 +828,16 @@ fn a_second_question_in_the_tab_waits_until_the_first_is_answered() {
             0,
         );
     });
-    assert!(has(&rt, "overlay-grid:block:beside"));
-    press(&mut rt, Key::Text("y".into()), Mods::default());
-    let next = || vec!["block:beside".to_owned()];
-    assert_eq!(typed_and_claimed(&term_rx, &rx), (next(), next()));
+    look(&mut rt);
+    assert!(
+        has(&rt, "overlay-grid:block:wait2"),
+        "the ones that came before it go first"
+    );
+    for pane in ["wait3", "beside"] {
+        rt.update(|s, tx| s.answer_stack_step(1, tx));
+        settle(&mut rt);
+        assert!(has(&rt, &format!("overlay-grid:block:{pane}")));
+    }
 }
 
 #[test]
@@ -815,11 +861,12 @@ fn dock_focuses_the_waiting_pane(in_slot: bool) {
     settle(&mut rt);
     let _ = drain_hosts(&rx);
 
-    let ctrl = Mods {
+    let ctrl_shift = Mods {
         ctrl: true,
+        shift: true,
         ..Mods::default()
     };
-    press(&mut rt, Key::Enter, ctrl);
+    press(&mut rt, Key::Enter, ctrl_shift);
     assert!(rt.state.overlay.is_none());
     report(&mut rt, |s| {
         let visit = s.navigation.pending.as_ref().map(|p| p.id);
@@ -841,7 +888,7 @@ fn dock_focuses_the_waiting_pane(in_slot: bool) {
 }
 
 #[test]
-fn ctrl_enter_promotes_answer_stack_target_and_dismisses() {
+fn ctrl_shift_enter_promotes_answer_stack_target_and_dismisses() {
     let (ws, rx, term_rx, _tx) = overlay_fixture();
     let mut rt = polled_runtime_at(ws, (1440., 1040.));
     settle(&mut rt);
@@ -849,7 +896,7 @@ fn ctrl_enter_promotes_answer_stack_target_and_dismisses() {
     rt.update(|s, tx| s.open_answer_stack(tx));
     settle(&mut rt);
     // Step to card 2 on host 1.
-    rt.update(|s, _| s.answer_stack_step(1));
+    rt.update(|s, tx| s.answer_stack_step(1, tx));
     settle(&mut rt);
     let _ = drain_hosts(&rx);
     let _ = sent_keys(&term_rx);
@@ -858,6 +905,7 @@ fn ctrl_enter_promotes_answer_stack_target_and_dismisses() {
         key: Key::Enter,
         mods: Mods {
             ctrl: true,
+            shift: true,
             ..Mods::default()
         },
     });
@@ -865,6 +913,7 @@ fn ctrl_enter_promotes_answer_stack_target_and_dismisses() {
         key: Key::Enter,
         mods: Mods {
             ctrl: true,
+            shift: true,
             ..Mods::default()
         },
     });
@@ -873,7 +922,7 @@ fn ctrl_enter_promotes_answer_stack_target_and_dismisses() {
     assert!(rt.state.overlay.is_none());
     assert!(
         sent_keys(&term_rx).is_empty(),
-        "Ctrl+Enter must not leak to PTY"
+        "Ctrl+Shift+Enter must not leak to PTY"
     );
     assert_eq!(rt.state.active, 1);
     assert!(drain_hosts(&rx).iter().any(|(h, c)| {
@@ -929,11 +978,7 @@ fn quick_preview_streams_types_dismisses_on_scrim_and_promotes() {
     rt.pointer_up(20., 20.);
     settle(&mut rt);
     assert!(rt.state.overlay.is_none());
-    assert!(
-        drain_hosts(&rx)
-            .iter()
-            .any(|(h, c)| *h == 1 && matches!(c, HostCommand::OverlayWindow(None)))
-    );
+    assert_eq!(streams(&drain_hosts(&rx), 1), tabs(None, None));
 
     // Reopen via action (mod+alt+o) and promote via Ctrl+Enter.
     rt.key(KeyEvent {
@@ -965,7 +1010,7 @@ fn quick_preview_streams_types_dismisses_on_scrim_and_promotes() {
 }
 
 #[test]
-fn workspace_slots_stay_untouched_on_open_and_ctrl_enter_promotes_into_focused_slot() {
+fn workspace_slots_stay_untouched_on_open_and_ctrl_shift_enter_promotes_into_focused_slot() {
     let (mut ws, rx, _term_rx, _tx) = overlay_fixture();
     ws.settings.experimental.multi_server_workspaces = true;
     let mut rt = polled_runtime_at(ws, (1440., 1040.));
@@ -999,12 +1044,13 @@ fn workspace_slots_stay_untouched_on_open_and_ctrl_enter_promotes_into_focused_s
     assert_eq!(rt.state.slots.focused, focused_slot);
 
     // Promote card 2 (host 1, s1, wait2) into focused workspace slot.
-    rt.update(|s, _| s.answer_stack_step(1));
+    rt.update(|s, tx| s.answer_stack_step(1, tx));
     settle(&mut rt);
     rt.key(KeyEvent {
         key: Key::Enter,
         mods: Mods {
             ctrl: true,
+            shift: true,
             ..Mods::default()
         },
     });
@@ -1135,12 +1181,12 @@ fn copy_and_paste_work_inside_live_overlay_terminal_on_non_active_host() {
     // Open Answer Stack and move to card 2 on host 1 (non-active host!).
     rt.update(|s, tx| s.open_answer_stack(tx));
     settle(&mut rt);
-    rt.update(|s, _| s.answer_stack_step(1));
-    settle(&mut rt);
+    rt.update(|s, tx| s.answer_stack_step(1, tx));
+    look(&mut rt);
     let _ = drain_hosts(&rx);
     let _ = term_rx.try_iter().count();
 
-    // Paste (Ctrl+Shift+V) reaches overlay terminal block:wait2 on host 1 and claims once.
+    // Paste (Ctrl+Shift+V) reaches overlay terminal block:wait2 on host 1.
     rt.key(KeyEvent {
         key: Key::Command('v'),
         mods: Mods {
@@ -1163,14 +1209,6 @@ fn copy_and_paste_work_inside_live_overlay_terminal_on_non_active_host() {
         })
         .collect();
     assert_eq!(pasted, vec![("block:wait2".into(), "approve yes".into())]);
-    assert!(drain_hosts(&rx).iter().any(|(h, c)| {
-        *h == 1
-            && matches!(
-                c,
-                HostCommand::Claim { session, blocks, mode: OwnMode::Request }
-                if session == "s1" && blocks == &vec!["block:wait2".to_owned()]
-            )
-    }));
 }
 
 #[test]

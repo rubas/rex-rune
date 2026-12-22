@@ -3,7 +3,7 @@
 //! rebind shows everywhere at once and an unbound action has no hint.
 use super::{actions, compatibility, theme::*, workspace::Workspace};
 use rex_rune::{connection::keymap::Snapshot, keymap::Resolved};
-use rune::{El, el, row, text};
+use rune::{El, TextStyle, el, row, text};
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
@@ -11,7 +11,13 @@ use std::{collections::HashMap, sync::Arc};
 pub type Chords = Vec<Vec<String>>;
 
 /// A keycap's height in a 28 pt row.
-const CAP: f32 = 17.;
+const CAP: f32 = 18.;
+
+/// A capital of this size is as high as an even number of pixels at 1x and at 2x, so it stands in
+/// the middle of its cap.
+fn cap_type() -> TextStyle {
+    medium(11.).lh(14.)
+}
 
 /// Whether these arguments are what a row asks for when a command is run without them.
 /// `client.focus_history.reverse` names its own scope, and that scope is the default.
@@ -206,7 +212,7 @@ pub fn keycap(label: &str, lit: bool) -> El {
         .continuous_corners()
         .fill(tint(keycap_alpha(lit)))
         .border(1., tint(0.06))
-        .child(text(label.to_owned()).font(medium(10.5)).color(rgb(if lit {
+        .child(text(label.to_owned()).font(cap_type()).color(rgb(if lit {
             ink()
         } else {
             keycap_ink()
@@ -220,13 +226,13 @@ pub fn width(chords: &[Vec<String>]) -> f32 {
     for (i, chord) in chords.iter().enumerate() {
         if i > 0 {
             // `then` has mx(2) (+4) plus the row's gap(2) on both sides (+4).
-            total += rune::text::measure("then", &[], ui(10.5), None).0 + 8.;
+            total += rune::text::measure("then", &[], ui(11.), None).0 + 8.;
         }
         for (j, cap) in chord.iter().enumerate() {
             if j > 0 {
                 total += 2.;
             }
-            total += rune::text::measure(cap, &[], medium(10.5), None).0.max(CAP) + 8.;
+            total += rune::text::measure(cap, &[], cap_type(), None).0.max(CAP) + 8.;
         }
     }
     total
@@ -242,7 +248,7 @@ pub fn keycaps(chords: &[Vec<String>], lit: bool) -> El {
             } else {
                 muted_on_popover()
             };
-            caps = caps.child(text("then").font(ui(10.5)).color(rgb(color)).mx(2.));
+            caps = caps.child(text("then").font(ui(11.).lh(14.)).color(rgb(color)).mx(2.));
         }
         for cap in chord {
             caps = caps.child(keycap(cap, lit));

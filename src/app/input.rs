@@ -20,7 +20,7 @@ mod offered;
 mod overlay_keys;
 mod switching;
 use offered::Offered;
-use overlay_keys::*;
+pub(super) use overlay_keys::overlay_key;
 pub(super) use switching::consume_key;
 use switching::*;
 
@@ -749,7 +749,10 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if s.question_card.is_open() {
+    if s.page.is_shown() && super::page::key(s, ev, tx) {
+        return true;
+    }
+    if s.question_card.is_open() && !s.types_in_answer_stack() {
         super::question_card::key(s, ev, tx);
         return true;
     }
@@ -760,6 +763,10 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if window_key.is_some() {
             return false;
+        }
+        if !s.answer_stack_takes_keys(tx) {
+            consume_key(s, ev, tx);
+            return true;
         }
         return forward(s, ev, tx, Vec::new(), false);
     }
@@ -946,14 +953,17 @@ pub fn on_key_up(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
+pub fn on_ime(s: &mut Workspace, ime: &Ime, tx: &mut Tx) -> bool {
     // A shortcut being recorded takes no composed text, and none of it reaches a terminal.
     if super::recorder::ime(s, ime) || s.panel.is_some() {
         // Text inputs handle their own IME first. A modal's unhandled commit (including
         // composition cancelled by the recorder) must never become terminal paste.
         return true;
     }
-    if s.question_card.is_open() {
+    if s.page.is_shown() || s.question_card.is_open() && !s.types_in_answer_stack() {
+        return true;
+    }
+    if matches!(ime, Ime::Commit(text) if !text.is_empty()) && !s.answer_stack_takes_keys(tx) {
         return true;
     }
     if s.awaiting_pane() {

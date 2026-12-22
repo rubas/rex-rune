@@ -17,13 +17,15 @@ pub enum Target {
     Url(String),
     App(AppUri),
     LocalPath(String),
+    /// A web page on the pane's own machine, which the app shows itself.
+    Page(String),
 }
 
 impl Target {
     pub fn as_str(&self) -> &str {
         match self {
             Self::App(uri) => uri.as_str(),
-            Self::Url(s) | Self::LocalPath(s) => s,
+            Self::Url(s) | Self::LocalPath(s) | Self::Page(s) => s,
         }
     }
 }
@@ -40,19 +42,27 @@ pub struct Link {
 pub struct LinkOptions {
     pub files: bool,
     pub apps: bool,
+    pub pages: bool,
 }
 
 impl LinkOptions {
     fn destination(self, raw: &str) -> Option<Target> {
-        if self.files
-            && let Some(path) = file_uri(raw)
+        if let Some(path) = file_uri(raw)
+            && let Some(target) = self.path(path)
         {
-            return Some(Target::LocalPath(path));
+            return Some(target);
         }
         if self.apps {
             return AppUri::parse(raw).map(Target::App);
         }
         None
+    }
+
+    fn path(self, path: String) -> Option<Target> {
+        if self.pages && is_page(&path) {
+            return Some(Target::Page(path));
+        }
+        self.files.then_some(Target::LocalPath(path))
     }
 }
 
@@ -127,11 +137,11 @@ impl Frame {
             if let Some(range) = find_urls(&text).into_iter().find(|r| r.contains(&byte)) {
                 let url = openable(&text[range.clone()])?;
                 (range, Target::Url(url))
-            } else if options.files || options.apps {
+            } else if options.files || options.apps || options.pages {
                 let range = token_range(&text, byte)?;
                 let raw = &text[range.clone()];
                 let target = if raw.starts_with('/') {
-                    (options.files && valid_path(raw)).then(|| Target::LocalPath(raw.to_owned()))?
+                    options.path(valid_path(raw).then(|| raw.to_owned())?)?
                 } else {
                     options.destination(raw)?
                 };
@@ -195,6 +205,11 @@ fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
     }
     let end = trimmed;
     (byte < end).then_some(start..end)
+}
+
+/// A web page by its name. Its folder is what comes before that, so no part leads elsewhere.
+pub fn is_page(path: &str) -> bool {
+    valid_path(path) && [".html", ".htm"].iter().any(|end| path.ends_with(end))
 }
 
 fn valid_path(path: &str) -> bool {
@@ -399,6 +414,7 @@ mod tests {
     const FILES: LinkOptions = LinkOptions {
         files: true,
         apps: false,
+        pages: false,
     };
 
     fn frame(cols: u16, rows: u16, output: &str) -> Frame {
@@ -470,6 +486,7 @@ mod tests {
         let options = LinkOptions {
             files: true,
             apps: true,
+            pages: false,
         };
         let printed = frame(12, 4, "(ssh://demo@example.invalid:22).");
         assert!(printed.link_at(2).is_none());
@@ -505,7 +522,8 @@ mod tests {
                 3,
                 LinkOptions {
                     files: false,
-                    apps: true
+                    apps: true,
+                    pages: false,
                 }
             )
             .is_none()
@@ -558,11 +576,29 @@ mod tests {
                     1,
                     LinkOptions {
                         files: true,
-                        apps: true
+                        apps: true,
+                        pages: false,
                     }
                 )
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_page_opens_here_and_every_other_file_only_where_files_may() {
+        let options = LinkOptions {
+            files: false,
+            apps: false,
+            pages: true,
+        };
+        let there = frame(60, 1, "See /srv/report.html, /srv/notes.md");
+        let page = there.link_at_with(6, options).unwrap();
+        assert!(matches!(page.target, Target::Page(ref path) if path == "/srv/report.html"));
+        assert_eq!(there.link_at_with(26, options), None);
+        assert!(matches!(
+            there.link_at_with(6, FILES).unwrap().target,
+            Target::LocalPath(_)
+        ));
     }
 
     #[test]

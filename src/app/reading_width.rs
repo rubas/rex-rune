@@ -89,8 +89,9 @@ impl Workspace {
         let shown: Vec<_> = self
             .terminals
             .iter_mut()
-            .filter(|(_, term)| term.pane_rect[2] > 0. && term.rect != term.pane_rect)
+            .filter(|(_, term)| term.lent || term.pane_rect[2] > 0. && term.rect != term.pane_rect)
             .map(|(key, term)| {
+                term.lent = false;
                 term.rect = term.pane_rect;
                 key.clone()
             })

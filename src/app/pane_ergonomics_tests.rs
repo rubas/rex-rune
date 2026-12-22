@@ -733,7 +733,7 @@ fn app_link_policy_requires_a_click_and_keeps_file_confirmation() {
     let (sender, _sent) = flume::unbounded();
     framed_terminal(
         &mut ws, "block:a", &sender,
-        b"\x1b]8;;ssh://demo@example.invalid\x1b\\report.html\x1b]8;;\x1b\\\r\nssh://host\r\n/tmp/report.html",
+        b"\x1b]8;;ssh://demo@example.invalid\x1b\\report.html\x1b]8;;\x1b\\\r\nssh://host\r\n/tmp/report.pdf",
     );
     publish_link_terminal(&mut ws);
     let mut camera = Camera::new();
@@ -813,7 +813,7 @@ fn local_file_link_asks_about_the_actual_path_and_defaults_to_cancel() {
         &mut ws,
         "block:a",
         &sender,
-        b"Report ready\r\n\x1b]8;;file:///tmp/Build%20report.html\x1b\\View report\x1b]8;;\x1b\\",
+        b"Report ready\r\n\x1b]8;;file:///tmp/Build%20report.pdf\x1b\\View report\x1b]8;;\x1b\\",
     );
     publish_link_terminal(&mut ws);
     let mut camera = Camera::new();
@@ -839,7 +839,7 @@ fn local_file_link_asks_about_the_actual_path_and_defaults_to_cancel() {
     let frame = std::sync::Arc::make_mut(term.frame.as_mut().unwrap());
     for cell in std::sync::Arc::make_mut(&mut frame.cells[1]) {
         if cell.link.is_some() {
-            cell.link = Some("file:///tmp/other.html".into());
+            cell.link = Some("file:///tmp/other.pdf".into());
         }
     }
     rt.pointer_up(x, y);
@@ -856,7 +856,7 @@ fn local_file_link_asks_about_the_actual_path_and_defaults_to_cancel() {
     assert!(
         rt.elements()
             .iter()
-            .any(|e| e.text.as_deref() == Some("/tmp/Build report.html"))
+            .any(|e| e.text.as_deref() == Some("/tmp/Build report.pdf"))
     );
     assert!(focused(&rt).is_some_and(|p| p.ends_with("cancel-link")));
     press(&mut rt, Key::Enter);

@@ -6,6 +6,8 @@ use crate::connection::{
     questions::{Answer, MAX_PICTURE, Picture, Question, Refused, Request, Sent, question},
 };
 use std::collections::BTreeMap;
+use tokio::net::TcpStream;
+use tokio_tungstenite::WebSocketStream;
 
 const BLOCK: &str = "block:1";
 const WAIT: Duration = Duration::from_secs(5);
@@ -284,13 +286,18 @@ async fn an_older_server_takes_the_text_and_then_enter_and_a_lost_enter_is_unsur
     );
 }
 
-/// Asks for a picture and answers its connection up to the server's word on the file.
-async fn picture(rex: &Rex, begun: impl Fn(&Value) -> Value) -> flume::Receiver<Result<Vec<u8>>> {
+/// Asks for a file and answers its connection until it is attached.
+async fn wanted(
+    rex: &Rex,
+    folder: Option<&str>,
+    path: &str,
+) -> (WebSocketStream<TcpStream>, flume::Receiver<Result<Vec<u8>>>) {
     let (reply_to, picture) = flume::bounded(1);
     let request = Request::Picture(Picture {
         session: OTHER.into(),
         block: BLOCK.into(),
-        path: "/tmp/a.png".into(),
+        folder: folder.map(Into::into),
+        path: path.into(),
         reply: reply_to,
     });
     let command = HostCommand::Question(Box::new(request));
@@ -306,6 +313,12 @@ async fn picture(rex: &Rex, begun: impl Fn(&Value) -> Value) -> flume::Receiver<
     assert_eq!(attach["payload"]["session_id"], OTHER);
     let view = json!({"client_id":"client:test","view":view_of(OTHER)});
     reply(&mut ws, &attach, 1, view).await;
+    (ws, picture)
+}
+
+/// Asks for a picture and answers its connection up to the server's word on the file.
+async fn picture(rex: &Rex, begun: impl Fn(&Value) -> Value) -> flume::Receiver<Result<Vec<u8>>> {
+    let (mut ws, picture) = wanted(rex, None, "/tmp/a.png").await;
     let begin = recv(&mut ws).await;
     assert_eq!(begin["method"], "com.superlogical.terminal.download_begin");
     let payload = begin["payload"].to_string();
@@ -353,4 +366,44 @@ async fn a_picture_too_large_or_missing_is_never_read() {
     })
     .await;
     assert!(missing.recv_async().await.unwrap().is_err());
+}
+
+/// A page names what it likes, and the server would follow a link out of its folder.
+#[tokio::test]
+async fn a_file_of_a_page_is_read_only_when_no_symbolic_link_leads_to_it() {
+    let (rex, _) = rex(35).await;
+    let folder = json!({"name": "img"});
+    let link = json!({"name": "img", "symlink": true});
+    let file = json!({"name": "a.png", "file": true});
+    let linked = json!({"name": "a.png", "file": true, "symlink": true});
+    let other = json!({"name": "a.png.txt", "file": true});
+    for (parts, reads) in [
+        ([Some(&folder), Some(&file)], true),
+        ([Some(&folder), Some(&linked)], false),
+        ([Some(&folder), Some(&other)], false),
+        ([Some(&link), None], false),
+    ] {
+        let (mut ws, read) = wanted(&rex, Some("/srv/page/"), "/srv/page/img/a.png").await;
+        let below = [("/srv/page/", "img"), ("/srv/page/img/", "a.png")];
+        for ((path, prefix), entry) in below.into_iter().zip(parts) {
+            let Some(entry) = entry else { continue };
+            let list = recv(&mut ws).await;
+            assert_eq!(list["method"], "com.superlogical.terminal.list_dir");
+            let args = &list["payload"]["args"];
+            assert_eq!(
+                *args,
+                json!({"path": path, "prefix": prefix, "files": true})
+            );
+            let listed = json!({"path": path, "home": "/home/me", "status": "ok",
+                "entries": [entry], "truncated": false});
+            reply(&mut ws, &list, 2, listed).await;
+        }
+        if reads {
+            let begin = recv(&mut ws).await;
+            assert_eq!(begin["method"], "com.superlogical.terminal.download_begin");
+        } else {
+            let read = tokio::time::timeout(WAIT, read.recv_async()).await;
+            assert!(read.unwrap().unwrap().is_err(), "{parts:?}");
+        }
+    }
 }

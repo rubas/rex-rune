@@ -109,8 +109,7 @@ fn between_two_agents_the_focused_one_names_the_tab() {
     assert_eq!(identity(&ws), is("Write the guide", "docs"));
 }
 
-/// Answer Stack shows one pane of a tab, so its card, and the strip that leads to it, name the
-/// agent in that pane. A name that someone gave the tab stays.
+/// Answer Stack shows one pane of a tab, so its header names the agent in that pane. A name that someone gave the tab stays.
 #[test]
 fn answer_stack_names_the_agent_whose_pane_it_shows() {
     let (mut ws, _rx) = fixture();
@@ -124,31 +123,23 @@ fn answer_stack_names_the_agent_whose_pane_it_shows() {
     let mut rt = runtime_at(ws, (1440., 1040.));
     rt.update(|s, tx| s.open_answer_stack(tx));
     let other = "third-label";
-    let cards = |rt: &mut Runtime<Workspace>| {
-        let mut cards = [0, 1].map(|_| {
-            rt.update(|s, _| s.answer_stack_step(1));
+    let names = |rt: &mut Runtime<Workspace>| {
+        let mut names = [0, 1].map(|_| {
+            rt.update(|s, tx| s.answer_stack_step(1, tx));
             rt.frame(1. / 60.);
-            let shown = rt.elements();
-            ["answer-stack-card", "overlay-peek-1"].map(|key| {
-                let mut card = shown.iter().filter(|e| e.key.as_deref() == Some(key));
-                card.next().unwrap().label.clone().unwrap()
-            })
+            let mut shown = rt.elements().into_iter();
+            let name = shown.find(|e| e.key.as_deref() == Some("answer-stack-name"));
+            name.unwrap().text.unwrap()
         });
-        cards.sort_by_key(|[card, _]| card != other);
-        cards
+        names.sort_by_key(|name| name != other);
+        names
     };
-    let expected = |name: &str| {
-        [
-            [other.to_owned(), format!("Jump to {name}")],
-            [name.to_owned(), format!("Jump to {other}")],
-        ]
-    };
-    assert_eq!(cards(&mut rt), expected("Write the guide"));
+    assert_eq!(names(&mut rt), [other, "Write the guide"]);
     rt.update(|s, _| {
         let view = s.hosts[1].model.views.get_mut("other").unwrap();
         view.windows[0].label = Some("Docs day".into());
     });
-    assert_eq!(cards(&mut rt), expected("Docs day"));
+    assert_eq!(names(&mut rt), [other, "Docs day"]);
 }
 
 /// The card of a question that "Write the guide" asks, in the right one of two agents' panes.
@@ -181,7 +172,10 @@ fn asked(
     ws.settings.interface.sidebar_activity = activity;
     ws.sidebar.set_open(true);
     let mut rt = polled_runtime_at(ws, (1440., 1040.));
-    rt.update(|s, tx| s.open_answer_stack(tx));
+    rt.update(|s, tx| {
+        let host = s.hosts[1].id;
+        s.open_question_in(host, RIGHT, tx);
+    });
     for _ in 0..9 {
         rt.frame(1. / 60.);
     }
