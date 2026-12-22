@@ -151,13 +151,17 @@ fn answer_stack_names_the_agent_whose_pane_it_shows() {
     assert_eq!(cards(&mut rt), expected("Docs day"));
 }
 
-/// The question card names who asks where no row beside it does.
-#[test]
-fn the_question_card_names_the_agent_that_asks() {
+/// The card of a question that "Write the guide" asks, in the right one of two agents' panes.
+fn asked(
+    position: TabPosition,
+    activity: bool,
+    front: &str,
+    label: Option<&str>,
+) -> Runtime<Workspace> {
     let (mut ws, _rx) = fixture();
     agent(&mut ws, LEFT, 7, "Fix the parser", "app");
     agent(&mut ws, RIGHT, 7, "Write the guide", "docs");
-    focus(&mut ws, LEFT);
+    focus(&mut ws, front);
     let question = BlockEvent::StatusChanged {
         id: "mark".into(),
         record: StatusRecord {
@@ -170,15 +174,71 @@ fn the_question_card_names_the_agent_that_asks() {
         },
     };
     report(&mut ws, 1, RIGHT, question);
-    ws.hosts[1].model.activity_reading = false;
-    ws.settings.set_tab_position(TabPosition::Top);
-    let mut rt = runtime_at(ws, (1440., 1040.));
+    let host = &mut ws.hosts[1].model;
+    host.activity_reading = false;
+    host.views.get_mut("other").unwrap().windows[0].label = label.map(str::to_owned);
+    ws.settings.set_tab_position(position);
+    ws.settings.interface.sidebar_activity = activity;
+    ws.sidebar.set_open(true);
+    let mut rt = polled_runtime_at(ws, (1440., 1040.));
     rt.update(|s, tx| s.open_answer_stack(tx));
-    rt.frame(1. / 60.);
+    for _ in 0..9 {
+        rt.frame(1. / 60.);
+    }
+    assert!(has(&rt, "question-tip"), "no row stands beside the card");
+    rt
+}
+
+/// Who asks, as the question card says it.
+fn asker(rt: &Runtime<Workspace>) -> String {
+    element_text(rt, "question-from").concat()
+}
+
+/// The question card leaves the name to the row beside it, unless that names the other agent.
+#[test]
+fn the_question_card_names_the_agent_that_asks_unless_its_row_does() {
+    let (sessions, by_state) = (TabPosition::Top, TabPosition::ByState);
     assert_eq!(
-        element_text(&rt, "question-from").concat(),
+        asker(&asked(sessions, false, RIGHT, None)),
         "Write the guide"
     );
+    // The tab's row goes by the agent in front.
+    assert_eq!(
+        asker(&asked(by_state, false, LEFT, None)),
+        "Write the guide"
+    );
+    assert_eq!(asker(&asked(by_state, false, RIGHT, None)), "");
+    assert_eq!(asker(&asked(by_state, false, LEFT, Some("Docs day"))), "");
+    // Activity has a row for each pane.
+    assert_eq!(asker(&asked(by_state, true, LEFT, None)), "");
+}
+
+#[test]
+fn a_reply_keeps_the_name_of_the_agent_whose_pane_closed() {
+    let mut rt = asked(TabPosition::ByState, false, LEFT, None);
+    press(&mut rt, Key::Text("a".into()));
+    rt.update(|s, tx| {
+        let model = &mut s.hosts[1].model;
+        let tab = &mut model.views.get_mut("other").unwrap().windows[0];
+        for layer in &mut tab.layers {
+            layer
+                .blocks
+                .retain(|b| b.block_id.as_deref() != Some(RIGHT));
+        }
+        model.activity.remove(RIGHT);
+        for host in 0..2 {
+            *s.hosts[host].connection.model.lock().unwrap() = s.hosts[host].model.clone();
+            s.sync(host, tx);
+        }
+    });
+    // Without a reply the card would leave now.
+    std::thread::sleep(Duration::from_millis(300));
+    for _ in 0..9 {
+        rt.frame(1. / 60.);
+    }
+    assert!(has(&rt, "question-status"), "the card says what happened");
+    assert!(!has(&rt, "question-tip"), "the row no longer asks");
+    assert_eq!(asker(&rt), "Write the guide");
 }
 
 #[test]
