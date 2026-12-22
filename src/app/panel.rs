@@ -49,6 +49,7 @@ pub enum Intent {
     RetryHost(usize),
     /// Open the sidebar host filter list.
     OpenHostFilter,
+    SidebarFilter(super::sidebar::Filter),
     /// Show every saved host in the sidebar, and close the filter list.
     HostFilterAll,
     /// Show only connected hosts in the sidebar, and close the filter list.
@@ -173,6 +174,8 @@ impl Intent {
                 TabAction::Rename => ("client.tab.rename", Value::Null),
                 TabAction::Mute => ("client.tab.mute", Value::Null),
                 TabAction::SnoozeMenu | TabAction::Snooze(_) | TabAction::Unsnooze => return None,
+                // A menu row only: no action copies a link.
+                TabAction::CopyLink => return None,
                 TabAction::Pin => (super::pinned_tabs::PIN, Value::Null),
                 TabAction::MoveLeft => ("client.tab.move", json!({"direction":"left"})),
                 TabAction::MoveRight => ("client.tab.move", json!({"direction":"right"})),
@@ -202,6 +205,10 @@ impl Intent {
                 PaneAction::Rename => ("pane.rename", Value::Null),
             },
             Self::Layer(_, action) => (action.name(), Value::Null),
+            // The host on screen's Reload and Copy run its actions; this computer's have none.
+            Self::Command(super::commands::Run::Config(row)) if !row.home => {
+                (row.verb.action(), Value::Null)
+            }
             _ => return None,
         })
     }
@@ -289,12 +296,17 @@ pub enum SessionAction {
     Rename,
     MoveUp,
     MoveDown,
+    /// Copy its `rex://session` link; nothing is sent to the server.
+    CopyLink,
     Close,
 }
 
 #[derive(Clone, Debug)]
 pub struct PaneTarget {
     pub host: usize,
+    pub host_id: HostId,
+    pub epoch: u64,
+    pub window: Option<String>,
     pub session: String,
     pub block: String,
     /// The server's label for the pane, which Rename starts from.
@@ -537,6 +549,8 @@ pub enum PanelKind {
     Discover,
     /// Confirm forgetting a saved host; its server and programs are untouched.
     RemoveHost(usize),
+    /// Confirm a local file or app link a terminal printed, against the pane that printed it.
+    OpenLink(super::terminal_links::PendingLink),
     Confirm {
         method: String,
         payload: Value,
@@ -564,6 +578,7 @@ pub enum PanelKind {
     /// Download a file from the captured pane's machine; see `downloads.rs`.
     Download(super::downloads::Dialog),
     PairDevice(super::pair_device::Dialog),
+    PairingSheet(super::server_pairing::Sheet),
     Prompt(super::prompts::PromptKey),
     Directory(super::directory::Browser),
     /// The Downloads popover: this launch's transfers.
@@ -587,6 +602,7 @@ pub struct Panel {
     pub activity_refresh: Option<std::time::Instant>,
     pub server_refresh: Option<std::time::Instant>,
     pub stop_server: Option<super::server_page::StopTarget>,
+    pub pairing_remove: Option<super::server_pairing::RemoveTarget>,
     /// The built-in Tailscale change a confirmation was opened for.
     pub tailscale: Option<super::server_tailscale::TailscaleTarget>,
     pub error: Option<String>,
@@ -657,6 +673,7 @@ impl Panel {
             activity_refresh: None,
             server_refresh: None,
             stop_server: None,
+            pairing_remove: None,
             tailscale: None,
             error: None,
             target: None,
@@ -713,6 +730,7 @@ impl Panel {
             | PanelKind::SshAgents
             | PanelKind::Choice(_)
             | PanelKind::Discover
+            | PanelKind::OpenLink(_)
             | PanelKind::RemoveHost(_)
             | PanelKind::Confirm { .. }
             | PanelKind::StartSsh { .. }
@@ -723,6 +741,7 @@ impl Panel {
             | PanelKind::AgentChange { .. }
             | PanelKind::Download(_)
             | PanelKind::PairDevice(_)
+            | PanelKind::PairingSheet(_)
             | PanelKind::Prompt(_)
             | PanelKind::Directory(_)
             | PanelKind::Downloads => false,
@@ -849,7 +868,7 @@ impl Entry {
 
 impl Workspace {
     /// A sidebar session's menu, in groups: Switch (unless current); Rename, Move up and down
-    /// within its host; Close, last and destructive. An offline host keeps Switch and offers
+    /// within its host, and Copy session link; Close, last and destructive. An offline host keeps Switch and offers
     /// Retry and Edit host… before Close, with the rest unavailable.
     fn session_entries(&self, target: &SessionTarget) -> Vec<Entry> {
         let host = &self.hosts[target.host].model;
@@ -928,6 +947,16 @@ impl Workspace {
             entry.enabled = enabled && host.connected;
             entries.push(entry);
         }
+        // A link names the saved host and the session: offline too, as Mute tab is.
+        entries.push(
+            Entry::new(
+                "Copy session link",
+                "",
+                "",
+                Intent::Session(target.clone(), SessionAction::CopyLink),
+            )
+            .in_section(1 + multi),
+        );
         if !host.connected {
             entries.push(
                 Entry::new("Retry connection", "", "", Intent::RetryHost(target.host))
@@ -960,7 +989,7 @@ impl Workspace {
     /// The sidebar's host filter list: whether every host, only online hosts, or chosen hosts
     /// are listed, then one checkbox row per saved host. A host row's body selects that host
     /// alone; its checkbox toggles the host without closing the list.
-    fn host_filter_entries(&self) -> Vec<Entry> {
+    pub(super) fn host_filter_entries(&self) -> Vec<Entry> {
         use rex_rune::settings::HostFilter;
         let filter = &self.settings.sidebar_host_filter;
         let online = self
@@ -1190,7 +1219,7 @@ impl Workspace {
             return self.program_resume_entries(target, &lower);
         }
         if matches!(panel.kind, PanelKind::HostFilter) {
-            return self.host_filter_entries();
+            return self.sidebar_filter_entries();
         }
         if let PanelKind::Fonts(pick) = panel.kind {
             return self.font_entries(pick);

@@ -528,7 +528,10 @@ fn install_with(
 }
 
 fn check_glibc(required: &str) -> Result<()> {
-    let current = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }.to_str()?;
+    let current = crate::platform::process::glibc_version().context(
+        "release archives are built for glibc and this system uses another C library. Update Rex with your package manager or build it from source",
+    )?;
+    let current = current.as_str();
     let parse = |version: &str| -> Result<(u32, u32)> {
         let (major, minor) = version.split_once('.').context("invalid glibc version")?;
         Ok((major.parse()?, minor.parse()?))
@@ -778,12 +781,15 @@ fn render_launcher(template: &Path, binary: &Path, directory: &Path) -> Result<P
         !path.contains(['\n', '\r']),
         "desktop launcher path contains a newline"
     );
+    // %u is the `rex://session` link the desktop opens Rex Rune with; a literal `%` in the
+    // path is `%%`, so it never reads as a field code.
     let quoted = format!(
-        "\"{}\"",
+        "\"{}\" %u",
         path.replace('\\', "\\\\")
             .replace('"', "\\\"")
             .replace('`', "\\`")
             .replace('$', "\\$")
+            .replace('%', "%%")
     );
     let status = Command::new("desktop-file-install")
         .arg(format!("--dir={}", directory.display()))

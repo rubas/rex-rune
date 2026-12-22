@@ -186,6 +186,11 @@ fn terminator(bytes: &[u8], from: usize, split: bool) -> Option<usize> {
 /// terminal is drawn anyway, as in Ghostty.
 pub const RENDER_HOLD_LIMIT: Duration = Duration::from_secs(1);
 
+/// How long a Kitty image sent in chunks may hold rendering before the terminal is drawn
+/// without it. Long enough for a large frame to arrive, short enough that a program that
+/// stops mid-image does not freeze its pane.
+pub const IMAGE_HOLD_LIMIT: Duration = Duration::from_millis(250);
+
 pub struct TerminalStream {
     pub terminal: Option<Terminal>,
     snapshot: SnapshotBuffer,
@@ -194,8 +199,16 @@ pub struct TerminalStream {
     pub snapshot_count: usize,
     pub exit_code: Option<i64>,
     graphics_ready: bool,
-    /// When the running program began its current synchronized update.
-    held_since: Option<Instant>,
+    /// When the current continuous hold (mode 2026, chunked image, or alternating between
+    /// them) began. Cleared only once nothing is trying to hold or once [`RENDER_HOLD_LIMIT`]
+    /// forces a draw, so overlapping holds never starve draws past [`RENDER_HOLD_LIMIT`].
+    hold_since: Option<Instant>,
+    /// A Kitty image arriving in chunks, during which Ghostty has no image to draw.
+    image_load: graphics::ChunkedLoad,
+    /// Generation and start time of the current chunked image hold.
+    image_hold: Option<(u64, Instant)>,
+    /// Generation of a chunked image hold that already hit a limit, so it is not restarted.
+    image_expired_gen: Option<u64>,
     /// The cursor this client draws until the program asks for a shape of its own.
     cursor_style: CursorShape,
 }
@@ -209,7 +222,10 @@ impl TerminalStream {
             snapshot_count: 0,
             exit_code: None,
             graphics_ready: false,
-            held_since: None,
+            hold_since: None,
+            image_load: graphics::ChunkedLoad::default(),
+            image_hold: None,
+            image_expired_gen: None,
             cursor_style: CursorShape::Block,
         }
     }
@@ -227,20 +243,67 @@ impl TerminalStream {
     /// The program is in the middle of a synchronized update (mode 2026), so drawing now
     /// would show it half done: a full-screen program redrawing after a resize would flash
     /// blank. A hold past [`RENDER_HOLD_LIMIT`] is ended here, as a program may never end it.
+    ///
+    /// A Kitty image arriving in chunks holds rendering too, for at most
+    /// [`IMAGE_HOLD_LIMIT`] per transmission: Ghostty drops the image it replaces when the
+    /// first chunk arrives, so drawing before the last chunk finishes would flash the pane
+    /// without it. All uninterrupted holds share one continuous [`RENDER_HOLD_LIMIT`] cap so
+    /// alternating mode 2026 and chunked images can never starve draws.
     pub fn render_held(&mut self, now: Instant) -> Result<bool> {
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(false);
         };
-        if !terminal.mode(Mode::SYNC_OUTPUT)? {
-            self.held_since = None;
+        let sync_open = terminal.mode(Mode::SYNC_OUTPUT)?;
+        let image_gen = self.image_load.open().then(|| self.image_load.generation());
+
+        let image_wants_hold = match image_gen {
+            Some(generation) => {
+                if self.image_expired_gen == Some(generation) {
+                    false
+                } else {
+                    let since = match self.image_hold {
+                        Some((held_gen, since)) if held_gen == generation => since,
+                        _ => {
+                            self.image_expired_gen = None;
+                            self.image_hold = Some((generation, now));
+                            now
+                        }
+                    };
+                    if now.duration_since(since) < IMAGE_HOLD_LIMIT {
+                        true
+                    } else {
+                        self.image_hold = None;
+                        self.image_expired_gen = Some(generation);
+                        false
+                    }
+                }
+            }
+            None => {
+                self.image_hold = None;
+                self.image_expired_gen = None;
+                false
+            }
+        };
+
+        let wants_hold = sync_open || image_wants_hold;
+        if !wants_hold {
+            self.hold_since = None;
             return Ok(false);
         }
-        let since = *self.held_since.get_or_insert(now);
+
+        let since = *self.hold_since.get_or_insert(now);
         if now.duration_since(since) < RENDER_HOLD_LIMIT {
             return Ok(true);
         }
-        terminal.set_mode(Mode::SYNC_OUTPUT, false)?;
-        self.held_since = None;
+
+        if sync_open {
+            terminal.set_mode(Mode::SYNC_OUTPUT, false)?;
+        }
+        if let Some(generation) = image_gen {
+            self.image_hold = None;
+            self.image_expired_gen = Some(generation);
+        }
+        self.hold_since = None;
         Ok(false)
     }
     pub fn feed(&mut self, bytes: &[u8]) -> Result<()> {
@@ -263,6 +326,11 @@ impl TerminalStream {
             if self.cursor_style != CursorShape::Block {
                 set_default_cursor(&mut terminal, self.cursor_style)?;
             }
+            read_steady_requests(&mut terminal)?;
+            self.hold_since = None;
+            self.image_load.reset();
+            self.image_hold = None;
+            self.image_expired_gen = None;
             self.terminal = Some(terminal);
             self.snapshot_count += 1;
             tail = rest;
@@ -271,11 +339,13 @@ impl TerminalStream {
             bytes
         };
         let terminal = self.terminal.as_mut().expect("snapshot installed terminal");
+        let image_load = &mut self.image_load;
         let parser = &mut self.parser;
         let exit_code = &mut self.exit_code;
         parser.feed_with(bytes, |chunk| {
             let value = match chunk {
                 Chunk::Output(output) => {
+                    image_load.feed(output);
                     // The VT parser retains partial sequences across writes. Limit the
                     // bytes per drain so even one large feed cannot build a large queue.
                     for bytes in output.chunks(4096) {
@@ -388,6 +458,17 @@ pub fn set_default_cursor(terminal: &mut Terminal, shape: CursorShape) -> Result
     Ok(())
 }
 
+/// Make this client's copy of a terminal tell a program's request for a steady cursor from
+/// no request at all. Ghostty's cursor does not blink by default, so mode 12 alone reads the
+/// same either way; with blinking as the copy's default, mode 12 is off only after a steady
+/// DECSCUSR shape (2, 4 or 6), which a snapshot restores too, or a mode 12 reset on the live
+/// stream. [`Frame::cursor_steady`] is that reading. A local choice, like
+/// [`set_default_cursor`]: nothing on the server changes.
+pub fn read_steady_requests(terminal: &mut Terminal) -> Result<()> {
+    terminal.set_default_cursor_blink(Some(true))?;
+    Ok(())
+}
+
 /// The cursor shape a program asked for with DECSCUSR (or Ghostty's hollow block).
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum CursorShape {
@@ -443,6 +524,9 @@ pub struct Frame {
     pub prompt_anchor: bool,
     pub cursor_color: u32,
     pub cursor_shape: CursorShape,
+    /// The program asked for a cursor that does not blink (see [`read_steady_requests`]).
+    /// Whether an unasked cursor blinks is this client's Blink speed setting.
+    pub cursor_steady: bool,
     /// The program asked for mouse reports (DEC 9, 1000, 1002 or 1003).
     pub mouse_tracking: bool,
     /// The terminal is using its alternate screen.
@@ -579,12 +663,20 @@ impl Frame {
 pub fn cell_hash(cell: &Cell, h: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
     cell.text.hash(h);
-    (cell.fg, cell.bg, cell.underline_color, cell.spacer_tail).hash(h);
+    (
+        cell.fg,
+        cell.bg,
+        cell.explicit_bg,
+        cell.underline_color,
+        cell.spacer_tail,
+    )
+        .hash(h);
     let s = &cell.style;
     (
         s.bold,
         s.italic,
         s.faint,
+        s.inverse,
         s.strikethrough,
         s.underline,
         s.overline,
@@ -700,13 +792,13 @@ impl Renderer {
             cursor_at,
             prompt_anchor: false,
             cursor_color: snapshot.cursor_color()?.map(rgb).unwrap_or(fg),
-            // Blinking is ignored: terminal content never animates.
             cursor_shape: match snapshot.cursor_visual_style()? {
                 CursorVisualStyle::Bar => CursorShape::Bar,
                 CursorVisualStyle::Underline => CursorShape::Underline,
                 CursorVisualStyle::BlockHollow => CursorShape::Hollow,
                 _ => CursorShape::Block,
             },
+            cursor_steady: !snapshot.cursor_blinking()?,
             mouse_tracking: terminal.is_mouse_tracking()?,
             alt_screen: terminal.active_screen()? == ghostty_vt::screen::Screen::Alternate,
             alternate_scroll: terminal.mode(Mode::ALT_SCROLL)?,
@@ -1186,6 +1278,343 @@ mod tests {
         assert!(
             !stream.render_held(late).unwrap(),
             "and is ended, not restarted"
+        );
+    }
+    #[test]
+    fn a_kitty_image_in_chunks_holds_rendering_until_its_last_chunk_or_the_limit() {
+        let terminal = Terminal::new(ghostty_vt::TerminalOptions::default()).unwrap();
+        let mut stream = TerminalStream::new(42);
+        stream
+            .feed(&ghostty_vt::snapshot::encode(&terminal).unwrap())
+            .unwrap();
+        let start = Instant::now();
+        // The first chunk, split across reads inside its escape and its control data.
+        for piece in [
+            &b"text\x1b"[..],
+            b"_Ga=T,f=24,s=2,v=1,i=1,q=2,m",
+            b"=1;AAAA",
+            b"AA\x1b\\",
+        ] {
+            stream.feed(piece).unwrap();
+        }
+        assert!(stream.render_held(start).unwrap(), "the image is half sent");
+        stream.feed(b"\x1b_Gm=0;AA\x1b\\").unwrap();
+        assert!(
+            !stream.render_held(start).unwrap(),
+            "the last chunk draws the new image"
+        );
+
+        // A one-piece image, a delete, and text with escapes hold nothing.
+        stream
+            .feed(b"\x1b_Ga=T,f=24,s=1,v=1,i=1,q=2;AAAA\x1b\\\x1b_Ga=d,d=A,q=2\x1b\\\x1b[1mbold\x1b[0m")
+            .unwrap();
+        assert!(!stream.render_held(start).unwrap());
+
+        // A program that stops mid-image does not freeze its pane.
+        stream
+            .feed(b"\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;AAAA\x1b\\")
+            .unwrap();
+        assert!(stream.render_held(start).unwrap());
+        let late = start + IMAGE_HOLD_LIMIT;
+        assert!(!stream.render_held(late).unwrap(), "the hold has a limit");
+        assert!(!stream.render_held(late).unwrap(), "and is not restarted");
+        stream.feed(b"\x1b_Gm=0;AA\x1b\\").unwrap();
+        assert!(!stream.render_held(late).unwrap());
+    }
+    #[test]
+    fn synchronized_output_and_chunked_images_share_their_limits() {
+        let terminal = Terminal::new(ghostty_vt::TerminalOptions::default()).unwrap();
+        let snapshot = ghostty_vt::snapshot::encode(&terminal).unwrap();
+        let mut stream = TerminalStream::new(42);
+        stream.feed(&snapshot).unwrap();
+        let start = Instant::now();
+
+        // Both active together: the image clock runs during mode 2026 so ending mode 2026
+        // past IMAGE_HOLD_LIMIT does not tack on another 250 ms hold.
+        stream
+            .feed(b"\x1b[?2026h\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;AAAA\x1b\\")
+            .unwrap();
+        assert!(stream.render_held(start).unwrap());
+        let after_image_limit = start + IMAGE_HOLD_LIMIT;
+        assert!(
+            stream.render_held(after_image_limit).unwrap(),
+            "mode 2026 still holds up to RENDER_HOLD_LIMIT"
+        );
+        stream.feed(b"\x1b[?2026l").unwrap();
+        assert!(
+            !stream.render_held(after_image_limit).unwrap(),
+            "expired image hold must not extend after mode 2026 ends"
+        );
+        stream.feed(b"\x1b_Gm=0;AA\x1b\\").unwrap();
+        assert!(!stream.render_held(after_image_limit).unwrap());
+
+        // When mode 2026 hits RENDER_HOLD_LIMIT while an image chunk just opened, the
+        // forced draw also expires that image hold so the next tick does not re-hold.
+        let t0 = after_image_limit + Duration::from_secs(1);
+        stream.feed(b"\x1b[?2026h").unwrap();
+        assert!(stream.render_held(t0).unwrap());
+        let near_limit = t0 + RENDER_HOLD_LIMIT - Duration::from_millis(50);
+        stream
+            .feed(b"\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;AAAA\x1b\\")
+            .unwrap();
+        assert!(stream.render_held(near_limit).unwrap());
+        let at_limit = t0 + RENDER_HOLD_LIMIT;
+        assert!(
+            !stream.render_held(at_limit).unwrap(),
+            "RENDER_HOLD_LIMIT forces a draw"
+        );
+        assert!(
+            !stream
+                .render_held(at_limit + Duration::from_millis(8))
+                .unwrap(),
+            "next tick does not re-hold for the same open image"
+        );
+
+        // Snapshot restore clears open image and hold state.
+        stream.terminal = None;
+        stream.feed(&snapshot).unwrap();
+        assert!(!stream.render_held(at_limit).unwrap());
+    }
+    #[test]
+    fn final_chunk_holds_until_terminator_at_every_split() {
+        let mut terminal = Terminal::new(ghostty_vt::TerminalOptions {
+            cols: 20,
+            rows: 6,
+            ..Default::default()
+        })
+        .unwrap();
+        terminal.resize(20, 6, 8, 16).unwrap();
+        let snapshot = ghostty_vt::snapshot::encode(&terminal).unwrap();
+        let initial = b"\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=1,q=2;/wAA/w==\x1b\\";
+        let first_chunk = b"\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=1,q=2,m=1;/wAA\x1b\\";
+        let final_chunk = b"\x1b_Gm=0;/w==\x1b\\";
+        let start = Instant::now();
+
+        for split in 0..=final_chunk.len() {
+            let mut stream = TerminalStream::new(42);
+            let mut renderer = Renderer::new().unwrap();
+            stream.feed(&snapshot).unwrap();
+            stream.feed(initial).unwrap();
+            assert_eq!(
+                renderer
+                    .frame(stream.terminal.as_ref().unwrap())
+                    .unwrap()
+                    .images
+                    .len(),
+                1
+            );
+            stream.feed(first_chunk).unwrap();
+            stream.feed(&final_chunk[..split]).unwrap();
+            let held = stream.render_held(start).unwrap();
+            let images = renderer
+                .frame(stream.terminal.as_ref().unwrap())
+                .unwrap()
+                .images
+                .len();
+            assert!(
+                !(!held && images == 0),
+                "split {split}/{}: unheld frame had no image",
+                final_chunk.len()
+            );
+            if split < final_chunk.len() {
+                assert!(held, "split {split}: must stay held before ST completes");
+            } else {
+                assert!(!held, "final split must release");
+                assert_eq!(images, 1, "replacement image must be installed on release");
+            }
+            stream.feed(&final_chunk[split..]).unwrap();
+            assert!(!stream.render_held(start).unwrap());
+            assert_eq!(
+                renderer
+                    .frame(stream.terminal.as_ref().unwrap())
+                    .unwrap()
+                    .images
+                    .len(),
+                1
+            );
+        }
+    }
+    #[test]
+    fn alternating_mode_2026_and_chunked_images_cannot_starve_draws() {
+        let terminal = Terminal::new(ghostty_vt::TerminalOptions::default()).unwrap();
+        let mut stream = TerminalStream::new(42);
+        stream
+            .feed(&ghostty_vt::snapshot::encode(&terminal).unwrap())
+            .unwrap();
+        let start = Instant::now();
+        let step = Duration::from_millis(8);
+        let mut now = start;
+        let mut draws = Vec::new();
+
+        // Alternate overlapping 720 ms mode 2026 holds and 240 ms chunked image holds
+        // across 4 seconds (cycle = 920 ms, overlapping by 20 ms at both handoffs so
+        // neither individual limit is hit before the handoff).
+        let mut sync_on = false;
+        let mut image_on = false;
+        let end = start + Duration::from_secs(4);
+        while now <= end {
+            let phase = now.duration_since(start).as_millis() % 920;
+            let want_sync = phase < 720;
+            let want_image = !(20..700).contains(&phase);
+            if want_sync && !sync_on {
+                stream.feed(b"\x1b[?2026h").unwrap();
+            }
+            if want_image && !image_on {
+                stream
+                    .feed(b"\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;AAAA\x1b\\")
+                    .unwrap();
+                image_on = true;
+            }
+            if !want_sync && sync_on {
+                stream.feed(b"\x1b[?2026l").unwrap();
+            }
+            if !want_image && image_on {
+                stream.feed(b"\x1b_Gm=0;AA\x1b\\").unwrap();
+                image_on = false;
+            }
+            if !stream.render_held(now).unwrap() {
+                draws.push(now);
+            }
+            sync_on = stream.sync_output().unwrap();
+            now += step;
+        }
+        assert!(
+            draws.len() >= 3,
+            "overlapping holds must not starve draws across 4 s: {draws:?}"
+        );
+        let max_wait = RENDER_HOLD_LIMIT + step;
+        let mut prev = start;
+        for drawn_at in draws {
+            assert!(
+                drawn_at.duration_since(prev) <= max_wait,
+                "gap between draws exceeded RENDER_HOLD_LIMIT: {:?}",
+                drawn_at.duration_since(prev)
+            );
+            prev = drawn_at;
+        }
+        assert!(
+            end.duration_since(prev) <= max_wait,
+            "tail without a draw exceeded RENDER_HOLD_LIMIT: {:?}",
+            end.duration_since(prev)
+        );
+    }
+    #[test]
+    fn expired_image_hold_does_not_poison_a_new_transmission() {
+        let terminal = Terminal::new(ghostty_vt::TerminalOptions::default()).unwrap();
+        let mut stream = TerminalStream::new(42);
+        stream
+            .feed(&ghostty_vt::snapshot::encode(&terminal).unwrap())
+            .unwrap();
+        let start = Instant::now();
+        stream
+            .feed(b"\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;AAAA\x1b\\")
+            .unwrap();
+        assert!(stream.render_held(start).unwrap());
+        let expired_at = start + IMAGE_HOLD_LIMIT;
+        assert!(!stream.render_held(expired_at).unwrap());
+
+        // Close the expired transmission and immediately start a new one before the next tick.
+        stream
+            .feed(b"\x1b_Gm=0;AA\x1b\\\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;BBBB\x1b\\")
+            .unwrap();
+        assert!(
+            stream
+                .render_held(expired_at + Duration::from_millis(8))
+                .unwrap(),
+            "the new transmission must not inherit the expired flag"
+        );
+    }
+    #[test]
+    fn fresh_holds_work_after_render_hold_limit_with_no_idle_tick() {
+        let mut terminal = Terminal::new(ghostty_vt::TerminalOptions {
+            cols: 20,
+            rows: 6,
+            ..Default::default()
+        })
+        .unwrap();
+        terminal.resize(20, 6, 8, 16).unwrap();
+        let snapshot = ghostty_vt::snapshot::encode(&terminal).unwrap();
+        let initial = b"\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=1,q=2;/wAA/w==\x1b\\";
+        let first_chunk = b"\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=1,q=2,m=1;/wAA\x1b\\";
+        let final_chunk = b"\x1b_Gm=0;/w==\x1b\\";
+        let start = Instant::now();
+        let after_limit = start + RENDER_HOLD_LIMIT;
+        let next = after_limit + Duration::from_millis(10);
+
+        // 1. Fresh chunked image replacement right after a mode 2026 timeout.
+        let mut stream = TerminalStream::new(42);
+        let mut renderer = Renderer::new().unwrap();
+        stream.feed(&snapshot).unwrap();
+        stream.feed(initial).unwrap();
+        stream.feed(b"\x1b[?2026h").unwrap();
+        assert!(stream.render_held(start).unwrap());
+        assert!(!stream.render_held(after_limit).unwrap());
+        stream.feed(first_chunk).unwrap();
+        assert!(
+            stream.render_held(next).unwrap(),
+            "fresh chunked replacement must hold without an idle tick"
+        );
+        stream.feed(&final_chunk[..final_chunk.len() - 1]).unwrap();
+        assert!(stream.render_held(next).unwrap());
+        stream.feed(&final_chunk[final_chunk.len() - 1..]).unwrap();
+        assert!(!stream.render_held(next).unwrap());
+        assert_eq!(
+            renderer
+                .frame(stream.terminal.as_ref().unwrap())
+                .unwrap()
+                .images
+                .len(),
+            1
+        );
+
+        // 2. Fresh mode 2026 update right after a mode 2026 timeout.
+        let mut stream = TerminalStream::new(42);
+        stream.feed(&snapshot).unwrap();
+        stream.feed(b"\x1b[?2026h").unwrap();
+        assert!(stream.render_held(start).unwrap());
+        assert!(!stream.render_held(after_limit).unwrap());
+        stream.feed(b"\x1b[?2026h").unwrap();
+        assert!(
+            stream.render_held(next).unwrap(),
+            "fresh mode 2026 update must hold without an idle tick"
+        );
+        stream.feed(b"\x1b[?2026l").unwrap();
+        assert!(!stream.render_held(next).unwrap());
+
+        // 3. Fresh chunked replacement right after a joint mode 2026 + chunked image timeout.
+        let mut stream = TerminalStream::new(42);
+        stream.feed(&snapshot).unwrap();
+        stream.feed(initial).unwrap();
+        stream.feed(b"\x1b[?2026h").unwrap();
+        stream.feed(first_chunk).unwrap();
+        assert!(stream.render_held(start).unwrap());
+        assert!(!stream.render_held(after_limit).unwrap());
+        // Still-open expired transmission must not re-hold.
+        assert!(!stream.render_held(next).unwrap());
+        // Closing and reopening with no idle tick in between holds the fresh transmission.
+        let mut stream = TerminalStream::new(42);
+        let mut renderer = Renderer::new().unwrap();
+        stream.feed(&snapshot).unwrap();
+        stream.feed(initial).unwrap();
+        stream.feed(b"\x1b[?2026h").unwrap();
+        stream.feed(first_chunk).unwrap();
+        assert!(stream.render_held(start).unwrap());
+        assert!(!stream.render_held(after_limit).unwrap());
+        stream.feed(final_chunk).unwrap();
+        stream.feed(first_chunk).unwrap();
+        assert!(
+            stream.render_held(next).unwrap(),
+            "fresh chunked replacement after joint timeout must hold without an idle tick"
+        );
+        stream.feed(final_chunk).unwrap();
+        assert!(!stream.render_held(next).unwrap());
+        assert_eq!(
+            renderer
+                .frame(stream.terminal.as_ref().unwrap())
+                .unwrap()
+                .images
+                .len(),
+            1
         );
     }
     #[test]

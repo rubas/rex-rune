@@ -4,6 +4,7 @@ use super::*;
 use crate::app::{find, panel::SettingsSection, panes};
 use rex_rune::{
     connection::Command,
+    links::Target,
     settings::{PaneDensity, PaneHeader, typography::SpacingUnit},
 };
 
@@ -231,7 +232,11 @@ fn asymmetric_grid_mouse_wheel_cursor_links_selection_and_find_agree() {
     let t = &rt.state.terminals[&key];
     assert_eq!(t.index(2.5 * cell.0, 2.5 * cell.1, cell), 82);
     assert_eq!(
-        t.link_at(2.5 * cell.0, 0.5 * cell.1, cell).unwrap().1.uri,
+        t.link_at(2.5 * cell.0, 0.5 * cell.1, cell, Default::default())
+            .unwrap()
+            .1
+            .target
+            .as_str(),
         "https://example.org/"
     );
     let cursor = rect(&rt, "gblock:a/cursor");
@@ -425,11 +430,155 @@ fn compact_outline_overlays_foreign_background_without_changing_content() {
                     .all(|(i, _)| i < index),
                 "outline paints after terminal descendants"
             );
+            let divider = elements
+                .iter()
+                .rposition(|e| e.key.as_deref() == Some("divider-line"));
+            assert!(
+                divider.is_some_and(|i| i < index),
+                "outline paints after the divider line"
+            );
         }
         assert_eq!(rect(&rt, "grid:block:b"), grid_before);
         assert_eq!(content(&rt), before);
         assert!(sent.is_empty() && host.is_empty() && rt.state.claimed.is_empty());
     }
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn compact_outline_paints_above_each_split_divider_and_on_the_seam_side() {
+    let _families = rune::text::with_families("Inter", "Inter");
+    for direction in ["horizontal", "vertical"] {
+        for focused in ["block:b", "block:c"] {
+            let (mut ws, host) = tabbed_workspace("split");
+            ws.settings.pane_density = PaneDensity::Compact;
+            ws.settings.pane_header = PaneHeader::Hidden;
+            ws.settings.interface.highlight_active_pane = Some(true);
+            {
+                let window = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows[1];
+                window.focused_block_id = Some(focused.to_owned());
+                window.layers[0]
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .split
+                    .as_mut()
+                    .unwrap()
+                    .direction = if direction == "horizontal" {
+                    rexrs::api::Direction::Horizontal
+                } else {
+                    rexrs::api::Direction::Vertical
+                };
+            }
+            let (sender, sent) = flume::unbounded();
+            framed_terminal(&mut ws, focused, &sender, b"unchanged");
+            let mut rt = runtime(ws);
+            settle(&mut rt);
+            let elements = rt.elements();
+            let at = |key: &str| {
+                elements
+                    .iter()
+                    .position(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key} for {direction} {focused}"))
+            };
+            let ring = at(&format!("pane-outline:{focused}"));
+            assert_eq!(
+                elements[ring].rect,
+                elements[at(&format!("pane:{focused}"))].rect
+            );
+            assert!(
+                at("divider-line") < ring,
+                "compact divider covers the outline for a {direction} split with {focused} focused"
+            );
+            let (before, after) = (
+                elements[at("pane:block:b")].rect,
+                elements[at("pane:block:c")].rect,
+            );
+            let divider = elements[at("divider-line")].rect;
+            if direction == "horizontal" {
+                assert_eq!(before[0] + before[2], after[0]);
+                assert_eq!(divider[0], after[0]);
+                assert_eq!(divider[3], before[3]);
+            } else {
+                assert_eq!(before[1] + before[3], after[1]);
+                assert_eq!(divider[1], after[1]);
+                assert_eq!(divider[2], before[2]);
+            }
+            assert!(sent.is_empty() && host.is_empty() && rt.state.claimed.is_empty());
+            std::fs::remove_file(&rt.state.settings_path).ok();
+        }
+    }
+}
+
+#[test]
+fn compact_outline_with_full_window_zoom_and_floating_layers() {
+    let _families = rune::text::with_families("Inter", "Inter");
+    // Full-window zoom has no dividers; the separately emitted ring still paints after the card.
+    let (mut ws, host) = tabbed_workspace("split");
+    ws.settings.pane_density = PaneDensity::Compact;
+    ws.settings.pane_header = PaneHeader::Hidden;
+    ws.settings.interface.highlight_active_pane = Some(true);
+    {
+        let window = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows[1];
+        window.focused_block_id = Some("block:c".into());
+        window.zoomed_block_id = Some("block:c".into());
+    }
+    let (sender, sent) = flume::unbounded();
+    framed_terminal(&mut ws, "block:c", &sender, b"zoomed");
+    let mut rt = runtime(ws);
+    rt.update(|s, _| s.drop_hover = Some(s.term_key("block:c")));
+    settle(&mut rt);
+    let elements = rt.elements();
+    let at = |elements: &[rune::ElementInfo], key: &str| {
+        elements
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    };
+    let ring = at(&elements, "pane-outline:block:c");
+    assert!(at(&elements, "pane:block:c") < ring);
+    assert!(
+        elements
+            .iter()
+            .all(|e| e.key.as_deref() != Some("divider-line"))
+    );
+    assert!(sent.is_empty() && host.is_empty());
+    std::fs::remove_file(&rt.state.settings_path).ok();
+
+    // A tiled split keeps its outline above its divider and below a floating layer.
+    let (mut ws, host) = tabbed_workspace("split");
+    ws.settings.pane_density = PaneDensity::Compact;
+    ws.settings.pane_header = PaneHeader::Hidden;
+    ws.settings.interface.highlight_active_pane = Some(true);
+    {
+        let window = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows[1];
+        window.focused_block_id = Some("block:c".into());
+        window.layers.push(
+            serde_json::from_value(serde_json::json!({
+                "layer_id": "float",
+                "kind": "floating",
+                "bounds": [0.2, 0.2, 0.5, 0.5],
+                "layout": {"block_id": "block:f"},
+                "blocks": [{"block_id": "block:f"}]
+            }))
+            .unwrap(),
+        );
+    }
+    let (sender, sent) = flume::unbounded();
+    framed_terminal(&mut ws, "block:c", &sender, b"tiled");
+    framed_terminal(&mut ws, "block:f", &sender, b"floating");
+    let mut rt = runtime(ws);
+    settle(&mut rt);
+    let elements = rt.elements();
+    let ring = at(&elements, "pane-outline:block:c");
+    assert!(at(&elements, "divider-line") < ring);
+    assert!(ring < at(&elements, "pane:block:f"));
+    assert!(
+        elements
+            .iter()
+            .all(|e| e.key.as_deref() != Some("pane-outline:block:f"))
+    );
+    assert!(sent.is_empty() && host.is_empty());
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -515,4 +664,349 @@ fn pane_ergonomics_draw() {
     settle(&mut rt);
     camera.snap(&mut rt, "panes-padding-settings");
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+/// Run alone with REX_TEST_SNAP_DIR. Compact splits with the right and lower panes focused.
+#[test]
+fn compact_outline_over_dividers_draw() {
+    let Some(mut camera) = Camera::new() else {
+        return;
+    };
+    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let (mut ws, _host) = tabbed_workspace("split");
+    ws.settings.pane_density = PaneDensity::Compact;
+    ws.settings.pane_header = PaneHeader::Hidden;
+    ws.settings.interface.highlight_active_pane = Some(true);
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+        Some("block:c".into());
+    let (sender, _sent) = flume::unbounded();
+    for block in ["block:b", "block:c"] {
+        framed_terminal(
+            &mut ws,
+            block,
+            &sender,
+            b"$ echo compact\r\nfocus outline over divider",
+        );
+    }
+    let mut rt = Runtime::with_text(
+        ws,
+        view,
+        (1024., 700.),
+        Env::new(true, 1.),
+        rune::text::TextSystem::new(fonts.files, fonts.families),
+    );
+    rt.on_key = Some(crate::app::input::on_key);
+    settle(&mut rt);
+    camera.snap(&mut rt, "compact-outline-horizontal");
+    rt.update(|s, _| {
+        s.hosts[0].model.views.get_mut("s").unwrap().windows[1].layers[0]
+            .layout
+            .as_mut()
+            .unwrap()
+            .split
+            .as_mut()
+            .unwrap()
+            .direction = rexrs::api::Direction::Vertical;
+    });
+    settle(&mut rt);
+    camera.snap(&mut rt, "compact-outline-vertical");
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+fn publish_link_terminal(ws: &mut Workspace) {
+    let term = ws.terminals[&ws.term_key("block:a")].connection.clone();
+    let host = &ws.hosts[0];
+    let mut worker = host.connection.model.lock().unwrap();
+    worker.connected = true;
+    worker.connection_epoch = host.model.connection_epoch;
+    worker.terminals.insert("block:a".into(), term);
+}
+
+#[test]
+fn app_link_policy_requires_a_click_and_keeps_file_confirmation() {
+    use rex_rune::settings::terminal::AppLinks;
+    if !crate::app::platform::open::PORTAL_SUPPORTED {
+        return;
+    }
+    let (mut ws, _host) = tabbed_workspace("single");
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(
+        &mut ws, "block:a", &sender,
+        b"\x1b]8;;ssh://demo@example.invalid\x1b\\report.html\x1b]8;;\x1b\\\r\nssh://host\r\n/tmp/report.html",
+    );
+    publish_link_terminal(&mut ws);
+    let mut camera = Camera::new();
+    let mut rt =
+        super::pane_verb_tests::studio(ws, (640., 480.), Env::new(true, 2.), camera.is_some());
+    rt.on_key = Some(crate::app::input::on_window_key);
+    settle(&mut rt);
+    let grid = rect(&rt, "grid:block:a");
+    let cell = rt.state.metrics().cell;
+    let click_link = |rt: &mut Runtime<Workspace>, row: f32, ctrl| {
+        let (x, y) = (grid[0] + 1.5 * cell.0, grid[1] + (row + 0.5) * cell.1);
+        rt.physical_input(rune::PhysicalInput::Modifiers(Mods {
+            ctrl,
+            ..Mods::default()
+        }));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.physical_input(rune::PhysicalInput::Modifiers(Mods::default()));
+        settle(rt);
+    };
+    click_link(&mut rt, 0., false);
+    assert!(rt.state.panel.is_none() && rt.state.opened_links.is_empty());
+    click_link(&mut rt, 0., true);
+    assert!(focused(&rt).is_some_and(|p| p.ends_with("cancel-link")));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("ssh://demo@example.invalid"))
+    );
+    if let Some(camera) = &mut camera {
+        camera.snap(&mut rt, "app-link");
+    }
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.panel.is_none() && rt.state.opened_links.is_empty());
+    click_link(&mut rt, 0., true);
+    press(&mut rt, Key::Tab);
+    assert!(focused(&rt).is_some_and(|p| p.ends_with("open-link")));
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.opened_links, ["ssh://demo@example.invalid"]);
+    click_link(&mut rt, 1., true);
+    assert!(rt.state.panel.is_some());
+    rt.update(|s, _| s.settings.terminal.links_open_apps = AppLinks::NeverOpen);
+    rt.update(|s, tx| s.confirm_link(false, tx));
+    click_link(&mut rt, 1., true);
+    assert!(rt.state.panel.is_none());
+    assert_eq!(rt.state.opened_links.len(), 1);
+    rt.update(|s, _| s.settings.terminal.links_open_apps = AppLinks::AlwaysOpen);
+    click_link(&mut rt, 1., false);
+    assert_eq!(rt.state.opened_links.len(), 1);
+    click_link(&mut rt, 1., true);
+    assert!(rt.state.panel.is_none());
+    assert_eq!(
+        rt.state.opened_links,
+        ["ssh://demo@example.invalid", "ssh://host"]
+    );
+    rt.update(|s, _| s.home.endpoint = s.settings.hosts[0].endpoint.clone());
+    click_link(&mut rt, 2., true);
+    assert!(focused(&rt).is_some_and(|p| p.ends_with("cancel-link")));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("reveal-file"))
+    );
+    assert_eq!(rt.state.opened_links.len(), 2);
+}
+
+#[test]
+fn local_file_link_asks_about_the_actual_path_and_defaults_to_cancel() {
+    if !crate::app::platform::open::PORTAL_SUPPORTED {
+        return;
+    }
+    let (mut ws, _host) = tabbed_workspace("single");
+    ws.home.endpoint = ws.settings.hosts[0].endpoint.clone();
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(
+        &mut ws,
+        "block:a",
+        &sender,
+        b"Report ready\r\n\x1b]8;;file:///tmp/Build%20report.html\x1b\\View report\x1b]8;;\x1b\\",
+    );
+    publish_link_terminal(&mut ws);
+    let mut camera = Camera::new();
+    let mut rt =
+        super::pane_verb_tests::studio(ws, (640., 480.), Env::new(true, 2.), camera.is_some());
+    rt.on_key = Some(crate::app::input::on_window_key);
+    settle(&mut rt);
+    let grid = rect(&rt, "grid:block:a");
+    let cell = rt.state.metrics().cell;
+    let (x, y) = (grid[0] + 1.5 * cell.0, grid[1] + 1.5 * cell.1);
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods {
+        ctrl: true,
+        ..Mods::default()
+    }));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(1. / 60.);
+    // Same label and cells, but the application changed the OSC 8 target.
+    let key = rt.state.term_key("block:a");
+    let original = rt.state.terminals[&key].frame.clone();
+    let term = rt.state.terminals.get_mut(&key).unwrap();
+    assert!(term.pressed_link.is_some());
+    let frame = std::sync::Arc::make_mut(term.frame.as_mut().unwrap());
+    for cell in std::sync::Arc::make_mut(&mut frame.cells[1]) {
+        if cell.link.is_some() {
+            cell.link = Some("file:///tmp/other.html".into());
+        }
+    }
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(rt.state.panel.is_none());
+    rt.state.terminals.get_mut(&key).unwrap().frame = original;
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods::default()));
+    settle(&mut rt);
+    if let Some(camera) = &mut camera {
+        camera.snap(&mut rt, "file-link");
+    }
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("/tmp/Build report.html"))
+    );
+    assert!(focused(&rt).is_some_and(|p| p.ends_with("cancel-link")));
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.panel.is_none());
+    assert!(rt.state.opened_links.is_empty());
+
+    rt.update(|s, _| {
+        s.sidebar.set_open(true);
+        s.hosts[0]
+            .model
+            .sessions
+            .extend((0..30).map(|i| session(&format!("session-{i}"))));
+    });
+    settle(&mut rt);
+    rt.pointer_move(30., 200.);
+    let name = format!("تقرير-{}安全\u{200d}report.html", "report-".repeat(28));
+    let path = format!("/{}{}", "long-directory/".repeat(90), name);
+    rt.update(|s, _| s.activate_link(&s.term_key("block:a"), Target::LocalPath(path)));
+    settle(&mut rt);
+    if let Some(camera) = &mut camera {
+        camera.snap(&mut rt, "file-link-long");
+    }
+    let filename = rect(&rt, "file-name");
+    let details = rect(&rt, "file-path");
+    let open = rect(&rt, "open-link");
+    assert!(filename[1] >= 0. && filename[1] + filename[3] <= details[1]);
+    assert!(details[1] + details[3] < open[1] && open[1] + open[3] <= 480.);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(name.as_str()))
+    );
+    assert!(rt.elements().iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|s| s.contains(r"\u{5b89}\u{5168}\u{200d}report.html"))
+    }));
+    let sidebar = rt.scroll_offset_f64("sidebar-list").unwrap();
+    press(&mut rt, Key::PageDown);
+    settle(&mut rt);
+    let page = rt.scroll_offset_f64("file-path").unwrap().1;
+    assert!(page > 0.);
+    press(&mut rt, Key::End);
+    settle(&mut rt);
+    assert!(rt.scroll_offset_f64("file-path").unwrap().1 > page);
+    assert_eq!(rt.scroll_offset_f64("sidebar-list"), Some(sidebar));
+    assert!(focused(&rt).is_some_and(|p| p.ends_with("cancel-link")));
+    if let Some(camera) = &mut camera {
+        camera.snap(&mut rt, "file-link-end");
+    }
+    press(&mut rt, Key::PageUp);
+    settle(&mut rt);
+    assert!(rt.scroll_offset_f64("file-path").unwrap().1 > 0.);
+    press(&mut rt, Key::Home);
+    settle(&mut rt);
+    assert_eq!(rt.scroll_offset_f64("file-path").unwrap().1, 0.);
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.panel.is_none());
+}
+
+#[test]
+fn local_file_actions_require_the_same_live_local_terminal() {
+    if !crate::app::platform::open::PORTAL_SUPPORTED {
+        return;
+    }
+    let dir = crate::app::scratch::Folder::new("links");
+    let path = dir.path().canonicalize().unwrap().join("Build report.html");
+    std::fs::write(&path, "report").unwrap();
+    let (mut ws, _host) = tabbed_workspace("single");
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(&mut ws, "block:a", &sender, b"report");
+    publish_link_terminal(&mut ws);
+    let key = ws.term_key("block:a");
+    let ask =
+        |s: &mut Workspace| s.activate_link(&key, Target::LocalPath(path.to_str().unwrap().into()));
+    for endpoint in ["ssh://example.invalid", "unix:///tmp/custom.sock"] {
+        ws.settings.hosts[0].endpoint = endpoint.into();
+        ask(&mut ws);
+        assert!(ws.panel.is_none());
+    }
+    ws.settings.hosts[0].endpoint = ws.home.endpoint.clone();
+    ws.settings.hosts[0].shared = Some(rex_rune::settings::SharedLink {
+        id: "shared".into(),
+        from: "ssh://example.invalid".into(),
+    });
+    ask(&mut ws);
+    assert!(ws.panel.is_none());
+    ws.settings.hosts[0].shared = None;
+    let mut rt = runtime_at(ws, (640., 480.));
+    for reveal in [true, false] {
+        rt.update(|s, tx| {
+            ask(s);
+            assert!(s.panel.is_some());
+            // Same block, host and counters, but a different terminal after undo.
+            framed_terminal(s, "block:a", &sender, b"replacement");
+            publish_link_terminal(s);
+            s.confirm_link(reveal, tx);
+            assert!(s.downloads.shown.is_empty() && s.opened_links.is_empty());
+        });
+    }
+    rt.update(|s, tx| {
+        ask(s);
+        assert!(s.panel.is_some());
+        s.hosts[0]
+            .connection
+            .model
+            .lock()
+            .unwrap()
+            .terminals
+            .clear();
+        s.confirm_link(false, tx);
+        assert!(s.opened_links.is_empty());
+        publish_link_terminal(s);
+    });
+    for action in ["cancel", "reveal", "stale", "restore", "open"] {
+        rt.update(|s, _| ask(s));
+        settle(&mut rt);
+        assert!(focused(&rt).is_some_and(|p| p.ends_with("cancel-link")));
+        if action == "cancel" {
+            press(&mut rt, Key::Escape);
+        } else {
+            press(&mut rt, Key::Tab);
+            assert!(focused(&rt).is_some_and(|p| p.ends_with("reveal-file")));
+            if action != "reveal" {
+                press(&mut rt, Key::Tab);
+                assert!(focused(&rt).is_some_and(|p| p.ends_with("open-link")));
+            }
+            if action == "stale" {
+                rt.update(|s, _| s.hosts[0].model.connection_epoch += 1);
+            } else if action == "restore" {
+                rt.state.terminals[&key]
+                    .connection
+                    .model
+                    .lock()
+                    .unwrap()
+                    .restore_generation += 1;
+            }
+            press(&mut rt, Key::Enter);
+            if action == "stale" {
+                publish_link_terminal(&mut rt.state);
+            }
+        }
+        assert!(rt.state.panel.is_none());
+        assert_eq!(rt.state.opened_links.len(), usize::from(action == "open"));
+        assert_eq!(
+            rt.state.downloads.shown.len(),
+            usize::from(action != "cancel")
+        );
+        settle(&mut rt);
+    }
+    assert_eq!(rt.state.opened_links, [path.to_str().unwrap()]);
+    assert_eq!(rt.state.downloads.shown, [path]);
 }

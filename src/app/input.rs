@@ -88,6 +88,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
         generation: s.keymap_generation,
         server_revision: s.model().keymap_revision,
         connected: s.model().connected,
+        layer: s.keymap_for(s.active).layer,
     };
     if s.bindings.context.as_ref() != Some(&context) {
         s.bindings.adopt_modes(context.owner());
@@ -95,18 +96,19 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
         s.bindings.context = Some(context);
     }
     let model = &s.hosts[s.active].model;
-    let snapshot = model
-        .keymap
-        .as_ref()
-        .filter(|k| model.connected && k.generation == s.keymap_generation);
-    let server_actions = snapshot.map(|k| k.reply.actions.as_slice()).unwrap_or(&[]);
-    let map = model
-        .keymap
-        .as_ref()
-        .filter(|k| model.connected && k.generation == s.keymap_generation)
-        .map(|k| &k.resolved)
-        .unwrap_or(&s.local_keymap);
-    let modes = snapshot.map(|k| k.reply.modes.as_slice()).unwrap_or(&[]);
+    // The keymap in effect for the session on screen: its host's own, or this computer's
+    // config layered over it. Read from the fields it needs, so `s.bindings` stays free.
+    let effective = super::home::effective(
+        &s.hosts,
+        &s.home,
+        &s.settings,
+        &s.local_keymap,
+        s.keymap_generation,
+        s.active,
+    );
+    let keymap_scope = effective.scope;
+    let map = effective.resolved;
+    let modes = effective.modes();
     let exclusive = s
         .bindings
         .modes
@@ -116,7 +118,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
     s.bindings.mode_map = in_mode.then(|| super::bindings::mode_map(map, &s.bindings.modes, modes));
     let map = s.bindings.mode_map.as_ref().unwrap_or(map);
     let in_copy = s.overlay.is_none() && s.in_copy_mode();
-    let listing = s.by_state();
+    let listing = s.lists_by_state();
     let multi_server = s.multi_server_enabled();
     let in_workspace = s.slots.in_workspace();
     let answer_stack = s.panel.is_none() && s.is_answer_stack_open();
@@ -176,7 +178,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
         {
             return false;
         }
-        match actions::classify(binding, server_actions) {
+        match actions::classify_in(binding, keymap_scope) {
             actions::Kind::Local(spec) => match scope {
                 DispatchScope::All => true,
                 DispatchScope::GlobalOnly => {
@@ -189,7 +191,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
                         || (overlay_open && actions::is_overlay_action(spec.name, answer_stack))
                 }
             },
-            actions::Kind::Forward | actions::Kind::Server { .. } => {
+            actions::Kind::Forward | actions::Kind::Server { .. } | actions::Kind::Home { .. } => {
                 scope == DispatchScope::All && !in_copy && model.connected
             }
             actions::Kind::Skip => false,
@@ -232,7 +234,8 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
                 return false;
             }
             let binding = binding.clone();
-            let mut once = false;
+            // A shortcut rejected during pane selection must require a fresh press.
+            let mut suppress_repeat = sequence || s.awaiting_pane();
             if let Some(mode) = binding.mode.as_deref()
                 && !matches!(
                     binding.action.as_str(),
@@ -246,9 +249,9 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
                     .filter(|index| s.bindings.modes[*index].1)
             {
                 s.bindings.modes.remove(index);
-                once = true;
+                suppress_repeat = true;
             }
-            match actions::classify(&binding, server_actions) {
+            match actions::classify_in(&binding, keymap_scope) {
                 actions::Kind::Local(spec) => {
                     if spec.blocked_in_copy_mode() && (s.in_copy_mode() || switching(s)) {
                         s.bindings.consumed.insert(identity, true);
@@ -256,7 +259,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
                     }
                     s.bindings
                         .consumed
-                        .insert(identity, sequence || once || !spec.repeats());
+                        .insert(identity, suppress_repeat || !spec.repeats());
                     actions::run(
                         s,
                         &binding.action,
@@ -266,7 +269,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
                 }
                 actions::Kind::Forward => {
                     s.clear_focus_history_walk();
-                    if sequence || once {
+                    if suppress_repeat {
                         // Suppress held-tail repeats after completing the sequence.
                         // forward() still records the press in forwarded, so its release
                         // reaches client.key even though this identity is consumed.
@@ -283,22 +286,22 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
                     s.clear_focus_history_walk();
                     s.bindings
                         .consumed
-                        .insert(identity, sequence || once || !repeats);
+                        .insert(identity, suppress_repeat || !repeats);
                     let mut request = rexrs::api::client::Action::new(binding.action).origin("key");
                     request.args = binding.args;
-                    request.session_id = s.model().selected.clone();
-                    if request.session_id.is_some() {
-                        request.block_id = s.focused_block();
+                    s.run_server_action(request);
+                    true
+                }
+                actions::Kind::Home { repeats } => {
+                    if switching(s) {
+                        s.bindings.consumed.insert(identity, true);
+                        return true;
                     }
-                    let window = s.focused_action_window();
-                    s.send(
-                        s.active,
-                        rex_rune::connection::HostCommand::Action {
-                            generation: s.keymap_generation,
-                            request: Box::new(request),
-                            window,
-                        },
-                    );
+                    s.clear_focus_history_walk();
+                    s.bindings
+                        .consumed
+                        .insert(identity, suppress_repeat || !repeats);
+                    s.run_home_action(binding.action, binding.args, "key");
                     true
                 }
                 actions::Kind::Skip => false,
@@ -342,7 +345,17 @@ pub fn list_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.navigate_panel(if ev.key == Key::Up { -1 } else { 1 });
             tx.instant();
         }
-        Key::Enter if ctrl(ev) && s.ports_target().is_some() => s.submit_port(true, tx),
+        Key::Enter if ctrl(ev) && s.ports_target().is_some() => {
+            use super::ports::PortAction;
+            s.submit_port(
+                if ev.mods.shift {
+                    PortAction::Toggle
+                } else {
+                    PortAction::Alternate
+                },
+                tx,
+            )
+        }
         // Commands: the highlighted command's shortcut, in Settings.
         Key::Enter
             if ctrl(ev)
@@ -444,12 +457,21 @@ pub fn list_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         .position(|entry| entry.id.as_deref() == Some(row.as_str())),
                     _ => Some(selected),
                 };
-                if let Some(Intent::HostFilterSolo(host)) =
-                    index.and_then(|i| entries.get(i)).map(|e| e.action.clone())
+                use super::sidebar::Filter;
+                match index
+                    .and_then(|i| entries.get(i))
+                    .filter(|e| e.enabled)
+                    .map(|e| &e.action)
                 {
-                    s.perform(Intent::HostFilterToggle(host), tx);
-                    tx.instant();
+                    Some(Intent::HostFilterSolo(host)) => {
+                        s.perform(Intent::HostFilterToggle(*host), tx)
+                    }
+                    Some(Intent::SidebarFilter(
+                        filter @ (Filter::ShowIdleActivity | Filter::ShowIdleTabs),
+                    )) => filter.apply(s),
+                    _ => return true,
                 }
+                tx.instant();
             }
         }
         _ => return false,
@@ -457,12 +479,34 @@ pub fn list_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// Escape in the find bar while a right-click menu is open. A menu the pointer opened leaves
+/// the keyboard where it was, and the find bar is the one field that can have it then: every
+/// other field is in a panel, which a menu replaces. The menu is on top, so it closes first and
+/// the find bar keeps its query and the keyboard; the next Escape closes the find bar (#375).
+/// Held, the key's repeats close nothing more.
+fn escape_context_menu(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
+    if ev.key != Key::Escape || !s.panel.as_ref().is_some_and(|p| p.is_context_menu()) {
+        return false;
+    }
+    let identity = Input {
+        repeat: false,
+        ..Input::from_tx(ev, tx)
+    }
+    .identity();
+    s.bindings.consumed.insert(identity, true);
+    s.cancel_panel_quiet();
+    true
+}
+
 /// Keys a terminal's search field takes: Enter selects the next older match and Shift+Enter
-/// the next newer one; Escape closes the search.
+/// the next newer one; Escape closes an open right-click menu first, then the search.
 pub fn search_key(s: &mut Workspace, key: &(HostId, String), ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.clear_focus_history_walk();
     s.last_keypress = Some(std::time::Instant::now());
     if global_key(s, ev, tx) {
+        return true;
+    }
+    if escape_context_menu(s, ev, tx) {
         return true;
     }
     match ev.key {
@@ -585,13 +629,7 @@ pub(super) fn keyboard_state_key(key: &Key) -> bool {
 /// Whether the window's server keymap holds an exclusive mode open, where no unbound key
 /// reaches the terminal.
 fn in_exclusive_mode(s: &Workspace) -> bool {
-    let model = &s.hosts[s.active].model;
-    let modes = model
-        .keymap
-        .as_ref()
-        .filter(|k| model.connected && k.generation == s.keymap_generation)
-        .map(|k| k.reply.modes.as_slice())
-        .unwrap_or(&[]);
+    let modes = s.keymap_for(s.active).modes();
     s.bindings
         .modes
         .iter()
@@ -657,7 +695,7 @@ fn forward_lock_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
         ..Input::from_tx(ev, tx)
     }
     .identity();
-    let Some(target) = s.focused_key() else {
+    let Some(target) = s.input_key() else {
         return false;
     };
     if repeat
@@ -827,6 +865,31 @@ fn forward(
         ..Input::from_tx(ev, tx)
     }
     .identity();
+    let action = if repeat {
+        Action::Repeat
+    } else {
+        Action::Press
+    };
+    let bare_modifier = matches!(
+        code,
+        Some(
+            Code::ShiftLeft
+                | Code::ShiftRight
+                | Code::ControlLeft
+                | Code::ControlRight
+                | Code::AltLeft
+                | Code::AltRight
+                | Code::SuperLeft
+                | Code::SuperRight
+        )
+    );
+    if s.awaiting_pane() {
+        s.bindings.consumed.insert(identity, true);
+        if !bare_modifier && keys::payload(ev, code, base, action).is_some() {
+            s.input_waits_for_pane();
+        }
+        return true;
+    }
     if switching(s) {
         consume_key(s, ev, tx);
         return true;
@@ -834,8 +897,7 @@ fn forward(
     let Some(pane) = s.focused_key() else {
         return true;
     };
-    // A repeat reaches the PTY only when its press did: a key held across an automatic
-    // copy-mode exit (or popup/dialog close) must never leak repeats to the PTY.
+    // A key held across a view change or a popup closing cannot start typing elsewhere.
     if repeat
         && !s
             .forwarded
@@ -849,11 +911,6 @@ fn forward(
         // Both unbound keys and explicit forward bindings return focus to the terminal.
         tx.blur();
     }
-    let action = if repeat {
-        Action::Repeat
-    } else {
-        Action::Press
-    };
     let composes = s.option_choice
         && tx.focused() == Some(TERMINAL_FOCUS)
         && code.is_some()
@@ -879,6 +936,8 @@ fn forward(
         && !blur
         && term.selection.is_none()
         && !term.selecting
+        // Typing starts a blinking cursor's cycle again, which the next poll draws.
+        && !s.cursor_blink.running()
         && s.settings.terminal.local_echo == rex_rune::settings::terminal::LocalEcho::Off;
     term.clear_selection();
     if let Some(mut payload) = payload {
@@ -957,6 +1016,20 @@ pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
     if super::recorder::ime(s, ime) || s.panel.is_some() {
         // Text inputs handle their own IME first. A modal's unhandled commit (including
         // composition cancelled by the recorder) must never become terminal paste.
+        return true;
+    }
+    if s.awaiting_pane() {
+        match ime {
+            Ime::Disabled => {
+                if let Some(term) = s.active_terminal_mut() {
+                    term.preedit.clear();
+                }
+            }
+            Ime::Commit(text) if !text.is_empty() => {
+                s.input_waits_for_pane();
+            }
+            _ => {}
+        }
         return true;
     }
     if awaiting_terminal(s) && matches!(ime, Ime::Commit(_) | Ime::Preedit(..)) {

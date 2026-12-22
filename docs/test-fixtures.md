@@ -26,6 +26,13 @@ A test that writes files owns them, and nothing else's.
   in (`#[cfg(test)]`, `None` for a relaunch and for production).
 - `src/download/tests.rs`: `Temp` for the download core's tests, made the same way.
 - `src/app/downloads_tests.rs`: each test's downloads folder is a `Folder`, not a bare path.
+- `src/app/mock_rex_tests.rs`: `MockRex`, the thread and localhost port of a mock Rex server
+  that a real host worker connects to. Dropping it stops the server wherever it waits and waits
+  up to 5 seconds to join the thread, so a drop never hangs and a test that fails before the
+  worker connects leaves no thread or open port behind (#404). A thread still running after
+  that is left detached, with a line on stderr. The app's `HoldingRex` and home `Fake`
+  servers use it. The connection tests' servers run as tasks on the test's own runtime and end
+  with it.
 
 ## Running the suite privately
 
@@ -46,12 +53,26 @@ it starts inherit them, and the app's `~` display keeps its CI meaning (`TMPDIR`
 run directory it exclusively created. Stop and report disk or inode exhaustion instead of
 sweeping shared temporary directories or caches.
 
+## Sockets in private scripts
+
+A Unix socket's path has room for 107 bytes on Linux, which a deeply nested private `HOME` or
+`TMPDIR` can use up. `scripts/private_sockets.py` gives a script the folder for its sockets
+(its runtime directory, its D-Bus bus, its Wayland display and its Rex server's socket): the
+script's own folder when every socket fits there, otherwise a short folder it makes under
+`/tmp` with `tempfile.mkdtemp` and removes when it ends, failed or stopped by SIGTERM runs
+included. `server-settings-x11.py`, `restart-after-update-wayland-private.py` and
+`window-controls-private.py` use it. It is the only folder these three Linux scripts make under
+`/tmp` instead of the run's `TMPDIR` (Xvfb keeps its own display lock and socket there), and
+the folder is still their own exclusive one.
+
 ## What the tests prove
 
 - A folder is under the run's `TMPDIR`, two fixtures get different folders, and dropping one
   removes its files while a sibling folder stays.
 - A name that is already on disk is refused, and what it holds stays.
 - A test that fails after making its folder still removes it.
+- A mock Rex server dropped before any client connects stops at once: its thread ends and its
+  port refuses connections.
 - A relaunched window leaves the first window's file alone, and the window that made the folder
   removes it when it drops.
 - Path-display checks require an exact fitting path, meaningful retained text at both ends of

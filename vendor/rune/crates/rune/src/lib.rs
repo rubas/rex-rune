@@ -11,6 +11,9 @@ compile_error!(
 );
 
 mod app;
+#[cfg(not(any(feature = "devtools", all(debug_assertions, feature = "json"), test)))]
+#[path = "tooling/devtools.rs"]
+mod devtools;
 mod flight;
 mod frame;
 mod haptics;
@@ -53,15 +56,25 @@ pub mod lazy;
 pub mod login_item;
 pub mod memo;
 pub mod message_dialog;
+#[cfg(any(feature = "devtools", all(debug_assertions, feature = "json"), test))]
 pub mod motion_gate;
+#[cfg(not(any(feature = "devtools", all(debug_assertions, feature = "json"), test)))]
+#[doc(hidden)]
+pub use devtools::motion_gate;
 pub mod native_view;
+#[cfg(any(feature = "devtools", all(debug_assertions, feature = "json"), test))]
 pub mod playground;
+#[cfg(not(any(feature = "devtools", all(debug_assertions, feature = "json"), test)))]
+pub(crate) use devtools::playground;
 pub mod popup;
 pub mod power;
 pub mod present;
 pub mod print;
 pub mod render;
+#[cfg(any(feature = "devtools", all(debug_assertions, feature = "json"), test))]
 pub mod rewind;
+#[cfg(not(any(feature = "devtools", all(debug_assertions, feature = "json"), test)))]
+pub(crate) use devtools::rewind;
 pub mod runtime;
 pub mod share;
 pub mod spotlight;
@@ -147,13 +160,14 @@ pub use el::{
     PayloadHoverHandler, Phase, PhysicalInputHandler, PillPressHandler, PillStyle, PointerEvent,
     PointerHandler, PointerKind, PointerMetrics, PointerPress, PressActivation, RadialRadius,
     RevealUnit, RotateHandler, ScaleMode, ScreenScale, ScrollAnchor, ScrollBoolHandler, ScrollFade,
-    ScrollGlide, ScrollSnapAlign, ScrollSnapAxis, ScrollSnapHandler, ScrollSnapStop,
+    ScrollFling, ScrollGlide, ScrollSnapAlign, ScrollSnapAxis, ScrollSnapHandler, ScrollSnapStop,
     ScrollSnapType, ScrollSpec, SelectionChangeHandler, SelectionMenuBuildHandler,
     SelectionMenuPickHandler, SelectionStyle, ShaderPending, ShaderSpec,
     ShaderStatus, ShaderUniforms, Shadow, SharedSpans, Shell, Side, SmartMagnifyHandler,
     SpellcheckLanguagesHandler, StepHandler, SwipeEdge, SystemContextMenuActionHandler,
     SystemContextMenuBuildHandler, TextAnchor, TextGeometryLine, TextHelp, TextPath, TextShadow,
-    TextStr, TextStroke, TouchHandler, Tx, TxHandler, ValueHandler, VirtualItems, VisibleRows,
+    TextStr, TextStroke, TouchHandler, Tx, TxHandler, ValueHandler, VirtualFill, VirtualItems,
+    VisibleRows,
     VisibleRowsDetailHandler, VisibleRowsHandler, WakeKey, WheelHandler, anchor_rect,
     anchor_rect_in, auto_grow, canvas, canvas_live, canvas_vector, canvas_vector_fit, canvas_with,
     canvas_with_live, col, edit_access, edit_access_opt, effect, el, grid, hairline, icon, lottie,
@@ -242,14 +256,17 @@ pub use image::SurfacePlace;
 pub use image::SvgDiagnostic;
 pub use image::SvgDiagnosticKind;
 pub use image::SvgLimits;
+pub use image::SvgRasterOptions;
 pub use image::admit_icon_svg;
 pub use image::encode_webp_lossless;
 pub use image::heif_available;
 pub use image::heif_release;
 pub use image::probe_raster;
 pub use image::probe_raster_with_format;
+pub use image::raster_rgba_contain;
 pub use image::raster_rgba_cover;
 pub use image::sanitize_svg;
+pub use image::svg_rgba_with_options;
 pub use input::canvas_input::{
     GesturePhase, MagnifyEvent, PointerButton, RotateEvent, TouchEvent, WheelEvent,
 };
@@ -308,7 +325,7 @@ pub use overlay::options::{
 };
 pub use overlay::sizing::ContentSizing;
 pub use overlay::wayland_layer::{ExclusiveZone, WaylandLayer};
-pub use overlay::{Availability, OverlayHandle, OverlaySpec, ScreenEdge};
+pub use overlay::{Availability, CommittedOutcome, OverlayHandle, OverlaySpec, ScreenEdge};
 pub use pixels::Pixels;
 pub use platform::accent::{SystemAccent, system_accent};
 #[cfg(target_os = "android")]
@@ -350,7 +367,10 @@ pub use platform::web;
 /// only this process's threads.
 #[cfg(target_os = "windows")]
 pub use platform::win32::raise_threads;
+#[cfg(any(feature = "devtools", all(debug_assertions, feature = "json"), test))]
 pub use playground::{Play, Playground, Stage, Step, Story};
+#[cfg(not(any(feature = "devtools", all(debug_assertions, feature = "json"), test)))]
+pub(crate) use devtools::playground::Playground;
 pub use popup::{
     CommitOrigin, DismissPhase, FrameRetryState, PopupAction, PopupActionSender, PopupAnchorEdge,
     PopupAnchorRect, PopupConstraintAdjustment, PopupContext, PopupDismissReason, PopupEffect,

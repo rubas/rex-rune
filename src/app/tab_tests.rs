@@ -253,6 +253,124 @@ fn a_menu_closed_by_focus_loss_leaves_the_keyboard_in_the_find_bar() {
     assert!(requests(&host).is_empty());
 }
 
+/// #375: a menu opened by right-clicking a tab, a session row, a host row or a pane leaves the
+/// keyboard in the find bar. It is on top, so the first Escape closes it and the find bar keeps
+/// its text and the keyboard; only the next Escape closes the find bar.
+#[test]
+fn escape_closes_a_right_click_menu_before_the_find_bar() {
+    let (mut ws, host) = three_tabs("a");
+    ws.sidebar.toggle();
+    let (sender, pty) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
+    let mut rt = runtime(ws);
+    rt.window_focus(true);
+    rt.frame(1. / 60.);
+    let key = rt.state.term_key("block:a");
+    let query = |rt: &Runtime<Workspace>| {
+        rt.state.terminals[&key]
+            .search
+            .as_ref()
+            .map(|field| field.text.clone())
+    };
+    ctrl_shift(&mut rt, 'f');
+    for c in ["n", "e"] {
+        press(&mut rt, Key::Text(c.into()));
+    }
+    let field = focused(&rt).expect("the find field");
+    assert!(field.contains("search-field:block:a"), "{field}");
+    assert_eq!(query(&rt).as_deref(), Some("ne"));
+    type Is = fn(&PanelKind) -> bool;
+    let menus: [(&str, Is); 4] = [
+        ("tab:b", |k| matches!(k, PanelKind::Window)),
+        ("session:0:s", |k| matches!(k, PanelKind::Session)),
+        ("host:0", |k| matches!(k, PanelKind::Host(0))),
+        ("grid:block:a", |k| matches!(k, PanelKind::Pane)),
+    ];
+    for (target, is) in menus {
+        secondary_click(&mut rt, target);
+        assert!(
+            rt.state.panel.as_ref().is_some_and(|p| is(&p.kind)),
+            "right-clicking {target} opens its menu"
+        );
+        assert!(has(&rt, "menu-surface"), "{target}");
+        assert_eq!(focused(&rt).as_ref(), Some(&field), "{target}");
+
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.panel.is_none(), "Escape closes the {target} menu");
+        assert_eq!(query(&rt).as_deref(), Some("ne"), "{target}");
+        assert!(has(&rt, "search:block:a"), "the find bar stays: {target}");
+        assert_eq!(
+            focused(&rt).as_ref(),
+            Some(&field),
+            "the find bar keeps the keyboard: {target}"
+        );
+    }
+    // Still the find bar's: a letter goes into its field, not to the program.
+    press(&mut rt, Key::Text("w".into()));
+    assert_eq!(query(&rt).as_deref(), Some("new"));
+
+    press(&mut rt, Key::Escape);
+    assert_eq!(query(&rt), None, "the second Escape closes the find bar");
+    assert!(!has(&rt, "search:block:a"));
+    assert_eq!(focused(&rt), None, "the terminal has the keyboard again");
+    assert!(sent_keys(&pty).is_empty(), "no Escape reached the program");
+    assert!(requests(&host).is_empty());
+}
+
+/// #375: a held Escape closes the right-click menu and nothing under it; its repeats do not go
+/// on to close the find bar.
+#[test]
+fn a_held_escape_closes_only_the_right_click_menu() {
+    use rune::{PhysicalInput, PhysicalKeyCode as Code};
+    let (mut ws, host) = three_tabs("a");
+    let (sender, pty) = flume::unbounded();
+    super::pane_verb_tests::framed_terminal(&mut ws, "block:a", &sender, b"$ ");
+    let mut rt = runtime(ws);
+    rt.window_focus(true);
+    rt.frame(1. / 60.);
+    ctrl_shift(&mut rt, 'f');
+    press(&mut rt, Key::Text("n".into()));
+    let field = focused(&rt).expect("the find field");
+    secondary_click(&mut rt, "tab:b");
+    assert!(rt.state.panel.as_ref().is_some_and(|p| p.is_context_menu()));
+    let escape = |rt: &mut Runtime<Workspace>, pressed: bool, repeat: bool| {
+        rt.physical_key_input(
+            PhysicalInput::Key {
+                key: Code::Escape,
+                mods: Mods::default(),
+                pressed,
+                repeat,
+                text: None,
+                consumed_mods: Mods::default(),
+            },
+            KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            },
+            None,
+        );
+        rt.frame(1. / 60.);
+    };
+    escape(&mut rt, true, false);
+    assert!(rt.state.panel.is_none());
+    for _ in 0..3 {
+        escape(&mut rt, true, true);
+    }
+    escape(&mut rt, false, false);
+    assert!(
+        has(&rt, "search:block:a"),
+        "the repeats left the find bar open"
+    );
+    assert_eq!(focused(&rt).as_ref(), Some(&field));
+
+    // A fresh press is a second Escape.
+    escape(&mut rt, true, false);
+    escape(&mut rt, false, false);
+    assert!(!has(&rt, "search:block:a"));
+    assert!(sent_keys(&pty).is_empty());
+    assert!(requests(&host).is_empty());
+}
+
 #[test]
 fn a_tab_without_snooze_offers_only_rename_and_close() {
     let (ws, rx) = three_tabs("a");
@@ -289,6 +407,15 @@ fn a_tab_without_snooze_offers_only_rename_and_close() {
     rt.update(|s, _| s.picker(false));
     choose(&mut rt, "Unmute tab");
     assert!(!rt.state.tab_muted(0, "a"));
+    // So does its link, which only Commands offers.
+    rt.update(|s, _| s.picker(false));
+    choose(&mut rt, "Copy tab link");
+    assert!(
+        rt.state
+            .notices
+            .iter()
+            .any(|n| n.text == "Copied tab link to clipboard.")
+    );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 

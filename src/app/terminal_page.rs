@@ -13,9 +13,8 @@ use super::{
     theme::*,
     workspace::Workspace,
 };
-use rex_rune::settings::{
-    terminal::{CursorStyle, LocalEcho, OptionKey, SelectionColor, TerminalConfig},
-    typography::FontStyle,
+use rex_rune::settings::terminal::{
+    CursorBlink, CursorStyle, LocalEcho, OptionKey, SelectionColor, TerminalConfig,
 };
 use rune::{El, TextStyle, col, row, text};
 
@@ -42,7 +41,10 @@ impl Inks {
         };
         let text = theme.and_then(|t| t.foreground).unwrap_or(ink());
         Self {
-            colors: s.term_colors(),
+            colors: s
+                .term_colors()
+                .with_transparent_cell_bg(false)
+                .with_translucent_window(false),
             text,
             cursor: theme.and_then(|t| t.cursor).unwrap_or(text),
             path: ansi(4, accent()),
@@ -119,40 +121,93 @@ fn cursor(s: &Workspace, inks: &Inks) -> El {
     let config = &s.settings.terminal;
     let mut sample = inks.sample(vec![vec![plain("~/rex ").color(inks.path), plain("$ ")]]);
     sample.cursor = Some(((8, 0), config.cursor_style.shape()));
+    sample.blink_off = s.cursor_blink.hides_preview();
+    let custom = (config.cursor_blink == CursorBlink::Custom).then(|| {
+        let (least, most) = CursorBlink::CUSTOM_MS;
+        setting(
+            "Blink cycle",
+            "One blink, on and off, from 400 to 10,000 ms.",
+            rune_kit::NumberField::new(&s.blink_cycle_input)
+                .label("Blink cycle in milliseconds")
+                .controlled_value(config.blink_cycle_ms().map(f64::from))
+                .integer()
+                .min(f64::from(least))
+                .max(f64::from(most))
+                .allow_empty(false)
+                .suffix("ms")
+                .width(Some(104.))
+                .height(26.)
+                .text_style(ui(13.))
+                .on_edit(|s: &mut Workspace| &mut s.blink_cycle_input)
+                .on_commit(|s: &mut Workspace, value| {
+                    if let Some(ms) = value
+                        && s.settings.terminal.cursor_blink_ms != ms as u32
+                    {
+                        s.settings.terminal.cursor_blink_ms = ms as u32;
+                        s.save();
+                    }
+                })
+                .build(palette().kit())
+                .key("cursor-blink-cycle"),
+        )
+    });
     section(
         "Cursor",
         [
-            card([
-                preview(
-                    s,
-                    "cursor-preview",
-                    "Cursor preview: the chosen cursor at a terminal prompt.",
-                    inks,
-                    &sample,
-                ),
-                select_row(
-                    "cursor-style",
-                    "Cursor style",
-                    "",
-                    &CursorStyle::ALL.map(CursorStyle::name),
-                    CursorStyle::ALL
-                        .iter()
-                        .position(|style| *style == config.cursor_style)
-                        .unwrap_or_default(),
-                    |s, i, _| {
-                        s.set_cursor_style(CursorStyle::ALL[i.min(CursorStyle::ALL.len() - 1)])
-                    },
-                ),
-                setting(
-                    "Force style",
-                    "Ignore programs' requests to change the cursor's shape.",
-                    toggle("cursor-force", "Force style", config.cursor_force, |c| {
-                        &mut c.cursor_force
-                    }),
-                ),
-            ]),
+            card(
+                [
+                    preview(
+                        s,
+                        "cursor-preview",
+                        "Cursor preview: the chosen cursor at a terminal prompt.",
+                        inks,
+                        &sample,
+                    )
+                    // The blink runs only while the preview can be seen.
+                    .on_visible(|s: &mut Workspace, shown, _| s.cursor_blink.preview_shown = shown),
+                    select_row(
+                        "cursor-style",
+                        "Cursor style",
+                        "",
+                        &CursorStyle::ALL.map(CursorStyle::name),
+                        CursorStyle::ALL
+                            .iter()
+                            .position(|style| *style == config.cursor_style)
+                            .unwrap_or_default(),
+                        |s, i, _| {
+                            s.set_cursor_style(CursorStyle::ALL[i.min(CursorStyle::ALL.len() - 1)])
+                        },
+                    ),
+                    setting(
+                        "Force style",
+                        "Ignore programs' requests for a cursor shape or a steady cursor.",
+                        toggle("cursor-force", "Force style", config.cursor_force, |c| {
+                            &mut c.cursor_force
+                        }),
+                    ),
+                    select_row(
+                        "cursor-blink",
+                        "Blink speed",
+                        "Blinks the cursor of the pane you type in.",
+                        &CursorBlink::ALL.map(CursorBlink::name),
+                        CursorBlink::ALL
+                            .iter()
+                            .position(|speed| *speed == config.cursor_blink)
+                            .unwrap_or_default(),
+                        |s, i, _| {
+                            s.settings.terminal.cursor_blink =
+                                CursorBlink::ALL[i.min(CursorBlink::ALL.len() - 1)];
+                            s.save();
+                        },
+                    ),
+                ]
+                .into_iter()
+                .chain(custom),
+            ),
             footnote(
-                "The cursor is steady and never blinks. A pane without the keyboard shows a hollow block.",
+                "A program that asks for a steady cursor keeps it unless Force style is on. A \
+                 pane without the keyboard shows a hollow block, which never blinks. Nothing \
+                 blinks while the system asks for reduced motion.",
             ),
         ],
     )
@@ -206,6 +261,32 @@ fn keyboard(s: &Workspace) -> El {
 /// The choice at `index` of a selection colour's list.
 fn selection_color(index: usize) -> SelectionColor {
     SelectionColor::ALL[index.min(SelectionColor::ALL.len() - 1)]
+}
+
+fn scroll_speed_text(multiplier: f32) -> String {
+    let mut value = format!("{multiplier:.2}");
+    while value.ends_with('0') && !value.ends_with(".0") {
+        value.pop();
+    }
+    format!("{value}×")
+}
+
+fn scrolling(s: &Workspace) -> El {
+    let multiplier = s.settings.terminal.scroll_multiplier();
+    section(
+        "Scrolling",
+        [card([setting(
+            "Scroll speed",
+            "Speed multiplier for mouse-wheel and touchpad scrolling; a wheel notch is 3 lines at 1×.",
+            stepper(
+                "scroll-speed",
+                scroll_speed_text(multiplier),
+                |s, _| s.change_scroll_multiplier(-1),
+                |s, _| s.change_scroll_multiplier(1),
+            )
+            .label("Scroll speed".to_owned()),
+        )])],
+    )
 }
 
 fn selection(s: &Workspace, inks: &Inks) -> El {
@@ -305,10 +386,10 @@ fn selection(s: &Workspace, inks: &Inks) -> El {
 
 fn terminal_font(s: &Workspace) -> El {
     let saved = &s.settings.font_family;
-    let (label, helper) = ("Terminal font", "Applies when you reopen the client.");
-    // The saved family is not installed: this launch asked for it and got a stand-in
+    let (label, helper) = ("Terminal font", "Every terminal follows at once.");
+    // The saved family is not installed: terminals asked for it and got a stand-in
     // instead, or the installed families, once read, have none of that name.
-    let missing = if s.terminal_family.is_none() && saved.eq_ignore_ascii_case(&s.launch_font) {
+    let missing = if s.fonts.terminal.is_none() && saved.eq_ignore_ascii_case(&s.fonts.requested) {
         true
     } else {
         s.fonts.installed(saved) == Some(false)
@@ -324,7 +405,7 @@ fn terminal_font(s: &Workspace) -> El {
             "Not installed",
             ChipTone::Attention,
             &format!(
-                "{}. An unavailable primary uses {} on reopen.",
+                "{}. An unavailable primary uses {}.",
                 super::platform::fonts::NOT_FOUND,
                 super::fonts::stand_in_words()
             ),
@@ -370,30 +451,21 @@ fn terminal_font(s: &Workspace) -> El {
 
 fn typography(s: &Workspace, inks: &Inks) -> El {
     let saved = &s.settings.font_family;
-    let active = s
-        .terminal_family
-        .or(s.stand_in_family)
-        .unwrap_or("IBM Plex Mono (bundled)");
+    let active = s.fonts.drawn().unwrap_or("IBM Plex Mono (bundled)");
+    let requested = &s.fonts.requested;
     // The row's helper is one sentence. What terminals are drawn in now goes under the card,
     // and only while that isn't the family the row names.
-    let drawn = if *saved != s.launch_saved_font {
+    let drawn = if s.fonts.terminal.is_none() {
         Some(format!(
-            "{saved} is saved and applies when you reopen the client. Until then terminals use {active}."
+            "{requested} isn't installed, so terminals use {active}."
         ))
-    } else if s.terminal_family.is_none() {
+    } else if !saved.eq_ignore_ascii_case(requested) {
         Some(format!(
-            "{} isn't installed, so terminals use {active}.",
-            s.launch_font
-        ))
-    } else if !saved.eq_ignore_ascii_case(&s.launch_font) {
-        Some(format!(
-            "This launch uses --font {} instead of the saved family; terminals use {active}.",
-            s.launch_font
+            "This launch uses --font {requested} instead of the saved family, until you choose a font here."
         ))
     } else {
         None
     };
-    let style = s.settings.terminal.font.style;
     section(
         "Typography",
         [card([
@@ -405,21 +477,7 @@ fn typography(s: &Workspace, inks: &Inks) -> El {
                 &typography_sample(inks),
             ),
             terminal_font(s),
-            select_row(
-                "font-style",
-                "Font style",
-                "The face ordinary text is drawn in.",
-                &FontStyle::ALL.map(FontStyle::name),
-                FontStyle::ALL
-                    .iter()
-                    .position(|choice| *choice == style)
-                    .unwrap_or_default(),
-                |s, i, _| {
-                    s.edit_typography(|font| {
-                        font.style = FontStyle::ALL[i.min(FontStyle::ALL.len() - 1)]
-                    })
-                },
-            ),
+            super::font_page::weight_row(s),
             setting(
                 "Font size",
                 "From 8 to 48 pt, for every terminal.",
@@ -495,7 +553,7 @@ pub fn terminal(s: &Workspace) -> El {
             move |s, tx| s.perform(Intent::HostShell(i), tx),
         )
     });
-    page([
+    let mut settings = page([
         typography(s, &inks),
         section(
             "Layout",
@@ -537,6 +595,7 @@ pub fn terminal(s: &Workspace) -> El {
         ),
         cursor(s, &inks),
         keyboard(s),
+        scrolling(s),
         selection(s, &inks),
         section(
             "Default shell",
@@ -548,7 +607,36 @@ pub fn terminal(s: &Workspace) -> El {
             ],
         ),
         super::titles::titles(s),
-        section(
+    ]);
+    if super::platform::open::PORTAL_SUPPORTED {
+        use rex_rune::settings::terminal::AppLinks;
+        settings = settings.child(section(
+            "Links",
+            [
+                card([select_row(
+                    "links-open-apps",
+                    "Links that open apps",
+                    "",
+                    &AppLinks::ALL.map(AppLinks::name),
+                    AppLinks::ALL
+                        .iter()
+                        .position(|mode| *mode == s.settings.terminal.links_open_apps)
+                        .unwrap_or_default(),
+                    |s, i, _| {
+                        if let Some(&mode) = AppLinks::ALL.get(i) {
+                            s.settings.terminal.links_open_apps = mode;
+                            s.save();
+                        }
+                    },
+                )]),
+                footnote(
+                    "Any program can print a link such as ssh:// that opens an app on this computer. Web and mail links open directly. Local files always ask first.",
+                ),
+            ],
+        ));
+    }
+    settings
+        .child(section(
             "Path browser",
             [
                 card([setting(
@@ -568,9 +656,8 @@ pub fn terminal(s: &Workspace) -> El {
                     "Insert path and Go to directory remember paths per host, on this computer. Turning this off forgets them.",
                 ),
             ],
-        ),
-    ])
-    .gap(12.)
+        ))
+        .gap(12.)
 }
 impl Workspace {
     pub fn set_show_recent_paths(&mut self, show: bool) {

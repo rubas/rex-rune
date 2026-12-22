@@ -937,6 +937,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
             .terminal
             .cursor_force
             .then(|| s.settings.terminal.cursor_style.shape()),
+        blink_off: s.window_focused && s.cursor_blink.hides(&key),
         ime: Some(s.terminal_option_as_alt()),
         colors,
     };
@@ -966,12 +967,13 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
     grid = grid
         .on_layout_tx(move |s: &mut Workspace, r, tx| {
             let cell = s.metrics().cell;
+            let visible_focused = s.window_focused;
             let Some(t) = s.terminals.get_mut(&k1) else {
                 return;
             };
             let old_grid = ((t.rect[2] / cell.0).floor(), t.visible_rows(cell));
             t.rect = r;
-            t.resize_if_owner(cell);
+            t.resize_if_owner(cell, visible_focused);
             let same_grid = old_grid == ((r[2] / cell.0).floor(), t.visible_rows(cell));
             if same_grid {
                 tx.live_only();
@@ -997,21 +999,23 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
                 PointerButton::Middle => "middle",
                 _ => return,
             };
+            let mods = tx.mods();
+            let primary = super::platform::keys::primary(mods);
+            let options = s.link_options(k2.0, primary);
             let Some(t) = s.terminals.get_mut(&k2) else {
                 return;
             };
-            let mods = tx.mods();
             let at = t.cell_at(d.x, d.y, cell);
             if d.phase == Phase::Down {
                 t.primary_press = (button == "middle" && !t.tracking()).then_some((d.x, d.y));
                 t.pressed_link = None;
                 if button == "left"
-                    && super::platform::keys::primary(mods)
-                    && let Some((_, link)) = t.link_at(d.x, d.y, cell)
+                    && primary
+                    && let Some((_, link)) = t.link_at(d.x, d.y, cell, options)
                 {
                     t.clear_selection();
                     t.mouse = None;
-                    t.pressed_link = Some(link.uri);
+                    t.pressed_link = Some(link);
                     return;
                 }
                 if t.tracking() && !mods.shift && t.status().live {
@@ -1022,17 +1026,16 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
                 }
                 t.mouse = None;
             }
-            if let Some(uri) = &t.pressed_link {
+            if let Some(pressed) = &t.pressed_link {
                 if d.phase != Phase::Up {
                     tx.live_only();
                     return;
                 }
                 let same = t
-                    .link_at(d.x, d.y, cell)
-                    .is_some_and(|(_, l)| &l.uri == uri);
-                let uri = t.pressed_link.take().filter(|_| same);
-                if let Some(uri) = uri {
-                    s.open_link(uri);
+                    .link_at(d.x, d.y, cell, options)
+                    .is_some_and(|(_, l)| &l == pressed);
+                if let Some(link) = t.pressed_link.take().filter(|_| same) {
+                    s.activate_link(&k2, link.target);
                 }
                 return;
             }
@@ -1085,6 +1088,8 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
         })
         .on_pointer_move_local(move |s: &mut Workspace, p: PointerEvent, tx: &mut Tx| {
             let cell = s.metrics().cell;
+            let primary = super::platform::keys::primary(tx.mods());
+            let options = s.link_options(k3.0, primary);
             let Some(t) = s.terminals.get_mut(&k3) else {
                 tx.live_only();
                 return;
@@ -1093,8 +1098,8 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
                 tx.live_only();
                 return;
             }
-            let link = if super::platform::keys::primary(tx.mods()) {
-                t.link_at(p.x, p.y, cell)
+            let link = if primary {
+                t.link_at(p.x, p.y, cell, options)
             } else {
                 None
             };
@@ -1119,16 +1124,19 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
         .on_wheel(move |s: &mut Workspace, e: WheelEvent, tx| {
             let scale = if e.precise { s.ui_scale() } else { 1. };
             let cell = s.metrics().cell;
+            let multiplier = s.settings.terminal.scroll_multiplier();
             let lines = {
                 let Some(t) = s.terminals.get_mut(&k5) else {
                     return false;
                 };
-                t.scroll -= e.dy / (cell.1 * scale);
-                let lines = t.scroll.trunc();
-                if lines != 0. {
-                    t.scroll -= lines;
-                }
-                lines
+                t.wheel_lines(
+                    &e,
+                    cell.1,
+                    scale,
+                    multiplier,
+                    false,
+                    &mut s.last_ticked_wheel,
+                )
             };
             let mut visible = false;
             if lines != 0.

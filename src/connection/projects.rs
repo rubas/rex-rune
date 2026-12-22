@@ -106,7 +106,7 @@ pub(super) async fn read_catalog(
     reply: flume::Sender<Reply<Catalog>>,
 ) {
     let request = Request::List(reply);
-    let mut client = match super::discovery(&endpoint, "Rex Rune (projects)").await {
+    let mut client = match super::discovery(&shared, &endpoint, "Rex Rune (projects)").await {
         Ok(client) => client,
         Err(error) => return request.finish(&shared, Err(format!("{error:#}"))),
     };
