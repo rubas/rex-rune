@@ -6,7 +6,7 @@
 //! after each change the pane takes no key until none was pressed for a moment ([`GUARD`], and
 //! [`SLID`] when the pane before it left by itself).
 use super::*;
-use crate::app::question_card::{GUARD, Place, SETTLE, Waits};
+use crate::app::question_card::{GUARD, SETTLE, Waits};
 use std::time::Duration;
 
 /// A pane that came without a key of his: he may still be about to press one for the last.
@@ -105,8 +105,8 @@ impl Place {
 impl Workspace {
     /// The pane Answer Stack goes to next. While it is closed, the one it would open with: the one
     /// that a question card shows, or the first.
-    pub(in crate::app) fn next_waiting_place(&self) -> Option<Place> {
-        let left = self.waiting_panes(Instant::now());
+    pub(super) fn next_waiting_place(&self, world: &World) -> Option<Place> {
+        let left = self.waiting_in(world);
         if let Some(round) = self.round() {
             return Some(round.panes[round.next(&left, true)?].clone());
         }
@@ -158,8 +158,9 @@ impl Workspace {
             return;
         }
         let now = Instant::now();
-        let first = self.next_waiting_place();
-        let Some(mut round) = Round::new(&self.waiting_panes(now), now) else {
+        let world = self.questions(now);
+        let first = self.next_waiting_place(&world);
+        let Some(mut round) = Round::new(&self.waiting_in(&world), now) else {
             self.inform("Nothing needs you right now.");
             return;
         };
@@ -225,8 +226,7 @@ impl Workspace {
             round.typing = !asks;
         }
         tx.wake_after(guard);
-        self.sync_overlay_stream();
-        self.look_ahead(tx);
+        self.prepare_next(tx);
     }
 
     /// The keyboard goes from the bar or the page to the terminal, and back to the bar. False
@@ -258,7 +258,8 @@ impl Workspace {
             return false;
         }
         let now = Instant::now();
-        let left = self.waiting_panes(now);
+        let world = self.questions(now);
+        let left = self.waiting_in(&world);
         let card = self.question_card.place().cloned();
         let Some(round) = self.round_mut() else {
             return false;
@@ -289,8 +290,7 @@ impl Workspace {
                 return true;
             }
         }
-        self.sync_overlay_stream();
-        self.look_ahead(tx);
+        self.prepare_next_of(&world, now, tx);
         changed
     }
 }
