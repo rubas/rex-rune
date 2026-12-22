@@ -96,10 +96,11 @@ fn surface(open: &Open) -> El {
             true
         });
     if open.picks {
-        let pick = |s: &mut Workspace| {
+        let pick = |s: &mut Workspace, tx: &mut Tx| {
+            // What he types next is for the comment, not for the reply.
+            tx.blur();
             if let Some(open) = &mut s.page.open {
-                open.picks = false;
-                open.page.pick();
+                open.pick();
             }
         };
         return surface.cursor(Cursor::Crosshair).on_press(pick);

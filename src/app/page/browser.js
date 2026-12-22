@@ -61,16 +61,17 @@
   const listen = () => {
     const heard = { capture: true, passive: true };
     addEventListener("mousemove", moved, heard);
-    for (const kind of ["keyup", "scroll"]) addEventListener(kind, turned, heard);
-    for (const kind of ["focusin", "focusout", "mouseup"])
-      addEventListener(kind, pressed, heard);
+    for (const kind of ["keyup", "scroll", "focusin", "focusout"])
+      addEventListener(kind, turned, heard);
+    addEventListener("mouseup", pressed, heard);
     navigation.addEventListener("navigate", leaves);
     const sheets = document.adoptedStyleSheets;
     if (!sheets.includes(sheet)) sheets.push(sheet);
   };
   listen();
-  // A page that writes itself anew takes all of that away. Once more changes nothing.
-  new MutationObserver(listen).observe(document, { childList: true });
+  // A page that writes itself anew takes all of that away, and may have given a field the keyboard
+  // meanwhile. Once more changes nothing.
+  new MutationObserver(() => (listen(), tell())).observe(document, { childList: true });
 
   const line = (text) => (text ?? "").replace(/\s+/g, " ").trim();
   const name = (e) =>

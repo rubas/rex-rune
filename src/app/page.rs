@@ -89,8 +89,8 @@ struct Open {
     cursor: Cursor,
     /// The keyboard is in a field of the page.
     typing: bool,
-    /// His last press in the page, until it says where the keyboard is now.
-    pressed: Option<Instant>,
+    /// Since when he may type elsewhere than we know: he pressed in the page, or begins a comment.
+    unsure: Option<Instant>,
     /// The files that it waits for, and how many are on their way.
     wants: VecDeque<Wanted>,
     reads: usize,
@@ -112,13 +112,18 @@ impl Open {
 
     /// Whether what he types is for a field of the page, also right after a click into one.
     fn has_keys(&self) -> bool {
-        self.typing || self.pressed.is_some_and(|at| at.elapsed() < SAYS)
+        self.typing || self.unsure.is_some_and(|at| at.elapsed() < SAYS)
+    }
+
+    fn pick(&mut self) {
+        (self.picks, self.unsure) = (false, Some(Instant::now()));
+        self.page.pick();
     }
 
     fn mouse(&mut self, kind: &str, at: [f32; 2], mods: Mods, clicks: u32) {
         // A button may give a field the keyboard when it is let go.
         if matches!(kind, "mousePressed" | "mouseReleased") {
-            self.pressed = Some(Instant::now());
+            self.unsure = Some(Instant::now());
         }
         self.page.mouse(kind, at, mods, clicks);
     }
@@ -380,7 +385,7 @@ impl Workspace {
             place,
             cursor: Cursor::Default,
             typing: false,
-            pressed: None,
+            unsure: None,
             wants: VecDeque::new(),
             reads: 0,
             picked: None,
@@ -448,7 +453,7 @@ impl Workspace {
                 if let Some(typing) = typing {
                     open.typing = typing;
                     // One that was on its way before the press knows nothing of it.
-                    open.pressed.take_if(|_| pressed);
+                    open.unsure.take_if(|_| pressed);
                 }
             }
             // It loads again when he gets there, and says then what is wrong.
@@ -837,7 +842,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let comments = !typing && s.page_asks();
-    let Some(open) = &s.page.open else {
+    let Some(open) = &mut s.page.open else {
         return true;
     };
     let page = &open.page;
@@ -857,7 +862,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
             });
         }
-        Key::Text(text) if comments && matches!(text.as_str(), "c" | "C") => page.pick(),
+        Key::Text(text) if comments && matches!(text.as_str(), "c" | "C") => open.pick(),
         _ => page.key(ev, repeat),
     }
     true

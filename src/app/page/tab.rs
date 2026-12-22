@@ -23,10 +23,12 @@ const HIS: Duration = Duration::from_secs(2);
 /// What each file says to the browser: no script fetches a file, as in a page that a browser opens
 /// from the disk, so a link that he clicks takes little along but what is in the page itself.
 /// [`Picture::folder`](rex_rune::connection::questions::Picture::folder) keeps it in its folder.
+/// The sandbox keeps a frame from leading the whole page elsewhere, which `browser.js` can't see.
 const POLICY: &str = "default-src https://page.invalid data: blob: 'unsafe-inline' 'unsafe-eval'; \
-    connect-src data: blob:; object-src 'none'";
-/// A page within the page stays apart from it, or the page would read it there.
-const APART: &str = "; sandbox allow-scripts allow-forms allow-modals allow-popups";
+    connect-src data: blob:; object-src 'none'; \
+    sandbox allow-scripts allow-forms allow-modals allow-popups";
+/// What a page within the page lacks, so it stays apart, or the page would read it there.
+const OWN: &str = " allow-same-origin";
 /// Our functions beside the page have a world of their own.
 const WORLD: &str = "rex";
 
@@ -582,12 +584,8 @@ impl Tab {
     /// Hands the page a file it wanted, or says that there is none.
     pub fn hand(&self, wanted: &Wanted, bytes: Option<&[u8]>) {
         let header = |name: &str, value: &str| json!({"name": name, "value": value});
-        let apart = if wanted.role == Role::Inner {
-            APART
-        } else {
-            ""
-        };
-        let policy = format!("{POLICY}{apart}");
+        let own = if wanted.role == Role::Inner { "" } else { OWN };
+        let policy = format!("{POLICY}{own}");
         let params = json!({"requestId": wanted.request,
             "responseCode": if bytes.is_some() { 200 } else { 404 },
             "responseHeaders": [header("Content-Type", kind(&wanted.path)),
