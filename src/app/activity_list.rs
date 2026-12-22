@@ -399,12 +399,12 @@ impl Workspace {
             })
     }
 
-    /// The list and its toolbar entry point share this unmuted inventory. In the list by
-    /// state a tab its agent opened speaks through its parent's row.
+    /// The list and its toolbar entry point share this unmuted inventory. In By state a tab
+    /// its agent opened speaks through its parent's row.
     pub fn activity_tabs(&self) -> impl Iterator<Item = (usize, &str, &str, TabActivity)> {
         self.known_tabs()
             .filter(|t| {
-                !self.lists_by_state()
+                !self.by_state()
                     || tab_facts(&self.hosts[t.host].model, t.window)
                         .opener
                         .is_none()

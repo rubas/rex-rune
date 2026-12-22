@@ -308,6 +308,26 @@ fn activity_keeps_the_hidden_list_by_state_out_of_keys_menus_and_closes() {
     assert!(quiet(&rx[0]));
 }
 
+/// The rows stay known under Activity, for a close right after the list returns.
+#[test]
+fn a_close_right_after_activity_goes_to_the_next_row_of_the_list_by_state() {
+    let (mut ws, _rx) = sample();
+    let mut tx = rune::Tx::default();
+    ws.follow_screen(&mut tx);
+    ws.toggle_sidebar_activity(&mut tx);
+    let rows = ws.shown_rows(Instant::now());
+    let place = rows.iter().position(|r| r.window == "front").unwrap();
+    let next = rows.get(place + 1).unwrap_or(&rows[place - 1]).clone();
+    assert_ne!(next, rows[0]);
+    let view = ws.hosts[0].model.views.get_mut("s").unwrap();
+    view.windows
+        .retain(|w| w.window_id.as_deref() != Some("front"));
+    view.active_window_id = None;
+    ws.follow_screen(&mut tx);
+    let visit = &ws.navigation.pending.as_ref().unwrap().visit;
+    assert_eq!(visit.window.as_ref(), Some(&next.window));
+}
+
 /// A split chosen in Activity wins over the text match whose tab is still on its way.
 #[test]
 fn a_split_click_ends_a_pending_text_match() {
@@ -722,6 +742,28 @@ fn workspace_slot_split_click_focuses_existing_or_cross_session_slot() {
     assert!(!has(&rt, &format!("{k}:word")));
     assert_eq!(rt.state.input_block().as_deref(), Some("split"));
     assert_eq!(rt.state.focused_block().as_deref(), Some("split"));
+
+    // A matching line asked for the other split. The one that still looks focused asks again.
+    rt.update(|s, tx| {
+        let tab = crate::app::notify::NoteTarget {
+            host: s.hosts[0].id,
+            session: "s".into(),
+            window: Some("front".into()),
+        };
+        s.pending_find = Some(crate::app::terminal_search::PendingFind::new(
+            tab,
+            "front".into(),
+            None,
+        ));
+        s.poll_pending_find(Instant::now(), tx);
+    });
+    rx.try_iter().count();
+    click(&mut rt, &k);
+    assert!(
+        rx.try_iter()
+            .any(|c| matches!(c, HostCommand::FocusActivityPane(focus) if focus.block == "split"))
+    );
+    assert!(rt.state.input_block().is_none());
 }
 
 #[test]

@@ -1131,9 +1131,10 @@ impl Workspace {
         }
     }
 
-    /// The list's rows while the sidebar lists terminals by state; none otherwise.
+    /// The list's rows in By state; none otherwise. Under Activity they stay known for the
+    /// list's return.
     fn listed_rows(&self) -> Vec<Row> {
-        if self.lists_by_state() {
+        if self.by_state() {
             self.shown_rows(Instant::now())
         } else {
             Vec::new()

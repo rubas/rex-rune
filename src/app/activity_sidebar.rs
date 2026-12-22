@@ -383,7 +383,8 @@ impl Workspace {
             return;
         }
         if let Some((index, focused)) = self.activity_focus(&target) {
-            if focused {
+            // A focus request another choice left on its way needs a correction.
+            if focused && self.pending_find.is_none() {
                 self.track_activity(index);
                 return;
             }
