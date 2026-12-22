@@ -727,7 +727,10 @@ pub fn run(
                 .transparent(transparent)
                 .min_size((640., 480.)),
         )
-        .on_quit(|s, _| s.save_project_draft())
+        .on_quit(|s, _| {
+            s.save_project_draft();
+            s.save_comment();
+        })
         .on_modifiers(terminal_list::modifiers)
         .on_ime(input::on_ime)
         .srgb_blend(true);

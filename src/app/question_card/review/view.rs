@@ -1,6 +1,6 @@
 //! How a review looks: the change with its picture on the left, and on the right what the whole
 //! is about, the changes and the choices, which stay in view.
-use super::{COMMENT, File, Of, Review};
+use super::{COMMENT, File, Review};
 use crate::app::{
     keycaps::keycap,
     question_card::{
@@ -23,6 +23,9 @@ const ROW: f32 = 40.;
 /// The narrowest column for a change beside the choices, in a window high enough to stack them
 /// and in a lower one.
 const NARROW: [f32; 2] = [620., 440.];
+
+/// The most of the height that the choices take.
+const DECISION: f32 = 0.65;
 
 /// The sizes that differ between a large window and a small one.
 struct Room {
@@ -103,7 +106,8 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Vec<El> {
         .motion(STILL)
         .transition(no_presence())
         .on_press(|s: &mut Workspace, tx: &mut Tx| s.stop_comment(tx));
-    let choices = decision(s, &card.asked, &file.choices);
+    // Long choices scroll, and leave the change in view.
+    let choices = decision(s, &card.asked, &file.choices).max_h(DECISION * height);
     let frame = if narrow {
         frame
             .child(change(s, review, now, inner, None, &room))
@@ -111,7 +115,7 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Vec<El> {
     } else {
         frame
             .child(change(s, review, now, main, Some(height), &room))
-            .child(aside(s, &card.asked, review, file, &room).child(choices))
+            .child(aside(s, review, file, &room).child(choices))
     };
     vec![away, frame]
 }
@@ -511,6 +515,10 @@ fn comment(s: &Workspace, [w, h]: [f32; 2]) -> El {
         .radius(10.)
         .continuous_corners()
         .fill(rgb(well))
+        // A press in it starts a comment as its key does.
+        .on_focus_within_change(|s: &mut Workspace, within, _: &mut Tx| {
+            s.question_card.reviews.writing |= within;
+        })
         .child(field.w_full());
     if edit.text.is_empty() && !writing {
         let cap = el().pin(None, Some(13.), Some(12.), None).inert();
@@ -519,8 +527,8 @@ fn comment(s: &Workspace, [w, h]: [f32; 2]) -> El {
     well
 }
 
-fn aside(s: &Workspace, asked: &Asked, review: &Review, file: &file::Review, room: &Room) -> El {
-    let comments = Of::new(asked).map_or(Vec::new(), |of| s.comments_on(&of));
+fn aside(s: &Workspace, review: &Review, file: &file::Review, room: &Room) -> El {
+    let comments: Vec<_> = s.comments_on(&review.of).collect();
     let head = row()
         .w_full()
         .gap(8.)
@@ -630,6 +638,9 @@ fn decision(s: &Workspace, asked: &Asked, outcomes: &[file::Outcome]) -> El {
     col()
         .key("review-decision")
         .w_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .child(words)
         .child(
             col()

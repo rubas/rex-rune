@@ -102,6 +102,16 @@ impl Review {
         Some(before.unwrap_or(&change.after))
     }
 
+    /// The pictures of the change that shows, and of the ones beside it, so a step shows the
+    /// next at once.
+    fn near(&self) -> Vec<String> {
+        let near = [Some(self.at), Some(self.at + 1), self.at.checked_sub(1)];
+        let changes = near.into_iter().flatten();
+        let changes = changes.filter_map(|at| self.changes().get(at));
+        let sides = changes.flat_map(|change| [Some(&change.after), change.before.as_ref()]);
+        sides.flatten().map(|side| side.picture.clone()).collect()
+    }
+
     fn picture(&self) -> Option<&Pixels> {
         match self.pictures.get(&self.side()?.picture)? {
             Shot::Ready(pixels) => Some(pixels),
@@ -233,8 +243,8 @@ impl Workspace {
         self.read_review_pictures();
     }
 
-    /// The pictures of the change that shows and of the ones beside it, so a step shows the
-    /// next at once.
+    /// Reads the pictures near the change that shows, and lets go of the others: a review can
+    /// hold more than fit in memory at their full size.
     fn read_review_pictures(&mut self) {
         let Some(asked) = self.question_card.flow.card().map(|c| c.asked.clone()) else {
             return;
@@ -242,34 +252,32 @@ impl Workspace {
         let Some(review) = self.review_mut() else {
             return;
         };
-        let near = review.at.saturating_sub(1)..=review.at + 1;
-        let mut paths: Vec<String> = Vec::new();
-        for at in [review.at].into_iter().chain(near) {
-            let change = review.changes().get(at);
-            paths.extend(change.into_iter().flat_map(|change| {
-                let sides = [Some(&change.after), change.before.as_ref()];
-                sides.into_iter().flatten().map(|side| side.picture.clone())
-            }));
-        }
-        // A review can hold more pictures than fit in memory at their full size.
-        review.pictures.retain(|path, _| paths.contains(path));
-        paths.retain(|path| {
-            let new = !review.pictures.contains_key(path);
-            if new {
-                review.pictures.insert(path.clone(), Shot::Loading);
-            }
-            new
-        });
+        let near = review.near();
+        // One on its way stays, so stepping back and forth reads it once.
+        let keep =
+            |path: &String, shot: &mut Shot| near.contains(path) || matches!(shot, Shot::Loading);
+        review.pictures.retain(keep);
         let (of, stamp) = (review.of.clone(), review.stamp.clone());
-        for path in paths {
+        for path in near {
+            let Some(review) = self.review_mut() else {
+                return;
+            };
+            if review.pictures.contains_key(&path) {
+                continue;
+            }
+            review.pictures.insert(path.clone(), Shot::Loading);
             let (of, stamp, key) = (of.clone(), stamp.clone(), path.clone());
             self.read_file(
                 &asked.place,
                 path,
                 |bytes| picture::decode(&bytes, KEEP),
                 move |s, shot| {
-                    let review = s.question_card.reviews.read(&of, &stamp);
-                    if let Some(slot) = review.and_then(|r| r.pictures.get_mut(&key)) {
+                    let Some(review) = s.question_card.reviews.read(&of, &stamp) else {
+                        return;
+                    };
+                    if !review.near().contains(&key) {
+                        review.pictures.remove(&key);
+                    } else if let Some(slot) = review.pictures.get_mut(&key) {
                         *slot = shot.flatten().into();
                     }
                 },
@@ -355,43 +363,34 @@ impl Workspace {
     }
 
     fn stop_comment(&mut self, tx: &mut Tx) {
-        self.store_comment(Instant::now());
-        self.save_comments();
+        self.save_comment();
         self.question_card.reviews.writing = false;
-        if tx.focused() == Some(COMMENT) {
+        if tx.focus_within(COMMENT) {
             tx.blur();
         }
     }
 
     /// Keeps the keyboard where the review has it: in the comment while one is written, and
     /// else nowhere, so that Enter presses no button behind it.
-    pub(super) fn poll_review(&mut self, tx: &mut Tx) -> bool {
-        let focused = tx.focused() == Some(COMMENT);
-        let reviews = &mut self.question_card.reviews;
-        // A press in the field starts a comment as its key does.
-        let started = focused && !reviews.writing;
-        reviews.writing |= focused;
-        if reviews.writing && !focused {
+    pub(super) fn poll_review(&self, tx: &mut Tx) {
+        let writing = self.question_card.reviews.writing;
+        if writing && !tx.focus_within(COMMENT) {
             tx.focus(COMMENT, false);
-        } else if tx.focused().is_some_and(|key| key != COMMENT) {
+        } else if !writing && tx.focused().is_some() {
             tx.blur();
         }
-        started
     }
 }
 
 /// The comments: the field shows one, and the settings keep them all, so a restart loses none.
 impl Workspace {
-    fn comments_on(&self, of: &Of) -> Vec<ReviewComment> {
-        let Some(host) = self.host_index(of.host) else {
-            return Vec::new();
-        };
-        let endpoint = &self.settings.hosts[host].endpoint;
-        let on = |c: &&ReviewComment| {
-            (&c.endpoint, &c.block, &c.review) == (endpoint, &of.block, &of.path)
-        };
-        let comments = self.settings.review_comments.iter().filter(on);
-        comments.cloned().collect()
+    fn comments_on(&self, of: &Of) -> impl Iterator<Item = &ReviewComment> {
+        let host = self.host_index(of.host).map(|at| &self.settings.hosts[at]);
+        let comments = self.settings.review_comments.iter();
+        comments.filter(move |c| {
+            let endpoint = host.is_some_and(|host| host.endpoint == c.endpoint);
+            endpoint && (&c.block, &c.review) == (&of.block, &of.path)
+        })
     }
 
     /// What the review's program reads behind the answer to its question, and the comments that
@@ -401,7 +400,7 @@ impl Workspace {
         let Some(of) = Of::new(asked) else {
             return Default::default();
         };
-        let mut comments = self.comments_on(&of);
+        let mut comments: Vec<_> = self.comments_on(&of).cloned().collect();
         let under_way = self.question_card.replies.iter().flat_map(|reply| &reply.1);
         comments::drop_all(&mut comments, under_way);
         let last = self.question_card.reviews.last.as_ref();
@@ -425,7 +424,7 @@ impl Workspace {
     pub(super) fn has_comments(&self) -> bool {
         let card = self.question_card.flow.card();
         let of = card.and_then(|card| Of::new(&card.asked));
-        of.is_some_and(|of| !self.comments_on(&of).is_empty())
+        of.is_some_and(|of| self.comments_on(&of).next().is_some())
     }
 
     fn show_comment(&mut self) {
@@ -433,12 +432,13 @@ impl Workspace {
             return;
         };
         let title = review.change().map(|c| &c.title);
-        let comments = self.comments_on(&review.of);
-        let stored = comments.iter().find(|c| Some(&c.change) == title);
-        let text = stored.map_or("", |c| c.text.as_str());
+        let stored = self
+            .comments_on(&review.of)
+            .find(|c| Some(&c.change) == title);
+        let text = stored.map_or(String::new(), |c| c.text.clone());
         let comment = &mut self.question_card.reviews.comment;
         if comment.text != text {
-            *comment = TextEdit::new(text);
+            *comment = TextEdit::new(&text);
             comment.set_caret(text.len());
         }
     }
@@ -463,7 +463,9 @@ impl Workspace {
         }
     }
 
-    fn save_comments(&mut self) {
+    /// Saves the comment as it is now, also when he quits in the middle of it.
+    pub(in crate::app) fn save_comment(&mut self) {
+        self.store_comment(Instant::now());
         if self.question_card.reviews.unsaved.take().is_some() {
             self.save();
         }
@@ -476,7 +478,7 @@ impl Workspace {
         if let Some(since) = self.question_card.reviews.unsaved {
             match (since + SAVE).checked_duration_since(now) {
                 Some(later) if !later.is_zero() => tx.wake_after(later),
-                _ => self.save_comments(),
+                _ => self.save_comment(),
             }
         }
         let asks = |c: &ReviewComment| {
@@ -486,9 +488,10 @@ impl Workspace {
             };
             let model = &host.model;
             let records = model.activity.get(&c.block);
-            // Nothing is known of its question while its host is away.
+            // Nothing is known of its question while its host is away, or a pane isn't read.
             !model.connected
                 || model.activity_reading
+                || model.activity_incomplete
                 || records.is_some_and(|records| names_review(records, &c.review))
         };
         let before = self.settings.review_comments.len();
@@ -506,7 +509,8 @@ impl Workspace {
 pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let primary = crate::app::platform::keys::primary(ev.mods);
     let bare = ev.mods == rune::Mods::default();
-    if s.question_card.reviews.writing {
+    // A press in the field may come in the same frame as the key.
+    if s.question_card.reviews.writing || tx.focus_within(COMMENT) {
         // Shift+Enter breaks the line, and everything else is typing.
         if matches!(ev.key, Key::Escape | Key::Enter) && bare {
             crate::app::input::consume_key(s, ev, tx);

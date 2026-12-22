@@ -293,6 +293,21 @@ fn space_flips_the_picture_enter_enlarges_it_and_all_three_type_in_a_comment() {
     assert_eq!(asker.sent().len(), 0);
 }
 
+/// The press puts the keyboard into the field, and the digit may come before the next frame.
+#[test]
+fn a_digit_after_a_press_into_the_comment_is_typed_and_picks_nothing() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    asker.open();
+    click(&mut asker.rt, "review-comment-well");
+    write(&mut asker.rt, "1");
+    asker.key("2");
+    write(&mut asker.rt, "3");
+    assert_eq!(asker.sent().len(), 0);
+    asker.key("escape");
+    assert!(has(&asker.rt, "review"), "Escape only left the comment");
+    assert_eq!(asker.saved(), ["123"]);
+}
+
 /// The reply field leaves the window with the card, and what had the keyboard next was a
 /// button of the sidebar.
 #[test]
@@ -374,6 +389,10 @@ fn comments_survive_a_restart_and_go_with_their_question() {
     asker.rt.update(|s, tx| s.keep_comments(later(1), tx));
     assert_eq!(saved().len(), 1, "although he still writes");
 
+    write(&mut asker.rt, " too");
+    asker.rt.update(|s, _| s.save_comment());
+    assert_eq!(saved()[0].text, "Fine too", "he quits at once");
+
     let mut asker = Asker::new((1280., 800.), saved());
     asker.open();
     let mark = StatusRecord {
@@ -385,7 +404,7 @@ fn comments_survive_a_restart_and_go_with_their_question() {
             asker.rt.update(|ws, tx| ws.keep_comments(later(s), tx));
         }
     };
-    // Its host is away, still reads its panes, or a dialog hides the question.
+    // Its host is away, still reads its panes, couldn't read one, or a dialog hides the question.
     wake(&mut asker.rt, |s| s.hosts[1].model.connected = false);
     pass(&mut asker);
     wake(&mut asker.rt, |s| {
@@ -396,13 +415,19 @@ fn comments_survive_a_restart_and_go_with_their_question() {
     pass(&mut asker);
     wake(&mut asker.rt, |s| {
         s.hosts[1].model.activity_reading = false;
+        s.hosts[1].model.activity_incomplete = true;
+    });
+    pass(&mut asker);
+    assert_eq!(asker.saved(), ["Fine too"]);
+    wake(&mut asker.rt, |s| {
+        s.hosts[1].model.activity_incomplete = false;
         let records = [("mark/review".into(), mark)].into();
         s.hosts[1].model.activity.insert("build".into(), records);
     });
     pass(&mut asker);
-    assert_eq!(asker.saved(), ["Fine"]);
+    assert_eq!(asker.saved(), ["Fine too"]);
     wake(&mut asker.rt, |s| s.hosts[1].model.activity.clear());
-    assert_eq!(asker.saved(), ["Fine"], "it may ask again in a moment");
+    assert_eq!(asker.saved(), ["Fine too"], "it may ask again in a moment");
     pass(&mut asker);
     assert!(asker.saved().is_empty());
 }
@@ -452,4 +477,87 @@ fn in_a_low_window_the_comment_comes_into_view_for_writing() {
     asker.key("c");
     settle(&mut asker.rt);
     assert!(below(&asker) <= 0., "{}", below(&asker));
+}
+
+#[test]
+fn long_choices_scroll_and_leave_the_change_in_view() {
+    for size in [(640., 480.), (1280., 720.)] {
+        let mut asker = Asker::new(size, Vec::new());
+        let mut long: serde_json::Value = serde_json::from_slice(&review()).unwrap();
+        long["choices"] = [1, 2, 3, 4]
+            .map(|n| serde_json::json!({"label": format!("Way {n}"), "text": "so far ".repeat(57)}))
+            .to_vec()
+            .into();
+        asker
+            .files
+            .insert(FILE.into(), long.to_string().into_bytes());
+        wake(&mut asker.rt, |s| {
+            asks(
+                s,
+                1,
+                "build",
+                "Which way?",
+                &["Way 1", "Way 2", "Way 3", "Way 4"],
+            );
+            names_review(s);
+        });
+        asker.open();
+        let [_, top, _, height] = rect(&asker.rt, "review");
+        let [_, y, _, h] = rect(&asker.rt, "review-decision");
+        assert!(y >= top && y + h <= top + height, "{size:?} {y} {h}");
+        let [_, y, _, h] = rect(&asker.rt, "review-column:0");
+        assert!(h >= 100. && y + h <= top + height, "{size:?} {y} {h}");
+        asker.key("4");
+        assert_eq!(asker.sent()[0].text, "4. Way 4");
+    }
+}
+
+/// He steps through faster than a slow host sends.
+#[test]
+fn a_picture_on_its_way_is_not_read_again() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    let change = |n: usize| {
+        let after = serde_json::json!({"picture": format!("{n}.png")});
+        serde_json::json!({"title": format!("Change {n}"), "after": after})
+    };
+    let mut many: serde_json::Value = serde_json::from_slice(&review()).unwrap();
+    many["changes"] = (0..8).map(change).collect::<Vec<_>>().into();
+    asker
+        .files
+        .insert(FILE.into(), many.to_string().into_bytes());
+    for n in 0..8 {
+        let path = format!("/srv/review/{n}.png");
+        asker.files.insert(path, picture(30, 20));
+    }
+    asker.open();
+    for key in [Key::Right, Key::Left, Key::Right] {
+        for _ in 0..7 {
+            press(&mut asker.rt, key.clone());
+        }
+    }
+    let reads = |asker: &Asker| -> Vec<_> {
+        let commands = asker.hosts[1].try_iter();
+        let read = commands.filter_map(|command| match command {
+            HostCommand::Question(request) => match *request {
+                Request::Picture(file) => Some(file),
+                Request::Answer(_) => None,
+            },
+            _ => None,
+        });
+        read.collect()
+    };
+    let asked = reads(&asker);
+    let mut paths: Vec<_> = asked.iter().map(|file| file.path.clone()).collect();
+    paths.sort();
+    let all = paths.len();
+    paths.dedup();
+    assert_eq!(paths.len(), all, "each only once");
+    for file in asked {
+        let _ = file.reply.send(Ok(picture(30, 20)));
+    }
+    asker.until("the last picture", |rt| has(rt, "review-picture"));
+    for _ in 0..4 {
+        press(&mut asker.rt, Key::Left);
+    }
+    assert!(!reads(&asker).is_empty(), "it doesn't keep them all");
 }

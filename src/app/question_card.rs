@@ -453,7 +453,8 @@ impl Workspace {
             }
         }
         if self.panel.is_none() && self.reviewing() {
-            return self.poll_review(tx) || changed;
+            self.poll_review(tx);
+            return changed;
         }
         // A dialog over the card has the keyboard until it closes.
         if self.panel.is_none() && tx.focused() != Some(FIELD) {

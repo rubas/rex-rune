@@ -1,7 +1,7 @@
 //! The review behind a question: one file its program wrote, with what changed, a picture of
 //! each change before and after, and what each choice does. The web page is made from the same
 //! file.
-use super::{picture, plain};
+use super::{MAX_CHOICES, picture, plain};
 use anyhow::{Result, anyhow, ensure};
 use serde::Deserialize;
 
@@ -110,6 +110,7 @@ pub fn parse(bytes: &[u8], path: &str) -> Result<Review> {
             "Two changes in {name} have the title \"{title}\"."
         );
     }
+    review.choices.truncate(MAX_CHOICES);
     for choice in &mut review.choices {
         line(&mut choice.label, MAX_TITLE);
         line(&mut choice.text, MAX_LINE);
