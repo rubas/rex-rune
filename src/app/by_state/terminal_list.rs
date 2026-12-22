@@ -23,6 +23,11 @@ use std::{
 
 pub const SECTION_GAP: f32 = 6.;
 pub const ROW: f32 = 27.;
+const PAD: f32 = 5.;
+const TITLE: f32 = 20.;
+const DETAIL: f32 = 2. * 15.;
+/// A row in an open section, with its title and two lines of context.
+pub const OPEN_ROW: f32 = 2. * PAD + TITLE + DETAIL;
 const EDGE: f32 = 12.;
 const RADIUS: f32 = 6.;
 const JUMPS: usize = 9;
@@ -130,8 +135,20 @@ pub(super) fn header(label: &'static str, count: Option<usize>) -> El {
         }))
 }
 
+/// A row's height follows from its place in the list, never from what its program writes, so
+/// that no other row moves under the pointer when that text comes, wraps or goes. A folded
+/// section shows titles only, except the wake time in Snoozed.
+fn row_height(section: Group, open: bool) -> f32 {
+    if open || section == Group::Activity(Section::Snoozed) {
+        OPEN_ROW
+    } else {
+        OPEN_ROW - DETAIL
+    }
+}
+
 struct TaskLayout<'a> {
     topic: Option<&'a str>,
+    height: f32,
     delegate: bool,
     pinned: bool,
     now: Instant,
@@ -160,6 +177,11 @@ impl<'a> TaskLayout<'a> {
         };
         Self {
             topic,
+            height: if delegate {
+                ROW
+            } else {
+                row_height(section, open)
+            },
             delegate,
             pinned: section == Group::Pinned,
             now,
@@ -268,6 +290,8 @@ pub struct Drawn {
 }
 
 fn missing_pins(s: &Workspace) -> Vec<El> {
+    // The tab's own row has this height when its machine is back.
+    let height = row_height(Group::Pinned, s.settings.pinned_expanded);
     // Allow manual unpinning even when the server is offline or still loading.
     s.settings
         .pinned_tabs
@@ -279,8 +303,9 @@ fn missing_pins(s: &Workspace) -> Vec<El> {
             let pin = pin.clone();
             Some(
                 row()
-                    .h(ROW)
+                    .h(height)
                     .px(EDGE)
+                    .pb(height - 2. * PAD - TITLE)
                     .center_y()
                     .gap(7.)
                     .help(format!("{title} · {status}"))
@@ -344,7 +369,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
         .into_iter()
         .map(|a| {
             let open = unfolded(s, a.section);
-            // Wrapped descriptions change the height of the pinned sections.
+            // The sections that stay put need their height.
             let section_key = format!("terminal-section:{}", key(a.section));
             let height = cx
                 .layout_with(&section_key, |[_, _, _, h]| h)
@@ -533,7 +558,8 @@ fn terminal_row(
         .continuous_corners()
         .pl(EDGE - INSET + if layout.delegate { HELPER_INSET } else { 0. })
         .pr(EDGE - INSET)
-        .py(if layout.delegate { 0. } else { 5. })
+        .h(layout.height)
+        .py(if layout.delegate { 0. } else { PAD })
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
         .pointer_buttons([PointerButton::Middle])
@@ -557,7 +583,7 @@ fn terminal_row(
     let mut line = row()
         .w_full()
         .key(format!("terminal-line:{id}"))
-        .h(if layout.delegate { ROW } else { 20. })
+        .h(if layout.delegate { ROW } else { TITLE })
         .center_y();
     let show_project = !layout.delegate && t.wake.is_none();
     let hint = number
@@ -742,16 +768,13 @@ fn terminal_row(
         };
         let copy = topic.replace(['\n', '\r', '\t'], " ");
         card = card.child(
-            row().w_full().min_h(18.).pl(TITLE_INSET).center_y().child(
+            col().w_full().h(DETAIL).pl(TITLE_INSET).child(
                 text(copy)
                     .key(format!("terminal-topic:{id}"))
                     .font(ui(11.5).lh(15.))
                     .color(rgb(meta))
-                    .wrap()
-                    .max_lines(2)
-                    .min_w(0.)
-                    .grow(1.)
-                    .shrink(),
+                    .wrap_anywhere()
+                    .max_lines(2),
             ),
         );
     } else if let Some(wake) = &t.wake {

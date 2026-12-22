@@ -25,8 +25,15 @@ use std::{
 const ICON_SLOT: f32 = 16.;
 const PROJECT_TILE: f32 = 16.;
 const LINE1_GAP: f32 = 6.;
-const LINE3_HEIGHT: f32 = 15.;
-const META_GAP: f32 = 5.;
+const TITLE_HEIGHT: f32 = 18.;
+const DETAIL_LINE: f32 = 15.;
+const BUTTON_WIDTH: f32 = 22.;
+const AGE_WIDTH: f32 = 26.;
+const ROW_PAD: f32 = 6.;
+const ROW_GAP: f32 = 3.;
+/// Every row reserves its title and two lines of detail. No row moves under the pointer when
+/// a program's text comes, wraps or goes.
+const ROW_HEIGHT: f32 = 2. * ROW_PAD + TITLE_HEIGHT + ROW_GAP + 2. * DETAIL_LINE;
 const TOGGLE_HEIGHT: f32 = 26.;
 const FILTER_HEIGHT: f32 = 30.;
 
@@ -96,7 +103,7 @@ enum Subtitle {
         prefix_color: u32,
         summary: Option<String>,
     },
-    /// Quiet single-line muted subtitle for idle, working, or offline rows.
+    /// Quiet muted subtitle (up to 2 lines) for idle, working, or offline rows.
     Plain(String),
 }
 
@@ -663,36 +670,33 @@ fn section_heading(s: &Workspace, section: RailSection) -> El {
 }
 
 fn subtitle_el(subtitle: &Subtitle, row_key: &str) -> El {
-    match subtitle {
+    let (full, accent) = match subtitle {
         Subtitle::Prefixed {
             prefix,
             prefix_color,
             summary,
-        } => {
-            let full = match summary {
+        } => (
+            match summary {
                 Some(sum) => format!("{prefix}  {sum}"),
                 None => prefix.clone(),
-            };
-            text(full.clone())
-                .key(format!("focus-subtitle:{row_key}"))
-                .w_full()
-                .font(ui(11.5))
-                .color(rgb(muted_on_rail()))
-                .spans([Span::new(0, prefix.len())
+            },
+            vec![
+                Span::new(0, prefix.len())
                     .weight(500.)
-                    .color(rgb(*prefix_color))])
-                .wrap()
-                .max_lines(2)
-                .help_when_truncated(full)
-        }
-        Subtitle::Plain(line) => text(line.clone())
-            .key(format!("focus-subtitle:{row_key}"))
-            .w_full()
-            .font(ui(11.5))
-            .color(rgb(muted_on_rail()))
-            .truncate()
-            .help_when_truncated(line.clone()),
-    }
+                    .color(rgb(*prefix_color)),
+            ],
+        ),
+        Subtitle::Plain(line) => (line.clone(), Vec::new()),
+    };
+    text(full.clone())
+        .key(format!("focus-subtitle:{row_key}"))
+        .w_full()
+        .font(ui(11.5).lh(DETAIL_LINE))
+        .color(rgb(muted_on_rail()))
+        .spans(accent)
+        .wrap_anywhere()
+        .max_lines(2)
+        .help_when_truncated(full)
 }
 
 fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
@@ -728,61 +732,50 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
     };
     let title = text(item.title.clone())
         .key(format!("focus-title:{row_key}"))
-        .font(medium(12.5))
+        .font(medium(12.5).lh(TITLE_HEIGHT))
         .color(rgb(title_color))
         .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .help_when_truncated(item.title.clone());
-    let title = if wake.is_some() {
-        title.truncate()
-    } else {
-        title.wrap().max_lines(2)
-    };
+        .truncate();
 
     let line1 = row()
         .key(format!("focus-line1:{row_key}"))
         .w_full()
+        .h(TITLE_HEIGHT)
         .center_y()
         .gap(LINE1_GAP)
         .child(icon)
         .child(title);
 
     let (machine_icon, machine_label) = host_meta(s, &item);
-    let machine = glyph(machine_icon, 12., rgb(muted_on_rail()))
-        .key(format!("focus-machine:{row_key}"))
-        .help(machine_label.to_owned());
-    // Snoozed tabs use the end of the title line for the machine or pin.
-    let mut meta = if wake.is_some() {
-        let slot = el().size(22., ICON_SLOT).center();
-        if hovered { slot } else { slot.child(machine) }
-    } else {
-        let mut line = row()
-            .key(format!("focus-line3:{row_key}"))
-            .w_full()
-            .h(LINE3_HEIGHT)
-            .center_y()
-            .gap(META_GAP)
-            .child(machine);
-        if !item.age_text.is_empty() {
-            line = line.child(
+    let label = format!("{} · {machine_label}", item.title);
+    // Under the pointer the buttons take the place of the age and the machine, so the title
+    // keeps its width.
+    let aged = wake.is_none();
+    let mut slot = row()
+        .w(if aged { AGE_WIDTH } else { 0. } + BUTTON_WIDTH)
+        .h(TITLE_HEIGHT)
+        .center_y()
+        .child(el().grow(1.));
+    if !hovered {
+        if aged {
+            slot = slot.child(
                 text(item.age_text.clone())
                     .key(format!("focus-age:{row_key}"))
                     .font(ui(10.5).features("'tnum' 1"))
                     .color(rgb(muted_on_rail())),
             );
         }
-        line = line.child(el().grow(1.));
-        if hovered
-            && matches!(item.snooze, Some(Snooze::Clock))
-            && let Some((host, session, window)) = &item.target
-        {
-            line = line.child(
-                super::snooze::clock(*host, session, window, muted_on_rail()).size(22., 22.),
-            );
-        }
-        line
-    };
+        slot = slot.child(el().size(BUTTON_WIDTH, TITLE_HEIGHT).center().child(
+            glyph(machine_icon, 12., rgb(muted_on_rail())).key(format!("focus-machine:{row_key}")),
+        ));
+    } else if matches!(item.snooze, Some(Snooze::Clock))
+        && let Some((host, session, window)) = &item.target
+    {
+        slot = slot.child(
+            super::snooze::clock(*host, session, window, muted_on_rail())
+                .size(BUTTON_WIDTH, TITLE_HEIGHT),
+        );
+    }
     if hovered && (is_pinned || item.target.is_some()) {
         let pin_action = item.pinned.clone();
         let target_action = item.target.clone();
@@ -792,12 +785,12 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         } else {
             muted_on_rail()
         };
-        meta = meta.child(
+        slot = slot.child(
             el().key(format!("focus-pin:{row_key}"))
                 .role("button")
                 .label(pin_label)
                 .help(pin_label)
-                .size(22., LINE3_HEIGHT)
+                .size(BUTTON_WIDTH, TITLE_HEIGHT)
                 .center()
                 .radius(4.5)
                 .hover(tint(0.10))
@@ -828,11 +821,13 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .key(format!("focus-row:{row_key}"))
         .role("tab")
         .focus_selected(item.active)
-        .label(item.title.clone())
+        .label(label.clone())
+        .help(label)
         .w_full()
+        .h(ROW_HEIGHT)
         .px(6.)
-        .py(6.)
-        .gap(3.)
+        .py(ROW_PAD)
+        .gap(ROW_GAP)
         .radius(8.)
         .continuous_corners()
         .cursor(Cursor::Pointer)
@@ -886,22 +881,17 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
             s.tab_menu(host, &session, &window, (p.x, p.y))
         });
     }
-    if let Some(wake) = wake {
-        e.child(line1.child(meta)).child(wake)
-    } else {
-        e.child(line1)
-            .child(subtitle_el(&item.subtitle, &row_key))
-            .child(meta)
-    }
+    e.child(line1.child(slot))
+        .child(wake.unwrap_or_else(|| subtitle_el(&item.subtitle, &row_key)))
 }
 
 /// [`list`] for the sidebar as it was last laid out.
 pub(super) fn docked(s: &Workspace, cx: &rune::Cx<Workspace>) -> (El, Option<El>) {
-    // Leave a full multiline row, the overflow hint and the gap above Snoozed.
+    // Leave a full row, the overflow hint and the gap above Snoozed.
     let dock = cx
         .layout_size("focus-body")
         .zip(cx.layout_size("focus-section:snoozed"))
-        .is_none_or(|([_, room], [_, height])| room - height >= 104. + 32. + 8.);
+        .is_none_or(|([_, room], [_, height])| room - height >= ROW_HEIGHT + 32. + 8.);
     list(s, Instant::now(), dock)
 }
 
