@@ -1,5 +1,7 @@
 //! Downloads against a mock Rex: a control server that answers `download_begin`, and a data
 //! server that plays one stream. The real server is exercised by `rex-download-probe`.
+#[path = "own_tests/questions.rs"]
+mod questions;
 use super::*;
 use crate::download::{
     self, Config, Confirmation, Failure, Limits, Reason, State,

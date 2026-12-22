@@ -749,6 +749,10 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if s.question_card.is_open() {
+        super::question_card::key(s, ev, tx);
+        return true;
+    }
     if s.overlay.is_some() {
         s.last_keypress = Some(std::time::Instant::now());
         if overlay_key(s, ev, tx, window_key) {
@@ -947,6 +951,9 @@ pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
     if super::recorder::ime(s, ime) || s.panel.is_some() {
         // Text inputs handle their own IME first. A modal's unhandled commit (including
         // composition cancelled by the recorder) must never become terminal paste.
+        return true;
+    }
+    if s.question_card.is_open() {
         return true;
     }
     if s.awaiting_pane() {
