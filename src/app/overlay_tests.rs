@@ -415,6 +415,17 @@ fn answer_stack_opens_without_mutating_selected_slots_or_claiming() {
     assert_eq!((frame[2], frame[3]), (1360., 960.));
 }
 
+/// A tab he never opened has no size here yet, and is drawn whole in the first frame all the same.
+#[test]
+fn a_pane_he_never_opened_is_whole_in_its_first_frame() {
+    let (ws, _rx, _term_rx, _tx) = overlay_fixture();
+    let mut rt = polled_runtime_at(ws, (1440., 1040.));
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    rt.frame(1. / 60.);
+    let shown = element_text(&rt, "overlay-grid:block:wait1").concat();
+    assert!(shown.contains("Approval requested"), "{shown}");
+}
+
 /// A warning about an answer stands in front, below the header, and its button works there.
 #[test]
 fn a_notice_stands_in_front_of_answer_stack() {

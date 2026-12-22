@@ -1163,6 +1163,12 @@ impl Term {
     }
 
     pub fn visible_rows(&self, cell: (f32, f32)) -> usize {
+        if self.rect[3] <= 0. {
+            return self
+                .frame
+                .as_ref()
+                .map_or(1, |f| usize::from(f.rows).max(1));
+        }
         (self.rect[3] / cell.1).floor().max(1.) as usize
     }
 
