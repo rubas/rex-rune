@@ -9,6 +9,8 @@ mod project_tests;
 mod server_usage_tests;
 #[path = "../snooze_tests.rs"]
 mod snooze_tests;
+#[path = "../own_tests/steady_rows.rs"]
+mod steady_rows;
 #[path = "../own_tests/tab_names.rs"]
 mod tab_names;
 use crate::app::panel::Entry;
@@ -268,7 +270,7 @@ fn a_named_tab_shows_only_the_current_programs_topic() {
 }
 
 #[test]
-fn descriptions_use_only_the_lines_they_need() {
+fn descriptions_have_room_for_two_lines_under_the_title() {
     let (mut ws, _rx, now) = by_state();
     report(&mut ws, 1, "other-1-0", title("⠦ Fix tab width | editor"));
     report(&mut ws, 1, "other-1-0", fact("repo", "editor", 7));
@@ -307,7 +309,7 @@ fn descriptions_use_only_the_lines_they_need() {
         assert!(topic[1] + topic[3] <= card[1] + card[3]);
         card[3]
     });
-    assert_eq!(rows, [48., 60.]);
+    assert_eq!(rows, [60., 60.]);
 }
 
 #[test]
@@ -1415,18 +1417,21 @@ fn the_fades_foot_keeps_presses_from_the_row_under_it() {
 
 #[test]
 fn ready_folds_in_place_without_moving_questions() {
-    let (ws, _rx, _base) = by_state();
-    let mut rt = runtime_at(ws, (1024., 800.));
-    settle(&mut rt);
-    for folded in [true, false] {
-        still(
-            &mut rt,
-            "terminal-section-header:ready",
-            Some("terminal-section-header:needs-you"),
-        );
-        assert_eq!(rt.state.settings.ready_folded, folded);
+    // The list fits, overflows, or does one while folded and the other while open.
+    for height in [500., 650., 800., 1000.] {
+        let (ws, _rx, _base) = by_state();
+        let mut rt = runtime_at(ws, (1024., height));
+        settle(&mut rt);
+        for folded in [true, false] {
+            still(
+                &mut rt,
+                "terminal-section-header:ready",
+                Some("terminal-section-header:needs-you"),
+            );
+            assert_eq!(rt.state.settings.ready_folded, folded);
+        }
+        std::fs::remove_file(&rt.state.settings_path).ok();
     }
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 #[test]
 fn selecting_a_row_moves_no_row() {
@@ -1730,7 +1735,7 @@ fn going_to_another_host_never_shows_the_tab_it_showed_last() {
     };
     for end in ["times out", "is refused", "answers", "answers the second"] {
         let (ws, rx) = delegate_shown_last();
-        let mut rt = runtime_at(ws, (1024., 500.));
+        let mut rt = runtime_at(ws, (1024., 600.));
         settle(&mut rt);
         scroll_list(&mut rt, -20.);
         assert!(

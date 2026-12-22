@@ -108,6 +108,9 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     } else {
         Group::Activity(Section::NeedsYou)
     };
+    // The first part keeps its gap whether or not it stays put, so that a fold that ends the
+    // overflow moves nothing.
+    let leads = sections.len() > 1 && sections[0].section == top;
     let above = pinned(top, room);
     let below = pinned(Group::Activity(Section::Snoozed), room - above);
     let mut content = col()
@@ -142,7 +145,7 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 );
         }
         if head {
-            slot = slot.sticky_top(0.).pb(SECTION_GAP).child(
+            slot = slot.sticky_top(0.).child(
                 el().key("sidebar-fade-top")
                     .pin(Some(0.), None, Some(0.), Some(-FADE))
                     .h(FADE)
@@ -153,7 +156,7 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         } else if foot {
             slot = slot.sticky_bottom(0.).pt(SECTION_GAP).mt(FADE);
         } else {
-            let mut gap = if i == 0 || (i == 1 && above > 0.) {
+            let mut gap = if i == 0 || (i == 1 && leads) {
                 0.
             } else {
                 SECTION_GAP
@@ -162,6 +165,9 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 gap += extra;
             }
             slot = slot.pt(gap);
+        }
+        if i == 0 && leads {
+            slot = slot.pb(SECTION_GAP);
         }
         content = content.child(slot.child(d.el));
     }
