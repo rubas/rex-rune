@@ -17,6 +17,7 @@ fn asked(pane: usize, words: &str, stamp: u32) -> Asked {
             block: format!("b{pane}"),
         },
         question: Question {
+            review: None,
             record: "mark".into(),
             stamp: Some(stamp.to_string()),
             text: words.into(),
