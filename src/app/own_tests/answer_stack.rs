@@ -2,7 +2,7 @@
 //! and what is pressed for one never reaches the next. The round itself is
 //! `overlay/round_tests.rs`.
 use super::question_card_tests::{
-    answers, asking, asks, one_asks, record, settle, split, wake, write,
+    answers, asking, asks, one_asks, record, report, settle, split, wake, write,
 };
 use super::*;
 use rex_rune::connection::{
@@ -234,17 +234,21 @@ fn a_dialog_gets_the_keys_at_its_own_size_and_none_that_came_too_early() {
     };
     assert!(!hosts.iter().any(claims), "typing takes no size either");
     // The program goes on by itself: a key he presses just then is not the next one's.
-    let mut now = Instant::now();
-    wake(&mut rt, |s| {
+    let now = std::cell::Cell::new(Instant::now());
+    report(&mut rt, |s| {
         let records = [(String::new(), record(ProgramState::Working))].into();
         s.hosts[1].model.activity.insert("beside".into(), records);
     });
-    while shown(&rt).unwrap().0 == "beside" {
-        now = Instant::now();
-        std::thread::sleep(Duration::from_millis(5));
-        rt.frame(1. / 60.);
-    }
-    too_early(&mut rt, now, 700, |rt| digit(rt, 1));
+    until(&mut rt, "the next pane", |rt| {
+        let left = shown(rt).unwrap().0 != "beside";
+        if !left {
+            now.set(Instant::now());
+        }
+        left
+    });
+    // The question's own guard is over by then, and only the longer one of the round is left.
+    std::thread::sleep(Duration::from_millis(400));
+    too_early(&mut rt, now.get(), 700, |rt| digit(rt, 1));
     assert!(hosts.iter().flat_map(answers).next().is_none());
 }
 
@@ -334,8 +338,8 @@ fn a_paste_reaches_the_terminal_only_while_that_takes_his_keys() {
     too_early(&mut rt, now, 300, |rt| {
         paste(rt);
         press(rt, Key::Tab);
-        press(rt, Key::Tab);
     });
+    assert_eq!(shown(&rt).unwrap().0, "beside");
     assert!(!pasted(&rt));
     assert_eq!(typed(&terminal), [""; 0]);
     look(&mut rt);

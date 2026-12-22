@@ -47,6 +47,11 @@ pub(super) fn settle(rt: &mut Runtime<Workspace>) {
 
 /// What the hosts report changes, as a worker's wake brings it.
 pub(super) fn wake(rt: &mut Runtime<Workspace>, change: impl FnOnce(&mut Workspace)) {
+    report(rt, change);
+    settle(rt);
+}
+
+pub(super) fn report(rt: &mut Runtime<Workspace>, change: impl FnOnce(&mut Workspace)) {
     rt.update(|s, tx| {
         change(s);
         for host in 0..s.hosts.len() {
@@ -54,7 +59,6 @@ pub(super) fn wake(rt: &mut Runtime<Workspace>, change: impl FnOnce(&mut Workspa
             s.sync(host, tx);
         }
     });
-    settle(rt);
 }
 
 /// Two hosts. On the second the tab "build" of the session "other" asks which way to go.
