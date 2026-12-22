@@ -5,7 +5,7 @@ use super::{
     flow::{self, Card, Status},
 };
 use crate::app::{
-    activity::{agent_name, tab_name},
+    activity::{agent_name, naming_block, tab_name},
     activity_sidebar::pane_key,
     keycaps::keycap,
     sidebar,
@@ -188,13 +188,14 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>
         .motion(STILL)
         .transition(no_presence())
         .inert();
-    // A tab's or a pane's row says who asks. Anywhere else the card does.
-    let named = match &spot {
-        Spot::Row(row, _) => row.starts_with("session:"),
-        Spot::Stay(seat) => seat.named,
-        Spot::Chip | Spot::Corner(..) => true,
+    // A pane's row says who asks. So does a tab's, unless it goes by another agent.
+    let from = match &spot {
+        Spot::Row(..) if s.activity_sidebar() => None,
+        Spot::Row(row, _) => asker(s, card, !row.starts_with("session:")),
+        Spot::Stay(seat) => seat.named.then(|| asker(s, card, false)).flatten(),
+        Spot::Chip | Spot::Corner(..) => asker(s, card, false),
     };
-    let from = named.then(|| tab(s, card)).flatten();
+    let named = from.is_some();
     let mut body = card_view(s, card, from, width, height);
     if matches!(spot, Spot::Row(..) | Spot::Chip) {
         let block = card.asked.place.block.clone();
@@ -250,13 +251,17 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>
         .collect()
 }
 
-/// Who asks: the agent in the pane, else its tab.
-fn tab(s: &Workspace, card: &Card) -> Option<String> {
+/// Who asks: the agent in the pane, else its tab. Beside the tab's row, only an agent that the
+/// tab does not go by.
+fn asker(s: &Workspace, card: &Card, beside_tab: bool) -> Option<String> {
     let place = &card.asked.place;
     let model = &s.hosts[s.host_index(place.host)?].model;
     let tab = model.window_in(&place.session, Some(&place.window))?;
     let generated = s.generated_titles();
     let agent = agent_name(model, &place.session, tab, &place.block, generated);
+    if beside_tab {
+        return agent.filter(|_| naming_block(model, tab) != Some(&place.block));
+    }
     Some(agent.unwrap_or_else(|| tab_name(model, tab, generated)))
 }
 

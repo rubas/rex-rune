@@ -151,34 +151,51 @@ fn answer_stack_names_the_agent_whose_pane_it_shows() {
     assert_eq!(cards(&mut rt), expected("Docs day"));
 }
 
-/// The question card names who asks where no row beside it does.
+/// The question card leaves the name to the row beside it, unless that names the other agent.
 #[test]
-fn the_question_card_names_the_agent_that_asks() {
-    let (mut ws, _rx) = fixture();
-    agent(&mut ws, LEFT, 7, "Fix the parser", "app");
-    agent(&mut ws, RIGHT, 7, "Write the guide", "docs");
-    focus(&mut ws, LEFT);
-    let question = BlockEvent::StatusChanged {
-        id: "mark".into(),
-        record: StatusRecord {
-            state: ProgramState::Blocked,
-            kind: Some(BlockedKind::Question),
-            msg: Some("Which chapter first?".into()),
-            stamp: Some("1".into()),
-            live: true,
-            ..Default::default()
-        },
+fn the_question_card_names_the_agent_that_asks_unless_its_row_does() {
+    let named = |position, activity, front, label: Option<&str>| {
+        let (mut ws, _rx) = fixture();
+        agent(&mut ws, LEFT, 7, "Fix the parser", "app");
+        agent(&mut ws, RIGHT, 7, "Write the guide", "docs");
+        focus(&mut ws, front);
+        let question = BlockEvent::StatusChanged {
+            id: "mark".into(),
+            record: StatusRecord {
+                state: ProgramState::Blocked,
+                kind: Some(BlockedKind::Question),
+                msg: Some("Which chapter first?".into()),
+                stamp: Some("1".into()),
+                live: true,
+                ..Default::default()
+            },
+        };
+        report(&mut ws, 1, RIGHT, question);
+        let host = &mut ws.hosts[1].model;
+        host.activity_reading = false;
+        host.views.get_mut("other").unwrap().windows[0].label = label.map(str::to_owned);
+        ws.settings.set_tab_position(position);
+        ws.settings.interface.sidebar_activity = activity;
+        if !ws.sidebar.is_open() {
+            ws.sidebar.toggle();
+        }
+        let mut rt = runtime_at(ws, (1440., 1040.));
+        rt.frame(1. / 60.);
+        rt.update(|s, tx| s.open_answer_stack(tx));
+        for _ in 0..9 {
+            rt.frame(1. / 60.);
+        }
+        assert!(has(&rt, "question-tip"), "no row stands beside the card");
+        element_text(&rt, "question-from").concat()
     };
-    report(&mut ws, 1, RIGHT, question);
-    ws.hosts[1].model.activity_reading = false;
-    ws.settings.set_tab_position(TabPosition::Top);
-    let mut rt = runtime_at(ws, (1440., 1040.));
-    rt.update(|s, tx| s.open_answer_stack(tx));
-    rt.frame(1. / 60.);
-    assert_eq!(
-        element_text(&rt, "question-from").concat(),
-        "Write the guide"
-    );
+    let (sessions, by_state) = (TabPosition::Top, TabPosition::ByState);
+    assert_eq!(named(sessions, false, RIGHT, None), "Write the guide");
+    // The tab's row goes by the agent in front.
+    assert_eq!(named(by_state, false, LEFT, None), "Write the guide");
+    assert_eq!(named(by_state, false, RIGHT, None), "");
+    assert_eq!(named(by_state, false, LEFT, Some("Docs day")), "");
+    // Activity has a row for each pane.
+    assert_eq!(named(by_state, true, LEFT, None), "");
 }
 
 #[test]
