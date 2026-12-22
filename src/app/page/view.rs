@@ -2,14 +2,12 @@
 //! in a terminal opened it.
 use super::{COMMENT, Open, Picked, key};
 use crate::app::{
-    overlay::look::{self, Frame, RADIUS},
+    overlay::look::{self, Frame},
     question_card::FIELD,
     theme::*,
     workspace::Workspace,
 };
-use rune::{
-    Color, Cursor, El, ImageFilter, Phase, PointerEvent, Tx, WheelEvent, col, el, row, text,
-};
+use rune::{Cursor, El, ImageFilter, Phase, PointerEvent, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{TextArea, TextAreaMetrics};
 
 /// The comment, beside what it is on.
@@ -23,14 +21,6 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
     let page = content(s)?;
     let name = s.page.open.as_ref()?.of.name();
     let frame = Frame::of(viewport);
-    let [width, height] = frame.size;
-    let scrim = el()
-        .key("page-scrim")
-        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .fill(Color::BLACK.alpha(if palette().dark { 0.56 } else { 0.34 }))
-        .preserve_focus_on_press(true)
-        .on_press(|s: &mut Workspace, tx: &mut Tx| s.close_page(tx))
-        .on_wheel(|_: &mut Workspace, _, _| true);
     let title = text(name.to_owned())
         .key("page-name")
         .font(look::title())
@@ -49,35 +39,9 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
         .center_y()
         .child(title)
         .child(close);
-    let frame = el()
-        .key("page")
-        .role("dialog")
-        .label(name.to_owned())
-        .size(width, height)
-        .fill(rgb(look::surface()))
-        .radius(RADIUS)
-        .continuous_corners()
-        .box_shadow(shadow(0., 18., 60., drop_shadow(0.56)))
-        .preserve_focus_on_press(true)
-        .on_press(|_: &mut Workspace| {})
-        .child(
-            col()
-                .w_full()
-                .h_full()
-                .clip_rounded(RADIUS)
-                .child(header)
-                .child(page),
-        );
-    Some(
-        el().key("page-overlay")
-            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-            .center()
-            .transition(no_presence())
-            .instant_entrances()
-            .instant_changes()
-            .child(scrim)
-            .child(frame),
-    )
+    let inside = col().child(header).child(page);
+    let frame = look::framed("page", name.to_owned(), &frame, inside);
+    Some(look::over("page-overlay", Workspace::close_page, frame))
 }
 
 /// The page alone, with the comment that is written on it, or none while no page shows. It fills

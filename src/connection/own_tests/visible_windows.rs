@@ -138,22 +138,33 @@ async fn overlay_window_streams_without_mutating_selected_and_cleans_up() {
         .await;
 }
 
-/// Answer Stack shows the pane that waits, which a zoom on its neighbour hides in the tab.
+/// Answer Stack shows the pane that waits, also one that a zoom on its neighbour hides in the tab
+/// or that is minimized there.
 #[tokio::test]
 async fn the_overlay_streams_every_pane_of_its_tab_also_a_hidden_one() {
+    for zoomed in [true, false] {
+        streams_a_hidden_pane(zoomed).await;
+    }
+}
+
+async fn streams_a_hidden_pane(zoomed: bool) {
     tokio::task::LocalSet::new()
         .run_until(async {
+            let pane = |id: &str| json!({"block_id": id, "creator_name": activity::TERMINAL});
+            let layers = if zoomed {
+                json!([{"kind": "tiled", "blocks": [pane("1"), pane("2")]}])
+            } else {
+                json!([
+                    {"kind": "tiled", "blocks": [pane("1")]},
+                    {"kind": "floating", "state": "minimized", "blocks": [pane("2")]}
+                ])
+            };
             let mut split = view(&[("a", "1")]);
-            split.windows[0].layers = serde_json::from_value(json!([{
-                "kind": "tiled",
-                "blocks": [
-                    {"block_id": "1", "creator_name": activity::TERMINAL},
-                    {"block_id": "2", "creator_name": activity::TERMINAL}
-                ]
-            }]))
-            .unwrap();
-            split.windows[0].zoomed_block_id = Some("1".into());
-            split.windows[0].tiled_zoomed_block_id = Some("1".into());
+            split.windows[0].layers = serde_json::from_value(layers).unwrap();
+            if zoomed {
+                split.windows[0].zoomed_block_id = Some("1".into());
+                split.windows[0].tiled_zoomed_block_id = Some("1".into());
+            }
             let mut m = HostModel {
                 selected: Some(SESSION.into()),
                 views: HashMap::from([(SESSION.into(), split)]),

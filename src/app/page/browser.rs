@@ -76,6 +76,11 @@ impl Browser {
         Self { pipe }
     }
 
+    /// Whether its pages can move at more than one pixel a point.
+    pub fn is_fine(&self) -> bool {
+        self.pipe.fine
+    }
+
     pub fn is_over(&self) -> bool {
         self.pipe.over.load(Ordering::Relaxed)
     }

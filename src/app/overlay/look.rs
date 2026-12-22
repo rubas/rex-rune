@@ -19,7 +19,7 @@ pub(in crate::app) struct Frame {
 const WIDEST: (f32, f32) = (1440., 1120.);
 /// Below this grid the header shows the agent alone, and the bar's actions have their own line.
 pub(in crate::app) const NARROW: f32 = 800.;
-pub(in crate::app) const RADIUS: f32 = 16.;
+const RADIUS: f32 = 16.;
 
 impl Frame {
     /// The same for every pane and every view, so nothing moves from one to the next.

@@ -11,6 +11,7 @@ use super::{
     machine_icons,
     navigation::Visit,
     notify::NoteTarget,
+    question_card::{Place, World},
     term::{self, CursorLook, GridLook, MouseGesture},
     terminal_search::PendingFind,
     terminals::short_elapsed,
@@ -177,7 +178,6 @@ impl Workspace {
             claimed: false,
             activity_refresh: None,
         });
-        self.sync_overlay_stream();
     }
 
     /// The toolbar's activity chip opens Answer stack while an agent waits, and the Activity
@@ -217,6 +217,7 @@ impl Workspace {
         }
         self.close_question(tx);
         self.install_overlay(Mode::QuickPreview { target }, tx);
+        self.prepare_next(tx);
     }
 
     pub fn toggle_quick_preview(&mut self, tx: &mut Tx) {
@@ -235,9 +236,8 @@ impl Workspace {
             return;
         };
         self.put_question_away(tx);
-        self.sync_overlay_stream();
         self.leave_page();
-        self.look_ahead(tx);
+        self.prepare_next(tx);
         self.restore_pane_rects();
         if overlay.claimed
             && let Some(shown) = shown
@@ -312,12 +312,25 @@ impl Workspace {
         );
     }
 
+    /// Gets the pane that Answer Stack goes to next ready before he gets there.
+    pub(super) fn prepare_next(&mut self, tx: &mut Tx) {
+        let now = Instant::now();
+        let world = self.questions(now);
+        self.prepare_next_of(&world, now, tx);
+    }
+
+    fn prepare_next_of(&mut self, world: &World, now: Instant, tx: &mut Tx) {
+        let next = self.next_waiting_place(world, now);
+        self.sync_overlay_stream(next.as_ref());
+        self.look_ahead(world, next.as_ref(), now, tx);
+    }
+
     /// Has each host stream the tab that the overlay shows and the one Answer Stack goes to next,
     /// so a pane is drawn the moment he gets to it. While Answer Stack is closed that is the one
     /// it would open with. A session he hasn't joined waits until he opens Answer Stack.
-    fn sync_overlay_stream(&mut self) {
+    fn sync_overlay_stream(&mut self, next: Option<&Place>) {
         let shown = self.overlay_target();
-        let mut next = self.next_waiting_place().map(|place| place.tab());
+        let mut next = next.map(|place| place.tab());
         if self.round().is_none() {
             next.take_if(|next| {
                 let host = self.host_index(next.host);
@@ -349,10 +362,7 @@ impl Workspace {
     /// closes with its tab.
     pub(super) fn sync_overlay(&mut self, tx: &mut Tx) {
         match self.overlay.as_ref().map(|overlay| &overlay.mode) {
-            None => {
-                self.sync_overlay_stream();
-                self.look_ahead(tx);
-            }
+            None => self.prepare_next(tx),
             Some(Mode::QuickPreview { target }) => {
                 let alive = self.host_index(target.host).is_some_and(|h| {
                     let m = &self.hosts[h].model;
@@ -361,7 +371,7 @@ impl Workspace {
                 if !alive {
                     self.close_overlay(tx);
                 } else {
-                    self.sync_overlay_stream();
+                    self.prepare_next(tx);
                 }
             }
             Some(Mode::AnswerStack(_)) => {

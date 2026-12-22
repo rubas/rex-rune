@@ -6,15 +6,12 @@ use super::{
     input,
     overlay::look::Frame,
     platform::keys,
-    question_card::{Asked, FIELD, World},
+    question_card::{Asked, FIELD, Place, World},
     workspace::{HostId, Workspace},
 };
 use browser::Browser;
 use rex_rune::{
-    connection::{
-        activity::time::reported_elapsed,
-        questions::{names_a_page, names_page},
-    },
+    connection::{activity::time::reported_elapsed, questions::names_page},
     settings::PageComment,
 };
 use rune::{Cursor, Key, KeyEvent, Mods, Pixels, TextEdit, Tx};
@@ -115,8 +112,9 @@ pub struct Pages {
     ahead: Option<(Of, String, Option<String>)>,
     /// When the one that waits for him has waited long enough.
     until: Option<Instant>,
-    /// The window, and the room that Answer Stack had for a page in it.
-    room: Option<([f32; 2], [f32; 2])>,
+    /// The window that they were made for, and the room that Answer Stack had for a page in it.
+    window: [f32; 2],
+    room: Option<[f32; 2]>,
     /// How many of the screen's pixels a point has.
     scale: f32,
     runs: u64,
@@ -130,6 +128,13 @@ pub struct Pages {
 }
 
 impl Pages {
+    /// The room for a page, or about that much until one was shown in this window.
+    fn room(&self) -> [f32; 2] {
+        let frame = Frame::of(self.window);
+        let height = (frame.size[1] - frame.header - BAR).max(1.);
+        self.room.unwrap_or([frame.size[0], height])
+    }
+
     /// The page of this opening, whether he is on it or not.
     fn find(&mut self, run: u64) -> Option<&mut Open> {
         let mut pages = self.open.iter_mut().chain(&mut self.kept);
@@ -228,32 +233,29 @@ impl Workspace {
 
     /// The question he gets to next, if it names a page. While Answer Stack is closed that is the
     /// one it would open with, for as long as it is new.
-    fn page_ahead(&mut self, world: &World, now: Instant, tx: &mut Tx) -> Option<(Of, Asked)> {
-        self.page.until = None;
-        let place = self.next_waiting_place()?;
-        let asked = world.open.iter().find(|asked| asked.place == place)?;
+    fn page_ahead(&mut self, asked: &Asked, now: Instant, tx: &mut Tx) -> Option<Of> {
         let of = Of::new(asked)?;
         if !self.is_answer_stack_open() {
-            let age = reported_elapsed(asked.question.stamp.as_deref()?, SystemTime::now())?;
-            let rest = READY.checked_sub(age).filter(|rest| !rest.is_zero())?;
+            let rest = stays_ready(asked.question.stamp.as_deref()?, SystemTime::now())?;
             self.page.until = Some(now + rest);
             tx.wake_after(rest);
         }
-        Some((of, asked.clone()))
+        Some(of)
     }
 
     /// Loads the page that he gets to next before he does, and lets go of those he doesn't come
     /// back to. Without a page there is no browser.
-    pub(super) fn look_ahead(&mut self, tx: &mut Tx) {
-        let mut activity = self.hosts.iter().map(|host| &host.model.activity);
-        let idle = self.page.open.is_none() && self.page.kept.is_empty();
-        if idle && !activity.any(|panes| panes.values().any(names_a_page)) {
-            (self.page.ahead, self.page.until) = (None, None);
-            return;
-        }
-        let now = Instant::now();
-        let world = self.questions(now);
-        let next = self.page_ahead(&world, now, tx);
+    pub(super) fn look_ahead(
+        &mut self,
+        world: &World,
+        next: Option<&Place>,
+        now: Instant,
+        tx: &mut Tx,
+    ) {
+        self.fit_pages(tx);
+        self.page.until = None;
+        let next = world.open.iter().find(|asked| Some(&asked.place) == next);
+        let next = next.and_then(|asked| Some((self.page_ahead(asked, now, tx)?, asked)));
         let stack = self.is_answer_stack_open();
         // Nothing is known of a question while its host is away or still reads.
         let asked = |of: &Of| {
@@ -263,15 +265,13 @@ impl Workspace {
                 .any(|asked| Of::new(asked).as_ref() == Some(of));
             asks || world.offline.contains(&of.host) || world.reading.contains(&of.host)
         };
-        let is_next = |open: &Open| next.as_ref().is_some_and(|(next, _)| *next == open.of);
-        let kept = &mut self.page.kept;
-        kept.retain(|open| is_next(open) || stack && asked(&open.of));
-        while kept.len() > KEPT
-            && let Some(oldest) = kept.iter().position(|open| !is_next(open))
-        {
-            kept.remove(oldest);
-        }
-        let ahead = next.map(|(of, asked)| (of, asked.place.session, asked.question.stamp));
+        let ahead = next.as_ref().map(|(of, _)| of);
+        let stays = |of: &Of| stack && asked(of);
+        let_go(&mut self.page.kept, |open| &open.of, ahead, stays);
+        let ahead = next.map(|(of, asked)| {
+            let (session, stamp) = (&asked.place.session, &asked.question.stamp);
+            (of, session.clone(), stamp.clone())
+        });
         if let Some((of, session, stamp)) = ahead.clone().filter(|_| self.page.ahead != ahead) {
             let open = self.page.open.as_ref().is_some_and(|open| open.of == of);
             match self.page.kept.iter_mut().find(|open| open.of == of) {
@@ -331,16 +331,7 @@ impl Workspace {
         self.page.runs += 1;
         let (run, handle) = (self.page.runs, self.handle.clone());
         let tell = move |told| handle.update(move |s: &mut Self, tx| s.page_told(run, told, tx));
-        let window = self.viewport.map(|side| side / self.ui_scale());
-        let room = self.page.room.filter(|room| room.0 == window);
-        let place = room.map_or_else(
-            || {
-                let frame = Frame::of(window);
-                let height = frame.size[1] - frame.header - BAR;
-                [frame.size[0], height.max(1.)]
-            },
-            |room| room.1,
-        );
+        let place = self.page.room();
         let size = Size::of(place, self.page.scale);
         self.page.browser.take_if(|browser| browser.is_over());
         let browser = self.page.browser.get_or_insert_with(|| {
@@ -369,7 +360,7 @@ impl Workspace {
     fn close_page(&mut self, tx: &mut Tx) {
         self.stop_comment(tx);
         self.leave_page();
-        self.look_ahead(tx);
+        self.prepare_next(tx);
         self.type_behind_page(tx);
     }
 
@@ -435,12 +426,12 @@ impl Workspace {
         } else {
             self.inform(&why);
         }
-        self.look_ahead(tx);
+        self.prepare_next(tx);
         self.type_behind_page(tx);
     }
 
-    /// The next click in the page says what a comment is on, as the pointer does with C. False
-    /// once more.
+    /// The next click in the page says what a comment is on, as the pointer does with C. A second
+    /// press takes that back.
     pub(super) fn pick_in_page(&mut self) {
         if let Some(open) = &mut self.page.open {
             open.picks = !open.picks;
@@ -481,12 +472,35 @@ impl Workspace {
         );
     }
 
+    /// Draws the pages that wait for the window as it is now. True when they have to load again.
+    fn fit_pages(&mut self, tx: &Tx) -> bool {
+        let zoom = self.ui_scale();
+        let window = self.viewport.map(|side| side / zoom);
+        let scale = tx.scale() * zoom;
+        if (self.page.window, self.page.scale) == (window, scale) {
+            return false;
+        }
+        (self.page.window, self.page.scale, self.page.room) = (window, scale, None);
+        // The window starts at one pixel a point and then hears how many its screen has. A page he
+        // is on stays, and is sharp only while it rests.
+        let coarse = |browser: &mut Browser| scale > 1. && !browser.is_fine();
+        if self.page.open.is_none() && self.page.browser.take_if(coarse).is_some() {
+            self.page.kept.clear();
+            self.page.ahead = None;
+            return true;
+        }
+        let size = Size::of(self.page.room(), scale);
+        for kept in &self.page.kept {
+            kept.page.resize(size);
+        }
+        false
+    }
+
     fn page_sized(&mut self, place: [f32; 2], tx: &mut Tx) {
         let zoom = self.ui_scale();
         let place = place.map(|side| side / zoom);
-        self.page.scale = tx.scale() * zoom;
         if self.is_answer_stack_open() {
-            self.page.room = Some((self.viewport.map(|side| side / zoom), place));
+            self.page.room = Some(place);
         }
         if let Some(open) = &mut self.page.open {
             open.place = place;
@@ -499,11 +513,13 @@ impl Workspace {
     /// it, and else nowhere, so that Enter presses no button behind the page. Lets a page go that
     /// was ready for long enough.
     pub(super) fn poll_page(&mut self, tx: &mut Tx) {
-        self.page.scale = tx.scale() * self.ui_scale();
+        if self.fit_pages(tx) {
+            self.prepare_next(tx);
+        }
         if let Some(until) = self.page.until {
             match until.checked_duration_since(Instant::now()) {
                 Some(rest) if !rest.is_zero() => tx.wake_after(rest),
-                _ => self.look_ahead(tx),
+                _ => self.prepare_next(tx),
             }
         }
         let open = self.page.open.as_ref().filter(|open| !open.aside);
@@ -642,6 +658,29 @@ impl Workspace {
     }
 }
 
+/// How much longer the page of a question that was asked then waits ready.
+fn stays_ready(asked: &str, now: SystemTime) -> Option<Duration> {
+    let rest = READY.checked_sub(reported_elapsed(asked, now)?)?;
+    (!rest.is_zero()).then_some(rest)
+}
+
+/// Lets go of the pages that he doesn't come back to, and of the oldest ones when there are too
+/// many. The one he gets to next stays.
+fn let_go<T>(
+    kept: &mut Vec<T>,
+    of: impl Fn(&T) -> &Of,
+    next: Option<&Of>,
+    stays: impl Fn(&Of) -> bool,
+) {
+    let is_next = |page: &T| Some(of(page)) == next;
+    kept.retain(|page| is_next(page) || stays(of(page)));
+    while kept.len() > KEPT
+        && let Some(oldest) = kept.iter().position(|page| !is_next(page))
+    {
+        kept.remove(oldest);
+    }
+}
+
 /// Every key while the page shows. Its fields take what they can. With none in use, C comments,
 /// the keys of the bar and the header stay theirs, and the rest scrolls the page. False leaves
 /// the key to the question.
@@ -749,3 +788,7 @@ fn shortcut(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         input::global_key(s, ev, tx)
     }
 }
+
+#[cfg(test)]
+#[path = "page_tests.rs"]
+mod tests;
