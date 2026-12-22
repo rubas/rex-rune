@@ -2,7 +2,7 @@
 //! pane's live terminal or its page in the middle, and below it the bar that answers
 //! ([`question_card::bar`]). While only the terminal can answer there is no bar.
 use super::{
-    look::{self, Frame, RADIUS},
+    look::{self, Frame},
     *,
 };
 use crate::app::{
@@ -111,26 +111,13 @@ pub(super) fn view(s: &Workspace, round: &Round, viewport: [f32; 2], px: f32) ->
     let who = Who::of(s, round.front());
     let bar = question_card::bar(s, frame.grid, height * 0.6);
     let page = page::content(s);
-    let inner = col()
-        .w_full()
-        .h_full()
-        .clip_rounded(RADIUS)
+    let inside = col()
         .child(header(s, round, &who, &frame))
         .child(page.unwrap_or_else(|| {
             terminal_body(s, &round.target(), px, width, Some(terminal_sides(&frame)))
         }))
         .children(bar.map(|bar| bar.mx(frame.side()).my(20.)));
-    el().key("answer-stack")
-        .role("dialog")
-        .label(who.name)
-        .size(width, height)
-        .fill(rgb(look::surface()))
-        .radius(RADIUS)
-        .continuous_corners()
-        .box_shadow(shadow(0., 18., 60., drop_shadow(0.56)))
-        .preserve_focus_on_press(true)
-        .on_press(|_: &mut Workspace| {})
-        .child(inner)
+    look::framed("answer-stack", who.name, &frame, inside)
 }
 
 /// The agent that waits, the project it is in and, for another machine, which one.
