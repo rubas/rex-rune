@@ -63,7 +63,11 @@ pub struct Reader(Option<(oneshot::Receiver<String>, Instant)>);
 impl Reader {
     /// Send the read without waiting. It replaces one still out, which may miss the change. A
     /// server that went back to an older Rex can't make what it listed before.
-    pub async fn start(&mut self, control: &mut Client, shared: &Shared) -> rexrs::Result<()> {
+    pub(in crate::connection) async fn start(
+        &mut self,
+        control: &mut Client,
+        shared: &Shared,
+    ) -> rexrs::Result<()> {
         if control.welcome().api_revision < MIN_API_REVISION {
             shared.update(|m| m.kinds.clear());
             return Ok(());
