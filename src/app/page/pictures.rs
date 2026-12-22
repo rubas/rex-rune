@@ -19,8 +19,8 @@ const MOST: Duration = Duration::from_secs(5);
 
 /// What the browser and the window say about the page.
 pub(super) enum Shot {
-    /// One of the pictures that come as the page changes, with its size in points.
-    Moving(String, [f32; 2]),
+    /// One of the pictures that come as the page changes.
+    Moving(String),
     /// The page at rest, at the screen's pixels.
     Still(String),
     /// Whether its files are still on their way.
@@ -134,15 +134,10 @@ impl Rests {
     }
 }
 
-enum Newest {
-    Moving([f32; 2]),
-    Still(String),
-}
-
 /// Draws the page for as long as there is one.
 pub(super) fn draw(tab: &Arc<Tab>, shots: &flume::Receiver<Shot>) {
     let mut rests = Rests::new(Instant::now());
-    let (mut last, mut still) = (String::new(), [0.; 2]);
+    let mut last = String::new();
     let mut shown: Option<(Pixels, [f32; 2])> = None;
     loop {
         let next = rests.next();
@@ -158,11 +153,7 @@ pub(super) fn draw(tab: &Arc<Tab>, shots: &flume::Receiver<Shot>) {
             (Err(flume::RecvTimeoutError::Timeout), Some((_, act))) => {
                 rests.does(act, Instant::now());
                 match act {
-                    Act::AskStill => {
-                        let size = tab.size();
-                        still = [size.width as f32, size.height as f32];
-                        tab.still();
-                    }
+                    Act::AskStill => tab.still(),
                     Act::Stop => tab.run(false),
                 }
                 continue;
@@ -173,17 +164,17 @@ pub(super) fn draw(tab: &Arc<Tab>, shots: &flume::Receiver<Shot>) {
         let mut newest = None;
         for shot in std::iter::once(first).chain(shots.try_iter()) {
             match shot {
-                Shot::Moving(data, size) => {
+                Shot::Moving(data) => {
                     if rests.runs && data != last {
-                        last = data;
                         if rests.moved(now, stirred) {
-                            newest = Some(Newest::Moving(size));
+                            newest = Some((data.clone(), false));
                         }
+                        last = data;
                     }
                 }
                 Shot::Still(data) => {
                     if rests.stilled(now, stirred) {
-                        newest = Some(Newest::Still(data));
+                        newest = Some((data, true));
                     }
                 }
                 Shot::Loads(loads) => rests.loads = loads,
@@ -199,15 +190,20 @@ pub(super) fn draw(tab: &Arc<Tab>, shots: &flume::Receiver<Shot>) {
                 Shot::Over => return,
             }
         }
-        let (data, size) = match &newest {
-            Some(Newest::Moving(size)) => (&last, *size),
-            Some(Newest::Still(data)) => (data, still),
-            None => continue,
+        let Some((data, sharp)) = newest else {
+            continue;
         };
         let bytes = BASE64_STANDARD.decode(data).unwrap_or_default();
         let Some((width, height, rgba)) = picture::rgba(&bytes, [8192; 2]) else {
             continue;
         };
+        // One from before the last resize would show stretched. Another one follows.
+        let size = tab.size();
+        let [wide, high] = tab.pixels(size, sharp);
+        if width.abs_diff(wide) > 2 || height.abs_diff(high) > 2 {
+            continue;
+        }
+        let size = [size.width as f32, size.height as f32];
         match &shown {
             Some((pixels, before)) if *before == size => {
                 pixels.set_shared(width, height, rgba.into());

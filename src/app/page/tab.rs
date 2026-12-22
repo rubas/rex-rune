@@ -278,11 +278,20 @@ impl Tab {
         if !runs {
             return;
         }
-        let size = self.size();
-        let most = |side: u32| (side as f32 * self.pipe.moving(size.scale)).round();
+        let [width, height] = self.pixels(self.size(), false);
         let pictures = json!({"format": "jpeg", "quality": 90,
-            "maxWidth": most(size.width) as u32, "maxHeight": most(size.height) as u32});
+            "maxWidth": width, "maxHeight": height});
         self.send("Page.startScreencast", pictures);
+    }
+
+    /// How large a picture of this size is, a sharp one or one of the page as it moves.
+    pub fn pixels(&self, size: Size, sharp: bool) -> [u32; 2] {
+        let scale = if sharp {
+            size.scale
+        } else {
+            self.pipe.moving(size.scale)
+        };
+        [size.width, size.height].map(|side| (side as f32 * scale).round() as u32)
     }
 
     /// Asks for a picture at the screen's pixels.
@@ -379,9 +388,7 @@ impl Tab {
                 let ack = json!({"sessionId": params["sessionId"]});
                 self.send("Page.screencastFrameAck", ack);
                 if self.drawn.load(Ordering::Relaxed) {
-                    let side = |name: &str| params["metadata"][name].as_f64().unwrap_or(0.) as f32;
-                    let size = [side("deviceWidth"), side("deviceHeight")];
-                    self.shot(Shot::Moving(text(params, "data"), size));
+                    self.shot(Shot::Moving(text(params, "data")));
                 }
             }
             "Fetch.requestPaused" => self.requested(params),

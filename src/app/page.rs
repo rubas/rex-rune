@@ -115,8 +115,9 @@ pub struct Pages {
     ahead: Option<(Of, String, Option<String>)>,
     /// When the one that waits for him has waited long enough.
     until: Option<Instant>,
-    /// The window, and the room that Answer Stack had for a page in it.
-    room: Option<([f32; 2], [f32; 2])>,
+    /// The window that they were made for, and the room that Answer Stack had for a page in it.
+    window: [f32; 2],
+    room: Option<[f32; 2]>,
     /// How many of the screen's pixels a point has.
     scale: f32,
     runs: u64,
@@ -130,6 +131,13 @@ pub struct Pages {
 }
 
 impl Pages {
+    /// The room for a page, or about that much until one was shown in this window.
+    fn room(&self) -> [f32; 2] {
+        let frame = Frame::of(self.window);
+        let height = (frame.size[1] - frame.header - BAR).max(1.);
+        self.room.unwrap_or([frame.size[0], height])
+    }
+
     /// The page of this opening, whether he is on it or not.
     fn find(&mut self, run: u64) -> Option<&mut Open> {
         let mut pages = self.open.iter_mut().chain(&mut self.kept);
@@ -251,6 +259,7 @@ impl Workspace {
             (self.page.ahead, self.page.until) = (None, None);
             return;
         }
+        self.fit_pages(tx);
         let now = Instant::now();
         let world = self.questions(now);
         let next = self.page_ahead(&world, now, tx);
@@ -331,16 +340,7 @@ impl Workspace {
         self.page.runs += 1;
         let (run, handle) = (self.page.runs, self.handle.clone());
         let tell = move |told| handle.update(move |s: &mut Self, tx| s.page_told(run, told, tx));
-        let window = self.viewport.map(|side| side / self.ui_scale());
-        let room = self.page.room.filter(|room| room.0 == window);
-        let place = room.map_or_else(
-            || {
-                let frame = Frame::of(window);
-                let height = frame.size[1] - frame.header - BAR;
-                [frame.size[0], height.max(1.)]
-            },
-            |room| room.1,
-        );
+        let place = self.page.room();
         let size = Size::of(place, self.page.scale);
         self.page.browser.take_if(|browser| browser.is_over());
         let browser = self.page.browser.get_or_insert_with(|| {
@@ -481,12 +481,26 @@ impl Workspace {
         );
     }
 
+    /// The window has another size, and a page that waits behind it is drawn for that.
+    fn fit_pages(&mut self, tx: &Tx) {
+        let zoom = self.ui_scale();
+        let window = self.viewport.map(|side| side / zoom);
+        let scale = tx.scale() * zoom;
+        if (self.page.window, self.page.scale) == (window, scale) {
+            return;
+        }
+        (self.page.window, self.page.scale, self.page.room) = (window, scale, None);
+        let size = Size::of(self.page.room(), scale);
+        for kept in &self.page.kept {
+            kept.page.resize(size);
+        }
+    }
+
     fn page_sized(&mut self, place: [f32; 2], tx: &mut Tx) {
         let zoom = self.ui_scale();
         let place = place.map(|side| side / zoom);
-        self.page.scale = tx.scale() * zoom;
         if self.is_answer_stack_open() {
-            self.page.room = Some((self.viewport.map(|side| side / zoom), place));
+            self.page.room = Some(place);
         }
         if let Some(open) = &mut self.page.open {
             open.place = place;
@@ -499,7 +513,7 @@ impl Workspace {
     /// it, and else nowhere, so that Enter presses no button behind the page. Lets a page go that
     /// was ready for long enough.
     pub(super) fn poll_page(&mut self, tx: &mut Tx) {
-        self.page.scale = tx.scale() * self.ui_scale();
+        self.fit_pages(tx);
         if let Some(until) = self.page.until {
             match until.checked_duration_since(Instant::now()) {
                 Some(rest) if !rest.is_zero() => tx.wake_after(rest),
