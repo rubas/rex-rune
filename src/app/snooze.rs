@@ -1,9 +1,9 @@
 //! Keep a quiet tab out of Ready without moving it, muting it or marking it read.
 use super::{
-    activity::TabActivity,
+    activity::{TabActivity, blocks, tab_facts},
     panel::{Entry, Intent, Panel, PanelKind},
     tabs::{TabAction, TabTarget},
-    terminals::{Section, Terminal},
+    terminals::{Section, Terminal, running},
     theme::*,
     widgets::glyph,
     workspace::Workspace,
@@ -13,10 +13,12 @@ use rex_rune::{
     connection::activity::{ProgramState, TerminalProgress},
     settings::{MarkedTab, SnoozedTab},
 };
+use rexrs::api::session::Window;
 use rune::{Cursor, El, Tx, col, el, row, text};
 use std::{
     borrow::Cow,
-    time::{Duration, SystemTime},
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub(super) const WAKE_NOW: &str = "Wake now";
@@ -66,6 +68,18 @@ impl Entry {
             _ => None,
         }
     }
+}
+
+/// The snooze times that a tab menu shows as one block in place of row `i`. The block stands
+/// at the first of them, and the others draw nothing. Each stays an item for the keyboard.
+pub(super) fn run(entries: &[Entry], i: usize) -> Option<&[Entry]> {
+    let timed = |entry: &&Entry| entry.snooze_time().is_some();
+    entries[i].snooze_time()?;
+    if entries[..i].last().as_ref().is_some_and(timed) {
+        return Some(&[]);
+    }
+    let len = entries[i..].iter().take_while(timed).count();
+    (len > 1).then(|| &entries[i..i + len])
 }
 
 // The tab menu and the clock offer the same timers, with shorter labels
@@ -222,6 +236,57 @@ pub(super) fn urgent(activity: &TabActivity, bell: bool) -> bool {
         || matches!(activity.progress, Some(TerminalProgress::Error(_)))
 }
 
+/// Which snoozed tabs of a host wake, found while its tabs are compared with their last state.
+pub(super) struct Waking {
+    /// The host has snoozed tabs at all.
+    watching: bool,
+    /// Panes that started work since the last look.
+    work_started: HashSet<String>,
+    woken: HashSet<String>,
+    /// News of tabs an agent opened, and whether it is urgent: it can wake the tab's root.
+    helpers: HashMap<String, bool>,
+}
+
+impl Waking {
+    pub(super) fn new(s: &mut Workspace, index: usize) -> Self {
+        let endpoint = &s.settings.hosts[index].endpoint;
+        let mut snoozed = s.settings.snoozed_tabs.iter();
+        Self {
+            watching: snoozed.any(|m| m.tab.endpoint == *endpoint),
+            work_started: std::mem::take(&mut s.hosts[index].model.work_started),
+            woken: HashSet::new(),
+            helpers: HashMap::new(),
+        }
+    }
+
+    pub(super) fn note(
+        &mut self,
+        s: &Workspace,
+        index: usize,
+        window: &Window,
+        activity: &TabActivity,
+        news: bool,
+    ) {
+        let Some(id) = window.window_id.as_ref().filter(|_| self.watching) else {
+            return;
+        };
+        let host = &s.hosts[index];
+        let visible = s.tab_activity_shown(index, id);
+        let bell = s.unseen_bells.contains(&(host.id, id.clone()));
+        let alert = visible && urgent(activity, bell);
+        let changed = news
+            || (!self.work_started.is_empty()
+                && blocks(window).any(|b| self.work_started.contains(b)));
+        if let Some(mark) = s.snooze(index, id) {
+            if alert || (mark.until.is_none() && (changed || (visible && running(activity)))) {
+                self.woken.insert(id.clone());
+            }
+        } else if (alert || changed) && tab_facts(&host.model, window).opener.is_some() {
+            self.helpers.insert(id.clone(), alert);
+        }
+    }
+}
+
 /// Helpers in a snoozed conversation stay with its root even in Focus, which
 /// normally lists every tab independently. An alert on a helper can then wake it.
 pub(super) fn snoozed_helpers(host: usize, rows: &[Terminal]) -> Vec<(usize, usize)> {
@@ -236,6 +301,26 @@ pub(super) fn snoozed_helpers(host: usize, rows: &[Terminal]) -> Vec<(usize, usi
 }
 
 impl Workspace {
+    /// Left and Right step between the hour choices of a tab menu's snooze row.
+    pub(super) fn step_snooze_hour(&mut self, forward: bool) -> bool {
+        let entries = self.entries();
+        let hour = |i: usize| {
+            matches!(
+                entries.get(i).and_then(Entry::snooze_time),
+                Some(When::Hours(_))
+            )
+        };
+        if let Some(i) = self.highlighted_row(&entries)
+            && hour(i)
+            && let Some(next) = i.checked_add_signed(if forward { 1 } else { -1 })
+            && hour(next)
+        {
+            self.select_row_id(next, entries[next].id.as_deref());
+            return true;
+        }
+        false
+    }
+
     pub(super) fn snooze_label(&self, host: usize, window: &str) -> Option<Cow<'static, str>> {
         let mark = self.snooze(host, window)?;
         let Some(end) = mark.until else {
@@ -249,6 +334,33 @@ impl Workspace {
                 format!("In {} min", remaining.as_secs().div_ceil(60))
             });
         Some(label.into())
+    }
+
+    pub(super) fn wake_snoozed(&mut self, index: usize, waking: Waking) {
+        let Waking {
+            mut woken, helpers, ..
+        } = waking;
+        if !helpers.is_empty() {
+            let rows = self.terminals(index, Instant::now());
+            for (child, root) in snoozed_helpers(index, &rows) {
+                let parent = &rows[root].window;
+                if let Some(alert) = helpers.get(&rows[child].window)
+                    && (*alert
+                        || self
+                            .snooze(index, parent)
+                            .is_some_and(|m| m.until.is_none()))
+                {
+                    woken.insert(parent.clone());
+                }
+            }
+        }
+        if !woken.is_empty() {
+            let endpoint = &self.settings.hosts[index].endpoint;
+            self.settings
+                .snoozed_tabs
+                .retain(|m| m.tab.endpoint != *endpoint || !woken.contains(&m.tab.window));
+            self.save();
+        }
     }
 
     pub(super) fn snooze(&self, host: usize, window: &str) -> Option<&SnoozedTab> {

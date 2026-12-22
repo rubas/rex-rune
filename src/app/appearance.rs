@@ -1,11 +1,10 @@
-//! Local chrome choice, Rune's native appearance signal and the custom themes folder.
+//! Local chrome choice and Rune's native appearance signal.
 use super::{
     panel::PanelKind,
     platform::appearance::Desktop,
     theme::{Palette, native_scheme, resolved_palette, set_palette},
     workspace::Workspace,
 };
-use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use rex_rune::{
     chrome_theme::{ResolvedTheme, ThemeLibrary},
     platform::dirs::themes_dir_for,
@@ -13,13 +12,10 @@ use rex_rune::{
     terminal_theme::ThemeDirs,
 };
 use rune::Tx;
-use std::{
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{path::Path, sync::Arc};
+
+mod theme_files;
+pub use theme_files::ThemeWatch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChromeSlot {
@@ -43,62 +39,6 @@ impl ChromeSlot {
             Self::Light => &settings.light_chrome_theme,
             Self::Dark => &settings.dark_chrome_theme,
         }
-    }
-}
-
-/// Marks the custom themes folder changed and wakes the window, whose poll then reads the
-/// chosen themes again. Without the folder at launch, nothing is watched.
-#[derive(Default)]
-pub struct ThemeWatch {
-    changed: Arc<AtomicBool>,
-    // Dropping it ends the watch.
-    _watcher: Option<RecommendedWatcher>,
-}
-
-impl ThemeWatch {
-    pub fn new(dir: &Path, wake: impl Fn() + Send + 'static) -> Self {
-        let changed = Arc::new(AtomicBool::new(false));
-        let mark = changed.clone();
-        // Reading a theme opens it, so open events would start the next read. A write still
-        // reports its changes, and closing the file after it.
-        let config =
-            Config::default().with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
-        let watcher = RecommendedWatcher::new(
-            move |_| {
-                if !mark.swap(true, Ordering::AcqRel) {
-                    wake();
-                }
-            },
-            config,
-        )
-        .and_then(|mut watcher| {
-            watcher.watch(dir, RecursiveMode::NonRecursive)?;
-            Ok(watcher)
-        })
-        .inspect_err(|error| {
-            if dir.is_dir() {
-                eprintln!(
-                    "Could not watch {} ({error}); theme files apply on the next launch.",
-                    dir.display()
-                );
-            }
-        })
-        .ok();
-        Self {
-            changed,
-            _watcher: watcher,
-        }
-    }
-
-    /// Whether the folder changed since the last call. Taken before the files are read, so a
-    /// write during the read marks it again.
-    pub(super) fn take(&self) -> bool {
-        self.changed.swap(false, Ordering::AcqRel)
-    }
-
-    #[cfg(test)]
-    pub(super) fn mark(&self) {
-        self.changed.store(true, Ordering::Release);
     }
 }
 
@@ -202,20 +142,6 @@ impl Workspace {
             ));
         }
         changed
-    }
-
-    /// Called from the poll hook: once the custom themes folder changed, read the chosen
-    /// themes again and apply the active one, chrome and terminal declaration together.
-    pub fn theme_files_changed(&mut self, tx: &mut Tx) -> bool {
-        if !self.chrome.watch.take() {
-            return false;
-        }
-        self.chrome.library.reread(
-            &themes_dir_for(&self.settings_path),
-            &self.theme_dirs,
-            &chosen(&self.settings),
-        );
-        self.sync_chrome(tx)
     }
 
     pub fn toggle_system_appearance(&mut self, tx: &mut Tx) {

@@ -18,6 +18,9 @@ use rexrs::api::session;
 use rune::{El, Live, Phase, PointerButton, Tx, el, row, text};
 use std::{cell::RefCell, collections::HashMap};
 
+mod swap;
+pub(super) use swap::{swap_handle, swap_target};
+
 const SLOP: f32 = 4.;
 pub(super) const DIM: f32 = 0.55;
 /// Along the canvas's left and top edges, beside the sidebar and under the toolbar, where a
@@ -54,17 +57,17 @@ pub(super) enum Item {
     Switcher(HostId, String),
     Tab(Rail, HostId, String, String),
     Pane(HostId, String, String),
-    Slot(SlotId),
+    Slot(HostId, SlotId),
 }
 
 impl Item {
-    fn host(&self) -> Option<HostId> {
+    fn host(&self) -> HostId {
         match *self {
             Self::Session(host, _)
             | Self::Switcher(host, _)
             | Self::Tab(_, host, ..)
-            | Self::Pane(host, ..) => Some(host),
-            Self::Slot(_) => None,
+            | Self::Pane(host, ..)
+            | Self::Slot(host, _) => host,
         }
     }
 }
@@ -414,14 +417,10 @@ impl Workspace {
         if !panel || self.in_copy_mode() || self.drag_context() != g.foreground {
             return None;
         }
-        if let Item::Slot(id) = &g.item {
-            return (self.slots.in_workspace()
-                && self.slot_rects().len() > 1
-                && self.slot_rects().iter().any(|(slot, _)| slot == id))
-            .then_some(self.active);
+        if let Item::Slot(_, id) = &g.item {
+            return self.slot_draggable(*id).then_some(self.active);
         }
-        let host_id = g.item.host()?;
-        let host = self.host_index(host_id)?;
+        let host = self.host_index(g.item.host())?;
         let model = &self.hosts[host].model;
         if !model.connected || g.epoch != model.connection_epoch {
             return None;
@@ -430,45 +429,46 @@ impl Workspace {
             && !self.settings.hosts[host].collapsed
             && self.host_visible_in_sidebar(host);
         let session_exists = |id: &str| model.sessions.iter().any(|s| s.session_id == id);
-        let valid =
-            match &g.item {
-                Item::Tab(rail, _, session, id) => {
-                    let shown = match rail {
-                        Rail::Toolbar => {
-                            host == self.active
-                                && super::toolbar::ordinary_tabs(self)
-                                && model.selected.as_ref() == Some(session)
-                        }
-                        Rail::Slot(slot) => {
-                            self.slots.in_workspace()
-                                && self.slots.get(*slot).is_some_and(|slot| {
-                                    slot.host == host_id && slot.session.as_ref() == Some(session)
-                                })
-                        }
-                        Rail::Sidebar => sidebar && self.sidebar_tabs() && !self.by_state(),
-                        // The switcher lists sessions, never tabs.
-                        Rail::Switcher => false,
-                    };
-                    shown
-                        && session_exists(session)
-                        && model.views.get(session).is_some_and(|v| {
-                            v.windows.iter().any(|w| w.window_id.as_ref() == Some(id))
-                        })
-                }
-                Item::Session(_, id) => sidebar && session_exists(id),
-                Item::Switcher(_, id) => session_exists(id),
-                Item::Pane(_, window, id) => {
-                    host == self.active
-                        && model.window().is_some_and(|w| {
-                            w.window_id.as_ref() == Some(window)
-                                && tiled_split(w)
-                                && layout::placements(w, None).0.iter().any(|p| {
-                                    &p.block == id && w.layers[p.layer_index].kind == "tiled"
-                                })
-                        })
-                }
-                Item::Slot(_) => unreachable!("handled above"),
-            };
+        let valid = match &g.item {
+            Item::Tab(rail, _, session, id) => {
+                let shown = match rail {
+                    Rail::Toolbar => {
+                        host == self.active
+                            && super::toolbar::ordinary_tabs(self)
+                            && model.selected.as_ref() == Some(session)
+                    }
+                    Rail::Slot(slot) => {
+                        self.slots.in_workspace()
+                            && self.slots.get(*slot).is_some_and(|slot| {
+                                slot.host == g.item.host() && slot.session.as_ref() == Some(session)
+                            })
+                    }
+                    Rail::Sidebar => sidebar && self.sidebar_tabs() && !self.by_state(),
+                    // The switcher lists sessions, never tabs.
+                    Rail::Switcher => false,
+                };
+                shown
+                    && session_exists(session)
+                    && model
+                        .views
+                        .get(session)
+                        .is_some_and(|v| v.windows.iter().any(|w| w.window_id.as_ref() == Some(id)))
+            }
+            Item::Session(_, id) => sidebar && session_exists(id),
+            Item::Switcher(_, id) => session_exists(id),
+            Item::Pane(_, window, id) => {
+                host == self.active
+                    && model.window().is_some_and(|w| {
+                        w.window_id.as_ref() == Some(window)
+                            && tiled_split(w)
+                            && layout::placements(w, None)
+                                .0
+                                .iter()
+                                .any(|p| &p.block == id && w.layers[p.layer_index].kind == "tiled")
+                    })
+            }
+            Item::Slot(..) => unreachable!("handled above"),
+        };
         valid.then_some(host)
     }
 
@@ -489,18 +489,8 @@ impl Workspace {
         {
             return None;
         }
-        if let Item::Slot(from) = &g.item {
-            return self
-                .slot_rects()
-                .into_iter()
-                .map(|(id, _)| id)
-                .filter(|id| id != from)
-                .find(|&id| {
-                    self.rearrange
-                        .rect(Measure::Slot(id))
-                        .is_some_and(|r| contains(r, point))
-                })
-                .map(Cue::SwapSlot);
+        if let Item::Slot(_, from) = &g.item {
+            return self.slot_drop(*from, point).map(Cue::SwapSlot);
         }
         // Slot rails live *inside* the canvas. Even a no-op insertion or an
         // invalid transfer must consume the drop over the header.
@@ -615,7 +605,7 @@ impl Workspace {
     fn rail_destination(&self, g: &Gesture, host: usize, point: [f32; 2]) -> Option<Cue> {
         let state = &self.rearrange;
         let model = &self.hosts[host].model;
-        let host_id = g.item.host()?;
+        let host_id = g.item.host();
         let scale = self.ui_scale();
         let sidebar = state.rect(Measure::Rail(Rail::Sidebar)).filter(|_| {
             self.effective_sidebar_open()
@@ -737,7 +727,7 @@ impl Workspace {
                 (w.layers[pane.layer_index].kind == "tiled" && &pane.block != id)
                     .then_some(Cue::Swap(pane.block))
             }
-            Item::Slot(_) => None,
+            Item::Slot(..) => None,
         }
     }
 
@@ -807,7 +797,7 @@ impl Workspace {
         let Some(target) = self.destination(&g, host, point) else {
             return;
         };
-        if let (Item::Slot(from), Cue::SwapSlot(to)) = (&g.item, &target) {
+        if let (Item::Slot(_, from), Cue::SwapSlot(to)) = (&g.item, &target) {
             self.swap_slot_pair(*from, *to, tx);
             return;
         }
@@ -835,7 +825,8 @@ impl Workspace {
                 LayoutDrop::MoveWindow(p)
             }
             (Item::Tab(_, _, session, id), Cue::Transfer { session: to, .. }) => {
-                self.moving_tabs
+                self.terminal_list
+                    .moving_tabs
                     .insert((self.hosts[host].id, id.clone()), session.clone());
                 LayoutDrop::TransferWindow(session::TransferWindow::new(session, id, to))
             }
@@ -878,18 +869,12 @@ pub(super) fn attach(e: El, item: Item) -> El {
         match d.phase {
             Phase::Down => {
                 s.cancel_rearrange();
-                let epoch = match item.host() {
-                    Some(host_id) => {
-                        let Some(host) = s.host_index(host_id) else {
-                            return;
-                        };
-                        s.hosts[host].model.connection_epoch
-                    }
-                    None => s.model().connection_epoch,
+                let Some(host) = s.host_index(item.host()) else {
+                    return;
                 };
                 let gesture = Gesture {
                     item: item.clone(),
-                    epoch,
+                    epoch: s.hosts[host].model.connection_epoch,
                     foreground: s.drag_context(),
                     point: None,
                     hovers: pointer_in_window(tx),

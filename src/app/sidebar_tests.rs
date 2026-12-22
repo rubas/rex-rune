@@ -4,7 +4,7 @@ use super::pane_verb_tests::rect;
 use super::tab_icon_tests::element;
 use super::*;
 use crate::app::theme;
-use rex_rune::settings::{ChromeTheme, MarkedTab, TabPosition};
+use rex_rune::settings::{ChromeTheme, MutedTab, TabPosition};
 
 fn settle(rt: &mut Runtime<Workspace>) {
     for _ in 0..45 {
@@ -175,7 +175,7 @@ fn collapsed_and_offline_summaries_only_read_the_cache() {
         retry[3] >= 24. && retry[1] >= header[1] && retry[1] + retry[3] <= header[1] + header[3]
     );
     rt.update(|s, _| {
-        s.settings.muted_tabs.push(MarkedTab {
+        s.settings.muted_tabs.push(MutedTab {
             endpoint: s.settings.hosts[0].endpoint.clone(),
             session: "s".into(),
             window: "blocked".into(),

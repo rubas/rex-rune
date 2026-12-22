@@ -1,0 +1,26 @@
+# This fork's own code
+
+A merge from upstream conflicts where both sides changed the same lines. So code that only this fork needs goes in files of its own and upstream's files keep upstream's text.
+
+## Where a change goes
+
+- A new function or type goes in a child module of the file it belongs to, such as `app/slots/auto_grid.rs` or `app/actions/ours.rs`. With `use super::*` it reaches the private items of that file.
+- Upstream's function calls ours in an inserted line, or a guard at its top hands over to ours. Leave the lines around it as they are, also when ours could do without them.
+- Our fields, variants and `mod` lines stand in one block, not at the end, where upstream adds its own. The rows of a table that the app shows in order stay where people see them.
+- Our tests go in `app/own_tests/` and `connection/own_tests/`, as children of the upstream test file whose helpers they use.
+- `git diff v0.23.1 -- src/app/slots.rs`, with the release merged last, shows what the next merge will meet in a file.
+
+## What we have beside upstream's layout
+
+The layout of upstream's code is in [AGENTS.md](../AGENTS.md#code-layout). Paths are below `src/`.
+
+- `app/by_state/`: the list by state. Its `terminals.rs` and `terminal_list.rs` replace upstream's files of those names, which we deleted. `terminals.rs` holds `Workspace::terminals`, every tab of every session with its name, folder, program, folded state, message and age, and the list's sections (`Section`, `by_state`, the 2 s `RUNNING_HOLD` timed by `Run::stopped`; Needs you, Ready and Running start open, Background folded). `terminal_list.rs` draws the list in the sidebar for the By state tab position (`Settings::tab_position`, stored as `tabs_by_state` beside `vertical_tabs`) and keeps its state (`List`). It moves the screen to the next row when the terminal on screen closes (`ScreenTerminal`, `Workspace::follow_screen`, aimed by navigations, machine picks and new sessions; never closes a session). `terminal_rows.rs` groups helpers by opener on the same host. Record: [terminals-by-state.md](parity-2026-11/terminals-by-state.md).
+- The find field of that list (`PanelKind::Terminals`, `Workspace::find_terminals`) draws its terminals as Activity rows. `session.switch` opens it there through `switch_or_find`. The inks are in `app/theme/list_inks.rs` (`ListInks`, each a step of contrast held on every fill it meets).
+- Background: a session labelled `terminals::BACKGROUND` sends its terminals to `Section::Background` unless they need the person. Commands moves the current tab there and back in By state (`TabAction::ToBackground` and `MoveBack`, `Workspace::return_session` from `List::last_sessions`), with the drop's `session.transfer_window`. `HostCommand::TransferToLabelledSession` lets the host's worker pick the background session, or make it.
+- Muted and highlighted tabs are `MarkedTab` lists in workspace.json (`muted_tabs`, `highlighted_tabs`), merged by endpoint and window and forgotten in `sync_tabs` when the tab closes. A tab this client transfers (Move to Background, Move back, a drop on another session) sits in `List::moving_tabs`, with the session it left, until another session's layout lists it, so the gap between the source's layout and the destination's isn't taken for a close. Highlight in the sidebar, in the rename form when the sidebar lists terminals by state (`Panel::highlight`), and `client.tab.highlight` (unbound, `Remote::Never`) set `Terminal::highlighted`. The row keeps its place and takes the fills and inks of `ListInks::highlighted` (`HighlightInks`).
+- `Workspace::next_waiting` (`app/navigation/jumps.rs`; `client.tab.next_waiting`, unbound, `Remote::Never`) goes to the next `Terminal::waiting` row in that order across connected hosts, stepping as Ctrl Tab does, and focuses its waiting pane (`activity::waiting_block`) through `terminal_search::PendingFind` without input. Ctrl Shift J toggles Answer Stack (`client.answer_stack.toggle`, `app/overlay.rs`).
+- `connection/status_sweep/names.rs`: once every pane's status is asked for, the pass goes on to each pane's title and process, so those surfaces also name the tabs of sessions that were never opened. `ControlState::names_asked` keeps each read to one per connection, shared with the selected session's reads. `HostModel::names_reading` says when the names are through. Record: [terminal-inventory.md](parity-2026-11/terminal-inventory.md).
+- `connection/projects.rs` reads project lists over short-lived connections beside the host's control connection, so that a scan never stalls typing.
+- `local_rex_config` (`app/home.rs`) is off by default here and written only when on, so sessions keep their host's own actions.
+- `app/by_state/terminals_tests.rs` holds the event-order property tests (reports; closes and focus changes), the section, hold, Background, highlight and view tests and the `terminal_list_draw` and `highlighted_terminals_draw` captures (run individually with `REX_TEST_SNAP_DIR`).
+- `examples/terminal_inventory_probe` is read-only: it prints what one connection knows about every terminal of every session, then again for each line on stdin. `scripts/terminal-inventory-private.py` checks it on a private server.

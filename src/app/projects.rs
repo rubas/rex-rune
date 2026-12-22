@@ -339,14 +339,35 @@ impl ProjectCache {
     }
 }
 
+/// Lists that don't highlight matches can skip alignment for a literal prefix.
+fn match_rank(query: &str, label: &str) -> Option<matching::Key> {
+    if label
+        .get(..query.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(query))
+    {
+        return Some(matching::PREFIX);
+    }
+    // Reject an ASCII miss before allocating the fuzzy alignment tables.
+    if query.is_ascii() && label.is_ascii() {
+        let mut bytes = label.bytes();
+        if !query
+            .bytes()
+            .all(|q| bytes.any(|c| c.eq_ignore_ascii_case(&q)))
+        {
+            return None;
+        }
+    }
+    matching::find(query, label).map(|(key, _)| key)
+}
+
 impl Project {
     fn matched(&self, query: &str) -> Option<Self> {
-        let name = matching::rank(query, self.name())
-            .or_else(|| matching::rank(query, self.target.session()));
+        let name =
+            match_rank(query, self.name()).or_else(|| match_rank(query, self.target.session()));
         let rank = |t: &Task| {
-            matching::rank(query, &t.title)
-                .or_else(|| t.branch.as_ref().and_then(|b| matching::rank(query, b)))
-                .or_else(|| matching::rank(query, &t.host))
+            match_rank(query, &t.title)
+                .or_else(|| t.branch.as_ref().and_then(|b| match_rank(query, b)))
+                .or_else(|| match_rank(query, &t.host))
                 .unwrap_or(matching::UNLIT)
         };
         if name.is_none() && self.tasks.is_empty() {

@@ -1,6 +1,5 @@
 pub mod experimental;
 pub mod interface;
-pub mod project_history;
 pub mod recent_paths;
 pub mod recorded;
 pub mod shortcuts;
@@ -8,6 +7,12 @@ pub mod ssh;
 pub mod terminal;
 pub mod typography;
 pub mod workspaces;
+
+pub mod project_history;
+mod project_marks;
+mod tab_marks;
+pub use project_marks::*;
+pub use tab_marks::*;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -42,14 +47,14 @@ pub struct Host {
     /// user's login shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    /// Present when this host is linked to a record in a Rex server's shared host list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<SharedLink>,
     /// The folder new sessions on this host start their first terminal in: an absolute path
     /// on the host's machine, such as `/home/me/Work`. None starts it in the server user's
     /// home, and so does a folder the server can't enter; Rex expands no `~`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_directory: Option<String>,
-    /// Present when this host is linked to a record in a Rex server's shared host list.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shared: Option<SharedLink>,
     /// The Lucide icon for this machine in By state and the project browser: `laptop`,
     /// `monitor`, `server` or `cloud`. None, or a name the list has no icon for, shows a
     /// hard drive.
@@ -57,24 +62,15 @@ pub struct Host {
     pub icon: Option<String>,
 }
 
-/// A tab this client mutes, highlights or snoozes. The server never sees these marks.
+/// A tab this client keeps quiet: no activity word or progress bar on it and no desktop
+/// notification from it. Local to this client; the server and other clients never see it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarkedTab {
+pub struct MutedTab {
     /// The saved host's endpoint.
     pub endpoint: String,
     pub session: String,
     /// The Rex window id, unique on its server.
     pub window: String,
-}
-
-/// A quiet tab set aside until new activity or, optionally, a deadline.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SnoozedTab {
-    #[serde(flatten)]
-    pub tab: MarkedTab,
-    /// A wall clock time so the snooze survives sleep and a restart. Write null for
-    /// activity so that choosing it in another window also replaces a timer on disk.
-    pub until: Option<std::time::SystemTime>,
 }
 
 pub const MAX_PINNED_TABS: usize = 9;
@@ -96,6 +92,14 @@ pub enum NoticePosition {
     #[default]
     TopRight,
     BottomRight,
+}
+
+/// Where this client lists tabs while the sidebar is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabPosition {
+    Top,
+    Sidebar,
+    ByState,
 }
 
 /// The space and decorations around terminal panes.
@@ -371,24 +375,6 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-/// Local project artwork, shared by checkouts on different hosts.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectMark {
-    pub project: String,
-    pub art: ProjectArt,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProjectArt {
-    Icon {
-        name: String,
-        hue: usize,
-    },
-    /// A base64-encoded square of 64 × 64 RGBA pixels. No file path or source metadata.
-    Logo(String),
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -414,11 +400,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_size: Option<[f32; 2]>,
     pub interface: interface::InterfaceConfig,
-    /// Tabs leave the toolbar for the sidebar while it is open (Sidebar or By state).
     pub vertical_tabs: bool,
-    /// With `vertical_tabs`, the sidebar lists every terminal by state across hosts instead
-    /// of under its session (By state). Kept apart from `vertical_tabs` so a client that
-    /// predates it still finds its tabs in the sidebar. Read through [`Settings::tab_position`].
+    /// Read the pair through `tab_position`. Older clients see Sidebar.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tabs_by_state: bool,
     /// Default server for projects without a previous launch.
@@ -439,6 +422,11 @@ pub struct Settings {
     pub ready_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub running_folded: bool,
+    /// Tabs highlighted from their rename form, until unhighlighted or closed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub highlighted_tabs: Vec<MutedTab>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub snoozed_tabs: Vec<SnoozedTab>,
     pub pane_density: PaneDensity,
     pub pane_header: PaneHeader,
     pub pane_padding: f32,
@@ -490,12 +478,7 @@ pub struct Settings {
     pub prompt_cancel_cooldown: bool,
     /// Tabs muted from their menu, until unmuted or closed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub muted_tabs: Vec<MarkedTab>,
-    /// Tabs highlighted from their rename form, until unhighlighted or closed.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub highlighted_tabs: Vec<MarkedTab>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub snoozed_tabs: Vec<SnoozedTab>,
+    pub muted_tabs: Vec<MutedTab>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_tabs: Vec<PinnedTab>,
     #[serde(skip_serializing_if = "experimental::ExperimentalConfig::is_default")]
@@ -603,8 +586,8 @@ impl Default for Settings {
                 collapsed: false,
                 shell: None,
                 session_directory: None,
-                shared: None,
                 icon: None,
+                shared: None,
             }],
             sync_shared_hosts: true,
             local_rex_config: false,
@@ -624,6 +607,8 @@ impl Default for Settings {
             needs_you_folded: false,
             ready_folded: false,
             running_folded: false,
+            highlighted_tabs: Vec::new(),
+            snoozed_tabs: Vec::new(),
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),
             pane_padding: 8.,
@@ -652,8 +637,6 @@ impl Default for Settings {
             generated_titles: false,
             prompt_cancel_cooldown: true,
             muted_tabs: Vec::new(),
-            highlighted_tabs: Vec::new(),
-            snoozed_tabs: Vec::new(),
             pinned_tabs: Vec::new(),
             experimental: experimental::ExperimentalConfig::default(),
             workspaces: Vec::new(),
@@ -666,16 +649,6 @@ impl Default for Settings {
             hosts_read: false,
         }
     }
-}
-/// Where a window's tabs are listed: Settings → Interface → Tab position.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TabPosition {
-    /// In the toolbar.
-    Top,
-    /// In the sidebar under their sessions, while it is open.
-    Sidebar,
-    /// In the sidebar by state across every host, while it is open.
-    ByState,
 }
 
 impl Settings {
@@ -953,9 +926,10 @@ fn read_object(path: &Path) -> Result<Option<Map<String, Value>>> {
 type Identity = fn(&Value) -> Option<Value>;
 
 /// Lists merged item by item: `hosts` by endpoint, so another window's consent changes stay,
-/// muted, highlighted and snoozed tabs by endpoint and window, and `pinned_tabs` by their
-/// full target. Project pins use the same owner/repository path across all hosts.
+/// `muted_tabs` by endpoint and window, and `pinned_tabs` by their full target.
 const KEYED_LISTS: [(&str, Identity); 8] = [
+    ("highlighted_tabs", marked_identity),
+    ("snoozed_tabs", marked_identity),
     ("project_marks", |mark| {
         mark.get("project").filter(|v| v.is_string()).cloned()
     }),
@@ -965,17 +939,13 @@ const KEYED_LISTS: [(&str, Identity); 8] = [
     ("hosts", |host| {
         host.get("endpoint").filter(|e| e.is_string()).cloned()
     }),
-    ("muted_tabs", marked_identity),
-    ("highlighted_tabs", marked_identity),
-    ("snoozed_tabs", marked_identity),
+    ("muted_tabs", |tab| {
+        let field = |name| tab.get(name).filter(|v| v.is_string()).cloned();
+        Some(Value::Array(vec![field("endpoint")?, field("window")?]))
+    }),
     ("pinned_tabs", pin_identity),
     ("workspaces", workspaces::identity),
 ];
-
-fn marked_identity(tab: &Value) -> Option<Value> {
-    let field = |name| tab.get(name).filter(|v| v.is_string()).cloned();
-    Some(Value::Array(vec![field("endpoint")?, field("window")?]))
-}
 
 fn pin_identity(tab: &Value) -> Option<Value> {
     let field = |name| {
@@ -1155,16 +1125,16 @@ fn merge_settings(
     let font_before = typography::saved_font(disk).cloned();
     merge_object(disk, &base, &next);
     typography::merge_face(disk, font_before.as_ref(), &base, &next);
-    // The tab position is one choice in two keys: a window that changed it writes both, or
-    // another window's By state would outlive this window's Sidebar.
+    // One choice in two keys. Otherwise a window picking Sidebar from Top
+    // could keep another window's By state bit (absent in both base and next).
     const TAB_POSITION: [&str; 2] = ["vertical_tabs", "tabs_by_state"];
     if TAB_POSITION
         .iter()
         .any(|key| base.get(*key) != next.get(*key))
     {
         for key in TAB_POSITION {
-            match next.get(key) {
-                Some(value) => disk.insert(key.to_owned(), value.clone()),
+            match next.remove(key) {
+                Some(value) => disk.insert(key.to_owned(), value),
                 None => disk.remove(key),
             };
         }
@@ -1530,46 +1500,9 @@ pub fn endpoint_label(endpoint: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod ours;
     use serde_json::json;
-
-    #[test]
-    fn a_host_keeps_the_icon_its_settings_name_and_saves_none_it_lacks() {
-        let host: Host = serde_json::from_value(
-            json!({"label": "a", "endpoint": "unix:///a.sock", "icon": "server"}),
-        )
-        .unwrap();
-        assert_eq!(host.icon.as_deref(), Some("server"));
-        assert_eq!(serde_json::to_value(&host).unwrap()["icon"], "server");
-        let plain: Host =
-            serde_json::from_value(json!({"label": "b", "endpoint": "unix:///b.sock"})).unwrap();
-        assert_eq!(plain.icon, None);
-        assert!(serde_json::to_value(&plain).unwrap().get("icon").is_none());
-    }
-
-    #[test]
-    fn a_host_keeps_its_session_directory_and_saves_none_it_lacks() {
-        let host: Host = serde_json::from_value(json!({
-            "label": "a",
-            "endpoint": "unix:///a.sock",
-            "shell": "zsh",
-            "session_directory": "/home/me/Work"
-        }))
-        .unwrap();
-        assert_eq!(host.session_directory.as_deref(), Some("/home/me/Work"));
-        assert_eq!(
-            serde_json::to_value(&host).unwrap()["session_directory"],
-            "/home/me/Work"
-        );
-        let plain: Host =
-            serde_json::from_value(json!({"label": "b", "endpoint": "unix:///b.sock"})).unwrap();
-        assert_eq!(plain.session_directory, None);
-        assert!(
-            serde_json::to_value(&plain)
-                .unwrap()
-                .get("session_directory")
-                .is_none()
-        );
-    }
 
     #[test]
     fn local_host_labels_trim_and_fall_back_when_blank() {
@@ -1755,28 +1688,49 @@ mod tests {
     }
 
     #[test]
-    fn by_state_keeps_the_tabs_in_the_sidebar_for_clients_that_predate_it() {
-        for (position, vertical, by_state) in [
-            (TabPosition::Top, false, None),
-            (TabPosition::Sidebar, true, None),
-            (TabPosition::ByState, true, Some(true)),
-        ] {
-            let mut settings = Settings::default();
-            settings.set_tab_position(TabPosition::ByState);
+    fn tab_position_round_trips_and_older_clients_see_sidebar() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.tab_position(), TabPosition::Top);
+        for position in [TabPosition::ByState, TabPosition::Sidebar, TabPosition::Top] {
             settings.set_tab_position(position);
             let saved = serde_json::to_value(&settings).unwrap();
-            assert_eq!(saved["vertical_tabs"], vertical);
+            assert_eq!(saved["vertical_tabs"], position != TabPosition::Top);
             assert_eq!(
-                saved.get("tabs_by_state").and_then(Value::as_bool),
-                by_state
+                saved.get("tabs_by_state"),
+                (position == TabPosition::ByState).then_some(&Value::Bool(true))
             );
             let back: Settings = serde_json::from_value(saved).unwrap();
             assert_eq!(back.tab_position(), position);
         }
-        // By state means nothing once the tabs are back in the toolbar.
         let top: Settings =
             serde_json::from_str(r#"{"vertical_tabs":false,"tabs_by_state":true}"#).unwrap();
         assert_eq!(top.tab_position(), TabPosition::Top);
+    }
+
+    #[test]
+    fn a_window_saving_its_tab_position_writes_both_keys_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        Settings::default().save(&path).unwrap();
+        let mut first = Settings::load(&path).unwrap();
+        let mut second = Settings::load(&path).unwrap();
+        first.set_tab_position(TabPosition::ByState);
+        first.save_merged(&path).unwrap();
+        second.set_tab_position(TabPosition::Sidebar);
+        second.save_merged(&path).unwrap();
+        first.font_size = 19.;
+        first.save_merged(&path).unwrap();
+        let back = Settings::load(&path).unwrap();
+        assert_eq!(back.tab_position(), TabPosition::Sidebar);
+        assert_eq!(back.font_size, 19.);
+        first.set_tab_position(TabPosition::Top);
+        first.save_merged(&path).unwrap();
+        second.set_tab_position(TabPosition::ByState);
+        second.save_merged(&path).unwrap();
+        assert_eq!(
+            Settings::load(&path).unwrap().tab_position(),
+            TabPosition::ByState
+        );
     }
 
     #[test]
@@ -2350,7 +2304,7 @@ mod tests {
             (
                 "a muted tab",
                 Box::new(|s| {
-                    s.muted_tabs.push(MarkedTab {
+                    s.muted_tabs.push(MutedTab {
                         endpoint: s.hosts[0].endpoint.clone(),
                         session: "a".into(),
                         window: "w".into(),
@@ -2641,8 +2595,8 @@ mod tests {
             collapsed: false,
             shell: None,
             session_directory: None,
-            shared: None,
             icon: None,
+            shared: None,
         }
     }
 
@@ -2725,33 +2679,6 @@ mod tests {
             endpoints,
             [E2],
             "the removed host with its old consent stays gone"
-        );
-    }
-
-    #[test]
-    fn a_window_saving_its_tab_position_writes_all_of_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("workspace.json");
-        Settings::default().save(&path).unwrap();
-        let mut by_state = Settings::load(&path).unwrap();
-        let mut sidebar = Settings::load(&path).unwrap();
-        by_state.set_tab_position(TabPosition::ByState);
-        by_state.save_merged(&path).unwrap();
-        sidebar.set_tab_position(TabPosition::Sidebar);
-        sidebar.save_merged(&path).unwrap();
-        assert_eq!(
-            Settings::load(&path).unwrap().tab_position(),
-            TabPosition::Sidebar,
-            "the last window's choice, not a mix of both"
-        );
-        // A window that left the position alone keeps the other's.
-        let mut other = Settings::load(&path).unwrap();
-        by_state.save_merged(&path).unwrap();
-        other.font_size = 19.;
-        other.save_merged(&path).unwrap();
-        assert_eq!(
-            Settings::load(&path).unwrap().tab_position(),
-            TabPosition::Sidebar
         );
     }
 
@@ -2847,126 +2774,10 @@ mod tests {
     }
 
     #[test]
-    fn project_marks_merge_resets_and_additions_in_both_orders() {
-        let mark = |project: &str| ProjectMark {
-            project: project.into(),
-            art: ProjectArt::Icon {
-                name: "layers".into(),
-                hue: 6,
-            },
-        };
-        for swap in [true, false] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("workspace.json");
-            let initial = Settings {
-                project_marks: vec![mark("editor")],
-                ..two_hosts()
-            };
-            initial.save(&path).unwrap();
-            let mut a = Settings::load(&path).unwrap();
-            let mut b = Settings::load(&path).unwrap();
-            a.project_marks.clear();
-            b.project_marks.push(mark("tools"));
-            if swap {
-                std::mem::swap(&mut a, &mut b)
-            }
-            a.save_merged(&path).unwrap();
-            b.save_merged(&path).unwrap();
-            assert_eq!(
-                Settings::load(&path).unwrap().project_marks,
-                [mark("tools")]
-            );
-        }
-    }
-
-    #[test]
-    fn project_pins_merge_between_windows_without_losing_the_other_owner() {
-        for swap in [true, false] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("workspace.json");
-            let initial = Settings {
-                project_host: Some("studio".into()),
-                pinned_projects: vec!["team/editor".into()],
-                ..two_hosts()
-            };
-            initial.save(&path).unwrap();
-            let mut a = Settings::load(&path).unwrap();
-            let mut b = Settings::load(&path).unwrap();
-            a.pinned_projects.clear();
-            b.pinned_projects.push("tools/editor".into());
-            if swap {
-                std::mem::swap(&mut a, &mut b)
-            }
-            a.save_merged(&path).unwrap();
-            b.save_merged(&path).unwrap();
-            let saved = Settings::load(&path).unwrap();
-            assert_eq!(saved.pinned_projects, ["tools/editor"]);
-            assert_eq!(saved.project_host.as_deref(), Some("studio"));
-        }
-    }
-
-    #[test]
-    fn snoozes_merge_by_tab_and_expiry_only_removes_the_timer_it_saw() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("workspace.json");
-        let tab = |window: &str, until| SnoozedTab {
-            tab: MarkedTab {
-                endpoint: E1.into(),
-                session: "work".into(),
-                window: window.into(),
-            },
-            until,
-        };
-        two_hosts().save(&path).unwrap();
-        assert!(on_disk(&path).get("snoozed_tabs").is_none());
-        let load = || Settings::load(&path).unwrap();
-        let (mut a, mut b) = (load(), load());
-        a.snoozed_tabs
-            .push(tab("x", Some(std::time::SystemTime::now())));
-        a.save_merged(&path).unwrap();
-        let mut old = load();
-        b.snoozed_tabs.push(tab("y", None));
-        b.save_merged(&path).unwrap();
-        assert_eq!(load().snoozed_tabs.len(), 2);
-        b.snoozed_tabs.push(tab("x", None));
-        b.save_merged(&path).unwrap();
-        old.snoozed_tabs.clear();
-        old.save_merged(&path).unwrap();
-        let mut saved = load().snoozed_tabs;
-        saved.sort_by(|p, q| p.tab.window.cmp(&q.tab.window));
-        assert_eq!(saved, [tab("x", None), tab("y", None)]);
-    }
-
-    #[test]
-    fn highlighted_tabs_merge_as_a_set_and_load_without_the_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("workspace.json");
-        let tab = |window: &str| MarkedTab {
-            endpoint: E1.into(),
-            session: "work".into(),
-            window: window.into(),
-        };
-        two_hosts().save(&path).unwrap();
-        assert!(on_disk(&path).get("highlighted_tabs").is_none());
-        let mut a = Settings::load(&path).unwrap();
-        let mut b = Settings::load(&path).unwrap();
-        a.highlighted_tabs.push(tab("x"));
-        a.save_merged(&path).unwrap();
-        b.highlighted_tabs.push(tab("y"));
-        b.save_merged(&path).unwrap();
-        let mut both = Settings::load(&path).unwrap().highlighted_tabs;
-        both.sort_by(|p, q| p.window.cmp(&q.window));
-        assert_eq!(both, [tab("x"), tab("y")], "a set: order is not kept");
-        a.highlighted_tabs.clear();
-        a.save_merged(&path).unwrap();
-        assert_eq!(Settings::load(&path).unwrap().highlighted_tabs, [tab("y")]);
-    }
-
-    #[test]
     fn muted_tabs_merge_as_a_set() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workspace.json");
-        let tab = |window: &str| MarkedTab {
+        let tab = |window: &str| MutedTab {
             endpoint: E1.into(),
             session: "work".into(),
             window: window.into(),
@@ -3351,9 +3162,9 @@ mod tests {
             shell: None,
             remote_control: false,
             prompts: true,
-            shared: None,
             session_directory: None,
             icon: None,
+            shared: None,
         });
         initial.save(&path).unwrap();
         let mut raw = on_disk(&path);

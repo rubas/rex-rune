@@ -16,6 +16,14 @@ use rex_rune::{
 };
 use rune::{Ime, Key, KeyEvent, PhysicalKeyCode as Code, Tx};
 
+mod offered;
+mod overlay_keys;
+mod switching;
+use offered::Offered;
+use overlay_keys::*;
+pub(super) use switching::consume_key;
+use switching::*;
+
 const COPY_BLOCK_CHORD: Chord = Chord {
     modifiers: Modifiers {
         ctrl: true,
@@ -45,23 +53,21 @@ pub fn global_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if unnamed_chord(tx) {
         return take_unnamed_chord(s, ev, tx);
     }
-    dispatch(s, ev, tx, DispatchScope::GlobalOnly)
+    dispatch(s, ev, tx, true)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DispatchScope {
-    All,
-    GlobalOnly,
-    OverlayOnly,
+fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) -> bool {
+    dispatch_over(s, ev, tx, global_only, false)
 }
 
-impl DispatchScope {
-    fn global_only(self) -> bool {
-        self != Self::All
-    }
-}
-
-fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope) -> bool {
+/// [`dispatch`], for `overlay` also with the actions of a terminal shown above the tabs.
+fn dispatch_over(
+    s: &mut Workspace,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    global_only: bool,
+    overlay: bool,
+) -> bool {
     // No shortcut is a lock or layout-switch key's, and none waiting for its next key ends
     // on one. A focused field gets here through `global_key`, without `on_key`.
     if keyboard_state_key(&ev.key) {
@@ -106,7 +112,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
         s.keymap_generation,
         s.active,
     );
-    let keymap_scope = effective.scope;
+    let scope = effective.scope;
     let map = effective.resolved;
     let modes = effective.modes();
     let exclusive = s
@@ -118,57 +124,21 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
     s.bindings.mode_map = in_mode.then(|| super::bindings::mode_map(map, &s.bindings.modes, modes));
     let map = s.bindings.mode_map.as_ref().unwrap_or(map);
     let in_copy = s.overlay.is_none() && s.in_copy_mode();
-    let listing = s.lists_by_state();
-    let multi_server = s.multi_server_enabled();
-    let in_workspace = s.slots.in_workspace();
-    let answer_stack = s.panel.is_none() && s.is_answer_stack_open();
     let overlay_open = s.panel.is_none() && s.overlay.is_some();
+    let offered = Offered::of(s);
     let term = s.active_terminal();
     let searching = s.panel.is_none() && !overlay_open && term.is_some_and(|t| t.search.is_some());
     let has_selection = term.is_some_and(super::term::Term::has_selection);
-    let global_only = scope.global_only();
     let step = s.bindings.sequence.advance(map, input, |i| {
         let binding = &map.bindings[i].binding;
-        // A host may bind client actions, but must never choose a microphone shortcut.
-        if binding.action == super::voice_note::ACTION
-            && !s.local_keymap.bindings.iter().any(|row| {
-                row.binding.action == binding.action
-                    && row.binding.keys == binding.keys
-                    && row.binding.mode == binding.mode
-            })
-        {
+        if !offered.includes(binding, &s.local_keymap) {
             return false;
         }
         if !in_mode && binding.mode.is_some() {
             return false;
         }
         if binding.action == "linux.mode.block" {
-            return scope == DispatchScope::All;
-        }
-        // Only the list by state numbers rows; elsewhere its keys stay the terminal's.
-        if binding.action == actions::GOTO_TERMINAL && !listing {
-            return false;
-        }
-        let is_builtin_default =
-            binding.source.is_none() || binding.source.as_deref() == Some("linux");
-        if is_builtin_default
-            && actions::find(&binding.action).is_some_and(|spec| spec.is_experimental())
-            && (!multi_server
-                || (matches!(
-                    binding.action.as_str(),
-                    super::slots::TUCK | super::slots::SWAP_DIRECTION
-                ) && !in_workspace))
-        {
-            return false;
-        }
-        if matches!(
-            binding.action.as_str(),
-            super::overlay::ANSWER_STACK_NEXT
-                | super::overlay::ANSWER_STACK_PREV
-                | super::overlay::ANSWER_STACK_JUMP
-        ) && !answer_stack
-        {
-            return false;
+            return !global_only;
         }
         if binding
             .args
@@ -178,21 +148,17 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
         {
             return false;
         }
-        match actions::classify_in(binding, keymap_scope) {
-            actions::Kind::Local(spec) => match scope {
-                DispatchScope::All => true,
-                DispatchScope::GlobalOnly => {
-                    spec.global()
-                        || searching
-                            && matches!(spec.name, "client.find.next" | "client.find.previous")
-                }
-                DispatchScope::OverlayOnly => {
-                    spec.global()
-                        || (overlay_open && actions::is_overlay_action(spec.name, answer_stack))
-                }
-            },
+        match actions::classify_in(binding, scope) {
+            actions::Kind::Local(spec) => {
+                !global_only
+                    || spec.global()
+                    || searching && matches!(spec.name, "client.find.next" | "client.find.previous")
+                    || overlay
+                        && overlay_open
+                        && actions::is_overlay_action(spec.name, offered.answer_stack)
+            }
             actions::Kind::Forward | actions::Kind::Server { .. } | actions::Kind::Home { .. } => {
-                scope == DispatchScope::All && !in_copy && model.connected
+                !global_only && !in_copy && model.connected
             }
             actions::Kind::Skip => false,
         }
@@ -251,7 +217,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
                 s.bindings.modes.remove(index);
                 suppress_repeat = true;
             }
-            match actions::classify_in(&binding, keymap_scope) {
+            match actions::classify_in(&binding, scope) {
                 actions::Kind::Local(spec) => {
                     if spec.blocked_in_copy_mode() && (s.in_copy_mode() || switching(s)) {
                         s.bindings.consumed.insert(identity, true);
@@ -324,20 +290,7 @@ pub fn list_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 .as_ref()
                 .is_some_and(|p| matches!(p.kind, PanelKind::Window)) =>
         {
-            let delta = if ev.key == Key::Left { -1 } else { 1 };
-            let entries = s.entries();
-            let hour = |i: usize| {
-                matches!(
-                    entries.get(i).and_then(super::panel::Entry::snooze_time),
-                    Some(super::snooze::When::Hours(_))
-                )
-            };
-            if let Some(i) = s.highlighted_row(&entries)
-                && hour(i)
-                && let Some(next) = i.checked_add_signed(delta)
-                && hour(next)
-            {
-                s.select_row_id(next, entries[next].id.as_deref());
+            if s.step_snooze_hour(ev.key == Key::Right) {
                 tx.instant();
             }
         }
@@ -654,31 +607,14 @@ fn lock_key_reaches_terminal(s: &Workspace, tx: &Tx) -> bool {
         && tx.focused().is_none_or(|key| key == TERMINAL_FOCUS)
 }
 
-/// A local jump can leave either the old tab or the destination host's last
-/// tab focused until the worker confirms the visit. Never send to either or
-/// replay input into an unseen pane. A server action cannot silence typing.
-fn awaiting_terminal(s: &Workspace) -> bool {
-    s.panel.is_none()
-        && s.overlay.is_none()
-        && (s.navigation.pending.as_ref().is_some_and(|p| !p.remote) || s.pending_find.is_some())
-}
-
-fn switching(s: &mut Workspace) -> bool {
-    let waiting = awaiting_terminal(s);
-    if waiting {
-        s.inform("Still switching tabs. Please type that again.");
-    }
-    waiting
-}
-
 /// What a key's press sent to a terminal, kept until its release.
 pub struct Forwarded {
     /// Option composed the press.
     pub composed: bool,
-    /// Repeats and the release belong to the terminal that got the press.
-    pub pane: (HostId, String),
-    /// A lock key keeps its logical name even if the layout switched mid-hold.
-    pub lock: Option<Key>,
+    /// Only the pane that took the press may receive repeats and the release.
+    pub(super) pane: (HostId, String),
+    /// Keep a lock key's logical name even if the layout switched mid-hold.
+    lock: Option<Key>,
 }
 
 /// Send a Caps Lock or Num Lock press or repeat to the focused live terminal, named after
@@ -745,8 +681,10 @@ pub(super) fn unnamed_chord(tx: &Tx) -> bool {
     held.hyper() || held.xkb_meta()
 }
 
-/// Mark `ev`'s press identity consumed so held repeats and key-up never leak to the PTY.
-pub(super) fn consume_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) {
+/// Take a key of an [`unnamed_chord`]: no shortcut matches it and no terminal gets it. Its
+/// repeats and release stay here too, even once the modifier is let go. A key whose press
+/// was forwarded before the modifier went down keeps its release (`on_key_up`).
+fn take_unnamed_chord(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
     if !tx.key_repeat() {
         let identity = Input {
             repeat: false,
@@ -755,13 +693,6 @@ pub(super) fn consume_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) {
         .identity();
         s.bindings.consumed.insert(identity, true);
     }
-}
-
-/// Take a key of an [`unnamed_chord`]: no shortcut matches it and no terminal gets it. Its
-/// repeats and release stay here too, even once the modifier is let go. A key whose press
-/// was forwarded before the modifier went down keeps its release (`on_key_up`).
-fn take_unnamed_chord(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
-    consume_key(s, ev, tx);
     true
 }
 
@@ -836,7 +767,7 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // Dispatch can clear a sequence hint or leave a mode even on a key the PTY gets.
     let plain = s.bindings.sequence.depth == 0 && s.bindings.modes.is_empty();
-    if dispatch(s, ev, tx, DispatchScope::All) {
+    if dispatch(s, ev, tx, false) {
         return true;
     }
     // Unbound, these are the window's: Minimize, and Close if its shortcut was taken away.
@@ -1051,7 +982,7 @@ pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
     {
         s.claim_overlay_terminal();
     }
-    let Some(term) = s.active_terminal_mut() else {
+    let Some(term) = s.input_terminal_mut() else {
         return false;
     };
     if matches!(ime, Ime::Preedit(..) | Ime::Commit(_) | Ime::Disabled) {
@@ -1079,75 +1010,4 @@ pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
         Ime::Enabled | Ime::Select(_) => {}
     }
     true
-}
-
-fn overlay_matches_char(ev: &KeyEvent, tx: &Tx, wanted: char) -> bool {
-    match &ev.key {
-        Key::Command(c) => c.eq_ignore_ascii_case(&wanted),
-        Key::Text(t) => {
-            t.chars().count() == 1
-                && t.chars()
-                    .next()
-                    .is_some_and(|c| c.eq_ignore_ascii_case(&wanted))
-        }
-        _ => tx
-            .key_base()
-            .is_some_and(|c| c.eq_ignore_ascii_case(&wanted)),
-    }
-}
-
-fn overlay_key(
-    s: &mut Workspace,
-    ev: &KeyEvent,
-    tx: &mut Tx,
-    window_key: Option<super::platform::keys::WindowMenuKey>,
-) -> bool {
-    use super::platform::keys::{WindowMenuKey, modifiers_on};
-    let command = rex_rune::keymap::command_key();
-    let mods = modifiers_on(ev.mods, command);
-    let input = Input::from_tx(ev, tx);
-    let identity = input.identity();
-    if !input.repeat {
-        s.bindings.consumed.remove(&identity);
-    }
-    if input.repeat && s.bindings.consumed.get(&identity) == Some(&true) {
-        return true;
-    }
-    let shift_esc = ev.key == Key::Escape
-        && mods
-            == Modifiers {
-                shift: true,
-                ..Default::default()
-            };
-    let close_chord = window_key == Some(WindowMenuKey::Close)
-        || (!command
-            && mods
-                == Modifiers {
-                    ctrl: true,
-                    shift: true,
-                    ..Default::default()
-                }
-            && overlay_matches_char(ev, tx, 'w'));
-    if shift_esc || close_chord {
-        s.bindings.consumed.insert(identity, true);
-        s.close_overlay(tx);
-        return true;
-    }
-    let promote_mods = if command {
-        Modifiers {
-            logo: true,
-            ..Default::default()
-        }
-    } else {
-        Modifiers {
-            ctrl: true,
-            ..Default::default()
-        }
-    };
-    if ev.key == Key::Enter && mods == promote_mods {
-        s.bindings.consumed.insert(identity, true);
-        s.promote_overlay(tx);
-        return true;
-    }
-    dispatch(s, ev, tx, DispatchScope::OverlayOnly)
 }
