@@ -46,9 +46,10 @@ fn mixed(mode: Option<SidebarMode>) -> (Runtime<Workspace>, Vec<flume::Receiver<
 /// stays the same, no row or section moves or changes its size.
 #[test]
 fn no_row_moves_while_the_order_stays_the_same() {
-    const MESSAGES: [&str; 4] = [
+    const MESSAGES: [&str; 5] = [
         "",
         "Tests pass.",
+        "Built 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 today",
         "The migration is ready, and the archive has room for it.",
         "The import read every file twice, so each entry has a copy. Remove the copies or keep \
          the newest of each pair? Both take about an hour and can be undone until tomorrow.",

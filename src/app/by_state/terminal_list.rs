@@ -26,6 +26,8 @@ pub const ROW: f32 = 27.;
 const PAD: f32 = 5.;
 const TITLE: f32 = 20.;
 const DETAIL: f32 = 2. * 15.;
+/// A row in an open section, with its title and two lines of context.
+pub const OPEN_ROW: f32 = 2. * PAD + TITLE + DETAIL;
 const EDGE: f32 = 12.;
 const RADIUS: f32 = 6.;
 const JUMPS: usize = 9;
@@ -137,8 +139,11 @@ pub(super) fn header(label: &'static str, count: Option<usize>) -> El {
 /// that no other row moves under the pointer when that text comes, wraps or goes. A folded
 /// section shows titles only, except the wake time in Snoozed.
 fn row_height(section: Group, open: bool) -> f32 {
-    let detail = open || section == Group::Activity(Section::Snoozed);
-    2. * PAD + TITLE + if detail { DETAIL } else { 0. }
+    if open || section == Group::Activity(Section::Snoozed) {
+        OPEN_ROW
+    } else {
+        OPEN_ROW - DETAIL
+    }
 }
 
 struct TaskLayout<'a> {
@@ -768,7 +773,7 @@ fn terminal_row(
                     .key(format!("terminal-topic:{id}"))
                     .font(ui(11.5).lh(15.))
                     .color(rgb(meta))
-                    .wrap()
+                    .wrap_anywhere()
                     .max_lines(2),
             ),
         );

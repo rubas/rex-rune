@@ -3,6 +3,9 @@ use super::*;
 use crate::app::{terminal_list::Group, terminals::Section};
 use rune::{GrowthSpec, ScrollPos};
 
+/// The height of the Back to button with the space around it.
+const BACK: f32 = 42.;
+
 /// Rebuild only when the selected row crosses an edge of the visible strip.
 /// Center inside that strip so neither sticky section can cover the target.
 pub(super) fn return_to_task(
@@ -61,11 +64,11 @@ pub(super) fn return_to_task(
         col()
             .pin(
                 Some(0.),
-                Some(if above { top } else { bottom - 42. }),
+                Some(if above { top } else { bottom - BACK }),
                 Some(0.),
                 None,
             )
-            .h(42.)
+            .h(BACK)
             // The fixed header already leaves a gap below its last row.
             .pt(if above && top > 0. { 0. } else { 6. })
             .px(crate::app::terminal_list::INSET)
@@ -78,9 +81,9 @@ pub(super) fn return_to_task(
 }
 
 /// Leave Snoozed at the foot. On overflow keep the two ends in sight
-/// only while there is still space to scroll through the other sections.
+/// only while a whole row of the other sections stays clear between them.
 pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    use crate::app::terminal_list::{ROW, SECTION_GAP, key, list};
+    use crate::app::terminal_list::{OPEN_ROW, SECTION_GAP, key, list};
     const FADE: f32 = 16.;
     const SOLID: f32 = 4.;
     const CLEAR: f32 = 10.;
@@ -100,7 +103,7 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .iter()
             .find(|d| d.section == section)
             .map(|d| d.height + SECTION_GAP)
-            .filter(|h| overflow && available - h >= 2. * ROW + FADE)
+            .filter(|h| overflow && available - h >= OPEN_ROW + BACK + FADE)
             .unwrap_or_default()
     };
     let top = if sections.first().is_some_and(|d| d.section == Group::Pinned) {

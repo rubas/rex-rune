@@ -694,7 +694,7 @@ fn subtitle_el(subtitle: &Subtitle, row_key: &str) -> El {
         .font(ui(11.5).lh(DETAIL_LINE))
         .color(rgb(muted_on_rail()))
         .spans(accent)
-        .wrap()
+        .wrap_anywhere()
         .max_lines(2)
         .help_when_truncated(full)
 }
@@ -735,8 +735,6 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .font(medium(12.5).lh(TITLE_HEIGHT))
         .color(rgb(title_color))
         .grow(1.)
-        .shrink()
-        .min_w(0.)
         .truncate();
 
     let line1 = row()
@@ -749,7 +747,7 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .child(title);
 
     let (machine_icon, machine_label) = host_meta(s, &item);
-    let help = format!("{} · {machine_label}", item.title);
+    let label = format!("{} · {machine_label}", item.title);
     // Under the pointer the buttons take the place of the age and the machine, so the title
     // keeps its width.
     let aged = wake.is_none();
@@ -823,8 +821,8 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         .key(format!("focus-row:{row_key}"))
         .role("tab")
         .focus_selected(item.active)
-        .label(item.title.clone())
-        .help(help)
+        .label(label.clone())
+        .help(label)
         .w_full()
         .h(ROW_HEIGHT)
         .px(6.)
