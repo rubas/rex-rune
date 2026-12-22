@@ -1,110 +1,25 @@
 //! Tab management: a tab's menu on its toolbar pill or its sidebar row, its place in its
 //! session's order, muting it on this client, closing the others, and its default title.
 //! Order and labels are the server's (`session.move_window`, `session.set_window_label`);
-//! mute is this client's alone. Where the sidebar lists terminals by state, a tab also moves to
-//! its host's background session and back (`session.transfer_window`, as a drop sends it).
+//! mute is this client's alone.
 use super::{
     activity::{default_title, tab_name},
     panel::{Entry, Form, Intent, PanelKind},
-    terminals::{BACKGROUND, in_background},
     theme::*,
     widgets::glyph,
     workspace::{Hold, Workspace},
 };
-use rex_rune::{
-    connection::{
-        HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION,
-        perform::sanitize_text, quiet_close::Closing,
-    },
-    settings::MarkedTab,
+use rex_rune::connection::{
+    HostCommand, HumanClose, LayoutDrop, TRANSFER_WINDOW_MIN_API_REVISION, perform::sanitize_text,
+    quiet_close::Closing,
 };
 use rexrs::api::session;
 use rune::{El, Tx, el, row, text};
 use serde_json::{Value, json};
 
-/// Muted and highlighted tabs are remembered until they close; a server that is never visited
-/// again can't grow either list without end.
-const MARKED_LIMIT: usize = 256;
-
-/// Why a tab can't be highlighted: only the list by state shows it.
-pub const HIGHLIGHT_ELSEWHERE: &str = "Only with tabs by state";
-
-/// Whether `marks` holds `window` on the host at `endpoint`.
-fn marked(marks: &[MarkedTab], endpoint: &str, window: &str) -> bool {
-    marks
-        .iter()
-        .any(|m| m.window == window && m.endpoint == endpoint)
-}
-
-/// Add `target` to `marks` or take it out, keeping each host's newest [`MARKED_LIMIT`].
-fn set_mark(marks: &mut Vec<MarkedTab>, endpoint: &str, target: &TabTarget, on: bool) {
-    marks.retain(|m| !(m.endpoint == endpoint && m.window == target.window));
-    if !on {
-        return;
-    }
-    marks.push(MarkedTab {
-        endpoint: endpoint.to_owned(),
-        session: target.session.clone(),
-        window: target.window.clone(),
-    });
-    let mut extra = marks
-        .iter()
-        .filter(|m| m.endpoint == endpoint)
-        .count()
-        .saturating_sub(MARKED_LIMIT);
-    marks.retain(|m| {
-        if extra > 0 && m.endpoint == endpoint {
-            extra -= 1;
-            false
-        } else {
-            true
-        }
-    });
-}
-
-/// Forget the marks of host `endpoint`'s tabs that closed, and of hosts that were removed.
-/// A tab closed when no loaded layout lists it and its session's layout is loaded, or the
-/// connected host no longer lists its session; offline, the host's list says nothing about
-/// what ended. A tab that moved to another session keeps its mark there, and one in
-/// `moving` keeps it until the destination's layout lists it. Returns whether `marks` changed.
-fn forget_closed<T>(
-    marks: &mut Vec<T>,
-    tab: impl Fn(&mut T) -> &mut MarkedTab,
-    hosts: &[rex_rune::settings::Host],
-    endpoint: &str,
-    model: &rex_rune::connection::HostModel,
-    moving: impl Fn(&str) -> bool,
-) -> bool {
-    let mut changed = false;
-    marks.retain_mut(|entry| {
-        let m = tab(entry);
-        if !hosts.iter().any(|h| h.endpoint == m.endpoint) {
-            changed = true;
-            return false;
-        }
-        if m.endpoint != endpoint || moving(&m.window) {
-            return true;
-        }
-        let listed = model.views.iter().find_map(|(session, view)| {
-            view.windows
-                .iter()
-                .any(|w| w.window_id.as_ref() == Some(&m.window))
-                .then_some(session)
-        });
-        if let Some(session) = listed {
-            if *session != m.session {
-                m.session = session.clone();
-                changed = true;
-            }
-            return true;
-        }
-        let closed = model.views.contains_key(&m.session);
-        let ended = model.connected && !model.sessions.iter().any(|s| s.session_id == m.session);
-        changed |= closed || ended;
-        !closed && !ended
-    });
-    changed
-}
+mod background;
+mod marks;
+pub use marks::*;
 
 /// Primary selection and optional second copy in the toolbar, each with its list position.
 pub(super) type TabPlaces = [Option<(String, usize)>; 2];
@@ -459,26 +374,6 @@ impl Workspace {
         )
     }
 
-    /// Whether this client highlights `window` on host `host` in the list by state.
-    pub fn tab_highlighted(&self, host: usize, window: &str) -> bool {
-        marked(
-            &self.settings.highlighted_tabs,
-            &self.settings.hosts[host].endpoint,
-            window,
-        )
-    }
-
-    /// Highlight a tab on this client or stop, and remember it. Returns whether it changed.
-    pub fn set_tab_highlighted(&mut self, target: &TabTarget, on: bool) -> bool {
-        if self.tab_highlighted(target.host, &target.window) == on {
-            return false;
-        }
-        let endpoint = self.settings.hosts[target.host].endpoint.clone();
-        set_mark(&mut self.settings.highlighted_tabs, &endpoint, target, on);
-        self.save();
-        true
-    }
-
     /// Whether `window` shows its activity word and progress bar: Show activity in tabs is
     /// on and the tab isn't muted.
     pub fn tab_activity_shown(&self, host: usize, window: &str) -> bool {
@@ -605,22 +500,6 @@ impl Workspace {
         entries
     }
 
-    pub(super) fn background_action(&self, target: &TabTarget) -> Entry {
-        let model = &self.hosts[target.host].model;
-        let (label, action) = if in_background(model, &target.session) {
-            ("Move back", TabAction::MoveBack)
-        } else {
-            ("Move to Background", TabAction::ToBackground)
-        };
-        let mut entry = Entry::new(label, "", "", Intent::Window(target.clone(), action));
-        entry.enabled = model.connected
-            && model
-                .protocol
-                .api_revision_at_least(TRANSFER_WINDOW_MIN_API_REVISION)
-            && (action != TabAction::MoveBack || self.return_session(target.host).is_some());
-        entry
-    }
-
     /// The tab actions Commands lists for the tab on screen, beside Rename tab and Close tab:
     /// mute, its link, the two moves and Close other tabs.
     pub fn tab_commands(&self) -> Option<[Entry; 5]> {
@@ -698,75 +577,6 @@ impl Workspace {
         if let Some(first) = self.entries().iter().position(|e| e.enabled) {
             self.panel.as_mut().unwrap().selected = first;
         }
-    }
-
-    /// Where Move back takes a tab of the background session: the session last selected on its
-    /// host, else its first session that isn't a background one.
-    pub fn return_session(&self, host: usize) -> Option<&str> {
-        let model = &self.hosts[host].model;
-        let usable = |id: &str| {
-            model
-                .sessions
-                .iter()
-                .any(|s| s.session_id == id && s.label != BACKGROUND)
-        };
-        self.last_sessions
-            .get(&self.settings.hosts[host].endpoint)
-            .map(String::as_str)
-            .filter(|id| usable(id))
-            .or_else(|| {
-                model
-                    .sessions
-                    .iter()
-                    .find(|s| s.label != BACKGROUND)
-                    .map(|s| s.session_id.as_str())
-            })
-    }
-
-    /// Move to Background and Move back send the transfer a drop onto another session sends.
-    /// The host's worker picks the background session, or makes one for the tab.
-    /// A terminal on screen that moves leaves the screen to the row after it, as its close
-    /// would, before its host moves it: in By state its old place is gone, and the
-    /// destination's layout can arrive after the source's.
-    fn background_transfer(&mut self, target: &TabTarget, action: TabAction, tx: &mut Tx) {
-        let epoch = self.hosts[target.host].model.connection_epoch;
-        let command = if action == TabAction::MoveBack {
-            let Some(to) = self.return_session(target.host) else {
-                return;
-            };
-            HostCommand::LayoutDrop {
-                epoch,
-                operation: LayoutDrop::TransferWindow(session::TransferWindow::new(
-                    &target.session,
-                    &target.window,
-                    to,
-                )),
-            }
-        } else {
-            HostCommand::TransferToLabelledSession {
-                epoch,
-                session: target.session.clone(),
-                window: target.window.clone(),
-                label: BACKGROUND.into(),
-            }
-        };
-        self.moving_tabs.insert(
-            (self.hosts[target.host].id, target.window.clone()),
-            target.session.clone(),
-        );
-        let row = super::terminal_list::Row {
-            host: self.hosts[target.host].id,
-            session: target.session.clone(),
-            window: target.window.clone(),
-        };
-        // Only the terminal on screen hands the screen on; another workspace slot's stays.
-        if self.row_on_screen().as_ref() == Some(&row)
-            && let Some(next) = self.row_after(&row)
-            && let Some(index) = self.host_index(next.host)
-        {
-            self.select_window(index, next.session, next.window, tx);
-        }
-        self.send(target.host, command);
     }
 
     /// Every tab request names its own host and session, never the ones on screen.

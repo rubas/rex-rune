@@ -2,7 +2,7 @@
 //! Rendering lives in the sibling view modules; nothing here builds elements.
 use super::{
     activity::TabStates,
-    appearance::{ChromeState, ThemeWatch},
+    appearance::ChromeState,
     notify::{Note, Notifier},
     panel::*,
     term::{Term, TermColors},
@@ -17,10 +17,7 @@ use rex_rune::{
         session_close::{self, Blocks},
     },
     layout::{Divider, shell_layout},
-    platform::{
-        dirs::themes_dir_for,
-        local::{default_socket_endpoint, env_endpoint},
-    },
+    platform::local::{default_socket_endpoint, env_endpoint},
     settings::{
         Host, HostFilter, NoticePosition, Settings, TabPosition, TerminalThemeChoice,
         endpoint_label,
@@ -40,38 +37,21 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
+
+mod host_updates;
+mod input_target;
+mod list_rows;
+mod sidebar_mode;
+use super::appearance::ThemeWatch;
+pub(super) use host_updates::HostUpdates;
+use rex_rune::platform::dirs::themes_dir_for;
 
 /// A host's identity for this run. Indices shift when a host is removed; ids never repeat,
 /// so a late wake or a stored terminal can't land on another host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HostId(pub u64);
-
-/// One enqueued UI update per host. Like the worker's one-slot wake channel,
-/// this carries no data: sync reads the current snapshot and drains queued events.
-#[derive(Default)]
-pub(super) struct HostUpdates(Arc<AtomicBool>);
-
-impl HostUpdates {
-    pub(super) fn schedule(
-        &self,
-        id: HostId,
-    ) -> Option<impl FnOnce(&mut Workspace, &mut Tx) + Send + 'static> {
-        if self.0.swap(true, Ordering::AcqRel) {
-            return None;
-        }
-        let queued = self.0.clone();
-        Some(move |s: &mut Workspace, tx: &mut Tx| {
-            // A change after the snapshot must be able to schedule its own sync.
-            queued.store(false, Ordering::Release);
-            s.sync_host(id, tx);
-        })
-    }
-}
 
 pub struct HostState {
     pub id: HostId,
@@ -2417,12 +2397,6 @@ impl Workspace {
         &self.hosts[self.active].model
     }
 
-    /// Whether typing waits for the server to focus the split an Activity row named. A
-    /// terminal shown above the tabs takes its own typing meanwhile.
-    pub(super) fn awaiting_pane(&self) -> bool {
-        (self.panel.is_some() || self.overlay.is_none()) && self.navigation.awaiting_pane()
-    }
-
     pub(super) fn input_waits_for_pane(&mut self) -> bool {
         if self.awaiting_pane() {
             self.inform("Waiting for pane focus. Input was not sent.");
@@ -2445,14 +2419,6 @@ impl Workspace {
     /// display surfaces (`focused_block`) keep the current layout stable.
     pub(super) fn input_block(&self) -> Option<String> {
         self.input_key().map(|(_, block)| block)
-    }
-
-    /// [`Self::input_block`] with its host, which differs from the one on screen for a
-    /// terminal shown above the tabs.
-    pub(super) fn input_key(&self) -> Option<(HostId, String)> {
-        (!self.awaiting_pane())
-            .then(|| self.focused_key())
-            .flatten()
     }
 
     pub(super) fn input_terminal_mut(&mut self) -> Option<&mut Term> {
@@ -2770,11 +2736,6 @@ impl Workspace {
         self.sidebar_tabs() && self.settings.tab_position() == TabPosition::ByState
     }
 
-    /// The list by state itself is on screen, with its numbers, pins and snoozed tabs.
-    pub fn lists_by_state(&self) -> bool {
-        self.by_state() && !self.settings.interface.sidebar_activity
-    }
-
     pub fn activity_sidebar(&self) -> bool {
         self.by_state() && self.settings.interface.sidebar_activity
     }
@@ -2892,43 +2853,6 @@ impl Workspace {
         self.sidebar.toggle();
         self.layout_sidebar();
         self.save();
-    }
-
-    /// Whether the docked Focus Rail is currently visible.
-    pub fn focus_rail_active(&self) -> bool {
-        self.sidebar.is_open()
-            && !self.by_state()
-            && self.settings.interface.sidebar_mode
-                == rex_rune::settings::interface::SidebarMode::Focus
-    }
-
-    /// Switch the docked sidebar between Focus and Minimal modes and persist.
-    pub fn set_sidebar_mode(&mut self, mode: rex_rune::settings::interface::SidebarMode) {
-        self.clear_focus_history_walk();
-        self.cancel_rearrange();
-        self.settings.interface.sidebar_mode = mode;
-        if mode == rex_rune::settings::interface::SidebarMode::Focus {
-            self.sidebar.set_open(true);
-            if self.by_state() {
-                self.settings
-                    .set_tab_position(rex_rune::settings::TabPosition::Sidebar);
-            }
-        }
-        self.save();
-    }
-
-    /// Flip between Focus and Minimal sidebar modes and ensure the sidebar is open.
-    pub fn toggle_sidebar_mode(&mut self) {
-        let next = if self.by_state()
-            || self.settings.interface.sidebar_mode
-                == rex_rune::settings::interface::SidebarMode::Minimal
-        {
-            rex_rune::settings::interface::SidebarMode::Focus
-        } else {
-            rex_rune::settings::interface::SidebarMode::Minimal
-        };
-        self.sidebar.set_open(true);
-        self.set_sidebar_mode(next);
     }
 
     pub fn toggle_sidebar_activity(&mut self, tx: &mut Tx) {
@@ -4282,14 +4206,6 @@ impl Workspace {
         );
     }
 
-    pub(super) fn select_row_id(&mut self, index: usize, id: Option<&str>) {
-        if let Some(panel) = self.panel.as_mut() {
-            panel.reveal |= index != panel.selected;
-            panel.row = id.map(|id| (index, id.to_owned()));
-            panel.selected = index;
-        }
-    }
-
     /// Follow an identified row as the list changes. If it disappears,
     /// Enter does nothing until another row is selected.
     pub fn restore_row_selection(&mut self) {
@@ -4341,32 +4257,6 @@ impl Workspace {
         }
         self.read_terminal_texts();
         self.choose_initial_row(false);
-    }
-
-    /// Resolve the index and stable identity from one list. A host wake between
-    /// choosing a row and pressing Enter must never change the destination.
-    fn choose_initial_row(&mut self, opening: bool) {
-        let Some(panel) = &self.panel else { return };
-        let entries = self.entries();
-        let preferred = match panel.kind {
-            PanelKind::Terminals => self.terminal_choice(&entries),
-            PanelKind::Picker(true) if opening => entries.iter().position(|e| e.current),
-            _ => None,
-        };
-        let index = preferred
-            .or_else(|| entries.iter().position(|e| e.enabled))
-            .unwrap_or(0);
-        let inspector = self.session_inspector_open();
-        let panel = self.panel.as_mut().unwrap();
-        panel.reveal |= !opening
-            || (inspector && panel.selected != index)
-            || matches!(panel.kind, PanelKind::Terminals | PanelKind::Picker(true));
-        panel.selected = index;
-        panel.row = entries
-            .get(index)
-            .and_then(|e| e.id.as_deref())
-            .map(|id| (index, id.to_owned()));
-        panel.error = None;
     }
 
     /// The index in `entries` of the open list's highlighted row. A row with an identity is

@@ -16,6 +16,11 @@ use rex_rune::{
 };
 use rune::{Ime, Key, KeyEvent, PhysicalKeyCode as Code, Tx};
 
+mod overlay_keys;
+mod switching;
+use overlay_keys::*;
+use switching::*;
+
 const COPY_BLOCK_CHORD: Chord = Chord {
     modifiers: Modifiers {
         ctrl: true,
@@ -654,23 +659,6 @@ fn lock_key_reaches_terminal(s: &Workspace, tx: &Tx) -> bool {
         && tx.focused().is_none_or(|key| key == TERMINAL_FOCUS)
 }
 
-/// A local jump can leave either the old tab or the destination host's last
-/// tab focused until the worker confirms the visit. Never send to either or
-/// replay input into an unseen pane. A server action cannot silence typing.
-fn awaiting_terminal(s: &Workspace) -> bool {
-    s.panel.is_none()
-        && s.overlay.is_none()
-        && (s.navigation.pending.as_ref().is_some_and(|p| !p.remote) || s.pending_find.is_some())
-}
-
-fn switching(s: &mut Workspace) -> bool {
-    let waiting = awaiting_terminal(s);
-    if waiting {
-        s.inform("Still switching tabs. Please type that again.");
-    }
-    waiting
-}
-
 /// What a key's press sent to a terminal, kept until its release.
 pub struct Forwarded {
     /// Option composed the press.
@@ -1079,75 +1067,4 @@ pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
         Ime::Enabled | Ime::Select(_) => {}
     }
     true
-}
-
-fn overlay_matches_char(ev: &KeyEvent, tx: &Tx, wanted: char) -> bool {
-    match &ev.key {
-        Key::Command(c) => c.eq_ignore_ascii_case(&wanted),
-        Key::Text(t) => {
-            t.chars().count() == 1
-                && t.chars()
-                    .next()
-                    .is_some_and(|c| c.eq_ignore_ascii_case(&wanted))
-        }
-        _ => tx
-            .key_base()
-            .is_some_and(|c| c.eq_ignore_ascii_case(&wanted)),
-    }
-}
-
-fn overlay_key(
-    s: &mut Workspace,
-    ev: &KeyEvent,
-    tx: &mut Tx,
-    window_key: Option<super::platform::keys::WindowMenuKey>,
-) -> bool {
-    use super::platform::keys::{WindowMenuKey, modifiers_on};
-    let command = rex_rune::keymap::command_key();
-    let mods = modifiers_on(ev.mods, command);
-    let input = Input::from_tx(ev, tx);
-    let identity = input.identity();
-    if !input.repeat {
-        s.bindings.consumed.remove(&identity);
-    }
-    if input.repeat && s.bindings.consumed.get(&identity) == Some(&true) {
-        return true;
-    }
-    let shift_esc = ev.key == Key::Escape
-        && mods
-            == Modifiers {
-                shift: true,
-                ..Default::default()
-            };
-    let close_chord = window_key == Some(WindowMenuKey::Close)
-        || (!command
-            && mods
-                == Modifiers {
-                    ctrl: true,
-                    shift: true,
-                    ..Default::default()
-                }
-            && overlay_matches_char(ev, tx, 'w'));
-    if shift_esc || close_chord {
-        s.bindings.consumed.insert(identity, true);
-        s.close_overlay(tx);
-        return true;
-    }
-    let promote_mods = if command {
-        Modifiers {
-            logo: true,
-            ..Default::default()
-        }
-    } else {
-        Modifiers {
-            ctrl: true,
-            ..Default::default()
-        }
-    };
-    if ev.key == Key::Enter && mods == promote_mods {
-        s.bindings.consumed.insert(identity, true);
-        s.promote_overlay(tx);
-        return true;
-    }
-    dispatch(s, ev, tx, DispatchScope::OverlayOnly)
 }

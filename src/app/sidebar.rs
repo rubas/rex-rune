@@ -11,20 +11,19 @@ use super::{
     panes::divider_handle,
     tab_icons,
     tabs::{TabAction, muted_mark, number_digits, tab_number, target_ring},
-    terminal_list::Group,
-    terminals::Section,
     theme::*,
     widgets::{SESSION_TILE, chrome_button, chrome_button_in, glyph, program_tile},
     workspace::Workspace,
 };
 use rex_rune::{
     connection::{HostCommand, perform::sanitize_text},
-    settings::{HostFilter, interface::SidebarMode},
+    settings::HostFilter,
 };
-use rune::{
-    Cursor, Cx, Edge, El, GrowthSpec, PointerButton, ScrollPos, ScrollSpec, Transition, Tx, col,
-    el, row, text,
-};
+use rune::{Cursor, Cx, Edge, El, PointerButton, ScrollSpec, Transition, Tx, col, el, row, text};
+
+mod by_state;
+use by_state::by_state;
+use rex_rune::settings::interface::SidebarMode;
 
 const HOST_ROW: f32 = 28.;
 const SESSION_ROW: f32 = 32.;
@@ -1215,229 +1214,6 @@ fn frame(s: &Workspace, panel: El) -> El {
             .w(1.)
             .fill(border_subtle())
             .inert(),
-    )
-}
-
-/// Rebuild only when the selected row crosses an edge of the visible strip.
-/// Center inside that strip so neither sticky section can cover the target.
-fn return_to_task(cx: &Cx<Workspace>, key: &str, name: &str, top: f32, bottom: f32) -> Option<El> {
-    let origin = cx.layout_with("sidebar-list", |r| r[1])?;
-    let above = cx.window_layout_with(key, move |r| {
-        let center = r[1] + r[3] / 2. - origin;
-        if center < top {
-            Some(true)
-        } else if center > bottom {
-            Some(false)
-        } else {
-            None
-        }
-    })??;
-    let center = cx.layout_with(key, |r| r[1] + r[3] / 2.)? - origin;
-    let offset = (center - (top + bottom) / 2.).max(0.);
-    let l = list_inks();
-    let label = format!("Back to {name}");
-    let button = row()
-        .key("return-to-task")
-        .h(30.)
-        .radius(8.)
-        .pl(4.5)
-        .pr(8.)
-        .gap(6.)
-        .center_y()
-        .role("button")
-        .label(label.clone())
-        .help(label.clone())
-        .fill(rgb(l.rail))
-        .border(1., rgb(l.guide))
-        .hover_group_pointer()
-        .cursor(Cursor::Pointer)
-        .preserve_focus_on_press(true)
-        .wheel_scrolls("sidebar-list")
-        .on_press(move |_: &mut Workspace, tx: &mut Tx| tx.scroll_to_y("sidebar-list", offset))
-        .child(
-            glyph(if above { &STEP_UP } else { &STEP_DOWN }, 16., rgb(l.sec))
-                .group_color(rgb(l.ink)),
-        )
-        .child(
-            text(label)
-                .font(medium(12.))
-                .color(rgb(l.ink))
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        );
-    Some(
-        col()
-            .pin(
-                Some(0.),
-                Some(if above { top } else { bottom - 42. }),
-                Some(0.),
-                None,
-            )
-            .h(42.)
-            // The fixed header already leaves a gap below its last row.
-            .pt(if above && top > 0. { 0. } else { 6. })
-            .px(super::terminal_list::INSET)
-            .fill(rgb(l.rail))
-            .wheel_scrolls("sidebar-list")
-            .preserve_focus_on_press(true)
-            .on_press(|_: &mut Workspace| {})
-            .child(button),
-    )
-}
-
-/// Leave Snoozed at the foot. On overflow keep the two ends in sight
-/// only while there is still space to scroll through the other sections.
-fn by_state(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    use super::terminal_list::{ROW, SECTION_GAP, key, list};
-    const FADE: f32 = 16.;
-    const SOLID: f32 = 4.;
-    const CLEAR: f32 = 10.;
-    const FOLD: rune::Spring = rune::Spring::new(0.18, 0.);
-    let sections = list(s, std::time::Instant::now(), cx);
-    let l = list_inks();
-    let width = width(s);
-    let room = cx
-        .layout_size("sidebar-body")
-        .map_or(0., |[_, height]| height);
-    let height = sections.iter().map(|d| d.height).sum::<f32>()
-        + SECTION_GAP * sections.len().saturating_sub(1) as f32;
-    let extra = (room - height).max(0.);
-    let overflow = room > 0. && height > room + 0.5;
-    let pinned = |section, available: f32| {
-        sections
-            .iter()
-            .find(|d| d.section == section)
-            .map(|d| d.height + SECTION_GAP)
-            .filter(|h| overflow && available - h >= 2. * ROW + FADE)
-            .unwrap_or_default()
-    };
-    let top = if sections.first().is_some_and(|d| d.section == Group::Pinned) {
-        Group::Pinned
-    } else {
-        Group::Activity(Section::NeedsYou)
-    };
-    let above = pinned(top, room);
-    let below = pinned(Group::Activity(Section::Snoozed), room - above);
-    let mut content = col()
-        .key("sidebar-content")
-        .growth(GrowthSpec::default())
-        .instant_entrances();
-    let mut back = None;
-    for (i, d) in sections.into_iter().enumerate() {
-        let head = above > 0. && d.section == top;
-        let foot = below > 0. && d.section == Group::Activity(Section::Snoozed);
-        if overflow
-            && !head
-            && !foot
-            && let Some((key, name)) = &d.current
-        {
-            back = return_to_task(cx, key, name, above, room - below - FADE);
-        }
-        let mut slot = col()
-            .key(format!("terminal-slot:{}", key(d.section)))
-            .fold_glide(FOLD)
-            .fold_feather(0.);
-        if head || foot {
-            slot = slot
-                .preserve_focus_on_press(true)
-                .on_press(|_: &mut Workspace| {})
-                .child(
-                    el().key("cover")
-                        .transition(super::theme::no_presence())
-                        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                        .fill(rgb(l.rail))
-                        .inert(),
-                );
-        }
-        if head {
-            slot = slot.sticky_top(0.).pb(SECTION_GAP).child(
-                el().key("sidebar-fade-top")
-                    .pin(Some(0.), None, Some(0.), Some(-FADE))
-                    .h(FADE)
-                    .gradient(rgb(l.rail), rgb(l.rail).alpha(0.))
-                    .stuck_reveal(FADE)
-                    .inert(),
-            );
-        } else if foot {
-            slot = slot.sticky_bottom(0.).pt(SECTION_GAP).mt(FADE);
-        } else {
-            let mut gap = if i == 0 || (i == 1 && above > 0.) {
-                0.
-            } else {
-                SECTION_GAP
-            };
-            if d.section == Group::Activity(Section::Snoozed) {
-                gap += extra;
-            }
-            slot = slot.pt(gap);
-        }
-        content = content.child(slot.child(d.el));
-    }
-    if overflow && below == 0. {
-        content = content.pb(FADE);
-    }
-    let mut list = col()
-        .key("sidebar-list")
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(content);
-    let mut body = col().key("sidebar-body").grow(1.).min_h(0.);
-    // Fade out the scrolling rows above the foot.
-    if overflow && room > 2. * CLEAR {
-        let fade = col()
-            .pin(Some(0.), Some(room - below - FADE), Some(0.), None)
-            .h(FADE)
-            .child(
-                el().key("sidebar-fade")
-                    .h(FADE - SOLID)
-                    .gradient(rgb(l.rail).alpha(0.), rgb(l.rail))
-                    .inert(),
-            )
-            // Where nothing of a row shows, a press is the fade's own, as between the rows of
-            // a part that stays put.
-            .child(
-                el().key("sidebar-fade-floor")
-                    .h(SOLID)
-                    .fill(rgb(l.rail))
-                    .preserve_focus_on_press(true)
-                    .on_press(|_: &mut Workspace| {})
-                    .wheel_scrolls("sidebar-list")
-                    .a11y_hidden(),
-            );
-        let thumb = s.sidebar_fx.thumb.clone();
-        let x = width - 3.;
-        let shown = room - above - below;
-        let track = shown - 2. * CLEAR;
-        list = list.on_scroll_offset(move |p: ScrollPos| {
-            let content = shown + p.max[1];
-            let h = (track * shown / content.max(1.)).round().min(track);
-            let y = track * p.offset[1] / content.max(1.);
-            thumb.set([x, above + CLEAR + y, 2., h]);
-        });
-        body = body.child(list).child(fade).child(
-            el().absolute(0., 0.)
-                .size(2., 16.)
-                .radius(1.)
-                .fill(rgb(l.thumb))
-                .live_rect(&s.sidebar_fx.thumb)
-                .inert(),
-        );
-    } else {
-        body = body.child(list);
-    }
-    if let Some(back) = back {
-        body = body.child(back);
-    }
-    frame(
-        s,
-        panel()
-            .py(10.)
-            .child(body)
-            .child(super::projects::server_buttons(s)),
     )
 }
 

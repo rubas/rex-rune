@@ -46,8 +46,6 @@ mod first_run_tests;
 mod floating_tests;
 #[path = "focus_history_tests.rs"]
 mod focus_history_tests;
-#[path = "focus_rail_tests.rs"]
-mod focus_rail_tests;
 #[path = "font_settings_tests.rs"]
 mod font_settings_tests;
 #[path = "font_weight_tests.rs"]
@@ -80,8 +78,6 @@ mod notification_tests;
 mod notify_coord_tests;
 #[path = "opacity_tests.rs"]
 mod opacity_tests;
-#[path = "overlay_tests.rs"]
-mod overlay_tests;
 #[path = "pane_ergonomics_tests.rs"]
 mod pane_ergonomics_tests;
 #[path = "pane_focus_tests.rs"]
@@ -146,7 +142,7 @@ mod tab_tests;
 mod term_image_tests;
 #[path = "terminal_settings_tests.rs"]
 mod terminal_settings_tests;
-#[path = "terminals_tests.rs"]
+#[path = "by_state/terminals_tests.rs"]
 mod terminals_tests;
 #[path = "title_row_tests.rs"]
 mod title_row_tests;
@@ -187,6 +183,14 @@ use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime};
 mod appearance_tests;
 #[path = "drag_tests.rs"]
 mod drag_tests;
+
+// Ours.
+#[path = "focus_rail_tests.rs"]
+mod focus_rail_tests;
+#[path = "overlay_tests.rs"]
+mod overlay_tests;
+#[path = "voice_note_tests.rs"]
+mod voice_note_tests;
 
 fn workspace() -> Workspace {
     workspace_hosts(1)
@@ -6710,6 +6714,3 @@ fn chrome_palette_gallery_draw() {
         }
     }
 }
-
-#[path = "voice_note_tests.rs"]
-mod voice_note_tests;

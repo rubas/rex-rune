@@ -1,11 +1,11 @@
 //! Every terminal of every session, opened or not, with its name, folder, program, state and
 //! how long it has been in that state.
 use super::*;
-#[path = "project_tests.rs"]
+#[path = "../project_tests.rs"]
 mod project_tests;
-#[path = "server_usage_tests.rs"]
+#[path = "../server_usage_tests.rs"]
 mod server_usage_tests;
-#[path = "snooze_tests.rs"]
+#[path = "../snooze_tests.rs"]
 mod snooze_tests;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
@@ -4576,5 +4576,5 @@ fn highlighted_terminals_draw() {
     }
 }
 
-#[path = "project_context_tests.rs"]
+#[path = "../project_context_tests.rs"]
 mod project_context_tests;

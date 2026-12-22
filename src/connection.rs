@@ -34,15 +34,12 @@ pub mod pairing;
 pub mod ports;
 mod prefetch;
 mod program_resume;
-pub mod projects;
 pub mod quiet_close;
 mod report_seq;
 pub mod server_info;
-pub mod server_usage;
 pub mod session_close;
 mod status_sweep;
 pub mod tailscale;
-pub mod texts;
 mod title_wake;
 pub mod titles;
 mod view_fetch;
@@ -55,6 +52,15 @@ pub use focus_history::{
     FocusHistoryScope,
 };
 pub use view_fetch::ViewFetchOutcome;
+
+mod ended_session;
+mod headless;
+mod overlay_window;
+pub mod projects;
+pub mod server_usage;
+pub mod texts;
+use ended_session::*;
+use overlay_window::*;
 
 /// The label new tabs get. A tab that still has it shows its program's terminal title.
 pub const DEFAULT_TAB_LABEL: &str = "Shell";
@@ -2356,30 +2362,6 @@ impl HostConnection {
         )
     }
 
-    /// Headless clients can't answer remote UI requests. Never offer them as prompt targets.
-    pub fn spawn_headless(endpoint: String, label: String) -> Self {
-        Self::spawn_internal(
-            endpoint,
-            Startup {
-                kind: rexrs::ClientKind::Other,
-                label,
-                preferred: None,
-                create: None,
-                block: None,
-                theme: None,
-                ssh_auth_sock: None,
-                prompts_enabled: false,
-                max_api_revision: transport::API_REVISION,
-                dial: transport::DialContext::direct(),
-                #[cfg(test)]
-                ssh_program: None,
-                #[cfg(test)]
-                tunnel_dir: None,
-            },
-            false,
-        )
-    }
-
     fn spawn_internal(endpoint: String, startup: Startup, visible: bool) -> Self {
         let model = Arc::new(Mutex::new(HostModel {
             visible,
@@ -2694,34 +2676,6 @@ async fn refresh_for_event(
         refresh(control, shared, state, sweep, id).await
     }
 }
-
-fn session_not_found(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<rexrs::Error>(),
-        Some(rexrs::Error::Api(rexrs::ApiError::SessionNotFound { .. }))
-    )
-}
-
-/// A layout change or block close can reach us before session_destroyed.
-/// Return false if Rex confirms the session is already gone.
-async fn refresh_or_remove_session(
-    control: &mut Client,
-    shared: &Shared,
-    workers: &mut HashMap<String, PaneWorker>,
-    state: &mut ControlState,
-    sweep: &mut status_sweep::Reader,
-    id: &str,
-) -> Result<bool> {
-    match refresh_for_event(control, shared, state, sweep, id).await {
-        Ok(()) => Ok(true),
-        Err(error) if session_not_found(&error) => {
-            remove_session(shared, workers, state, sweep, id);
-            Ok(false)
-        }
-        Err(error) => Err(error),
-    }
-}
-
 async fn list(
     control: &mut Client,
     shared: &Shared,
@@ -3048,39 +3002,6 @@ fn mirror_visible_foreground(m: &mut HostModel, state: &ControlState) {
         m.background_views.remove(&target.session);
         m.foreground_window.clone_from(&target.window);
     }
-}
-
-/// The next session a visible host shows but has not attached: a slot's, or after a
-/// reconnect while split, the one view's selection restored from before the split (the
-/// bootstrap attached no selection then). Hidden hosts attach nothing eagerly.
-fn retain_slot_attach_failed(shared: &Shared, state: &mut ControlState) {
-    let m = shared.model.lock().expect("host model");
-    state.slot_attach_failed.retain(|id| {
-        m.visible_windows.iter().any(|w| &w.session == id)
-            || m.overlay_window.as_ref().is_some_and(|w| &w.session == id)
-    });
-}
-
-fn apply_overlay_window(
-    target: Option<VisibleWindow>,
-    endpoint: &str,
-    shared: &Shared,
-    sender: &flume::Sender<HostCommand>,
-    workers: &mut HashMap<String, PaneWorker>,
-    state: &mut ControlState,
-) {
-    let had_overlay = shared
-        .model
-        .lock()
-        .expect("host model")
-        .overlay_window
-        .is_some();
-    shared.update(|m| {
-        m.overlay_window = target;
-    });
-    retain_slot_attach_failed(shared, state);
-    state.prune(&shared.model.lock().expect("host model"));
-    reconcile(endpoint, shared, sender, workers, state, had_overlay);
 }
 
 fn next_slot_attach(m: &HostModel, state: &ControlState) -> Option<String> {
