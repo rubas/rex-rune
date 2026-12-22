@@ -153,7 +153,7 @@ async fn serving(
             }
         }
     });
-    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+    let host = HostConnection::spawn(endpoint, None, None, None, true, None);
     connected(&host).await;
     (host, asked, events)
 }
@@ -172,6 +172,11 @@ fn offered(title: &str, more: Value) -> Value {
     let shell = json!([{"name":"shell","flavor":"com.superlogical.terminal.shell",
         "title":"Shell","description":"","ui":["terminal"]}]);
     json!({"creators":[creator(activity::TERMINAL, shell), creator(NOTES, json!([flavor]))]})
+}
+
+fn kinds_changed() -> Value {
+    json!({"type":"event","seq":3,"payload":{"type":"block_creators_changed",
+        "payload":{"generation":2}}})
 }
 
 #[tokio::test]
@@ -195,9 +200,7 @@ async fn the_kinds_of_block_are_read_once_and_again_when_they_change() {
         };
         assert_eq!(kind(&m), Some(notes));
     }
-    let changed = json!({"type":"event","seq":3,"payload":{"type":"block_creators_changed",
-        "payload":{"generation":2}}});
-    events.send(changed).unwrap();
+    events.send(kinds_changed()).unwrap();
     until(&host, |m| kind(m).is_some_and(|k| k.title == "Lists")).await;
     let asks = kind(&host.model.lock().unwrap()).unwrap();
     assert!(!asks.opens, "it can't be opened without an option");
@@ -209,20 +212,74 @@ async fn an_older_server_is_not_asked_for_kinds_and_its_other_blocks_are_left_al
         json!({"block_id":"shell","creator_name":activity::TERMINAL}),
         json!({"block_id":"files","creator_name":FILES}),
     ];
-    let (host, asked, _events) = serving(41, blocks, |_, _| None).await;
+    let (host, asked, events) = serving(41, blocks, |_, _| None).await;
     until(&host, |m| {
         m.status_read.contains("shell") && !m.names_reading
     })
     .await;
+    // What a newer server offered at this endpoint before.
+    let kinds = vec![Kind {
+        flavor: "demo.notes.list".into(),
+        title: "Notes".into(),
+        description: String::new(),
+        opens: true,
+    }];
+    host.model.lock().unwrap().kinds = kinds;
+    events.send(kinds_changed()).unwrap();
+    until(&host, |m| m.kinds.is_empty()).await;
     let asked = asked.lock().unwrap();
     assert!(asked.iter().all(|(m, _)| m != "block_creator.list"));
     let of_files = asked.iter().filter(|(_, p)| p["block_id"] == "files");
     assert_eq!(of_files.count(), 0);
-    let m = host.model.lock().unwrap();
-    assert!(m.kinds.is_empty() && !m.terminals.contains_key("files"));
+    assert!(!host.model.lock().unwrap().terminals.contains_key("files"));
 }
 
-#[cfg(unix)]
+/// The tab of [`serving`] after a change.
+fn relaid(blocks: Vec<Value>) -> Value {
+    json!({"client_id":"client:test","view":{"session_id":SESSION,"revision":2,
+        "windows":[{"window_id":"tab","layers":[{"kind":"tiled","blocks":blocks}]}]}})
+}
+
+fn view_changed() -> Value {
+    event(
+        3,
+        json!({"type":"session_view_changed","payload":{"revision":2}}),
+    )
+}
+
+#[tokio::test]
+async fn a_plugin_that_is_back_is_asked_for_its_title_again() {
+    let notes = || block("notes", NOTES, json!(["terminal"]));
+    let mut down = notes();
+    down["availability"] = json!({"state":"unavailable","reason":"plugin_failed"});
+    let answers = move |method: &str, before: usize| match method {
+        "demo.notes.title" => Some([json!({}), json!({"title":"Groceries"})][before].clone()),
+        "session.attach" => Some(relaid(vec![notes()])),
+        _ => None,
+    };
+    let (host, asked, events) = serving(57, vec![down], answers).await;
+    let titles = || {
+        let asked = asked.lock().unwrap();
+        asked.iter().filter(|a| a.0 == "demo.notes.title").count()
+    };
+    until(&host, |_| titles() == 1).await;
+    events.send(view_changed()).unwrap();
+    until(&host, |m| m.title("notes") == Some("Groceries")).await;
+}
+
+#[tokio::test]
+async fn a_block_that_stops_drawing_a_terminal_loses_its_stream() {
+    let notes = |ui| block("notes", NOTES, ui);
+    let answers = move |method: &str, _: usize| {
+        (method == "session.attach").then(|| relaid(vec![notes(json!(["canvas"]))]))
+    };
+    let blocks = vec![notes(json!(["terminal"]))];
+    let (host, _, events) = serving(57, blocks, answers).await;
+    until(&host, |m| m.terminals.contains_key("notes")).await;
+    events.send(view_changed()).unwrap();
+    until(&host, |m| m.terminals.is_empty()).await;
+}
+
 #[tokio::test]
 async fn a_pane_opened_from_a_file_browser_starts_in_the_folder_it_shows() {
     let blocks = vec![block("files", FILES, json!(["terminal"]))];

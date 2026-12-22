@@ -2485,6 +2485,10 @@ fn replace_view(
             let current: HashSet<_> = blocks::drawn(&view).collect();
             let gone: Vec<_> = previous.difference(&current).cloned().collect();
             added = current.difference(&previous).cloned().collect();
+            for block in blocks::recovered(old, &view) {
+                state.forget_names(block);
+                state.themed.remove(block);
+            }
             for block in gone {
                 // A window transferred to another session takes its blocks along: they
                 // left this view but are not closed, so keep what is known about them.
@@ -2724,7 +2728,7 @@ fn reconcile(
                         .iter()
                         .flat_map(|w| &w.layers)
                         .flat_map(|l| &l.blocks)
-                        .any(|b| b.block_id.as_ref() == Some(id))
+                        .any(|b| b.block_id.as_ref() == Some(id) && blocks::draws_terminal(b))
                 })
         })
         .map(|(id, _)| id.clone())
@@ -2989,11 +2993,8 @@ fn next_slot_attach(m: &HostModel, state: &ControlState) -> Option<String> {
 }
 
 fn view_blocks(view: &session::ViewResponse) -> impl Iterator<Item = String> + '_ {
-    view.windows
-        .iter()
-        .flat_map(|w| &w.layers)
-        .flat_map(|l| &l.blocks)
-        .filter(|b| b.creator_name.as_deref() == Some(activity::TERMINAL))
+    blocks::all(view)
+        .filter(|b| blocks::is_terminal(b))
         .filter_map(|b| b.block_id.clone())
 }
 
@@ -3144,7 +3145,7 @@ async fn handle_event(
         return Ok(());
     }
     if event.name == blocks::kinds::CHANGED {
-        return Ok(state.kinds_read.start(control).await?);
+        return Ok(state.kinds_read.start(control, shared).await?);
     }
     if event.name == "hosts_changed" {
         let reread = hosts::changed(
@@ -3820,7 +3821,7 @@ async fn run_host(
             let stale = shared.model.lock().expect("host model").server_info.tailscale_stale;
             server_reads.start(&mut control, stale).await?;
             hosts_reads.start(&mut control).await?;
-            state.kinds_read.start(&mut control).await?;
+            state.kinds_read.start(&mut control, shared).await?;
             // The last connection's listing can no longer be answered.
             directory_reads.abandon(shared, directory::Failure::Disconnected);
             retry = 0;

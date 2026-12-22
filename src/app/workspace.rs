@@ -3847,6 +3847,11 @@ impl Workspace {
                 let key = (self.hosts[target.host].id, target.block);
                 self.terminal_command(&key, Command::Reconnect);
             }
+            PaneAction::Download | PaneAction::InsertPath | PaneAction::GoToDirectory
+                if !self.pane_verb_available(&target, action) =>
+            {
+                self.inform("This works only in a terminal pane.");
+            }
             PaneAction::Download => self.download_dialog(target),
             PaneAction::InsertPath => self.insert_path_dialog(target),
             PaneAction::GoToDirectory => self.go_to_directory_dialog(target),

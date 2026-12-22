@@ -118,7 +118,26 @@ fn a_pane_we_cannot_draw_says_why() {
 }
 
 #[test]
-fn files_are_uploaded_only_into_a_terminal() {
+fn a_preview_of_a_pane_we_cannot_draw_says_why_too() {
+    let (mut ws, _rx) = fixture();
+    put(&mut ws, 1, &[FILES]);
+    let model = &mut ws.hosts[0].model;
+    model.views.get_mut("s").unwrap().windows[1].layers[0].blocks[0].ui = vec!["canvas".into()];
+    let target = crate::app::overlay::Target {
+        host: ws.hosts[0].id,
+        session: "s".into(),
+        window: window_id("s", 1),
+    };
+    ws.open_quick_preview(target, &mut rune::Tx::default());
+    let mut rt = runtime_at(ws, (1200., 800.));
+    settle(&mut rt);
+    let shown: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    let why = "We can't show this pane here";
+    assert!(shown.iter().any(|text| text == why), "{shown:?}");
+}
+
+#[test]
+fn files_go_only_through_a_terminal() {
     let uploads = |made: (&str, &str)| {
         let (mut ws, rx) = fixture();
         put(&mut ws, 0, &[made]);
@@ -132,6 +151,23 @@ fn files_are_uploaded_only_into_a_terminal() {
     };
     assert!(uploads(SHELL));
     assert!(!uploads(FILES));
+
+    use crate::app::panel::{Intent, PaneAction};
+    for (made, offered) in [(SHELL, true), (NOTES, false)] {
+        for action in [
+            PaneAction::Download,
+            PaneAction::InsertPath,
+            PaneAction::GoToDirectory,
+        ] {
+            let (mut ws, _rx) = fixture();
+            put(&mut ws, 0, &[made]);
+            let target = ws.target("s-0-0").unwrap();
+            assert_eq!(ws.pane_verb_available(&target, action), offered);
+            // Its shortcut runs whether or not the row is enabled.
+            ws.perform(Intent::Pane(target, action), &mut rune::Tx::default());
+            assert_eq!(ws.panel.is_some(), offered, "{action:?}");
+        }
+    }
 }
 
 #[test]
@@ -175,6 +211,13 @@ fn commands_open_the_kinds_of_pane_the_server_offers_beside_the_current_one() {
     );
     assert_eq!(payload["anchor_id"], "s-0-0");
     assert_eq!(payload["layout"], json!({"block":{"flavor":FILE_BROWSER}}));
+
+    // A plugin takes no folder, so nothing is read for it first.
+    let open = rows(&ws).remove(2).entry.action;
+    ws.perform(open, &mut rune::Tx::default());
+    let plain =
+        |c| matches!(c, HostCommand::Request { method, .. } if method == "session.new_split");
+    assert!(rx[0].try_iter().any(plain));
 
     ws.hosts[0].model.connected = false;
     assert!(rows(&ws).is_empty());

@@ -26,17 +26,18 @@ pub(super) fn only_tools(window: &Window) -> bool {
 /// Why a connected server's pane shows no screen; none when its terminal is on the way.
 pub(super) fn problem(model: &HostModel, block: &LayerBlock) -> Option<(String, String)> {
     let id = block.block_id.as_deref()?;
+    let down = block.availability.as_ref();
+    let down = down.filter(|a| a.state != "starting");
+    if down.is_none() && (draws_terminal(block) || !is_foreign(block)) {
+        return None;
+    }
     let label = block
         .label
         .as_deref()
         .filter(|_| !default_pane_label(block));
     let title = model.tool_title(id).or(label.map(Into::into));
     let name = title.map(|title| sanitize_text(&title, 60));
-    if let Some(down) = block
-        .availability
-        .as_ref()
-        .filter(|a| a.state != "starting")
-    {
+    if let Some(down) = down {
         let why = sanitize_text(down.message.as_deref().unwrap_or(&down.reason), 160);
         let mut letters = why.chars();
         let first = letters.next().map(|c| c.to_uppercase().to_string());
@@ -45,9 +46,6 @@ pub(super) fn problem(model: &HostModel, block: &LayerBlock) -> Option<(String, 
             format!("{} isn't running", name.as_deref().unwrap_or("This pane")),
             format!("{why}. We'll show it here as soon as it's back."),
         ));
-    }
-    if draws_terminal(block) || !is_foreign(block) {
-        return None;
     }
     let why = if model
         .protocol
@@ -112,6 +110,8 @@ impl Workspace {
             ),
             None => ("session.new_window", json!({"layout":layout,"focus":true})),
         };
-        self.open_terminal(self.active, method, payload, &session, from.as_deref());
+        // A plugin has no option for a folder.
+        let folder_of = from.filter(|_| [FILE_BROWSER, FILE_VIEWER].contains(&flavor));
+        self.open_terminal(self.active, method, payload, &session, folder_of.as_deref());
     }
 }

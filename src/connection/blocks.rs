@@ -54,6 +54,18 @@ pub(super) fn others(view: &session::ViewResponse) -> impl Iterator<Item = Strin
     blocks.filter_map(|b| b.block_id.clone())
 }
 
+/// The blocks whose plugin is back in `new`. What was asked of them meanwhile failed, and a
+/// restarted one knows nothing of what it was told before.
+pub(super) fn recovered<'a>(
+    old: &'a session::ViewResponse,
+    new: &'a session::ViewResponse,
+) -> impl Iterator<Item = &'a str> {
+    let down: Vec<_> = all(old).filter(|b| b.availability.is_some()).collect();
+    let up = all(new).filter(|b| b.availability.is_none());
+    up.filter_map(|b| b.block_id.as_deref())
+        .filter(move |id| down.iter().any(|b| b.block_id.as_deref() == Some(id)))
+}
+
 /// A terminal method's name on a block of `creator`: the server refuses another creator's.
 pub(super) fn method_of(creator: Option<&str>, method: &'static str) -> Cow<'static, str> {
     match (creator, method.strip_prefix(TERMINAL)) {
@@ -101,9 +113,9 @@ pub(super) async fn dir_of(
 /// The path of a `file://host/path` URL: the server's own, whatever host it names.
 pub(super) fn folder(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok().filter(|u| u.scheme() == "file")?;
-    // Only a URL without a host turns into a path here.
-    let url = url::Url::parse(&format!("file://{}", url.path())).ok()?;
-    url.to_file_path().ok()?.into_os_string().into_string().ok()
+    // Not `to_file_path`, which takes only a path of this client's own system.
+    let path = percent_encoding::percent_decode_str(url.path());
+    path.decode_utf8().ok().map(Cow::into_owned)
 }
 
 /// The reports taken from a block of another creator. Its bell, progress and program status

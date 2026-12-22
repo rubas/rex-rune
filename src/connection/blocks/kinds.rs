@@ -61,13 +61,16 @@ fn parse(text: &str) -> Option<Vec<Kind>> {
 pub struct Reader(Option<(oneshot::Receiver<String>, Instant)>);
 
 impl Reader {
-    /// Send the read without waiting. It replaces one still out, which may miss the change.
-    pub async fn start(&mut self, control: &mut Client) -> rexrs::Result<()> {
-        if control.welcome().api_revision >= MIN_API_REVISION {
-            let method = block_creator::List::NAME;
-            let reply = control.transport().detach(method, json!({})).await?;
-            self.0 = Some((reply, Instant::now() + TIMEOUT));
+    /// Send the read without waiting. It replaces one still out, which may miss the change. A
+    /// server that went back to an older Rex can't make what it listed before.
+    pub async fn start(&mut self, control: &mut Client, shared: &Shared) -> rexrs::Result<()> {
+        if control.welcome().api_revision < MIN_API_REVISION {
+            shared.update(|m| m.kinds.clear());
+            return Ok(());
         }
+        let method = block_creator::List::NAME;
+        let reply = control.transport().detach(method, json!({})).await?;
+        self.0 = Some((reply, Instant::now() + TIMEOUT));
         Ok(())
     }
 
