@@ -260,7 +260,13 @@ async fn accept(listener: &TcpListener, protocol: &str) -> WebSocketStream<TcpSt
 }
 
 async fn recv(ws: &mut WebSocketStream<TcpStream>) -> Value {
-    serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap()
+    loop {
+        let message: Value =
+            serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        if !own::blocks_tests::answered_kinds(ws, &message).await {
+            return message;
+        }
+    }
 }
 
 async fn send(ws: &mut WebSocketStream<TcpStream>, value: Value) {

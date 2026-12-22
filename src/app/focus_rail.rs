@@ -35,6 +35,7 @@ enum RailSection {
     Pinned,
     Ready,
     Working,
+    Tools,
     Snoozed,
 }
 
@@ -44,6 +45,7 @@ impl RailSection {
             Self::Pinned => "pinned",
             Self::Ready => "ready",
             Self::Working => "working",
+            Self::Tools => "tools",
             Self::Snoozed => "snoozed",
         }
     }
@@ -53,6 +55,7 @@ impl RailSection {
             Self::Pinned => "Pinned",
             Self::Ready => "Ready",
             Self::Working => "Working",
+            Self::Tools => "Tools",
             Self::Snoozed => "Snoozed",
         }
     }
@@ -543,6 +546,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
 
     let mut ready_rows = Vec::new();
     let mut working_rows = Vec::new();
+    let mut tool_rows = Vec::new();
     for (host, terms) in terminals_by_host.into_iter().enumerate() {
         for t in terms {
             if pinned_keys.contains(&(host, t.session.clone(), t.window.clone())) {
@@ -552,6 +556,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
             let rows = match t.section {
                 Section::Snoozed => &mut snoozed_rows,
                 Section::Running => &mut working_rows,
+                Section::Tools => &mut tool_rows,
                 Section::NeedsYou | Section::Ready => &mut ready_rows,
             };
             rows.push(build_row(s, RowSource::Live(host, t), row_key, now));
@@ -567,6 +572,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     pinned_rows.retain(matches_query);
     ready_rows.retain(matches_query);
     working_rows.retain(matches_query);
+    tool_rows.retain(matches_query);
     snoozed_rows.retain(matches_query);
 
     let mut sections = Vec::new();
@@ -578,6 +584,9 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     }
     if !working_rows.is_empty() {
         sections.push((RailSection::Working, working_rows));
+    }
+    if !tool_rows.is_empty() {
+        sections.push((RailSection::Tools, tool_rows));
     }
     if !snoozed_rows.is_empty() {
         if !s.terminal_list.snoozed_open && query.is_empty() {

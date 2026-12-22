@@ -9,9 +9,7 @@ use super::{
 };
 use rex_rune::connection::{
     HostModel,
-    activity::{
-        BlockedKind, ProgramState, StatusRecord, TERMINAL as TERMINAL_CREATOR, TerminalProgress,
-    },
+    activity::{BlockedKind, ProgramState, StatusRecord, TerminalProgress},
     perform::sanitize_text,
 };
 use rex_rune::notify_coord::{Claim, Request, SeenSnapshot, Server};
@@ -83,10 +81,9 @@ pub(super) fn tab_name_or(
 }
 
 pub(super) fn default_pane_label(block: &session::LayerBlock) -> bool {
-    block.creator_name.as_deref() == Some(TERMINAL_CREATOR)
-        && block.label.as_deref().is_none_or(|l| {
-            l.is_empty() || block.flavor.as_deref().and_then(|f| f.rsplit('.').next()) == Some(l)
-        })
+    block.label.as_deref().is_none_or(|l| {
+        l.is_empty() || block.flavor.as_deref().and_then(|f| f.rsplit('.').next()) == Some(l)
+    })
 }
 
 /// What a pane is called: its server label, or while that is still the default its terminal
@@ -114,6 +111,7 @@ pub(super) fn block_program(model: &HostModel, block: &str) -> Option<String> {
         .and_then(|records| deciding(statuses(records)))
         .and_then(|r| r.app.clone())
         .or_else(|| model.programs.get(block).cloned())
+        .or_else(|| super::block_panes::icon_name(model, block))
 }
 
 /// What a pane runs, for its icon: the program [`block_program`] names, and the executable
@@ -1096,10 +1094,12 @@ mod tests {
     }
 
     #[test]
-    fn only_terminal_blocks_take_titles() {
+    fn a_plugins_block_takes_its_title_too() {
         let (model, mut block) = pane(Some("shell"));
         block.creator_name = Some("com.example.other".into());
-        assert_eq!(pane_name(&model, &block, false), "shell");
+        assert_eq!(pane_name(&model, &block, false), "Claude Code");
+        block.label = Some("Notes".into());
+        assert_eq!(pane_name(&model, &block, false), "Notes");
     }
 
     #[test]

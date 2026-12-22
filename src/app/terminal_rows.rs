@@ -146,6 +146,7 @@ mod tests {
                 shown: true,
                 muted: false,
                 highlighted: false,
+                tools: false,
                 background: false,
                 word: None,
                 wake: None,

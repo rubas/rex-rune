@@ -675,7 +675,7 @@ jobs:
 
           The tarballs, `.deb`, `.rpm` and pacman packages are built natively on Ubuntu 24.04 and require glibc 2.39 or newer; the AppImages are built on Ubuntu 22.04 and require glibc 2.35 or newer. Every format uses the system's graphics drivers (OpenGL/EGL or Vulkan), fontconfig, and Wayland or X11 libraries. The AppImage bundles none of these; it carries only a fallback copy of libxkbcommon, libxkbcommon-x11, libxcb-xkb and libXcursor for minimal X11 systems that lack them. Its static runtime mounts the image with FUSE 3 (or FUSE 2) without a libfuse package, and `--appimage-extract-and-run` needs no FUSE at all. See the bundled README for dependencies and installation.
 
-          Requires an existing Rex server with API revisions 0 through 41. Installing the client does not start, stop, or modify a Rex server.
+          Requires an existing Rex server with API revisions 0 through 64. Installing the client does not start, stop, or modify a Rex server.
           EOF
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Rex Rune ${GITHUB_REF_NAME#v}" --notes-file RELEASE-NOTES.md
           gh release upload "$GITHUB_REF_NAME" ./*.tar.gz ./*.deb ./*.rpm ./*.AppImage ./*.pkg.tar.zst ./*.pkg.tar.zst.sig SHA256SUMS SHA256SUMS.minisig latest.json latest.json.minisig install.sh install.sh.minisig

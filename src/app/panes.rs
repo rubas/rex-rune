@@ -655,6 +655,7 @@ fn pane_card(
         Placement::Title | Placement::Slot => (None, None),
     };
     let c = match s.terminals.get(&key) {
+        _ if let Some(note) = super::block_panes::note(cx.model, block, rect[2]) => c.child(note),
         Some(t) => {
             let keyboard =
                 input && s.window_focused && !t.search.as_ref().is_some_and(|edit| edit.focused);

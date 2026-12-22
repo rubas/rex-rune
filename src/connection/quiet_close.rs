@@ -85,6 +85,9 @@ fn panes_of<'a>(windows: impl Iterator<Item = &'a Window>) -> Option<Vec<&'a str
 }
 
 fn idle_shell(model: &HostModel, block: &str) -> bool {
+    if model.block(block).is_some_and(super::blocks::is_tool) {
+        return true;
+    }
     let shell = model.places.get(block).and_then(|place| place.shell);
     let front = model.foreground.get(block).and_then(|chain| chain.first());
     shell.is_some()

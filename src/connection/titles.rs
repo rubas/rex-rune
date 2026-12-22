@@ -163,6 +163,9 @@ impl HostModel {
     /// shell set, or no title at all, gives way to the program and its directory; a title a
     /// program set for itself still shows. Until the server names a program the title stays.
     pub fn shown_title(&self, block: &str, generated: bool) -> Option<Cow<'_, str>> {
+        if let Some(title) = self.tool_title(block) {
+            return Some(title);
+        }
         let title = self.title(block).map(Cow::Borrowed);
         if !generated || (title.is_some() && !self.shell_titled(block)) {
             return title;

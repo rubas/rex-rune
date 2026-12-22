@@ -1,6 +1,8 @@
 //! Every terminal of every session, opened or not, with its name, folder, program, state and
 //! how long it has been in that state.
 use super::*;
+#[path = "../own_tests/block_panes.rs"]
+mod block_pane_tests;
 #[path = "../project_tests.rs"]
 mod project_tests;
 #[path = "../server_usage_tests.rs"]
@@ -656,7 +658,7 @@ fn check(ws: &Workspace, run: usize) {
                         && (t.state == State::Working || t.running || held)
                 }
                 Section::Ready => matches!(t.state, State::Done { .. } | State::Idle) && !held,
-                Section::Snoozed => false, // No snoozes in this run.
+                Section::Tools | Section::Snoozed => false, // Neither is in this run.
             };
             assert!(placed, "run {run}: {t:?} held {held}");
         }

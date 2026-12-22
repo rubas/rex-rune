@@ -941,6 +941,9 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
             "Waiting for host…"
         });
     };
+    if let Some(note) = super::block_panes::note(model, &block, f32::INFINITY) {
+        return note;
+    }
     let key = (target.host, block.clone());
     let Some(t) = s.terminals.get(&key) else {
         return empty_body(if model.connected {

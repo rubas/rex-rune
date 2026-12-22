@@ -2,7 +2,7 @@
 //! their paths into it.
 use super::workspace::{HostId, Workspace};
 use rex_rune::{
-    connection::{Command, HostCommand},
+    connection::{Command, HostCommand, blocks},
     upload::File,
 };
 use rune::Tx;
@@ -46,6 +46,8 @@ impl Workspace {
             .terminals
             .get(&self.term_key(block))
             .is_some_and(|t| t.status().live);
+        let model = &self.hosts[host].model;
+        let live = live && !model.block(block).is_some_and(blocks::is_tool);
         if !live {
             self.inform("Files can be uploaded only to a live terminal.");
             return;
