@@ -315,9 +315,9 @@ fn append_tabs(s: &Workspace, cx: SlotCtx<'_>, mut names: El) -> (El, f32, f32) 
         if s.unified_title
             && !local
             && single
-            && let Some(block) = s.focused_block()
-            && let Some(dir) = model.directory_of(&block)
-            && !super::title_row::ends_in_path(&s.pane_name(&block), dir.trim_start_matches("…/"))
+            && let Some(block) = super::activity::naming_block(model, tab)
+            && let Some(dir) = model.directory_of(block)
+            && !super::title_row::ends_in_path(&s.pane_name(block), dir.trim_start_matches("…/"))
         {
             e = e.child(
                 text(dir)

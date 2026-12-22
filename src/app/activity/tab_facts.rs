@@ -7,6 +7,9 @@ use super::*;
 /// tab opened is that one's helper.
 pub fn naming_block<'a>(model: &HostModel, window: &'a session::Window) -> Option<&'a str> {
     let focused = focused_block(window)?;
+    if blocks(window).nth(1).is_none() {
+        return Some(focused);
+    }
     let agents: Vec<_> = blocks(window)
         .map(|block| (block, model.facts(block)))
         .filter(|(_, facts)| facts.model.is_some() || facts.repo.is_some())

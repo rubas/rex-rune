@@ -65,6 +65,12 @@ fn a_tab_keeps_its_agents_name_project_and_icon_wherever_the_focus_is() {
             for front in [its, other, its] {
                 focus(&mut ws, front);
                 assert_eq!(identity(&ws), is("Fix the parser", "app"), "{front}");
+                // The tab strip colours its first icon as the pane in front.
+                let model = &ws.hosts[1].model;
+                let window = &model.views["other"].windows[0];
+                let first = crate::app::activity::tab_programs(model, window).swap_remove(0);
+                let program = if front == its { "codex" } else { "zsh" };
+                assert_eq!(first.name.as_deref(), Some(program), "{front}");
             }
         }
     }

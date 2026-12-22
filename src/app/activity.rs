@@ -155,14 +155,13 @@ impl TabActivity {
     }
 }
 
-/// Cached programs, the pane the tab goes by first ([`naming_block`]) then stable server
-/// layer/block order. Aggregate tab severity never sorts panes. Missing focus falls back to
-/// the first block.
+/// Cached programs, focused pane first then stable server layer/block order.
+/// Aggregate tab severity never sorts panes. Missing focus falls back to the first block.
 pub fn tab_programs(model: &HostModel, window: &session::Window) -> Vec<PaneProgram> {
-    let front = naming_block(model, window);
-    front
+    let focused = focused_block(window);
+    focused
         .into_iter()
-        .chain(blocks(window).filter(|b| Some(*b) != front))
+        .chain(blocks(window).filter(|b| Some(*b) != focused))
         .map(|b| PaneProgram::of(model, b))
         .collect()
 }
@@ -803,13 +802,13 @@ impl Workspace {
             .map(|(_, word, tone, tab)| (word, tone, tab))
     }
 
-    /// A session's icon: its current tab's program, else its first tab's; Shell for a
+    /// A session's icon: its current tab's focused program, else its first tab's; Shell for a
     /// session whose layout this client hasn't read.
     pub fn session_icon(&self, host: usize, session: &str) -> &'static ProgramIcon {
         let model = &self.hosts[host].model;
         model
             .window_of(session)
-            .and_then(|window| naming_block(model, window))
+            .and_then(focused_block)
             .map_or_else(shell, |block| PaneProgram::of(model, block).icon())
     }
 
