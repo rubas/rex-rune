@@ -304,6 +304,8 @@ fn a_paste_reaches_the_terminal_only_while_that_takes_his_keys() {
         chord(&mut rt, Key::Command('v'), true);
         let early = typed(&terminal);
         assert!(early.is_empty(), "{block} got {early:?}");
+        let mut texts = rt.elements().into_iter().filter_map(|e| e.text);
+        assert_eq!(texts.any(|text| text == "yes"), block == "build");
         press(&mut rt, Key::Tab);
     }
     press(&mut rt, Key::Tab);

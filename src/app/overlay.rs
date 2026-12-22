@@ -783,6 +783,9 @@ fn terminal_body(
             let mut d = *d;
             d.x -= left;
             if d.phase == Phase::Down {
+                if !s.answer_stack_takes_keys(tx) {
+                    return;
+                }
                 if tx
                     .focused()
                     .is_some_and(|f| f != super::input::TERMINAL_FOCUS)
