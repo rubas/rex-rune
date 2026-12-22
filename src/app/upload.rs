@@ -395,9 +395,9 @@ mod tests {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                shared: None,
                 session_directory: None,
                 icon: None,
+                shared: None,
             }],
             ..Settings::default()
         };

@@ -487,9 +487,9 @@ impl Workspace {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                shared: None,
                 session_directory: None,
                 icon: None,
+                shared: None,
             });
         }
         // Nothing named at launch and nothing chosen yet: the setup view may show.
@@ -4489,9 +4489,9 @@ impl Workspace {
                             prompts: true,
                             collapsed: false,
                             shell: None,
-                            shared: None,
                             session_directory: None,
                             icon: None,
+                            shared: None,
                         },
                         tx,
                     ),
@@ -4508,9 +4508,9 @@ impl Workspace {
                                 prompts: true,
                                 collapsed: false,
                                 shell: None,
-                                shared: None,
                                 session_directory: None,
                                 icon: None,
+                                shared: None,
                             },
                             tx,
                         );

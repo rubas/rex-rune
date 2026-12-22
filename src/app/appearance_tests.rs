@@ -176,9 +176,9 @@ fn a_window_that_fell_back_to_a_host_keeps_another_windows_choice() {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                shared: None,
                 session_directory: None,
                 icon: None,
+                shared: None,
             })
             .collect(),
         last_host: Some("unix:///nonexistent/removed.sock".into()),

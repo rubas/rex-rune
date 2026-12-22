@@ -482,9 +482,9 @@ impl Workspace {
                                 prompts: true,
                                 collapsed: false,
                                 shell: None,
-                                shared: Some(link),
                                 session_directory: None,
                                 icon: None,
+                                shared: Some(link),
                             },
                             show,
                             tx,
@@ -905,9 +905,9 @@ impl Workspace {
                         prompts: true,
                         collapsed: false,
                         shell: None,
-                        shared: Some(add.shared),
                         session_directory: None,
                         icon: None,
+                        shared: Some(add.shared),
                     });
                     let new_index = self.settings.hosts.len() - 1;
                     self.connect_host(new_index, false);

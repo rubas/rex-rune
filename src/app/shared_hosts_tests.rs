@@ -1926,9 +1926,9 @@ fn shared_write_collision_guards_upfront_pending_and_reply_time_preserve_unique_
             prompts: true,
             collapsed: false,
             shell: None,
-            shared: None,
             session_directory: None,
             icon: None,
+            shared: None,
         },
         &mut tx,
     );

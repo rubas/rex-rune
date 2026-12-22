@@ -37,11 +37,11 @@ struct Pending {
     /// A config action's session and the server's active tab before it ran, to show the tab
     /// the action switched to.
     tab: Option<TabWatch>,
+    /// A project launch, which waits here for its answer but for no session or pane.
+    project: Option<Box<projects::Request>>,
     /// For this computer's action run for a session on another host: its calls there, and
     /// the host's worker that waits for its result (#379).
     relay: Option<relay::Calls>,
-    /// A project launch, which waits here for its answer but for no session or pane.
-    project: Option<Box<projects::Request>>,
 }
 
 /// A config action's session and the server's active tab when it was sent.
@@ -105,8 +105,8 @@ impl Waits {
                     timer,
                     exclusive: true,
                     tab,
-                    relay: link.map(relay::Calls::new),
                     project: None,
+                    relay: link.map(relay::Calls::new),
                 };
                 if let Some(deadline) = prompt_deadline {
                     pending.promote(deadline);
@@ -282,8 +282,8 @@ mod tests {
             timer: Box::pin(tokio::time::sleep_until(now + TIMEOUT)),
             exclusive: true,
             tab: Some(("session".into(), Some("tab".into()))),
-            relay: None,
             project: None,
+            relay: None,
         }]);
         assert!(waits.exclusive());
         let expected = now + Duration::from_secs(300) + TIMEOUT;

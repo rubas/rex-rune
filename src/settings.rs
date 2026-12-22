@@ -585,9 +585,9 @@ impl Default for Settings {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                shared: None,
                 session_directory: None,
                 icon: None,
+                shared: None,
             }],
             sync_shared_hosts: true,
             local_rex_config: false,
@@ -2594,9 +2594,9 @@ mod tests {
             prompts: true,
             collapsed: false,
             shell: None,
-            shared: None,
             session_directory: None,
             icon: None,
+            shared: None,
         }
     }
 
@@ -3162,9 +3162,9 @@ mod tests {
             shell: None,
             remote_control: false,
             prompts: true,
-            shared: None,
             session_directory: None,
             icon: None,
+            shared: None,
         });
         initial.save(&path).unwrap();
         let mut raw = on_disk(&path);

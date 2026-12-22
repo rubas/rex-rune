@@ -102,9 +102,9 @@ fn every_menu_separates_its_groups_and_ends_with_its_destructive_row() {
         prompts: true,
         collapsed: false,
         shell: None,
-        shared: None,
         session_directory: None,
         icon: None,
+        shared: None,
     });
     ws.hosts[0].model.sessions = vec![session("s"), session("next")];
     let mut rt = runtime(ws);

@@ -510,9 +510,9 @@ impl Workspace {
             prompts: true,
             collapsed: false,
             shell: None,
-            shared: None,
             session_directory: None,
             icon: None,
+            shared: None,
         };
         let back = self.settings_back();
         self.close_panel(tx);

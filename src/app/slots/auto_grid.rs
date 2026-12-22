@@ -46,10 +46,11 @@ impl Slots {
         let LayoutMode::AutoGrid(cap) = self.mode else {
             return None;
         };
-        let slots = self.leaves.iter();
         Some(SavedLayout::AutoGrid {
             cap: cap.as_u8(),
-            slots: slots
+            slots: self
+                .leaves
+                .iter()
                 .map(|slot| slot.saved.clone().unwrap_or_default())
                 .collect(),
         })

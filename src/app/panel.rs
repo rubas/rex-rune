@@ -615,6 +615,14 @@ pub struct Panel {
     pub resume_row: bool,
     /// The tab a tab menu, its rename form or its close confirmations act on.
     pub tab: Option<TabTarget>,
+    /// For `Form::RenameWindow` while the sidebar lists terminals by state: whether Save
+    /// highlights the tab there.
+    pub highlight: bool,
+    /// For `Form::RenameWindow`: the name it opened with. Saved unchanged, it isn't sent, so a
+    /// Save that only highlights leaves a rename made elsewhere meanwhile alone.
+    pub tab_name: String,
+    /// Find a terminal's reads of what its terminals show, once its search asked for them.
+    pub text_reads: Option<super::terminal_search::TextReads>,
     pub back: Option<Box<Panel>>,
     pub anchor: Option<(f32, f32)>,
     /// The trigger to return focus to. A list also uses it as the anchor
@@ -627,14 +635,6 @@ pub struct Panel {
     /// For `Form::EditHost` / `PanelKind::RemoveHost`: the host's `shared.id` when the panel
     /// opened, so a stale dialog cannot mutate a host whose shared link changed meanwhile.
     pub opened_shared_id: Option<String>,
-    /// For `Form::RenameWindow` while the sidebar lists terminals by state: whether Save
-    /// highlights the tab there.
-    pub highlight: bool,
-    /// For `Form::RenameWindow`: the name it opened with. Saved unchanged, it isn't sent, so a
-    /// Save that only highlights leaves a rename made elsewhere meanwhile alone.
-    pub tab_name: String,
-    /// Find a terminal's reads of what its terminals show, once its search asked for them.
-    pub text_reads: Option<super::terminal_search::TextReads>,
 }
 
 impl Panel {
@@ -682,15 +682,15 @@ impl Panel {
             layer_invalid: false,
             resume_row: false,
             tab: None,
+            highlight: false,
+            tab_name: String::new(),
+            text_reads: None,
             back: None,
             anchor: None,
             anchor_to: None,
             rename: None,
             save_shared: false,
             opened_shared_id: None,
-            highlight: false,
-            tab_name: String::new(),
-            text_reads: None,
         }
     }
 

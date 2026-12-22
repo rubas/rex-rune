@@ -218,9 +218,9 @@ fn workspace_before_focus(count: usize) -> Workspace {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                shared: None,
                 session_directory: None,
                 icon: None,
+                shared: None,
             })
             .collect(),
         ..Settings::default()

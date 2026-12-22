@@ -34,6 +34,7 @@ pub mod pairing;
 pub mod ports;
 mod prefetch;
 mod program_resume;
+pub mod projects;
 pub mod quiet_close;
 mod report_seq;
 pub mod server_info;
@@ -58,7 +59,6 @@ mod discovery;
 mod ended_session;
 mod headless;
 mod overlay_window;
-pub mod projects;
 pub mod server_usage;
 mod session_directory;
 pub mod texts;
@@ -966,12 +966,6 @@ pub struct HostModel {
     pub ports_reading: HashSet<String>,
     /// Monotonic count of completed `com.superlogical.terminal.ports` reads on this connection.
     pub ports_read_completions: u64,
-    /// Latest metadata-only resume records for terminal blocks in held views.
-    pub program_resume: HashMap<String, crate::program_resume::ResumeSnapshot>,
-    /// Blocks with queued or in-flight on-demand resume reads.
-    pub program_resume_reading: HashSet<String>,
-    /// This API 24+ connection explicitly refused the read as unsupported.
-    pub program_resume_unsupported: bool,
     /// Non-mirroring live overlay stream target (Answer Stack / Quick Preview).
     pub overlay_window: Option<VisibleWindow>,
     /// Last focus change the UI asked to see through to its refreshed view.
@@ -984,6 +978,12 @@ pub struct HostModel {
     pub server_usage: Option<(Instant, server_usage::Usage)>,
     /// What the terminals show, for the search of Find a terminal that asked; see [`texts`].
     pub texts: texts::Texts,
+    /// Latest metadata-only resume records for terminal blocks in held views.
+    pub program_resume: HashMap<String, crate::program_resume::ResumeSnapshot>,
+    /// Blocks with queued or in-flight on-demand resume reads.
+    pub program_resume_reading: HashSet<String>,
+    /// This API 24+ connection explicitly refused the read as unsupported.
+    pub program_resume_unsupported: bool,
 }
 impl HostModel {
     /// Record a block's owner (none when nobody owns it), in its session's view and its pane.
@@ -1733,14 +1733,14 @@ struct ControlState {
     // This pool is scoped to the terminal data ref and subprotocol; other sources
     // are filtered out before insertion. It lives only as long as this control socket.
     tickets: HashMap<(String, String), PendingTicket>,
+    /// The reads of Find a terminal's search on this connection.
+    text_reads: texts::Reader,
     /// Highest control `seq` applied to each block's listening-ports snapshot.
     ports_seq: HashMap<String, u64>,
     /// On-demand detached `com.superlogical.terminal.ports` reader for this connection.
     ports_reads: ports::Reader,
     resume_seq: HashMap<String, u64>,
     resume_reads: program_resume::Reader,
-    /// The reads of Find a terminal's search on this connection.
-    text_reads: texts::Reader,
 }
 
 impl ControlState {

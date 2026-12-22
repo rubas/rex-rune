@@ -73,16 +73,13 @@ impl Entry {
 /// The snooze times that a tab menu shows as one block in place of row `i`. The block stands
 /// at the first of them, and the others draw nothing. Each stays an item for the keyboard.
 pub(super) fn run(entries: &[Entry], i: usize) -> Option<&[Entry]> {
-    let group = entries
-        .chunk_by(|a, b| a.snooze_time().is_some() && b.snooze_time().is_some())
-        .scan(0, |end, group| {
-            let start = *end;
-            *end += group.len();
-            Some((start, group))
-        })
-        .find(|(start, group)| (*start..start + group.len()).contains(&i));
-    let (start, group) = group.filter(|(_, group)| group.len() > 1)?;
-    Some(if start == i { group } else { &[] })
+    let timed = |entry: &&Entry| entry.snooze_time().is_some();
+    entries[i].snooze_time()?;
+    if entries[..i].last().as_ref().is_some_and(timed) {
+        return Some(&[]);
+    }
+    let len = entries[i..].iter().take_while(timed).count();
+    (len > 1).then(|| &entries[i..i + len])
 }
 
 // The tab menu and the clock offer the same timers, with shorter labels

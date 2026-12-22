@@ -505,9 +505,9 @@ mod tests {
             prompts: true,
             collapsed: false,
             shell: None,
-            shared: None,
             session_directory: None,
             icon: None,
+            shared: None,
         };
         let mut host = HostModel {
             connected: true,

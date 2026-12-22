@@ -471,9 +471,9 @@ fn the_filter_is_a_saved_setting_and_an_empty_selection_reads_as_all() {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                shared: None,
                 session_directory: None,
                 icon: None,
+                shared: None,
             },
             Host {
                 label: "two".into(),
@@ -482,9 +482,9 @@ fn the_filter_is_a_saved_setting_and_an_empty_selection_reads_as_all() {
                 prompts: true,
                 collapsed: false,
                 shell: None,
-                shared: None,
                 session_directory: None,
                 icon: None,
+                shared: None,
             },
         ],
         ..Settings::default()

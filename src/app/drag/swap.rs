@@ -1,6 +1,5 @@
 //! Dragging a workspace slot by its header onto another swaps the two.
 use super::*;
-use crate::app::theme::accent;
 
 impl Workspace {
     pub(super) fn slot_draggable(&self, id: SlotId) -> bool {
@@ -30,7 +29,7 @@ pub(in crate::app) fn swap_handle(s: &Workspace, header: El, host: HostId, id: S
     } else {
         header
     };
-    if s.slots.in_workspace() && s.slot_rects().len() > 1 {
+    if s.slot_draggable(id) {
         attach(header, item)
     } else {
         header

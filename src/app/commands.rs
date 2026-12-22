@@ -152,9 +152,6 @@ pub const NOT_LISTED: [(&str, &str); 34] = [
         super::slots::workspaces::GOTO,
         "needs a workspace number; Commands lists saved workspaces",
     ),
-    ("pane.scroll", "needs a line count"),
-    ("pane.send_key", "needs a key"),
-    ("pane.actions", "opens the pane menu, whose rows are here"),
     (
         super::voice_note::ACTION,
         "microphone capture requires a local shortcut in the target terminal",
@@ -167,6 +164,9 @@ pub const NOT_LISTED: [(&str, &str); 34] = [
         super::overlay::ANSWER_STACK_JUMP,
         "needs a card number; Answer Stack shows 1–3",
     ),
+    ("pane.scroll", "needs a line count"),
+    ("pane.send_key", "needs a key"),
+    ("pane.actions", "opens the pane menu, whose rows are here"),
 ];
 
 /// The section of a group's destructive rows, after every other.
