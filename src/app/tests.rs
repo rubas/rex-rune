@@ -35,6 +35,8 @@ mod ports_tests;
 #[path = "program_resume_tests.rs"]
 mod program_resume_tests;
 // These fixtures exercise Unix process identity and the POSIX download store.
+#[path = "own_tests/answer_stack.rs"]
+mod answer_stack_tests;
 #[cfg(unix)]
 #[path = "downloads_tests.rs"]
 mod downloads_tests;

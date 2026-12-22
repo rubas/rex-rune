@@ -297,6 +297,7 @@ impl Real {
         World {
             open: (0..PANES).filter(read).filter_map(open).collect(),
             working: working.filter_map(open).map(|a| a.place).collect(),
+            panes: Vec::new(),
             offline: hosts(|h| !h.0),
             reading: hosts(|h| h.0 && h.1),
         }

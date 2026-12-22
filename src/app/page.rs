@@ -1,6 +1,7 @@
-//! A web page that a program wrote, over the terminal and straight from its machine's disk. It
-//! opens from the card of a question that names it, whose choices then stand below it, and from a
-//! click on its path in a terminal. Nothing is copied or uploaded, and nobody prepares it.
+//! A web page that a program wrote, straight from its machine's disk. In Answer Stack it stands
+//! where the terminal does, for a question that names it, and one key shows the other. A click on
+//! its path in a terminal opens it over the window. Nothing is copied or uploaded, and nobody
+//! prepares it.
 use super::{
     input,
     platform::keys,
@@ -18,7 +19,7 @@ use std::{
 mod browser;
 mod comments;
 mod view;
-pub(super) use view::view;
+pub(super) use view::{comments, content, view};
 
 /// The comment, which has the keyboard only while it is written.
 const COMMENT: &str = "page-comment";
@@ -56,6 +57,10 @@ struct Open {
     run: u64,
     browser: Browser,
     shown: bool,
+    /// The terminal is in its place in Answer Stack, and the browser waits as it is.
+    aside: bool,
+    /// The size it is drawn at.
+    place: [f32; 2],
     cursor: Cursor,
     /// The keyboard is in a field of the page.
     typing: bool,
@@ -76,8 +81,14 @@ pub struct Pages {
 }
 
 impl Pages {
-    pub fn is_open(&self) -> bool {
-        self.open.is_some()
+    pub fn is_shown(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| !open.aside)
+    }
+
+    /// Whether what he types goes into the page or a comment on it.
+    pub(super) fn has_keyboard(&self) -> bool {
+        let open = self.open.as_ref().filter(|open| !open.aside);
+        open.is_some_and(|open| open.typing || open.picked.is_some())
     }
 }
 
@@ -87,17 +98,25 @@ impl Workspace {
         Of::new(self.question_card.asked()?)
     }
 
-    /// Whether the page is over the terminal with its question, whose choices it then offers.
+    /// Whether the page that shows belongs to the question below it, whose answer takes the
+    /// comments along.
     fn page_asks(&self) -> bool {
-        let open = self.page.open.as_ref();
+        let open = self.page.open.as_ref().filter(|open| !open.aside);
         open.is_some_and(|open| self.page_asked().as_ref() == Some(&open.of))
     }
 
-    /// What the card offers to do with the page of its question.
+    /// What Ctrl+R does, on the card and in Answer Stack.
     pub(super) fn page_action(&self) -> Option<&'static str> {
-        self.page_asked()?;
+        if self.page.is_shown() {
+            return Some("Show terminal");
+        }
+        if self.page.open.is_none() {
+            self.page_asked()?;
+        }
         Some(if self.page_failed().is_some() {
             "Try the page again"
+        } else if self.is_answer_stack_open() {
+            "Show page"
         } else {
             "Open page"
         })
@@ -110,7 +129,43 @@ impl Workspace {
         failed.filter(|f| f.0 == asked).map(|f| f.1.as_str())
     }
 
-    pub(super) fn open_asked_page(&mut self) {
+    /// In Answer Stack, from the page to the terminal and back. False for a pane without a page.
+    pub(super) fn switch_page(&mut self, tx: &mut Tx) -> bool {
+        if self.page.is_shown() {
+            self.put_page_aside();
+            if self.question_card.is_open() {
+                self.enter_bar(tx);
+            }
+            return true;
+        }
+        if let Some(open) = &mut self.page.open {
+            open.aside = false;
+        } else if self.page_asked().is_some() {
+            self.open_asked_page();
+        } else {
+            return false;
+        }
+        self.type_in_answer_stack(false);
+        self.leave_bar(tx);
+        true
+    }
+
+    /// The terminal takes the place of the page. One that opened from its path there ends.
+    pub(super) fn put_page_aside(&mut self) {
+        self.save_comment();
+        if let Some(open) = &mut self.page.open {
+            (open.aside, open.picked) = (true, None);
+        }
+        self.page.open.take_if(|open| open.asked.is_none());
+    }
+
+    /// Ends the page with its browser. Its comments stay until their question is answered.
+    pub(super) fn drop_page(&mut self) {
+        self.save_comment();
+        self.page.open = None;
+    }
+
+    fn open_asked_page(&mut self) {
         let Some(asked) = self.question_card.asked().cloned() else {
             return;
         };
@@ -126,10 +181,17 @@ impl Workspace {
             return;
         };
         let block = block.to_owned();
-        self.open_page(Of { host, block, path }, session, None);
+        let of = Of { host, block, path };
+        // The question's own page, whose place the terminal has.
+        match self.page.open.as_mut().filter(|open| open.of == of) {
+            Some(open) => open.aside = false,
+            None => self.open_page(of, session, None),
+        }
+        self.type_in_answer_stack(false);
     }
 
     fn open_page(&mut self, of: Of, session: String, asked: Option<Option<String>>) {
+        self.drop_page();
         self.page.runs += 1;
         let (run, handle) = (self.page.runs, self.handle.clone());
         let tell = move |told| handle.update(move |s: &mut Self, tx| s.page_told(run, told, tx));
@@ -142,41 +204,46 @@ impl Workspace {
             run,
             browser,
             shown: false,
+            aside: false,
+            place: [0.; 2],
             cursor: Cursor::Default,
             typing: false,
             picked: None,
         });
     }
 
-    /// Back to the card or the terminal it came from. The comments wait for the answer.
+    /// Back to what is behind it.
     fn close_page(&mut self, tx: &mut Tx) {
         self.stop_comment(tx);
-        self.page.open = None;
-        if self.question_card.is_open() {
-            tx.focus(FIELD, false);
+        self.drop_page();
+        if self.question_card.is_open() && !self.types_in_answer_stack() {
+            self.enter_bar(tx);
         } else if self.option_choice {
             tx.focus(input::TERMINAL_FOCUS, false);
         }
     }
 
-    /// The page goes with its question. One that asks again wrote the page again.
+    /// The page comes and goes with its question in Answer Stack. A program that asks again
+    /// wrote the page again.
     pub(super) fn page_follows_question(&mut self) {
         let asked = self.question_card.asked();
         let asked = asked.and_then(|a| Some((Of::new(a)?, a.question.stamp.clone())));
-        let Some(open) = &mut self.page.open else {
-            return;
-        };
-        let Some(stamp) = &mut open.asked else {
-            return;
-        };
-        match asked {
-            Some((of, now)) if of == open.of => {
-                if *stamp != now {
-                    *stamp = now;
-                    open.browser.reload();
+        if let Some(open) = &mut self.page.open {
+            match (&mut open.asked, &asked) {
+                // It opened from its path, and he closes it.
+                (None, _) => return,
+                (Some(stamp), Some((of, now))) if *of == open.of => {
+                    if stamp != now {
+                        stamp.clone_from(now);
+                        open.browser.reload();
+                    }
+                    return;
                 }
+                _ => self.drop_page(),
             }
-            _ => self.page.open = None,
+        }
+        if self.is_answer_stack_open() {
+            self.open_asked_page();
         }
     }
 
@@ -242,9 +309,12 @@ impl Workspace {
         );
     }
 
-    fn page_sized(&mut self, [width, height]: [f32; 2], tx: &mut Tx) {
-        let scale = tx.scale() * self.ui_scale();
-        if let Some(open) = &self.page.open {
+    fn page_sized(&mut self, place: [f32; 2], tx: &mut Tx) {
+        let zoom = self.ui_scale();
+        let scale = tx.scale() * zoom;
+        if let Some(open) = &mut self.page.open {
+            open.place = place.map(|side| side / zoom);
+            let [width, height] = open.place;
             open.browser.resize(Size {
                 width: width.round() as u32,
                 height: height.round() as u32,
@@ -254,15 +324,18 @@ impl Workspace {
         tx.live_only();
     }
 
-    /// Keeps the keyboard in the comment while one is written, and else nowhere, so that Enter
-    /// presses no button behind the page.
+    /// Keeps the keyboard in the comment while one is written, in the reply after a click into
+    /// it, and else nowhere, so that Enter presses no button behind the page.
     pub(super) fn poll_page(&self, tx: &mut Tx) {
-        let Some(open) = self.page.open.as_ref().filter(|_| self.panel.is_none()) else {
+        let open = self.page.open.as_ref().filter(|open| !open.aside);
+        let Some(open) = open.filter(|_| self.panel.is_none()) else {
             return;
         };
-        if open.picked.is_some() && !tx.focus_within(COMMENT) {
-            tx.focus(COMMENT, false);
-        } else if open.picked.is_none() && tx.focused().is_some() {
+        if open.picked.is_some() {
+            if !tx.focus_within(COMMENT) {
+                tx.focus(COMMENT, false);
+            }
+        } else if tx.focused().is_some() && !tx.focus_within(FIELD) {
             tx.blur();
         }
     }
@@ -307,12 +380,6 @@ impl Workspace {
     pub(super) fn comments_waiting(&self) -> usize {
         self.page_asked()
             .map_or(0, |of| self.comments_on(&of).count())
-    }
-
-    fn start_comment(&mut self) {
-        if let Some(open) = self.page.open.as_ref().filter(|_| self.page_asks()) {
-            open.browser.pick();
-        }
     }
 
     fn stop_comment(&mut self, tx: &mut Tx) {
@@ -396,13 +463,13 @@ impl Workspace {
     }
 }
 
-/// Every key while the page is open. The page's fields take what they can, and a page with no
-/// field in use leaves the numbers, C and Esc to us.
+/// Every key while the page shows. Its fields take what they can. With none in use, C comments,
+/// the keys of the bar and the header stay theirs, and the rest scrolls the page. False leaves
+/// the key to the question.
 pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let primary = keys::primary(ev.mods);
     let bare = ev.mods == Mods::default();
     s.last_keypress = Some(Instant::now());
-    let asks = s.page_asks();
     let Some(open) = &s.page.open else {
         return false;
     };
@@ -414,34 +481,60 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.stop_comment(tx);
             return true;
         }
-        return input::global_key(s, ev, tx);
+        return shortcut(s, ev, tx);
     }
-    let (page, repeat) = (&open.browser, tx.key_repeat());
-    let choices = s
-        .question_card
-        .asked()
-        .map_or(0, |a| a.question.choices.len());
-    let digit = |text: &str| {
-        let n = text.parse().ok();
-        n.filter(|n| asks && (1..=choices).contains(n))
+    let typing = open.typing;
+    let edits = primary && matches!(ev.key, Key::Command('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
+    let asked = s.question_card.asked();
+    if let Some(asked) = asked.filter(|_| !typing) {
+        let choices = asked.question.choices.len();
+        let answers = match &ev.key {
+            Key::Text(digit) => digit.parse().is_ok_and(|n| (1..=choices).contains(&n)),
+            key => matches!(key, Key::Escape | Key::Tab),
+        };
+        if answers || tx.focus_within(FIELD) {
+            return false;
+        }
+    }
+    let chord = match ev.key {
+        Key::Command(_) => !edits,
+        Key::Enter => primary,
+        Key::Escape => !bare,
+        _ => matches!(ev.key, Key::Function(_) | Key::Modifier { .. }),
     };
+    if chord {
+        if !shortcut(s, ev, tx) && ev.key == Key::Command('r') && primary {
+            input::consume_key(s, ev, tx);
+            if let Some(open) = &s.page.open {
+                open.browser.reload();
+            }
+        }
+        return true;
+    }
+    input::consume_key(s, ev, tx);
+    let repeat = tx.key_repeat();
+    if ev.key == Key::Escape && !typing {
+        if !repeat {
+            s.close_page(tx);
+        }
+        return true;
+    }
+    // What he pressed for the page before this one goes nowhere.
+    if !s.answer_stack_takes_keys(tx) {
+        return true;
+    }
+    let comments = !typing && s.page_asks();
+    let Some(open) = &s.page.open else {
+        return true;
+    };
+    let page = &open.browser;
     match &ev.key {
-        Key::Escape if bare && open.typing => {
+        Key::Escape => {
             page.key(ev, repeat);
             page.blur();
         }
-        Key::Escape if bare => {
-            if !repeat {
-                s.close_page(tx);
-            }
-        }
-        Key::Enter if primary && asks => {
-            s.page.open = None;
-            s.open_terminal_of_question(tx);
-        }
-        Key::Command('r') if primary => page.reload(),
-        Key::Command('c') if primary => page.copy(),
-        Key::Command('x') if primary && open.typing => {
+        Key::Command('c') => page.copy(),
+        Key::Command('x') if typing => {
             page.copy();
             let delete = KeyEvent {
                 key: Key::Delete,
@@ -449,7 +542,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             };
             page.key(&delete, false);
         }
-        Key::Command('v') if primary => {
+        Key::Command('v') => {
             let run = open.run;
             tx.read_clipboard(move |s: &mut Workspace, content, _| {
                 let open = s.page.open.as_ref().filter(|open| open.run == run);
@@ -458,20 +551,17 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
             });
         }
-        Key::Command('a' | 'z' | 'y') if primary => page.key(ev, repeat),
-        Key::Command(_) | Key::Function(_) | Key::Modifier { .. } => {
-            return input::global_key(s, ev, tx);
-        }
-        Key::Text(text) if !open.typing && digit(text).is_some() => {
-            if let Some(n) = digit(text).filter(|_| !repeat) {
-                s.choose_answer(n);
-            }
-        }
-        Key::Text(text) if !open.typing && asks && matches!(text.as_str(), "c" | "C") => {
-            s.start_comment();
-        }
+        Key::Text(text) if comments && matches!(text.as_str(), "c" | "C") => page.pick(),
         _ => page.key(ev, repeat),
     }
-    input::consume_key(s, ev, tx);
     true
+}
+
+/// A shortcut of the app that works over what shows.
+fn shortcut(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.is_answer_stack_open() {
+        input::overlay_key(s, ev, tx, None)
+    } else {
+        input::global_key(s, ev, tx)
+    }
 }

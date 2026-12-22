@@ -3,11 +3,11 @@
 //! State lives on `Workspace.overlay`, separate from `Workspace.panel`, so live PTY key
 //! forwarding, IME composition, and bare `Escape` keep flowing to the overlay terminal
 //! without touching workspace slots or `HostModel::selected`.
-mod question;
+mod round;
+pub(super) mod round_view;
 
 use super::{
-    activity::{agent_name, blocks, pane_activity, waiting_block},
-    keycaps, machine_icons,
+    machine_icons,
     navigation::Visit,
     notify::NoteTarget,
     term::{self, CursorLook, GridLook, MouseGesture},
@@ -19,14 +19,16 @@ use super::{
     workspace::{HostId, Workspace},
 };
 use rex_rune::{
-    connection::{HostCommand, HostModel, OwnMode, VisibleWindow, activity::ProgramState},
+    connection::{HostCommand, HostModel, OwnMode, VisibleWindow},
     keymap::command_key,
     ports::HostLocality,
     terminal::selection::Phase as SelectionPhase,
 };
 use rexrs::api::session;
+use round::Round;
 use rune::{
-    Color, Cursor, El, Phase, PointerButton, PointerEvent, Tx, WheelEvent, col, el, row, text,
+    Align, Color, Cursor, El, Phase, PointerButton, PointerEvent, Tx, WheelEvent, col, el, row,
+    text,
 };
 use std::time::Instant;
 
@@ -36,12 +38,9 @@ pub const ANSWER_STACK_PREV: &str = "client.answer_stack.prev";
 pub const ANSWER_STACK_JUMP: &str = "client.answer_stack.jump";
 pub const QUICK_PREVIEW_TOGGLE: &str = "client.quick_preview.toggle";
 
-const ANSWER_STACK_SIZE: [f32; 2] = [920., 940.];
 const QUICK_PREVIEW_SIZE: [f32; 2] = [882., 820.];
 const VIEWPORT_MARGIN: f32 = 48.;
 const HEADER_HEIGHT: f32 = 40.;
-const STRIP_HEIGHT: f32 = 34.;
-const STRIP_GAP: f32 = 4.;
 const FOOTNOTE_HEIGHT: f32 = 22.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,18 +50,15 @@ pub struct Target {
     pub window: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Mode {
-    AnswerStack { cards: Vec<Target>, cursor: usize },
+    AnswerStack(Round),
     QuickPreview { target: Target },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TerminalOverlay {
     pub mode: Mode,
-    /// Answer Stack: the pane of the front card that waits. The card shows it and types into it
-    /// for as long as it waits, so a question from another pane of the tab never takes the typing.
-    pub waiting: Option<String>,
     /// Host that currently holds `HostCommand::OverlayWindow(Some(...))`.
     pub streaming_host: Option<HostId>,
     /// Target currently requested via `HostCommand::OverlayWindow(Some(...))`.
@@ -74,10 +70,10 @@ pub struct TerminalOverlay {
 }
 
 impl TerminalOverlay {
-    fn front_target(&self) -> Option<&Target> {
+    fn target(&self) -> Target {
         match &self.mode {
-            Mode::AnswerStack { cards, cursor } => cards.get(*cursor),
-            Mode::QuickPreview { target } => Some(target),
+            Mode::AnswerStack(round) => round.target(),
+            Mode::QuickPreview { target } => target.clone(),
         }
     }
 }
@@ -86,7 +82,7 @@ impl Workspace {
     pub fn is_answer_stack_open(&self) -> bool {
         matches!(
             self.overlay.as_ref().map(|o| &o.mode),
-            Some(Mode::AnswerStack { .. })
+            Some(Mode::AnswerStack(_))
         )
     }
 
@@ -98,11 +94,7 @@ impl Workspace {
     }
 
     pub fn overlay_target(&self) -> Option<Target> {
-        self.overlay.as_ref()?.front_target().cloned()
-    }
-
-    fn front_tab(&self) -> Option<(&HostModel, &session::Window)> {
-        self.tab_of(self.overlay.as_ref()?.front_target()?)
+        self.overlay.as_ref().map(TerminalOverlay::target)
     }
 
     fn tab_of(&self, target: &Target) -> Option<(&HostModel, &session::Window)> {
@@ -111,71 +103,16 @@ impl Workspace {
         Some((model, window))
     }
 
-    /// The pane that waits in Answer Stack's front card: the one it shows while that still
-    /// waits, else the one its card opens on.
-    fn front_waiting_block(&self) -> Option<String> {
-        if !self.is_answer_stack_open() {
-            return None;
-        }
-        let (model, window) = self.front_tab()?;
-        let shown = self.overlay.as_ref()?.waiting.as_deref();
-        blocks(window)
-            .find(|block| {
-                shown == Some(*block) && pane_activity(model, block).state == ProgramState::Blocked
-            })
-            .map(str::to_owned)
-            .or_else(|| self.first_waiting_block(self.overlay.as_ref()?.front_target()?))
-    }
-
-    /// The pane an Answer Stack card opens on: one that only its terminal can answer, as the
-    /// question card has the others, else the one whose question the tab's row shows.
-    fn first_waiting_block(&self, target: &Target) -> Option<String> {
-        let host = self.host_index(target.host)?;
-        let (model, window) = self.tab_of(target)?;
-        let (_, other) = self.asked_in(host, &target.session, &target.window);
-        other.or_else(|| waiting_block(model, window))
-    }
-
-    /// The name of the agent whose pane an Answer Stack card shows, or would open on. Its tab can
-    /// go by another agent.
-    fn card_agent(&self, target: &Target) -> Option<String> {
-        if !self.is_answer_stack_open() {
-            return None;
-        }
-        let front = self.overlay.as_ref()?.front_target();
-        let block = if front == Some(target) {
-            self.overlay_focused_block()?.1
-        } else {
-            self.first_waiting_block(target)?
-        };
-        let (model, window) = self.tab_of(target)?;
-        let generated = self.generated_titles();
-        agent_name(model, &target.session, window, &block, generated)
-    }
-
-    /// The `(HostId, block_id)` of the pane the active overlay card shows, when live: in Answer
-    /// Stack the one that waits, in Quick Preview the tab's focused one.
+    /// The `(HostId, block_id)` of the pane the open overlay shows, when live: in Answer Stack
+    /// the one that waits, in Quick Preview the tab's focused one.
     pub fn overlay_focused_block(&self) -> Option<(HostId, String)> {
-        let (_, window) = self.front_tab()?;
-        let overlay = self.overlay.as_ref()?;
-        let block = overlay
-            .waiting
-            .as_ref()
-            .or(window.focused_block_id.as_ref())?;
-        Some((overlay.front_target()?.host, block.clone()))
-    }
-
-    fn waiting_targets(&self) -> Vec<Target> {
-        self.terminals_by_state(Instant::now())
-            .into_iter()
-            .flat_map(|(_, rows)| rows)
-            .filter(|l| l.terminal.waiting())
-            .map(|l| Target {
-                host: self.hosts[l.host].id,
-                session: l.terminal.session,
-                window: l.terminal.window,
-            })
-            .collect()
+        let target = self.overlay_target()?;
+        let (_, window) = self.tab_of(&target)?;
+        let block = match self.round() {
+            Some(round) => Some(&round.front().block),
+            None => window.focused_block_id.as_ref(),
+        }?;
+        Some((target.host, block.clone()))
     }
 
     fn default_quick_preview_target(&self) -> Option<Target> {
@@ -205,7 +142,8 @@ impl Workspace {
             })
     }
 
-    fn prepare_overlay(&mut self, tx: &mut Tx) {
+    /// Ends drags and leaves text fields.
+    pub(super) fn prepare_overlay(&mut self, tx: &mut Tx) {
         self.clear_focus_history_walk();
         self.cancel_slot_drag();
         self.cancel_layer_drag();
@@ -244,7 +182,6 @@ impl Workspace {
             .unwrap_or((None, None));
         self.overlay = Some(TerminalOverlay {
             mode,
-            waiting: None,
             streaming_host,
             streaming_target,
             claimed: false,
@@ -268,41 +205,6 @@ impl Workspace {
             self.shortcut_help("Answer waiting", ANSWER_STACK_TOGGLE)
         } else {
             self.shortcut_help("Show activity", super::activity_list::ACTION)
-        }
-    }
-
-    /// Open Answer Stack on the ordered `NeedsYou` queue. Does nothing if none await or if a
-    /// `rex.ui` prompt or shortcut recorder owns the window.
-    pub fn open_answer_stack(&mut self, tx: &mut Tx) {
-        if self.overlay_blocked_by_modal() {
-            return;
-        }
-        if self.open_question(tx) {
-            return;
-        }
-        let cards = self.waiting_targets();
-        if cards.is_empty() {
-            if self.is_answer_stack_open() {
-                self.close_overlay(tx);
-            } else {
-                self.inform("No terminals waiting for an answer.");
-            }
-            return;
-        }
-        self.install_overlay(Mode::AnswerStack { cards, cursor: 0 }, tx);
-    }
-
-    pub fn toggle_answer_stack(&mut self, tx: &mut Tx) {
-        if self.overlay_blocked_by_modal() {
-            return;
-        }
-        if self.go_on_from_question(tx) {
-            return;
-        }
-        if self.is_answer_stack_open() {
-            self.close_overlay(tx);
-        } else {
-            self.open_answer_stack(tx);
         }
     }
 
@@ -346,6 +248,8 @@ impl Workspace {
         {
             self.send(host, HostCommand::OverlayWindow(None));
         }
+        self.put_question_away(tx);
+        self.drop_page();
         self.restore_pane_rects();
         if overlay.claimed
             && let Some(shown) = shown
@@ -365,7 +269,7 @@ impl Workspace {
         let Some(target) = self.overlay_target() else {
             return;
         };
-        let waiting = self.overlay.as_ref().and_then(|o| o.waiting.clone());
+        let waiting = self.round().map(|round| round.front().block.clone());
         self.close_overlay(tx);
         let tab = NoteTarget {
             host: target.host,
@@ -388,38 +292,13 @@ impl Workspace {
         }
     }
 
-    pub fn answer_stack_step(&mut self, delta: isize) {
-        let Some(TerminalOverlay {
-            mode: Mode::AnswerStack { cards, cursor },
-            ..
-        }) = &mut self.overlay
-        else {
-            return;
-        };
-        if cards.len() <= 1 {
-            return;
-        }
-        *cursor = (*cursor as isize + delta).rem_euclid(cards.len() as isize) as usize;
-        self.sync_overlay_stream();
-    }
-
-    pub fn answer_stack_jump(&mut self, index: usize) {
-        let Some(TerminalOverlay {
-            mode: Mode::AnswerStack { cards, cursor },
-            ..
-        }) = &mut self.overlay
-        else {
-            return;
-        };
-        let next = index.saturating_sub(1);
-        if next < cards.len() && *cursor != next {
-            *cursor = next;
-            self.sync_overlay_stream();
-        }
-    }
-
     /// Claim size ownership once for the front overlay card when the user interacts with it.
+    /// Answer Stack leaves a pane the size its own tab gave it.
     pub fn claim_overlay_terminal(&mut self) {
+        if self.is_answer_stack_open() {
+            self.type_in_answer_stack(true);
+            return;
+        }
         if self.overlay.as_ref().is_none_or(|o| o.claimed) {
             return;
         }
@@ -445,18 +324,15 @@ impl Workspace {
         );
     }
 
-    /// Keep the front card on the pane that waits, and `OverlayWindow` streaming its tab, and
-    /// clear the previous host if the target moved across hosts.
+    /// Keep `OverlayWindow` streaming the tab of the front pane, and clear the previous host if
+    /// the target moved across hosts.
     fn sync_overlay_stream(&mut self) {
         let Some(next_target) = self.overlay_target() else {
             return;
         };
-        let waiting = self.front_waiting_block();
         if let Some(overlay) = &mut self.overlay
-            && (overlay.waiting != waiting
-                || overlay.streaming_target.as_ref() != Some(&next_target))
+            && overlay.streaming_target.as_ref() != Some(&next_target)
         {
-            overlay.waiting = waiting;
             overlay.claimed = false;
         }
         let prev_host = self.overlay.as_ref().and_then(|o| o.streaming_host);
@@ -489,8 +365,8 @@ impl Workspace {
         }
     }
 
-    /// Reconcile an open overlay on host wake: auto-advance when the front card leaves
-    /// `NeedsYou`, or auto-dismiss when 0 waiting cards remain / QuickPreview disappears.
+    /// Reconcile an open overlay on host wake: Answer Stack follows its round, and Quick Preview
+    /// closes with its tab.
     pub(super) fn sync_overlay(&mut self, tx: &mut Tx) {
         let Some(overlay) = self.overlay.as_ref() else {
             return;
@@ -507,36 +383,8 @@ impl Workspace {
                     self.sync_overlay_stream();
                 }
             }
-            Mode::AnswerStack { cards, cursor } => {
-                let old_cards = cards.clone();
-                let old_cursor = *cursor;
-                let fresh = self.waiting_targets();
-                if fresh.is_empty() {
-                    self.close_overlay(tx);
-                    return;
-                }
-                let old_front = old_cards.get(old_cursor);
-                let next_cursor = if let Some(front) = old_front
-                    && let Some(pos) = fresh.iter().position(|t| t == front)
-                {
-                    pos
-                } else {
-                    old_cards
-                        .get(old_cursor + 1..)
-                        .into_iter()
-                        .flatten()
-                        .find_map(|after| fresh.iter().position(|t| t == after))
-                        .unwrap_or(0)
-                };
-                if let Some(TerminalOverlay {
-                    mode: Mode::AnswerStack { cards, cursor },
-                    ..
-                }) = &mut self.overlay
-                {
-                    *cards = fresh;
-                    *cursor = next_cursor;
-                }
-                self.sync_overlay_stream();
+            Mode::AnswerStack(_) => {
+                self.sync_round(tx);
             }
         }
     }
@@ -556,9 +404,7 @@ pub(crate) fn view(s: &Workspace, viewport: [f32; 2], px: f32) -> Option<El> {
         .on_wheel(|_: &mut Workspace, _, _| true);
 
     let content = match &overlay.mode {
-        Mode::AnswerStack { cards, cursor } => {
-            answer_stack_view(s, cards, *cursor, viewport, px, now)
-        }
+        Mode::AnswerStack(round) => round_view::view(s, round, viewport, px),
         Mode::QuickPreview { target } => quick_preview_view(s, target, viewport, px, now),
     };
 
@@ -569,59 +415,6 @@ pub(crate) fn view(s: &Workspace, viewport: [f32; 2], px: f32) -> Option<El> {
             .child(scrim)
             .child(content),
     )
-}
-
-fn answer_stack_view(
-    s: &Workspace,
-    cards: &[Target],
-    cursor: usize,
-    viewport: [f32; 2],
-    px: f32,
-    now: Instant,
-) -> El {
-    let peeking_count = cards.len().saturating_sub(1).min(2);
-    let strips_h = if peeking_count > 0 {
-        peeking_count as f32 * (STRIP_HEIGHT + STRIP_GAP)
-    } else {
-        0.
-    };
-    let foot_h = FOOTNOTE_HEIGHT + 8.;
-    let max_w = (viewport[0] - VIEWPORT_MARGIN).max(320.);
-    let max_h = (viewport[1] - VIEWPORT_MARGIN).max(260.);
-    let modal_w = ANSWER_STACK_SIZE[0].min(max_w);
-    let total_h = ANSWER_STACK_SIZE[1].min(max_h);
-    let front_h = (total_h - strips_h - foot_h).max(160.);
-
-    let front = cards.get(cursor);
-    let front_card = match front {
-        Some(target) => modal_card(
-            s,
-            "answer-stack-card",
-            target,
-            [modal_w, front_h],
-            rgb(accent()),
-            px,
-            now,
-            true,
-            cards.len() > 1,
-        ),
-        None => el(),
-    };
-
-    let mut stack = col()
-        .key("answer-stack")
-        .w(modal_w)
-        .center()
-        .child(front_card);
-
-    for offset in 1..=peeking_count {
-        let idx = (cursor + offset) % cards.len();
-        let width_ratio = if offset == 1 { 0.96 } else { 0.92 };
-        let strip_w = (modal_w * width_ratio).round();
-        stack = stack.child(peeking_strip(s, &cards[idx], idx, offset, strip_w, now));
-    }
-
-    stack.child(footnote())
 }
 
 fn quick_preview_view(
@@ -649,8 +442,6 @@ fn quick_preview_view(
             border_strong(),
             px,
             now,
-            false,
-            false,
         ))
         .child(footnote())
 }
@@ -664,11 +455,9 @@ fn modal_card(
     rim: Color,
     px: f32,
     now: Instant,
-    answer_stack: bool,
-    can_skip: bool,
 ) -> El {
     let meta = card_meta(s, target, now);
-    let header = card_header(s, &meta, answer_stack, can_skip);
+    let header = card_header(&meta);
     let body = terminal_body(s, target, px, size[0]);
 
     let inner = col()
@@ -725,8 +514,7 @@ fn card_meta(s: &Workspace, target: &Target, now: Instant) -> CardMeta {
                 .map(|(w, tone)| (w.to_string(), *tone))
                 .unwrap_or_else(|| ("Ready".to_owned(), muted_on_popover()));
             let age = t.age.map(|a| short_elapsed(a, now));
-            let name = s.card_agent(target).unwrap_or(t.name);
-            (name, word.0, age, word.1)
+            (t.name, word.0, age, word.1)
         }
         None => (
             "Terminal".to_owned(),
@@ -764,16 +552,10 @@ fn find_terminal(
         .find(|t| t.session == session && t.window == window)
 }
 
-fn card_header(s: &Workspace, meta: &CardMeta, answer_stack: bool, can_skip: bool) -> El {
+fn card_header(meta: &CardMeta) -> El {
     let cmd = command_key();
     let dock_cap = if cmd { "⌘ ↵" } else { "Ctrl ↵" };
-    let skip_cap = keycaps::spell(&s.shortcut_chords(ANSWER_STACK_NEXT, &serde_json::Value::Null));
     let close_cap = if cmd { "⇧ Esc" } else { "Shift Esc" };
-    let dock_label = if answer_stack {
-        "Dock"
-    } else {
-        "Open in workspace"
-    };
 
     let mut left = row().gap(8.).center_y().grow(1.).shrink().min_w(0.).child(
         text(meta.title.clone())
@@ -801,32 +583,19 @@ fn card_header(s: &Workspace, meta: &CardMeta, answer_stack: bool, can_skip: boo
     let mut actions = row().gap(6.).center_y();
     actions = actions.child(header_button(
         "overlay-dock",
-        dock_label,
-        Some(dock_cap),
-        true,
+        "Open in workspace",
+        dock_cap,
         true,
         |s: &mut Workspace, tx: &mut Tx| s.promote_overlay(tx),
     ));
-    if answer_stack {
-        actions = actions.child(header_button(
-            "overlay-skip",
-            "Skip",
-            (!skip_cap.is_empty()).then_some(skip_cap.as_str()),
-            false,
-            can_skip,
-            |s: &mut Workspace, _: &mut Tx| s.answer_stack_step(1),
-        ));
-    }
     actions = actions.child(header_button(
         "overlay-close",
         "Close",
-        Some(close_cap),
+        close_cap,
         false,
-        true,
         |s: &mut Workspace, tx: &mut Tx| s.close_overlay(tx),
     ));
 
-    let _ = s;
     row()
         .key("overlay-header")
         .w_full()
@@ -841,9 +610,8 @@ fn card_header(s: &Workspace, meta: &CardMeta, answer_stack: bool, can_skip: boo
 fn header_button(
     key: &str,
     label: &str,
-    shortcut: Option<&str>,
+    shortcut: &str,
     primary: bool,
-    enabled: bool,
     on_press: impl Fn(&mut Workspace, &mut Tx) + 'static,
 ) -> El {
     let mut btn = row()
@@ -866,25 +634,16 @@ fn header_button(
         btn = btn.fill(tint(0.06)).border(1., border_subtle());
     }
 
-    if enabled {
-        btn = btn
-            .cursor(Cursor::Pointer)
-            .hover_fill(if primary {
-                rgb(accent()).alpha(0.22)
-            } else {
-                tint(0.11)
-            })
-            .press_fill(tint(0.15))
-            .on_press(on_press);
-    } else {
-        btn = btn.disabled(true).opacity(0.38);
-    }
-
-    let btn = btn.child(text(label.to_owned()).font(medium(11.5)).color(rgb(ink())));
-    match shortcut {
-        Some(shortcut) => btn.child(compact_cap(shortcut)),
-        None => btn,
-    }
+    btn.cursor(Cursor::Pointer)
+        .hover_fill(if primary {
+            rgb(accent()).alpha(0.22)
+        } else {
+            tint(0.11)
+        })
+        .press_fill(tint(0.15))
+        .on_press(on_press)
+        .child(text(label.to_owned()).font(medium(11.5)).color(rgb(ink())))
+        .child(compact_cap(shortcut))
 }
 
 fn compact_cap(label: &str) -> El {
@@ -901,77 +660,6 @@ fn compact_cap(label: &str) -> El {
                 .font(medium(10.))
                 .color(rgb(muted_on_popover())),
         )
-}
-
-fn peeking_strip(
-    s: &Workspace,
-    target: &Target,
-    card_index: usize,
-    strip_offset: usize,
-    width: f32,
-    now: Instant,
-) -> El {
-    let meta = card_meta(s, target, now);
-    let cap_label = (card_index < 3)
-        .then(|| {
-            keycaps::spell(&s.shortcut_chords(
-                ANSWER_STACK_JUMP,
-                &serde_json::json!({"index": card_index + 1}),
-            ))
-        })
-        .filter(|s| !s.is_empty());
-
-    let mut strip = row()
-        .key(format!("overlay-peek-{strip_offset}"))
-        .role("button")
-        .label(format!("Jump to {}", meta.title))
-        .w(width)
-        .h(STRIP_HEIGHT)
-        .mt(STRIP_GAP)
-        .px(14.)
-        .gap(8.)
-        .center_y()
-        .fill(rgb(popover()).alpha(if palette().dark {
-            0.91 - 0.06 * (strip_offset - 1) as f32
-        } else {
-            0.96
-        }))
-        .border(1., border_strong())
-        .radius(10.)
-        .continuous_corners()
-        .cursor(Cursor::Pointer)
-        .hover_fill(tint(0.08))
-        .press_fill(tint(0.12))
-        .preserve_focus_on_press(true)
-        .on_press(move |s: &mut Workspace| s.answer_stack_jump(card_index + 1));
-
-    if let Some(cap) = cap_label {
-        strip = strip.child(compact_cap(&cap));
-    }
-    strip = strip.child(
-        text(meta.title)
-            .font(medium(12.))
-            .color(rgb(ink()))
-            .truncate()
-            .shrink()
-            .grow(1.)
-            .min_w(0.),
-    );
-    if let Some(icon) = meta.machine_icon {
-        strip = strip.child(
-            glyph(icon, 13., rgb(muted_on_popover()))
-                .help(meta.machine_label)
-                .inert(),
-        );
-    }
-    if !meta.state_label.is_empty() {
-        strip = strip.child(
-            text(meta.state_label)
-                .font(ui(11.5))
-                .color(rgb(meta.state_tone)),
-        );
-    }
-    strip
 }
 
 fn footnote() -> El {
@@ -1016,9 +704,22 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
 
     let colors = s.term_colors();
     let fill = t.body(&colors);
-    let m = term::Metrics { px, ..s.metrics() };
+    let answering = s.is_answer_stack_open();
+    let (pad_x, pad_y) = if answering {
+        round_view::PADDING
+    } else {
+        s.settings.padding()
+    };
+    let room = (card_width - 2. * pad_x).max(0.);
+    let m = if answering {
+        round_view::fitted(s, t, room)
+    } else {
+        s.metrics()
+    };
+    let m = term::Metrics { px, ..m };
+    let typing = s.window_focused && (!answering || s.types_in_answer_stack());
     let look = GridLook {
-        cursor: Some(if s.window_focused {
+        cursor: Some(if typing {
             CursorLook::Block
         } else {
             CursorLook::Hollow
@@ -1028,7 +729,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
             .terminal
             .cursor_force
             .then(|| s.settings.terminal.cursor_style.shape()),
-        blink_off: s.window_focused && s.cursor_blink.hides(&key),
+        blink_off: typing && s.cursor_blink.hides(&key),
         ime: Some(s.terminal_option_as_alt()),
         colors,
     };
@@ -1040,12 +741,19 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
         key.clone(),
         key.clone(),
     );
-    let (pad_x, pad_y) = s.settings.padding();
     // As in a pane, Max width narrows the cells and the margins still take the pointer.
-    let (left, width) = t.column((card_width - 2. * pad_x).max(0.), m.cell.0);
-    let mut grid = el()
-        .key(format!("overlay-grid:{block}"))
-        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+    let (left, width) = if answering {
+        (0., room)
+    } else {
+        t.column(room, m.cell.0)
+    };
+    let mut grid = el().key(format!("overlay-grid:{block}"));
+    grid = if answering {
+        round_view::place_grid(grid, t, m.cell.1)
+    } else {
+        grid.pin(Some(0.), Some(0.), Some(0.), Some(0.))
+    };
+    grid = grid
         .cursor(if t.link.is_some() {
             Cursor::Pointer
         } else if t.tracking() {
@@ -1060,6 +768,12 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
     }
     grid = grid
         .on_layout_tx(move |s: &mut Workspace, r, tx| {
+            if s.is_answer_stack_open() {
+                if s.show_at_own_size(&k1, r) {
+                    tx.live_only();
+                }
+                return;
+            }
             let cell = s.metrics().cell;
             let visible_focused = s.window_focused;
             let Some(t) = s.terminals.get_mut(&k1) else {
@@ -1088,7 +802,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
                 }
                 s.claim_overlay_terminal();
             }
-            let cell = s.metrics().cell;
+            let cell = s.overlay_cell(&k2);
             let copies = s.settings.terminal.copy_on_selection || s.primary_selection();
             let button = match tx.button() {
                 PointerButton::Primary => "left",
@@ -1183,7 +897,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
             }
         })
         .on_pointer_move_local(move |s: &mut Workspace, p: PointerEvent, tx: &mut Tx| {
-            let cell = s.metrics().cell;
+            let cell = s.overlay_cell(&k3);
             let primary = super::platform::keys::primary(tx.mods());
             let options = s.link_options(k3.0, primary);
             let Some(t) = s.terminals.get_mut(&k3) else {
@@ -1219,7 +933,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
         })
         .on_wheel(move |s: &mut Workspace, e: WheelEvent, tx| {
             let scale = if e.precise { s.ui_scale() } else { 1. };
-            let cell = s.metrics().cell;
+            let cell = s.overlay_cell(&k5);
             let multiplier = s.settings.terminal.scroll_multiplier();
             let lines = {
                 let Some(t) = s.terminals.get_mut(&k5) else {
@@ -1256,6 +970,12 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
                 .child(term::grid(&format!("overlay-g:{block}"), t, &m, look)),
         );
 
+    let grid_box = el().grow(1.).w_full().min_h(0.);
+    let grid_box = if answering {
+        round_view::whole_rows(s, grid_box, grid, m.cell.1)
+    } else {
+        grid_box.child(grid)
+    };
     col()
         .w_full()
         .grow(1.)
@@ -1265,7 +985,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
         .fill(rgb(fill))
         .instant_changes()
         .motion(STILL)
-        .child(el().grow(1.).w_full().min_h(0.).child(grid))
+        .child(grid_box)
 }
 
 fn empty_body(message: &str) -> El {

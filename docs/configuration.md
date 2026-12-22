@@ -932,20 +932,20 @@ typed answer.
 
 ### Pages
 
-A question can bring a web page, such as a report or a prototype to click through. Press
-Ctrl R (Cmd R on macOS) on the card or choose **Open page**. Any other page opens with a
-Ctrl click (Cmd click on macOS) on its absolute path in a terminal.
-
-The page fills the window, with the question and its choices below. You can click, scroll,
-select and type in it.
+A question can bring a web page, such as a report or a prototype to click through. Answer
+Stack then shows the page first, with the question and its choices below. From the card,
+Ctrl R (Cmd R on macOS) opens it there. You can click, scroll, select and type in the page.
 
 | Key | What it does |
 | --- | --- |
 | 1 to 4 | Send that choice with your comments |
 | C | Comment on the selected text, or else on what is under the pointer |
-| Ctrl R (Cmd R on macOS) | Load the page again |
-| Ctrl Enter (Cmd Enter on macOS) | Open the terminal |
-| Esc | Go back, or first leave the field you type in |
+| Tab / Shift Tab | Next / previous pane that waits |
+| Ctrl R (Cmd R on macOS) | Show the terminal, and the page again as you left it |
+| Esc | Leave the field you type in, or else close Answer Stack |
+
+A page that no question names opens with a Ctrl click (Cmd click on macOS) on its absolute
+path in a terminal. There Ctrl R loads it again, and Esc closes it.
 
 Your comments go out behind your answer in the same message, also when you answer from the
 card. Until then Rex Rune keeps them in `workspace.json`, so a restart loses none. It drops
