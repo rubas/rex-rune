@@ -7,6 +7,7 @@ struct TerminalView: View {
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.verticalSizeClass) private var height
     @FocusState private var replying: Bool
+    @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 23
     @State private var replyTop: CGFloat = .infinity
     @State private var recordingAgent: UInt64?
     private var recording: Bool { recordingAgent != nil }
@@ -16,11 +17,14 @@ struct TerminalView: View {
     var body: some View {
         GeometryReader { bounds in
             let outer = width == .compact && height == .regular && bounds.safeAreaInsets.trailing > 0
-            terminal(outer: outer, compactReply: outer && bounds.size.height < 400)
+            // Keep the first toolbar slot clear even with larger text and a tall keyboard.
+            let available = bounds.frame(in: .global).maxY - 292 - 28
+            let lines = outer ? min(6, max(1, Int(available / lineHeight))) : 6
+            terminal(outer: outer, lines: lines)
         }
     }
 
-    private func terminal(outer: Bool, compactReply: Bool) -> some View {
+    private func terminal(outer: Bool, lines: Int) -> some View {
         VStack(spacing: 0) {
             if let frame = workspace.frame {
                 Screen(snapshot: frame)
@@ -37,7 +41,7 @@ struct TerminalView: View {
                 ProgressView("Opening terminal")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            composer(compact: compactReply)
+            composer(lines: lines)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { replyTop = $0 }
                 .ignoresSafeArea(.container, edges: outer ? .trailing : [])
         }
@@ -59,16 +63,14 @@ struct TerminalView: View {
                     } else if replyTop >= 344 {
                         terminalKey(.enter)
                     }
-                    if replyTop >= 292 {
-                        Menu("Terminal controls", systemImage: "ellipsis") {
-                            if replyTop < 554 {
-                                navigationKeys
-                                Divider()
-                            }
-                            paging
+                    Menu("Terminal controls", systemImage: "ellipsis") {
+                        if replyTop < 554 {
+                            navigationKeys
                             Divider()
-                            TaskActions(workspace: workspace, item: item)
                         }
+                        paging
+                        Divider()
+                        TaskActions(workspace: workspace, item: item)
                     }
                 } else {
                     Menu("Terminal keys", systemImage: "keyboard") {
@@ -118,14 +120,14 @@ struct TerminalView: View {
         item.server.map { workspace.pending[$0] != nil } ?? false
     }
 
-    private func composer(compact: Bool) -> some View {
+    private func composer(lines: Int) -> some View {
         let text = Binding(get: { workspace.drafts[item.id] ?? "" },
                            set: { workspace.drafts[item.id] = $0 })
         return HStack(alignment: .bottom, spacing: 8) {
             if !recording {
                 TextField("Reply", text: text, prompt: Text("Reply").foregroundStyle(Color.primary.opacity(0.7)),
                           axis: .vertical)
-                    .lineLimit(1...(compact ? 4 : 6))
+                    .lineLimit(1...lines)
                     .focused($replying)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
