@@ -988,12 +988,14 @@ them when the question is gone.
 
 Rex Rune reads the page from the program's host through Rex, so nothing is uploaded. The
 page can load images, styles, fonts, scripts and pages in a frame from its own folder and
-the folders in it, except hidden ones. Each file can be up to 8 MiB. Everything else is
-refused, the internet included. Scripts can't fetch files, not even from the page's own
-folder. So data has to be in the page itself or in a script file it loads. A page in a frame
-can't read the outer page, be read by it or store anything. A link to a website opens in
-your browser only when you click it, one link per click. Pages don't open on Windows yet.
-The question still shows there without its page.
+the folders in it, except hidden ones. A file doesn't load if it's a symbolic link or in a
+subfolder that is one, so copy it into the page's folder. The page file itself can be a
+symbolic link. Each file can be up to 8 MiB. Everything else is refused, the internet
+included. Scripts can't fetch files, not even from the page's own folder. So data has to be
+in the page itself or in a script file it loads. A page in a frame can't read the outer
+page, be read by it or store anything. Web links open in your browser and mail links in your
+mail app. They open only when you click them, one link per click. Links for other apps do
+nothing. Pages don't open on Windows yet. The question still shows there without its page.
 
 Rex Rune draws the page with Chrome, Chromium, Edge or Brave, so one of them has to be
 installed where Rex Rune runs. With `chrome-headless-shell` in your `PATH` it takes that one,
