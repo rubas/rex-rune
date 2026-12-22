@@ -123,34 +123,32 @@ fn answer_stack_names_the_agent_whose_pane_it_shows() {
     assert_eq!(tab(&ws).name, "Fix the parser");
     let mut rt = runtime_at(ws, (1440., 1040.));
     rt.update(|s, tx| s.open_answer_stack(tx));
+    let other = "third-label";
     let cards = |rt: &mut Runtime<Workspace>| {
-        [0, 1].map(|_| {
+        let mut cards = [0, 1].map(|_| {
             rt.update(|s, _| s.answer_stack_step(1));
             rt.frame(1. / 60.);
+            let shown = rt.elements();
             ["answer-stack-card", "overlay-peek-1"].map(|key| {
-                let shown = rt.elements().into_iter();
-                let mut card = shown.filter(|e| !e.exiting && e.key.as_deref() == Some(key));
-                card.next().unwrap().label.unwrap()
+                let mut card = shown.iter().filter(|e| e.key.as_deref() == Some(key));
+                card.next().unwrap().label.clone().unwrap()
             })
-        })
+        });
+        cards.sort_by_key(|[card, _]| card != other);
+        cards
     };
-    let other = "third-label";
     let expected = |name: &str| {
         [
             [other.to_owned(), format!("Jump to {name}")],
             [name.to_owned(), format!("Jump to {other}")],
         ]
     };
-    let mut seen = cards(&mut rt);
-    seen.sort_by_key(|[card, _]| card != other);
-    assert_eq!(seen, expected("Write the guide"));
+    assert_eq!(cards(&mut rt), expected("Write the guide"));
     rt.update(|s, _| {
         let view = s.hosts[1].model.views.get_mut("other").unwrap();
         view.windows[0].label = Some("Docs day".into());
     });
-    let mut seen = cards(&mut rt);
-    seen.sort_by_key(|[card, _]| card != other);
-    assert_eq!(seen, expected("Docs day"));
+    assert_eq!(cards(&mut rt), expected("Docs day"));
 }
 
 /// The question card names who asks where no row beside it does.
@@ -177,11 +175,9 @@ fn the_question_card_names_the_agent_that_asks() {
     let mut rt = runtime_at(ws, (1440., 1040.));
     rt.update(|s, tx| s.open_answer_stack(tx));
     rt.frame(1. / 60.);
-    let from = rt.elements().into_iter();
-    let mut from = from.filter(|e| e.key.as_deref() == Some("question-from"));
     assert_eq!(
-        from.next().unwrap().text.as_deref(),
-        Some("Write the guide")
+        element_text(&rt, "question-from").concat(),
+        "Write the guide"
     );
 }
 

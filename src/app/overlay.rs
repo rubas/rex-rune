@@ -124,7 +124,7 @@ impl Workspace {
                 shown == Some(*block) && pane_activity(model, block).state == ProgramState::Blocked
             })
             .map(str::to_owned)
-            .or_else(|| self.first_waiting_block(&self.overlay_target()?))
+            .or_else(|| self.first_waiting_block(self.overlay.as_ref()?.front_target()?))
     }
 
     /// The pane an Answer Stack card opens on: one that only its terminal can answer, as the
@@ -142,8 +142,8 @@ impl Workspace {
         if !self.is_answer_stack_open() {
             return None;
         }
-        let front = self.overlay_target().as_ref() == Some(target);
-        let block = if front {
+        let front = self.overlay.as_ref()?.front_target();
+        let block = if front == Some(target) {
             self.overlay_focused_block()?.1
         } else {
             self.first_waiting_block(target)?
