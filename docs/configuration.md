@@ -894,13 +894,22 @@ back after the last. When nothing waits anymore, you are back where you were.
 | Any letter | Start a reply. Enter sends it and Shift Enter adds a line |
 | Tab / Shift Tab | Skip to the next pane / go back to the one before |
 | Ctrl Enter (Cmd Enter on macOS) | Type in the terminal, and go back to the question |
-| Ctrl R (Cmd R on macOS) | Switch between the page and the terminal |
+| Ctrl R (Cmd R on macOS) | Cycle through the page, the choice pictures and the terminal |
 | Ctrl Shift Enter (Shift Cmd Enter on macOS) | Open the pane's tab |
 | Esc | Close Answer Stack and keep what you typed |
 
 A program that waits on something else, such as a permission dialog, shows its terminal alone
 and gets every key, also Tab and Esc. There Ctrl Shift J skips, Ctrl Shift K goes back and
 Shift Esc closes.
+
+When choices have pictures, Answer Stack shows each one whole in the middle, as large as fits.
+Space or a click opens one picture by itself at up to its own size. It shows whole if that is
+large enough. A picture that would stay small, like a long web page or a phone screenshot in a
+low window, fills the width instead and scrolls with the wheel or Up and Down. The left and
+right arrows switch pictures. Space or Esc goes back to all of them. If the question also has a
+page, the page shows first. Ctrl R, or Cmd R on macOS, goes on to the pictures and then to the
+terminal. On the small card beside the sidebar, Ctrl R opens the pictures large in Answer
+Stack. The next question's pictures load ahead.
 
 A pane takes no key in its first 0.3 seconds, so a key meant for one never answers the next.
 Answer Stack shows a pane at the size its own tab gave it. It draws a very wide one in smaller
@@ -920,6 +929,7 @@ is. A question never opens the card by itself.
 | Up / Down, PageUp / PageDown | Scroll a card that doesn't fit the window |
 | Tab / Shift Tab | Next / previous question |
 | Ctrl Enter (Cmd Enter on macOS) | Open the terminal |
+| Ctrl R (Cmd R on macOS) | Open Answer Stack to show the choice pictures large, or the page if there is one |
 | Esc | Close the card and keep what you typed |
 
 After an answer the next question opens.

@@ -80,8 +80,8 @@ pub(in crate::app) fn overlay_key(
         s.switch_answer_stack_typing(tx);
         return true;
     }
-    let page = mods == promote_mods && overlay_matches_char(ev, tx, 'r');
-    if page && answering && s.switch_page(tx) {
+    let view = mods == promote_mods && overlay_matches_char(ev, tx, 'r');
+    if view && answering && s.switch_view(tx) {
         s.bindings.consumed.insert(identity, true);
         return true;
     }

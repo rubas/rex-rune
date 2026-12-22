@@ -323,6 +323,7 @@ impl Workspace {
         let next = self.next_waiting_place(world, now);
         self.sync_overlay_stream(next.as_ref());
         self.look_ahead(world, next.as_ref(), now, tx);
+        self.keep_pictures(world, next.as_ref());
     }
 
     /// Has each host stream the tab that the overlay shows and the one Answer Stack goes to next,

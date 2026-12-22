@@ -1,5 +1,5 @@
 //! A choice's picture, from bytes a host sent: decoded beside the window, within fixed limits,
-//! and never larger than a card can show.
+//! and never larger than Answer Stack can show.
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use rune::Pixels;
 use std::io::Cursor;
@@ -8,18 +8,48 @@ use std::io::Cursor;
 const MAX_SIDE: u32 = 8192;
 /// The most memory its decoder may take.
 const MAX_MEMORY: u64 = 256 << 20;
-/// What a card keeps: twice its widest picture, and room for a tall one.
-pub const CARD: [u32; 2] = [1200, 1600];
+/// The widest that Answer Stack draws one, on a screen with two pixels for each point.
+const WIDEST: f32 = 2880.;
+/// The most pixels it keeps of one: as many as that screen has, so four take about 110 MB.
+const MOST: f32 = 2880. * 2400.;
 
-/// PNG, JPEG and WebP only, by what the bytes are, whatever the file is called. A larger one
-/// shrinks to `keep`.
-pub fn decode(bytes: &[u8], keep: [u32; 2]) -> Option<Pixels> {
-    let (width, height, rgba) = rgba(bytes, keep)?;
-    Some(Pixels::from_shared(width, height, rgba.into()))
+/// What is kept of a picture.
+pub struct Picture {
+    pub pixels: Pixels,
+    /// Its own size, which is the largest it is drawn at.
+    pub size: [f32; 2],
 }
 
-/// The same as its size and its pixels.
-pub fn rgba(bytes: &[u8], keep: [u32; 2]) -> Option<(u32, u32, Vec<u8>)> {
+impl Picture {
+    pub fn bytes(&self) -> usize {
+        let (width, height) = self.pixels.size();
+        width as usize * height as usize * 4
+    }
+}
+
+pub fn decode(bytes: &[u8]) -> Option<Picture> {
+    let mut image = image(bytes)?;
+    let size = [image.width() as f32, image.height() as f32];
+    let shrink = (WIDEST / size[0]).min((MOST / (size[0] * size[1])).sqrt());
+    if shrink < 1. {
+        let [width, height] = size.map(|side| (side * shrink).round().max(1.) as u32);
+        image = image.thumbnail_exact(width, height);
+    }
+    let image = image.into_rgba8();
+    let (width, height) = image.dimensions();
+    let pixels = Pixels::from_shared(width, height, image.into_raw().into());
+    Some(Picture { pixels, size })
+}
+
+/// One of a page, as its size and its pixels.
+pub fn rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let image = image(bytes)?.into_rgba8();
+    let (width, height) = image.dimensions();
+    Some((width, height, image.into_raw()))
+}
+
+/// PNG, JPEG and WebP only, by what the bytes are, whatever the file is called.
+fn image(bytes: &[u8]) -> Option<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -38,12 +68,7 @@ pub fn rgba(bytes: &[u8], keep: [u32; 2]) -> Option<(u32, u32, Vec<u8>)> {
     let turned = decoder.orientation().ok()?;
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(turned);
-    if image.width() > keep[0] || image.height() > keep[1] {
-        image = image.thumbnail(keep[0], keep[1]);
-    }
-    let image = image.into_rgba8();
-    let (width, height) = image.dimensions();
-    (width > 0 && height > 0).then(|| (width, height, image.into_raw()))
+    (image.width() > 0 && image.height() > 0).then_some(image)
 }
 
 #[cfg(test)]
@@ -61,11 +86,22 @@ mod tests {
     #[test]
     fn pictures_decode_by_what_they_are_and_large_ones_shrink_whole() {
         for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
-            let pixels = decode(&encoded(40, 30, format), CARD).unwrap();
-            assert_eq!(pixels.size(), (40, 30), "{format:?}");
+            let picture = decode(&encoded(40, 30, format)).unwrap();
+            assert_eq!(picture.pixels.size(), (40, 30), "{format:?}");
         }
-        let pixels = decode(&encoded(4800, 1600, ImageFormat::Png), CARD).unwrap();
-        assert_eq!(pixels.size(), (1200, 400));
+        let kept = |width, height| {
+            let picture = decode(&encoded(width, height, ImageFormat::Png)).unwrap();
+            assert_eq!(picture.size, [width as f32, height as f32]);
+            assert!(picture.bytes() <= 4 * MOST as usize + 4 * height as usize);
+            picture.pixels.size()
+        };
+        assert_eq!(kept(1440, 900), (1440, 900), "a screenshot stays sharp");
+        assert_eq!(kept(5760, 1600), (2880, 800));
+        let (width, height) = kept(1440, 8000);
+        assert!(
+            width > 1100 && height > 6100,
+            "a long page: {width} x {height}"
+        );
     }
 
     #[test]
@@ -78,7 +114,7 @@ mod tests {
             b"GIF89a\x01\x00\x01\x00\x00\x00\x00;",
             &png[..png.len() / 2],
         ] {
-            assert!(decode(bytes, CARD).is_none(), "{} bytes", bytes.len());
+            assert!(decode(bytes).is_none(), "{} bytes", bytes.len());
         }
         // A small file whose header says 60000 x 60000, as a decompression bomb does.
         let mut huge = png;
@@ -86,7 +122,7 @@ mod tests {
         huge[20..24].copy_from_slice(&60000_u32.to_be_bytes());
         let sum = crc(&huge[12..29]);
         huge[29..33].copy_from_slice(&sum.to_be_bytes());
-        assert!(decode(&huge, CARD).is_none());
+        assert!(decode(&huge).is_none());
         let mut fine = encoded(40, 30, ImageFormat::Png);
         let sum = crc(&fine[12..29]);
         assert_eq!(
@@ -95,7 +131,7 @@ mod tests {
             "the header above is a valid one"
         );
         fine[29] ^= 1;
-        assert!(decode(&fine, CARD).is_none(), "a damaged header");
+        assert!(decode(&fine).is_none(), "a damaged header");
     }
 
     /// The checksum of a PNG chunk.

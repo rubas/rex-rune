@@ -11,6 +11,8 @@ use rune::{Color, Cursor, El, Icon, TextStyle, Tx, el, icon, row, text};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) struct Frame {
     pub size: [f32; 2],
+    /// Beside what is wider than the grid.
+    pub edge: f32,
     pub grid: f32,
     pub header: f32,
 }
@@ -37,6 +39,7 @@ impl Frame {
         let edge = if size[0] >= NARROW { 24. } else { 16. };
         Self {
             size,
+            edge,
             grid: (size[0] - 2. * edge).clamp(1., WIDEST.1),
             header: match size[0] {
                 w if w >= 1100. => 56.,
@@ -118,14 +121,24 @@ pub(in crate::app) fn well() -> u32 {
     ground()
 }
 
+/// Behind pictures, so that a white one has an edge in a light theme.
+pub(in crate::app) fn stage() -> u32 {
+    let p = palette();
+    if p.dark {
+        p.ground
+    } else {
+        mix(p.ink, p.ground, 0.11)
+    }
+}
+
 /// So much ink, and never less than small text needs to be read.
 pub(in crate::app) fn tone(strength: f32) -> u32 {
     tone_on(surface(), strength)
 }
 
-fn tone_on(fill: u32, strength: f32) -> u32 {
+pub(in crate::app) fn tone_on(ground: u32, strength: f32) -> u32 {
     let ink = ink();
-    rex_rune::color::readable(mix(ink, surface(), strength), fill, ink, 4.5)
+    rex_rune::color::readable(mix(ink, ground, strength), ground, ink, 4.5)
 }
 
 /// What is asked.
@@ -152,8 +165,8 @@ fn key_type(weight: f32) -> TextStyle {
 }
 
 /// A shortcut, on one chip.
-fn chip(caps: &str) -> El {
-    let fill = mix(ink(), surface(), if palette().dark { 0.10 } else { 0.07 });
+fn chip(ground: u32, caps: &str) -> El {
+    let fill = mix(ink(), ground, if palette().dark { 0.10 } else { 0.07 });
     el().h(22.)
         .min_w(22.)
         .px(6.)
@@ -164,6 +177,8 @@ fn chip(caps: &str) -> El {
         .child(
             text(caps.to_owned())
                 .font(key_type(500.))
+                // Its arrows as high as its capitals.
+                .font_features([(*b"case", 1)])
                 .color(rgb(tone_on(fill, 0.92))),
         )
 }
@@ -221,16 +236,27 @@ pub(in crate::app) fn action(
     strength: f32,
     on_press: impl Fn(&mut Workspace, &mut Tx) + 'static,
 ) -> El {
+    action_on(surface(), key, label, caps, strength, on_press)
+}
+
+pub(in crate::app) fn action_on(
+    ground: u32,
+    key: &'static str,
+    label: &'static str,
+    caps: &str,
+    strength: f32,
+    on_press: impl Fn(&mut Workspace, &mut Tx) + 'static,
+) -> El {
     press(key, label, on_press)
         .h(24.)
         .gap(8.)
         .child(
             text(label)
                 .font(body())
-                .color(rgb(tone(strength)))
+                .color(rgb(tone_on(ground, strength)))
                 .group_color(rgb(ink())),
         )
-        .child(chip(caps))
+        .child(chip(ground, caps))
 }
 
 const ICON: f32 = 36.;

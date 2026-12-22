@@ -137,6 +137,10 @@ impl Flow {
         self.card.as_ref()
     }
 
+    pub fn reply_is_empty(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.reply.text.is_empty())
+    }
+
     pub fn reply_mut(&mut self) -> &mut TextEdit {
         match &mut self.card {
             Some(card) => &mut card.reply,

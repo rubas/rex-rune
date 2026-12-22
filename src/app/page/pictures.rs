@@ -205,7 +205,7 @@ pub(super) fn draw(tab: &Arc<Tab>, shots: &flume::Receiver<Shot>) {
         };
         let bytes = BASE64_STANDARD.decode(data).unwrap_or_default();
         let decoded = if sharp {
-            picture::rgba(&bytes, [8192; 2])
+            picture::rgba(&bytes)
         } else {
             moving(&bytes, std::mem::take(&mut spare))
         };
