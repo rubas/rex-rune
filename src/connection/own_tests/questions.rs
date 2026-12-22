@@ -1,5 +1,5 @@
 //! What a pane's records ask, and how an answer and a picture travel, against a mock Rex.
-use super::download_tests::{Ended, Step, TICKET, serve_data};
+use super::super::reply;
 use super::*;
 use crate::connection::{
     activity::StatusRecord,

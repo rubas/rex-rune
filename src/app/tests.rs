@@ -94,7 +94,7 @@ mod polish_tests;
 mod program_icon_tests;
 #[path = "prompt_tests.rs"]
 mod prompt_tests;
-#[path = "question_card_tests.rs"]
+#[path = "own_tests/question_card.rs"]
 mod question_card_tests;
 #[path = "recorder_tests.rs"]
 mod recorder_tests;

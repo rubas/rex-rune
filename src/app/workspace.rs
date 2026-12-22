@@ -371,6 +371,7 @@ pub struct Workspace {
     pub(super) project_history: rex_rune::settings::project_history::History,
     pub(super) background_projects: Vec<super::projects::Pending>,
     pub(super) usage_preview: super::server_usage::Preview,
+    pub question_card: super::question_card::QuestionCard,
     /// Only the Focus row under the pointer shows pin and snooze controls.
     pub hovered_rail_row: Option<String>,
     /// Inline filter text in the Focus Rail.
@@ -383,7 +384,6 @@ pub struct Workspace {
     pub links: super::session_link::Links,
     /// The setup view a first launch shows instead of a connection failure; see `first_run.rs`.
     pub first_run: super::first_run::FirstRun,
-    pub question_card: super::question_card::QuestionCard,
 }
 
 /// Each horizontal strip owns its measurements and scroll position. Compare
@@ -697,13 +697,13 @@ impl Workspace {
             project_history: Default::default(),
             background_projects: Vec::new(),
             usage_preview: Default::default(),
+            question_card: Default::default(),
             hovered_rail_row: None,
             focus_rail_filter: TextEdit::new(""),
             focus_rail_refresh: None,
             overlay: None,
             links: Default::default(),
             first_run,
-            question_card: Default::default(),
         };
         // A window that opens with its default buttons has no change of theirs to reveal a
         // tab for.

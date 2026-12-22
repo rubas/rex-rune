@@ -42,10 +42,6 @@ mod ports_tests;
 mod program_resume_tests;
 #[path = "prompt_wire_tests.rs"]
 mod prompt_wire_tests;
-// Pictures come through the POSIX download store.
-#[cfg(unix)]
-#[path = "questions_tests.rs"]
-mod questions_tests;
 #[path = "relay_tests.rs"]
 mod relay_tests;
 #[path = "server_controls_tests.rs"]

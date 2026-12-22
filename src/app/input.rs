@@ -948,9 +948,12 @@ pub fn on_key_up(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
     // A shortcut being recorded takes no composed text, and none of it reaches a terminal.
-    if super::recorder::ime(s, ime) || s.panel.is_some() || s.question_card.is_open() {
+    if super::recorder::ime(s, ime) || s.panel.is_some() {
         // Text inputs handle their own IME first. A modal's unhandled commit (including
         // composition cancelled by the recorder) must never become terminal paste.
+        return true;
+    }
+    if s.question_card.is_open() {
         return true;
     }
     if s.awaiting_pane() {

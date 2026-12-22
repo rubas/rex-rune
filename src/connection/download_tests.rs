@@ -1,5 +1,7 @@
 //! Downloads against a mock Rex: a control server that answers `download_begin`, and a data
 //! server that plays one stream. The real server is exercised by `rex-download-probe`.
+#[path = "own_tests/questions.rs"]
+mod questions;
 use super::*;
 use crate::download::{
     self, Config, Confirmation, Failure, Limits, Reason, State,
@@ -10,11 +12,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 
-pub(super) const TICKET: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+const TICKET: &str = "AAAAAAAAAAAAAAAAAAAAAA";
 
 /// What the data server plays after the WELCOME.
 #[derive(Clone)]
-pub(super) enum Step {
+enum Step {
     Data(Vec<u8>),
     /// The empty message that ends a stream.
     End,
@@ -31,7 +33,7 @@ pub(super) enum Step {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Ended {
+enum Ended {
     /// The client sent a Close frame with this code.
     ClientClose(Option<u16>),
     /// The client dropped the connection.
@@ -42,7 +44,7 @@ pub(super) enum Ended {
     Nobody,
 }
 
-pub(super) async fn serve_data(listener: &TcpListener, steps: Vec<Step>) -> (Vec<u8>, Ended) {
+async fn serve_data(listener: &TcpListener, steps: Vec<Step>) -> (Vec<u8>, Ended) {
     let mut ws = accept(listener, crate::upload::PROTOCOL).await;
     let hello = ws.next().await.unwrap().unwrap().into_data().to_vec();
     let mut welcome = vec![0; 32];

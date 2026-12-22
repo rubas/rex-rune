@@ -58,7 +58,8 @@ pub(super) fn row_keys(s: &Workspace) -> Vec<String> {
     } else if s.by_state() {
         vec![format!("terminal:{tab}")]
     } else if s.focus_rail_active() {
-        s.settings.pinned_tabs
+        s.settings
+            .pinned_tabs
             .iter()
             .filter(|pin| pin.window == place.window && s.pin_host(pin) == Some(host))
             .map(crate::app::focus_rail::pinned_row_key)

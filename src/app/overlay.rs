@@ -3,6 +3,8 @@
 //! State lives on `Workspace.overlay`, separate from `Workspace.panel`, so live PTY key
 //! forwarding, IME composition, and bare `Escape` keep flowing to the overlay terminal
 //! without touching workspace slots or `HostModel::selected`.
+mod question;
+
 use super::{
     keycaps, machine_icons,
     navigation::Visit,
@@ -149,7 +151,7 @@ impl Workspace {
             })
     }
 
-    pub(super) fn prepare_overlay(&mut self, tx: &mut Tx) {
+    fn prepare_overlay(&mut self, tx: &mut Tx) {
         self.clear_focus_history_walk();
         self.cancel_slot_drag();
         self.cancel_layer_drag();
@@ -217,7 +219,10 @@ impl Workspace {
     /// Open Answer Stack on the ordered `NeedsYou` queue. Does nothing if none await or if a
     /// `rex.ui` prompt or shortcut recorder owns the window.
     pub fn open_answer_stack(&mut self, tx: &mut Tx) {
-        if self.overlay_blocked_by_modal() || self.open_question(tx) {
+        if self.overlay_blocked_by_modal() {
+            return;
+        }
+        if self.open_question(tx) {
             return;
         }
         let cards = self.waiting_targets();
@@ -236,18 +241,11 @@ impl Workspace {
         if self.overlay_blocked_by_modal() {
             return;
         }
+        if self.go_on_from_question(tx) {
+            return;
+        }
         if self.is_answer_stack_open() {
             self.close_overlay(tx);
-        } else if self.close_question(tx) {
-            // On to the first program that waits on something else.
-            let cards = self.waiting_targets();
-            let other = cards.iter().position(|card| {
-                self.host_index(card.host)
-                    .is_some_and(|host| self.asked_in(host, &card.session, &card.window).1)
-            });
-            if let Some(cursor) = other {
-                self.install_overlay(Mode::AnswerStack { cards, cursor }, tx);
-            }
         } else {
             self.open_answer_stack(tx);
         }

@@ -176,7 +176,7 @@ impl Workspace {
             self.close_panel(tx);
         }
         self.close_overlay(tx);
-        self.prepare_overlay(tx);
+        self.make_way_for_question(tx);
         self.question_shown(tx);
         true
     }
