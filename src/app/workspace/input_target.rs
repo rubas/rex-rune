@@ -28,4 +28,17 @@ impl Workspace {
         }
         Some((self.active, self.model().selected.clone()?))
     }
+
+    /// A click in a pane, on its header or its text, brings typing there.
+    pub(in crate::app) fn click_pane(&mut self, key: &(HostId, String)) {
+        if self.pending_find.is_none() && self.focused_key().as_ref() == Some(key) {
+            return;
+        }
+        self.exit_copy_mode();
+        if let Some(term) = self.terminals.get(key)
+            && term.connection.commands.focus().is_ok()
+        {
+            self.pane_choice_sent();
+        }
+    }
 }

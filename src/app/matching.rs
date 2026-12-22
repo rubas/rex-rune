@@ -20,7 +20,7 @@ pub const UNLIT: Key = (Reverse(i32::MIN), usize::MAX, usize::MAX);
 /// The key of a label that starts with the query: before the other matches, in the list's
 /// own order, as a list kept in order already reads best ("noto" lists the Noto families
 /// alphabetically).
-const PREFIX: Key = (Reverse(i32::MAX), 0, 0);
+pub const PREFIX: Key = (Reverse(i32::MAX), 0, 0);
 
 /// `query` in `label`, as a list shows it: the row's sort key and the bytes of `label` to
 /// highlight. Every label matches an empty query, with one key and nothing lit, so the list
@@ -36,27 +36,6 @@ pub fn find(query: &str, label: &str) -> Option<(Key, Vec<Range<usize>>)> {
         fuzzy::rank_key(&found, label.chars().count())
     };
     Some((key, found.ranges(label)))
-}
-
-/// Lists that don't highlight matches can skip alignment for a literal prefix.
-pub fn rank(query: &str, label: &str) -> Option<Key> {
-    if label
-        .get(..query.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(query))
-    {
-        return Some(PREFIX);
-    }
-    // Reject an ASCII miss before allocating the fuzzy alignment tables.
-    if query.is_ascii() && label.is_ascii() {
-        let mut bytes = label.bytes();
-        if !query
-            .bytes()
-            .all(|q| bytes.any(|c| c.eq_ignore_ascii_case(&q)))
-        {
-            return None;
-        }
-    }
-    find(query, label).map(|(key, _)| key)
 }
 
 /// [`find`] on a row's label, setting the row's highlights.
