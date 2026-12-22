@@ -964,7 +964,7 @@ Ctrl R (Cmd R on macOS) opens it there. You can click, scroll, select and type i
 | Key | What it does |
 | --- | --- |
 | 1 to 4 | Send that choice with your comments |
-| C | Comment on the selected text, or else on what is under the pointer |
+| C | Comment on the selected text, or else on what is under the pointer. The speech bubble in the header comments on what you click next |
 | Tab / Shift Tab | Next / previous pane that waits |
 | Ctrl R (Cmd R on macOS) | Show the terminal, and the page again as you left it |
 | Esc | Leave the field you type in, or else close Answer Stack |

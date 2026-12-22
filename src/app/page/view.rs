@@ -231,32 +231,28 @@ fn comment(s: &Workspace, picked: &Picked, place: [f32; 2]) -> [El; 2] {
     [ring, note]
 }
 
-/// The key that writes a comment on what is under the pointer, and how many wait for the answer.
+/// Comments on what the next click in the page meets, and says how many wait for the answer.
 pub(in crate::app) fn comments(s: &Workspace) -> Option<El> {
     if !s.page_asks() {
         return None;
     }
     let waiting = s.comments_waiting();
-    let help = match waiting {
+    let label = match waiting {
         0 => "Comment".to_owned(),
-        1 => "1 comment".to_owned(),
-        n => format!("{n} comments"),
+        n => format!("Comment ({n} waiting)"),
     };
     let count = text(waiting.to_string())
         .font(look::body())
         .font_features([look::TABULAR])
         .color(rgb(look::tone(0.94)));
-    let mark = row()
-        .key("page-comments")
-        .role("img")
-        .label(help.clone())
-        .h(36.)
-        .px(8.)
-        .gap(6.)
-        .center_y()
-        .help(format!("{help} · C"))
-        .transition(no_presence())
-        .child(rune::icon(&look::COMMENT, 20.).color(rgb(look::tone(0.70))))
-        .children((waiting > 0).then_some(count));
-    Some(mark)
+    let picks = s.picks_in_page();
+    let button = look::icon_action("page-comments", &look::COMMENT, &label, "C", |s, _| {
+        s.pick_in_page();
+    })
+    .checked(picks)
+    .children((waiting > 0).then_some(count));
+    Some(match picks {
+        true => button.fill(rgb(ink()).alpha(0.09)),
+        false => button,
+    })
 }

@@ -203,8 +203,9 @@ pub(in crate::app) fn icon_action(
     on_press: impl Fn(&mut Workspace, &mut Tx) + 'static,
 ) -> El {
     press(key, label, on_press)
-        .size(ICON, ICON)
-        .center()
+        .h(ICON)
+        .px((ICON - 20.) / 2.)
+        .gap(6.)
         .radius(8.)
         .continuous_corners()
         .hover(rgb(ink()).alpha(0.05))
