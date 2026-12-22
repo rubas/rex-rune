@@ -74,8 +74,10 @@ pub(in crate::app) fn overlay_key(
         s.promote_overlay(tx);
         return true;
     }
-    if ev.key == Key::Enter && mods == promote_mods && s.switch_answer_stack_typing(tx) {
+    // Also where there is no bar to switch to: it would confirm the dialog.
+    if ev.key == Key::Enter && mods == promote_mods {
         s.bindings.consumed.insert(identity, true);
+        s.switch_answer_stack_typing(tx);
         return true;
     }
     let page = mods == promote_mods && overlay_matches_char(ev, tx, 'r');

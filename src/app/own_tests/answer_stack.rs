@@ -266,3 +266,130 @@ fn ctrl_enter_types_into_the_terminal_of_a_question_and_goes_back() {
     digit(&mut rt, 2);
     assert_eq!(answers(&hosts[1])[0].text, "2. Right");
 }
+
+fn sent_to(terminal: &flume::Receiver<HostCommand>) -> Vec<(String, Command)> {
+    let sent = terminal.try_iter().filter_map(|c| match c {
+        HostCommand::Terminal { block, command, .. } => Some((block, command)),
+        _ => None,
+    });
+    sent.collect()
+}
+
+fn typed(terminal: &flume::Receiver<HostCommand>) -> Vec<String> {
+    let typed = |(block, command)| match command {
+        Command::Paste(_) => Some(block),
+        Command::Key(key) => (key["action"] == "press").then_some(block),
+        _ => None,
+    };
+    sent_to(terminal).into_iter().filter_map(typed).collect()
+}
+
+#[test]
+fn a_paste_reaches_the_terminal_only_while_that_takes_his_keys() {
+    let (mut rt, _hosts) = asking((1920., 1200.));
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("yes");
+    rt.use_clipboard(&clipboard);
+    let (sender, terminal) = flume::unbounded();
+    wake(&mut rt, |s| {
+        dialog(s, 1, "build", &sender);
+        asks(s, 1, "build", "Which way?", &["Left", "Right"]);
+        split(s);
+        dialog(s, 1, "beside", &sender);
+    });
+    shortcut(&mut rt);
+    look(&mut rt);
+    for block in ["build", "beside"] {
+        assert_eq!(shown(&rt).unwrap().0, block);
+        chord(&mut rt, Key::Command('v'), true);
+        let early = typed(&terminal);
+        assert!(early.is_empty(), "{block} got {early:?}");
+        press(&mut rt, Key::Tab);
+    }
+    press(&mut rt, Key::Tab);
+    assert_eq!(shown(&rt).unwrap().0, "beside");
+    look(&mut rt);
+    chord(&mut rt, Key::Command('v'), true);
+    assert_eq!(typed(&terminal), ["beside"]);
+}
+
+#[test]
+fn a_key_for_a_dialog_whose_tab_just_closed_reaches_no_other_terminal() {
+    let (mut rt, _hosts) = two();
+    let (sender, terminal) = flume::unbounded();
+    wake(&mut rt, |s| {
+        // The terminal behind the overlay takes keys too.
+        dialog(s, 0, "front", &sender);
+        s.hosts[0].model.activity.remove("front");
+        dialog(s, 1, "build", &sender);
+    });
+    shortcut(&mut rt);
+    look(&mut rt);
+    assert_eq!(shown(&rt).unwrap().0, "build");
+    rt.update(|s, tx| {
+        let views = &mut s.hosts[1].model.views;
+        views.get_mut("other").unwrap().windows.clear();
+        *s.hosts[1].connection.model.lock().unwrap() = s.hosts[1].model.clone();
+        s.sync(1, tx);
+    });
+    press(&mut rt, Key::Enter);
+    let reached = typed(&terminal);
+    assert!(!reached.contains(&"front".into()), "{reached:?}");
+}
+
+#[test]
+fn a_press_that_began_on_another_question_answers_nothing() {
+    let (mut rt, hosts) = asking((1920., 1200.));
+    shortcut(&mut rt);
+    look(&mut rt);
+    let [x, y, w, h] = super::pane_verb_tests::rect(&rt, "question-choice:1");
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    wake(&mut rt, |s| {
+        asks(s, 1, "build", "Delete it?", &["Delete", "Keep"]);
+    });
+    look(&mut rt);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    settle(&mut rt);
+    assert!(answers(&hosts[1]).is_empty());
+}
+
+#[test]
+fn every_dialog_of_a_split_tab_has_its_turn() {
+    let (mut rt, _hosts) = asking((1920., 1200.));
+    let (sender, _terminal) = flume::unbounded();
+    wake(&mut rt, |s| {
+        split(s);
+        dialog(s, 1, "build", &sender);
+        dialog(s, 1, "beside", &sender);
+    });
+    shortcut(&mut rt);
+    let first = shown(&rt).unwrap();
+    assert_eq!(first.1, "1 of 2");
+    shortcut(&mut rt);
+    assert_ne!(shown(&rt).unwrap().0, first.0);
+}
+
+#[test]
+fn ctrl_enter_never_confirms_a_dialog() {
+    let (mut rt, _hosts) = asking((1920., 1200.));
+    let (sender, terminal) = flume::unbounded();
+    wake(&mut rt, |s| dialog(s, 1, "build", &sender));
+    shortcut(&mut rt);
+    look(&mut rt);
+    chord(&mut rt, Key::Enter, false);
+    assert!(typed(&terminal).is_empty());
+}
+
+#[test]
+fn quick_preview_takes_the_place_of_answer_stack_and_its_question() {
+    let (mut rt, hosts) = asking((1920., 1200.));
+    shortcut(&mut rt);
+    look(&mut rt);
+    rt.update(|s, tx| s.toggle_quick_preview(tx));
+    settle(&mut rt);
+    assert!(rt.state.is_quick_preview_open());
+    assert!(!rt.state.question_card.is_open());
+    look(&mut rt);
+    digit(&mut rt, 1);
+    assert!(answers(&hosts[1]).is_empty());
+}

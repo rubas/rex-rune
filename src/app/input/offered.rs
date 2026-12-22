@@ -9,6 +9,7 @@ pub(super) struct Offered {
     multi_server: bool,
     in_workspace: bool,
     pub(super) answer_stack: bool,
+    pastes: bool,
 }
 
 impl Offered {
@@ -18,6 +19,7 @@ impl Offered {
             multi_server: s.multi_server_enabled(),
             in_workspace: s.slots.in_workspace(),
             answer_stack: s.panel.is_none() && s.is_answer_stack_open(),
+            pastes: s.answer_stack_lets_type(),
         }
     }
 
@@ -42,6 +44,8 @@ impl Offered {
             {
                 return false;
             }
+            // The reply takes its own paste, and one that comes too early is no pane's.
+            "pane.paste" if !self.pastes => return false,
             _ => {}
         }
         let builtin = binding.source.is_none() || binding.source.as_deref() == Some("linux");

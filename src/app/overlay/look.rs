@@ -75,7 +75,7 @@ pub(in crate::app) fn over(
         .on_press(close)
         .on_secondary_press(move |s: &mut Workspace, _, tx: &mut Tx| close(s, tx))
         .on_wheel(|_: &mut Workspace, _, _| true);
-    el().key(key)
+    el().key(format!("{key}-layer"))
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .center()
         .transition(no_presence())

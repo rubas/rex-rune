@@ -99,16 +99,17 @@ impl Workspace {
         Some((model, window))
     }
 
-    /// The `(HostId, block_id)` of the pane the open overlay shows, when live: in Answer Stack
-    /// the one that waits, in Quick Preview the tab's focused one.
+    /// The `(HostId, block_id)` of the pane the open overlay shows: in Answer Stack the one that
+    /// waits, in Quick Preview the tab's focused one while that is live.
     pub fn overlay_focused_block(&self) -> Option<(HostId, String)> {
+        if let Some(round) = self.round() {
+            // Also when it just closed: a key for it must not reach the terminal behind.
+            let pane = round.front();
+            return Some((pane.host, pane.block.clone()));
+        }
         let target = self.overlay_target()?;
         let (_, window) = self.tab_of(&target)?;
-        let block = match self.round() {
-            Some(round) => Some(&round.front().block),
-            None => window.focused_block_id.as_ref(),
-        }?;
-        Some((target.host, block.clone()))
+        Some((target.host, window.focused_block_id.clone()?))
     }
 
     fn default_quick_preview_target(&self) -> Option<Target> {
@@ -214,6 +215,7 @@ impl Workspace {
         {
             return;
         }
+        self.close_question(tx);
         self.install_overlay(Mode::QuickPreview { target }, tx);
     }
 

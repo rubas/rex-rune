@@ -111,13 +111,11 @@ pub(super) fn apply_overlay_windows(
         let his = workers.keys().filter(|id| !left.contains(*id)).cloned();
         state.opened.extend(his);
         for (_, tab) in m.slot_targets() {
-            let on_screen = |id: &String| {
-                let mut layers = tab.layers.iter();
-                layers.any(|layer| crate::layout::block_visible(tab, layer, id))
-            };
-            state
-                .opened
-                .extend(panes([("", tab)].into_iter()).into_iter().filter(on_screen));
+            for layer in &tab.layers {
+                let blocks = layer.blocks.iter().filter_map(|b| b.block_id.as_ref());
+                let on_screen = |id: &&String| crate::layout::block_visible(tab, layer, id);
+                state.opened.extend(blocks.filter(on_screen).cloned());
+            }
         }
         m.overlay_windows = windows;
         let now = m.overlay_panes();

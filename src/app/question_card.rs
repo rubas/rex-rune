@@ -98,15 +98,15 @@ impl Workspace {
         for (_, rows) in self.terminals_by_state(now) {
             for row in rows.iter().filter(|row| row.terminal.waiting()) {
                 let tab = &row.terminal;
-                let (asked, mut other) = self.asked_in(row.host, &tab.session, &tab.window);
-                if asked.is_empty() && other.is_none() {
+                let (asked, mut others) = self.asked_in(row.host, &tab.session, &tab.window);
+                if asked.is_empty() && others.is_empty() {
                     // Its reports are still being read, and its terminal can answer meanwhile.
                     let model = &self.hosts[row.host].model;
                     let shown = model.window_in(&tab.session, Some(&tab.window));
-                    other = shown.and_then(|shown| waiting_block(model, shown));
+                    others.extend(shown.and_then(|shown| waiting_block(model, shown)));
                 }
                 world.panes.extend(asked.iter().map(|a| a.place.clone()));
-                world.panes.extend(other.map(|block| Place {
+                world.panes.extend(others.into_iter().map(|block| Place {
                     host: self.hosts[row.host].id,
                     session: tab.session.clone(),
                     window: tab.window.clone(),
@@ -129,17 +129,17 @@ impl Workspace {
     }
 
     /// What the panes of a tab ask that the card can answer, the question its row shows first,
-    /// and the first one that waits on something only its terminal can answer.
-    pub(super) fn asked_in(
+    /// and those that wait on something only their terminal can answer.
+    fn asked_in(
         &self,
         host: usize,
         session: &str,
         window: &str,
-    ) -> (Vec<flow::Asked>, Option<String>) {
+    ) -> (Vec<flow::Asked>, Vec<String>) {
         let host = &self.hosts[host];
-        let (mut asked, mut other) = (Vec::new(), None);
+        let (mut asked, mut others) = (Vec::new(), Vec::new());
         let Some(tab) = host.model.window_in(session, Some(window)) else {
-            return (asked, other);
+            return (asked, others);
         };
         let first = waiting_block(&host.model, tab);
         let mut panes: Vec<&str> = blocks(tab).collect();
@@ -161,17 +161,16 @@ impl Workspace {
                     block: block.into(),
                 };
                 asked.push(flow::Asked { place, question });
-            } else if other.is_none() && statuses(records).any(|r| r.state == ProgramState::Blocked)
-            {
-                other = Some(block.into());
+            } else if statuses(records).any(|r| r.state == ProgramState::Blocked) {
+                others.push(block.into());
             }
         }
-        (asked, other)
+        (asked, others)
     }
 
     /// The panes under Needs you that still wait for him, in the sidebar's order.
     pub(super) fn waiting_panes(&self, now: Instant) -> Vec<Waits> {
-        self.question_card.flow.left(&self.questions(now))
+        self.question_card.flow.left(&self.questions(now), now)
     }
 
     /// Shows what this pane asks in Answer Stack's bar. False when only its terminal can answer.

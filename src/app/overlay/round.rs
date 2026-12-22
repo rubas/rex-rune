@@ -134,6 +134,12 @@ impl Workspace {
         self.round().is_some_and(|round| round.typing)
     }
 
+    /// Whether what he types now is for the terminal in front, as it always is without Answer Stack.
+    pub(in crate::app) fn answer_stack_lets_type(&self) -> bool {
+        let round = self.round();
+        round.is_none_or(|round| round.typing && Instant::now() >= round.ready)
+    }
+
     /// The front pane just came, and takes no keys yet.
     pub(in crate::app) fn answer_stack_is_new(&self) -> bool {
         self.round().is_some_and(|round| round.quiet)
@@ -229,11 +235,11 @@ impl Workspace {
         self.look_ahead(tx);
     }
 
-    /// The keyboard goes from the bar or the page to the terminal, and back to the bar. False
-    /// without a question.
-    pub(in crate::app) fn switch_answer_stack_typing(&mut self, tx: &mut Tx) -> bool {
+    /// The keyboard goes from the bar or the page to the terminal, and back to the bar. A pane
+    /// without a question has no bar.
+    pub(in crate::app) fn switch_answer_stack_typing(&mut self, tx: &mut Tx) {
         let Some(round) = self.round_mut().filter(|round| round.asks) else {
-            return false;
+            return;
         };
         round.typing = !round.typing;
         if round.typing {
@@ -242,7 +248,6 @@ impl Workspace {
         } else {
             self.enter_bar(tx);
         }
-        true
     }
 
     /// A click brings the keyboard along.

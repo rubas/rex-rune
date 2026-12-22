@@ -120,6 +120,11 @@ pub struct Flow {
     next: u64,
 }
 
+/// Whether a program had long enough to take this answer and hasn't.
+fn ignored((asked, at): &(Asked, Instant), world: &World, now: Instant) -> bool {
+    now.saturating_duration_since(*at) >= ANSWERED && !world.working.contains(&asked.place)
+}
+
 fn field(text: &str) -> TextEdit {
     let mut edit = TextEdit::new(text);
     edit.set_caret(text.len());
@@ -164,11 +169,14 @@ impl Flow {
         self.answered.iter().any(|(a, _)| a.is(asked)) || self.in_flight(asked)
     }
 
-    /// The panes that still wait for him, in order.
-    pub fn left(&self, world: &World) -> Vec<Waits> {
+    /// The panes that still wait for him, in order. One that asks on long after its answer is
+    /// among them again.
+    pub fn left(&self, world: &World, now: Instant) -> Vec<Waits> {
+        let answered = self.answered.iter().filter(|a| !ignored(a, world, now));
         let waits = |place: &Place| {
             let asked = world.open.iter().find(|a| a.place.same_pane(place));
-            (!asked.is_some_and(|a| self.is_out(a))).then(|| Waits {
+            let out = |a: &Asked| self.in_flight(a) || answered.clone().any(|(b, _)| b.is(a));
+            (!asked.is_some_and(out)).then(|| Waits {
                 place: place.clone(),
                 asks: asked.is_some(),
             })
@@ -269,8 +277,8 @@ impl Flow {
     }
 
     fn advance(&mut self, world: &World, now: Instant) {
-        let next = self.queue(world).into_iter().next();
-        match next.filter(|_| !self.alone) {
+        let next = (!self.alone).then(|| self.queue(world).into_iter().next());
+        match next.flatten() {
             Some(asked) => self.show(asked, now),
             None => {
                 self.close();
@@ -281,10 +289,9 @@ impl Flow {
     /// An answer is remembered until its pane asks something else: a question that was hidden
     /// for a while, by a dialog or a lost connection, comes back as the same one.
     fn settle(&mut self, world: &World, now: Instant) {
-        let late = |(a, at): &mut (Asked, Instant)| {
-            now.saturating_duration_since(*at) >= ANSWERED && !world.working.contains(&a.place)
-        };
-        let late = self.answered.extract_if(.., late);
+        let late = self
+            .answered
+            .extract_if(.., |answered| ignored(answered, world, now));
         self.unsure.extend(late.map(|(asked, _)| asked));
         let last = |a: &Asked| !world.open.iter().any(|o| o.same_pane(a) && !o.is(a));
         self.answered.retain(|(a, _)| last(a));

@@ -8,14 +8,18 @@ fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
+fn place(pane: usize) -> Place {
+    Place {
+        host: HostId((pane % HOSTS) as u64),
+        session: "s".into(),
+        window: format!("w{pane}"),
+        block: format!("b{pane}"),
+    }
+}
+
 fn asked(pane: usize, words: &str, stamp: u32) -> Asked {
     Asked {
-        place: Place {
-            host: HostId((pane % HOSTS) as u64),
-            session: "s".into(),
-            window: format!("w{pane}"),
-            block: format!("b{pane}"),
-        },
+        place: place(pane),
         question: Question {
             page: None,
             record: "mark".into(),
@@ -218,6 +222,8 @@ enum Event {
     Take(usize),
     /// The program starts to work, or stops.
     Work(usize),
+    /// A dialog that only the terminal can answer comes over the question, or goes.
+    Dialog(usize),
     Offline(usize),
     /// Connected again, with nothing of its programs read yet.
     Online(usize),
@@ -227,6 +233,8 @@ enum Event {
     Heard(usize),
     Wait(u64),
     Open(Option<usize>),
+    /// Answer Stack comes to this pane.
+    Alone(usize),
     Step(bool),
     Close,
     Type(usize),
@@ -248,7 +256,7 @@ impl Rng {
 
     fn event(&mut self) -> Event {
         use Event::*;
-        match self.below(31) {
+        match self.below(36) {
             0..3 => Ask(self.below(PANES), self.below(3)),
             3..5 => Take(self.below(PANES)),
             5 => Offline(self.below(HOSTS)),
@@ -263,6 +271,8 @@ impl Rng {
             21..23 => Submit,
             23..25 => Read(self.below(PANES)),
             25..27 => Work(self.below(PANES)),
+            27..29 => Dialog(self.below(PANES)),
+            29..32 => Alone(self.below(PANES)),
             _ => Land(self.below(2), self.below(4)),
         }
     }
@@ -274,6 +284,7 @@ struct Real {
     stamp: u32,
     panes: [Option<Asked>; PANES],
     working: [bool; PANES],
+    dialog: [bool; PANES],
     /// The panes whose records the app has.
     read: [bool; PANES],
     /// Online, and reading.
@@ -281,6 +292,8 @@ struct Real {
     flying: Vec<Send>,
     /// Answers that arrived, or may have.
     arrived: Vec<Asked>,
+    /// When each that surely did.
+    taken: Vec<(Asked, Instant)>,
     /// Those that arrived at a program that has worked ever since.
     queued: Vec<Asked>,
 }
@@ -292,12 +305,13 @@ impl Real {
             picked.map(|(i, _)| HostId(i as u64)).collect()
         };
         let read = |pane: &usize| self.read[*pane];
-        let open = |pane: usize| self.panes[pane].clone();
+        let open = |pane: usize| self.panes[pane].clone().filter(|_| !self.dialog[pane]);
+        let waits = |pane: &usize| self.dialog[*pane] || self.panes[*pane].is_some();
         let working = (0..PANES).filter(read).filter(|pane| self.working[*pane]);
         World {
             open: (0..PANES).filter(read).filter_map(open).collect(),
             working: working.filter_map(open).map(|a| a.place).collect(),
-            panes: Vec::new(),
+            panes: (0..PANES).filter(read).filter(waits).map(place).collect(),
             offline: hosts(|h| !h.0),
             reading: hosts(|h| h.0 && h.1),
         }
@@ -311,14 +325,18 @@ fn run(seed: u64) {
         stamp: 0,
         panes: Default::default(),
         working: [false; PANES],
+        dialog: [false; PANES],
         read: [true; PANES],
         hosts: [(true, false); HOSTS],
         flying: Vec::new(),
         arrived: Vec::new(),
+        taken: Vec::new(),
         queued: Vec::new(),
     };
     let mut flow = Flow::default();
     let mut shown: Option<(Asked, Instant)> = None;
+    // The pane that Answer Stack shows.
+    let mut alone = None;
     let mut trace = Vec::new();
     for _ in 0..80 {
         let event = rng.event();
@@ -340,6 +358,7 @@ fn run(seed: u64) {
             }
             Event::Take(pane) => real.panes[pane] = None,
             Event::Work(pane) => real.working[pane] ^= true,
+            Event::Dialog(pane) => real.dialog[pane] ^= true,
             Event::Offline(host) => {
                 real.hosts[host] = (false, false);
                 (host..PANES)
@@ -363,6 +382,7 @@ fn run(seed: u64) {
             Event::Wait(time) => real.now += ms(time),
             Event::Open(pane) => {
                 (opens, moves) = (true, true);
+                alone = None;
                 let at = |p: &Place| {
                     pane.is_none_or(|pane| {
                         p.host == HostId((pane % HOSTS) as u64) && p.window == format!("w{pane}")
@@ -370,8 +390,15 @@ fn run(seed: u64) {
                 };
                 flow.open(&world, at, now);
             }
+            Event::Alone(pane) => {
+                (opens, moves) = (true, true);
+                flow.close();
+                flow.open_alone(&world, &place(pane), now);
+                alone = Some(place(pane));
+            }
             Event::Step(forward) => {
                 moves = true;
+                alone = None;
                 flow.step(&world, forward, now);
             }
             Event::Close => {
@@ -404,6 +431,7 @@ fn run(seed: u64) {
                 }
                 if outcome == Sent::Yes {
                     real.queued.push(send.asked.clone());
+                    real.taken.push((send.asked.clone(), now));
                 }
                 // The card keeps the note of a failure only while it keeps the question.
                 let closed = outcome == Sent::No(Refused::Closed);
@@ -440,6 +468,29 @@ fn run(seed: u64) {
         if let Some(card) = card {
             let queued = real.queued.iter().any(|a| a.is(&card.asked));
             assert!(!queued, "asked again before it was taken, {}", told());
+        }
+        if let (Some(pane), Some(card)) = (&alone, card) {
+            assert!(card.asked.place.same_pane(pane), "ran on, {}", told());
+        }
+        let left = flow.left(&world, now);
+        let mut order = world.panes.iter();
+        let in_order = left.iter().all(|w| order.any(|p| *p == w.place));
+        assert!(in_order, "{left:?}, {}", told());
+        for pane in &world.panes {
+            let asked = world.open.iter().find(|a| a.place.same_pane(pane));
+            let is = |other: &Asked| asked.is_some_and(|a| a.is(other));
+            let flies = real.flying.iter().any(|f| is(&f.asked));
+            let queued = real.queued.iter().any(is);
+            let taken = real.taken.iter().find(|(a, _)| is(a));
+            let works = world.working.contains(pane);
+            let lost = taken.is_none_or(|(_, at)| now >= *at + ANSWERED && !works);
+            match left.iter().find(|w| w.place == *pane) {
+                Some(waits) => {
+                    assert!(!flies && !queued, "answered, {}", told());
+                    assert_eq!(waits.asks, asked.is_some(), "{}", told());
+                }
+                None => assert!(flies || !lost, "a pane that waits is left out, {}", told()),
+            }
         }
         // Its host is gone, or came back and has not read this pane yet.
         let silent = |asked: &Asked| {

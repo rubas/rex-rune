@@ -2,7 +2,7 @@
 //! the sidebar is closed, and inside the window at every size.
 use super::{
     FIELD, Shot,
-    flow::{self, Card, Status},
+    flow::{self, Asked, Card, Status},
 };
 use crate::app::{
     activity::{agent_name, naming_block, tab_name},
@@ -21,6 +21,7 @@ use rune::{
     Align, Color, Cursor, Cx, El, Pixels, PixelsWrap, ScrollSpec, Side, Tx, col, el, row, text,
 };
 use rune_kit::{TextArea, TextAreaMetrics};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// What is asked, with the choices: it scrolls in a low window, and the reply stays below it.
 pub(super) const ASKED: &str = "question-asked";
@@ -407,7 +408,7 @@ pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> 
     if !paged && question.choices.iter().any(|c| c.picture.is_some()) {
         asked = asked.child(choices(s, card, width, height).mt(16.));
     } else if !question.choices.is_empty() {
-        asked = asked.child(lines(s, question, width).mt(16.));
+        asked = asked.child(lines(s, card, width).mt(16.));
     }
     let before_reply = if question.choices.is_empty() {
         16.
@@ -488,17 +489,12 @@ fn columns(choices: &[Choice], width: f32) -> usize {
         w if w >= look::NARROW => 3,
         _ => 2,
     };
-    let best = match all {
-        ..=4 => all,
-        5 | 6 | 9.. => 3,
-        _ => 4,
-    };
     let fits = |columns: usize| {
         let room = share(width, columns) - 3. * INSET - look::NUMBER;
         let one_line = |c: &Choice| look::fits(&c.label, look::title(), room);
         choices.iter().all(one_line)
     };
-    (3..=best.min(widest))
+    (3..=all.min(widest))
         .rev()
         .find(|columns| all % columns != 1 && fits(*columns))
         .unwrap_or(all.min(2))
@@ -510,8 +506,22 @@ fn share(width: f32, columns: usize) -> f32 {
     ((width - gaps) / columns as f32).max(1.)
 }
 
+/// The choices of one question. Another question's are other elements, so a press that began
+/// before it came does nothing.
+fn choices_of(asked: &Asked, live: bool) -> El {
+    let mut hasher = DefaultHasher::new();
+    asked.hash(&mut hasher);
+    col()
+        .key(format!("question-choices:{:x}", hasher.finish()))
+        .w_full()
+        .opacity(if live { 1. } else { 0.5 })
+        .transition(no_presence())
+        .instant_entrances()
+}
+
 /// The choices, as wide as each other.
-fn lines(s: &Workspace, question: &Question, width: f32) -> El {
+fn lines(s: &Workspace, card: &Card, width: f32) -> El {
+    let question = &card.asked.question;
     // The digits are the terminal's or the page's while that has the keyboard, and count a
     // moment after the question came.
     let live = s.question_card.flow.answerable();
@@ -527,12 +537,7 @@ fn lines(s: &Workspace, question: &Question, width: f32) -> El {
                 .map(|(i, choice)| option(line * columns + i, choice, None, live, counts).w(each)),
         )
     });
-    col()
-        .key("question-choices")
-        .gap(PAIR_GAP)
-        .w_full()
-        .opacity(if live { 1. } else { 0.5 })
-        .children(lines)
+    choices_of(&card.asked, live).gap(PAIR_GAP).children(lines)
 }
 
 fn status_line(status: &Status, host: &str) -> (String, u32) {
@@ -589,11 +594,7 @@ fn choices(s: &Workspace, card: &Card, width: f32, height: f32) -> El {
     let left = height - AROUND_PICTURES - plain * (LABEL + GAP);
     let tallest = (left / rows - LABEL - GAP).clamp(72., PICTURE);
     let half = ((width - GAP) / 2.).max(1.);
-    let mut list = col()
-        .key("question-choices")
-        .gap(GAP)
-        .w_full()
-        .opacity(if live { 1. } else { 0.5 });
+    let mut list = choices_of(&card.asked, live).gap(GAP);
     let mut at = 0;
     while at < question.choices.len() {
         if shots[at].is_none() {
