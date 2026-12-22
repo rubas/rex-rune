@@ -10,8 +10,10 @@ pub mod workspaces;
 
 pub mod project_history;
 mod project_marks;
+mod review_comments;
 mod tab_marks;
 pub use project_marks::*;
+pub use review_comments::*;
 pub use tab_marks::*;
 
 use anyhow::{Context, Result, ensure};
@@ -429,6 +431,8 @@ pub struct Settings {
     pub highlighted_tabs: Vec<MutedTab>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub snoozed_tabs: Vec<SnoozedTab>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review_comments: Vec<ReviewComment>,
     pub pane_density: PaneDensity,
     pub pane_header: PaneHeader,
     pub pane_padding: f32,
@@ -612,6 +616,7 @@ impl Default for Settings {
             tools_folded: false,
             highlighted_tabs: Vec::new(),
             snoozed_tabs: Vec::new(),
+            review_comments: Vec::new(),
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),
             pane_padding: 8.,
@@ -930,9 +935,10 @@ type Identity = fn(&Value) -> Option<Value>;
 
 /// Lists merged item by item: `hosts` by endpoint, so another window's consent changes stay,
 /// `muted_tabs` by endpoint and window, and `pinned_tabs` by their full target.
-const KEYED_LISTS: [(&str, Identity); 8] = [
+const KEYED_LISTS: [(&str, Identity); 9] = [
     ("highlighted_tabs", marked_identity),
     ("snoozed_tabs", marked_identity),
+    ("review_comments", comment_identity),
     ("project_marks", |mark| {
         mark.get("project").filter(|v| v.is_string()).cloned()
     }),
