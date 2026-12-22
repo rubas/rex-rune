@@ -6289,21 +6289,20 @@ async fn handle_command(
                     }
                 } else {
                     // A tab this client doesn't know needs the view anyway, so both go in one
-                    // round trip. Rex may read the view first, so the read must not count as a
-                    // visit to the tab that was active until now.
+                    // round trip. Rex may answer the read first, so it's an attach, which unlike a
+                    // view never counts as a visit to the tab that was active until now.
                     let pipe = control.transport();
                     let reply = pipe.detach("session.focus_window", focus.clone()).await?;
-                    refresh_for_event(control, shared, state, sweep, &session).await?;
+                    refresh_background(control, shared, state, sweep, &session).await?;
                     let known = {
                         let m = shared.model.lock().expect("host model");
                         m.window_in(&session, Some(window)).is_some()
                     };
                     if known {
-                        // Its refusal, from a tab closed meanwhile, is read after `bring_up`.
-                        focused = Some(reply);
+                        focused = Some((reply, focus));
                     } else {
                         request(control, "session.focus_window", focus).await?;
-                        refresh_for_event(control, shared, state, sweep, &session).await?;
+                        refresh_background(control, shared, state, sweep, &session).await?;
                     }
                 }
             } else if switching
@@ -6326,10 +6325,13 @@ async fn handle_command(
                 size,
             };
             bring_up(control, shared, state, workers, pane, theme.as_ref()).await?;
-            if let Some(mut reply) = focused
-                && let Ok(text) = reply.try_recv()
-            {
-                transport::detached_result::<Value>(&text)?;
+            if let Some((mut reply, focus)) = focused {
+                // The refusal of a tab closed meanwhile. `bring_up` read it from the socket,
+                // unless no pane had to open.
+                match reply.try_recv() {
+                    Ok(text) => transport::detached_result::<Value>(&text)?,
+                    Err(_) => request(control, "session.focus_window", focus).await?,
+                };
             }
             if let Some(mut reply) = recorded_view
                 && let Ok(text) = reply.try_recv()

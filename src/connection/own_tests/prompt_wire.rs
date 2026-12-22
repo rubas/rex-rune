@@ -159,6 +159,43 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     close(&mut ws).await;
 }
 
+fn visit(window: String) -> HostCommand {
+    HostCommand::Navigate {
+        id: 1,
+        epoch: None,
+        deadline: Instant::now() + WAIT,
+        session: SESSION.into(),
+        window: Some(window),
+        claim: true,
+        focus_generation: None,
+        size: Some((80, 24, 9, 18)),
+    }
+}
+
+async fn refuse(ws: &mut WebSocketStream<TcpStream>, request: &Value) {
+    let error = json!({"code":"conflict","message":"tab closed","status":409});
+    let response = json!({"type":"response","id":request["id"],"error":error});
+    send(ws, response).await;
+}
+
+/// No pane opens for an empty tab, so nothing else reads its refusal from the socket.
+#[tokio::test]
+async fn an_empty_tab_that_closes_during_the_visit_fails_it() {
+    use input_tests::{live_pane, next};
+    let (_listener, host, mut ws) = live_pane().await;
+    command(&host, visit("empty".into()));
+    next(&mut ws, "session.focus_window").await;
+    let read = next(&mut ws, "session.attach").await;
+    let windows = json!([{"window_id":"w1","layers":[]},{"window_id":"empty","layers":[]}]);
+    let view = json!({"revision":2,"session_id":SESSION,"active_window_id":"w1","windows":windows});
+    let attached = json!({"client_id":"client:test","view":view});
+    reply(&mut ws, &read, 6, attached).await;
+    let again = next(&mut ws, "session.focus_window").await;
+    refuse(&mut ws, &again).await;
+    let result = until(&host, |m| m.navigation_result).await;
+    assert_eq!(result, (1, false));
+}
+
 /// On a slow link each round trip shows. The launch dials the data socket, the visit reads the
 /// layout with its focus, and the ticket comes before the tab shows.
 #[tokio::test]
@@ -193,19 +230,7 @@ async fn open_launched_tab(closed: bool) {
     let opened = json!({"result":{"session_id":SESSION,"window_id":"new"}});
     reply(&mut ws, &launch, 5, opened).await;
     let tab = timeout(WAIT, receive.recv_async()).await.unwrap().unwrap();
-    command(
-        &host,
-        HostCommand::Navigate {
-            id: 1,
-            epoch: None,
-            deadline: Instant::now() + WAIT,
-            session: SESSION.into(),
-            window: Some(tab.unwrap().window_id),
-            claim: true,
-            focus_generation: None,
-            size: Some((80, 24, 9, 18)),
-        },
-    );
+    command(&host, visit(tab.unwrap().window_id));
     let focus = next(&mut ws, "session.focus_window").await;
     let read = next(&mut ws, "session.attach").await;
     // Rex can answer the view first, from before the focus.
@@ -216,12 +241,7 @@ async fn open_launched_tab(closed: bool) {
     let attached = json!({"client_id":"client:test","view":view});
     reply(&mut ws, &read, 6, attached).await;
     if closed {
-        let error = json!({"code":"conflict","message":"tab closed","status":409});
-        send(
-            &mut ws,
-            json!({"type":"response","id":focus["id"],"error":error}),
-        )
-        .await;
+        refuse(&mut ws, &focus).await;
     } else {
         reply(&mut ws, &focus, 6, json!({"revision":3})).await;
     }
@@ -236,7 +256,7 @@ async fn open_launched_tab(closed: bool) {
         reply(&mut ws, &request, 7, answer).await;
     }
     if closed {
-        let result = until(&host, |m| m.navigation_result.clone()).await;
+        let result = until(&host, |m| m.navigation_result).await;
         assert_eq!(result, (1, false), "the visit takes the refusal");
         return;
     }

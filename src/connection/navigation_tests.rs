@@ -37,35 +37,27 @@ async fn navigation_correlates_success_and_failure_without_extra_attaches() {
         assert_eq!(focus["method"], "session.focus_window");
         assert_eq!(focus["payload"]["window_id"], "w");
         reply(&mut ws, &focus, 2, json!({})).await;
-        let view = recv(&mut ws).await;
-        assert_eq!(view["method"], "session.view");
-        reply(
-            &mut ws,
-            &view,
-            3,
-            json!({"revision":3,"session_id":SESSION,
-            "active_window_id":"w","windows":[{"window_id":"w","layers":[]}]}),
-        )
-        .await;
+        let read = recv(&mut ws).await;
+        assert_eq!(read["method"], "session.attach");
+        let view = json!({"revision":3,"session_id":SESSION,
+            "active_window_id":"w","windows":[{"window_id":"w","layers":[]}]});
+        let attached = json!({"client_id":"client:test","view":view});
+        reply(&mut ws, &read, 3, attached).await;
 
         // A failed focus has its own id, not a generic sticky-notice signal. The view sent with
         // it lacks the tab, so the client asks once more and takes the refusal.
         for method in [
             "session.focus_window",
-            "session.view",
+            "session.attach",
             "session.focus_window",
         ] {
             let request = recv(&mut ws).await;
             assert_eq!(request["method"], method);
-            if method == "session.view" {
-                reply(
-                    &mut ws,
-                    &request,
-                    3,
-                    json!({"revision":3,"session_id":SESSION,
-                    "active_window_id":"w","windows":[{"window_id":"w","layers":[]}]}),
-                )
-                .await;
+            if method == "session.attach" {
+                let view = json!({"revision":3,"session_id":SESSION,
+                    "active_window_id":"w","windows":[{"window_id":"w","layers":[]}]});
+                let attached = json!({"client_id":"client:test","view":view});
+                reply(&mut ws, &request, 3, attached).await;
             } else {
                 send(
                     &mut ws,
