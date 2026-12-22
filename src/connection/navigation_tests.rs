@@ -48,15 +48,33 @@ async fn navigation_correlates_success_and_failure_without_extra_attaches() {
         )
         .await;
 
-        // A failed focus has its own id, not a generic sticky-notice signal.
-        let focus = recv(&mut ws).await;
-        assert_eq!(focus["method"], "session.focus_window");
-        send(
-            &mut ws,
-            json!({"type":"response","id":focus["id"],
-            "error":{"code":"conflict","message":"tab closed","status":409}}),
-        )
-        .await;
+        // A failed focus has its own id, not a generic sticky-notice signal. The view sent with
+        // it lacks the tab, so the client asks once more and takes the refusal.
+        for method in [
+            "session.focus_window",
+            "session.view",
+            "session.focus_window",
+        ] {
+            let request = recv(&mut ws).await;
+            assert_eq!(request["method"], method);
+            if method == "session.view" {
+                reply(
+                    &mut ws,
+                    &request,
+                    3,
+                    json!({"revision":3,"session_id":SESSION,
+                    "active_window_id":"w","windows":[{"window_id":"w","layers":[]}]}),
+                )
+                .await;
+            } else {
+                send(
+                    &mut ws,
+                    json!({"type":"response","id":request["id"],
+                    "error":{"code":"conflict","message":"tab closed","status":409}}),
+                )
+                .await;
+            }
+        }
 
         let attach = recv(&mut ws).await;
         assert_eq!(attach["method"], "session.attach");
