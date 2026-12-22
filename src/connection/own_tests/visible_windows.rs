@@ -124,6 +124,66 @@ async fn overlay_window_streams_without_mutating_selected_and_cleans_up() {
         .await;
 }
 
+/// Answer Stack shows the pane that waits, which a zoom on its neighbour hides in the tab.
+#[tokio::test]
+async fn the_overlay_streams_every_pane_of_its_tab_also_a_hidden_one() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut split = view(&[("a", "1")]);
+            split.windows[0].layers = serde_json::from_value(json!([{
+                "kind": "tiled",
+                "layout": {"direction": "horizontal", "children": [
+                    {"block_id": "1"}, {"block_id": "2"}
+                ]},
+                "blocks": [
+                    {"block_id": "1", "creator_name": activity::TERMINAL},
+                    {"block_id": "2", "creator_name": activity::TERMINAL}
+                ]
+            }]))
+            .unwrap();
+            split.windows[0].zoomed_block_id = Some("1".into());
+            split.windows[0].tiled_zoomed_block_id = Some("1".into());
+            let mut m = HostModel {
+                selected: Some(SESSION.into()),
+                views: HashMap::from([(SESSION.into(), split)]),
+                sessions: vec![session::Session {
+                    session_id: SESSION.into(),
+                    label: "first".into(),
+                }],
+                ..Default::default()
+            };
+            store_visibility(&mut m, selected_visibility(true));
+            let shared = Shared {
+                model: Arc::new(Mutex::new(m)),
+                wake: title_wake::HostWake::new(flume::bounded(1).0),
+                dial: Default::default(),
+            };
+            let mut workers = HashMap::new();
+            let (commands, _) = flume::unbounded();
+            let mut state = ControlState {
+                attached: HashSet::from([SESSION.to_owned()]),
+                ..Default::default()
+            };
+            let mut streams = |overlay: Option<VisibleWindow>| {
+                apply_overlay_window(
+                    overlay,
+                    "unused",
+                    &shared,
+                    &commands,
+                    &mut workers,
+                    &mut state,
+                );
+                let mut panes: Vec<_> = workers.keys().cloned().collect();
+                panes.sort();
+                panes
+            };
+            assert_eq!(streams(None), ["1"]);
+            assert_eq!(streams(Some(target(SESSION, Some("a")))), ["1", "2"]);
+            assert_eq!(streams(None), ["1"], "the overlay is gone");
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn overlay_window_command_attaches_and_streams_hidden_host_without_mutating_selected() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -649,6 +649,194 @@ fn resolving_front_card_auto_advances_and_last_card_auto_dismisses() {
     );
 }
 
+/// Split the tab of `block:wait1`: the new pane `block:beside` has the focus, and its agent works.
+fn split_waiting_tab(ws: &mut Workspace, term_tx: &flume::Sender<HostCommand>) {
+    let window = &mut ws.hosts[0].model.views.get_mut("bg0").unwrap().windows[0];
+    window.focused_block_id = Some("block:beside".into());
+    window.layers = serde_json::from_value(json!([{
+        "kind": "tiled",
+        "layout": {"direction": "horizontal", "children": [
+            {"block_id": "block:beside"}, {"block_id": "block:wait1"}
+        ]},
+        "blocks": [{"block_id": "block:beside"}, {"block_id": "block:wait1"}]
+    }]))
+    .unwrap();
+    add_terminal(ws, 0, "bg0", "block:beside", term_tx, (88, 28), b"> ");
+    set_status(
+        ws,
+        0,
+        "block:beside",
+        (ProgramState::Working, None),
+        "Watch the logs",
+        None,
+        5,
+    );
+}
+
+/// The host's worker reports what `change` leaves in host 0's model.
+fn report(rt: &mut Runtime<Workspace>, change: impl FnOnce(&mut Workspace)) {
+    rt.update(|s, tx| {
+        change(s);
+        for h in &s.hosts {
+            *h.connection.model.lock().unwrap() = h.model.clone();
+        }
+        s.sync(0, tx);
+    });
+    settle(rt);
+}
+
+fn press(rt: &mut Runtime<Workspace>, key: Key, mods: Mods) {
+    let ev = KeyEvent { key, mods };
+    rt.key(ev.clone());
+    rt.key_up(ev);
+    settle(rt);
+}
+
+/// The panes that got a key press, and the claimed panes of the split tab's session.
+fn typed_and_claimed(
+    term_rx: &flume::Receiver<HostCommand>,
+    rx: &[flume::Receiver<HostCommand>],
+) -> (Vec<String>, Vec<String>) {
+    let typed = sent_keys(term_rx)
+        .into_iter()
+        .filter(|(_, action, _)| action == "press")
+        .map(|(block, _, _)| block)
+        .collect();
+    let claimed = drain_hosts(rx)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            HostCommand::Claim {
+                session, blocks, ..
+            } if session == "bg0" => Some(blocks),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    (typed, claimed)
+}
+
+#[test]
+fn answer_stack_shows_and_types_into_the_pane_that_waits() {
+    let (mut ws, rx, term_rx, term_tx) = overlay_fixture();
+    split_waiting_tab(&mut ws, &term_tx);
+    let tab = Target {
+        host: ws.hosts[0].id,
+        session: "bg0".into(),
+        window: "wait1".into(),
+    };
+    let mut rt = polled_runtime_at(ws, (1440., 1040.));
+    settle(&mut rt);
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    settle(&mut rt);
+    let _ = typed_and_claimed(&term_rx, &rx);
+
+    assert!(has(&rt, "overlay-grid:block:wait1"));
+    assert!(!has(&rt, "overlay-grid:block:beside"));
+    press(&mut rt, Key::Text("y".into()), Mods::default());
+    let waiting = || vec!["block:wait1".to_owned()];
+    assert_eq!(typed_and_claimed(&term_rx, &rx), (waiting(), waiting()));
+
+    // Quick Preview shows the tab as it is: its focused pane.
+    rt.update(|s, tx| s.open_quick_preview(tab, tx));
+    settle(&mut rt);
+    assert!(has(&rt, "overlay-grid:block:beside"));
+    press(&mut rt, Key::Text("y".into()), Mods::default());
+    let focused = || vec!["block:beside".to_owned()];
+    assert_eq!(typed_and_claimed(&term_rx, &rx), (focused(), focused()));
+}
+
+#[test]
+fn a_second_question_in_the_tab_waits_until_the_first_is_answered() {
+    let (mut ws, rx, term_rx, term_tx) = overlay_fixture();
+    split_waiting_tab(&mut ws, &term_tx);
+    let mut rt = polled_runtime_at(ws, (1440., 1040.));
+    settle(&mut rt);
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    settle(&mut rt);
+    press(&mut rt, Key::Text("1".into()), Mods::default());
+    let _ = typed_and_claimed(&term_rx, &rx);
+
+    // The newer question speaks for the tab, and the typing stays where it was.
+    report(&mut rt, |s| {
+        set_status(
+            s,
+            0,
+            "block:beside",
+            (ProgramState::Blocked, Some(BlockedKind::Permission)),
+            "Watch the logs",
+            Some("Delete the old logs?"),
+            0,
+        );
+    });
+    press(&mut rt, Key::Text("2".into()), Mods::default());
+    assert_eq!(
+        typed_and_claimed(&term_rx, &rx),
+        (vec!["block:wait1".into()], vec![])
+    );
+
+    report(&mut rt, |s| {
+        set_status(
+            s,
+            0,
+            "block:wait1",
+            (ProgramState::Working, None),
+            "Deploy staging",
+            None,
+            0,
+        );
+    });
+    assert!(has(&rt, "overlay-grid:block:beside"));
+    press(&mut rt, Key::Text("y".into()), Mods::default());
+    let next = || vec!["block:beside".to_owned()];
+    assert_eq!(typed_and_claimed(&term_rx, &rx), (next(), next()));
+}
+
+#[test]
+fn docking_the_answer_stack_focuses_the_pane_that_waits() {
+    for in_slot in [false, true] {
+        dock_focuses_the_waiting_pane(in_slot);
+    }
+}
+
+fn dock_focuses_the_waiting_pane(in_slot: bool) {
+    let (mut ws, rx, _term_rx, term_tx) = overlay_fixture();
+    split_waiting_tab(&mut ws, &term_tx);
+    ws.settings.experimental.multi_server_workspaces = true;
+    let mut rt = polled_runtime_at(ws, (1440., 1040.));
+    settle(&mut rt);
+    if in_slot {
+        rt.update(|s, tx| s.split_workspace(rex_rune::slots::SplitAxis::Horizontal, tx));
+        settle(&mut rt);
+    }
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    settle(&mut rt);
+    let _ = drain_hosts(&rx);
+
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    press(&mut rt, Key::Enter, ctrl);
+    assert!(rt.state.overlay.is_none());
+    report(&mut rt, |s| {
+        let visit = s.navigation.pending.as_ref().map(|p| p.id);
+        assert_eq!(visit.is_none(), in_slot);
+        let model = &mut s.hosts[0].model;
+        model.selected = Some("bg0".into());
+        model.navigation_result = visit.map(|id| (id, true));
+    });
+    let focused: Vec<_> = drain_hosts(&rx)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            HostCommand::Request { method, payload } if method == "session.focus_block" => {
+                payload["block_id"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused, ["block:wait1"]);
+}
+
 #[test]
 fn ctrl_enter_promotes_answer_stack_target_and_dismisses() {
     let (ws, rx, term_rx, _tx) = overlay_fixture();

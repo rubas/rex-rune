@@ -15,6 +15,14 @@ impl HostModel {
         targets
     }
 
+    /// Whether `window` is the overlay's. The overlay can show any pane of it, also one that a zoom
+    /// or a minimized layer hides in the tab: the pane that waits.
+    pub(super) fn overlay_shows(&self, session: &str, window: &session::Window) -> bool {
+        self.overlay_window
+            .as_ref()
+            .is_some_and(|o| o.session == session && o.window == window.window_id)
+    }
+
     pub(super) fn shown_windows(&self) -> impl Iterator<Item = &VisibleWindow> {
         self.visible_windows.iter().chain(&self.overlay_window)
     }

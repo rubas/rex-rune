@@ -4,9 +4,12 @@
 //! forwarding, IME composition, and bare `Escape` keep flowing to the overlay terminal
 //! without touching workspace slots or `HostModel::selected`.
 use super::{
+    activity::{blocks, pane_activity, waiting_block},
     keycaps, machine_icons,
     navigation::Visit,
+    notify::NoteTarget,
     term::{self, CursorLook, GridLook, MouseGesture},
+    terminal_search::PendingFind,
     terminals::short_elapsed,
     terminals::{Section, Terminal},
     theme::*,
@@ -14,11 +17,12 @@ use super::{
     workspace::{HostId, Workspace},
 };
 use rex_rune::{
-    connection::{HostCommand, OwnMode, VisibleWindow},
+    connection::{HostCommand, HostModel, OwnMode, VisibleWindow, activity::ProgramState},
     keymap::command_key,
     ports::HostLocality,
     terminal::selection::Phase as SelectionPhase,
 };
+use rexrs::api::session;
 use rune::{
     Color, Cursor, El, Phase, PointerButton, PointerEvent, Tx, WheelEvent, col, el, row, text,
 };
@@ -54,6 +58,9 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalOverlay {
     pub mode: Mode,
+    /// Answer Stack: the pane of the front card that waits. The card shows it and types into it
+    /// for as long as it waits, so a question from another pane of the tab never takes the typing.
+    pub waiting: Option<String>,
     /// Host that currently holds `HostCommand::OverlayWindow(Some(...))`.
     pub streaming_host: Option<HostId>,
     /// Target currently requested via `HostCommand::OverlayWindow(Some(...))`.
@@ -92,21 +99,39 @@ impl Workspace {
         self.overlay.as_ref()?.front_target().cloned()
     }
 
-    fn target_block(&self, target: &Target) -> Option<(usize, String)> {
-        let host = self.host_index(target.host)?;
-        let block = self.hosts[host]
-            .model
-            .window_in(&target.session, Some(&target.window))?
-            .focused_block_id
-            .clone()?;
-        Some((host, block))
+    fn front_tab(&self) -> Option<(&HostModel, &session::Window)> {
+        let target = self.overlay.as_ref()?.front_target()?;
+        let model = &self.hosts[self.host_index(target.host)?].model;
+        let window = model.window_in(&target.session, Some(&target.window))?;
+        Some((model, window))
     }
 
-    /// The `(HostId, block_id)` of the active overlay card's focused pane, when live.
+    /// The pane that waits in Answer Stack's front card: the one it shows while that still
+    /// waits, else the one whose question the tab's row shows.
+    fn front_waiting_block(&self) -> Option<String> {
+        if !self.is_answer_stack_open() {
+            return None;
+        }
+        let (model, window) = self.front_tab()?;
+        let shown = self.overlay.as_ref()?.waiting.as_deref();
+        blocks(window)
+            .find(|block| {
+                shown == Some(*block) && pane_activity(model, block).state == ProgramState::Blocked
+            })
+            .map(str::to_owned)
+            .or_else(|| waiting_block(model, window))
+    }
+
+    /// The `(HostId, block_id)` of the pane the active overlay card shows, when live: in Answer
+    /// Stack the one that waits, in Quick Preview the tab's focused one.
     pub fn overlay_focused_block(&self) -> Option<(HostId, String)> {
-        let target = self.overlay_target()?;
-        let (_, block) = self.target_block(&target)?;
-        Some((target.host, block))
+        let (_, window) = self.front_tab()?;
+        let overlay = self.overlay.as_ref()?;
+        let block = overlay
+            .waiting
+            .as_ref()
+            .or(window.focused_block_id.as_ref())?;
+        Some((overlay.front_target()?.host, block.clone()))
     }
 
     fn waiting_targets(&self) -> Vec<Target> {
@@ -188,6 +213,7 @@ impl Workspace {
             .unwrap_or((None, None));
         self.overlay = Some(TerminalOverlay {
             mode,
+            waiting: None,
             streaming_host,
             streaming_target,
             claimed: false,
@@ -274,6 +300,7 @@ impl Workspace {
     }
 
     pub fn close_overlay(&mut self, tx: &mut Tx) {
+        let shown = self.overlay_focused_block();
         let Some(overlay) = self.overlay.take() else {
             return;
         };
@@ -283,14 +310,9 @@ impl Workspace {
             self.send(host, HostCommand::OverlayWindow(None));
         }
         if overlay.claimed
-            && let Some(target) = overlay.front_target()
-            && let Some(host) = self.host_index(target.host)
-            && let Some(block) = self.hosts[host]
-                .model
-                .window_in(&target.session, Some(&target.window))
-                .and_then(|w| w.focused_block_id.as_deref())
+            && let Some(shown) = shown
         {
-            self.claimed.remove(&(target.host, block.to_owned()));
+            self.claimed.remove(&shown);
         }
         self.claim_visible();
         if self.option_choice && self.panel.is_none() {
@@ -299,12 +321,19 @@ impl Workspace {
     }
 
     /// Promote the front overlay target into the main workspace (focused slot in workspace
-    /// mode, or server view navigation otherwise) and dismiss the overlay.
+    /// mode, or server view navigation otherwise) and dismiss the overlay. A pane that waits
+    /// takes the focus there, as after `next_waiting`.
     pub fn promote_overlay(&mut self, tx: &mut Tx) {
         let Some(target) = self.overlay_target() else {
             return;
         };
+        let waiting = self.overlay.as_ref().and_then(|o| o.waiting.clone());
         self.close_overlay(tx);
+        let tab = NoteTarget {
+            host: target.host,
+            session: target.session.clone(),
+            window: Some(target.window.clone()),
+        };
         let visit = Visit {
             host: target.host,
             session: target.session,
@@ -315,6 +344,9 @@ impl Workspace {
         } else {
             self.observe_navigation();
             self.navigate_to(visit, tx);
+        }
+        if let Some(block) = waiting {
+            self.pending_find = Some(PendingFind::new(tab, block, None));
         }
     }
 
@@ -360,7 +392,10 @@ impl Workspace {
         let Some(target) = self.overlay_target() else {
             return;
         };
-        let Some((host, block)) = self.target_block(&target) else {
+        let Some(host) = self.host_index(target.host) else {
+            return;
+        };
+        let Some((_, block)) = self.overlay_focused_block() else {
             return;
         };
         if let Some(overlay) = &mut self.overlay {
@@ -376,9 +411,16 @@ impl Workspace {
         );
     }
 
-    /// Keep `OverlayWindow` streaming the current front card and clear the previous host if
-    /// the target moved across hosts.
+    /// Keep the front card on the pane that waits, and `OverlayWindow` streaming its tab, and
+    /// clear the previous host if the target moved across hosts.
     fn sync_overlay_stream(&mut self) {
+        let waiting = self.front_waiting_block();
+        if let Some(overlay) = &mut self.overlay
+            && overlay.waiting != waiting
+        {
+            overlay.waiting = waiting;
+            overlay.claimed = false;
+        }
         let Some(next_target) = self.overlay_target() else {
             return;
         };
@@ -922,10 +964,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
         return empty_body("Waiting for host…");
     };
     let model = &s.hosts[host_idx].model;
-    let Some(block) = model
-        .window_in(&target.session, Some(&target.window))
-        .and_then(|w| w.focused_block_id.clone())
-    else {
+    let Some((_, block)) = s.overlay_focused_block() else {
         return empty_body(if model.connected {
             "Opening terminal…"
         } else {
