@@ -1,26 +1,25 @@
-//! The project browser joins the catalogs of connected hosts with the tabs
-//! the By state list already knows. Projects have paths, tabs have host and
-//! window identities. Neither a display name nor a row number is a target.
+//! The project chooser joins the catalogs of connected hosts. A project is its path.
+//! Neither a display name nor a row number is a target.
 use super::{
-    activity::naming_block,
     matching,
     navigation::{self, Visit},
-    notify::NoteTarget,
     panel::PanelKind,
-    terminals::{Listed, Section},
     workspace::{HostId, HostState, Workspace},
 };
 use rex_rune::connection::{
     HostCommand, HostModel,
-    projects::{self, Agent, Catalog, Effort, Opened, Reply, Request, Target},
+    projects::{
+        self, Agent, Catalog, Choices, Effort, Model, Opened, Pick, Reply, Request, Target,
+    },
 };
 use rex_rune::settings::project_history::{Choice, Draft, History};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
+mod choices;
 mod view;
 pub use view::{dialog, server_buttons};
 
@@ -53,9 +52,15 @@ impl HostState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     Host,
-    Agent,
+    Model,
     Effort,
 }
+
+/// A launch usually finishes sooner, and the chooser closes without showing that it waits.
+const QUIET_START: Duration = Duration::from_millis(250);
+/// Fetch a project again when its task is still being written after this time. The server
+/// skips the fetch of a launch within two minutes of the last one.
+const FETCH_AGAIN: Duration = Duration::from_secs(90);
 
 pub struct Pending {
     draft: Draft,
@@ -84,12 +89,15 @@ pub struct Browser {
     this_server_only: bool,
     agent: Agent,
     menu: Option<Menu>,
+    /// The highlighted row while a model is searched for.
+    cursor: usize,
+    fetched: Option<(Target, HostId, Instant)>,
+    sent: Option<Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RowInputs {
     catalogs: Vec<Arc<Catalog>>,
-    tasks: Vec<(String, Task)>,
     pins: Vec<String>,
     recent: Vec<String>,
 }
@@ -104,22 +112,12 @@ pub(super) struct ProjectCache {
     revision: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Task {
-    target: NoteTarget,
-    title: String,
-    branch: Option<String>,
-    host: String,
-    section: Section,
-}
-
 #[derive(Clone, Debug)]
 struct Project {
     repeated: bool,
     recent: Option<usize>,
     target: Target,
     pinned: bool,
-    tasks: Vec<Task>,
     rank: matching::Key,
 }
 
@@ -130,7 +128,6 @@ impl Project {
             recent: None,
             pinned: matches!(&target, Target::Project(path) if pinned.contains(path)),
             target,
-            tasks: Vec::new(),
             rank: matching::UNLIT,
         }
     }
@@ -151,13 +148,25 @@ impl Browser {
             .map(Arc::as_ref)
     }
 
-    fn effort(&self, s: &Workspace) -> Option<Effort> {
-        let target = self.editing.as_ref()?;
-        (self.agent == Agent::Codex
-            && self
-                .catalog(s)
-                .is_some_and(|c| c.codex_effort && c.agents.contains(&Agent::Codex)))
-        .then(|| s.project_history.effort(target))
+    /// What this project last used with an agent.
+    fn pick(&self, s: &Workspace, agent: Agent) -> Pick {
+        self.editing
+            .as_ref()
+            .map(|target| s.project_history.pick(target, agent))
+            .unwrap_or_default()
+    }
+
+    /// The model of an agent, on a server that names them.
+    fn model<'a>(&self, s: &'a Workspace, agent: Agent) -> Option<&'a Model> {
+        let catalog = self.catalog(s)?;
+        catalog
+            .choices(agent)
+            .filter(|c| c.names_models())
+            .and_then(|_| catalog.model(agent, &self.pick(s, agent)))
+    }
+
+    fn effort<'a>(&self, s: &'a Workspace, agent: Agent) -> Option<&'a Effort> {
+        self.catalog(s)?.effort(agent, &self.pick(s, agent))
     }
 
     /// The button, Return and the shortcut all check the same destination.
@@ -229,73 +238,10 @@ impl Workspace {
             .filter_map(HostState::catalog)
             .cloned()
             .collect();
-        let mut tasks = Vec::new();
-        for (section, rows) in self.terminals_by_state(Instant::now()) {
-            for Listed { host, terminal: t } in rows {
-                if t.facts.opener.is_some() || t.background {
-                    continue;
-                }
-                let machine = &self.hosts[host];
-                if !browser.includes(machine.id) {
-                    continue;
-                }
-                let config = &self.settings.hosts[host];
-                let Some(catalog) = machine.catalog() else {
-                    continue;
-                };
-                let cwd = machine
-                    .model
-                    .window_in(&t.session, Some(&t.window))
-                    .and_then(|w| naming_block(&machine.model, w))
-                    .and_then(|b| machine.model.places.get(b))
-                    .and_then(|p| p.cwd.as_deref());
-                let relative = cwd
-                    .zip(config.session_directory.as_deref())
-                    .and_then(|(cwd, root)| cwd.strip_prefix(root.trim_end_matches('/')))
-                    .and_then(|dir| dir.strip_prefix('/'));
-                let label = machine
-                    .model
-                    .sessions
-                    .iter()
-                    .find(|sess| sess.session_id == t.session)
-                    .map(|sess| sess.label.as_str());
-                let Some(path) = identify(catalog, relative, t.facts.repo.as_deref(), label) else {
-                    continue;
-                };
-                let is_agent = t.facts.model.is_some()
-                    || t.facts.repo.is_some()
-                    || label == Some(path)
-                    || matches!(t.program.name.as_deref(), Some("codex" | "claude" | "agy"));
-                if !is_agent {
-                    continue;
-                }
-                let branch = relative
-                    .and_then(|dir| dir.strip_prefix(path))
-                    .and_then(|dir| dir.strip_prefix("/.claude/worktrees/"))
-                    .and_then(|dir| dir.split('/').next())
-                    .filter(|b| !b.is_empty())
-                    .map(str::to_owned);
-                tasks.push((
-                    path.to_owned(),
-                    Task {
-                        target: NoteTarget {
-                            host: machine.id,
-                            session: t.session,
-                            window: Some(t.window),
-                        },
-                        title: t.name,
-                        branch,
-                        host: config.label.clone(),
-                        section,
-                    },
-                ));
-            }
-        }
         // Typing a task or moving focus doesn't change the results. Compare
-        // the live inputs so a server reply or a renamed tab is visible immediately.
+        // the live inputs so a server reply is visible immediately.
         let inputs = RowInputs {
             catalogs,
-            tasks,
             pins: self.settings.pinned_projects.clone(),
             recent: self
                 .project_history
@@ -362,21 +308,12 @@ fn match_rank(query: &str, label: &str) -> Option<matching::Key> {
 
 impl Project {
     fn matched(&self, query: &str) -> Option<Self> {
-        let name =
-            match_rank(query, self.name()).or_else(|| match_rank(query, self.target.session()));
-        let rank = |t: &Task| {
-            match_rank(query, &t.title)
-                .or_else(|| t.branch.as_ref().and_then(|b| match_rank(query, b)))
-                .or_else(|| match_rank(query, &t.host))
-                .unwrap_or(matching::UNLIT)
-        };
-        if name.is_none() && self.tasks.is_empty() {
-            return None;
-        }
-        let mut p = self.clone();
-        p.tasks.sort_by_cached_key(rank);
-        p.rank = name.or_else(|| p.tasks.first().map(rank))?;
-        (p.rank != matching::UNLIT).then_some(p)
+        let rank =
+            match_rank(query, self.name()).or_else(|| match_rank(query, self.target.session()))?;
+        Some(Self {
+            rank,
+            ..self.clone()
+        })
     }
 }
 
@@ -406,13 +343,6 @@ impl RowInputs {
                 }
             }
         }
-        for (path, task) in &self.tasks {
-            projects
-                .get_mut(path.as_str())
-                .expect("catalog project")
-                .tasks
-                .push(task.clone());
-        }
         let mut rows: Vec<_> = projects.into_values().collect();
         let mut seen = HashSet::new();
         let repeated: HashSet<_> = rows
@@ -430,40 +360,12 @@ impl RowInputs {
                     p.target == Target::NoProject,
                     !p.pinned,
                     p.recent.unwrap_or(usize::MAX),
-                    p.tasks.is_empty(),
                 )
             };
             key(a).cmp(&key(b)).then_with(|| a.name().cmp(b.name()))
         });
         rows
     }
-}
-
-/// The same short name can belong to different owners. A checkout or project
-/// session names the owner; a bare repo report only works if it is unique.
-fn identify<'a>(
-    catalog: &'a Catalog,
-    relative: Option<&str>,
-    repo: Option<&str>,
-    session: Option<&str>,
-) -> Option<&'a str> {
-    if catalog.without_project && session == Some(projects::NO_PROJECT) {
-        return Some(projects::NO_PROJECT);
-    }
-    let paths = || catalog.projects.iter().map(String::as_str);
-    if let Some(dir) = relative
-        && let Some(path) =
-            paths().find(|p| dir == *p || dir.strip_prefix(p).is_some_and(|r| r.starts_with('/')))
-    {
-        return Some(path);
-    }
-    if let Some(path) = paths().find(|p| Some(*p) == session) {
-        return Some(path);
-    }
-    let name = repo?;
-    let mut matching = paths().filter(|p| p.rsplit('/').next() == Some(name));
-    let first = matching.next()?;
-    matching.next().is_none().then_some(first)
 }
 
 pub(super) fn available(model: &HostModel) -> bool {
@@ -475,7 +377,7 @@ fn result<T>(rx: &flume::Receiver<Reply<T>>) -> Option<Reply<T>> {
         Ok(reply) => Some(reply),
         Err(flume::TryRecvError::Empty) => None,
         Err(flume::TryRecvError::Disconnected) => Some(Err(
-            "The server disconnected. Check the open agents before trying again.".into(),
+            "The server disconnected. Check whether the agent started before trying again.".into(),
         )),
     }
 }
@@ -522,13 +424,17 @@ impl Workspace {
             this_server_only: requested.is_some(),
             agent: Agent::Codex,
             menu: None,
+            cursor: 0,
+            fetched: None,
+            sent: None,
         };
         self.open_panel(
             PanelKind::Projects(Box::new(browser)),
             "Open project",
             &[
-                ("Search", "Find a project, agent or branch", ""),
+                ("Search", "Find a project", ""),
                 ("New task", "Add a task (optional)", ""),
+                ("Model", "Find a model or agent", ""),
             ],
         );
         self.read_projects(true);
@@ -765,7 +671,7 @@ impl Workspace {
             (_, reply) => {
                 let message = reply
                     .err()
-                    .unwrap_or_else(|| "The server reconnected. Check its open agents.".into());
+                    .unwrap_or_else(|| "The server reconnected. Check whether the agent started before trying again.".into());
                 if foreground {
                     self.panel.as_mut().unwrap().error = Some(message);
                 } else {
@@ -778,9 +684,44 @@ impl Workspace {
         }
     }
 
+    // A new worktree starts from the remote's latest commit. Fetching takes most of that
+    // time, so it runs while the task is being written.
+    fn fetch_ahead(&mut self) {
+        let Some(b) = self.browser() else { return };
+        if self.project_launch.is_some() || self.panel.as_ref().unwrap().inputs[1].text.is_empty() {
+            return;
+        }
+        let (Some(target @ Target::Project(path)), Some(id)) = (&b.editing, b.host) else {
+            return;
+        };
+        let recent = b
+            .fetched
+            .as_ref()
+            .is_some_and(|(t, host, at)| t == target && *host == id && at.elapsed() < FETCH_AGAIN);
+        if recent
+            || !b
+                .catalog(self)
+                .is_some_and(|c| c.prepare && c.offers(target))
+        {
+            return;
+        }
+        let (target, request) = (target.clone(), Request::Prepare(path.clone()));
+        let index = self.host_index(id).unwrap();
+        let epoch = self.hosts[index].model.connection_epoch;
+        self.browser_mut().unwrap().fetched = Some((target, id, Instant::now()));
+        self.send(
+            index,
+            HostCommand::Project {
+                epoch,
+                request: Box::new(request),
+            },
+        );
+    }
+
     pub fn poll_projects(&mut self, tx: &mut rune::Tx) -> bool {
         let open = self.browser().is_some();
         let mut changed = self.read_projects(false) && open;
+        self.fetch_ahead();
         // A background reply never navigates or replaces a newer draft.
         let mut i = 0;
         while i < self.background_projects.len() {
@@ -793,8 +734,8 @@ impl Workspace {
             }
         }
         let Some(launch) = &self.project_launch else {
-            // A title change or background launch can move a different project
-            // to the top without a catalog reply. Explicit choices stay put.
+            // A background launch can move a different project to the top without
+            // a catalog reply. Explicit choices stay put.
             if self.browser().is_some_and(|b| b.selected.is_none()) {
                 changed |= self.sync_project();
             }
@@ -837,6 +778,8 @@ impl Workspace {
                 }
                 if open {
                     self.close_panel(tx);
+                    // The terminal already has the keys. A fade would only hide it.
+                    tx.instant();
                     if !current || !ready {
                         self.warn("The agent started. Check the sidebar to open it.");
                     } else if self.option_choice {
@@ -906,7 +849,12 @@ impl Workspace {
         let host = self.hosts[index].id;
         let epoch = self.hosts[index].model.connection_epoch;
         let agent = b.agent;
-        let effort = b.effort(self);
+        let effort = b.effort(self, agent).map(|e| e.id.clone());
+        // The server's own default can say more than a name, such as a context size.
+        let model = b.model(self, agent).map(|m| m.id.clone()).filter(|id| {
+            let choices = b.catalog(self).and_then(|c| c.choices(agent));
+            choices.is_some_and(|c| c.model != *id)
+        });
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
         let (reply, receive) = flume::bounded(1);
         self.browser_mut().unwrap().selected = Some(p.target.clone());
@@ -933,6 +881,8 @@ impl Workspace {
             tx.focus("project-task", true);
         } else {
             self.project_launch = Some(Launch::Starting(pending));
+            self.browser_mut().unwrap().sent = Some(Instant::now());
+            tx.wake_after(QUIET_START);
         }
         self.panel.as_mut().unwrap().error = None;
         self.send(
@@ -942,6 +892,7 @@ impl Workspace {
                 request: Box::new(Request::Start {
                     target: p.target.clone(),
                     agent,
+                    model,
                     effort,
                     task,
                     reply,

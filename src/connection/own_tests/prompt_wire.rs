@@ -68,7 +68,8 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
                 request: Box::new(projects::Request::Start {
                     target,
                     agent: projects::Agent::Codex,
-                    effort: Some(projects::Effort::XHigh),
+                    model: Some("sonnet".into()),
+                    effort: Some("xhigh".into()),
                     task,
                     reply,
                 }),
@@ -76,7 +77,9 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
         );
         receive
     };
+    // Each launch dials a data socket for its pane.
     let large = launch(projects::Target::NoProject, "x".repeat(65536));
+    let _spare = accept(&listener, wire::PROTOCOL).await;
     let size_error = timeout(WAIT, large.recv_async())
         .await
         .unwrap()
@@ -87,11 +90,12 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
         projects::Target::Project("team/editor".into()),
         "Review changes".into(),
     );
+    let _spare = accept(&listener, wire::PROTOCOL).await;
     let request = next(&mut ws, "client.action").await;
     assert_eq!(request["payload"]["action"], projects::ACTION);
     assert_eq!(
         request["payload"]["args"],
-        json!({"op":"start","project":"team/editor","agent":"codex","effort":"xhigh","task":"Review changes"})
+        json!({"op":"start","project":"team/editor","agent":"codex","model":"sonnet","effort":"xhigh","task":"Review changes"})
     );
     barrier(&host);
     until(&host, |m| (m.actions_in_flight == 1).then_some(())).await;
@@ -131,10 +135,11 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     assert_eq!(tab.window_id, "t");
     pass_barrier(&mut ws).await;
     let general = launch(projects::Target::NoProject, String::new());
+    let _spare = accept(&listener, wire::PROTOCOL).await;
     let request = next(&mut ws, "client.action").await;
     assert_eq!(
         request["payload"]["args"],
-        json!({"op":"start_without_project","agent":"codex","effort":"xhigh"})
+        json!({"op":"start_without_project","agent":"codex","model":"sonnet","effort":"xhigh"})
     );
     reply(
         &mut ws,
@@ -152,6 +157,79 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     assert_eq!(host.model.lock().unwrap().connection_epoch, epoch);
     drop(host);
     close(&mut ws).await;
+}
+
+/// On a slow link each round trip shows. The launch dials the data socket, the visit reads the
+/// layout with its focus, and the ticket comes before the tab shows.
+#[tokio::test]
+async fn a_launched_tab_opens_in_two_round_trips_on_the_socket_dialed_with_the_launch() {
+    use input_tests::{live_pane, next};
+    let (listener, host, mut ws) = live_pane().await;
+    let epoch = host.model.lock().unwrap().connection_epoch;
+    let (send, receive) = flume::bounded(1);
+    command(
+        &host,
+        HostCommand::Project {
+            epoch,
+            request: Box::new(projects::Request::Start {
+                target: projects::Target::Project("team/editor".into()),
+                agent: projects::Agent::Codex,
+                model: None,
+                effort: None,
+                task: String::new(),
+                reply: send,
+            }),
+        },
+    );
+    let launch = next(&mut ws, "client.action").await;
+    let mut data = accept(&listener, wire::PROTOCOL).await;
+    let opened = json!({"result":{"session_id":SESSION,"window_id":"new"}});
+    reply(&mut ws, &launch, 5, opened).await;
+    let tab = timeout(WAIT, receive.recv_async()).await.unwrap().unwrap();
+    command(
+        &host,
+        HostCommand::Navigate {
+            id: 1,
+            epoch: None,
+            deadline: Instant::now() + WAIT,
+            session: SESSION.into(),
+            window: Some(tab.unwrap().window_id),
+            claim: true,
+            focus_generation: None,
+            size: Some((80, 24, 9, 18)),
+        },
+    );
+    let focus = next(&mut ws, "session.focus_window").await;
+    let read = next(&mut ws, "session.view").await;
+    // Rex can answer the view first, from before the focus.
+    let block = json!({"block_id":"block:new","creator_name":activity::TERMINAL});
+    let layer = json!({"kind":"tiled","bounds":[0,0,1,1],"layout":{"block_id":"block:new"},"blocks":[block]});
+    let windows = json!([{"window_id":"w1","layers":[]},{"window_id":"new","focused_block_id":"block:new","layers":[layer]}]);
+    let view = json!({"revision":2,"session_id":SESSION,"active_window_id":"w1","windows":windows});
+    reply(&mut ws, &read, 6, view).await;
+    reply(&mut ws, &focus, 6, json!({"revision":3})).await;
+    let owner = json!({"blocks":[{"block_id":"block:new","owner":"client:test"}]});
+    let ticket = json!({"ticket":"AAAAAAAAAAAAAAAAAAAAAA","expires_in_ms":60000});
+    for (method, answer) in [
+        ("session.own_block".into(), owner),
+        (format!("{}.resize", activity::TERMINAL), json!({})),
+        ("data.connect".into(), ticket),
+    ] {
+        let request = next(&mut ws, &method).await;
+        reply(&mut ws, &request, 7, answer).await;
+    }
+    let first = timeout(WAIT, data.next()).await.unwrap().unwrap().unwrap();
+    assert_eq!(
+        first.into_data().len(),
+        17,
+        "the pane sends its ticket on it"
+    );
+    let model = host.model.lock().unwrap();
+    assert_eq!(model.navigation_result, Some((1, true)));
+    assert_eq!(
+        model.window_of(SESSION).unwrap().window_id.as_deref(),
+        Some("new")
+    );
 }
 
 #[tokio::test]

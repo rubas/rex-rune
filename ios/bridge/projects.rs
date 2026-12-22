@@ -3,7 +3,7 @@ use super::emit;
 use anyhow::Result;
 use rex_rune::connection::{
     HostCommand, HostConnection,
-    projects::{Agent, Catalog, Effort, NO_PROJECT, Opened, Reply, Request, Target},
+    projects::{Agent, Catalog, NO_PROJECT, Opened, Reply, Request, Target},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -14,8 +14,13 @@ pub struct Launch {
     pub id: String,
     project: String,
     agent: Agent,
-    effort: Option<Effort>,
+    effort: Option<String>,
     task: String,
+}
+
+/// The app offers the efforts for Codex alone, on its default model.
+fn codex_effort(catalog: &Catalog) -> bool {
+    catalog.choices(Agent::Codex).is_some()
 }
 
 impl Launch {
@@ -25,7 +30,7 @@ impl Launch {
         } else {
             Target::Project(self.project.clone())
         };
-        let effort_offered = self.agent == Agent::Codex && catalog.codex_effort;
+        let effort_offered = self.agent == Agent::Codex && codex_effort(catalog);
         (catalog.offers(&target)
             && catalog.agents.contains(&self.agent)
             && self.effort.is_some() == effort_offered
@@ -79,6 +84,7 @@ impl Projects {
             request: Box::new(Request::Start {
                 target,
                 agent: launch.agent,
+                model: None,
                 effort: launch.effort,
                 task: launch.task,
                 reply: send,
@@ -99,7 +105,7 @@ impl Projects {
                 if let Some(catalog) = result {
                     emit(json!({"catalog":epoch,"data":{
                         "projects":catalog.projects, "agents":catalog.agents,
-                        "withoutProject":catalog.without_project, "codexEffort":catalog.codex_effort
+                        "withoutProject":catalog.without_project, "codexEffort":codex_effort(&catalog)
                     }}))?;
                     *self = Self::Ready(catalog);
                 } else {

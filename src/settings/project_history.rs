@@ -1,7 +1,7 @@
 //! Local project choices and unsubmitted text. Keep the text out of the
 //! preferences file, which people copy between machines and share in reports.
 use super::write_locked;
-use crate::connection::projects::{Agent, Effort, Target};
+use crate::connection::projects::{Agent, Pick, Target};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::SystemTime};
@@ -21,8 +21,11 @@ pub struct Draft {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct History {
+    /// TODO(revert: 2027-03-01): Codex's efforts from before `picks`, only read.
+    #[serde(default, skip_serializing)]
+    efforts: Vec<(Target, String)>,
     #[serde(default)]
-    efforts: Vec<(Target, Effort)>,
+    picks: Vec<(Target, Agent, Pick)>,
     pub drafts: Vec<Draft>,
     pub recent: Vec<(SystemTime, Choice)>,
 }
@@ -39,7 +42,20 @@ impl History {
 
     fn read(folder: &Path) -> Result<Self> {
         match std::fs::read(folder.join("history.json")) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => {
+                let mut history: Self = serde_json::from_slice(&bytes)?;
+                let efforts = std::mem::take(&mut history.efforts);
+                history
+                    .picks
+                    .extend(efforts.into_iter().map(|(target, effort)| {
+                        let pick = Pick {
+                            model: None,
+                            effort: Some(effort),
+                        };
+                        (target, Agent::Codex, pick)
+                    }));
+                Ok(history)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
@@ -58,18 +74,18 @@ impl History {
         })
     }
 
-    pub fn effort(&self, target: &Target) -> Effort {
-        self.efforts
+    pub fn pick(&self, target: &Target, agent: Agent) -> Pick {
+        self.picks
             .iter()
-            .find(|(t, _)| t == target)
-            .map(|(_, level)| *level)
+            .find(|(t, a, _)| t == target && *a == agent)
+            .map(|(_, _, pick)| pick.clone())
             .unwrap_or_default()
     }
 
-    pub fn set_effort(&mut self, target: &Target, effort: Effort) {
-        self.efforts.retain(|(t, _)| t != target);
-        if effort != Effort::default() {
-            self.efforts.push((target.clone(), effort));
+    pub fn set_pick(&mut self, target: &Target, agent: Agent, pick: &Pick) {
+        self.picks.retain(|(t, a, _)| t != target || *a != agent);
+        if *pick != Pick::default() {
+            self.picks.push((target.clone(), agent, pick.clone()));
         }
     }
 

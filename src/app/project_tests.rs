@@ -6,6 +6,7 @@ use rex_rune::connection::{
     projects::{self, Agent, Catalog, Request, Target},
 };
 use rexrs::api::client::{InspectResponseAction, KeymapResponse};
+use serde_json::json;
 
 fn projects() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     let (mut ws, rx) = drawn_terminals();
@@ -53,6 +54,58 @@ fn projects() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     (ws, rx)
 }
 
+/// What a server offers. An older one names no models and takes an effort only for Codex.
+fn catalog(paths: &[&str], agents: &[Agent], models: bool) -> Catalog {
+    let mut reply = json!({"projects": paths, "agents": agents, "codex_effort": true});
+    if models {
+        let all = ["low", "medium", "high", "xhigh", "max", "ultra"];
+        let names = ["Low", "Medium", "High", "Extra high", "Max", "Ultra"];
+        reply["efforts"] = all
+            .iter()
+            .zip(names)
+            .map(|(id, name)| json!({"id": id, "name": name}))
+            .collect();
+        // As many as the agents name today.
+        let models = |list: &[(&str, &str, usize)]| -> serde_json::Value {
+            list.iter()
+                .map(|(id, name, n)| json!({"id": id, "name": name, "efforts": all[..*n]}))
+                .collect()
+        };
+        reply["choices"] = json!({
+            "codex": {"model": "gpt-6.3-astra", "effort": "high", "models": models(&[
+                ("gpt-6.3-astra", "GPT-6.3 Astra", 6),
+                ("gpt-6.2-astra", "GPT-6.2 Astra", 6),
+                ("gpt-6.2-sol", "GPT-6.2 Sol", 6),
+                ("gpt-6.1-terra", "GPT-6.1 Terra", 6),
+                ("gpt-6.1-sol", "GPT-6.1 Sol", 6),
+                ("gpt-6-astra", "GPT-6 Astra", 6),
+                ("gpt-6-sol", "GPT-6 Sol", 6),
+                ("gpt-6-luna", "GPT-6 Luna", 5),
+                ("gpt-5.6-sol", "GPT-5.6 Sol", 6),
+                ("gpt-5.6-terra", "GPT-5.6 Terra", 6),
+                ("gpt-5.6-luna", "GPT-5.6 Luna", 5),
+            ])},
+            "claude": {"model": "opus", "effort": "high", "models": models(&[
+                ("opus", "Opus", 5),
+                ("fable", "Fable", 5),
+                ("sonnet", "Sonnet", 5),
+                ("haiku", "Haiku", 5),
+            ])},
+            "agy": {"model": "gemini-4-neon", "effort": "high", "models": models(&[
+                ("gemini-4-neon", "Gemini Neon", 4),
+                ("gemini-4-carbon", "Gemini Carbon", 3),
+                ("gemini-helium", "Gemini Helium", 4),
+                ("gemini-4-hydrogen", "Gemini Hydrogen", 4),
+                ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", 0),
+                ("gemini-pro-orchestrator", "Orchestrator (Carbon)", 0),
+                ("claude-opus-5-5", "Claude Opus 5.5", 3),
+                ("claude-sonnet-5-5", "Claude Sonnet 5.5", 3),
+            ])},
+        });
+    }
+    serde_json::from_value(reply).unwrap()
+}
+
 fn request(rx: &flume::Receiver<HostCommand>) -> Request {
     rx.try_iter()
         .find_map(|cmd| match cmd {
@@ -66,27 +119,23 @@ fn reply(rx: &flume::Receiver<HostCommand>) {
     let Request::List(reply) = request(rx) else {
         panic!("a catalog, not a launch")
     };
+    let paths = [
+        "team/editor",
+        "studio/tools",
+        "team/tools",
+        "team/search",
+        "studio/kernel",
+        "team/releases",
+        "tools/media",
+        "studio/docs",
+        "examples/editor-kit",
+        "studio/site",
+        "team/workspace",
+    ];
     reply
         .send(Ok(Catalog {
-            projects: [
-                "team/editor",
-                "studio/tools",
-                "team/tools",
-                "team/search",
-                "studio/kernel",
-                "team/releases",
-                "tools/media",
-                "studio/docs",
-                "examples/editor-kit",
-                "studio/site",
-                "team/workspace",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect(),
-            agents: vec![Agent::Codex, Agent::Claude, Agent::Agy],
             without_project: true,
-            codex_effort: true,
+            ..catalog(&paths, &[Agent::Codex, Agent::Claude, Agent::Agy], true)
         }))
         .unwrap();
 }
@@ -109,8 +158,7 @@ fn scoped_projects() -> (Runtime<Workspace>, Vec<flume::Receiver<HostCommand>>) 
     list.send(Ok(Catalog {
         projects: vec!["team/editor".into()],
         agents: vec![Agent::Codex],
-        without_project: false,
-        codex_effort: false,
+        ..Default::default()
     }))
     .unwrap();
     reply(&rx[1]);
@@ -119,7 +167,6 @@ fn scoped_projects() -> (Runtime<Workspace>, Vec<flume::Receiver<HostCommand>>) 
     });
     settle(&mut rt);
     assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
-    assert_eq!(keys(&rt, "agent:").len(), 1);
     assert!(!has(&rt, "project-effort"));
     (rt, rx)
 }
@@ -129,6 +176,14 @@ fn switch_server(rt: &mut Runtime<Workspace>, index: usize) {
     let id = rt.state.hosts[index].id;
     click(rt, &format!("project-server:{}", id.0));
     settle(rt);
+}
+
+/// Opens the model list and takes the first match.
+fn choose_model(rt: &mut Runtime<Workspace>, search: &str) {
+    click(rt, "project-model");
+    rt.ime(rune::Ime::Commit(search.into()));
+    settle(rt);
+    press(rt, Key::Enter);
 }
 
 #[test]
@@ -146,7 +201,7 @@ fn typing_after_a_server_cycle_pins_the_new_project() {
         },
     });
     settle(&mut rt);
-    assert_eq!(keys(&rt, "agent:").len(), 1);
+    assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
     // Cycling the server kept focus. No new focus event pins this draft.
     rt.ime(rune::Ime::Commit("Keep this".into()));
     settle(&mut rt);
@@ -159,13 +214,13 @@ fn typing_after_a_server_cycle_pins_the_new_project() {
 }
 
 #[test]
-fn a_sidebar_icon_limits_projects_and_agents_to_one_server() {
+fn a_sidebar_icon_limits_projects_to_one_server() {
     let (mut rt, rx) = scoped_projects();
     // Switch back from a project found only on the second server.
     switch_server(&mut rt, 1);
     click(&mut rt, "project:team/search");
     switch_server(&mut rt, 0);
-    assert_eq!(keys(&rt, "agent:").len(), 1);
+    assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
 
     switch_server(&mut rt, 1);
     click(&mut rt, "project:team/search");
@@ -237,7 +292,6 @@ fn enter_opens_an_empty_agent_without_waiting_for_unrelated_servers() {
         rt.ime(rune::Ime::Commit("editor".into()));
         settle(&mut rt);
         assert!(has(&rt, "project:team/editor"));
-        assert!(!keys(&rt, "agent:").is_empty());
         if warm {
             let Request::List(refresh) = request(&rx[1]) else {
                 panic!()
@@ -257,32 +311,6 @@ fn enter_opens_an_empty_agent_without_waiting_for_unrelated_servers() {
         assert!(task.is_empty());
         reply(&rx[0]);
     }
-}
-
-#[test]
-fn clicking_a_search_result_resumes_the_exact_window_on_its_host() {
-    let (ws, rx) = projects();
-    let mut rt = runtime_at(ws, (800., 600.));
-    ready(&mut rt, &rx);
-    assert_eq!(
-        keys(&rt, "agent:").len(),
-        2,
-        "the background tab is not a candidate"
-    );
-    rt.ime(rune::Ime::Commit("sidebar-spacing".into()));
-    settle(&mut rt);
-    assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
-    let first = &keys(&rt, "agent:")[0];
-    click(&mut rt, first);
-    assert!(rt.state.panel.is_none());
-    assert_eq!(rt.state.active, 1);
-    let destination = rx[1].try_iter().find_map(|cmd| match cmd {
-        HostCommand::Navigate {
-            session, window, ..
-        } => Some((session, window)),
-        _ => None,
-    });
-    assert_eq!(destination, Some(("s".to_owned(), Some(window_id("s", 1)))));
 }
 
 #[test]
@@ -350,12 +378,14 @@ fn new_task_prefers_the_configured_host_and_preserves_the_text_on_failure() {
         target: Target::Project(project),
         agent,
         task: prompt,
-        effort: Some(projects::Effort::High),
+        model: None,
+        effort: Some(effort),
         reply,
     } = request(&rx[1])
     else {
         panic!()
     };
+    assert_eq!(effort, "high");
     assert_eq!(project, "team/editor");
     assert_eq!(prompt, task);
     assert_eq!(agent, Agent::Codex);
@@ -392,10 +422,8 @@ fn catalog_order_never_redirects_a_task_or_replays_a_launch() {
                 panic!()
             };
             list.send(Ok(Catalog {
-                projects: vec!["team/editor".into()],
-                agents: vec![Agent::Codex],
                 without_project: true,
-                codex_effort: true,
+                ..catalog(&["team/editor"], &[Agent::Codex], false)
             }))
             .unwrap();
             rt.update(|s, tx| {
@@ -500,7 +528,7 @@ fn catalog_order_never_redirects_a_task_or_replays_a_launch() {
 }
 
 #[test]
-fn no_project_lists_agents_and_only_starts_on_a_server_that_offers_it() {
+fn no_project_only_starts_on_a_server_that_offers_it() {
     let (mut ws, rx) = projects();
     ws.hosts[0].model.sessions[0].label = projects::NO_PROJECT.into();
     ws.open_projects();
@@ -510,10 +538,9 @@ fn no_project_lists_agents_and_only_starts_on_a_server_that_offers_it() {
             panic!()
         };
         list.send(Ok(Catalog {
-            projects: Vec::new(),
             agents: vec![Agent::Codex],
             without_project: i == 0,
-            codex_effort: false,
+            ..Default::default()
         }))
         .unwrap();
     }
@@ -522,7 +549,6 @@ fn no_project_lists_agents_and_only_starts_on_a_server_that_offers_it() {
     });
     settle(&mut rt);
     assert_eq!(keys(&rt, "project:"), ["project:No project"]);
-    assert!(!keys(&rt, "agent:").is_empty());
     assert!(has(&rt, "project-error"));
     click(&mut rt, "project:No project");
     assert!(focused(&rt).is_some_and(|id| id.contains("project-task")));
@@ -584,10 +610,20 @@ fn duplicate_names_keep_their_owner_when_pinned_and_started() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (800., 600.));
     ready(&mut rt, &rx);
+    // The sidebar finds running agents.
+    rt.ime(rune::Ime::Commit("Menu labels".into()));
+    settle(&mut rt);
+    assert!(keys(&rt, "project:").is_empty());
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    });
     rt.ime(rune::Ime::Commit("tools".into()));
     settle(&mut rt);
     click(&mut rt, "project:team/tools");
-    assert_eq!(keys(&rt, "agent:").len(), 1);
     click(&mut rt, "project-pin");
     assert!(
         rt.state
@@ -596,7 +632,6 @@ fn duplicate_names_keep_their_owner_when_pinned_and_started() {
             .contains(&"team/tools".into())
     );
     click(&mut rt, "project:studio/tools");
-    assert!(keys(&rt, "agent:").is_empty());
     click(&mut rt, "project-start");
     let Request::Start {
         target: Target::Project(project),
@@ -677,36 +712,6 @@ fn project_browser_draw() {
         settle(&mut rt);
         camera.snap(&mut rt, if light { "starting-small" } else { "starting" });
     }
-}
-
-#[test]
-fn shift_tab_and_arrows_reach_the_other_agent_without_starting_a_task() {
-    let (ws, rx) = projects();
-    let mut rt = runtime_at(ws, (800., 600.));
-    ready(&mut rt, &rx);
-    rt.key(KeyEvent {
-        key: Key::Tab,
-        mods: Mods {
-            shift: true,
-            ..Default::default()
-        },
-    });
-    settle(&mut rt);
-    let first = focused(&rt).expect("first agent");
-    assert!(first.contains("agent:"), "{first}");
-    press(&mut rt, Key::Down);
-    let next = focused(&rt).expect("next agent");
-    assert!(
-        next.contains("agent:") && next != first,
-        "{first} to {next}"
-    );
-    press(&mut rt, Key::Enter);
-    assert!(rt.state.panel.is_none());
-    assert!(
-        rx.iter()
-            .flat_map(|r| r.try_iter())
-            .all(|cmd| !matches!(cmd, HostCommand::Project { .. }))
-    );
 }
 
 #[test]
@@ -821,7 +826,7 @@ fn starting_an_agent_hands_the_keyboard_only_to_its_live_terminal() {
             ready(&mut rt, &rx);
             rt.poll = Some(crate::app::poll);
             press(&mut rt, Key::Enter);
-            assert!(has(&rt, "project-starting"));
+            assert!(rt.state.project_launch.is_some());
             let Request::Start { reply, .. } = request(&rx[0]) else {
                 panic!()
             };
@@ -883,6 +888,8 @@ fn project_shortcuts_keep_the_field_and_launch_only_on_enter() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (900., 640.));
     ready(&mut rt, &rx);
+    // Ctrl+A moves to the start of the line on Mac.
+    let mac = rex_rune::keymap::command_key();
     let cycle = |rt: &mut Runtime<Workspace>, key: &str, shift| {
         let field = focused(rt);
         rt.key(KeyEvent {
@@ -905,12 +912,14 @@ fn project_shortcuts_keep_the_field_and_launch_only_on_enter() {
     assert_eq!(element_text(&rt, "project-effort"), ["High"]);
     cycle(&mut rt, "s", false);
     assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
-    cycle(&mut rt, "A", true);
-    assert_eq!(element_text(&rt, "project-tool"), ["Antigravity"]);
+    cycle(&mut rt, "m", false);
+    assert_eq!(element_text(&rt, "project-model"), ["GPT-6.2 Astra"]);
+    cycle(&mut rt, if mac { "G" } else { "A" }, true);
+    assert_eq!(element_text(&rt, "project-model"), ["Gemini Neon"]);
     press(&mut rt, Key::Tab);
     rt.ime(rune::Ime::Commit("Check ".into()));
-    cycle(&mut rt, "a", false);
-    cycle(&mut rt, "a", false);
+    cycle(&mut rt, if mac { "g" } else { "a" }, false);
+    cycle(&mut rt, if mac { "g" } else { "a" }, false);
     cycle(&mut rt, "S", true);
     rt.ime(rune::Ime::Commit("index".into()));
     press(&mut rt, Key::Enter);
@@ -934,56 +943,68 @@ fn project_shortcuts_keep_the_field_and_launch_only_on_enter() {
 }
 
 #[test]
-fn codex_effort_follows_the_project_and_keeps_the_task() {
+fn each_project_keeps_its_model_and_effort() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (900., 640.));
     ready(&mut rt, &rx);
+    let shown = |rt: &Runtime<Workspace>| {
+        ["project-model", "project-effort"].map(|key| element_text(rt, key).join(" "))
+    };
     press(&mut rt, Key::Tab);
     rt.ime(rune::Ime::Commit("Check the sidebar".into()));
-    press(&mut rt, Key::Tab);
-    press(&mut rt, Key::Tab);
-    press(&mut rt, Key::Enter);
-    press(&mut rt, Key::Enter);
+    // Server, model, then effort.
+    for _ in 0..3 {
+        press(&mut rt, Key::Tab);
+    }
     assert!(focused(&rt).unwrap().ends_with("project-effort"));
-    assert_eq!(element_text(&rt, "project-effort"), ["High"]);
     press(&mut rt, Key::Enter);
     press(&mut rt, Key::Down);
     press(&mut rt, Key::Escape);
-    assert_eq!(element_text(&rt, "project-effort"), ["High"]);
+    assert_eq!(shown(&rt), ["GPT-6.3 Astra", "High"]);
     press(&mut rt, Key::Enter);
-    press(&mut rt, Key::Down);
+    press(&mut rt, Key::End);
     press(&mut rt, Key::Enter);
     assert!(focused(&rt).unwrap().contains("project-task"));
-    assert_eq!(element_text(&rt, "project-effort"), ["Extra high"]);
+    assert_eq!(shown(&rt), ["GPT-6.3 Astra", "Ultra"]);
+
+    // Luna stops at Max. The pick stays, so a model with Ultra gets it back.
+    choose_model(&mut rt, "luna");
+    assert_eq!(shown(&rt), ["GPT-6 Luna", "Max"]);
+    choose_model(&mut rt, "6.2 astra");
+    assert_eq!(shown(&rt), ["GPT-6.2 Astra", "Ultra"]);
+
     click(&mut rt, "project:team/search");
-    assert_eq!(element_text(&rt, "project-effort"), ["High"]);
+    assert_eq!(shown(&rt), ["GPT-6.3 Astra", "High"]);
     click(&mut rt, "project:team/editor");
-    assert_eq!(element_text(&rt, "project-effort"), ["Extra high"]);
+    assert_eq!(shown(&rt), ["GPT-6.2 Astra", "Ultra"]);
     press(&mut rt, Key::Escape);
     rt.state.save();
     let restored = relaunch(&rt.state);
-    assert_eq!(
-        restored
-            .project_history
-            .effort(&Target::Project("team/editor".into())),
-        projects::Effort::XHigh
-    );
+    let pick = restored
+        .project_history
+        .pick(&Target::Project("team/editor".into()), Agent::Codex);
+    assert_eq!(pick.model.as_deref(), Some("gpt-6.2-astra"));
+    assert_eq!(pick.effort.as_deref(), Some("ultra"));
     ready(&mut rt, &rx);
     press(&mut rt, Key::Enter);
     let Request::Start {
         agent: Agent::Codex,
+        model: Some(model),
+        effort: Some(effort),
         task,
-        effort: Some(projects::Effort::XHigh),
         ..
     } = request(&rx[1])
     else {
         panic!()
     };
-    assert_eq!(task, "Check the sidebar");
+    assert_eq!(
+        [model, effort, task],
+        ["gpt-6.2-astra", "ultra", "Check the sidebar"]
+    );
 }
 
 #[test]
-fn tab_and_enter_choose_a_server_and_an_agent_before_starting() {
+fn the_model_list_finds_every_agent_from_the_keyboard() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (1024., 700.));
     ready(&mut rt, &rx);
@@ -994,32 +1015,98 @@ fn tab_and_enter_choose_a_server_and_an_agent_before_starting() {
     press(&mut rt, Key::Up);
     press(&mut rt, Key::Enter);
     assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
-    assert_eq!(keys(&rt, "agent:").len(), 2);
+    assert!(focused(&rt).unwrap().ends_with("project-model"));
+
     press(&mut rt, Key::Enter);
+    assert!(focused(&rt).unwrap().contains("project-find-model"));
+    rt.ime(rune::Ime::Commit("claude".into()));
+    settle(&mut rt);
+    // Antigravity runs Claude models too.
+    let groups = ["project-group:Claude Code", "project-group:Antigravity"];
+    assert_eq!(keys(&rt, "project-group:"), groups);
+    press(&mut rt, Key::Escape);
+    assert!(focused(&rt).unwrap().ends_with("project-model"));
+    assert_eq!(element_text(&rt, "project-model"), ["GPT-6.3 Astra"]);
+
+    press(&mut rt, Key::Enter);
+    rt.ime(rune::Ime::Commit("claude".into()));
+    settle(&mut rt);
     press(&mut rt, Key::Down);
-    assert!(focused(&rt).unwrap().ends_with("project-agent:Claude Code"));
-    assert_eq!(element_text(&rt, "project-tool"), ["Codex"]);
     press(&mut rt, Key::Enter);
-    assert_eq!(element_text(&rt, "project-tool"), ["Claude Code"]);
-    assert!(
-        focused(&rt).unwrap().contains("project-task"),
-        "{:?}",
-        focused(&rt)
-    );
+    assert_eq!(element_text(&rt, "project-model"), ["Fable"]);
+    assert!(focused(&rt).unwrap().contains("project-task"));
+
+    // Left and Right go to the model last used with another agent.
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Left);
+    press(&mut rt, Key::Enter);
+    assert_eq!(element_text(&rt, "project-model"), ["GPT-6.3 Astra"]);
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Enter);
+    assert_eq!(element_text(&rt, "project-model"), ["Fable"]);
+
+    // An orchestrator takes no effort, so the control goes.
+    choose_model(&mut rt, "orchestrator");
+    assert!(!has(&rt, "project-effort"));
+    choose_model(&mut rt, "nothing like this");
+    assert!(has(&rt, "project-options"), "a miss changes nothing");
+    press(&mut rt, Key::Escape);
+    choose_model(&mut rt, "opus");
     assert!(rt.state.project_launch.is_none());
     press(&mut rt, Key::Enter);
-    assert!(!has(&rt, "project-effort"));
     let Request::Start {
-        agent,
+        agent: Agent::Claude,
+        model,
         task,
-        effort: None,
         ..
     } = request(&rx[0])
     else {
         panic!()
     };
-    assert_eq!(agent, Agent::Claude);
+    assert_eq!(model, None, "the server's own default");
     assert_eq!(task, "Keep the draft");
+}
+
+#[test]
+fn a_server_without_models_offers_its_agents() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    settle(&mut rt);
+    rt.update(|s, _| s.open_projects());
+    for queue in &rx {
+        let Request::List(list) = request(queue) else {
+            panic!()
+        };
+        let agents = [Agent::Codex, Agent::Claude];
+        list.send(Ok(catalog(&["team/editor"], &agents, false)))
+            .unwrap();
+    }
+    rt.update(|s, tx| {
+        s.poll_projects(tx);
+    });
+    settle(&mut rt);
+    assert_eq!(element_text(&rt, "project-model"), ["Codex"]);
+    assert_eq!(element_text(&rt, "project-effort"), ["High"]);
+    choose_model(&mut rt, "claude");
+    assert_eq!(element_text(&rt, "project-model"), ["Claude Code"]);
+    assert!(!has(&rt, "project-effort"));
+    choose_model(&mut rt, "codex");
+    press(&mut rt, Key::Enter);
+    let Request::Start {
+        agent: Agent::Codex,
+        model: None,
+        effort: Some(effort),
+        ..
+    } = request(&rx[1])
+    else {
+        panic!()
+    };
+    assert_eq!(effort, "high");
 }
 
 #[test]
@@ -1044,7 +1131,7 @@ fn dismissing_the_server_menu_keeps_a_multiline_draft() {
     assert!(focused(&rt).unwrap().ends_with("/project-host"));
     assert_eq!(element_text(&rt, "project-host"), ["build-server"]);
     assert!(!has(&rt, "project-options"));
-    click(&mut rt, "project-tool");
+    click(&mut rt, "project-model");
     click(&mut rt, "project-task");
     assert!(!has(&rt, "project-options"));
     press(&mut rt, Key::Enter);
@@ -1052,26 +1139,6 @@ fn dismissing_the_server_menu_keeps_a_multiline_draft() {
         panic!()
     };
     assert_eq!(task, "Check the preview.\nKeep the layout.");
-}
-
-#[test]
-fn a_live_title_change_updates_filtered_results() {
-    let (ws, rx) = projects();
-    let mut rt = runtime_at(ws, (900., 640.));
-    ready(&mut rt, &rx);
-    rt.ime(rune::Ime::Commit("Cart totals".into()));
-    settle(&mut rt);
-    assert!(keys(&rt, "project:").is_empty());
-    rt.update(|s, tx| {
-        report(s, 0, "s-0-0", title("Cart totals"));
-        s.poll_projects(tx);
-    });
-    settle(&mut rt);
-    assert_eq!(keys(&rt, "project:"), ["project:team/editor"]);
-    press(&mut rt, Key::Enter);
-    assert!(
-        matches!(request(&rx[1]), Request::Start { target: Target::Project(path), .. } if path == "team/editor")
-    );
 }
 
 #[test]
@@ -1179,8 +1246,7 @@ fn project_drafts_survive_switches_and_restart_without_crossing_servers() {
     let mut rt = runtime_at(ws, (900., 640.));
     ready(&mut rt, &rx);
     click(&mut rt, "project:team/search");
-    click(&mut rt, "project-tool");
-    click(&mut rt, "project-agent:Claude Code");
+    choose_model(&mut rt, "opus");
     rt.ime(rune::Ime::Commit("Use @src/app\nKeep the path".into()));
     click(&mut rt, "project:team/editor");
     assert!(rt.state.panel.as_ref().unwrap().inputs[1].text.is_empty());
@@ -1206,12 +1272,11 @@ fn successful_launch_remembers_the_exact_project_server_and_agent() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (900., 640.));
     ready(&mut rt, &rx);
-    click(&mut rt, "project:team/tools");
+    click(&mut rt, "project:studio/kernel");
     click(&mut rt, "project-host");
     let host = rt.state.hosts[0].id.0;
     click(&mut rt, &format!("project-server:{}", host));
-    click(&mut rt, "project-tool");
-    click(&mut rt, "project-agent:Claude Code");
+    choose_model(&mut rt, "opus");
     start_another(&mut rt);
     let Request::Start { reply, .. } = request(&rx[0]) else {
         panic!()
@@ -1229,13 +1294,13 @@ fn successful_launch_remembers_the_exact_project_server_and_agent() {
     press(&mut rt, Key::Escape);
     rt.update(|s, _| s.open_projects());
     settle(&mut rt);
-    assert_eq!(keys(&rt, "project:")[2], "project:team/tools");
-    click(&mut rt, "project:team/tools");
+    assert_eq!(keys(&rt, "project:")[2], "project:studio/kernel");
+    click(&mut rt, "project:studio/kernel");
     assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
-    assert_eq!(element_text(&rt, "project-tool"), ["Claude Code"]);
+    assert_eq!(element_text(&rt, "project-model"), ["Opus"]);
     click(&mut rt, "project:studio/tools");
     assert_eq!(element_text(&rt, "project-host"), ["build-server"]);
-    assert_eq!(element_text(&rt, "project-tool"), ["Codex"]);
+    assert_eq!(element_text(&rt, "project-model"), ["GPT-6.3 Astra"]);
 }
 
 #[test]
@@ -1291,8 +1356,7 @@ fn a_slow_reply_cannot_undo_a_later_choice() {
         click(&mut rt, "project-host");
         let host = rt.state.hosts[0].id.0;
         click(&mut rt, &format!("project-server:{host}"));
-        click(&mut rt, "project-tool");
-        click(&mut rt, "project-agent:Claude Code");
+        choose_model(&mut rt, "opus");
         start_another(&mut rt);
         for i in [first, 1 - first] {
             let Request::Start { reply, .. } = request(&rx[i]) else {
@@ -1313,6 +1377,6 @@ fn a_slow_reply_cannot_undo_a_later_choice() {
         rt.update(|s, _| s.open_projects());
         settle(&mut rt);
         assert_eq!(element_text(&rt, "project-host"), ["laptop"]);
-        assert_eq!(element_text(&rt, "project-tool"), ["Claude Code"]);
+        assert_eq!(element_text(&rt, "project-model"), ["Opus"]);
     }
 }

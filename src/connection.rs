@@ -4344,9 +4344,9 @@ async fn run_host(
                         }
                         // A catalog read uses its own socket and cannot overtake
                         // input on this one. Launches still wait for ordered input.
-                        let catalog = matches!(&command, HostCommand::Project { request, .. }
-                            if matches!(**request, projects::Request::List(_)));
-                        if !catalog && (exclusive || blocked_front || !inputs.admits(&command, shared)) {
+                        let aside = matches!(&command, HostCommand::Project { request, .. }
+                            if request.aside());
+                        if !aside && (exclusive || blocked_front || !inputs.admits(&command, shared)) {
                             deferred_commands.push_back(command);
                             continue;
                         }
@@ -4736,11 +4736,13 @@ async fn run_host(
                                 request.finish(shared, Err("The connection changed. Reopen the project.".into()));
                                 continue;
                             }
-                            if let projects::Request::List(reply) = *request {
-                                discovery_reads.spawn(projects::read_catalog(endpoint.clone(), shared.clone(), reply));
+                            if request.aside() {
+                                discovery_reads.spawn(projects::aside(endpoint.clone(), shared.clone(), *request));
                                 continue;
                             }
                             state.prompts.expire(shared);
+                            // Its pane wants a data socket as soon as the answer names it.
+                            shared.dial.predial(&endpoint, "/api/data", wire::PROTOCOL);
                             state.actions.start_project(&mut control, shared, request, state.prompts.deadline()).await?;
                             continue;
                         }
