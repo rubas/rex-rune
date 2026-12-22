@@ -710,6 +710,9 @@ impl Toasts {
     /// Take the first free interval from the preferred corner which fits the
     /// stack. If all are shorter, scroll within the largest one.
     pub(super) fn place(mut self, s: &Workspace, viewport: [f32; 2]) -> El {
+        if let Some([top, right]) = super::overlay::notice_corner(s, viewport) {
+            return self.region.pin(None, Some(top), Some(right), None);
+        }
         let top = (super::toolbar_reveal::shown_height(s) + 4.).max(MARGIN);
         let bottom = viewport[1] - NOTICE_MARGIN;
         let from_top = s.settings.notice_position == NoticePosition::TopRight;

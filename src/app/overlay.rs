@@ -369,6 +369,13 @@ impl Workspace {
     }
 }
 
+/// Where a notice stands while Answer Stack or a page is open, so that it covers neither the
+/// question nor the way out.
+pub(super) fn notice_corner(s: &Workspace, viewport: [f32; 2]) -> Option<[f32; 2]> {
+    let framed = s.is_answer_stack_open() || s.page.is_shown();
+    framed.then(|| look::Frame::of(viewport).corner(viewport))
+}
+
 /// Overlay layer mounted above workspace/toolbars and below `Workspace.panel` dialogs.
 pub(crate) fn view(s: &Workspace, viewport: [f32; 2], px: f32) -> Option<El> {
     let overlay = s.overlay.as_ref()?;
@@ -391,8 +398,10 @@ pub(crate) fn view(s: &Workspace, viewport: [f32; 2], px: f32) -> Option<El> {
         el().key("terminal-overlay")
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .center()
-            // He pressed a key to see it, so it is all there at once.
+            // He pressed a key to see it, so it is all there at once, and so is each pane after it.
             .transition(no_presence())
+            .instant_entrances()
+            .instant_changes()
             .child(scrim)
             .child(content),
     )

@@ -253,9 +253,15 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             }))
         }
     };
-    if let Some(toasts) = toasts {
-        root = root.child(toasts.place(s, viewport));
-    }
+    let toasts = toasts.map(|toasts| toasts.place(s, viewport));
+    // In front of an overlay, which would dim a warning about the answer he just gave.
+    let covered = s.overlay.is_some() || s.page.is_shown();
+    let (toasts, front_toasts) = if covered {
+        (None, toasts)
+    } else {
+        (toasts, None)
+    };
+    root = root.children(toasts);
     let open = match &s.panel {
         Some(panel) if matches!(panel.kind, panel::PanelKind::Fonts(_)) => {
             Some(font_picker::popup(s, viewport))
@@ -307,6 +313,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .children(overlay::view(s, viewport, cx.env().scale * scale))
         .children(question_card::view(s, viewport, cx))
         .children(page::view(s, viewport))
+        .children(front_toasts)
         .child(open.unwrap_or_else(popups::overlay))
         .children(over);
     let mut window = el()
