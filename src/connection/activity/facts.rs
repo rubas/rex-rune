@@ -1,5 +1,6 @@
 //! What a program says about itself in records that report no state: its title, model, folder.
 use super::*;
+use crate::connection::HostModel;
 use std::collections::BTreeMap;
 
 /// The id under which a program tells this client about itself, in idle records that say no
@@ -99,5 +100,16 @@ impl StatusRecord {
 impl TerminalProgress {
     pub fn running(self) -> bool {
         matches!(self, Self::Set(_) | Self::Indeterminate)
+    }
+}
+
+impl HostModel {
+    /// What the program in `block` says about itself.
+    pub fn facts(&self, block: &str) -> Facts {
+        self.activity
+            .get(block)
+            .map_or_else(Default::default, |records| {
+                Facts::of(records, self.foreground.get(block).map(Vec::as_slice))
+            })
     }
 }

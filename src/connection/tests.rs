@@ -1208,14 +1208,7 @@ fn a_first_process_read_keeps_the_progress_of_a_program_still_running() {
     let mut read = |block: &str, seq, pid, name: &str| {
         let value = json!({"foreground":{"pid":pid,"name":name},"child":{"pid":1,"name":"zsh"}});
         let reply = Some(rexrs::Reply { seq, value });
-        status_sweep::record(
-            &shared,
-            &mut state,
-            "s",
-            block,
-            status_sweep::Kind::Process,
-            reply,
-        );
+        batch::record(&shared, &mut state, "s", block, "process", reply);
     };
     let progress = |block: &str| shared.model.lock().unwrap().progress.get(block).copied();
     let report = |block: &str| {
@@ -5045,9 +5038,9 @@ fn a_transferred_windows_blocks_keep_their_metadata() {
         ..Default::default()
     });
     let mut state = ControlState::default();
-    for block in ["block:moved", "block:closed"] {
-        state.ask(status_sweep::Kind::Title, block);
-    }
+    state
+        .queried
+        .extend(["block:moved".into(), "block:closed".into()]);
     let mut sweep = status_sweep::Reader::default();
     replace_view(
         &shared,
@@ -5065,8 +5058,8 @@ fn a_transferred_windows_blocks_keep_their_metadata() {
         !model.titles.contains_key("block:closed"),
         "a closed block is forgotten"
     );
-    assert!(state.asked(status_sweep::Kind::Title, "block:moved"));
-    assert!(!state.asked(status_sweep::Kind::Title, "block:closed"));
+    assert!(state.queried.contains("block:moved"));
+    assert!(!state.queried.contains("block:closed"));
 }
 
 #[tokio::test]

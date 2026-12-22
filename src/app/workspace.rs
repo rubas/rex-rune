@@ -806,7 +806,8 @@ impl Workspace {
                 preferred: self.options.session.clone(),
                 create: self
                     .options
-                    .new_session(host.shell.clone(), host.session_directory.clone()),
+                    .new_session(host.shell.clone())
+                    .map(|new| new.or_in(host.session_directory.clone())),
             }
         } else {
             StartupSession {
