@@ -18,6 +18,9 @@ pub fn server_buttons(s: &Workspace) -> El {
                 format!("Open projects on {}", config.label),
                 list_inks().ink,
             )
+        } else if s.first_run() {
+            // Nobody asked to connect yet: no failure words or colour.
+            (config.label.clone(), list_inks().sec)
         } else {
             (format!("{} offline", config.label), danger())
         };

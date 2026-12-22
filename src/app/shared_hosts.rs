@@ -728,6 +728,7 @@ impl Workspace {
             self.shared_hosts.pending_writes.clear();
             self.shared_hosts.self_removed.clear();
             self.save();
+            self.publish_tailnet_relay();
             return;
         }
         self.save();
@@ -745,6 +746,7 @@ impl Workspace {
                 }
             }
         }
+        self.publish_tailnet_relay();
     }
 
     /// Reconcile the local shared-host source's latest `hosts.list` into `self.settings.hosts`.

@@ -10,6 +10,8 @@ pub const SELECT_SESSION: &str = "session.select";
 pub const MUTE_TAB: &str = "client.tab.mute";
 /// Highlights the tab on screen in the list by state, or stops.
 pub const HIGHLIGHT_TAB: &str = "client.tab.highlight";
+pub const MOVE_TAB_PREVIOUS: &str = "client.tab.move_to_previous_session";
+pub const MOVE_TAB_NEXT: &str = "client.tab.move_to_next_session";
 pub const OPEN_URL: &str = "client.url.open";
 pub const NEXT_GLOBAL: &str = "client.tab.next_global";
 pub const PREVIOUS_GLOBAL: &str = "client.tab.previous_global";
@@ -24,6 +26,7 @@ pub const GOTO_TERMINAL: &str = "client.terminal.goto";
 pub const FULL_SCREEN: &str = "client.full_screen.toggle";
 pub const SIDEBAR_MODE: &str = "client.sidebar.mode";
 pub const UNDO_CLOSE: &str = "client.undo_close";
+pub const SIDEBAR_ACTIVITY_TOGGLE: &str = "client.sidebar.activity.toggle";
 
 #[derive(Clone, Copy)]
 enum Handler {
@@ -33,6 +36,7 @@ enum Handler {
     Shortcuts,
     Sidebar,
     SidebarMode,
+    SidebarActivity,
     FullScreen,
     Close,
     UndoClose,
@@ -75,6 +79,7 @@ enum Handler {
     Projects,
     ProgramResume,
     PairDevice,
+    PairingOpen,
     StopServer,
     SelectSession,
     OpenUrl,
@@ -115,6 +120,8 @@ enum Handler {
     FindNext,
     FindPrevious,
     MoveTab,
+    MoveTabPrevious,
+    MoveTabNext,
     MuteTab,
     HighlightTab,
     CloseOtherTabs,
@@ -153,6 +160,7 @@ specs! {
     super::recorder::EDIT => Shortcuts,
     "client.sidebar.toggle" => Sidebar,
     SIDEBAR_MODE => SidebarMode,
+    SIDEBAR_ACTIVITY_TOGGLE => SidebarActivity,
     FULL_SCREEN => FullScreen,
     "client.close" => Close,
     SEARCH => Search,
@@ -179,6 +187,7 @@ specs! {
     super::projects::ACTION => Projects,
     super::program_resume::ACTION => ProgramResume,
     super::pair_device::ACTION => PairDevice,
+    super::server_pairing::ACTION => PairingOpen,
     super::server_page::STOP => StopServer,
     SELECT_SESSION => SelectSession,
     "session.new" => NewSession,
@@ -234,6 +243,8 @@ specs! {
     super::find::NEXT => FindNext,
     super::find::PREVIOUS => FindPrevious,
     "client.tab.move" => MoveTab,
+    MOVE_TAB_PREVIOUS => MoveTabPrevious,
+    MOVE_TAB_NEXT => MoveTabNext,
     MUTE_TAB => MuteTab,
     HIGHLIGHT_TAB => HighlightTab,
     "client.tab.close_others" => CloseOtherTabs,
@@ -323,6 +334,24 @@ pub enum Remote {
 }
 
 impl Spec {
+    // Implicit targets can still refer to the layout before an Activity split click.
+    // Muting an explicitly named window is safe even while focus is changing.
+    fn needs_confirmed_pane(&self, args: &Value) -> bool {
+        use Handler::*;
+        match self.handler {
+            MuteTab => args.get("window_id").is_none(),
+            Compatibility => self.name.starts_with("pane."),
+            Close | Paste | CopyMode | InsertPath | GoToDirectory | Download | PaneActions
+            | SelectAll | CopyPaneId | ClearTerminal | ResetTerminal | Reconnect | PinTab
+            | SendKey | CloseTab | CloseOtherTabs | CloseSession | ClosePane | CloseLayer
+            | StopServer | RenameTab | RenameSession | MoveTab | MoveTabPrevious | MoveTabNext
+            | NewTab | Split | ZoomPane | FocusPane | FocusNextPane | FocusPreviousPane
+            | FloatPane | NewFloatingPane | MinimizeLayer | RestoreLayer | RaiseLayer
+            | ReturnToTiles => true,
+            _ => false,
+        }
+    }
+
     pub fn remote(&self) -> Remote {
         use Handler::*;
         match self.handler {
@@ -374,6 +403,9 @@ impl Spec {
             CloseLayer => Remote::Never("Use rex api call session.close_layer instead."),
             CloseTab | CloseOtherTabs => Remote::Never("Use rex window close instead."),
             MoveTab => Remote::Never("Use rex window move instead."),
+            MoveTabPrevious | MoveTabNext => {
+                Remote::Never("Only a person here can move a tab between sessions.")
+            }
             MuteTab => Remote::TabState,
             HighlightTab => Remote::Never("Only the person at this computer highlights tabs."),
             RenameTab => Remote::Never("Use rex window rename instead."),
@@ -384,8 +416,8 @@ impl Spec {
             Download => Remote::Never(
                 "Only the person at this computer can choose a file to download; nothing a host sends can start one.",
             ),
-            Palette | Settings | Search | SwitchSession | Activity | PairDevice | StopServer
-            | PaneActions | Shortcuts | Ports | Projects | ProgramResume => {
+            Palette | Settings | Search | SwitchSession | Activity | PairDevice | PairingOpen
+            | StopServer | PaneActions | Shortcuts | Ports | Projects | ProgramResume => {
                 Remote::Never("Only the person at this computer can open dialogs and popups.")
             }
             SidebarMode | ZoomIn | ZoomOut | ZoomReset => Remote::Never(
@@ -433,7 +465,7 @@ impl Spec {
                 Remote::Never("Use rex do session.select on the target host instead.")
             }
             RefreshSessions => Remote::Never("Use rex session ls instead."),
-            CollapseOtherHosts => Remote::Never(
+            CollapseOtherHosts | SidebarActivity => Remote::Never(
                 "Only the person at this computer can change saved interface preferences.",
             ),
             ChooseTheme => {
@@ -458,8 +490,11 @@ impl Spec {
                 | Handler::InsertPath
                 | Handler::GoToDirectory
                 | Handler::PairDevice
+                | Handler::PairingOpen
                 | Handler::StopServer
                 | Handler::CloseSession
+                | Handler::MoveTabPrevious
+                | Handler::MoveTabNext
                 | Handler::UndoClose
                 | Handler::FocusHistoryReverse
                 | Handler::AnswerStackToggle
@@ -576,6 +611,7 @@ impl Spec {
             Handler::Shortcuts => "Change shortcuts",
             Handler::Sidebar => "Toggle sidebar",
             Handler::SidebarMode => "Switch sidebar mode",
+            Handler::SidebarActivity => "Toggle Activity",
             Handler::FullScreen => "Toggle full screen",
             Handler::Close => "Close pane or tab",
             Handler::Search => "Search terminal",
@@ -602,6 +638,7 @@ impl Spec {
             Handler::Ports => "Show listening ports",
             Handler::ProgramResume => "Show program resume",
             Handler::PairDevice => "Pair device…",
+            Handler::PairingOpen => "Pair new device…",
             Handler::StopServer => "Stop server…",
             Handler::SelectSession => "Show session",
             Handler::OpenUrl => "Open URL",
@@ -658,6 +695,8 @@ impl Spec {
             Handler::FindNext => "Find next",
             Handler::FindPrevious => "Find previous",
             Handler::MoveTab => "Move tab",
+            Handler::MoveTabPrevious => "Move tab to previous session",
+            Handler::MoveTabNext => "Move tab to next session",
             Handler::MuteTab => "Mute or unmute tab",
             Handler::HighlightTab => "Highlight or unhighlight tab",
             Handler::CloseOtherTabs => "Close other tabs",
@@ -685,9 +724,11 @@ impl Spec {
             Handler::Palette
             | Handler::Settings
             | Handler::PairDevice
+            | Handler::PairingOpen
             | Handler::StopServer
             | Handler::Sidebar
             | Handler::SidebarMode
+            | Handler::SidebarActivity
             | Handler::FullScreen
             | Handler::ZoomIn
             | Handler::ZoomOut
@@ -751,6 +792,8 @@ impl Spec {
             | Handler::ClosePane
             | Handler::UndoClose
             | Handler::MoveTab
+            | Handler::MoveTabPrevious
+            | Handler::MoveTabNext
             | Handler::MuteTab
             | Handler::HighlightTab
             | Handler::CloseOtherTabs
@@ -993,6 +1036,9 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
     if s.in_copy_mode() && spec.blocked_in_copy_mode() {
         return true;
     }
+    if spec.needs_confirmed_pane(args) && s.input_waits_for_pane() {
+        return true;
+    }
     if !matches!(spec.handler, Handler::FocusHistoryReverse) {
         s.clear_focus_history_walk();
     }
@@ -1004,6 +1050,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::Shortcuts => s.open_shortcuts(tx),
         Handler::Sidebar => s.perform(Intent::Sidebar, tx),
         Handler::SidebarMode => s.toggle_sidebar_mode(),
+        Handler::SidebarActivity => s.toggle_sidebar_activity(tx),
         Handler::PaneHeaders => s.toggle_pane_headers(),
         Handler::Toolbar => s.toggle_toolbar(),
         Handler::FullScreen => tx.toggle_full_screen(),
@@ -1089,6 +1136,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::Ports => s.show_ports(s.focused_block()),
         Handler::ProgramResume => s.show_program_resume(None),
         Handler::PairDevice => s.pair_device(),
+        Handler::PairingOpen => s.open_server_pairing(),
         Handler::StopServer => s.stop_server(),
         Handler::SelectSession => {
             let visit = s.session_visit(s.active, args);
@@ -1106,7 +1154,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::ZoomPane => s.perform(Intent::Zoom, tx),
         Handler::FocusPane => s.focus_direction(args, tx),
         Handler::PaneActions => {
-            if let Some(block) = s.focused_block() {
+            if let Some(block) = s.input_block() {
                 s.pane_menu(block, None);
             }
         }
@@ -1145,7 +1193,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::Paste => s.paste_clipboard(tx),
         Handler::VoiceNote => s.toggle_voice_note(),
         Handler::Reconnect => {
-            if let Some(term) = s.active_terminal_mut() {
+            if let Some(term) = s.input_terminal_mut() {
                 term.send(Command::Reconnect);
             }
         }
@@ -1184,12 +1232,12 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         }
         Handler::RenameSession => s.perform(Intent::RenameSession, tx),
         Handler::ClosePane => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(Intent::Pane(target, super::panel::PaneAction::Close), tx);
             }
         }
         Handler::InsertPath => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(
                     Intent::Pane(target, super::panel::PaneAction::InsertPath),
                     tx,
@@ -1197,7 +1245,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
         }
         Handler::GoToDirectory => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(
                     Intent::Pane(target, super::panel::PaneAction::GoToDirectory),
                     tx,
@@ -1205,7 +1253,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
         }
         Handler::Download => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(Intent::Pane(target, super::panel::PaneAction::Download), tx);
             }
         }
@@ -1220,7 +1268,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 Handler::ClearTerminal => PaneAction::Clear,
                 _ => PaneAction::Reset,
             };
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(Intent::Pane(target, verb), tx);
             }
         }
@@ -1237,7 +1285,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 s.set_tab_muted(&target, muted);
             }
         }
-        Handler::HighlightTab if !s.by_state() => {
+        Handler::HighlightTab if !s.lists_by_state() => {
             s.inform(super::tabs::HIGHLIGHT_ELSEWHERE);
         }
         Handler::HighlightTab => {
@@ -1246,6 +1294,8 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 s.set_tab_highlighted(&target, on);
             }
         }
+        Handler::MoveTabPrevious => s.transfer_tab(-1),
+        Handler::MoveTabNext => s.transfer_tab(1),
         Handler::MoveTab | Handler::CloseOtherTabs => {
             use super::tabs::TabAction;
             let action = match spec.handler {
@@ -1277,7 +1327,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::ReportIssue => s.open_link(super::commands::issue_url()),
         Handler::SendKey => {
             if let Some(payloads) = args["key"].as_str().and_then(super::keys::synthesize)
-                && let Some(term) = s.active_terminal_mut()
+                && let Some(term) = s.input_terminal_mut()
             {
                 let live = term.status().live;
                 let mut typed = false;
@@ -1312,13 +1362,89 @@ pub fn tab_index(args: &Value, count: usize) -> Option<usize> {
 pub enum Kind {
     Local(&'static Spec),
     Forward,
-    Server { repeats: bool },
+    Server {
+        repeats: bool,
+    },
+    /// A custom action of this computer's config, for a session on another host: run on
+    /// this computer's server for that session (#379).
+    Home {
+        repeats: bool,
+    },
     Skip,
 }
-pub fn classify(
+/// Whose named actions a binding can mean, for the session on screen.
+#[derive(Clone, Copy)]
+pub struct Scope<'a> {
+    /// What the server that owns the session can run.
+    pub host: &'a [rexrs::api::client::InspectResponseAction],
+    /// What this computer's server can run, while its config is layered over a session on
+    /// another host (#379). None while the keymap is the session's host's own.
+    pub home: Option<&'a [rexrs::api::client::InspectResponseAction]>,
+}
+
+impl<'a> Scope<'a> {
+    /// The session's host's own keymap: every name is that host's.
+    pub fn own(host: &'a [rexrs::api::client::InspectResponseAction]) -> Self {
+        Self { host, home: None }
+    }
+}
+
+/// Why a binding of this computer's config does nothing for a session on another host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreachable {
+    /// A Lua function: `client.key` reaches only the server that owns the session.
+    Function,
+}
+
+/// The server action `name` in `actions`, when a key can run it.
+fn server_action<'a>(
+    actions: &'a [rexrs::api::client::InspectResponseAction],
+    name: &str,
+) -> Option<&'a rexrs::api::client::InspectResponseAction> {
+    actions
+        .iter()
+        .find(|a| a.name == name && matches!(a.kind.as_deref(), Some("lua" | "block")))
+}
+
+/// Whether `binding` is one this computer's config defines but cannot run for a session on
+/// another host. Such a binding is skipped, so the next binding on its key or the terminal
+/// gets the key, and it is never sent to the wrong server.
+pub fn unreachable(binding: &rexrs::api::client::Binding, scope: Scope<'_>) -> Option<Unreachable> {
+    use rex_rune::keymap::chain::{Origin, origin};
+    scope.home?;
+    (binding.action == "client.key.forward" && origin(binding.source.as_deref()) == Origin::Home)
+        .then_some(Unreachable::Function)
+}
+
+/// This computer's custom action `binding` names, while its config is layered over a
+/// session on another host. A name the client itself bound means this computer's action
+/// first. The host's own bindings never do, even when this computer defines an action of
+/// the same name.
+pub fn home_action<'a>(
     binding: &rexrs::api::client::Binding,
-    server_actions: &[rexrs::api::client::InspectResponseAction],
-) -> Kind {
+    scope: Scope<'a>,
+) -> Option<&'a rexrs::api::client::InspectResponseAction> {
+    use rex_rune::keymap::chain::{Origin, origin};
+    let home = scope.home?;
+    if origin(binding.source.as_deref()) == Origin::Host || find(&binding.action).is_some() {
+        return None;
+    }
+    server_action(home, &binding.action).filter(|action| action.kind.as_deref() == Some("lua"))
+}
+
+/// What a binding runs, for the keymap in effect, which may layer this computer's config
+/// over the session's host's. A block action belongs to the block's server whoever bound
+/// it; a custom action of this computer's config runs on this computer's server for the
+/// session on screen, and every other server action on the session's host.
+pub fn classify_in(binding: &rexrs::api::client::Binding, scope: Scope<'_>) -> Kind {
+    if unreachable(binding, scope).is_some() {
+        return Kind::Skip;
+    }
+    if let Some(action) = home_action(binding, scope) {
+        return Kind::Home {
+            repeats: action.repeats.unwrap_or(false),
+        };
+    }
     if binding.action == "client.key.forward" {
         return Kind::Forward;
     }
@@ -1329,14 +1455,15 @@ pub fn classify(
             Kind::Skip
         };
     }
-    match server_actions
-        .iter()
-        .find(|a| a.name == binding.action && matches!(a.kind.as_deref(), Some("lua" | "block")))
-    {
-        Some(action) => Kind::Server {
+    let home_origin = scope.home.is_some()
+        && rex_rune::keymap::chain::origin(binding.source.as_deref())
+            == rex_rune::keymap::chain::Origin::Home;
+    match server_action(scope.host, &binding.action) {
+        // Of this computer's bindings, only a block action is the session's host's to run.
+        Some(action) if !home_origin || action.kind.as_deref() == Some("block") => Kind::Server {
             repeats: action.repeats.unwrap_or(false),
         },
-        None => Kind::Skip,
+        _ => Kind::Skip,
     }
 }
 
@@ -1362,16 +1489,13 @@ pub(super) fn covers_context(
 /// Bindings that can actually win, including prefix-vs-key conflicts. Parsed chords,
 /// not display strings, decide equality. Mode bindings compete only within their mode.
 /// Indices into `map.bindings`, for a consumer that caches the answer by index.
-pub fn effective_indices(
-    map: &rex_rune::keymap::Resolved,
-    server: &[rexrs::api::client::InspectResponseAction],
-) -> Vec<usize> {
+pub fn effective_indices_in(map: &rex_rune::keymap::Resolved, scope: Scope<'_>) -> Vec<usize> {
     let mut result: Vec<usize> = Vec::new();
     for (index, candidate) in map.bindings.iter().enumerate() {
         let Some(chords) = candidate.chords.as_ref() else {
             continue;
         };
-        if matches!(classify(&candidate.binding, server), Kind::Skip) {
+        if matches!(classify_in(&candidate.binding, scope), Kind::Skip) {
             continue;
         }
         if result.iter().any(|&higher| {
@@ -1389,13 +1513,13 @@ pub fn effective_indices(
     result
 }
 
-/// [`effective_indices`] as borrows. Tests compare a cached answer against it.
+/// [`effective_indices_in`] for a host's own keymap, as borrows. Tests compare a cached answer against it.
 #[cfg(test)]
 pub fn effective<'a>(
     map: &'a rex_rune::keymap::Resolved,
     server: &[rexrs::api::client::InspectResponseAction],
 ) -> Vec<&'a rex_rune::keymap::ResolvedBinding> {
-    effective_indices(map, server)
+    effective_indices_in(map, Scope::own(server))
         .into_iter()
         .map(|index| &map.bindings[index])
         .collect()

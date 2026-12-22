@@ -49,8 +49,8 @@ impl Reader {
     }
 }
 
-async fn snapshot(endpoint: &str) -> anyhow::Result<Usage> {
-    let mut client = super::discovery(endpoint, "Rex Rune (server usage)").await?;
+async fn snapshot(shared: &Shared, endpoint: &str) -> anyhow::Result<Usage> {
+    let mut client = super::discovery(shared, endpoint, "Rex Rune (server usage)").await?;
     let result = client
         .call(Action::new(ACTION).args(serde_json::json!({"op":"snapshot"})))
         .await?;
@@ -60,7 +60,7 @@ async fn snapshot(endpoint: &str) -> anyhow::Result<Usage> {
 
 /// A failed sample clears old numbers. The live session count comes from the host inventory.
 pub(super) async fn read(endpoint: String, shared: Shared, epoch: u64) {
-    let sample = timeout(Duration::from_secs(3), snapshot(&endpoint))
+    let sample = timeout(Duration::from_secs(3), snapshot(&shared, &endpoint))
         .await
         .ok()
         .and_then(Result::ok)

@@ -51,6 +51,7 @@ impl Workspace {
         if !self.window_focused
             || self.panel.is_some()
             || self.overlay.is_some()
+            || self.awaiting_pane()
             || self.in_copy_mode()
         {
             return None;

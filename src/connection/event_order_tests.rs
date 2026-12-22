@@ -631,6 +631,7 @@ impl Host {
         };
         Self {
             shared: Shared {
+                dial: Default::default(),
                 wake: title_wake::HostWake::new(flume::unbounded().0),
                 model: Arc::new(Mutex::new(model)),
             },
@@ -764,7 +765,7 @@ impl Host {
             &mut HashMap::new(),
             &mut self.state,
             &mut self.sweep,
-            None,
+            &keymap::Declared::default(),
             &mut Default::default(),
             &mut Default::default(),
         )

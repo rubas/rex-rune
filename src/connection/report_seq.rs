@@ -112,6 +112,7 @@ pub(super) fn confirm(
 ) -> bool {
     if let Some(held) = records.and_then(|r| r.get_mut(id))
         && held.state == state
+        && !held.live
     {
         held.live = true;
         return true;
@@ -213,6 +214,10 @@ mod tests {
         assert!(!records[""].live, "a report of another state");
         assert!(confirm(Some(&mut records), "", ProgramState::Blocked));
         assert!(records[""].live);
+        assert!(
+            !confirm(Some(&mut records), "", ProgramState::Blocked),
+            "already live"
+        );
         // A later read keeps the news when it agrees, and when it shows a change made
         // since: that change's own report is still on its way.
         seqs.status(4, &mut records, blocked());

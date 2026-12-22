@@ -234,6 +234,7 @@ mod tests {
     fn shared() -> Shared {
         let (wake, _rx) = flume::bounded(1);
         Shared {
+            dial: Default::default(),
             model: Arc::new(Mutex::new(HostModel::default())),
             wake: crate::connection::title_wake::HostWake::new(wake),
         }

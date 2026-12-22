@@ -258,7 +258,7 @@ impl Workspace {
     }
 
     pub(super) fn snooze_blocked(&self, target: &TabTarget) -> Option<&'static str> {
-        if !self.by_state() && !self.focus_rail_active() {
+        if !self.lists_by_state() && !self.focus_rail_active() {
             return Some("Only in By state or Focus");
         }
         if !self

@@ -435,9 +435,8 @@ impl Workspace {
                 Item::Tab(rail, _, session, id) => {
                     let shown = match rail {
                         Rail::Toolbar => {
-                            !self.slots.in_workspace()
-                                && host == self.active
-                                && !self.sidebar_tabs()
+                            host == self.active
+                                && super::toolbar::ordinary_tabs(self)
                                 && model.selected.as_ref() == Some(session)
                         }
                         Rail::Slot(slot) => {
@@ -446,7 +445,7 @@ impl Workspace {
                                     slot.host == host_id && slot.session.as_ref() == Some(session)
                                 })
                         }
-                        Rail::Sidebar => sidebar && self.sidebar_tabs(),
+                        Rail::Sidebar => sidebar && self.sidebar_tabs() && !self.by_state(),
                         // The switcher lists sessions, never tabs.
                         Rail::Switcher => false,
                     };

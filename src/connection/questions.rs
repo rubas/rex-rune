@@ -232,7 +232,8 @@ fn outcome(reply: Result<serde_json::Value>, typed: bool) -> (Sent, Result<()>) 
 impl Picture {
     /// Reads the picture on a short connection of its own, so a slow host holds up no typing.
     pub(super) async fn read(self, endpoint: String, shared: Shared) {
-        let read = tokio::time::timeout(PICTURE_TIMEOUT, self.receive(&endpoint)).await;
+        let read =
+            tokio::time::timeout(PICTURE_TIMEOUT, self.receive(&shared.dial, &endpoint)).await;
         let result = read.unwrap_or_else(|_| Err(anyhow::anyhow!("The picture took too long.")));
         let _ = self.reply.send(result);
         shared.wake.notify();
@@ -241,8 +242,9 @@ impl Picture {
     /// A server opens a file only for a connection attached to the session, and the app itself
     /// joins no session the person hasn't opened. This connection takes no size or focus, and
     /// it goes as a command line client, as `rex cp` does, which `rex client ls` leaves out.
-    async fn receive(&self, endpoint: &str) -> Result<Vec<u8>> {
+    async fn receive(&self, dial: &transport::DialContext, endpoint: &str) -> Result<Vec<u8>> {
         let mut client = transport::control_for_kind(
+            dial,
             endpoint,
             None,
             &crate::settings::hostname(),
@@ -262,7 +264,7 @@ impl Picture {
         let opened = client.call(begin).await?;
         let ticket = opened.ticket.context("no data ticket")?;
         let size = u64::try_from(opened.size).unwrap_or(0);
-        let bytes = fetch(endpoint, &ticket, size).await;
+        let bytes = fetch(dial, endpoint, &ticket, size).await;
         let _ = tokio::time::timeout(Duration::from_secs(1), client.close()).await;
         bytes
     }
@@ -270,9 +272,14 @@ impl Picture {
 
 /// The bytes behind a ticket. The server says the size first, and of a file over the limit no
 /// byte is read.
-async fn fetch(endpoint: &str, ticket: &str, hint: u64) -> Result<Vec<u8>> {
+async fn fetch(
+    dial: &transport::DialContext,
+    endpoint: &str,
+    ticket: &str,
+    hint: u64,
+) -> Result<Vec<u8>> {
     if hint == 0 || hint > MAX_PICTURE {
-        stream::release(endpoint, ticket).await;
+        stream::release(dial, endpoint, ticket).await;
         anyhow::bail!("The picture is {hint} bytes.");
     }
     crate::platform::downloads::available()?;
@@ -293,6 +300,7 @@ async fn fetch(endpoint: &str, ticket: &str, hint: u64) -> Result<Vec<u8>> {
         ..Config::default()
     };
     let job = Job {
+        dial,
         endpoint,
         ticket,
         hint,
