@@ -171,7 +171,11 @@ impl Workspace {
 
     /// The panes under Needs you that still wait for him, in the sidebar's order.
     pub(super) fn waiting_panes(&self, now: Instant) -> Vec<Waits> {
-        self.question_card.flow.left(&self.questions(now))
+        self.waiting_in(&self.questions(now))
+    }
+
+    pub(super) fn waiting_in(&self, world: &World) -> Vec<Waits> {
+        self.question_card.flow.left(world)
     }
 
     /// Shows what this pane asks in Answer Stack's bar. False when only its terminal can answer.

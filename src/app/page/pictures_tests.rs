@@ -15,9 +15,9 @@ fn a_page_loaded_ahead_is_drawn_sharp_and_then_stands_still() {
     assert_eq!((at, act), (t + 100 * MS + REST, Act::AskStill));
     page.does(act, at);
     assert!(page.stilled(at + 40 * MS, None));
-    // An image still comes.
+    // An image still comes. It is drawn sharp at once.
     assert_eq!(page.next(), Some((t + MOST, Act::Stop)));
-    assert!(page.moved(at + 90 * MS, None) || page.blurred.is_some());
+    assert!(!page.moved(at + 90 * MS, None));
     page.loads = false;
     let (at, act) = page.next().unwrap();
     assert_eq!(act, Act::AskStill);
@@ -32,7 +32,7 @@ fn a_page_loaded_ahead_is_drawn_sharp_and_then_stands_still() {
 #[test]
 fn a_page_shows_as_he_left_it_until_it_is_sharp_again() {
     let (mut page, t) = started();
-    page.settled = Some(t);
+    page.settled = Some((t, 0));
     page.does(Act::Stop, t);
     let t = t + 60_000 * MS;
     assert!(page.looks(true, t));
@@ -42,6 +42,25 @@ fn a_page_shows_as_he_left_it_until_it_is_sharp_again() {
     // His wheel shows at once.
     assert!(page.moved(t + 40 * MS, Some(t + 30 * MS)));
     assert!(!page.looks(false, t + 50 * MS), "it still runs");
+}
+
+#[test]
+fn a_page_that_moves_by_itself_shows_and_a_late_repeat_does_not() {
+    let (mut page, t) = started();
+    let rests = |page: &mut Rests, at: Instant| {
+        page.does(Act::AskStill, at);
+        assert!(page.stilled(at + 40 * MS, None));
+    };
+    assert!(page.moved(t, None));
+    rests(&mut page, t + 70 * MS);
+    // A slow machine sends it again long after.
+    for after in [900, 2_000, 9_000] {
+        assert!(!page.moved(t + after * MS, None), "{after} ms");
+        rests(&mut page, t + (after + 70) * MS);
+    }
+    let t = t + 60_000 * MS;
+    let shows: Vec<bool> = (0..5).map(|n| page.moved(t + n * 16 * MS, None)).collect();
+    assert_eq!(shows, [false, false, true, true, true]);
 }
 
 /// Whatever comes in any order: a page nobody sees soon stands still, and one he sees ends sharp.
@@ -59,14 +78,13 @@ fn no_page_runs_on_unseen_and_none_stays_blurred() {
         let mut stirred = None;
         // When the still that is on its way arrives.
         let mut comes: Option<Instant> = None;
-        let mut sharp = false;
         for _ in 0..80 {
             match below(7) {
                 0 => _ = page.looks(below(2) == 0, now),
                 1 => page.changed(now),
                 2 => page.loads = below(2) == 0,
                 3 => stirred = Some(now),
-                _ if page.runs => sharp &= !page.moved(now, stirred),
+                _ if page.runs => _ = page.moved(now, stirred),
                 _ => {}
             }
             let until = now + below(400) as u32 * MS;
@@ -84,7 +102,7 @@ fn no_page_runs_on_unseen_and_none_stays_blurred() {
                     (_, Some(at)) => {
                         now = now.max(at);
                         comes = None;
-                        sharp |= page.stilled(now, stirred);
+                        page.stilled(now, stirred);
                     }
                     _ => break,
                 }
@@ -101,7 +119,7 @@ fn no_page_runs_on_unseen_and_none_stays_blurred() {
             }
             if comes.is_some_and(|at| at <= now) {
                 comes = None;
-                sharp |= page.stilled(now, stirred);
+                page.stilled(now, stirred);
             }
             if let Some((_, act)) = page.next().filter(|(at, _)| *at <= now) {
                 page.does(act, now);
@@ -112,6 +130,5 @@ fn no_page_runs_on_unseen_and_none_stays_blurred() {
         }
         assert!(page.front || !page.runs, "seed {seed}: runs on unseen");
         assert!(page.blurred.is_none(), "seed {seed}: stays blurred");
-        let _ = sharp;
     }
 }
