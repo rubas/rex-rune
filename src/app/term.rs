@@ -1940,12 +1940,8 @@ fn row_pass(
             // colour, shorter runs when the fill is each cell's own.
             let b = b.min(cells.len().saturating_sub(1));
             let fill_at = |col: usize| {
-                let style = RunStyle::of(&cells[col], frame_bg, body).brightened(
-                    &cells[col],
-                    frame_bg,
-                    body,
-                    m,
-                );
+                let style = RunStyle::of(&cells[col], frame_bg, body);
+                let style = style.brightened(&cells[col], frame_bg, body, m);
                 selected_colors(colors, style.fg, ground_of(&cells[col], frame_bg, body)).0
             };
             let radius = if colors.selection.rounded {
