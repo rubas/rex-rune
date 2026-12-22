@@ -5,7 +5,7 @@ use super::{
     flow::{self, Card, Status},
 };
 use crate::app::{
-    activity::tab_name,
+    activity::{agent_name, tab_name},
     activity_sidebar::pane_key,
     keycaps::keycap,
     sidebar,
@@ -254,12 +254,14 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>
         .collect()
 }
 
-/// The name of the tab that asks.
+/// Who asks: the agent in the pane, else its tab.
 fn tab(s: &Workspace, card: &Card) -> Option<String> {
     let place = &card.asked.place;
     let model = &s.hosts[s.host_index(place.host)?].model;
     let tab = model.window_in(&place.session, Some(&place.window))?;
-    Some(tab_name(model, tab, s.generated_titles()))
+    let generated = s.generated_titles();
+    let agent = agent_name(model, &place.session, tab, &place.block, generated);
+    Some(agent.unwrap_or_else(|| tab_name(model, tab, generated)))
 }
 
 fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, height: f32) -> El {
