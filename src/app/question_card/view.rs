@@ -340,7 +340,7 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
             text(words)
                 .key("question-status")
                 .role("status")
-                .font(ui(12.5).lh(18.))
+                .font(ui(13.).lh(18.))
                 .color(rgb(tone))
                 .wrap()
                 .mx(PADDING)

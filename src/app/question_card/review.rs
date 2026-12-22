@@ -350,6 +350,8 @@ impl Workspace {
         let reviews = &mut self.question_card.reviews;
         (reviews.writing, reviews.full) = (true, false);
         tx.focus(COMMENT, false);
+        // In a low window it may be below the edge.
+        tx.scroll_into_view(COMMENT);
     }
 
     fn stop_comment(&mut self, tx: &mut Tx) {

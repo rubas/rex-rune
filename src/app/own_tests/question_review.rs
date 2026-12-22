@@ -438,3 +438,18 @@ fn every_window_shows_the_choices_beside_or_below_the_change() {
         assert!(beside || facts[1] + facts[3] <= comment[1], "{size:?}");
     }
 }
+
+#[test]
+fn in_a_low_window_the_comment_comes_into_view_for_writing() {
+    let mut asker = Asker::new((640., 480.), Vec::new());
+    asker.open();
+    let below = |asker: &Asker| {
+        let [comment, choices] = ["review-comment-well", "review-decision"];
+        let [comment, choices] = [comment, choices].map(|key| rect(&asker.rt, key));
+        comment[1] + comment[3] - choices[1]
+    };
+    assert!(below(&asker) > 0., "the test needs a column that scrolls");
+    asker.key("c");
+    settle(&mut asker.rt);
+    assert!(below(&asker) <= 0., "{}", below(&asker));
+}

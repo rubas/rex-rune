@@ -20,8 +20,9 @@ use rune_kit::{Canvas, TextArea, TextAreaMetrics};
 const MOUNT: f32 = 16.;
 /// Two lines of text.
 const ROW: f32 = 40.;
-/// The narrowest column for a change beside the choices.
-const NARROW: f32 = 440.;
+/// The narrowest column for a change beside the choices, in a window high enough to stack them
+/// and in a lower one.
+const NARROW: [f32; 2] = [620., 440.];
 
 /// The sizes that differ between a large window and a small one.
 struct Room {
@@ -77,7 +78,7 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Vec<El> {
     let [inner, height] = [w, h].map(|side| (side - 2. * room.padding).max(1.));
     let main = inner - room.gap - room.side;
     // Too narrow for two columns: the change scrolls above the choices.
-    let narrow = main < NARROW;
+    let narrow = main < NARROW[usize::from(viewport[1] < 900.)];
     let away = el()
         .key("review-away")
         .absolute(0., 0.)
@@ -224,7 +225,7 @@ fn change(
         )
     };
     let rest = 2. * ROW + 3. * room.step + below_height;
-    let picture_height = height.map_or(0.6 * width, |height| (height - rest).max(200.));
+    let picture_height = height.map_or(0.56 * width, |height| (height - rest).max(200.));
     let column = col()
         // Each change starts at its top.
         .key(format!("review-column:{}", review.at))
@@ -274,7 +275,7 @@ fn shown<'a>(
 }
 
 fn missing(words: String) -> El {
-    body(words).key("review-no-picture")
+    body(words).key("review-no-picture").color(rgb(ink()))
 }
 
 fn filter(scale: f32) -> ImageFilter {
@@ -515,9 +516,6 @@ fn comment(s: &Workspace, [w, h]: [f32; 2]) -> El {
         let cap = el().pin(None, Some(13.), Some(12.), None).inert();
         well = well.child(cap.child(keycap("C", false)));
     }
-    if writing {
-        well = well.border(2., rgb(p.focus_border));
-    }
     well
 }
 
@@ -660,7 +658,7 @@ fn option(
     writing: bool,
 ) -> El {
     let (fill, digit) = if writing {
-        (tint(0.12), rgb(muted_on_popover()))
+        (tint(0.12), rgb(keycap_ink()))
     } else {
         (rgb(ink()), rgb(popover()))
     };
