@@ -5,6 +5,7 @@ use crate::app::{
     activity::blocked_word,
     activity_list::elapsed,
     panel::Intent,
+    question_card,
     sidebar::{self, host_header},
     tab_icons,
     tabs::{TabAction, muted_mark, target_ring},
@@ -172,7 +173,7 @@ impl Process {
                     {
                         s.perform(Intent::Window(tab, TabAction::Close), tx);
                     }
-                } else {
+                } else if !s.open_question_in(target.tab.host, &target.block, tx) {
                     s.choose_activity_pane(target.clone(), tx);
                     tx.blur();
                 }
@@ -196,6 +197,10 @@ impl Process {
             && s.tab_targeted(self.host, window)
         {
             item = item.child(target_ring(window, 8.).key(format!("{key}:target")));
+        } else if let Some(fill) =
+            question_card::pane_fill(s, self.target.tab.host, &self.target.block)
+        {
+            item = item.fill(fill);
         } else if active {
             item = item.child(sidebar::current_fill("sidebar-current"));
             // An ordinary scroll changes the rect but leaves the row's place alone.

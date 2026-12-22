@@ -1,0 +1,566 @@
+//! How the question card looks and where it goes: beside the row that asks, under the chip while
+//! the sidebar is closed, and inside the window at every size.
+use super::{
+    FIELD, Shot,
+    flow::{self, Card, Status},
+};
+use crate::app::{
+    activity::tab_name,
+    activity_sidebar::pane_key,
+    keycaps::keycap,
+    sidebar,
+    theme::*,
+    toolbar_reveal,
+    workspace::{HostId, Workspace},
+};
+use rex_rune::{
+    connection::questions::{Choice, Refused},
+    keymap::command_key,
+};
+use rune::{
+    Align, Color, Cursor, Cx, El, Pixels, PixelsWrap, ScrollSpec, Side, Tx, col, el, row, text,
+};
+use rune_kit::{TextArea, TextAreaMetrics};
+
+/// What is asked, with the choices: it scrolls in a low window, and the reply stays below it.
+pub(super) const ASKED: &str = "question-asked";
+const WIDTH: f32 = 600.;
+const PADDING: f32 = 20.;
+const RADIUS: f32 = 14.;
+/// Between the card and what it belongs to, and between two choices.
+const GAP: f32 = 12.;
+/// Between the card and the window's edges.
+const MARGIN: f32 = 8.;
+/// The side of the square that, turned and half under the card, points at the row.
+const TIP: f32 = 14.;
+const PICTURE: f32 = 226.;
+/// A choice's label line.
+const LABEL: f32 = 40.;
+/// The card without its pictures: a line of question, of reason and of labels, and the reply.
+const AROUND_PICTURES: f32 = 200.;
+
+/// The keys the row that asks may have, by the sidebar that shows it.
+pub(super) fn row_keys(s: &Workspace) -> Vec<String> {
+    let Some(card) = s.question_card.flow.card() else {
+        return Vec::new();
+    };
+    let place = &card.asked.place;
+    let Some(host) = s
+        .host_index(place.host)
+        .filter(|_| s.effective_sidebar_open())
+    else {
+        return Vec::new();
+    };
+    let tab = format!("{host}:{}:{}", place.session, place.window);
+    if s.activity_sidebar() {
+        let epoch = s.hosts[host].model.activity_epoch;
+        vec![pane_key(place.host, epoch, &place.block)]
+    } else if s.by_state() {
+        vec![format!("terminal:{tab}")]
+    } else if s.focus_rail_active() {
+        s.settings
+            .pinned_tabs
+            .iter()
+            .filter(|pin| pin.window == place.window && s.pin_host(pin) == Some(host))
+            .map(crate::app::focus_rail::pinned_row_key)
+            .chain([format!("live:{tab}")])
+            .map(|key| format!("focus-row:{key}"))
+            .collect()
+    } else if s.settings.vertical_tabs {
+        vec![format!("sidebar-tab:{tab}")]
+    } else {
+        vec![format!("session:{host}:{}", place.session)]
+    }
+}
+
+/// The fill of the row whose question the card shows.
+pub(in crate::app) fn row_fill(s: &Workspace, host: usize, window: &str) -> Option<Color> {
+    let id = s.hosts[host].id;
+    let asks = s.question_at(|p| p.host == id && p.window == window);
+    asks.then(asking_fill)
+}
+
+/// The same for a session's row, while the toolbar has the tabs.
+pub(in crate::app) fn session_fill(s: &Workspace, host: usize, session: &str) -> Option<Color> {
+    let id = s.hosts[host].id;
+    let asks = !s.settings.vertical_tabs && s.question_at(|p| p.host == id && p.session == session);
+    asks.then(asking_fill)
+}
+
+/// The same for a pane's row in Activity.
+pub(in crate::app) fn pane_fill(s: &Workspace, host: HostId, block: &str) -> Option<Color> {
+    let asks = s.question_at(|p| p.host == host && p.block == block);
+    asks.then(asking_fill)
+}
+
+fn asking_fill() -> Color {
+    rgb(warning()).alpha(0.15)
+}
+
+enum Spot {
+    /// Beside a sidebar row, this far from it.
+    Row(String, f32),
+    Chip,
+    /// Where the card last stood beside its row or chip. The row leaves or moves once the
+    /// question no longer waits in its pane, such as while its host is offline.
+    Stay(Seat),
+    /// Its row is not on screen: folded away, filtered or scrolled out.
+    Corner(f32, f32),
+}
+
+/// Where a pane's card stood beside its row or chip, and whether it named its tab there.
+#[derive(Clone)]
+pub(super) struct Seat {
+    block: String,
+    at: [f32; 2],
+    named: bool,
+}
+
+fn anchor(s: &Workspace, cx: &Cx<Workspace>) -> Option<Spot> {
+    if let Some(list) = cx.window_layout("sidebar-list") {
+        let row = row_keys(s).into_iter().find_map(|key| {
+            let r = cx.window_layout(&key)?;
+            let middle = r[1] + r[3] / 2.;
+            (middle > list[1] && middle < list[1] + list[3]).then_some((key, r[0] + r[2]))
+        });
+        if let Some((key, right)) = row {
+            return Some(Spot::Row(
+                key,
+                sidebar::width(s) - right / s.ui_scale() + GAP,
+            ));
+        }
+    }
+    let chip = !s.effective_sidebar_open() && cx.window_layout("activity-chip").is_some();
+    chip.then_some(Spot::Chip)
+}
+
+/// Where the terminals start.
+fn left(s: &Workspace) -> f32 {
+    if s.effective_sidebar_open() {
+        sidebar::width(s)
+    } else {
+        0.
+    }
+}
+
+fn spot(s: &Workspace, card: &Card, cx: &Cx<Workspace>) -> Spot {
+    let left = left(s);
+    let seat = s.question_card.seat.as_ref();
+    let seat = seat.filter(|seat| seat.block == card.asked.place.block);
+    let anchor = anchor(s, cx).filter(|_| seat.is_none() || s.question_card.flow.waiting());
+    anchor
+        .or_else(|| {
+            let mut seat = seat?.clone();
+            seat.at[0] = seat.at[0].max(left + GAP);
+            Some(Spot::Stay(seat))
+        })
+        .unwrap_or_else(|| Spot::Corner(left + GAP, toolbar_reveal::shown_height(s) + MARGIN))
+}
+
+/// The card with the layer that takes a press beside it, and the tip that points at its row.
+pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>) -> Vec<El> {
+    let Some(card) = s.question_card.flow.card() else {
+        return Vec::new();
+    };
+    let (spot, left) = (spot(s, card, cx), left(s));
+    let top = toolbar_reveal::shown_height(s);
+    let room = viewport[0]
+        - MARGIN
+        - match &spot {
+            Spot::Chip => MARGIN,
+            Spot::Stay(seat) => seat.at[0],
+            _ => left + GAP,
+        };
+    let width = room.clamp(1., WIDTH);
+    let height = viewport[1]
+        - MARGIN
+        - match &spot {
+            Spot::Corner(_, y) => *y,
+            Spot::Chip => top + MARGIN,
+            Spot::Row(..) | Spot::Stay(_) => MARGIN,
+        };
+    let tip = el()
+        .key("question-tip")
+        .size(TIP, TIP)
+        .radius(2.)
+        .rotate(std::f32::consts::FRAC_PI_4)
+        .fill(rgb(popover()))
+        .motion(STILL)
+        .transition(no_presence())
+        .inert();
+    // A tab's or a pane's row says who asks. Anywhere else the card does.
+    let named = match &spot {
+        Spot::Row(row, _) => row.starts_with("session:"),
+        Spot::Stay(seat) => seat.named,
+        Spot::Chip | Spot::Corner(..) => true,
+    };
+    let from = named.then(|| tab(s, card)).flatten();
+    let mut body = card_view(s, card, from, width, height);
+    if matches!(spot, Spot::Row(..) | Spot::Chip) {
+        let block = card.asked.place.block.clone();
+        body = body.on_layout(move |s: &mut Workspace, r| {
+            let scale = s.ui_scale();
+            s.question_card.seat = Some(Seat {
+                block: block.clone(),
+                at: [r[0] / scale, r[1] / scale],
+                named,
+            });
+        });
+    }
+    let mut seat_mark = None;
+    let (body, tip) = match spot {
+        Spot::Row(row, gap) => (
+            body.anchored_fit(row.clone(), Side::Right, Align::Start, gap)
+                .anchored_margin(MARGIN),
+            Some(tip.anchored(row, Side::Right, Align::Center, gap - TIP / 2.)),
+        ),
+        Spot::Chip => (
+            body.anchored_fit("activity-chip", Side::Bottom, Align::End, GAP)
+                .anchored_margin(MARGIN),
+            Some(tip.anchored("activity-chip", Side::Bottom, Align::Center, GAP - TIP / 2.)),
+        ),
+        // Fitted from a point, not placed on it: a line under the reply must not push the card
+        // out of the window.
+        Spot::Stay(Seat { at: [x, y], .. }) => {
+            seat_mark = Some(
+                el().key("question-seat")
+                    .absolute(x, y)
+                    .size(0., 0.)
+                    .inert(),
+            );
+            let body = body.anchored_fit("question-seat", Side::Right, Align::Start, 0.);
+            (body.anchored_margin(MARGIN), None)
+        }
+        Spot::Corner(x, y) => (body.absolute(x, y), None),
+    };
+    let away = el()
+        .key("question-dismiss")
+        .absolute(left, top)
+        .size((viewport[0] - left).max(0.), (viewport[1] - top).max(0.))
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut Workspace, tx: &mut Tx| {
+            s.close_question(tx);
+        })
+        .on_secondary_press(|s: &mut Workspace, _, tx| {
+            s.close_question(tx);
+        });
+    [Some(away), seat_mark, Some(body), tip]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// The name of the tab that asks.
+fn tab(s: &Workspace, card: &Card) -> Option<String> {
+    let place = &card.asked.place;
+    let model = &s.hosts[s.host_index(place.host)?].model;
+    let tab = model.window_in(&place.session, Some(&place.window))?;
+    Some(tab_name(model, tab, s.generated_titles()))
+}
+
+fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, height: f32) -> El {
+    let flow::Asked { place, question } = &card.asked;
+    let mut words = col().gap(4.).w_full();
+    if let Some(from) = from {
+        words = words.child(
+            text(from)
+                .key("question-from")
+                .font(medium(12.5).lh(18.))
+                .color(rgb(muted_on_popover()))
+                .truncate(),
+        );
+    }
+    words = words.child(
+        text(question.text.clone())
+            .key("question-text")
+            .font(strong(18.).lh(24.))
+            .color(rgb(ink()))
+            .wrap()
+            .max_lines(6),
+    );
+    if let Some(why) = &question.why {
+        words = words.child(
+            text(why.clone())
+                .key("question-why")
+                .font(ui(13.5).lh(20.))
+                .color(rgb(keycap_ink()))
+                .wrap()
+                .max_lines(8),
+        );
+    }
+    let mut asked = col()
+        .key(ASKED)
+        .w_full()
+        .px(PADDING)
+        .pt(PADDING)
+        .shrink()
+        .min_h(0.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(words);
+    if !question.choices.is_empty() {
+        asked = asked.child(choices(s, card, width - 2. * PADDING, height).mt(16.));
+    }
+    let status = s.question_card.flow.status();
+    let mut frame = col()
+        // Keyed by pane: another question's card is another card, which reports its own place.
+        .key(format!("question-card:{}", place.block))
+        .role("dialog")
+        .label(question.text.clone())
+        .w(width)
+        .max_h(height.max(1.))
+        .radius(RADIUS)
+        .continuous_corners()
+        .fill(rgb(popover()))
+        .box_shadow(shadow(0., 18., 60., drop_shadow(0.56)))
+        .preserve_focus_on_press(true)
+        .motion(STILL)
+        .transition(no_presence())
+        .child(asked)
+        .child(reply(card, &status).mx(PADDING).mt(14.));
+    let host = s
+        .host_index(place.host)
+        .map_or("This server", |host| s.settings.hosts[host].label.as_str());
+    if let Some((words, tone)) = status.as_ref().map(|status| status_line(status, host)) {
+        frame = frame.child(
+            text(words)
+                .key("question-status")
+                .role("status")
+                .font(ui(12.5).lh(18.))
+                .color(rgb(tone))
+                .wrap()
+                .mx(PADDING)
+                .mt(10.),
+        );
+    }
+    frame.pb(PADDING)
+}
+
+fn status_line(status: &Status, host: &str) -> (String, u32) {
+    match status {
+        Status::Sending => ("Sending…".into(), muted_on_popover()),
+        Status::Unsure => (
+            "Your answer may not have arrived. Check the terminal.".into(),
+            warning_on_tint(),
+        ),
+        Status::Offline => (
+            format!("{host} is offline. You can answer once it's back."),
+            warning_on_tint(),
+        ),
+        Status::Closed => (
+            "This question has closed. Your text is still here.".into(),
+            warning_on_tint(),
+        ),
+        Status::Changed => (
+            "The question changed while you were typing.".into(),
+            warning_on_tint(),
+        ),
+        Status::NotSent(Refused::Server(why)) => (
+            format!("Your answer wasn't sent: {why}"),
+            danger_on_popover(),
+        ),
+        Status::NotSent(Refused::TooLong) => (
+            "Your answer wasn't sent because it's too long. Make it shorter.".into(),
+            danger_on_popover(),
+        ),
+        Status::NotSent(_) => (
+            "Your answer wasn't sent. Try again.".into(),
+            danger_on_popover(),
+        ),
+    }
+}
+
+fn choices(s: &Workspace, card: &Card, width: f32, height: f32) -> El {
+    let question = &card.asked.question;
+    let live = s.question_card.flow.answerable();
+    // None for a choice that shows its words alone.
+    let shots: Vec<Option<&Shot>> = question
+        .choices
+        .iter()
+        .map(|choice| {
+            let path = choice.picture.as_deref()?;
+            s.shot(&card.asked.place, &question.stamp, path)
+                .filter(|shot| !matches!(shot, Shot::Missing))
+        })
+        .collect();
+    let pictured = shots.iter().flatten().count();
+    let rows = pictured.div_ceil(2).max(1) as f32;
+    let plain = (shots.len() - pictured) as f32;
+    // A window too low for the pictures shows less of each before the choices scroll.
+    let left = height - AROUND_PICTURES - plain * (LABEL + GAP);
+    let tallest = (left / rows - LABEL - GAP).clamp(72., PICTURE);
+    let half = ((width - GAP) / 2.).max(1.);
+    let mut list = col()
+        .key("question-choices")
+        .gap(GAP)
+        .w_full()
+        .opacity(if live { 1. } else { 0.5 });
+    let mut at = 0;
+    while at < question.choices.len() {
+        if shots[at].is_none() {
+            list = list.child(option(at, &question.choices[at], None, live).w_full());
+            at += 1;
+            continue;
+        }
+        let pair: Vec<usize> = (at..question.choices.len().min(at + 2))
+            .take_while(|i| shots[*i].is_some())
+            .collect();
+        // A wide picture shows whole, and a tall one from its top.
+        let tall = pair
+            .iter()
+            .map(|i| match shots[*i] {
+                Some(Shot::Ready(pixels)) => placed(pixels, half)[1],
+                _ => tallest,
+            })
+            .fold(48_f32, f32::max)
+            .min(tallest);
+        at += pair.len();
+        list = list.child(row().w_full().gap(GAP).children(pair.into_iter().map(|i| {
+            option(
+                i,
+                &question.choices[i],
+                shots[i].map(|shot| (shot, [half, tall])),
+                live,
+            )
+            .w(half)
+        })));
+    }
+    list
+}
+
+/// A picture's size across a choice `width` wide, never drawn larger than it is.
+fn placed(pixels: &Pixels, width: f32) -> [f32; 2] {
+    let (w, h) = pixels.size();
+    let scale = (width / w.max(1) as f32).min(1.);
+    [w as f32 * scale, h as f32 * scale]
+}
+
+fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: bool) -> El {
+    let n = at + 1;
+    let number = el()
+        .size(20., 20.)
+        .center()
+        .radius(5.)
+        .continuous_corners()
+        .fill(rgb(ink()))
+        .child(
+            text(n.to_string())
+                .font(medium(12.).lh(20.))
+                .color(rgb(popover())),
+        );
+    let label = row()
+        .w_full()
+        .min_h(LABEL)
+        .px(12.)
+        .py(10.)
+        .gap(10.)
+        .child(number)
+        .child(
+            text(choice.label.clone())
+                .key(format!("question-label:{n}"))
+                .font(medium(14.).lh(20.))
+                .color(rgb(ink()))
+                .wrap()
+                .grow(1.)
+                .shrink()
+                .min_w(0.),
+        );
+    let mut option = col()
+        .key(format!("question-choice:{n}"))
+        .role("button")
+        .label(format!("{n}. {}", choice.label))
+        .radius(10.)
+        .continuous_corners()
+        .fill(tint(0.06))
+        .preserve_focus_on_press(true)
+        .tab_index(-1);
+    if live {
+        option = option
+            .cursor(Cursor::Pointer)
+            .hover_fill(tint(0.13))
+            .press_fill(tint(0.17))
+            .on_press(move |s: &mut Workspace| s.choose_answer(n));
+    }
+    if let Some((shot, [w, h])) = shot {
+        let mut frame = el()
+            .key(format!("question-picture:{n}"))
+            .size(w, h)
+            .fill(tint(0.04))
+            .inert();
+        if let Shot::Ready(pixels) = shot {
+            let [pw, ph] = placed(pixels, w);
+            let top = ((h - ph) / 2.).max(0.);
+            frame = frame.pixels_wrap(pixels, [(w - pw) / 2., top, pw, ph], PixelsWrap::Extend);
+        }
+        option = option.clip_rounded(10.).child(frame);
+    }
+    option.child(label)
+}
+
+fn reply(card: &Card, status: &Option<Status>) -> El {
+    let p = palette();
+    // Always darker than the card, so the field reads as a well. A light theme's ground isn't.
+    let well = if p.dark && p.ground != p.popover {
+        p.ground
+    } else {
+        p.card_inset
+    };
+    let mut kit = p.kit().clone();
+    kit.metrics.text_area = Some(TextAreaMetrics {
+        style: ui(14.).lh(20.),
+        padding: 8.,
+    });
+    // It grows with a pasted text or Shift+Enter, and the whole of it goes as one answer.
+    let field = TextArea::new(&card.reply)
+        .plain()
+        .auto_grow(1, 5)
+        .placeholder(if card.asked.question.choices.is_empty() {
+            "Type a reply"
+        } else {
+            "Or type a reply"
+        })
+        .label("Reply")
+        .read_only(*status == Some(Status::Sending))
+        .on_edit(|s: &mut Workspace| s.question_card.flow.reply_mut())
+        .on_key(super::key)
+        .width(None)
+        .build(&kit)
+        .key(FIELD);
+    let caps = if command_key() { "⌘ ↵" } else { "Ctrl ↵" };
+    let open = row()
+        .key("question-terminal")
+        .role("button")
+        .label("Open terminal")
+        .h(36.)
+        .gap(8.)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .tab_index(-1)
+        .hover_group_pointer()
+        .on_press(|s: &mut Workspace, tx: &mut Tx| s.open_terminal_of_question(tx))
+        .child(
+            text("Open terminal")
+                .font(medium(13.))
+                .color(rgb(keycap_ink()))
+                .group_color(rgb(ink())),
+        )
+        .child(keycap(caps, false));
+    row()
+        .key("question-reply-row")
+        .gap(16.)
+        .child(
+            row()
+                .key("question-reply-well")
+                .grow(1.)
+                .min_w(0.)
+                // The field's own inset is 8: its text lines up with the numbers above.
+                .px(4.)
+                .radius(9.)
+                .continuous_corners()
+                .fill(rgb(well))
+                .child(field.w_full()),
+        )
+        .child(open)
+}

@@ -373,6 +373,7 @@ pub struct Workspace {
     pub(super) project_history: rex_rune::settings::project_history::History,
     pub(super) background_projects: Vec<super::projects::Pending>,
     pub(super) usage_preview: super::server_usage::Preview,
+    pub question_card: super::question_card::QuestionCard,
     /// Only the Focus row under the pointer shows pin and snooze controls.
     pub hovered_rail_row: Option<String>,
     /// Inline filter text in the Focus Rail.
@@ -699,6 +700,7 @@ impl Workspace {
             project_history: Default::default(),
             background_projects: Vec::new(),
             usage_preview: Default::default(),
+            question_card: Default::default(),
             hovered_rail_row: None,
             focus_rail_filter: TextEdit::new(""),
             focus_rail_refresh: None,
@@ -1469,6 +1471,7 @@ impl Workspace {
         if changed_session && self.hosts[index].model.selected.is_some() {
             self.save();
         }
+        self.sync_question(tx);
         self.sync_overlay(tx);
         self.follow_screen(tx);
         self.claim_visible();
