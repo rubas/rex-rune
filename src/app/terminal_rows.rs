@@ -1,4 +1,5 @@
-//! Child tabs stay with the agent that opened them, including questions and failures.
+//! Child tabs stay with the agent that opened them, also when they fail. One that waits for
+//! the person has a row of its own.
 use super::terminals::{Listed, Terminal};
 use std::collections::HashMap;
 
@@ -51,12 +52,20 @@ pub fn arrange(
     entries
 }
 
-/// Follow opener links within a host. A missing opener ends the chain.
-/// In a cycle every member uses the first row in the cycle as its root.
+/// The row that each row stands under: the root of its family, or itself while it waits for
+/// the person.
 pub(super) fn roots(rows: &[Listed]) -> Vec<usize> {
-    family_roots(rows, |l| (l.host, &l.terminal))
+    let mut roots = family_roots(rows, |l| (l.host, &l.terminal));
+    for (i, listed) in rows.iter().enumerate() {
+        if listed.terminal.waiting() {
+            roots[i] = i;
+        }
+    }
+    roots
 }
 
+/// Follow opener links within a host. A missing opener ends the chain.
+/// In a cycle every member uses the first row in the cycle as its root.
 pub(super) fn family_roots<T>(rows: &[T], row: impl Fn(&T) -> (usize, &Terminal)) -> Vec<usize> {
     let by_block: HashMap<(usize, &str), usize> = rows
         .iter()
