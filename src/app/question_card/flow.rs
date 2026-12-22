@@ -31,9 +31,11 @@ pub struct Asked {
 }
 
 impl Asked {
-    /// The same question in the same pane, wherever its tab went.
+    /// The same question in the same pane, wherever its tab went. Its reason and its choices
+    /// are records of their own, so a new one of those asks nothing new.
     fn is(&self, other: &Self) -> bool {
-        self.same_pane(other) && self.question == other.question
+        let (a, b) = (&self.question, &other.question);
+        self.same_pane(other) && (&a.record, &a.stamp, &a.text) == (&b.record, &b.stamp, &b.text)
     }
 
     fn same_pane(&self, other: &Self) -> bool {
@@ -258,7 +260,7 @@ impl Flow {
             return None;
         }
         if let Some(open) = open {
-            if !open.is(&card.asked) {
+            if open.question != card.asked.question {
                 // What was typed stays in the field, under the question it would now answer.
                 let same = card.asked.question.text == open.question.text;
                 let typed = !card.reply.text.trim().is_empty();
@@ -363,17 +365,12 @@ impl Flow {
                 return None;
             }
             Sent::No(why) => {
+                // The card moves on to what the pane asks now, so it can't say it.
+                if *why == Refused::Closed {
+                    return Some((send, sent));
+                }
                 if shown && let Some(card) = &mut self.card {
-                    let closed = *why == Refused::Closed;
-                    // Without a reply to keep, the card moves on and can't say it.
-                    if closed && card.reply.text.trim().is_empty() {
-                        return Some((send, sent));
-                    }
-                    card.note = Some(if closed {
-                        Status::Closed
-                    } else {
-                        Status::NotSent(why.clone())
-                    });
+                    card.note = Some(Status::NotSent(why.clone()));
                 }
             }
             Sent::Unknown => self.unsure.push(send.asked.clone()),

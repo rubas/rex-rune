@@ -248,6 +248,7 @@ impl Picture {
     /// joins no session the person hasn't opened. This connection takes no size or focus, and
     /// it goes as a command line client, as `rex cp` does, which `rex client ls` leaves out.
     async fn receive(&self, dial: &transport::DialContext, endpoint: &str) -> Result<Vec<u8>> {
+        crate::platform::downloads::available()?;
         let mut client = transport::control_for_kind(
             dial,
             endpoint,
@@ -287,7 +288,6 @@ async fn fetch(
         stream::release(dial, endpoint, ticket).await;
         anyhow::bail!("The picture is {hint} bytes.");
     }
-    crate::platform::downloads::available()?;
     // Private to this user, and deleted with everything in it however this ends.
     let folder = tempfile::Builder::new()
         .prefix("rex-rune-picture-")

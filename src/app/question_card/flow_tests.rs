@@ -129,6 +129,24 @@ fn a_question_that_comes_back_still_has_its_answer() {
     assert_eq!(flow.submit(start + ms(3000)), None);
 }
 
+/// The choices are records of their own, which a program may report again.
+#[test]
+fn other_choices_under_an_answered_question_are_no_new_question() {
+    let start = Instant::now();
+    let mut open = world(&[asked(0, "a", 1)]);
+    let mut flow = Flow::default();
+    flow.open(&open, |_| true, start);
+    let now = start + GUARD;
+    open.open[0].question.choices.truncate(1);
+    flow.sync(&open, now);
+    assert_eq!(flow.choose(1, now), None, "a key for the choices before");
+    let send = flow.choose(1, now + GUARD).unwrap();
+    flow.landed(send.id, Sent::Unknown, &open, now + GUARD);
+    open.open[0].question.choices.clear();
+    flow.sync(&open, now + GUARD);
+    assert_eq!(flow.status(), Some(Status::Unsure));
+}
+
 #[test]
 fn a_choice_that_came_too_late_is_said_although_the_card_moves_on() {
     let start = Instant::now();
@@ -356,9 +374,7 @@ fn run(seed: u64) {
                 }
                 // The card keeps the note of a failure only while it keeps the question.
                 let closed = outcome == Sent::No(Refused::Closed);
-                let noted = flow.card().is_some_and(|c| {
-                    c.asked.is(&send.asked) && !(closed && c.reply.text.is_empty())
-                });
+                let noted = !closed && flow.card().is_some_and(|c| c.asked.is(&send.asked));
                 let heard = flow.landed(send.id, outcome, &world, now).is_some();
                 assert_eq!(heard, !noted && !drops, "a silent failure, {}", told());
             }

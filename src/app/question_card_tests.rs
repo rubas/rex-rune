@@ -243,30 +243,46 @@ fn the_terminal_of_a_question_opens_on_the_pane_that_asked() {
     );
 }
 
-/// The tab "blocked" of the first host waits on a permission dialog, the question elsewhere.
+/// The first host's question stands above the second's permission dialog.
 #[test]
-fn the_shortcut_goes_on_from_the_card_to_the_dialogs_alone() {
+fn the_shortcut_goes_on_from_the_card_to_a_dialog_and_not_to_the_question_again() {
     let (mut rt, _hosts) = asking((1280., 800.));
     wake(&mut rt, |s| {
+        asks(s, 0, "front", "Which way?", &[]);
         let dialog = StatusRecord {
             kind: Some(BlockedKind::Permission),
             ..record(ProgramState::Blocked)
         };
         let records = [(String::new(), dialog)].into();
-        s.hosts[0].model.activity.insert("blocked".into(), records);
+        s.hosts[1].model.activity.insert("build".into(), records);
     });
     open(&mut rt);
-    assert!(has(&rt, CARD));
+    assert!(has(&rt, "question-card:front"));
     rt.update(|s, tx| s.toggle_answer_stack(tx));
     settle(&mut rt);
+    let front = rt.state.overlay_target().map(|card| card.window);
+    assert_eq!(front.as_deref(), Some("build"));
+    rt.update(|s, tx| s.close_overlay(tx));
+    wake(&mut rt, |s| {
+        s.hosts[1].model.activity.remove("build");
+    });
+    open(&mut rt);
+    rt.update(|s, tx| s.toggle_answer_stack(tx));
+    assert!(rt.state.overlay.is_none(), "nothing else waits");
+}
+
+#[test]
+fn a_pane_shows_no_question_before_its_other_reports_are_read() {
+    let (mut rt, _hosts) = asking((1280., 800.));
+    wake(&mut rt, |s| s.hosts[1].model.activity_reading = true);
+    open(&mut rt);
     assert!(!has(&rt, CARD));
-    let Some(crate::app::overlay::Mode::AnswerStack { cards, .. }) =
-        rt.state.overlay.as_ref().map(|o| &o.mode)
-    else {
-        panic!("no Answer Stack");
-    };
-    let tabs: Vec<_> = cards.iter().map(|card| &*card.window).collect();
-    assert_eq!(tabs, ["blocked"]);
+    rt.update(|s, tx| s.close_overlay(tx));
+    wake(&mut rt, |s| {
+        s.hosts[1].model.status_read.insert("build".into());
+    });
+    open(&mut rt);
+    assert!(has(&rt, CARD), "although the host still reads other panes");
 }
 
 /// With the tabs in the toolbar the sidebar lists sessions, and one says that a tab waits.
@@ -280,6 +296,7 @@ fn a_press_on_a_session_that_waits_opens_its_question_beside_it() {
     let middle = |r: [f32; 4]| r[1] + r[3] / 2.;
     let (tip, row) = (rect(&rt, "question-tip"), rect(&rt, "session:1:other"));
     assert!((middle(tip) - middle(row)).abs() <= 0.5, "{tip:?} {row:?}");
+    assert!(has(&rt, "question-from"), "the row names no tab");
     std::thread::sleep(Duration::from_millis(400));
     press(&mut rt, Key::Text("1".into()));
     assert_eq!(answers(&hosts[1])[0].text, "1. Left");

@@ -221,17 +221,14 @@ impl Workspace {
         if self.is_answer_stack_open() {
             self.close_overlay(tx);
         } else if self.close_question(tx) {
-            // On to the programs that wait on something else.
-            let cards: Vec<_> = self
-                .waiting_targets()
-                .into_iter()
-                .filter(|card| {
-                    self.host_index(card.host)
-                        .is_some_and(|host| self.asked_in(host, &card.session, &card.window).1)
-                })
-                .collect();
-            if !cards.is_empty() {
-                self.install_overlay(Mode::AnswerStack { cards, cursor: 0 }, tx);
+            // On to the first program that waits on something else.
+            let cards = self.waiting_targets();
+            let other = cards.iter().position(|card| {
+                self.host_index(card.host)
+                    .is_some_and(|host| self.asked_in(host, &card.session, &card.window).1)
+            });
+            if let Some(cursor) = other {
+                self.install_overlay(Mode::AnswerStack { cards, cursor }, tx);
             }
         } else {
             self.open_answer_stack(tx);

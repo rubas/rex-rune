@@ -889,7 +889,7 @@ sidebar is closed. The terminal stays where it is. A question never opens the ca
 After an answer the next question opens. A program that waits on something else, such
 as a permission dialog, opens in Answer Stack with its live terminal.
 
-An answer goes out only while the pane still asks the same question. If the connection
+Right before it sends an answer, Rex Rune checks that the pane still asks the same question. If the connection
 drops on the way, the card says that the answer may not have arrived. Rex Rune never
 sends it again by itself, so check the terminal. It says the same when the program still
 asks ten seconds after your answer.

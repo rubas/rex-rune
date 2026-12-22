@@ -187,9 +187,9 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>
         .motion(STILL)
         .transition(no_presence())
         .inert();
-    // Beside its row the row says who asks. Anywhere else the card does.
+    // A tab's or a pane's row says who asks. Anywhere else the card does.
     let named = match &spot {
-        Spot::Row(..) => false,
+        Spot::Row(row, _) => row.starts_with("session:"),
         Spot::Stay(seat) => seat.named,
         Spot::Chip | Spot::Corner(..) => true,
     };

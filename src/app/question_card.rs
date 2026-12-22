@@ -101,6 +101,11 @@ impl Workspace {
             let Some(records) = host.model.activity.get(block) else {
                 continue;
             };
+            // After a reconnect a report can come before the ones the pane made earlier, such
+            // as a dialog that would take the answer.
+            if host.model.activity_reading && !host.model.status_read.contains(block) {
+                continue;
+            }
             if let Some(question) = question(records) {
                 let place = Place {
                     host: host.id,
@@ -144,7 +149,9 @@ impl Workspace {
     /// tabs and another session is on screen.
     pub(super) fn open_question_of(&mut self, host: usize, session: &str, tx: &mut Tx) -> bool {
         let id = self.hosts[host].id;
-        let on_screen = host == self.active && self.model().selected.as_deref() == Some(session);
+        let on_screen = !self.slots.in_workspace()
+            && host == self.active
+            && self.model().selected.as_deref() == Some(session);
         let says = !self.settings.vertical_tabs && !on_screen;
         self.press_question(|p| says && p.host == id && p.session == session, tx)
     }
@@ -278,10 +285,15 @@ impl Workspace {
             return;
         };
         // A program that asks again and again keeps one set of them.
+        let shows = |path: &str| {
+            let mut paths = question.choices.iter().filter_map(|c| c.picture.as_deref());
+            paths.any(|p| p == path)
+        };
         self.question_card
             .pictures
-            .retain(|(host, block, stamp, _), _| {
-                (*host, block) != (place.host, &place.block) || *stamp == question.stamp
+            .retain(|(host, block, stamp, path), _| {
+                (*host, block) != (place.host, &place.block)
+                    || *stamp == question.stamp && shows(path)
             });
         for path in question.choices.into_iter().filter_map(|c| c.picture) {
             let stamp = question.stamp.clone();
@@ -355,7 +367,7 @@ impl Workspace {
             false
         });
         for (id, sent) in landed {
-            if sent == Sent::Yes {
+            if !matches!(sent, Sent::No(_)) {
                 self.typed_into_terminal();
             }
             if let Some((send, sent)) = self.question_card.flow.landed(id, sent, &world, now) {
