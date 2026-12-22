@@ -1025,6 +1025,8 @@ fn children_stay_under_the_caller_also_with_an_error_and_a_question_takes_its_ow
         });
         settle(&mut rt);
         if let Some(c) = &mut camera {
+            rt.pointer_move(700., 500.);
+            settle(&mut rt);
             c.snap(&mut rt, &format!("asking-child-{parent_state:?}"));
         }
         assert!(has(&rt, &child_row) && asks(&rt.state), "{parent_state:?}");
