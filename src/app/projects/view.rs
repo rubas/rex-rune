@@ -470,7 +470,7 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, room: f32, compact: 
     }
     let destination = b.destination(s, p);
     let busy = s.project_launch.is_some();
-    let waiting = busy && b.sent.is_some_and(|at| at.elapsed() >= QUIET_START);
+    let waiting = busy && b.sent.is_none();
     let enabled = busy || matches!(destination, Ok(Some(_)));
     let reason = destination.err();
     let error = panel.error.as_ref().or(reason.as_ref()).map(|error| {

@@ -1,6 +1,6 @@
 //! Project launches, with the same multi-host tabs as the sidebar tests.
 use super::*;
-use crate::app::tests::pane_verb_tests::{Camera, studio};
+use crate::app::tests::pane_verb_tests::{Camera, rect, studio};
 use rex_rune::connection::{
     keymap::Snapshot,
     projects::{self, Agent, Catalog, Request, Target},
@@ -490,7 +490,9 @@ fn catalog_order_never_redirects_a_task_or_replays_a_launch() {
             rt.update(|s, tx| {
                 s.poll_projects(tx);
             });
-            assert!(rt.state.panel.is_some());
+            // The agent runs either way, so its task never waits for another Enter.
+            assert_eq!(rt.state.panel.is_none(), reconnect);
+            assert!(!reconnect || rt.state.project_history.drafts.is_empty());
             assert_eq!(rt.state.navigation.pending.is_none(), reconnect);
             assert_eq!(rt.state.active, usize::from(!reconnect));
             if !reconnect {
@@ -1073,6 +1075,25 @@ fn the_model_list_finds_every_agent_from_the_keyboard() {
 }
 
 #[test]
+fn a_search_from_the_end_of_the_model_list_shows_its_first_match() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (560., 420.));
+    ready(&mut rt, &rx);
+    choose_model(&mut rt, "orchestrator");
+    click(&mut rt, "project-model");
+    settle(&mut rt);
+    let seen = |rt: &Runtime<Workspace>| {
+        let [_, top, _, height] = rect(rt, "project-options");
+        let [_, row, _, _] = rect(rt, "project-found:0");
+        (top..top + height).contains(&row)
+    };
+    assert!(!seen(&rt), "the list opens at the current model");
+    rt.ime(rune::Ime::Commit("g".into()));
+    settle(&mut rt);
+    assert!(seen(&rt));
+}
+
+#[test]
 fn a_server_without_models_offers_its_agents() {
     let (ws, rx) = projects();
     let mut rt = runtime_at(ws, (900., 640.));
@@ -1238,6 +1259,46 @@ fn start_another_accepts_the_next_task_before_the_first_reply() {
         rt.update(|s, _| s.open_projects());
         assert_eq!(rt.state.panel.as_ref().unwrap().inputs[1].text, "First");
     }
+}
+
+#[test]
+fn a_confirmed_start_keeps_no_draft_when_the_server_reconnected() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    ready(&mut rt, &rx);
+    press(&mut rt, Key::Tab);
+    rt.ime(rune::Ime::Commit("First".into()));
+    start_another(&mut rt);
+    let Request::Start { reply, .. } = request(&rx[1]) else {
+        panic!()
+    };
+    rt.update(|s, tx| {
+        s.hosts[1].model.connection_epoch += 1;
+        let opened = projects::Opened {
+            session_id: "s".into(),
+            window_id: "w".into(),
+            warning: None,
+        };
+        reply.send(Ok(opened)).unwrap();
+        s.poll_projects(tx);
+    });
+    assert!(rt.state.project_history.drafts.is_empty());
+    let mut notices = rt.state.notices.iter();
+    assert!(notices.any(|n| n.text.starts_with("The agent started.")));
+}
+
+#[test]
+fn a_long_start_shows_on_the_button_by_itself() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    ready(&mut rt, &rx);
+    press(&mut rt, Key::Enter);
+    settle(&mut rt);
+    assert!(!has(&rt, "project-starting"));
+    std::thread::sleep(Duration::from_millis(260));
+    rt.update(|s, tx| assert!(s.poll_projects(tx), "nothing else asks for this frame"));
+    settle(&mut rt);
+    assert!(has(&rt, "project-starting"));
 }
 
 #[test]

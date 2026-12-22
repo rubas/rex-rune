@@ -9,7 +9,10 @@ use crate::app::{
     widgets,
     widgets::glyph,
 };
-use rex_rune::keymap::{self, Chord, Modifiers};
+use rex_rune::{
+    fuzzy,
+    keymap::{self, Chord, Modifiers},
+};
 use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, row, text};
 use rune_kit::TextInput;
 
@@ -178,21 +181,20 @@ fn toggle(s: &mut Workspace, menu: Menu, tx: &mut Tx) {
         tx.focus(menu.trigger(), true);
         return;
     }
-    let row = current_row(s, b);
     let current = match menu {
         Menu::Host => b.host.map(|id| format!("project-server:{}", id.0)),
         Menu::Effort => b
             .effort(s, b.agent)
             .map(|e| format!("project-level:{}", e.id)),
         Menu::Model => {
+            let row = current_row(s, b);
             tx.scroll_center(format!("project-found:{row}"));
+            s.edit_input(2).replace_text(String::new());
+            s.browser_mut().unwrap().cursor = row;
             Some("project-find-model".into())
         }
     };
-    s.edit_input(2).replace_text(String::new());
-    let b = s.browser_mut().unwrap();
-    b.cursor = row;
-    b.menu = Some(menu);
+    s.browser_mut().unwrap().menu = Some(menu);
     tx.focus(current.unwrap_or_else(|| "project-options".into()), true);
 }
 
@@ -453,8 +455,8 @@ fn rows<'a>(s: &'a Workspace, b: &Browser, query: &str) -> Vec<Offer<'a>> {
     rows.retain(|(agent, model)| {
         let name = model.map_or("", |m| &m.name);
         query.is_empty()
-            || matching::find(query, name).is_some()
-            || matching::find(query, &format!("{} {name}", agent_name(*agent))).is_some()
+            || fuzzy::match_crisp(query, name).is_some()
+            || fuzzy::match_crisp(query, &format!("{} {name}", agent_name(*agent))).is_some()
     });
     rows
 }
@@ -592,7 +594,7 @@ fn finder(s: &Workspace, b: &Browser, room: f32, compact: bool) -> El {
         .leading_icon(&SEARCH)
         .leading_icon_size(16.)
         .on_edit(|s: &mut Workspace| s.edit_input(2))
-        .on_change(|s: &mut Workspace, _: &mut Tx| {
+        .on_change(|s: &mut Workspace, tx: &mut Tx| {
             let Some(b) = s.browser() else { return };
             let all = s
                 .panel
@@ -600,6 +602,7 @@ fn finder(s: &Workspace, b: &Browser, room: f32, compact: bool) -> El {
                 .is_some_and(|p| p.inputs[2].text.is_empty());
             let row = if all { current_row(s, b) } else { 0 };
             s.browser_mut().unwrap().cursor = row;
+            tx.scroll_into_view(format!("project-found:{row}"));
         })
         .on_key(finder_key)
         .build(palette().kit())

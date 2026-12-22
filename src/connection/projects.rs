@@ -39,6 +39,7 @@ pub struct Model {
 pub struct Choices {
     pub model: String,
     pub effort: String,
+    #[serde(deserialize_with = "list")]
     pub models: Vec<Model>,
 }
 

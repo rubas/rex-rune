@@ -6266,6 +6266,7 @@ async fn handle_command(
                 attach(control, shared, state, sweep, &session).await?;
             }
             let mut recorded_view = None;
+            let mut focused = None;
             if let Some(window) = &window {
                 // Another client may have created and focused a tab or session before
                 // its event reaches us. Always confirm the named tab and record the visit.
@@ -6288,17 +6289,21 @@ async fn handle_command(
                     }
                 } else {
                     // A tab this client doesn't know needs the view anyway, so both go in one
-                    // round trip. If the view lacks the tab, ask again and take the refusal.
+                    // round trip. Rex may read the view first, so the read must not count as a
+                    // visit to the tab that was active until now.
                     let pipe = control.transport();
-                    pipe.detach("session.focus_window", focus.clone()).await?;
-                    refresh(control, shared, state, sweep, &session).await?;
+                    let reply = pipe.detach("session.focus_window", focus.clone()).await?;
+                    refresh_for_event(control, shared, state, sweep, &session).await?;
                     let known = {
                         let m = shared.model.lock().expect("host model");
                         m.window_in(&session, Some(window)).is_some()
                     };
-                    if !known {
+                    if known {
+                        // Its refusal, from a tab closed meanwhile, is read after `bring_up`.
+                        focused = Some(reply);
+                    } else {
                         request(control, "session.focus_window", focus).await?;
-                        refresh(control, shared, state, sweep, &session).await?;
+                        refresh_for_event(control, shared, state, sweep, &session).await?;
                     }
                 }
             } else if switching
@@ -6321,6 +6326,11 @@ async fn handle_command(
                 size,
             };
             bring_up(control, shared, state, workers, pane, theme.as_ref()).await?;
+            if let Some(mut reply) = focused
+                && let Ok(text) = reply.try_recv()
+            {
+                transport::detached_result::<Value>(&text)?;
+            }
             if let Some(mut reply) = recorded_view
                 && let Ok(text) = reply.try_recv()
                 && let Err(rexrs::Error::Api(

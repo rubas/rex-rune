@@ -1618,9 +1618,11 @@ impl Workspace {
         {
             return false;
         }
-        let target = window
-            .and_then(|w| model.window_in(session, Some(w)))
-            .or_else(|| model.window_of(session));
+        // A named tab that isn't known yet has nothing claimed, whatever the session shows now.
+        let target = match window {
+            Some(w) => model.window_in(session, Some(w)),
+            None => model.window_of(session),
+        };
         // If we already know this tab and claimed any of its panes in this focus period,
         // leave claiming to `claim_visible` so returning to a claimed tab never re-claims it.
         !target.is_some_and(|w| {

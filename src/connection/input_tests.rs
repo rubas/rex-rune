@@ -732,7 +732,7 @@ async fn dependent_operations_wait_behind_held_keys() {
         let req = next(&mut ws, method).await;
         if method == "session.focus_window" {
             // Sent along with the focus, so it's out by now.
-            let view = next(&mut ws, "session.view").await;
+            let view = next(&mut ws, "session.attach").await;
             send(&mut ws, json!({"type":"response","id":view["id"],"error":{"code":"bad_request","message":"test complete"}})).await;
         }
         send(&mut ws, json!({"type":"response","id":req["id"],"error":{"code":"bad_request","message":"test complete"}})).await;

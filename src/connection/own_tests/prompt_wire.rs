@@ -163,10 +163,17 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
 /// layout with its focus, and the ticket comes before the tab shows.
 #[tokio::test]
 async fn a_launched_tab_opens_in_two_round_trips_on_the_socket_dialed_with_the_launch() {
+    for closed in [false, true] {
+        open_launched_tab(closed).await;
+    }
+}
+
+/// `closed`: another client closes the tab after Rex read the view that still lists it.
+async fn open_launched_tab(closed: bool) {
     use input_tests::{live_pane, next};
     let (listener, host, mut ws) = live_pane().await;
     let epoch = host.model.lock().unwrap().connection_epoch;
-    let (send, receive) = flume::bounded(1);
+    let (started, receive) = flume::bounded(1);
     command(
         &host,
         HostCommand::Project {
@@ -177,7 +184,7 @@ async fn a_launched_tab_opens_in_two_round_trips_on_the_socket_dialed_with_the_l
                 model: None,
                 effort: None,
                 task: String::new(),
-                reply: send,
+                reply: started,
             }),
         },
     );
@@ -200,14 +207,24 @@ async fn a_launched_tab_opens_in_two_round_trips_on_the_socket_dialed_with_the_l
         },
     );
     let focus = next(&mut ws, "session.focus_window").await;
-    let read = next(&mut ws, "session.view").await;
+    let read = next(&mut ws, "session.attach").await;
     // Rex can answer the view first, from before the focus.
     let block = json!({"block_id":"block:new","creator_name":activity::TERMINAL});
     let layer = json!({"kind":"tiled","bounds":[0,0,1,1],"layout":{"block_id":"block:new"},"blocks":[block]});
     let windows = json!([{"window_id":"w1","layers":[]},{"window_id":"new","focused_block_id":"block:new","layers":[layer]}]);
     let view = json!({"revision":2,"session_id":SESSION,"active_window_id":"w1","windows":windows});
-    reply(&mut ws, &read, 6, view).await;
-    reply(&mut ws, &focus, 6, json!({"revision":3})).await;
+    let attached = json!({"client_id":"client:test","view":view});
+    reply(&mut ws, &read, 6, attached).await;
+    if closed {
+        let error = json!({"code":"conflict","message":"tab closed","status":409});
+        send(
+            &mut ws,
+            json!({"type":"response","id":focus["id"],"error":error}),
+        )
+        .await;
+    } else {
+        reply(&mut ws, &focus, 6, json!({"revision":3})).await;
+    }
     let owner = json!({"blocks":[{"block_id":"block:new","owner":"client:test"}]});
     let ticket = json!({"ticket":"AAAAAAAAAAAAAAAAAAAAAA","expires_in_ms":60000});
     for (method, answer) in [
@@ -217,6 +234,11 @@ async fn a_launched_tab_opens_in_two_round_trips_on_the_socket_dialed_with_the_l
     ] {
         let request = next(&mut ws, &method).await;
         reply(&mut ws, &request, 7, answer).await;
+    }
+    if closed {
+        let result = until(&host, |m| m.navigation_result.clone()).await;
+        assert_eq!(result, (1, false), "the visit takes the refusal");
+        return;
     }
     let first = timeout(WAIT, data.next()).await.unwrap().unwrap().unwrap();
     assert_eq!(

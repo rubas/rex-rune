@@ -668,10 +668,17 @@ impl Workspace {
                     self.warn(warning);
                 }
             }
-            (_, reply) => {
-                let message = reply
-                    .err()
-                    .unwrap_or_else(|| "The server reconnected. Check whether the agent started before trying again.".into());
+            // It runs, but the connection to it is gone. Its task must not come back as a
+            // draft, or the next Enter would start it twice.
+            (None, Ok(_)) => {
+                self.update_history(|h| h.remember(started, &draft.choice));
+                if foreground {
+                    self.edit_input(1).replace_text("");
+                    self.close_panel(tx);
+                }
+                self.warn("The agent started. Check the sidebar to open it.");
+            }
+            (_, Err(message)) => {
                 if foreground {
                     self.panel.as_mut().unwrap().error = Some(message);
                 } else {
@@ -731,6 +738,18 @@ impl Workspace {
                 changed = true;
             } else {
                 i += 1;
+            }
+        }
+        // From here on the button shows the wait, which needs a draw of its own.
+        if let Some(b) = self.browser_mut()
+            && let Some(sent) = b.sent
+        {
+            let quiet = QUIET_START.saturating_sub(sent.elapsed());
+            if quiet.is_zero() {
+                b.sent = None;
+                changed = true;
+            } else {
+                tx.wake_after(quiet);
             }
         }
         let Some(launch) = &self.project_launch else {
@@ -882,7 +901,6 @@ impl Workspace {
         } else {
             self.project_launch = Some(Launch::Starting(pending));
             self.browser_mut().unwrap().sent = Some(Instant::now());
-            tx.wake_after(QUIET_START);
         }
         self.panel.as_mut().unwrap().error = None;
         self.send(

@@ -3,7 +3,7 @@ use super::emit;
 use anyhow::Result;
 use rex_rune::connection::{
     HostCommand, HostConnection,
-    projects::{Agent, Catalog, NO_PROJECT, Opened, Reply, Request, Target},
+    projects::{Agent, Catalog, NO_PROJECT, Opened, Pick, Reply, Request, Target},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -20,7 +20,7 @@ pub struct Launch {
 
 /// The app offers the efforts for Codex alone, on its default model.
 fn codex_effort(catalog: &Catalog) -> bool {
-    catalog.choices(Agent::Codex).is_some()
+    catalog.effort(Agent::Codex, &Pick::default()).is_some()
 }
 
 impl Launch {
