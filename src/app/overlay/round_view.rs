@@ -15,19 +15,13 @@ use rex_rune::terminal::Cell;
 
 /// Above the terminal's rows, and below the last one.
 pub(super) const PADDING: [f32; 2] = [14., 20.];
-/// Beside a terminal that takes all there is.
+/// The least room to the right of a terminal.
 const EDGE: f32 = 24.;
-/// The narrowest terminal area: a pane with fewer columns stands where one of these does.
-const COLUMNS: u16 = 100;
 
-/// The type a pane is drawn in, and how wide its terminal stands in the middle of the frame.
-pub(super) fn terminal_column(s: &Workspace, t: &Term, frame: f32) -> (Metrics, f32) {
-    let room = (frame - 2. * EDGE).max(0.);
-    let m = fitted(s, t, room);
-    let cols = t.frame.as_ref().map_or(0, |f| f.cols).max(COLUMNS);
-    let width = (f32::from(cols) * m.cell.0).ceil().min(room);
-    // Both sides are whole points.
-    (m, frame - 2. * ((frame - width) / 2.).floor())
+/// Beside the terminal: its first column stands on the grid, and a wide pane may leave it on the
+/// right before its type gets smaller.
+pub(super) fn terminal_sides(frame: &Frame) -> [f32; 2] {
+    [frame.side(), frame.side().min(EDGE)]
 }
 
 /// The grid of a pane at its own size, in smaller type when `room` is too narrow for it.
@@ -120,7 +114,7 @@ pub(super) fn view(s: &Workspace, round: &Round, viewport: [f32; 2], px: f32) ->
         .h_full()
         .clip_rounded(RADIUS)
         .child(header(s, round, &who, &frame))
-        .child(page.unwrap_or_else(|| terminal_body(s, &round.target(), px, width)))
+        .child(page.unwrap_or_else(|| terminal_body(s, &round.target(), px, width, Some(terminal_sides(&frame)))))
         .children(bar.map(|bar| bar.mx(frame.side()).my(20.)));
     el().key("answer-stack")
         .role("dialog")

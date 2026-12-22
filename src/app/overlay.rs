@@ -460,7 +460,7 @@ fn modal_card(
 ) -> El {
     let meta = card_meta(s, target, now);
     let header = card_header(&meta);
-    let body = terminal_body(s, target, px, size[0]);
+    let body = terminal_body(s, target, px, size[0], None);
 
     let inner = col()
         .w_full()
@@ -680,7 +680,14 @@ fn footnote() -> El {
         .child(text(words).font(ui(11.)).color(Color::WHITE.alpha(0.78)))
 }
 
-fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El {
+/// The live terminal. Answer Stack gives it its `sides` and draws it at the size its own tab gave it.
+fn terminal_body(
+    s: &Workspace,
+    target: &Target,
+    px: f32,
+    card_width: f32,
+    sides: Option<[f32; 2]>,
+) -> El {
     let Some(host_idx) = s.host_index(target.host) else {
         return empty_body("Waiting for host…");
     };
@@ -706,11 +713,17 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
 
     let colors = s.term_colors();
     let fill = t.body(&colors);
-    let answering = s.is_answer_stack_open();
-    let (m, [pad_x, above, below]) = if answering {
-        let (m, width) = round_view::terminal_column(s, t, card_width);
-        let [above, below] = round_view::PADDING;
-        (m, [(card_width - width) / 2., above, below])
+    let answering = sides.is_some();
+    let ([left_side, right_side], [above, below]) = match sides {
+        Some(sides) => (sides, round_view::PADDING),
+        None => {
+            let (x, y) = s.settings.padding();
+            ([x, x], [y, y])
+        }
+    };
+    let room = (card_width - left_side - right_side).max(0.);
+    let m = if answering {
+        round_view::fitted(s, t, room)
     } else {
         let (x, y) = s.settings.padding();
         (s.metrics(), [x, y, y])
@@ -980,7 +993,8 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .px(pad_x)
+        .pl(left_side)
+        .pr(right_side)
         .pt(above)
         .pb(below)
         .fill(rgb(fill))
