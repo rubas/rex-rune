@@ -207,6 +207,7 @@ impl Workspace {
         if self.panel.is_some() {
             self.close_panel(tx);
         }
+        self.close_overlay(tx);
         match window {
             None if here => return,
             None => {

@@ -74,6 +74,18 @@ fn voice_note_handoff() {
     );
     rt.state.window_focus(true);
     rt.state.notices.clear();
+    // Until the server focuses the split an Activity row named, the pane may still change.
+    rt.state.navigation.selecting_pane = true;
+    ctrl_shift(&mut rt, 'm');
+    assert!(!rt.state.voice.recording());
+    rt.state.navigation.selecting_pane = false;
+    ctrl_shift(&mut rt, 'm');
+    assert!(rt.state.voice.recording());
+    rt.state.navigation.selecting_pane = true;
+    assert!(rt.state.check_voice_note());
+    assert!(!rt.state.voice.recording());
+    rt.state.navigation.selecting_pane = false;
+    rt.state.notices.clear();
     ctrl_shift(&mut rt, 'm');
     let recording = rt.state.notices.last().unwrap().id;
     rt.state.dismiss_notice(recording);

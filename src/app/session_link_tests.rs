@@ -235,6 +235,26 @@ fn a_link_that_cannot_be_opened_changes_nothing_and_says_why() {
     assert!(zero.is_empty() && one.is_empty());
 }
 
+/// A terminal shown above the tabs would keep the keyboard over the tab a link opens.
+#[test]
+fn a_link_closes_quick_preview_over_the_tab_it_opens() {
+    let (ws, _zero, one) = two_hosts(true);
+    let host = ws.hosts[1].id;
+    let mut rt = runtime(ws);
+    for link in [link("a", None), link("b", Some("w2"))] {
+        let preview = crate::app::overlay::Target {
+            host,
+            session: "b".into(),
+            window: "w1".into(),
+        };
+        rt.update(|s, tx| s.open_quick_preview(preview, tx));
+        assert!(rt.state.overlay.is_some());
+        rt.update(|s, tx| s.open_session_link(link, tx));
+        assert!(rt.state.overlay.is_none());
+        assert_eq!(visits(&one).len(), 1);
+    }
+}
+
 #[test]
 fn a_link_never_dismisses_a_question_or_a_form() {
     let (mut ws, zero, one) = two_hosts(true);
