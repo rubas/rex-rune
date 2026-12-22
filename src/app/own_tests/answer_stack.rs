@@ -486,7 +486,9 @@ fn pictures_of_the_choices_are_there_large_in_the_first_frame() {
     let read = wanted(&host);
     assert_eq!(read.len(), 2, "before he opens Answer Stack");
     read.iter().for_each(send);
-    std::thread::sleep(Duration::from_millis(500));
+    until(&mut rt, "both pictures", |rt| {
+        rt.state.pictures_loaded() == 2
+    });
     wake(&mut rt, ask);
     assert!(wanted(&host).is_empty(), "each is read once");
     rt.update(|s, tx| s.open_answer_stack(tx));
@@ -512,10 +514,10 @@ fn a_picture_that_comes_late_moves_nothing() {
     let stage = |rt: &_| super::pane_verb_tests::rect(rt, "answer-stack-pictures");
     let before = stage(&rt);
     send(&read[0]);
-    std::thread::sleep(Duration::from_millis(500));
-    settle(&mut rt);
+    until(&mut rt, "a line that says so", |rt| {
+        rt.state.pictures_loaded() == 1 && has(rt, "answer-stack-pictures-wait")
+    });
     assert!(!has(&rt, PICTURES[0]), "its place depends on the other");
-    assert!(has(&rt, "answer-stack-pictures-wait"));
     // This one is no picture, so the first has the place to itself.
     read[1].reply.send(Ok(b"nothing".to_vec())).unwrap();
     until(&mut rt, "the first", |rt| has(rt, PICTURES[0]));
@@ -568,4 +570,114 @@ fn ctrl_r_goes_from_the_pictures_to_the_terminal_and_back() {
     // To type in the terminal he has to see it.
     chord(&mut rt, Key::Enter, false);
     assert!(!has(&rt, PICTURES[0]) && rt.state.types_in_answer_stack());
+}
+
+#[test]
+fn pictures_fit_at_every_interface_zoom() {
+    let (mut rt, _host) = over_pictures();
+    for zoom in [0.7, 1., 1.3, 2.] {
+        rt.update(|s, _| s.settings.ui_scale = zoom);
+        settle(&mut rt);
+        let rect = |key| super::pane_verb_tests::rect(&rt, key);
+        let [x, y, w, h] = rect("answer-stack-pictures");
+        let all = PICTURES.map(rect);
+        let left = all[0][0].min(all[1][0]) - x;
+        let right = x + w - (all[0][0] + all[0][2]).max(all[1][0] + all[1][2]);
+        assert!((left - right).abs() < 2., "{zoom}: {left} and {right}");
+        assert!(left > 23. * zoom, "{zoom}: {left}");
+        assert!(all[0][1] > y && all[1][1] + all[1][3] < y + h, "{zoom}");
+        // None could be larger: they reach a side, or the end below.
+        let end = y + h - all[1][1] - all[1][3];
+        assert!(left.min(end) < 26. * zoom, "{zoom}: {left}, {end}");
+    }
+}
+
+#[test]
+fn a_question_that_changes_leaves_the_terminal_he_types_in() {
+    let (mut rt, host) = over_pictures();
+    chord(&mut rt, Key::Enter, false);
+    assert!(rt.state.types_in_answer_stack());
+    wake(&mut rt, |s| {
+        pictured(s, 1, "build", "Which now?", &[SCREEN; 2])
+    });
+    wanted(&host).iter().for_each(send);
+    until(&mut rt, "the new pictures", |rt| {
+        rt.state.pictures_loaded() == 2
+    });
+    look(&mut rt);
+    assert!(rt.state.types_in_answer_stack() && !has(&rt, "answer-stack-pictures"));
+    digit(&mut rt, 1);
+    assert!(answers(&host).is_empty(), "the digit is the terminal's");
+    chord(&mut rt, Key::Command('r'), false);
+    assert!(has(&rt, PICTURES[0]) && !rt.state.types_in_answer_stack());
+}
+
+#[test]
+fn ctrl_shift_r_leaves_the_pane_in_front() {
+    let (mut rt, _host) = over_pictures();
+    wake(&mut rt, |s| {
+        asks(s, 0, "front", "How far?", &["Near", "Far"])
+    });
+    let before = shown(&rt);
+    assert!(before.is_some());
+    chord(&mut rt, Key::Command('r'), true);
+    assert_eq!(shown(&rt), before);
+    assert!(has(&rt, PICTURES[0]));
+}
+
+#[test]
+fn a_picture_that_could_not_be_read_is_read_again() {
+    let (mut rt, host) = window();
+    let ask = |s: &mut Workspace| pictured(s, 1, "build", "Which?", &[SCREEN; 2]);
+    wake(&mut rt, ask);
+    let [late, other] = &wanted(&host)[..] else {
+        panic!("one read for each")
+    };
+    send(other);
+    // The host is away while it loads ahead, and the read ends without a file.
+    late.reply.send(Err(anyhow::anyhow!("timed out"))).unwrap();
+    until(&mut rt, "the other", |rt| rt.state.pictures_loaded() == 1);
+    settle(&mut rt);
+    shortcut(&mut rt);
+    let again = wanted(&host);
+    assert_eq!(again.len(), 1, "only the one that failed");
+    send(&again[0]);
+    until(&mut rt, "both pictures", |rt| has(rt, PICTURES[0]));
+}
+
+#[test]
+fn a_read_that_nobody_waits_for_changes_nothing() {
+    let (mut rt, host) = window();
+    let ask = |s: &mut Workspace| pictured(s, 1, "build", "Which?", &[SCREEN; 2]);
+    wake(&mut rt, ask);
+    let old = wanted(&host);
+    // It asks something else, so these are let go, and then the same as before.
+    wake(&mut rt, |s| asks(s, 1, "build", "Go on?", &["Yes", "No"]));
+    wake(&mut rt, ask);
+    let new = wanted(&host);
+    assert_eq!((old.len(), new.len()), (2, 2));
+    new.iter().for_each(send);
+    until(&mut rt, "both pictures", |rt| {
+        rt.state.pictures_loaded() == 2
+    });
+    for read in &old {
+        let _ = read.reply.send(Ok(b"nothing".to_vec()));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    settle(&mut rt);
+    assert_eq!(rt.state.pictures_loaded(), 2);
+}
+
+#[test]
+fn space_does_nothing_where_a_single_picture_is_as_large_as_it_gets() {
+    let (mut rt, host) = window();
+    wake(&mut rt, |s| pictured(s, 1, "build", "Which?", &[SCREEN]));
+    wanted(&host).iter().for_each(send);
+    shortcut(&mut rt);
+    until(&mut rt, "the picture", |rt| has(rt, PICTURES[0]));
+    look(&mut rt);
+    press(&mut rt, Key::Text(" ".into()));
+    assert!(!has(&rt, "answer-stack-all-pictures"));
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.is_answer_stack_open(), "one Esc closes it");
 }

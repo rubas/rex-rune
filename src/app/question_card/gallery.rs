@@ -18,6 +18,7 @@ const LINE: f32 = look::NUMBER + 8.;
 const KEYS: f32 = 160.;
 const STAGE: &str = "answer-stack-pictures";
 const ALONE: &str = "answer-stack-picture-alone";
+const CLOSER: &str = "answer-stack-look-closer";
 
 /// A picture and its choice.
 type Pictured<'a> = (usize, &'a Picture);
@@ -32,21 +33,32 @@ pub(super) enum Gallery {
     Aside,
 }
 
+/// What Ctrl+R goes to.
+enum View {
+    /// With what the page says that it does.
+    Page(&'static str),
+    Pictures,
+    Terminal,
+}
+
 impl Workspace {
     /// The pictures of the question he is on, each with its choice. One that can't be read is not
     /// among them.
-    fn pictured(&self) -> Vec<(usize, &Shot)> {
-        let Some(asked) = self.question_card.asked() else {
-            return Vec::new();
-        };
-        let choices = asked.question.choices.iter().enumerate();
-        let shots = choices.filter_map(|(at, choice)| {
+    fn pictured(&self) -> impl Iterator<Item = (usize, &Shot)> {
+        let asked = self.question_card.asked().into_iter();
+        let choices = asked.flat_map(|asked| {
+            let choices = asked.question.choices.iter().enumerate();
+            choices.map(move |(at, choice)| (asked, at, choice))
+        });
+        let shots = choices.filter_map(|(asked, at, choice)| {
             let path = choice.picture.as_deref()?;
             Some((at, self.shot(&asked.place, &asked.question.stamp, path)?))
         });
-        shots
-            .filter(|(_, shot)| !matches!(shot, Shot::Missing))
-            .collect()
+        shots.filter(|(_, shot)| !matches!(shot, Shot::Missing))
+    }
+
+    fn has_pictures(&self) -> bool {
+        self.pictured().next().is_some()
     }
 
     /// Whether the pictures have the place of the terminal in Answer Stack.
@@ -54,37 +66,48 @@ impl Workspace {
         self.is_answer_stack_open()
             && !self.page.is_shown()
             && self.question_card.gallery != Gallery::Aside
-            && !self.pictured().is_empty()
+            && self.has_pictures()
     }
 
-    /// What Ctrl+R does, on the card and in Answer Stack. It goes from the page to the pictures and
-    /// on to the terminal.
-    pub(in crate::app) fn view_action(&self) -> Option<&'static str> {
+    /// From the page to the pictures, on to the terminal and around.
+    fn next_view(&self) -> Option<View> {
         let page = self.page_action();
         if self.shows_pictures() {
-            Some("Show terminal")
-        } else if self.pictured().is_empty() || page.is_some() && !self.page.is_shown() {
-            page
-        } else if self.is_answer_stack_open() {
-            Some("Show pictures")
+            Some(View::Terminal)
+        } else if self.has_pictures() && (page.is_none() || self.page.is_shown()) {
+            Some(View::Pictures)
         } else {
-            Some("Enlarge")
+            page.map(View::Page)
         }
     }
 
-    /// The next of them in Answer Stack. False for a pane that has its terminal alone.
+    /// What Ctrl+R does, on the card and in Answer Stack.
+    pub(in crate::app) fn view_action(&self) -> Option<&'static str> {
+        Some(match self.next_view()? {
+            View::Page(action) => action,
+            View::Pictures if self.is_answer_stack_open() => "Show pictures",
+            View::Pictures => "Enlarge",
+            View::Terminal => "Show terminal",
+        })
+    }
+
+    /// False for a pane that has its terminal alone.
     pub(in crate::app) fn switch_view(&mut self, tx: &mut Tx) -> bool {
-        if self.shows_pictures() {
-            self.put_pictures_aside();
-            return true;
+        match self.next_view() {
+            None => return false,
+            Some(View::Terminal) => self.put_pictures_aside(),
+            Some(View::Pictures) => {
+                self.put_page_aside();
+                self.question_card.gallery = Gallery::All;
+                self.type_in_answer_stack(false);
+                self.enter_bar(tx);
+            }
+            Some(View::Page(_)) => {
+                // They come after it, and at once if it can't load.
+                self.question_card.gallery = Gallery::All;
+                return self.switch_page(tx);
+            }
         }
-        if self.pictured().is_empty() || self.page_action().is_some() && !self.page.is_shown() {
-            return self.switch_page(tx);
-        }
-        self.put_page_aside();
-        self.question_card.gallery = Gallery::All;
-        self.type_in_answer_stack(false);
-        self.enter_bar(tx);
         true
     }
 
@@ -104,10 +127,13 @@ impl Workspace {
         let Gallery::One(at) = self.question_card.gallery else {
             return;
         };
-        let all: Vec<usize> = self.pictured().iter().map(|(at, _)| *at).collect();
-        let here = all.iter().position(|other| *other == at).unwrap_or(0);
-        let next = here + if forward { 1 } else { all.len() - 1 };
-        self.question_card.gallery = Gallery::One(all[next % all.len()]);
+        let all = || self.pictured().map(|(at, _)| at);
+        let next = if forward {
+            all().find(|other| *other > at).or(all().next())
+        } else {
+            all().filter(|other| *other < at).last().or(all().last())
+        };
+        self.question_card.gallery = Gallery::One(next.unwrap_or(at));
     }
 }
 
@@ -116,17 +142,20 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, empty: bool, tx: &mut Tx) ->
     if ev.mods != Mods::default() || !s.shows_pictures() {
         return false;
     }
-    let gallery = s.question_card.gallery;
-    let first = s.pictured()[0].0;
-    match (&ev.key, gallery) {
+    match (&ev.key, s.question_card.gallery) {
         (Key::Escape, Gallery::One(_)) => s.question_card.gallery = Gallery::All,
+        (Key::Text(space), _) if empty && space == " " && tx.key_repeat() => {}
+        (Key::Text(space), Gallery::One(_)) if empty && space == " " => {
+            s.question_card.gallery = Gallery::All;
+        }
+        // Only where it says so: a single picture may be as large as it gets.
         (Key::Text(space), _) if empty && space == " " => {
-            if !tx.key_repeat() {
-                s.question_card.gallery = match gallery {
-                    Gallery::One(_) => Gallery::All,
-                    _ => Gallery::One(first),
-                };
-            }
+            tx.read_layout(CLOSER, |s: &mut Workspace, there, _| {
+                let first = s.pictured().next().map(|(at, _)| at);
+                if let Some(first) = first.filter(|_| there.is_some()) {
+                    s.question_card.gallery = Gallery::One(first);
+                }
+            });
         }
         (Key::Left | Key::Right, Gallery::One(_)) if empty => s.next_picture(ev.key == Key::Right),
         (Key::Up | Key::Down, Gallery::One(_)) if empty => {
@@ -140,17 +169,35 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, empty: bool, tx: &mut Tx) ->
 
 /// Where each picture stands in `room`, below a line for its number. Those beside each other are as
 /// high as each other, and no picture is larger than it is. Of all numbers of lines it takes the one
-/// whose smallest picture is the largest, and of two that are the same the lower one.
+/// whose smallest picture is the largest, and then the one with the largest pictures in all.
 fn arrange(room: [f32; 2], sizes: &[[f32; 2]]) -> Vec<[f32; 4]> {
-    let smallest = |places: &Vec<[f32; 4]>| {
-        let areas = places.iter().map(|[_, _, w, h]| w * h);
-        areas.fold(f32::INFINITY, f32::min)
+    let areas = |places: &[[f32; 4]]| {
+        let areas = || places.iter().map(|[_, _, w, h]| w * h);
+        (areas().fold(f32::INFINITY, f32::min), areas().sum::<f32>())
+    };
+    let by_areas = |a: &Vec<[f32; 4]>, b: &Vec<[f32; 4]>| {
+        let (a, b) = (areas(a), areas(b));
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
     };
     (1..=sizes.len())
         .rev()
         .map(|lines| in_lines(room, sizes, lines))
-        .max_by(|a, b| smallest(a).total_cmp(&smallest(b)))
+        .max_by(by_areas)
         .unwrap_or_default()
+}
+
+/// How high pictures beside each other stand to fill `wide`. One that is as large as it gets leaves
+/// its room to the others.
+fn height(wide: f32, line: &[[f32; 2]]) -> f32 {
+    (0..=line.len()).fold(0., |high, _| {
+        let (small, large): (Vec<_>, Vec<_>) = line.iter().partition(|[_, h]| *h <= high);
+        if large.is_empty() {
+            return high;
+        }
+        let taken: f32 = small.iter().map(|size: &[f32; 2]| size[0]).sum();
+        let ratios: f32 = large.iter().map(|size| size[0] / size[1]).sum();
+        (wide - taken) / ratios
+    })
 }
 
 fn in_lines(room: [f32; 2], sizes: &[[f32; 2]], lines: usize) -> Vec<[f32; 4]> {
@@ -158,8 +205,8 @@ fn in_lines(room: [f32; 2], sizes: &[[f32; 2]], lines: usize) -> Vec<[f32; 4]> {
     let lines: Vec<_> = sizes.chunks(sizes.len().div_ceil(lines)).collect();
     let share = (room[1] - gaps(lines.len())) / lines.len() as f32 - LINE;
     let drawn = lines.iter().map(|line| {
-        let ratios: f32 = line.iter().map(|[w, h]| w / h).sum();
-        let high = ((room[0] - gaps(line.len())) / ratios).min(share).max(1.);
+        let high = height(room[0] - gaps(line.len()), line);
+        let high = high.min(share).max(1.);
         let sizes = line
             .iter()
             .map(|[w, h]| [w / h * high.min(*h), high.min(*h)]);
@@ -221,19 +268,17 @@ pub(in crate::app) fn content(s: &Workspace, frame: &Frame, px: f32) -> Option<E
         .clip_rounded(0.)
         .fill(rgb(look::stage()));
     // The view runs again before the first frame shows, once this is known.
-    let Some(size) = rune::memo::layout_size(STAGE) else {
+    let Some([width, height]) = rune::memo::layout_size(STAGE) else {
         return Some(stage);
     };
-    let [width, height] = size.map(|side| side / s.ui_scale());
     let room = [width - 2. * frame.edge, height - 2. * MARGIN].map(|side| side.max(1.));
-    let shots = s.pictured();
-    let ready = shots.iter().filter_map(|(at, shot)| match shot {
-        Shot::Ready(picture) => Some((*at, picture)),
+    let ready = s.pictured().map(|(at, shot)| match shot {
+        Shot::Ready(picture) => Some((at, picture)),
         _ => None,
     });
-    let ready: Vec<Pictured> = ready.collect();
+    let ready: Option<Vec<Pictured>> = ready.collect();
     // Where one stands depends on the size of all.
-    if ready.len() < shots.len() {
+    let Some(ready) = ready else {
         let waits = text("Loading pictures…")
             .key("answer-stack-pictures-wait")
             .role("status")
@@ -241,7 +286,7 @@ pub(in crate::app) fn content(s: &Workspace, frame: &Frame, px: f32) -> Option<E
             .color(rgb(look::tone_on(look::stage(), 0.75)));
         let waits = (!s.answer_stack_is_new()).then_some(waits);
         return Some(stage.center().children(waits));
-    }
+    };
     let one = ready
         .iter()
         .find(|(at, _)| s.question_card.gallery == Gallery::One(*at));
@@ -264,14 +309,9 @@ fn all(s: &Workspace, room: [f32; 2], px: f32, pictures: &[Pictured]) -> Vec<El>
     let first = Gallery::One(pictures[0].0);
     let key = closer && s.question_card.flow.reply_is_empty();
     let key = key.then(|| {
-        action(
-            "answer-stack-look-closer",
-            "Look closer",
-            "Space",
-            move |s, tx| {
-                s.look_at(first, tx);
-            },
-        )
+        action(CLOSER, "Look closer", "Space", move |s, tx| {
+            s.look_at(first, tx);
+        })
     });
     let places = pictures.iter().zip(beside_each_other(room, &sizes));
     places

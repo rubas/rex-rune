@@ -31,6 +31,12 @@ fn pictures_stand_where_they_are_largest() {
     assert_eq!(on(&[SCREEN; 4]), [2, 2]);
     assert_eq!(on(&[PHONE; 4]), [4]);
     assert_eq!(on(&[[60., 60.]; 4]), [4], "none is drawn larger than it is");
+    let icon = beside_each_other(ROOM, &[SCREEN, [320., 200.]]);
+    assert_eq!(lines(&icon), [2]);
+    assert!(
+        (icon[0][2] - 1048.).abs() < 1.,
+        "a small one leaves its room: {icon:?}"
+    );
     let two = beside_each_other(ROOM, &[SCREEN; 2]);
     assert!(two[0][2] > 680., "three times the card's 226: {two:?}");
 }

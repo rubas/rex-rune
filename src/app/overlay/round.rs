@@ -222,6 +222,7 @@ impl Workspace {
             return;
         };
         round.at = at;
+        round.typing = false;
         round.gone = None;
         round.ready = Instant::now() + guard;
         round.quiet = true;

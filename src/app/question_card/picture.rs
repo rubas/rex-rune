@@ -6,7 +6,7 @@ use std::io::Cursor;
 
 /// The most pixels a picture may be wide or high before it is decoded.
 const MAX_SIDE: u32 = 8192;
-/// The most memory its decoder may take.
+/// The most memory its decoder may take, and the most its pixels.
 const MAX_MEMORY: u64 = 256 << 20;
 /// The widest that Answer Stack draws one, on a screen with two pixels for each point.
 const WIDEST: f32 = 2880.;
@@ -65,6 +65,9 @@ fn image(bytes: &[u8]) -> Option<DynamicImage> {
     limits.max_alloc = Some(MAX_MEMORY);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
+    if decoder.total_bytes() > MAX_MEMORY {
+        return None;
+    }
     let turned = decoder.orientation().ok()?;
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(turned);

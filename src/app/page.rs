@@ -419,7 +419,7 @@ impl Workspace {
                 _ => self.leave_page(),
             }
         }
-        if self.is_answer_stack_open() {
+        if self.is_answer_stack_open() && !self.types_in_answer_stack() {
             self.open_asked_page();
         }
     }
