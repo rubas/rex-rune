@@ -100,7 +100,7 @@ pub fn modifiers(s: &mut Workspace, mods: rune::Mods, tx: &mut Tx) {
             ..Default::default()
         };
     let stepped = !held.ctrl && s.finish_control_tab(tx);
-    if !stepped && (s.show_terminal_keys == only_primary || !s.by_state()) {
+    if !stepped && (s.show_terminal_keys == only_primary || !s.lists_by_state()) {
         tx.live_only();
     }
     s.show_terminal_keys = only_primary;
@@ -1059,7 +1059,7 @@ impl Workspace {
     /// `client.terminal.goto`: the screen goes to the row the list by state numbers `number`.
     /// Elsewhere, and past the last number, it does nothing.
     pub fn goto_terminal(&mut self, number: usize, tx: &mut Tx) {
-        if !self.by_state() {
+        if !self.lists_by_state() {
             return;
         }
         let Some(row) = number
@@ -1133,7 +1133,7 @@ impl Workspace {
 
     /// The list's rows while the sidebar lists terminals by state; none otherwise.
     fn listed_rows(&self) -> Vec<Row> {
-        if self.by_state() {
+        if self.lists_by_state() {
             self.shown_rows(Instant::now())
         } else {
             Vec::new()
@@ -1143,8 +1143,8 @@ impl Workspace {
     /// After a host's update. In the list by state, when the person's terminal has closed, by
     /// them, another client or its program, the screen goes to the row below it, else the row
     /// above ([`ScreenTerminal::next`]), wherever that terminal runs, and never rests on the
-    /// empty session it leaves. Sessions stay as they are: this closes nothing. Top and Sidebar
-    /// only keep track, so switching to By state starts from the terminal on screen.
+    /// empty session it leaves. Sessions stay as they are: this closes nothing. Top, Sidebar and
+    /// Activity only keep track, so switching to By state starts from the terminal on screen.
     pub(super) fn follow_screen(&mut self, tx: &mut Tx) {
         let rows = self.listed_rows();
         // A navigation under way aimed the screen at its terminal.
@@ -1152,7 +1152,7 @@ impl Workspace {
             Some(p) => Row::aimed(&p.visit),
             None => self.row_on_screen(),
         };
-        if self.by_state()
+        if self.lists_by_state()
             && let Some(last) = &self.screen_terminal
             && aim.as_ref() != Some(&last.at)
         {

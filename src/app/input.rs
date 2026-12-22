@@ -118,7 +118,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, scope: DispatchScope)
     s.bindings.mode_map = in_mode.then(|| super::bindings::mode_map(map, &s.bindings.modes, modes));
     let map = s.bindings.mode_map.as_ref().unwrap_or(map);
     let in_copy = s.overlay.is_none() && s.in_copy_mode();
-    let listing = s.by_state();
+    let listing = s.lists_by_state();
     let multi_server = s.multi_server_enabled();
     let in_workspace = s.slots.in_workspace();
     let answer_stack = s.panel.is_none() && s.is_answer_stack_open();

@@ -1285,7 +1285,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 s.set_tab_muted(&target, muted);
             }
         }
-        Handler::HighlightTab if !s.by_state() => {
+        Handler::HighlightTab if !s.lists_by_state() => {
             s.inform(super::tabs::HIGHLIGHT_ELSEWHERE);
         }
         Handler::HighlightTab => {

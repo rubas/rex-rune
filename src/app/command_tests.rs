@@ -1383,6 +1383,10 @@ fn view_commands_name_the_change_they_make() {
     );
     choose(&mut ws, "view.sidebar_activity");
     assert!(ws.activity_sidebar());
+    // Opened from Focus, which the command then goes back to.
+    ws.settings.interface.sidebar_mode = rex_rune::settings::interface::SidebarMode::Focus;
+    assert_eq!(label(&ws, "view.sidebar_mode"), "Use focus sidebar");
+    ws.settings.interface.sidebar_mode = rex_rune::settings::interface::SidebarMode::Minimal;
     assert_eq!(label(&ws, "host.filter"), "Filter sidebar activity…");
     assert_eq!(
         label(&ws, "view.sidebar_activity"),

@@ -338,6 +338,7 @@ impl Workspace {
             self.inform("That pane is no longer reporting activity.");
             return;
         }
+        self.pane_choice_sent();
         // A held shortcut or partial sequence belongs to the old pane.
         self.bindings.sequence.clear();
         for held in self.bindings.consumed.values_mut() {

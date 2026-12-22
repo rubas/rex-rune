@@ -844,7 +844,9 @@ impl Workspace {
             rows.push(
                 Command::action("tab.highlight", G, label, actions::HIGHLIGHT_TAB)
                     .keywords("mark stand out")
-                    .blocked_by((!self.by_state()).then_some(super::tabs::HIGHLIGHT_ELSEWHERE)),
+                    .blocked_by(
+                        (!self.lists_by_state()).then_some(super::tabs::HIGHLIGHT_ELSEWHERE),
+                    ),
             );
         }
         if let Some(target) = self.active_tab() {
@@ -1355,7 +1357,7 @@ impl Workspace {
             Command::action(
                 "view.sidebar_mode",
                 G,
-                if self.settings.interface.sidebar_mode == SidebarMode::Focus {
+                if !self.by_state() && self.settings.interface.sidebar_mode == SidebarMode::Focus {
                     "Use minimal sidebar"
                 } else {
                     "Use focus sidebar"

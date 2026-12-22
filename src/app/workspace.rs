@@ -2764,9 +2764,15 @@ impl Workspace {
         self.settings.vertical_tabs && self.effective_sidebar_open()
     }
 
-    /// The sidebar lists every terminal by state: By state tab position, sidebar open.
+    /// By state tab position, sidebar open: it lists every terminal by state, or Activity in
+    /// that list's place.
     pub fn by_state(&self) -> bool {
         self.sidebar_tabs() && self.settings.tab_position() == TabPosition::ByState
+    }
+
+    /// The list by state itself is on screen, with its numbers, pins and snoozed tabs.
+    pub fn lists_by_state(&self) -> bool {
+        self.by_state() && !self.settings.interface.sidebar_activity
     }
 
     pub fn activity_sidebar(&self) -> bool {
@@ -2778,7 +2784,7 @@ impl Workspace {
     /// keeps reconnecting in the background and comes back as soon as it is online. The list
     /// by state lists every host, so the filter hides none there.
     pub fn host_visible_in_sidebar(&self, index: usize) -> bool {
-        if index == self.active || self.by_state() && !self.activity_sidebar() {
+        if index == self.active || self.lists_by_state() {
             return true;
         }
         match &self.settings.sidebar_host_filter {
@@ -4590,7 +4596,7 @@ impl Workspace {
                             if opened_name.as_ref() != Some(&values[0]) {
                                 self.set_tab_label(&tab, &values[0]);
                             }
-                            if self.by_state() {
+                            if self.lists_by_state() {
                                 self.set_tab_highlighted(&tab, highlight);
                             }
                         }

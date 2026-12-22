@@ -786,10 +786,14 @@ fn new_session(s: &Workspace, index: usize) -> El {
         )
 }
 
-/// The Find a session chip. Its shortcut shows only while it fits, so the words stay whole
+/// The chip that finds a session, or a terminal where the sidebar lists those. Its shortcut shows only while it fits, so the words stay whole
 /// in a narrow sidebar: the keycaps are the first thing to go.
 fn session_search(s: &Workspace, width: f32) -> El {
-    let label = "Find a session";
+    let label = if s.searches_terminals() {
+        "Find a terminal"
+    } else {
+        "Find a session"
+    };
     let chords = s.shortcut_chords("session.switch", &serde_json::Value::Null);
     // The chip's padding and gaps, the glyph, and the words.
     let prose = 20. + 14. + 8. + rune::text::measure(label, &[], ui(12.5), None).0;
@@ -988,7 +992,7 @@ fn sessions(s: &Workspace, mut list: El) -> (El, usize) {
 
 pub fn sidebar(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let activity = s.activity_sidebar();
-    if s.by_state() && !activity {
+    if s.lists_by_state() {
         return by_state(s, cx);
     }
     let focus = !activity && s.settings.interface.sidebar_mode == SidebarMode::Focus;

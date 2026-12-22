@@ -322,7 +322,7 @@ fn form(s: &Workspace, form: &Form) -> El {
         );
     }
     // In the list by state, the tab can stand out where it is.
-    if matches!(form, Form::RenameWindow(_)) && s.by_state() {
+    if matches!(form, Form::RenameWindow(_)) && s.lists_by_state() {
         body = body.child(
             row()
                 .key("highlight-tab-row")

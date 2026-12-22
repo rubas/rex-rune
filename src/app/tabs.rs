@@ -583,7 +583,7 @@ impl Workspace {
         let mut entries = vec![item("Rename…", TabAction::Rename, connected)];
         if self.snooze(target.host, &target.window).is_some() {
             entries.push(item(super::snooze::WAKE_NOW, TabAction::Unsnooze, true));
-        } else if self.by_state() || self.focus_rail_active() {
+        } else if self.lists_by_state() || self.focus_rail_active() {
             if let Some(reason) = self.snooze_blocked(target) {
                 let mut snooze = item("Snooze", TabAction::SnoozeMenu, false);
                 snooze.detail = reason.into();
@@ -594,7 +594,7 @@ impl Workspace {
                 }
             }
         }
-        if self.by_state() {
+        if self.lists_by_state() {
             entries.push(item(self.pin_label(target), TabAction::Pin, connected).in_section(2));
         }
         entries.push(
