@@ -34,11 +34,12 @@ pub struct TabActivity {
     pub live: bool,
     /// The program behind the deciding record.
     pub source: Option<String>,
-    /// The focused block's program: the one reporting, else the foreground process.
+    /// The program of the pane it goes by ([`naming_block`]): the one reporting, else the
+    /// foreground process.
     pub program: Option<String>,
-    /// The executable behind the focused block's foreground process, for its icon.
+    /// The executable behind that pane's foreground process, for its icon.
     pub executable: Option<String>,
-    /// The path of the focused block's foreground script, for its icon.
+    /// The path of that pane's foreground script, for its icon.
     pub script: Option<String>,
     /// The tab's OSC 9;4 progress: an error, else a pause, else progress, across its panes.
     pub progress: Option<TerminalProgress>,
@@ -144,7 +145,7 @@ impl PaneProgram {
 }
 
 impl TabActivity {
-    /// The focused pane's icon.
+    /// The icon of the pane it goes by.
     pub fn icon(&self) -> &'static ProgramIcon {
         program_icon(
             self.program.as_deref(),
@@ -154,20 +155,21 @@ impl TabActivity {
     }
 }
 
-/// Cached programs, focused pane first then stable server layer/block order.
-/// Aggregate tab severity never sorts panes. Missing focus falls back to the first block.
+/// Cached programs, the pane the tab goes by first ([`naming_block`]) then stable server
+/// layer/block order. Aggregate tab severity never sorts panes. Missing focus falls back to
+/// the first block.
 pub fn tab_programs(model: &HostModel, window: &session::Window) -> Vec<PaneProgram> {
-    let focused = focused_block(window);
-    focused
+    let front = naming_block(model, window);
+    front
         .into_iter()
-        .chain(blocks(window).filter(|b| Some(*b) != focused))
+        .chain(blocks(window).filter(|b| Some(*b) != front))
         .map(|b| PaneProgram::of(model, b))
         .collect()
 }
 
 /// Fold a tab's records with Blocked > Error > Working > Done > Idle.
 pub fn tab_activity(model: &HostModel, window: &session::Window) -> TabActivity {
-    fold_activity(model, blocks(window), focused_block(window))
+    fold_activity(model, blocks(window), naming_block(model, window))
 }
 
 /// One pane's activity: the same fold as its tab's, over its own records.
@@ -801,13 +803,13 @@ impl Workspace {
             .map(|(_, word, tone, tab)| (word, tone, tab))
     }
 
-    /// A session's icon: its current tab's focused program, else its first tab's; Shell for a
+    /// A session's icon: its current tab's program, else its first tab's; Shell for a
     /// session whose layout this client hasn't read.
     pub fn session_icon(&self, host: usize, session: &str) -> &'static ProgramIcon {
         let model = &self.hosts[host].model;
         model
             .window_of(session)
-            .and_then(focused_block)
+            .and_then(|window| naming_block(model, window))
             .map_or_else(shell, |block| PaneProgram::of(model, block).icon())
     }
 

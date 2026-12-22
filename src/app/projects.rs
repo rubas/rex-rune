@@ -2,7 +2,7 @@
 //! the By state list already knows. Projects have paths, tabs have host and
 //! window identities. Neither a display name nor a row number is a target.
 use super::{
-    activity::focused_block,
+    activity::naming_block,
     matching,
     navigation::{self, Visit},
     notify::NoteTarget,
@@ -246,7 +246,7 @@ impl Workspace {
                 let cwd = machine
                     .model
                     .window_in(&t.session, Some(&t.window))
-                    .and_then(focused_block)
+                    .and_then(|w| naming_block(&machine.model, w))
                     .and_then(|b| machine.model.places.get(b))
                     .and_then(|p| p.cwd.as_deref());
                 let relative = cwd
