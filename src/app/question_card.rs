@@ -92,15 +92,15 @@ impl Workspace {
     }
 
     /// What the panes of a tab ask that the card can answer, the question its row shows first,
-    /// and whether one of them waits on something only its terminal can answer.
+    /// and the first one that waits on something only its terminal can answer.
     pub(super) fn asked_in(
         &self,
         host: usize,
         session: &str,
         window: &str,
-    ) -> (Vec<flow::Asked>, bool) {
+    ) -> (Vec<flow::Asked>, Option<String>) {
         let host = &self.hosts[host];
-        let (mut asked, mut other) = (Vec::new(), false);
+        let (mut asked, mut other) = (Vec::new(), None);
         let Some(tab) = host.model.window_in(session, Some(window)) else {
             return (asked, other);
         };
@@ -124,8 +124,9 @@ impl Workspace {
                     block: block.into(),
                 };
                 asked.push(flow::Asked { place, question });
-            } else {
-                other |= statuses(records).any(|r| r.state == ProgramState::Blocked);
+            } else if other.is_none() && statuses(records).any(|r| r.state == ProgramState::Blocked)
+            {
+                other = Some(block.into());
             }
         }
         (asked, other)
