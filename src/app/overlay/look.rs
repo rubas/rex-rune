@@ -71,8 +71,12 @@ pub(in crate::app) fn well() -> u32 {
 
 /// So much ink, and never less than small text needs to be read.
 pub(in crate::app) fn tone(strength: f32) -> u32 {
-    let (ink, surface) = (ink(), surface());
-    rex_rune::color::readable(mix(ink, surface, strength), surface, ink, 4.5)
+    tone_on(surface(), strength)
+}
+
+fn tone_on(fill: u32, strength: f32) -> u32 {
+    let ink = ink();
+    rex_rune::color::readable(mix(ink, surface(), strength), fill, ink, 4.5)
 }
 
 /// What is asked.
@@ -100,17 +104,18 @@ fn key_type(weight: f32) -> TextStyle {
 
 /// A shortcut, on one chip.
 fn chip(caps: &str) -> El {
+    let fill = mix(ink(), surface(), if palette().dark { 0.10 } else { 0.07 });
     el().h(22.)
         .min_w(22.)
         .px(6.)
         .center()
         .radius(5.)
         .continuous_corners()
-        .fill(rgb(ink()).alpha(if palette().dark { 0.10 } else { 0.07 }))
+        .fill(rgb(fill))
         .child(
             text(caps.to_owned())
                 .font(key_type(500.))
-                .color(rgb(tone(0.82))),
+                .color(rgb(tone_on(fill, 0.92))),
         )
 }
 

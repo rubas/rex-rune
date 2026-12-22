@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::app::{
-    activity::{agent_name, tab_name},
+    activity::agent_name,
     keycaps, page, project_icons,
     question_card::{self, Place},
     term::{Metrics, Term},
@@ -15,6 +15,8 @@ use rex_rune::terminal::Cell;
 
 /// Above the terminal's rows, and below the last one.
 pub(super) const PADDING: [f32; 2] = [14., 20.];
+/// Skip and Close, with the longest shortcut they have by default.
+const SLOT: f32 = 112.;
 /// The least room to the right of a terminal.
 const EDGE: f32 = 24.;
 
@@ -114,7 +116,9 @@ pub(super) fn view(s: &Workspace, round: &Round, viewport: [f32; 2], px: f32) ->
         .h_full()
         .clip_rounded(RADIUS)
         .child(header(s, round, &who, &frame))
-        .child(page.unwrap_or_else(|| terminal_body(s, &round.target(), px, width, Some(terminal_sides(&frame)))))
+        .child(page.unwrap_or_else(|| {
+            terminal_body(s, &round.target(), px, width, Some(terminal_sides(&frame)))
+        }))
         .children(bar.map(|bar| bar.mx(frame.side()).my(20.)));
     el().key("answer-stack")
         .role("dialog")
@@ -153,12 +157,15 @@ impl Who {
             (icon, config.label.clone())
         });
         let model = &s.hosts[host].model;
-        if let Some(tab) = model.window_in(&pane.session, Some(&pane.window)) {
-            let generated = s.generated_titles();
-            who.name = agent_name(model, &pane.session, tab, &pane.block, generated)
-                .unwrap_or_else(|| tab_name(model, tab, generated));
-        }
         let tab = find_terminal(s, host, &pane.session, &pane.window, Instant::now());
+        let agent = model
+            .window_in(&pane.session, Some(&pane.window))
+            .and_then(|tab| {
+                agent_name(model, &pane.session, tab, &pane.block, s.generated_titles())
+            });
+        if let Some(name) = agent.or_else(|| Some(tab.as_ref()?.name.clone())) {
+            who.name = name;
+        }
         let repo = model.facts(&pane.block).repo;
         let repo = repo.or_else(|| tab.as_ref()?.facts.repo.clone());
         who.project = match repo {
@@ -243,10 +250,21 @@ fn header(s: &Workspace, round: &Round, who: &Who, frame: &Frame) -> El {
             .font_features([look::TABULAR])
             .color(rgb(look::tone(0.94)))
     });
+    // A dialog's shortcuts are longer. Room for them keeps everything in its place.
+    let slot = |action: El| match frame.grid >= look::NARROW {
+        true => action.min_w(SLOT).justify_end(),
+        false => action,
+    };
     let skip = many.then(|| {
-        look::action("answer-stack-skip", "Skip", &skip, 0.94, |s, tx| {
-            s.answer_stack_step(1, tx);
-        })
+        slot(look::action(
+            "answer-stack-skip",
+            "Skip",
+            &skip,
+            0.94,
+            |s, tx| {
+                s.answer_stack_step(1, tx);
+            },
+        ))
     });
     // Without a bar the way back from a page is here.
     let page = s.page_action().filter(|_| !s.question_card.is_open());
@@ -265,9 +283,15 @@ fn header(s: &Workspace, round: &Round, who: &Who, frame: &Frame) -> El {
             s.promote_overlay(tx);
         },
     );
-    let close = look::action("answer-stack-close", "Close", close, 0.94, |s, tx| {
-        s.close_overlay(tx);
-    });
+    let close = slot(look::action(
+        "answer-stack-close",
+        "Close",
+        close,
+        0.94,
+        |s, tx| {
+            s.close_overlay(tx);
+        },
+    ));
     row()
         .key("answer-stack-header")
         .w_full()
