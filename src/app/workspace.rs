@@ -1687,13 +1687,15 @@ impl Workspace {
         };
         // The grid as laid out, as `Term::resize_if_owner` measures it, whether or not this
         // client has sized it yet.
-        let term = self.terminals.get(&self.term_key(block))?;
+        let rect = self.terminals.get(&self.term_key(block))?.rect;
         let cell = self.metrics().cell;
-        if term.rect[2] <= 0. || term.rect[3] <= 0. {
+        if rect[2] <= 0. || rect[3] <= 0. {
             return None;
         }
+        let cols = (rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
         // The next pane need not share this one's Full width.
-        let (cols, rows) = term.fitting_grid(cell, self.settings.terminal.max_columns());
+        let cols = cols.min(self.settings.terminal.max_columns().unwrap_or(cols));
+        let rows = (rect[3] / cell.1).floor().clamp(1., 65535.) as u16;
         Some((cols, rows, cell.0.ceil() as u16, cell.1.ceil() as u16))
     }
 

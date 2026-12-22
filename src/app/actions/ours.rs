@@ -9,6 +9,8 @@ pub const HIGHLIGHT_TAB: &str = "client.tab.highlight";
 pub const NEXT_WAITING: &str = "client.tab.next_waiting";
 /// Goes to a row the list by state numbers; its keys do nothing elsewhere.
 pub const GOTO_TERMINAL: &str = "client.terminal.goto";
+/// Switches the focused pane between Max width and its full width.
+pub const FULL_WIDTH: &str = "pane.full_width";
 pub const SIDEBAR_MODE: &str = "client.sidebar.mode";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,6 +29,7 @@ pub(super) enum Action {
     VoiceNote,
     GotoTerminal,
     HighlightTab,
+    FullWidth,
 }
 use Action::*;
 
@@ -38,6 +41,7 @@ impl Action {
                 "Only the person at this computer can rearrange workspace splits."
             }
             HighlightTab => "Only the person at this computer highlights tabs.",
+            FullWidth => "Only the person at this computer can change a pane's reading width.",
             Projects => "Only the person at this computer can open dialogs and popups.",
             SidebarMode => {
                 "Only the person at this computer can change saved interface preferences."
@@ -97,6 +101,7 @@ impl Action {
             SlotTuck => "Tuck active slot",
             SlotGridCap => "Set auto-grid capacity",
             HighlightTab => "Highlight or unhighlight tab",
+            FullWidth => "Toggle full width",
         }
     }
 
@@ -106,6 +111,7 @@ impl Action {
             NextWaiting | AnswerStackToggle | AnswerStackNext | AnswerStackPrev
             | AnswerStackJump | QuickPreviewToggle | Projects | GotoTerminal => "Navigate",
             HighlightTab => "Create and close",
+            FullWidth => "Panes",
             VoiceNote => "Text and view",
         }
     }
@@ -165,6 +171,12 @@ impl Action {
             GotoTerminal => {
                 if let Some(number) = index(args) {
                     s.goto_terminal(number, tx);
+                }
+            }
+            FullWidth => {
+                if let Some(key) = s.focused_key() {
+                    s.toggle_full_width(key);
+                    tx.instant();
                 }
             }
             HighlightTab if !s.lists_by_state() => s.inform(tabs::HIGHLIGHT_ELSEWHERE),

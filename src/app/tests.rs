@@ -94,7 +94,7 @@ mod polish_tests;
 mod program_icon_tests;
 #[path = "prompt_tests.rs"]
 mod prompt_tests;
-#[path = "reading_width_tests.rs"]
+#[path = "own_tests/reading_width.rs"]
 mod reading_width_tests;
 #[path = "recorder_tests.rs"]
 mod recorder_tests;

@@ -190,7 +190,7 @@ impl Intent {
             Self::Pane(_, pane) => match pane {
                 PaneAction::Split(way) => ("pane.split", json!({"direction":way.arg()})),
                 PaneAction::Zoom => ("pane.zoom", Value::Null),
-                PaneAction::ToggleFullWidth => ("pane.full_width", Value::Null),
+                PaneAction::ToggleFullWidth => (super::actions::FULL_WIDTH, Value::Null),
                 PaneAction::Reconnect => ("pane.reconnect", Value::Null),
                 PaneAction::Download => (super::actions::DOWNLOAD, Value::Null),
                 PaneAction::Ports => (super::ports::ACTION, Value::Null),
@@ -1443,20 +1443,12 @@ impl Workspace {
                     .filter(|way| *way != SplitWay::BestFit)
                     .map(|way| (way.label(), 1, PaneAction::Split(way))),
             );
-            rows.push((
-                if zoomed { "Restore pane" } else { "Zoom pane" },
-                1,
-                PaneAction::Zoom,
-            ));
-            if self.settings.terminal.max_columns().is_some() {
-                let key = (self.hosts[target.host].id, target.block.clone());
-                rows.push((
-                    self.full_width_label(Some(&key)),
-                    1,
-                    PaneAction::ToggleFullWidth,
-                ));
-            }
             rows.extend([
+                (
+                    if zoomed { "Restore pane" } else { "Zoom pane" },
+                    1,
+                    PaneAction::Zoom,
+                ),
                 ("Rename pane…", 2, PaneAction::Rename),
                 ("Copy pane ID", 2, PaneAction::CopyId),
                 ("Download file…", 2, PaneAction::Download),
@@ -1467,6 +1459,7 @@ impl Workspace {
                 ("Reconnect terminal", 3, PaneAction::Reconnect),
                 ("Close pane…", 4, PaneAction::Close),
             ]);
+            self.add_full_width_row(&mut rows, &target);
             for (label, section, action) in rows {
                 let detail = if matches!(action, PaneAction::ProgramResume) {
                     if !panel.resume_row {

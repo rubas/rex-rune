@@ -35,6 +35,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod bright_bold;
 #[cfg(test)]
 mod image_cache_tests;
 #[cfg(test)]
@@ -1186,13 +1187,6 @@ impl Term {
         })
     }
 
-    /// The columns and rows that fit the pane, of `most` columns at most.
-    pub fn fitting_grid(&self, cell: (f32, f32), most: Option<u16>) -> (u16, u16) {
-        let cols = (self.rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
-        let rows = (self.rect[3] / cell.1).floor().clamp(1., 65535.) as u16;
-        (cols.min(most.unwrap_or(cols)), rows)
-    }
-
     /// A non-owner never resizes; an owner sends its grid size whenever it changes.
     /// Pre-stream resizes only run while `visible_focused` holds (the pane is visible in the
     /// focused window) and never for a stream permanently closed on the server.
@@ -1202,7 +1196,9 @@ impl Term {
         if self.rect[2] <= 0. || self.rect[3] <= 0. {
             return;
         }
-        let (cols, rows) = self.fitting_grid(cell, self.max_columns);
+        let cols = (self.rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
+        let cols = cols.min(self.max_columns.unwrap_or(cols));
+        let rows = (self.rect[3] / cell.1).floor().clamp(1., 65535.) as u16;
         self.initial_size.layout(
             (cols, rows),
             self.frame.as_ref().map(|frame| (frame.cols, frame.rows)),
@@ -1248,12 +1244,14 @@ impl Term {
         options: LinkOptions,
     ) -> Option<(usize, Link)> {
         let index = self.index(x, y, cell);
-        let frame = self.frame.as_ref()?;
         // The margins beside the grid belong to no link.
-        if x < 0. || x >= f32::from(frame.cols) * cell.0 {
+        if x < 0. || x >= f32::from(self.frame.as_ref()?.cols) * cell.0 {
             return None;
         }
-        frame.link_at_with(index, options).map(|l| (index, l))
+        self.frame
+            .as_ref()?
+            .link_at_with(index, options)
+            .map(|l| (index, l))
     }
 
     /// The server's cell (column, row) under a point in the grid's own coordinates, clamped
@@ -1539,24 +1537,6 @@ impl RunStyle {
             overline: s.overline,
             strike: s.strikethrough,
         }
-    }
-
-    /// Resolve a cell's text style against `m`, including any contrast-safe `bright_bold` lift.
-    /// Shared by both selection fill and glyph passes so both see the same bold foreground.
-    pub(super) fn resolved(cell: &Cell, default_bg: u32, body: u32, m: &Metrics) -> Self {
-        let mut style = Self::of(cell, default_bg, body);
-        style.bold &= m.bold;
-        style.italic &= m.italic;
-        if m.bright_bold && style.bold && !style.faint {
-            let ground = ground_of(cell, default_bg, body);
-            let lifted = rex_rune::color::blend(style.fg, rex_rune::color::on(ground), 0.45);
-            if rex_rune::color::contrast(lifted, ground)
-                > rex_rune::color::contrast(style.fg, ground)
-            {
-                style.fg = lifted;
-            }
-        }
-        style
     }
 }
 
@@ -1960,7 +1940,12 @@ fn row_pass(
             // colour, shorter runs when the fill is each cell's own.
             let b = b.min(cells.len().saturating_sub(1));
             let fill_at = |col: usize| {
-                let style = RunStyle::resolved(&cells[col], frame_bg, body, m);
+                let style = RunStyle::of(&cells[col], frame_bg, body).brightened(
+                    &cells[col],
+                    frame_bg,
+                    body,
+                    m,
+                );
                 selected_colors(colors, style.fg, ground_of(&cells[col], frame_bg, body)).0
             };
             let radius = if colors.selection.rounded {
@@ -2000,7 +1985,10 @@ fn row_pass(
     // search match, where the selection is not over it, takes the text colour of its mark: the
     // mark is too light for the terminal's own.
     let style_at = |col: usize| {
-        let mut style = RunStyle::resolved(&cells[col], frame_bg, body, m);
+        let mut style = RunStyle::of(&cells[col], frame_bg, body);
+        style.bold &= m.bold;
+        style.italic &= m.italic;
+        let mut style = style.brightened(&cells[col], frame_bg, body, m);
         if sel.is_some_and(|(a, b)| (a..=b).contains(&col)) {
             let ground = ground_of(&cells[col], frame_bg, body);
             style.fg = selected_colors(colors, style.fg, ground).1;
@@ -4435,81 +4423,5 @@ mod tests {
         rt.frame(0.);
         assert_eq!(rt.state.term.frame.as_ref().unwrap().cursor_at, None);
         assert_eq!(rt.ime_area, Some([0., 4. * ch, cw, ch]));
-    }
-
-    #[test]
-    fn bright_bold_lifts_contrast_without_reducing_it_and_matches_selection() {
-        let m_on = metrics_for(
-            12.,
-            &Typography {
-                bright_bold: true,
-                ..Typography::default()
-            },
-        );
-        let m_off = metrics_for(12., &Typography::default());
-
-        let make_cell = |fg: u32, bg: u32, bold: bool| Cell {
-            text: "A".into(),
-            fg,
-            bg,
-            explicit_bg: bg != 0x2d3539 && bg != 0xfdf6e3,
-            underline_color: None,
-            style: ghostty_vt::style::Style {
-                bold,
-                ..Default::default()
-            },
-            spacer_tail: false,
-            link: None,
-        };
-
-        let dark_bg = 0x2d3539;
-        let dark_fg = 0xd8d4c6;
-        let bold_dark = make_cell(dark_fg, dark_bg, true);
-        let lifted = RunStyle::resolved(&bold_dark, dark_bg, dark_bg, &m_on).fg;
-        assert_eq!(
-            RunStyle::resolved(&bold_dark, dark_bg, dark_bg, &m_off).fg,
-            dark_fg
-        );
-        assert!(
-            rex_rune::color::contrast(lifted, dark_bg)
-                > rex_rune::color::contrast(dark_fg, dark_bg)
-        );
-
-        // Regression: explicit black bold text on dark grey #555555 must not blend toward white
-        // and disappear into the background.
-        let black_on_grey = make_cell(0x000000, 0x555555, true);
-        assert_eq!(
-            RunStyle::resolved(&black_on_grey, dark_bg, dark_bg, &m_on).fg,
-            0x000000
-        );
-
-        // Light theme: bold text darkens toward higher contrast.
-        let light_bg = 0xfdf6e3;
-        let light_fg = 0x586e75;
-        let bold_light = make_cell(light_fg, light_bg, true);
-        let lifted_light = RunStyle::resolved(&bold_light, light_bg, light_bg, &m_on).fg;
-        assert!(
-            rex_rune::color::contrast(lifted_light, light_bg)
-                > rex_rune::color::contrast(light_fg, light_bg)
-        );
-
-        // Regression: with CellForeground selection background and Theme selection foreground,
-        // selection fill and glyph pass both use the resolved bold foreground so text stays visible.
-        let sel_colors = TermColors {
-            selection_fg: Some(lifted),
-            selection: SelectionLook {
-                foreground: rex_rune::settings::terminal::SelectionColor::Theme,
-                background: rex_rune::settings::terminal::SelectionColor::CellForeground,
-                rounded: false,
-            },
-            ..TermColors::default()
-        };
-        let resolved = RunStyle::resolved(&bold_dark, dark_bg, dark_bg, &m_on);
-        let (sel_bg, sel_fg) = selected_colors(&sel_colors, resolved.fg, dark_bg);
-        assert_eq!(sel_bg, lifted);
-        assert_ne!(
-            sel_bg, sel_fg,
-            "selected bold text must stay distinct from its fill"
-        );
     }
 }

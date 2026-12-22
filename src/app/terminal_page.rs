@@ -531,30 +531,6 @@ fn padding_row(key: &str, label: &str, value: f32, vertical: bool) -> El {
         .child(stepper(key, format!("{value} pt"), step(-1.), step(1.)).label(label.to_owned()))
 }
 
-fn max_width_row(s: &Workspace) -> El {
-    let value = match s.settings.terminal.max_columns() {
-        Some(cols) => format!("{cols} cols"),
-        None => "Off".to_owned(),
-    };
-    setting(
-        "Max width",
-        "Limit columns in wide panes and centre the terminal.",
-        stepper(
-            "max-columns",
-            value,
-            |s, tx| {
-                s.step_max_columns(-1);
-                tx.instant();
-            },
-            |s, tx| {
-                s.step_max_columns(1);
-                tx.instant();
-            },
-        )
-        .label("Max width"),
-    )
-}
-
 fn padding_card(s: &Workspace) -> El {
     let (x, y) = s.settings.padding();
     let horizontal = padding_row("pane-padding", "Horizontal padding", x, false);
@@ -623,13 +599,7 @@ pub fn terminal(s: &Workspace) -> El {
             ],
         ),
         cursor(s, &inks),
-        section(
-            "Reading width",
-            [
-                card([max_width_row(s)]),
-                footnote("One pane can use its full width: switch it in its menu or in Commands."),
-            ],
-        ),
+        super::reading_width::settings(s),
         keyboard(s),
         scrolling(s),
         selection(s, &inks),

@@ -282,20 +282,7 @@ impl Workspace {
         {
             self.send(host, HostCommand::OverlayWindow(None));
         }
-        // A pane that stayed laid out behind the overlay reports no new layout, so it takes
-        // its own size back here.
-        let shown: Vec<_> = self
-            .terminals
-            .iter_mut()
-            .filter(|(_, term)| term.pane_rect[2] > 0. && term.rect != term.pane_rect)
-            .map(|(key, term)| {
-                term.rect = term.pane_rect;
-                key.clone()
-            })
-            .collect();
-        for key in shown {
-            self.refresh_terminal(&key);
-        }
+        self.restore_pane_rects();
         if overlay.claimed
             && let Some(target) = overlay.front_target()
             && let Some(host) = self.host_index(target.host)
