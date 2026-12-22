@@ -6,6 +6,7 @@
 //! no such question, such as a permission dialog, keeps the Answer Stack and its live terminal.
 mod flow;
 mod picture;
+mod review;
 mod view;
 
 use super::{
@@ -16,10 +17,13 @@ use super::{
     workspace::{HostId, Workspace},
 };
 use flow::{Flow, Place, Send, World};
-use rex_rune::connection::{
-    HostCommand,
-    activity::{ProgramState, statuses},
-    questions::{Answer, Picture, Refused, Request, Sent, question},
+use rex_rune::{
+    connection::{
+        HostCommand,
+        activity::{ProgramState, statuses},
+        questions::{Answer, Picture, Refused, Request, Sent, question},
+    },
+    settings::ReviewComment,
 };
 use rune::{Key, KeyEvent, Mods, Pixels, Tx};
 use std::{collections::HashMap, time::Instant};
@@ -39,14 +43,22 @@ enum Shot {
     Missing,
 }
 
+impl From<Option<Pixels>> for Shot {
+    fn from(read: Option<Pixels>) -> Self {
+        read.map_or(Self::Missing, Self::Ready)
+    }
+}
+
 #[derive(Default)]
 pub struct QuestionCard {
     flow: Flow,
-    replies: Vec<(u64, flume::Receiver<Sent>)>,
+    /// The answers on their way, each with the comments of its review.
+    replies: Vec<(u64, Vec<ReviewComment>, flume::Receiver<Sent>)>,
     pictures: HashMap<PictureKey, Shot>,
     /// Bring the row of the question on the card into view.
     reveal: bool,
     seat: Option<view::Seat>,
+    reviews: review::Reviews,
 }
 
 impl QuestionCard {
@@ -202,6 +214,7 @@ impl Workspace {
 
     fn question_closed(&mut self, tx: &mut Tx) {
         self.question_card.seat = None;
+        self.question_card.reviews.open = false;
         if tx.focused() == Some(FIELD) {
             tx.blur();
         }
@@ -229,8 +242,13 @@ impl Workspace {
 
     fn question_shown(&mut self, tx: &mut Tx) {
         self.question_card.reveal = true;
-        tx.focus(FIELD, false);
         self.read_pictures();
+        self.read_review();
+        // A question asked again keeps its review open, and another one starts with its card.
+        self.question_card.reviews.open &= self.review().is_some();
+        if !self.reviewing() {
+            tx.focus(FIELD, false);
+        }
     }
 
     fn open_terminal_of_question(&mut self, tx: &mut Tx) {
@@ -269,10 +287,14 @@ impl Workspace {
     }
 
     fn send_answer(&mut self, send: Option<Send>) {
-        let Some(send) = send else { return };
+        let Some(mut send) = send else { return };
+        let (behind, comments) = self.comments_to_send(&send.asked);
+        send.text += &behind;
         // Before anything can fail, so an answer that goes nowhere still ends.
         let (reply, receiver) = flume::bounded(1);
-        self.question_card.replies.push((send.id, receiver));
+        self.question_card
+            .replies
+            .push((send.id, comments, receiver));
         let Some(host) = self.host_index(send.asked.place.host) else {
             return;
         };
@@ -291,9 +313,6 @@ impl Workspace {
             return;
         };
         let flow::Asked { place, question } = card.asked.clone();
-        let Some(host) = self.host_index(place.host) else {
-            return;
-        };
         // A program that asks again and again keeps one set of them.
         let shows = |path: &str| {
             let mut paths = question.choices.iter().filter_map(|c| c.picture.as_deref());
@@ -311,38 +330,53 @@ impl Workspace {
             if self.question_card.pictures.contains_key(&key) {
                 continue;
             }
-            let (reply, receiver) = flume::bounded(1);
-            let request = Request::Picture(Picture {
-                session: place.session.clone(),
-                block: place.block.clone(),
-                path: key.3.clone(),
-                reply,
-            });
             self.question_card
                 .pictures
                 .insert(key.clone(), Shot::Loading);
-            self.send(host, HostCommand::Question(Box::new(request)));
-            let handle = self.handle.clone();
-            // Reading waits on the host and decoding on the picture: neither holds up a frame.
-            let decode = std::thread::Builder::new()
-                .name("question-picture".into())
-                .spawn({
-                    let key = key.clone();
-                    move || {
-                        let bytes = receiver.recv().ok().and_then(Result::ok);
-                        let shot = bytes.and_then(|bytes| picture::decode(&bytes));
-                        handle.update(move |s: &mut Workspace, _| {
-                            // Nothing else holds a picture: a card closed meanwhile dropped it.
-                            if let Some(slot) = s.question_card.pictures.get_mut(&key) {
-                                *slot = shot.map_or(Shot::Missing, Shot::Ready);
-                            }
-                        });
+            self.read_file(
+                &place,
+                key.3.clone(),
+                |bytes| picture::decode(&bytes, picture::CARD),
+                move |s, shot| {
+                    // Nothing else holds a picture: a card closed meanwhile dropped it.
+                    if let Some(slot) = s.question_card.pictures.get_mut(&key) {
+                        *slot = shot.flatten().into();
                     }
-                });
-            if decode.is_err() {
-                self.question_card.pictures.insert(key, Shot::Missing);
-            }
+                },
+            );
         }
+    }
+
+    /// Reads a file that a question names on its host, and hands `then` what `decode` makes of
+    /// it, or none when it can't be read. Reading waits on the host and decoding on the file:
+    /// neither holds up a frame.
+    fn read_file<T: std::marker::Send + 'static>(
+        &mut self,
+        place: &Place,
+        path: String,
+        decode: impl FnOnce(Vec<u8>) -> T + std::marker::Send + 'static,
+        then: impl FnOnce(&mut Self, Option<T>) + std::marker::Send + 'static,
+    ) {
+        let Some(host) = self.host_index(place.host) else {
+            return then(self, None);
+        };
+        let (reply, receiver) = flume::bounded(1);
+        let request = Request::Picture(Picture {
+            session: place.session.clone(),
+            block: place.block.clone(),
+            path,
+            reply,
+        });
+        self.send(host, HostCommand::Question(Box::new(request)));
+        let handle = self.handle.clone();
+        // A thread that can't start leaves the file loading, which shows no more than its place.
+        let _ = std::thread::Builder::new()
+            .name("question-file".into())
+            .spawn(move || {
+                let bytes = receiver.recv().ok().and_then(Result::ok);
+                let made = bytes.map(decode);
+                handle.update(move |s: &mut Self, _| then(s, made));
+            });
     }
 
     fn shot(&self, place: &Place, stamp: &Option<String>, path: &str) -> Option<&Shot> {
@@ -358,27 +392,34 @@ impl Workspace {
     /// Follows the questions and the answers on their way: on a host's wake, and each frame
     /// that may be due.
     pub(super) fn sync_question(&mut self, tx: &mut Tx) -> bool {
+        let now = Instant::now();
+        self.keep_comments(now, tx);
         if self.question_card.replies.is_empty() && !self.question_card.is_open() {
             self.question_card.pictures.clear();
+            self.question_card.reviews.rest();
             return false;
         }
-        let now = Instant::now();
         let world = self.questions(now);
         let before = (self.shown_question(), self.question_card.flow.status());
         let mut landed = Vec::new();
-        self.question_card.replies.retain(|(id, receiver)| {
-            let sent = match receiver.try_recv() {
-                Ok(sent) => sent,
-                Err(flume::TryRecvError::Empty) => return true,
-                // The worker ended with it under way.
-                Err(flume::TryRecvError::Disconnected) => Sent::Unknown,
-            };
-            landed.push((*id, sent));
-            false
-        });
-        for (id, sent) in landed {
+        self.question_card
+            .replies
+            .retain_mut(|(id, comments, receiver)| {
+                let sent = match receiver.try_recv() {
+                    Ok(sent) => sent,
+                    Err(flume::TryRecvError::Empty) => return true,
+                    // The worker ended with it under way.
+                    Err(flume::TryRecvError::Disconnected) => Sent::Unknown,
+                };
+                landed.push((*id, std::mem::take(comments), sent));
+                false
+            });
+        for (id, comments, sent) in landed {
             if !matches!(sent, Sent::No(_)) {
                 self.typed_into_terminal();
+            }
+            if sent == Sent::Yes {
+                self.comments_sent(&comments);
             }
             if let Some((send, sent)) = self.question_card.flow.landed(id, sent, &world, now) {
                 self.warn(unsent(&send, &sent));
@@ -409,6 +450,9 @@ impl Workspace {
             for row in view::row_keys(self) {
                 tx.scroll_into_view(row);
             }
+        }
+        if self.panel.is_none() && self.reviewing() {
+            return self.poll_review(tx) || changed;
         }
         // A dialog over the card has the keyboard until it closes.
         if self.panel.is_none() && tx.focused() != Some(FIELD) {
@@ -446,7 +490,15 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.key_repeat() && matches!(ev.key, Key::Enter | Key::Escape) {
         return true;
     }
+    if s.reviewing() {
+        return review::key(s, ev, tx);
+    }
     match &ev.key {
+        Key::Command('r') if primary && s.review().is_some() => {
+            super::input::consume_key(s, ev, tx);
+            s.open_review(tx);
+            return true;
+        }
         Key::Escape if bare => {
             super::input::consume_key(s, ev, tx);
             s.close_question(tx);

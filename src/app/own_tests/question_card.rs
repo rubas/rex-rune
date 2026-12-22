@@ -1,5 +1,8 @@
 //! The question card in the window: which keys it takes, what leaves for the asking pane, and
 //! where it stands. The order of events is `question_card/flow_tests.rs`.
+#[path = "question_review.rs"]
+mod question_review;
+
 use super::activity_list_tests::fixture;
 use super::pane_verb_tests::rect;
 use super::*;
@@ -59,6 +62,13 @@ fn wake(rt: &mut Runtime<Workspace>, change: impl FnOnce(&mut Workspace)) {
 
 /// Two hosts. On the second the tab "build" of the session "other" asks which way to go.
 fn asking(size: (f32, f32)) -> (Runtime<Workspace>, Vec<flume::Receiver<HostCommand>>) {
+    let (ws, hosts) = asker();
+    let mut rt = polled_runtime_at(ws, size);
+    wake(&mut rt, |_| {});
+    (rt, hosts)
+}
+
+fn asker() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     let (mut ws, hosts) = fixture();
     for host in &mut ws.hosts {
         host.model.activity.clear();
@@ -71,9 +81,7 @@ fn asking(size: (f32, f32)) -> (Runtime<Workspace>, Vec<flume::Receiver<HostComm
         ws.sidebar.toggle();
     }
     asks(&mut ws, 1, "build", "Which way?", &["Left", "Right"]);
-    let mut rt = polled_runtime_at(ws, size);
-    wake(&mut rt, |_| {});
-    (rt, hosts)
+    (ws, hosts)
 }
 
 fn open(rt: &mut Runtime<Workspace>) {

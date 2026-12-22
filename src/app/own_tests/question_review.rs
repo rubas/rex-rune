@@ -1,0 +1,440 @@
+//! The review of a question in the window: its keys, its comments, and what stays when its file
+//! or a picture is missing. The order of events is `question_card/review/comments_tests.rs`.
+use super::*;
+use rex_rune::connection::questions::Refused;
+use std::{collections::HashMap, time::Instant};
+
+const FILE: &str = "/srv/review/review.json";
+
+fn review() -> Vec<u8> {
+    let file = serde_json::json!({
+        "title": "Two changes",
+        "changes": [
+            {
+                "title": "Pay with one tap",
+                "link": "https://example.com/pull/72",
+                "before": {"picture": "before.png", "text": "Three steps."},
+                "after": {"picture": "after.png", "text": "One step."},
+                "proof": ["12 tests pass."],
+                "risk": ["Nobody has paid with it yet."],
+            },
+            {"title": "The total shows tax", "after": {"picture": "total.png", "text": "With tax."}},
+        ],
+        "question": "Which way?",
+        "choices": [{"label": "Left", "text": "Goes left.", "pick": true}, {"label": "Right"}],
+    });
+    file.to_string().into_bytes()
+}
+
+fn picture(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let image = image::RgbImage::from_pixel(width, height, image::Rgb([200, 40, 40]));
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+/// The pane "build" asks with a review behind its question, and its host has these files.
+struct Asker {
+    rt: Runtime<Workspace>,
+    hosts: Vec<flume::Receiver<HostCommand>>,
+    files: HashMap<String, Vec<u8>>,
+    answers: Vec<Answer>,
+}
+
+impl Asker {
+    fn new(size: (f32, f32), saved: Vec<rex_rune::settings::ReviewComment>) -> Self {
+        let app = rune::App::new(AppSpec {
+            fonts: rune_theme_opencode::FONTS,
+            families: crate::app::fonts::TEST_FAMILIES,
+            on_key: Some(crate::app::input::on_window_key),
+            poll: Some(crate::app::poll),
+            ..AppSpec::new("Rex", size, placeholder, view)
+        });
+        let (mut ws, hosts) = asker();
+        names_review(&mut ws);
+        ws.settings.review_comments = saved;
+        ws.handle = app.handle();
+        let mut rt = app
+            .init(move || ws)
+            .headless_runtime(size, Env::new(true, 1.));
+        wake(&mut rt, |_| {});
+        let files = [
+            (FILE, review()),
+            ("/srv/review/before.png", picture(300, 200)),
+            ("/srv/review/after.png", picture(300, 200)),
+            ("/srv/review/total.png", picture(300, 200)),
+        ];
+        Self {
+            rt,
+            hosts,
+            files: files.map(|(path, bytes)| (path.into(), bytes)).into(),
+            answers: Vec::new(),
+        }
+    }
+
+    /// Runs the window, with the host sending its files, until this holds.
+    fn until(&mut self, what: &str, holds: impl Fn(&Runtime<Workspace>) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !holds(&self.rt) {
+            assert!(Instant::now() < end, "never came: {what}");
+            self.serve();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        settle(&mut self.rt);
+        self.serve();
+    }
+
+    fn serve(&mut self) {
+        for command in self.hosts[1].try_iter() {
+            let HostCommand::Question(request) = command else {
+                continue;
+            };
+            match *request {
+                Request::Answer(answer) => self.answers.push(answer),
+                Request::Picture(file) => {
+                    let bytes = self.files.get(&file.path).cloned();
+                    let _ = file.reply.send(bytes.ok_or(anyhow::anyhow!("not found")));
+                }
+            }
+        }
+        self.rt.frame(1. / 60.);
+    }
+
+    /// Opens the card and then its review, past the moment in which it takes no answer.
+    fn open(&mut self) {
+        open(&mut self.rt);
+        assert!(has(&self.rt, CARD));
+        self.ctrl_r();
+        self.until("the review", |rt| has(rt, "review"));
+        self.until("its picture", |rt| has(rt, "review-picture"));
+        assert!(!has(&self.rt, CARD), "the review takes the card's place");
+    }
+
+    fn ctrl_r(&mut self) {
+        self.rt.key(KeyEvent {
+            key: Key::Command('r'),
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+        });
+        self.serve();
+    }
+
+    fn key(&mut self, key: &str) {
+        let key = match key {
+            "enter" => Key::Enter,
+            "escape" => Key::Escape,
+            "right" => Key::Right,
+            "left" => Key::Left,
+            text => Key::Text(text.into()),
+        };
+        press(&mut self.rt, key);
+        self.serve();
+    }
+
+    /// Writes a comment on the change that shows, and leaves the field.
+    fn comment(&mut self, text: &str) {
+        self.key("c");
+        write(&mut self.rt, text);
+        self.key("escape");
+    }
+
+    fn says(&self, key: &str) -> Option<String> {
+        let shown = self.rt.elements().into_iter();
+        let mut shown = shown.filter(|e| !e.exiting && e.key.as_deref() == Some(key));
+        shown.next()?.text
+    }
+
+    fn saved(&self) -> Vec<&str> {
+        let comments = self.rt.state.settings.review_comments.iter();
+        comments.map(|c| c.text.as_str()).collect()
+    }
+
+    /// The answers since the last look.
+    fn sent(&mut self) -> Vec<Answer> {
+        self.serve();
+        std::mem::take(&mut self.answers)
+    }
+}
+
+fn names_review(ws: &mut Workspace) {
+    let record = StatusRecord {
+        msg: Some(FILE.into()),
+        ..record(ProgramState::Idle)
+    };
+    let records = ws.hosts[1].model.activity.get_mut("build").unwrap();
+    records.insert("mark/review".into(), record);
+}
+
+const BOTH: &str = "2. Right\n\nMy comments on the review:\n\
+    - #72 Pay with one tap: 1 smaller c\n\
+    - The total shows tax: Fine";
+
+#[test]
+fn one_answer_takes_every_comment_along_once() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    asker.open();
+    asker.comment("1 smaller c");
+    assert_eq!(asker.sent().len(), 0, "a digit in a comment picks nothing");
+    asker.key("right");
+    asker.comment("Fine");
+    assert!(has(&asker.rt, "review"), "Escape only left the comment");
+    asker.key("2");
+    asker.key("1");
+    let sent = asker.sent();
+    assert_eq!(sent.len(), 1, "an answer goes out once");
+    assert_eq!((&*sent[0].block, &*sent[0].text), ("build", BOTH));
+    // Nothing was typed there, so all of it goes out with the next answer.
+    sent[0].reply.send(Sent::No(Refused::Disconnected)).unwrap();
+    settle(&mut asker.rt);
+    assert_eq!(asker.saved(), ["1 smaller c", "Fine"]);
+    asker.key("2");
+    let sent = asker.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].text, BOTH);
+    sent[0].reply.send(Sent::Yes).unwrap();
+    settle(&mut asker.rt);
+    assert!(asker.saved().is_empty());
+    assert!(!has(&asker.rt, "review"), "it was the last question");
+}
+
+#[test]
+fn an_answer_that_may_have_arrived_is_not_sent_again_and_keeps_its_comments() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    asker.open();
+    asker.comment("Fine");
+    asker.key("1");
+    asker.sent()[0].reply.send(Sent::Unknown).unwrap();
+    settle(&mut asker.rt);
+    asker.key("1");
+    assert_eq!(asker.sent().len(), 0);
+    assert_eq!(asker.saved(), ["Fine"]);
+}
+
+#[test]
+fn what_he_writes_while_the_answer_is_on_its_way_stays() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    asker.open();
+    asker.comment("Fine");
+    asker.key("1");
+    let sent = asker.sent();
+    asker.comment(" but late");
+    sent[0].reply.send(Sent::Yes).unwrap();
+    settle(&mut asker.rt);
+    assert_eq!(asker.saved(), ["Fine but late"]);
+}
+
+/// The program asks anew before the first answer is known to have arrived.
+#[test]
+fn a_comment_on_its_way_does_not_go_out_with_the_next_answer_too() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    asker.open();
+    asker.comment("Fine");
+    asker.key("1");
+    let first = asker.sent();
+    wake(&mut asker.rt, |s| {
+        asks(s, 1, "build", "Which way now?", &["Left", "Right"]);
+        names_review(s);
+    });
+    asker.key("escape");
+    asker.key("escape");
+    asker.open();
+    asker.key("right");
+    asker.comment("This too");
+    asker.key("2");
+    let second = asker.sent();
+    let too = "2. Right\n\nMy comments on the review:\n- The total shows tax: This too";
+    assert_eq!(second[0].text, too);
+    first[0].reply.send(Sent::Yes).unwrap();
+    settle(&mut asker.rt);
+    assert_eq!(asker.saved(), ["This too"]);
+}
+
+#[test]
+fn space_flips_the_picture_enter_enlarges_it_and_all_three_type_in_a_comment() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    asker.open();
+    let caption = |asker: &Asker| asker.says("review-caption").unwrap();
+    assert_eq!(caption(&asker), "One step.", "it starts with what is new");
+    asker.key(" ");
+    assert_eq!(caption(&asker), "Three steps.");
+    asker.key("right");
+    assert_eq!(caption(&asker), "With tax.");
+    asker.key(" ");
+    assert_eq!(caption(&asker), "With tax.", "it has no before");
+    asker.key("right");
+    assert_eq!(caption(&asker), "With tax.", "the last change");
+    asker.key("left");
+    assert_eq!(caption(&asker), "One step.");
+    asker.key("enter");
+    assert!(has(&asker.rt, "review-full"));
+    asker.key(" ");
+    assert_eq!(caption(&asker), "Three steps.");
+    asker.key("1");
+    assert_eq!(asker.sent().len(), 0, "the choices are out of sight");
+    asker.key("escape");
+    assert!(has(&asker.rt, "review") && !has(&asker.rt, "review-full"));
+    asker.key("c");
+    write(&mut asker.rt, "a 1 c");
+    asker.key("left");
+    write(&mut asker.rt, "2");
+    assert_eq!(caption(&asker), "Three steps.");
+    asker.key("enter");
+    assert_eq!(asker.saved(), ["a 1 2c"]);
+    assert!(
+        !has(&asker.rt, "review-full"),
+        "Enter only left the comment"
+    );
+    asker.key("escape");
+    assert!(has(&asker.rt, CARD) && !has(&asker.rt, "review"));
+    let note = asker.says("question-status").unwrap();
+    assert_eq!(note, "We'll send your comments with your answer.");
+    assert_eq!(asker.sent().len(), 0);
+}
+
+/// The reply field leaves the window with the card, and what had the keyboard next was a
+/// button of the sidebar.
+#[test]
+fn no_key_reaches_what_is_behind_the_review() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    asker.open();
+    let focused = asker.rt.elements().into_iter().find(|e| e.focused);
+    assert_eq!(focused.and_then(|e| e.key), None);
+    for key in ["enter", "enter", "x", "9"] {
+        asker.key(key);
+    }
+    assert!(asker.rt.state.panel.is_none());
+    assert_eq!(asker.sent().len(), 0);
+    assert!(has(&asker.rt, "review"));
+}
+
+#[test]
+fn a_missing_or_broken_file_leaves_a_card_that_says_so_and_answers() {
+    for broken in [None, Some(review()[..100].to_vec())] {
+        let mut asker = Asker::new((1280., 800.), Vec::new());
+        match &broken {
+            Some(bytes) => asker.files.insert(FILE.into(), bytes.clone()),
+            None => asker.files.remove(FILE),
+        };
+        open(&mut asker.rt);
+        asker.until("why", |rt| has(rt, "question-status"));
+        let why = asker.says("question-status").unwrap();
+        let said = match broken {
+            Some(_) => "review.json has a mistake in line 1. You can still answer.",
+            None => "We couldn't read review.json on test-1. You can still answer.",
+        };
+        assert_eq!(why, said);
+        asker.ctrl_r();
+        asker.until("why once more", |rt| has(rt, "question-status"));
+        assert!(has(&asker.rt, CARD) && !has(&asker.rt, "review"));
+        asker.files.insert(FILE.into(), review());
+        asker.ctrl_r();
+        asker.until("the repaired review", |rt| has(rt, "review"));
+        asker.key("escape");
+        asker.key("1");
+        assert_eq!(asker.sent()[0].text, "1. Left");
+    }
+}
+
+#[test]
+fn a_missing_picture_is_named_in_its_place_and_the_review_still_answers() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    asker.files.remove("/srv/review/after.png");
+    open(&mut asker.rt);
+    asker.ctrl_r();
+    asker.until("the note", |rt| has(rt, "review-no-picture"));
+    let note = asker.says("review-no-picture").unwrap();
+    assert_eq!(note, "We couldn't load the picture after.png.");
+    asker.key("enter");
+    assert!(
+        !has(&asker.rt, "review-full"),
+        "there is nothing to enlarge"
+    );
+    asker.key(" ");
+    assert!(has(&asker.rt, "review-picture"), "the other one is there");
+    asker.key("2");
+    assert_eq!(asker.sent()[0].text, "2. Right");
+}
+
+#[test]
+fn comments_survive_a_restart_and_go_with_their_question() {
+    let mut asker = Asker::new((1280., 800.), Vec::new());
+    asker.open();
+    asker.key("c");
+    write(&mut asker.rt, "Fine");
+    let later = |s| Instant::now() + Duration::from_secs(s);
+    let path = asker.rt.state.settings_path.clone();
+    let saved = || {
+        Settings::load(&path)
+            .map(|s| s.review_comments)
+            .unwrap_or_default()
+    };
+    assert!(saved().is_empty(), "not with each letter");
+    asker.rt.update(|s, tx| s.keep_comments(later(1), tx));
+    assert_eq!(saved().len(), 1, "although he still writes");
+
+    let mut asker = Asker::new((1280., 800.), saved());
+    asker.open();
+    let mark = StatusRecord {
+        msg: Some(FILE.into()),
+        ..record(ProgramState::Idle)
+    };
+    let pass = |asker: &mut Asker| {
+        for s in [0, 11] {
+            asker.rt.update(|ws, tx| ws.keep_comments(later(s), tx));
+        }
+    };
+    // Its host is away, still reads its panes, or a dialog hides the question.
+    wake(&mut asker.rt, |s| s.hosts[1].model.connected = false);
+    pass(&mut asker);
+    wake(&mut asker.rt, |s| {
+        s.hosts[1].model.connected = true;
+        s.hosts[1].model.activity_reading = true;
+        s.hosts[1].model.activity.clear();
+    });
+    pass(&mut asker);
+    wake(&mut asker.rt, |s| {
+        s.hosts[1].model.activity_reading = false;
+        let records = [("mark/review".into(), mark)].into();
+        s.hosts[1].model.activity.insert("build".into(), records);
+    });
+    pass(&mut asker);
+    assert_eq!(asker.saved(), ["Fine"]);
+    wake(&mut asker.rt, |s| s.hosts[1].model.activity.clear());
+    assert_eq!(asker.saved(), ["Fine"], "it may ask again in a moment");
+    pass(&mut asker);
+    assert!(asker.saved().is_empty());
+}
+
+#[test]
+fn every_window_shows_the_choices_beside_or_below_the_change() {
+    for size in [
+        (640., 480.),
+        (700., 1000.),
+        (960., 1080.),
+        (1280., 720.),
+        (1920., 1200.),
+    ] {
+        let mut asker = Asker::new(size, Vec::new());
+        asker.open();
+        let [x, y, w, h] = rect(&asker.rt, "review");
+        for n in 1..=2 {
+            let choice = rect(&asker.rt, &format!("review-choice:{n}"));
+            assert!(choice[0] >= x && choice[0] + choice[2] <= x + w, "{size:?}");
+            assert!(choice[1] >= y && choice[1] + choice[3] <= y + h, "{size:?}");
+        }
+        let (change, decision) = (
+            rect(&asker.rt, "review-column:0"),
+            rect(&asker.rt, "review-decision"),
+        );
+        let beside = change[0] + change[2] <= decision[0];
+        assert!(beside || change[1] + change[3] <= decision[1], "{size:?}");
+        let (facts, comment) = (
+            rect(&asker.rt, "review-facts"),
+            rect(&asker.rt, "review-comment-well"),
+        );
+        let beside = facts[0] + facts[2] <= comment[0];
+        assert!(beside || facts[1] + facts[3] <= comment[1], "{size:?}");
+    }
+}

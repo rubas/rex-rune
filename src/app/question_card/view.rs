@@ -24,6 +24,7 @@ use rune_kit::{TextArea, TextAreaMetrics};
 
 /// What is asked, with the choices: it scrolls in a low window, and the reply stays below it.
 pub(super) const ASKED: &str = "question-asked";
+pub(super) const COMMENTS_GO_ALONG: &str = "We'll send your comments with your answer.";
 const WIDTH: f32 = 600.;
 const PADDING: f32 = 20.;
 const RADIUS: f32 = 14.;
@@ -162,6 +163,9 @@ pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2], cx: &Cx<Workspace>
     let Some(card) = s.question_card.flow.card() else {
         return Vec::new();
     };
+    if s.reviewing() {
+        return super::review::view(s, viewport);
+    }
     let (spot, left) = (spot(s, card, cx), left(s));
     let top = toolbar_reveal::shown_height(s);
     let room = viewport[0]
@@ -318,11 +322,20 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
         .motion(STILL)
         .transition(no_presence())
         .child(asked)
-        .child(reply(card, &status).mx(PADDING).mt(14.));
+        .child(reply(s, card, &status).mx(PADDING).mt(14.));
     let host = s
         .host_index(place.host)
         .map_or("This server", |host| s.settings.hosts[host].label.as_str());
-    if let Some((words, tone)) = status.as_ref().map(|status| status_line(status, host)) {
+    let missing = s.review_missing();
+    let missing = missing.map(|why| {
+        let words = format!("{why} You can still answer.");
+        (words, warning_on_tint())
+    });
+    let said = s
+        .has_comments()
+        .then(|| (COMMENTS_GO_ALONG.to_owned(), muted_on_popover()));
+    let line = status.as_ref().map(|status| status_line(status, host));
+    if let Some((words, tone)) = line.or(missing).or(said) {
         frame = frame.child(
             text(words)
                 .key("question-status")
@@ -337,7 +350,7 @@ fn card_view(s: &Workspace, card: &Card, from: Option<String>, width: f32, heigh
     frame.pb(PADDING)
 }
 
-fn status_line(status: &Status, host: &str) -> (String, u32) {
+pub(super) fn status_line(status: &Status, host: &str) -> (String, u32) {
     match status {
         Status::Sending => ("Sending…".into(), muted_on_popover()),
         Status::Unsure => (
@@ -498,7 +511,7 @@ fn option(at: usize, choice: &Choice, shot: Option<(&Shot, [f32; 2])>, live: boo
     option.child(label)
 }
 
-fn reply(card: &Card, status: &Option<Status>) -> El {
+fn reply(s: &Workspace, card: &Card, status: &Option<Status>) -> El {
     let p = palette();
     // Always darker than the card, so the field reads as a well. A light theme's ground isn't.
     let well = if p.dark && p.ground != p.popover {
@@ -527,26 +540,40 @@ fn reply(card: &Card, status: &Option<Status>) -> El {
         .width(None)
         .build(&kit)
         .key(FIELD);
-    let caps = if command_key() { "⌘ ↵" } else { "Ctrl ↵" };
-    let open = row()
-        .key("question-terminal")
-        .role("button")
-        .label("Open terminal")
-        .h(36.)
-        .gap(8.)
-        .center_y()
-        .cursor(Cursor::Pointer)
-        .preserve_focus_on_press(true)
-        .tab_index(-1)
-        .hover_group_pointer()
-        .on_press(|s: &mut Workspace, tx: &mut Tx| s.open_terminal_of_question(tx))
-        .child(
-            text("Open terminal")
-                .font(medium(13.))
-                .color(rgb(keycap_ink()))
-                .group_color(rgb(ink())),
-        )
-        .child(keycap(caps, false));
+    let caps = if command_key() {
+        ["⌘ R", "⌘ ↵"]
+    } else {
+        ["Ctrl R", "Ctrl ↵"]
+    };
+    let action = |key: &str, label: &str, caps, act: fn(&mut Workspace, &mut Tx)| {
+        row()
+            .key(key.to_owned())
+            .role("button")
+            .label(label.to_owned())
+            .h(36.)
+            .gap(8.)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .preserve_focus_on_press(true)
+            .tab_index(-1)
+            .hover_group_pointer()
+            .on_press(act)
+            .child(
+                text(label.to_owned())
+                    .font(medium(13.))
+                    .color(rgb(keycap_ink()))
+                    .group_color(rgb(ink())),
+            )
+            .child(keycap(caps, false))
+    };
+    let review = s.review_action().map(|label| {
+        action("question-review", label, caps[0], |s, tx| {
+            s.open_review(tx);
+        })
+    });
+    let open = action("question-terminal", "Open terminal", caps[1], |s, tx| {
+        s.open_terminal_of_question(tx);
+    });
     row()
         .key("question-reply-row")
         .gap(16.)
@@ -562,5 +589,6 @@ fn reply(card: &Card, status: &Option<Status>) -> El {
                 .fill(rgb(well))
                 .child(field.w_full()),
         )
+        .children(review)
         .child(open)
 }
