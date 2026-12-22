@@ -266,7 +266,7 @@ pub struct Listed {
 pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
     // Resolve families before splitting the list. A child never promotes the parent. Its
     // error takes no alert row, also while its parent is missing: the parent's agent gets it.
-    if terminals.iter().any(|l| l.terminal.facts.opener.is_some()) {
+    if terminals.iter().any(|l| l.terminal.helper()) {
         for (i, root) in super::terminal_rows::roots(&terminals)
             .into_iter()
             .enumerate()

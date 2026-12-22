@@ -1060,29 +1060,27 @@ impl Workspace {
         if !self.by_state() || self.settings.pinned_tabs.is_empty() {
             return sections;
         }
+        let awake = |section: &Group| *section != Group::Activity(Section::Snoozed);
+        let rows: Vec<&Listed> = sections
+            .iter()
+            .filter(|(section, _)| awake(section))
+            .flat_map(|(_, rows)| rows)
+            .collect();
+        // A child that waits for the person is in another section than its family.
+        let roots = terminal_rows::family_roots(&rows, |l| (l.host, &l.terminal));
+        let mut order = vec![None; rows.len()];
+        for (l, &root) in rows.iter().zip(&roots) {
+            if let Some(index) = self.pin_index(l.host, &l.terminal.session, &l.terminal.window) {
+                order[root] = Some(order[root].map_or(index, |other| index.min(other)));
+            }
+        }
+        let mut order = roots.into_iter().map(|root| order[root]);
         let mut pinned = Vec::new();
-        for (section, rows) in &mut sections {
-            if *section == Group::Activity(Section::Snoozed) {
-                continue;
-            }
-            let mut order: Vec<_> = rows
-                .iter()
-                .map(|l| self.pin_index(l.host, &l.terminal.session, &l.terminal.window))
-                .collect();
-            if order.iter().all(Option::is_none) {
-                continue;
-            }
-            let roots = terminal_rows::roots(rows);
-            for (i, root) in roots.iter().copied().enumerate() {
-                if let Some(index) = order[i] {
-                    order[root] = Some(order[root].map_or(index, |other| index.min(other)));
-                }
-            }
-            for (listed, root) in std::mem::take(rows).into_iter().zip(roots) {
-                if let Some(index) = order[root] {
-                    pinned.push((index, listed))
-                } else {
-                    rows.push(listed)
+        for (_, rows) in sections.iter_mut().filter(|(section, _)| awake(section)) {
+            for listed in std::mem::take(rows) {
+                match order.next().flatten() {
+                    Some(index) => pinned.push((index, listed)),
+                    None => rows.push(listed),
                 }
             }
         }

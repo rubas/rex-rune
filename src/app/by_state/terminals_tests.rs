@@ -9,7 +9,7 @@ mod server_usage_tests;
 mod snooze_tests;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
-use crate::app::terminal_list::Row;
+use crate::app::terminal_list::{Group, Row};
 use crate::app::terminals::{BACKGROUND, RUNNING_HOLD, Section, State, Terminal};
 use rex_rune::connection::activity::{
     self, BlockEvent, BlockedKind, ProgramState, StatusRecord, TerminalProgress, time::Age,
@@ -1042,14 +1042,33 @@ fn children_stay_under_the_caller_also_with_an_error_and_a_question_takes_its_ow
     report(&mut ws, 1, child, fact("opener", "gone", 7));
     report(&mut ws, 1, child, status(ProgramState::Blocked, None));
     assert!(asks(&ws));
-    let tab = crate::app::tabs::TabTarget {
-        host: 1,
-        session: "s".into(),
-        window: window_id("s", 1),
-        name: String::new(),
-    };
+    let tab = ws.tab_target(1, "s", &window_id("s", 1)).unwrap();
     ws.set_tab_muted(&tab, true);
     assert!(!asks(&ws));
+    // A tab that it opened stays under it while it asks. Only the pinned child keeps its
+    // whole family in Pinned, also then.
+    let (mut ws, _, _) = by_state();
+    let place = |s: &Workspace, session: &str, i: usize| {
+        let window = window_id(session, i);
+        let group = s.sidebar_sections(Instant::now()).into_iter();
+        let mut group = group
+            .filter(|(_, rows)| (rows.iter()).any(|l| l.host == 1 && l.terminal.window == window));
+        group.next().unwrap().0
+    };
+    report(&mut ws, 1, "other-1-0", status(ProgramState::Working, None));
+    report(&mut ws, 1, child, fact("opener", "other-1-0", 7));
+    report(&mut ws, 1, "s-0-0", fact("opener", child, 7));
+    report(&mut ws, 1, "s-0-0", status(ProgramState::Error, None));
+    let running = Group::Activity(Section::Running);
+    assert!(place(&ws, "s", 0) == running);
+    report(&mut ws, 1, child, status(ProgramState::Blocked, None));
+    assert!(place(&ws, "other", 1) == running);
+    let asking = Group::Activity(Section::NeedsYou);
+    assert!(place(&ws, "s", 1) == asking && place(&ws, "s", 0) == asking);
+    ws.toggle_pin_in_rail(&tab);
+    for (session, i) in [("s", 0), ("s", 1), ("other", 1)] {
+        assert!(place(&ws, session, i) == Group::Pinned, "{session} {i}");
+    }
     // Regardless of which report arrives first, a failed child never displaces
     // the parent's question.
     for child_first in [true, false] {

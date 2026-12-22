@@ -323,16 +323,21 @@ impl Workspace {
     /// its agent opened speaks through its parent's row, unless it waits for the person.
     pub fn activity_tabs(&self) -> impl Iterator<Item = (usize, &str, &str, TabActivity)> {
         self.known_tabs()
-            .filter(|t| !self.tab_muted(t.host, t.id))
-            .map(|t| (tab_activity(&self.hosts[t.host].model, t.window), t))
-            .filter(|(activity, t)| {
+            .filter(|t| {
+                let model = &self.hosts[t.host].model;
                 !self.by_state()
-                    || activity.state == ProgramState::Blocked
-                    || tab_facts(&self.hosts[t.host].model, t.window)
-                        .opener
-                        .is_none()
+                    || tab_facts(model, t.window).opener.is_none()
+                    || tab_activity(model, t.window).state == ProgramState::Blocked
             })
-            .map(|(activity, t)| (t.host, t.session.session_id.as_str(), t.id, activity))
+            .filter(|t| !self.tab_muted(t.host, t.id))
+            .map(|t| {
+                (
+                    t.host,
+                    t.session.session_id.as_str(),
+                    t.id,
+                    tab_activity(&self.hosts[t.host].model, t.window),
+                )
+            })
     }
 
     pub fn activity_entries(&self, lower: &str) -> Vec<Entry> {
