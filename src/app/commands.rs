@@ -221,6 +221,8 @@ pub enum Run {
     HomeAction(String),
     /// Reload config or Copy config file path, on the server the row names.
     Config(super::rex_config::ConfigRow),
+    /// Open a pane of this kind, by its flavor.
+    OpenKind(String),
 }
 
 impl Run {
@@ -238,6 +240,7 @@ impl Run {
             }
             Run::HomeAction(name) => s.run_home_action(name, None, "palette"),
             Run::Config(row) => s.run_config_row(row, tx),
+            Run::OpenKind(flavor) => s.open_kind(&flavor),
         }
     }
 }
@@ -879,6 +882,7 @@ impl Workspace {
             .keywords("maximize unzoom")
             .section(2),
         );
+        rows.push(self.full_width_command(&target));
         // Floating layers: each row changes one thing on the pane's or tab's layer, and its hint
         // column says why when it can't. A minimized layer is listed by name here, so it can be
         // restored without its hidden pane's menu. Every verb is unbound by default; the pane
@@ -1727,6 +1731,7 @@ impl Workspace {
         let mut commands = self.session_commands();
         commands.extend(self.tab_commands_group());
         commands.extend(self.pane_commands());
+        commands.extend(self.open_commands());
         if self.awaiting_pane() {
             for command in &mut commands {
                 command.entry.enabled = false;

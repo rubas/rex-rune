@@ -422,6 +422,8 @@ pub struct Settings {
     pub ready_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub running_folded: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tools_folded: bool,
     /// Tabs highlighted from their rename form, until unhighlighted or closed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub highlighted_tabs: Vec<MutedTab>,
@@ -607,6 +609,7 @@ impl Default for Settings {
             needs_you_folded: false,
             ready_folded: false,
             running_folded: false,
+            tools_folded: false,
             highlighted_tabs: Vec::new(),
             snoozed_tabs: Vec::new(),
             pane_density: PaneDensity::default(),

@@ -156,9 +156,7 @@ impl Workspace {
                     .filter(|w| w.window_id.is_some())
                     .flat_map(|w| &w.layers)
                     .flat_map(|l| &l.blocks)
-                    .filter(|b| {
-                        b.creator_name.as_deref() == Some(rex_rune::connection::activity::TERMINAL)
-                    })
+                    .filter(|b| rex_rune::connection::blocks::draws_terminal(b))
                     .filter_map(|b| b.block_id.as_ref())
                 {
                     if !asked.contains(block) {

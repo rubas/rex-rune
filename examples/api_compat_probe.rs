@@ -291,14 +291,14 @@ async fn verify_wire_changes(endpoint: &str, revision: u32) -> Result<()> {
         let result = control
             .call(rexrs::api::audio::Status::new().on(&sid, &block))
             .await;
-        let expected = if revision < 40 {
-            "revision_too_low"
-        } else {
-            "conflict"
+        // From 1.1.0-preview.2 the server checks the creator before the revision.
+        let code = match &result {
+            Err(rexrs::Error::Api(error)) => error.code(),
+            _ => "no refusal",
         };
         ensure!(
-            matches!(result, Err(rexrs::Error::Api(ref error)) if error.code() == expected),
-            "API {revision}: expected audio.status to return {expected}"
+            code == "conflict" || revision < 40 && code == "revision_too_low",
+            "API {revision}: audio.status returned {code}"
         );
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -317,7 +317,8 @@ async fn verify_wire_changes(endpoint: &str, revision: u32) -> Result<()> {
         terminal::Part::new().key("enter"),
     ]);
     let wrote = control.call(input.on(&sid, &block)).await;
-    if revision >= 35 {
+    // From 1.1.0-preview.2 the server no longer refuses a block's newer methods to an older client.
+    if revision >= 35 || wrote.is_ok() {
         ensure!(
             wrote?.bytes_written > 0,
             "API {revision}: input wrote nothing"

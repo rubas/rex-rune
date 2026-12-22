@@ -158,6 +158,8 @@ pub struct Workspace {
     pub slot_drag: Option<super::slots::SlotDrag>,
     pub remote_dispatch: Option<HostId>,
     pub terminals: HashMap<(HostId, String), Term>,
+    /// Panes switched from Max width to their full width.
+    pub full_width_panes: HashSet<(HostId, String)>,
     /// Last non-precise ticked wheel event's `(time, points per tick)`, for recovering whole
     /// notches Rune reclassifies precise after a fractional tick run. Window-scoped because
     /// Rune's wheel precision lock is window-scoped.
@@ -371,6 +373,7 @@ pub struct Workspace {
     pub(super) project_history: rex_rune::settings::project_history::History,
     pub(super) background_projects: Vec<super::projects::Pending>,
     pub(super) usage_preview: super::server_usage::Preview,
+    pub question_card: super::question_card::QuestionCard,
     /// Only the Focus row under the pointer shows pin and snooze controls.
     pub hovered_rail_row: Option<String>,
     /// Inline filter text in the Focus Rail.
@@ -563,6 +566,7 @@ impl Workspace {
             hosts: Vec::new(),
             active,
             terminals: HashMap::new(),
+            full_width_panes: HashSet::new(),
             last_ticked_wheel: None,
             panel: None,
             ports_watch: None,
@@ -696,6 +700,7 @@ impl Workspace {
             project_history: Default::default(),
             background_projects: Vec::new(),
             usage_preview: Default::default(),
+            question_card: Default::default(),
             hovered_rail_row: None,
             focus_rail_filter: TextEdit::new(""),
             focus_rail_refresh: None,
@@ -1188,6 +1193,7 @@ impl Workspace {
                 }
                 term.set_cursor_style(self.settings.terminal.cursor_style.shape());
                 term.set_local_echo(self.settings.terminal.local_echo);
+                term.max_columns = self.max_columns(&key);
                 term.cache_images(self.images.as_ref());
                 self.terminals.insert(key, term);
             } else if connection.model.lock().expect("terminal model").connected {
@@ -1465,6 +1471,7 @@ impl Workspace {
         if changed_session && self.hosts[index].model.selected.is_some() {
             self.save();
         }
+        self.sync_question(tx);
         self.sync_overlay(tx);
         self.follow_screen(tx);
         self.claim_visible();
@@ -1689,6 +1696,8 @@ impl Workspace {
             return None;
         }
         let cols = (rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
+        // The next pane need not share this one's Full width.
+        let cols = cols.min(self.settings.terminal.max_columns().unwrap_or(cols));
         let rows = (rect[3] / cell.1).floor().clamp(1., 65535.) as u16;
         Some((cols, rows, cell.0.ceil() as u16, cell.1.ceil() as u16))
     }
@@ -3814,6 +3823,10 @@ impl Workspace {
                 );
                 request(self, "session.zoom_block", json!({"block_id":target.block}));
             }
+            PaneAction::ToggleFullWidth => {
+                self.toggle_full_width((self.hosts[target.host].id, target.block));
+                tx.instant();
+            }
             PaneAction::Rename => {
                 let label = target.label.clone();
                 self.open_panel(
@@ -3846,6 +3859,11 @@ impl Workspace {
             PaneAction::Reconnect => {
                 let key = (self.hosts[target.host].id, target.block);
                 self.terminal_command(&key, Command::Reconnect);
+            }
+            PaneAction::Download | PaneAction::InsertPath | PaneAction::GoToDirectory
+                if !self.pane_verb_available(&target, action) =>
+            {
+                self.inform("This works only in a terminal pane.");
             }
             PaneAction::Download => self.download_dialog(target),
             PaneAction::InsertPath => self.insert_path_dialog(target),

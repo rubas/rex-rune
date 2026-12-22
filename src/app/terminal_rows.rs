@@ -1,4 +1,5 @@
-//! Child tabs stay with the agent that opened them, including questions and failures.
+//! Child tabs stay with the agent that opened them, also when they fail. One that waits for
+//! the person has a row of its own.
 use super::terminals::{Listed, Terminal};
 use std::collections::HashMap;
 
@@ -51,13 +52,23 @@ pub fn arrange(
     entries
 }
 
-/// Follow opener links within a host. A missing opener ends the chain.
-/// In a cycle every member uses the first row in the cycle as its root.
+/// The row that each row stands under: the root of its family, or the first one on the way
+/// there that waits for the person, which has a row of its own.
 pub(super) fn roots(rows: &[Listed]) -> Vec<usize> {
-    family_roots(rows, |l| (l.host, &l.terminal))
+    follow(rows, |l| (l.host, &l.terminal), Terminal::waiting)
 }
 
 pub(super) fn family_roots<T>(rows: &[T], row: impl Fn(&T) -> (usize, &Terminal)) -> Vec<usize> {
+    follow(rows, row, |_| false)
+}
+
+/// Follow opener links within a host. A missing opener ends the chain, and so does a row
+/// that `ends` it. In a cycle every member uses the first row in the cycle as its root.
+fn follow<T>(
+    rows: &[T],
+    row: impl Fn(&T) -> (usize, &Terminal),
+    ends: impl Fn(&Terminal) -> bool,
+) -> Vec<usize> {
     let by_block: HashMap<(usize, &str), usize> = rows
         .iter()
         .enumerate()
@@ -68,10 +79,8 @@ pub(super) fn family_roots<T>(rows: &[T], row: impl Fn(&T) -> (usize, &Terminal)
         .collect();
     let agent = |i: usize| {
         let (host, terminal) = row(&rows[i]);
-        terminal
-            .facts
-            .opener
-            .as_deref()
+        (terminal.facts.opener.as_deref())
+            .filter(|_| !ends(terminal))
             .and_then(|b| by_block.get(&(host, b)).copied())
             .filter(|&a| a != i)
     };
@@ -137,6 +146,7 @@ mod tests {
                 shown: true,
                 muted: false,
                 highlighted: false,
+                tools: false,
                 background: false,
                 word: None,
                 wake: None,

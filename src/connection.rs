@@ -22,6 +22,7 @@ mod active_tab;
 pub mod activity;
 pub mod auto_close;
 mod batch;
+pub mod blocks;
 use batch::{declare_themes, query_activity};
 pub mod clipboard;
 pub mod directory;
@@ -35,6 +36,7 @@ pub mod ports;
 mod prefetch;
 mod program_resume;
 pub mod projects;
+pub mod questions;
 pub mod quiet_close;
 mod report_seq;
 pub mod server_info;
@@ -880,6 +882,8 @@ pub struct HostModel {
     #[cfg(test)]
     pub tailscale_timeout: Option<Duration>,
     pub protocol: ProtocolStats,
+    /// The kinds of block the server makes; empty before API 47.
+    pub kinds: Vec<blocks::kinds::Kind>,
     pub sessions: Vec<session::Session>,
     pub selected: Option<String>,
     /// The tab this client shows in each session it has opened, by session ID; written only by
@@ -1400,6 +1404,8 @@ pub enum HostCommand {
         request: Box<projects::Request>,
     },
     FocusActivityPane(PaneFocus),
+    /// Answer a program's question, or read a picture of one; see [`questions`]. Never replayed.
+    Question(Box<questions::Request>),
     Close {
         kind: HumanClose,
         payload: Value,
@@ -1740,6 +1746,7 @@ struct ControlState {
     /// On-demand detached `com.superlogical.terminal.ports` reader for this connection.
     ports_reads: ports::Reader,
     resume_seq: HashMap<String, u64>,
+    kinds_read: blocks::kinds::Reader,
     resume_reads: program_resume::Reader,
 }
 
@@ -2477,16 +2484,20 @@ fn replace_view(
             if old.revision > view.revision {
                 return;
             }
-            let previous: HashSet<_> = view_blocks(old).collect();
-            let current: HashSet<_> = view_blocks(&view).collect();
+            let previous: HashSet<_> = blocks::drawn(old).collect();
+            let current: HashSet<_> = blocks::drawn(&view).collect();
             let gone: Vec<_> = previous.difference(&current).cloned().collect();
             added = current.difference(&previous).cloned().collect();
+            for block in blocks::recovered(old, &view) {
+                state.forget_names(block);
+                state.themed.remove(block);
+            }
             for block in gone {
                 // A window transferred to another session takes its blocks along: they
                 // left this view but are not closed, so keep what is known about them.
                 if m.views
                     .iter()
-                    .any(|(other, view)| other != id && view_blocks(view).any(|b| b == block))
+                    .any(|(other, view)| other != id && blocks::drawn(view).any(|b| b == block))
                 {
                     continue;
                 }
@@ -2677,7 +2688,7 @@ async fn list_within(
             let blocks: Vec<String> = m
                 .views
                 .remove(&id)
-                .map(|view| view_blocks(&view).collect())
+                .map(|view| blocks::drawn(&view).collect())
                 .unwrap_or_default();
             for block in &blocks {
                 m.forget_block(block);
@@ -2720,7 +2731,7 @@ fn reconcile(
                         .iter()
                         .flat_map(|w| &w.layers)
                         .flat_map(|l| &l.blocks)
-                        .any(|b| b.block_id.as_ref() == Some(id))
+                        .any(|b| b.block_id.as_ref() == Some(id) && blocks::draws_terminal(b))
                 })
         })
         .map(|(id, _)| id.clone())
@@ -2746,7 +2757,7 @@ fn reconcile(
                 let Some(id) = &block.block_id else {
                     continue;
                 };
-                if block.creator_name.as_deref() != Some("com.superlogical.terminal") {
+                if !blocks::draws_terminal(block) {
                     continue;
                 }
                 if !crate::layout::block_visible(window, layer, id)
@@ -2987,11 +2998,8 @@ fn next_slot_attach(m: &HostModel, state: &ControlState) -> Option<String> {
 }
 
 fn view_blocks(view: &session::ViewResponse) -> impl Iterator<Item = String> + '_ {
-    view.windows
-        .iter()
-        .flat_map(|w| &w.layers)
-        .flat_map(|l| &l.blocks)
-        .filter(|b| b.creator_name.as_deref() == Some(activity::TERMINAL))
+    blocks::all(view)
+        .filter(|b| blocks::is_terminal(b))
         .filter_map(|b| b.block_id.clone())
 }
 
@@ -3015,7 +3023,7 @@ fn remove_session(
         m.sessions.retain(|s| s.session_id != id);
         m.background_views.remove(id);
         if let Some(view) = m.views.remove(id) {
-            for block in view_blocks(&view) {
+            for block in blocks::drawn(&view) {
                 m.forget_block(&block);
                 forgotten.push(block);
             }
@@ -3141,6 +3149,9 @@ async fn handle_event(
         }
         return Ok(());
     }
+    if event.name == blocks::kinds::CHANGED {
+        return Ok(state.kinds_read.start(control, shared).await?);
+    }
     if event.name == "hosts_changed" {
         let reread = hosts::changed(
             &shared.model.lock().expect("host model").shared,
@@ -3250,7 +3261,7 @@ async fn handle_event(
                         let blocks: Vec<String> = m
                             .views
                             .get(id)
-                            .map(|v| view_blocks(v).collect())
+                            .map(|v| blocks::drawn(v).collect())
                             .unwrap_or_default();
                         (has_view || m.selected.as_deref() == Some(id), blocks)
                     };
@@ -3266,7 +3277,7 @@ async fn handle_event(
                                     .expect("host model")
                                     .views
                                     .get(id)
-                                    .map(|v| view_blocks(v).collect())
+                                    .map(|v| blocks::drawn(v).collect())
                                     .unwrap_or_default();
                                 forget.extend(new_blocks);
                             }
@@ -3464,7 +3475,7 @@ async fn handle_event(
                 let view = m.views.get(id);
                 // A view that started after this report no longer has its pane: it closed.
                 let closed = event.seq <= state.view_seq.get(id).copied().unwrap_or(0)
-                    && view.is_some_and(|v| !view_blocks(v).any(|b| b == block));
+                    && view.is_some_and(|v| !blocks::drawn(v).any(|b| b == block));
                 let unplaced = view.is_none() && m.sessions.iter().any(|s| s.session_id == id);
                 (unplaced, closed)
             };
@@ -3815,6 +3826,7 @@ async fn run_host(
             let stale = shared.model.lock().expect("host model").server_info.tailscale_stale;
             server_reads.start(&mut control, stale).await?;
             hosts_reads.start(&mut control).await?;
+            state.kinds_read.start(&mut control, shared).await?;
             // The last connection's listing can no longer be answered.
             directory_reads.abandon(shared, directory::Failure::Disconnected);
             retry = 0;
@@ -4080,11 +4092,11 @@ async fn run_host(
                         match next {
                             Some(status_sweep::Work::Status(session, block)) => {
                                 state.status_queried.insert(block.clone());
-                                sweep.start(&mut control, session, block, "program_status").await?;
+                                sweep.start(&mut control, shared, session, block, "program_status").await?;
                             }
                             Some(status_sweep::Work::Name(session, block, name)) => {
                                 state.ask_name(&block, name);
-                                sweep.start(&mut control, session, block, name).await?;
+                                sweep.start(&mut control, shared, session, block, name).await?;
                             }
                             work => {
                                 let id = match work {
@@ -4146,6 +4158,7 @@ async fn run_host(
                         pairing_change.settle(shared, finished);
                     }
                     reply = hosts_reads.finished(), if !exclusive && hosts_reads.in_flight() => hosts::record(shared, reply),
+                    kinds = state.kinds_read.finished(), if !exclusive && state.kinds_read.in_flight() => blocks::kinds::record(shared, kinds),
                     _ = discovery_reads.join_next(), if !discovery_reads.is_empty() => {}
                     _ = directory_reads.finished(shared), if !exclusive && directory_reads.in_flight() => {}
                     answer = state.text_reads.finished(), if !exclusive && state.text_reads.in_flight() > 0 => {
@@ -4731,6 +4744,15 @@ async fn run_host(
                             state.actions.start_project(&mut control, shared, request, state.prompts.deadline()).await?;
                             continue;
                         }
+                        if let HostCommand::Question(request) = command {
+                            match *request {
+                                questions::Request::Answer(answer) => answer.send(&mut control, shared).await?,
+                                questions::Request::Picture(picture) => {
+                                    discovery_reads.spawn(picture.read(endpoint.clone(), shared.clone()));
+                                }
+                            }
+                            continue;
+                        }
                         if let HostCommand::ListDir(request) = command {
                             directory_reads.start(&mut control, shared, *request).await?;
                             continue;
@@ -5015,6 +5037,7 @@ async fn run_host(
                 HostCommand::Project { request, .. } => {
                     request.finish(shared, Err("The server disconnected before it received the request.".into()));
                 }
+                HostCommand::Question(request) => request.disconnected(shared),
                 HostCommand::ListDir(request) => {
                     directory::finish(shared, &request, Err(directory::Failure::Disconnected))
                 }
@@ -5496,7 +5519,7 @@ fn has_opening_panes(
     };
     window.layers.iter().any(|layer| {
         layer.blocks.iter().any(|b| {
-            b.creator_name.as_deref() == Some("com.superlogical.terminal")
+            blocks::draws_terminal(b)
                 && b.block_id.as_deref().is_some_and(|id| {
                     crate::layout::block_visible(window, layer, id) && !workers.contains_key(id)
                 })
@@ -5587,9 +5610,7 @@ async fn bring_up(
                 if layer.kind != "tiled" {
                     sole_tiled_unzoomed = false;
                 }
-                if b.creator_name.as_deref() == Some("com.superlogical.terminal")
-                    && !workers.contains_key(id)
-                {
+                if blocks::draws_terminal(b) && !workers.contains_key(id) {
                     let ours = b.owner.as_deref().is_none_or(|o| o == m.client_id);
                     blocks.push(id.clone());
                     already_ours.push(ours);
@@ -5632,7 +5653,7 @@ async fn bring_up(
     {
         let args = json!({"columns":cols,"rows":rows,"cell_width_px":w,"cell_height_px":h});
         pipe.detach(
-            "com.superlogical.terminal.resize",
+            &shared.method_on(block, blocks::RESIZE),
             json!({"session_id":session,"block_id":block,"args":args}),
         )
         .await?;
@@ -5658,7 +5679,8 @@ async fn bring_up(
                 continue;
             }
             let request = theme.clone().on(session.to_owned(), block.clone());
-            themes.push((block, *ours, pipe.detach(SetTheme::NAME, request).await?));
+            let method = shared.method_on(block, SetTheme::NAME);
+            themes.push((block, *ours, pipe.detach(&method, request).await?));
         }
     }
     let connect = |block: &str| json!({"session_id":session,"block_id":block,"data_ref_id":"terminal","subprotocol":wire::PROTOCOL});
@@ -5771,7 +5793,9 @@ async fn bring_up(
             }
             Some(Err(rexrs::Error::Api(
                 rexrs::ApiError::MethodNotFound { .. } | rexrs::ApiError::NotSupported { .. },
-            ))) if state.theme_set_supported != Some(false) => {
+            ))) if state.theme_set_supported != Some(false)
+                && shared.method_on(block, SetTheme::NAME) == SetTheme::NAME =>
+            {
                 state.theme_set_supported = Some(false);
                 shared.update(|m| {
                     m.themes_unsupported = true;
@@ -6231,7 +6255,7 @@ async fn handle_command(
                             .iter()
                             .flat_map(|w| &w.layers)
                             .flat_map(|l| &l.blocks)
-                            .any(|b| b.creator_name.as_deref() == Some("com.superlogical.terminal"))
+                            .any(blocks::draws_terminal)
                     })
                 };
                 if terminal {
@@ -6491,8 +6515,8 @@ async fn handle_command(
                 .as_str()
                 .context("new terminal session")?
                 .to_owned();
-            if let Some(dir) = shell_dir_of(control, &session, &cwd_from).await {
-                crate::layout::with_cwd(&mut payload["layout"], &dir);
+            if let Some(dir) = blocks::dir_of(control, shared, &session, &cwd_from).await {
+                blocks::start_in(&mut payload["layout"], &dir);
             }
             let chosen = tab_choice(shared, &method, &payload);
             translate_request_for_revision(control.welcome().api_revision, &method, &mut payload);
@@ -6565,7 +6589,7 @@ async fn handle_command(
                 }
                 Command::Resize(cols, rows, w, h) => {
                     worker.size = Some((cols, rows, w, h));
-                    resize(control, &session, &block, cols, rows, w, h).await?;
+                    resize(control, shared, &session, &block, cols, rows, w, h).await?;
                     if let Some(receipt) = receipt {
                         receipt.complete();
                     }
@@ -6604,7 +6628,7 @@ async fn handle_command(
                     };
                     request(
                         control,
-                        method,
+                        &shared.method_on(&block, method),
                         json!({"session_id":session,"block_id":block,"args":{}}),
                     )
                     .await?;
@@ -6690,6 +6714,7 @@ async fn handle_command(
             }
         }
         HostCommand::Project { .. }
+        | HostCommand::Question(_)
         | HostCommand::ListDir(_)
         | HostCommand::CheckEmptySession { .. }
         | HostCommand::Visibility(_)
@@ -6772,7 +6797,7 @@ async fn replay_sizes(
         {
             continue;
         }
-        match resize(control, &worker.session, block, cols, rows, w, h).await {
+        match resize(control, shared, &worker.session, block, cols, rows, w, h).await {
             Ok(()) => {}
             Err(error)
                 if matches!(
@@ -6788,8 +6813,10 @@ async fn replay_sizes(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn resize(
     control: &mut Client,
+    shared: &Shared,
     session: &str,
     block: &str,
     cols: u16,
@@ -6797,7 +6824,8 @@ async fn resize(
     w: u16,
     h: u16,
 ) -> Result<()> {
-    request(control, "com.superlogical.terminal.resize", json!({"session_id":session,"block_id":block,"args":{"columns":cols,"rows":rows,"cell_width_px":w,"cell_height_px":h}})).await?;
+    let method = shared.method_on(block, blocks::RESIZE);
+    request(control, &method, json!({"session_id":session,"block_id":block,"args":{"columns":cols,"rows":rows,"cell_width_px":w,"cell_height_px":h}})).await?;
     Ok(())
 }
 

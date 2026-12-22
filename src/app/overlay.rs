@@ -3,6 +3,8 @@
 //! State lives on `Workspace.overlay`, separate from `Workspace.panel`, so live PTY key
 //! forwarding, IME composition, and bare `Escape` keep flowing to the overlay terminal
 //! without touching workspace slots or `HostModel::selected`.
+mod question;
+
 use super::{
     activity::{blocks, pane_activity, waiting_block},
     keycaps, machine_icons,
@@ -246,6 +248,9 @@ impl Workspace {
         if self.overlay_blocked_by_modal() {
             return;
         }
+        if self.open_question(tx) {
+            return;
+        }
         let cards = self.waiting_targets();
         if cards.is_empty() {
             if self.is_answer_stack_open() {
@@ -260,6 +265,9 @@ impl Workspace {
 
     pub fn toggle_answer_stack(&mut self, tx: &mut Tx) {
         if self.overlay_blocked_by_modal() {
+            return;
+        }
+        if self.go_on_from_question(tx) {
             return;
         }
         if self.is_answer_stack_open() {
@@ -309,6 +317,7 @@ impl Workspace {
         {
             self.send(host, HostCommand::OverlayWindow(None));
         }
+        self.restore_pane_rects();
         if overlay.claimed
             && let Some(shown) = shown
         {
@@ -631,7 +640,7 @@ fn modal_card(
 ) -> El {
     let meta = card_meta(s, target, now);
     let header = card_header(s, &meta, answer_stack, can_skip);
-    let body = terminal_body(s, target, px);
+    let body = terminal_body(s, target, px, size[0]);
 
     let inner = col()
         .w_full()
@@ -951,7 +960,7 @@ fn footnote() -> El {
         .child(text(words).font(ui(11.)).color(Color::WHITE.alpha(0.78)))
 }
 
-fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
+fn terminal_body(s: &Workspace, target: &Target, px: f32, card_width: f32) -> El {
     let Some(host_idx) = s.host_index(target.host) else {
         return empty_body("Waiting for host…");
     };
@@ -963,6 +972,9 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
             "Waiting for host…"
         });
     };
+    if let Some(note) = super::block_panes::note(model, &block, f32::INFINITY) {
+        return note;
+    }
     let key = (target.host, block.clone());
     let Some(t) = s.terminals.get(&key) else {
         return empty_body(if model.connected {
@@ -998,6 +1010,9 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
         key.clone(),
         key.clone(),
     );
+    let (pad_x, pad_y) = s.settings.padding();
+    // As in a pane, Max width narrows the cells and the margins still take the pointer.
+    let (left, width) = t.column((card_width - 2. * pad_x).max(0.), m.cell.0);
     let mut grid = el()
         .key(format!("overlay-grid:{block}"))
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -1029,6 +1044,8 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
             }
         })
         .on_drag(move |s: &mut Workspace, d, tx| {
+            let mut d = *d;
+            d.x -= left;
             if d.phase == Phase::Down {
                 if tx
                     .focused()
@@ -1148,7 +1165,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
                 return;
             }
             let link = if primary {
-                t.link_at(p.x, p.y, cell, options)
+                t.link_at(p.x - left, p.y, cell, options)
             } else {
                 None
             };
@@ -1157,7 +1174,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
             if same {
                 tx.live_only();
             }
-            let at = t.cell_at(p.x, p.y, cell);
+            let at = t.cell_at(p.x - left, p.y, cell);
             if tx.mods().shift || t.mouse.is_some() || !t.tracking() || !t.status().live {
                 return;
             }
@@ -1191,7 +1208,7 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
             if lines != 0.
                 && let Some(t) = s.terminals.get_mut(&k5)
             {
-                let at = t.cell_at(e.x, e.y, cell);
+                let at = t.cell_at(e.x - left, e.y, cell);
                 let notice = t.notice.clone();
                 t.scroll_wheel(at, lines as i32, e.mods.shift);
                 visible = t.notice != notice;
@@ -1201,9 +1218,14 @@ fn terminal_body(s: &Workspace, target: &Target, px: f32) -> El {
             }
             true
         })
-        .child(term::grid(&format!("overlay-g:{block}"), t, &m, look));
+        .child(
+            el().pin(Some(left), Some(0.), None, Some(0.))
+                .w(width)
+                .instant_changes()
+                .motion(STILL)
+                .child(term::grid(&format!("overlay-g:{block}"), t, &m, look)),
+        );
 
-    let (pad_x, pad_y) = s.settings.padding();
     col()
         .w_full()
         .grow(1.)

@@ -355,6 +355,7 @@ async fn undo_close_round_trip(revision_negotiated: u32) {
                     json!({})
                 }
                 "test.sentinel" => json!({}),
+                "block_creator.list" => json!({"creators":[]}),
                 _ => panic!("unexpected request: {req}"),
             };
             reply(&mut ws, &req, seq, response).await;

@@ -157,7 +157,9 @@ client, launcher and icons, never the `rex` server.
   **All Tabs** and **Activity** (one row per reporting pane, click to focus
   that split, **Show Idle Tabs** per view while hidden tabs stay searchable)
   with an optional **Keep tabs in toolbar** setting. Sidebar and switcher rows
-  show session activity words. See [Activity](docs/configuration.md#activity).
+  show session activity words. A program's question opens on a card that one key
+  answers. See [Activity](docs/configuration.md#activity) and
+  [Questions](docs/configuration.md#questions).
 - **Notifications and sounds.** Desktop notifications on Linux/BSD and macOS,
   including program-sent OSC 9 and OSC 777. Optional default-off activity
   sounds, per-kind switches, tab mute, service check and test. Windows sharing
@@ -377,10 +379,10 @@ details are in [Building and
 development](docs/building.md#vendored-dependencies).
 
 Thanks to [Superlogical Rex](https://www.superlogical.com/rex) for the server
-and protocol this client follows (API revision 41, with revisions 0-40 also
+and protocol this client follows (API revision 64, with revisions 0-63 also
 supported), and to [m4nik1/rex-linux-client](https://github.com/m4nik1/rex-linux-client)
 and [noahdunnagan/rmx](https://github.com/noahdunnagan/rmx) for protocol work
 that served as references.
 
-See [the API compatibility record](docs/server-api41.md) for the tested Rex
+See [the API compatibility record](docs/server-api64.md) for the tested Rex
 builds and their wire behavior.

@@ -227,7 +227,7 @@ impl Reader {
                 .extend(blocks.iter().map(|(_, b)| b.clone()))
         });
         self.queue.extend(blocks);
-        self.pump(control).await
+        self.pump(control, shared).await
     }
 
     /// Drop the search's reads and what they found: its list closed.
@@ -236,14 +236,12 @@ impl Reader {
         shared.update(|m| m.texts = Texts::default());
     }
 
-    async fn pump(&mut self, control: &mut Client) -> rexrs::Result<()> {
+    async fn pump(&mut self, control: &mut Client, shared: &Shared) -> rexrs::Result<()> {
         while self.reads.len() < IN_FLIGHT {
             let Some((session, block)) = self.queue.pop_front() else {
                 break;
             };
-            let (step, method, args) = first();
-            self.send(control, session, block, step, method, args)
-                .await?;
+            self.send(control, shared, session, block, first()).await?;
         }
         Ok(())
     }
@@ -251,14 +249,14 @@ impl Reader {
     async fn send(
         &mut self,
         control: &mut Client,
+        shared: &Shared,
         session: String,
         block: String,
-        step: Step,
-        method: &'static str,
-        args: Value,
+        (step, method, args): (Step, &'static str, Value),
     ) -> rexrs::Result<()> {
         let payload = json!({"session_id": session, "block_id": block, "args": args});
-        let reply = control.transport().detach(method, payload).await?;
+        let method = shared.method_on(&block, method);
+        let reply = control.transport().detach(&method, payload).await?;
         self.reads.push(Read {
             session,
             block,
@@ -311,7 +309,8 @@ impl Reader {
         let payload = text.and_then(|t| crate::transport::detached_result::<Value>(&t).ok());
         match advance(read.step, payload) {
             Next::Ask(step, method, args) => {
-                self.send(control, read.session, read.block, step, method, args)
+                let ask = (step, method, args);
+                self.send(control, shared, read.session, read.block, ask)
                     .await?;
             }
             Next::Done(text) => {
@@ -328,6 +327,6 @@ impl Reader {
                 }
             }),
         }
-        self.pump(control).await
+        self.pump(control, shared).await
     }
 }
