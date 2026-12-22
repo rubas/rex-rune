@@ -283,7 +283,7 @@ impl Workspace {
 
     pub(super) fn step_question(&mut self, forward: bool, tx: &mut Tx) -> bool {
         if self.is_answer_stack_open() {
-            self.answer_stack_step(if forward { 1 } else { -1 }, tx);
+            self.go_on(forward, GUARD, tx);
             return true;
         }
         if !self.question_card.is_open() {

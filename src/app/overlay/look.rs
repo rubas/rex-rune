@@ -5,7 +5,7 @@ use crate::app::{
     theme::{self, *},
     workspace::Workspace,
 };
-use rune::{Cursor, El, Icon, TextStyle, Tx, el, icon, row, text};
+use rune::{Color, Cursor, El, Icon, TextStyle, Tx, el, icon, row, text};
 
 /// What the frame takes of a window, with the grid that its header and its bar share.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,6 +60,47 @@ impl Frame {
     }
 }
 
+/// `content` in the middle of the window, over a scrim that closes it. He pressed a key to see it,
+/// so it is all there at once, and so is what follows in it.
+pub(in crate::app) fn over(
+    key: &'static str,
+    close: impl Fn(&mut Workspace, &mut Tx) + Copy + 'static,
+    content: El,
+) -> El {
+    let scrim = el()
+        .key(format!("{key}-scrim"))
+        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .fill(Color::BLACK.alpha(if palette().dark { 0.56 } else { 0.34 }))
+        .preserve_focus_on_press(true)
+        .on_press(close)
+        .on_secondary_press(move |s: &mut Workspace, _, tx: &mut Tx| close(s, tx))
+        .on_wheel(|_: &mut Workspace, _, _| true);
+    el().key(key)
+        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .center()
+        .transition(no_presence())
+        .instant_entrances()
+        .instant_changes()
+        .child(scrim)
+        .child(content)
+}
+
+/// The frame around a header, a pane or a page, and what answers it.
+pub(in crate::app) fn framed(key: &'static str, name: String, frame: &Frame, inside: El) -> El {
+    let [width, height] = frame.size;
+    el().key(key)
+        .role("dialog")
+        .label(name)
+        .size(width, height)
+        .fill(rgb(surface()))
+        .radius(RADIUS)
+        .continuous_corners()
+        .box_shadow(shadow(0., 18., 60., drop_shadow(0.56)))
+        .preserve_focus_on_press(true)
+        .on_press(|_: &mut Workspace| {})
+        .child(inside.w_full().h_full().clip_rounded(RADIUS))
+}
+
 /// The header and the bar: a little ink over the ground.
 pub(in crate::app) fn surface() -> u32 {
     let p = palette();
@@ -67,7 +108,7 @@ pub(in crate::app) fn surface() -> u32 {
 }
 
 /// A choice, with this much more ink under the pointer.
-pub(in crate::app) fn raised(more: f32) -> rune::Color {
+pub(in crate::app) fn raised(more: f32) -> Color {
     let ink = if palette().dark { 0.065 } else { 0.04 };
     rgb(theme::ink()).alpha(ink + more)
 }
@@ -203,8 +244,9 @@ pub(in crate::app) fn icon_action(
     on_press: impl Fn(&mut Workspace, &mut Tx) + 'static,
 ) -> El {
     press(key, label, on_press)
-        .size(ICON, ICON)
-        .center()
+        .h(ICON)
+        .px((ICON - 20.) / 2.)
+        .gap(6.)
         .radius(8.)
         .continuous_corners()
         .hover(rgb(ink()).alpha(0.05))

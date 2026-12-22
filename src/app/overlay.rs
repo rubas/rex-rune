@@ -380,31 +380,12 @@ pub(super) fn notice_corner(s: &Workspace, viewport: [f32; 2]) -> Option<[f32; 2
 pub(crate) fn view(s: &Workspace, viewport: [f32; 2], px: f32) -> Option<El> {
     let overlay = s.overlay.as_ref()?;
     let now = Instant::now();
-    let scrim = el()
-        .key("overlay-scrim")
-        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .fill(Color::BLACK.alpha(if palette().dark { 0.56 } else { 0.34 }))
-        .preserve_focus_on_press(true)
-        .on_press(|s: &mut Workspace, tx: &mut Tx| s.close_overlay(tx))
-        .on_secondary_press(|s: &mut Workspace, _, tx: &mut Tx| s.close_overlay(tx))
-        .on_wheel(|_: &mut Workspace, _, _| true);
-
     let content = match &overlay.mode {
         Mode::AnswerStack(round) => round_view::view(s, round, viewport, px),
         Mode::QuickPreview { target } => quick_preview_view(s, target, viewport, px, now),
     };
 
-    Some(
-        el().key("terminal-overlay")
-            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-            .center()
-            // He pressed a key to see it, so it is all there at once, and so is each pane after it.
-            .transition(no_presence())
-            .instant_entrances()
-            .instant_changes()
-            .child(scrim)
-            .child(content),
-    )
+    Some(look::over("overlay", Workspace::close_overlay, content))
 }
 
 fn quick_preview_view(
