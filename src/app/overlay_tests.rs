@@ -109,7 +109,7 @@ fn overlay_fixture() -> (
     {
         let m = &mut ws.hosts[0].model;
         m.connected = true;
-        m.activity_reading = true;
+        m.activity_reading = false;
         m.sessions = vec![session("s0"), session("bg0")];
         m.selected = Some("s0".into());
         m.views.insert(
@@ -158,7 +158,7 @@ fn overlay_fixture() -> (
     {
         let m = &mut ws.hosts[1].model;
         m.connected = true;
-        m.activity_reading = true;
+        m.activity_reading = false;
         m.sessions = vec![session("s1")];
         m.selected = Some("s1".into());
         m.views.insert(
