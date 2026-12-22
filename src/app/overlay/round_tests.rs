@@ -1,5 +1,12 @@
 use super::*;
 
+impl Workspace {
+    /// When the keys of the pane in front start to count.
+    pub(in crate::app) fn answer_stack_ready(&mut self) -> &mut Instant {
+        &mut self.round_mut().unwrap().ready
+    }
+}
+
 fn waits(pane: &str, asks: bool) -> Waits {
     Waits {
         place: Place {

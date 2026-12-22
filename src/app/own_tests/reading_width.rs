@@ -51,6 +51,11 @@ fn pane(size: (f32, f32), output: &[u8]) -> (Runtime<Workspace>, flume::Receiver
     let key = ws.term_key("block:a");
     ws.terminals[&key].connection.model.lock().unwrap().owner = true;
     let mut rt = runtime_at(ws, size);
+    // The same cell on every machine: without its font, another and often wider one stands in.
+    rt.update(|s, _| {
+        s.settings.font_size *= 8. / s.metrics().cell.0;
+        s.resize_terminals();
+    });
     settle(&mut rt);
     host.drain();
     (rt, sent)
