@@ -1186,7 +1186,7 @@ fn validate_fetch_url(raw_url: &str, allow_loopback_http: bool) -> Result<url::U
     }
 }
 
-fn is_loopback_host(host: Option<&str>) -> bool {
+pub(crate) fn is_loopback_host(host: Option<&str>) -> bool {
     matches!(host, Some("127.0.0.1" | "localhost" | "[::1]" | "::1"))
 }
 

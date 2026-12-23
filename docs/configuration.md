@@ -122,6 +122,30 @@ Update check state and dismissed versions are stored in
 keep a separate workspace. Shortcut overrides live in `shortcuts.json` and are
 described in [Configuring shortcuts](shortcuts.md#configuring-shortcuts).
 
+### Usage log
+
+Rex Rune can tell your own [OpenTelemetry](https://opentelemetry.io) collector what you do in
+it, so that you can see later what you use. It is off and sends nothing unless
+`usage.json` beside `workspace.json` names the collector:
+
+```json
+{ "endpoint": "http://127.0.0.1:4318" }
+```
+
+Rex Rune reads the file when it starts and posts to `/v1/logs` there. The endpoint must be
+`https`, or `http` on this computer. While the collector doesn't answer, the last 5000 events
+wait in memory. An event never holds the name of a tab, a project or a machine, a path or any
+text. An action or a model that you added to Rex yourself goes out under its name.
+
+| Event | What it says |
+| --- | --- |
+| `rex_rune.start` | The app started |
+| `rex_rune.action` | The `action`, and `how`: `key` for its shortcut, `command` for Enter in a list such as Commands, or `pointer` |
+| `rex_rune.tab` | Another tab came on screen, and the one before was there for `duration_ms` |
+| `rex_rune.question` | A pane left Answer Stack after `duration_ms`. `left` is `choice`, `reply`, `skip`, `back`, `tab`, `close` or, when it stopped waiting, `gone`. Also its number of `choices` and `pictures`, whether it had a `page`, how many `views` you changed, and its place `at` `of` the round |
+| `rex_rune.project` | A task started from the project browser: the `agent`, `model`, `effort`, how many `letters` you wrote, whether `another` came after it and how long the browser was open |
+| `rex_rune.focus` | The window had the keyboard for `duration_ms` |
+
 ## Settings
 
 Settings (the gear button in the toolbar, `Ctrl ,`, or Settings… in Commands) has

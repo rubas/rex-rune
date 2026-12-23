@@ -13,6 +13,7 @@ use rex_rune::connection::{
     },
 };
 use rex_rune::settings::project_history::{Choice, Draft, History};
+use rex_rune::usage_log::millis;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
@@ -93,6 +94,7 @@ pub struct Browser {
     cursor: usize,
     fetched: Option<(Target, HostId, Instant)>,
     sent: Option<Instant>,
+    opened: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,6 +429,7 @@ impl Workspace {
             cursor: 0,
             fetched: None,
             sent: None,
+            opened: Instant::now(),
         };
         self.open_panel(
             PanelKind::Projects(Box::new(browser)),
@@ -869,12 +872,24 @@ impl Workspace {
         let epoch = self.hosts[index].model.connection_epoch;
         let agent = b.agent;
         let effort = b.effort(self, agent).map(|e| e.id.clone());
+        let picked = b.model(self, agent).map(|m| m.id.clone());
         // The server's own default can say more than a name, such as a context size.
-        let model = b.model(self, agent).map(|m| m.id.clone()).filter(|id| {
+        let model = picked.clone().filter(|id| {
             let choices = b.catalog(self).and_then(|c| c.choices(agent));
             choices.is_some_and(|c| c.model != *id)
         });
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
+        self.usage_log.note(
+            "rex_rune.project",
+            [
+                ("agent", serde_json::json!(agent)),
+                ("model", picked.into()),
+                ("effort", effort.clone().into()),
+                ("letters", task.chars().count().into()),
+                ("another", another.into()),
+                ("duration_ms", millis(b.opened)),
+            ],
+        );
         let (reply, receive) = flume::bounded(1);
         self.browser_mut().unwrap().selected = Some(p.target.clone());
         if let Some(previous) = self.browser_mut().unwrap().restored.take() {

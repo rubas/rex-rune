@@ -96,19 +96,22 @@ impl Workspace {
 
     /// False for a pane that has its terminal alone.
     pub(in crate::app) fn switch_view(&mut self, tx: &mut Tx) -> bool {
-        match self.next_view() {
-            None => return false,
-            Some(View::Terminal) => {
+        let Some(view) = self.next_view() else {
+            return false;
+        };
+        self.changed_view();
+        match view {
+            View::Terminal => {
                 self.put_page_aside();
                 self.put_pictures_aside();
             }
-            Some(View::Pictures) => {
+            View::Pictures => {
                 self.put_page_aside();
                 self.question_card.gallery = Gallery::All;
                 self.type_in_answer_stack(false);
                 self.enter_bar(tx);
             }
-            Some(View::Page(_)) => {
+            View::Page(_) => {
                 // They are back at once if it can't load.
                 self.question_card.gallery = Gallery::All;
                 return self.switch_page(tx);

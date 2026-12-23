@@ -184,6 +184,7 @@ impl Workspace {
     /// list otherwise.
     pub(super) fn press_activity_chip(&mut self, needs_you: bool, tx: &mut Tx) {
         if needs_you {
+            self.usage_log.action("needs_you.chip", "pointer");
             self.open_answer_stack(tx);
         } else {
             self.show_activity_elsewhere();
@@ -234,6 +235,7 @@ impl Workspace {
 
     pub fn close_overlay(&mut self, tx: &mut Tx) {
         let shown = self.overlay_focused_block();
+        self.log_question();
         let Some(overlay) = self.overlay.take() else {
             return;
         };
@@ -260,6 +262,7 @@ impl Workspace {
             return;
         };
         let waiting = self.round().map(|round| round.front().block.clone());
+        self.leaves_by("tab");
         self.close_overlay(tx);
         let tab = NoteTarget {
             host: target.host,

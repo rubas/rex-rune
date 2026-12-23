@@ -575,6 +575,7 @@ fn terminal_row(
             if tx.button() == PointerButton::Middle {
                 close_tab(s, host, &session, &window, tx);
             } else {
+                s.usage_log.action("row", "pointer");
                 s.select_window(host, session.clone(), window.clone(), tx);
                 tx.blur();
             }
