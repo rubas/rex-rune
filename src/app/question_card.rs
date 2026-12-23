@@ -227,6 +227,8 @@ impl Workspace {
     }
 
     fn question_closed(&mut self, tx: &mut Tx) {
+        self.leave_spot();
+        self.cancel_dictation();
         self.page_follows_question();
         self.leave_bar(tx);
     }
@@ -246,6 +248,7 @@ impl Workspace {
     }
 
     fn question_shown(&mut self, tx: &mut Tx) {
+        self.leave_spot();
         // What couldn't be read when it loaded ahead may be there by now.
         let pictures = &mut self.question_card.pictures;
         pictures.retain(|_, shot| !matches!(shot, Shot::Missing));
@@ -270,8 +273,36 @@ impl Workspace {
     }
 
     fn submit_reply(&mut self, tx: &mut Tx) {
-        let send = self.question_card.flow.submit(Instant::now());
+        let comments = self.comments_waiting() > 0;
+        let send = self.question_card.flow.submit(comments, Instant::now());
         self.send_answer(send, "reply", tx);
+    }
+
+    /// Puts what he said where he types: into the comment that is written, or the reply. False when
+    /// neither takes text now.
+    pub(super) fn say(&mut self, words: &str) -> bool {
+        let spaced = |field: &rune::TextEdit| {
+            let apart = field.text.is_empty() || field.text.ends_with(char::is_whitespace);
+            if apart {
+                words.to_owned()
+            } else {
+                format!(" {words}")
+            }
+        };
+        if let Some(comment) = self.page.comment_mut() {
+            let words = spaced(comment);
+            comment.paste(&words);
+            return true;
+        }
+        if !self.question_card.is_open()
+            || self.question_card.flow.status() == Some(flow::Status::Sending)
+        {
+            return false;
+        }
+        let reply = self.question_card.flow.reply_mut();
+        let words = spaced(reply);
+        reply.paste(&words);
+        true
     }
 
     fn paste_into_reply(&mut self, tx: &mut Tx) {
@@ -296,7 +327,7 @@ impl Workspace {
 
     fn hand_over(&mut self, mut send: Send) {
         let (behind, comments) = self.comments_to_send(&send.asked);
-        send.text += &behind;
+        send.text = (send.text + &behind).trim_start().to_owned();
         // Before anything can fail, so an answer that goes nowhere still ends.
         let (reply, receiver) = flume::bounded(1);
         self.question_card
@@ -530,7 +561,7 @@ fn unsent(send: &Send, sent: &Sent) -> String {
 
 /// Every key while the reply has the keyboard. The page takes its own before the reply is edited.
 fn reply_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    s.page.is_shown() && super::page::key(s, ev, tx) || key(s, ev, tx)
+    s.page.takes_keys() && super::page::key(s, ev, tx) || key(s, ev, tx)
 }
 
 /// Every key while a question shows. What it has no use for goes to the reply field, and nothing
@@ -552,6 +583,15 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Command('c') && copies && !selected.is_empty() {
         super::input::consume_key(s, ev, tx);
         tx.copy(selected);
+        return true;
+    }
+    if super::dictation::key(s, ev, tx) {
+        return true;
+    }
+    let comments = ev.key == Key::Command('k') && super::platform::keys::primary(ev.mods);
+    if comments && !ev.mods.shift && s.shows_pictures() {
+        super::input::consume_key(s, ev, tx);
+        s.point_at_pictures();
         return true;
     }
     if super::input::overlay_key(s, ev, tx, None) {

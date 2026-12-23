@@ -11,7 +11,7 @@ use super::{
 };
 use browser::Browser;
 use rex_rune::{
-    connection::{activity::time::reported_elapsed, questions::names_page},
+    connection::{activity::time::reported_elapsed, questions::names_file},
     settings::PageComment,
 };
 use rune::{Cursor, Key, KeyEvent, Mods, Pixels, TextEdit, Tx};
@@ -25,8 +25,10 @@ use tab::{Page, Picked, Role, Size, Told, Wanted};
 mod browser;
 mod comments;
 mod pictures;
+mod spot;
 mod tab;
 mod view;
+pub(super) use spot::pins;
 pub(super) use view::{comments, content, view};
 
 /// The comment, which has the keyboard only while it is written.
@@ -163,12 +165,26 @@ pub struct Pages {
     failed: Option<(Of, String)>,
     /// The comment that is written. The settings hold them all.
     comment: TextEdit,
+    /// The spot of a picture that the comment is on, instead of a part of the page.
+    spot: Option<spot::Spot>,
+    /// The next click on a picture says where a comment goes, also where it would zoom.
+    points: bool,
     /// Since when a comment waits to be saved.
     unsaved: Option<Instant>,
     gone: comments::Gone,
 }
 
 impl Pages {
+    /// What the comment is on that is written now: the file, the part of it and, on a picture,
+    /// where that is.
+    fn commented(&self) -> Option<(&Of, &str, Option<[u32; 4]>)> {
+        if let Some(spot) = &self.spot {
+            return Some((&spot.of, &spot.quote, Some(spot.at)));
+        }
+        let open = self.open.as_ref()?;
+        Some((&open.of, &open.picked.as_ref()?.quote, None))
+    }
+
     /// The room for a page, or about that much until one was shown in this window.
     fn room(&self) -> [f32; 2] {
         let frame = Frame::of(self.window);
@@ -207,7 +223,17 @@ impl Pages {
     /// Whether what he types goes into the page or a comment on it.
     pub(super) fn has_keyboard(&self) -> bool {
         let open = self.open.as_ref().filter(|open| !open.aside);
-        open.is_some_and(|open| open.typing || open.picked.is_some())
+        self.spot.is_some() || open.is_some_and(|open| open.typing || open.picked.is_some())
+    }
+
+    /// The comment that is written now.
+    pub(super) fn comment_mut(&mut self) -> Option<&mut TextEdit> {
+        self.commented().is_some().then_some(&mut self.comment)
+    }
+
+    /// Whether [`key`] sees a key first.
+    pub(super) fn takes_keys(&self) -> bool {
+        self.is_shown() || self.spot.is_some()
     }
 }
 
@@ -288,7 +314,7 @@ impl Workspace {
 
     /// The terminal takes the place of the page. One that opened from its path there ends.
     pub(super) fn put_page_aside(&mut self) {
-        self.save_comment();
+        self.leave_spot();
         if let Some(open) = &mut self.page.open {
             open.put_aside(true);
         }
@@ -638,10 +664,11 @@ impl Workspace {
             }
         }
         let open = self.page.open.as_ref().filter(|open| !open.aside);
-        let Some(open) = open.filter(|_| self.panel.is_none()) else {
+        let picked = self.page.spot.is_some() || open.is_some_and(|open| open.picked.is_some());
+        if self.panel.is_some() || open.is_none() && !picked {
             return;
-        };
-        if open.picked.is_some() {
+        }
+        if picked {
             if !tx.focus_within(COMMENT) {
                 tx.focus(COMMENT, false);
             }
@@ -666,10 +693,7 @@ impl Workspace {
     /// holds. One under way with an earlier answer isn't sent twice.
     pub(super) fn comments_to_send(&mut self, asked: &Asked) -> (String, Vec<PageComment>) {
         self.store_comment(Instant::now());
-        let Some(of) = Of::new(asked) else {
-            return Default::default();
-        };
-        let mut comments: Vec<_> = self.comments_on(&of).cloned().collect();
+        let mut comments: Vec<_> = self.comments_for(asked).cloned().collect();
         comments::drop_all(&mut comments, self.question_card.comments_under_way());
         (comments::behind(&comments), comments)
     }
@@ -686,10 +710,24 @@ impl Workspace {
         self.save();
     }
 
+    /// Those on the page and the pictures of this question.
+    fn comments_for<'a>(&'a self, asked: &'a Asked) -> impl Iterator<Item = &'a PageComment> {
+        let host = self.host_index(asked.place.host);
+        let endpoint = host.map(|at| &self.settings.hosts[at].endpoint);
+        let question = &asked.question;
+        self.settings.page_comments.iter().filter(move |c| {
+            let pictures = question.choices.iter().filter_map(|c| c.picture.as_ref());
+            let mut files = pictures.chain(question.page.as_ref().filter(|_| PAGES));
+            endpoint == Some(&c.endpoint)
+                && c.block == asked.place.block
+                && files.any(|file| *file == c.page)
+        })
+    }
+
     /// How many comments an answer to the question takes along.
     pub(super) fn comments_waiting(&self) -> usize {
-        self.page_asked()
-            .map_or(0, |of| self.comments_on(&of).count())
+        let asked = self.question_card.asked();
+        asked.map_or(0, |asked| self.comments_for(asked).count())
     }
 
     /// Whether a key scrolls the page or copies from it although the reply has the keyboard. The
@@ -710,7 +748,7 @@ impl Workspace {
     }
 
     fn stop_comment(&mut self, tx: &mut Tx) {
-        self.save_comment();
+        self.leave_spot();
         if let Some(open) = &mut self.page.open {
             open.picked = None;
         }
@@ -720,9 +758,10 @@ impl Workspace {
     }
 
     fn show_comment(&mut self) {
-        let Some(open) = &self.page.open else { return };
-        let Some(picked) = &open.picked else { return };
-        let stored = self.comments_on(&open.of).find(|c| c.quote == picked.quote);
+        let Some((of, quote, _)) = self.page.commented() else {
+            return;
+        };
+        let stored = self.comments_on(of).find(|c| c.quote == quote);
         let text = stored.map_or(String::new(), |c| c.text.clone());
         let comment = &mut self.page.comment;
         if comment.text != text {
@@ -732,15 +771,18 @@ impl Workspace {
     }
 
     fn store_comment(&mut self, now: Instant) {
-        let Some(open) = &self.page.open else { return };
-        let Some((picked, host)) = open.picked.as_ref().zip(self.host_index(open.of.host)) else {
+        let Some((of, quote, spot)) = self.page.commented() else {
+            return;
+        };
+        let Some(host) = self.host_index(of.host) else {
             return;
         };
         let comment = PageComment {
             endpoint: self.settings.hosts[host].endpoint.clone(),
-            block: open.of.block.clone(),
-            page: open.of.path.clone(),
-            quote: picked.quote.clone(),
+            block: of.block.clone(),
+            page: of.path.clone(),
+            quote: quote.to_owned(),
+            spot,
             text: self.page.comment.text.clone(),
         };
         if comments::keep(&mut self.settings.page_comments, comment) {
@@ -777,7 +819,7 @@ impl Workspace {
             !model.connected
                 || model.activity_reading
                 || model.activity_incomplete && !model.status_read.contains(&c.block)
-                || records.is_some_and(|records| names_page(records, &c.page))
+                || records.is_some_and(|records| names_file(records, &c.page))
         };
         let before = self.settings.page_comments.len();
         let kept = &mut self.settings.page_comments;
@@ -820,12 +862,12 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let primary = keys::primary(ev.mods);
     let bare = ev.mods == Mods::default();
     s.last_keypress = Some(Instant::now());
-    let Some(open) = &s.page.open else {
-        return false;
-    };
     let edits = primary && matches!(ev.key, Key::Command('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
+    if crate::app::dictation::key(s, ev, tx) {
+        return true;
+    }
     // A press in the field may come in the same frame as the key.
-    if open.picked.is_some() || tx.focus_within(COMMENT) {
+    if s.page.commented().is_some() || tx.focus_within(COMMENT) {
         // Shift+Enter breaks the line, and everything else is typing.
         if matches!(ev.key, Key::Escape | Key::Enter) && bare {
             input::consume_key(s, ev, tx);
@@ -857,6 +899,9 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // the keyboard, no digit may answer.
         return !edits && shortcut(s, ev, tx) || !tx.focus_within(COMMENT);
     }
+    let Some(open) = &s.page.open else {
+        return false;
+    };
     if open.picks && ev.key == Key::Escape && bare {
         input::consume_key(s, ev, tx);
         s.pick_in_page();

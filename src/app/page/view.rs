@@ -2,6 +2,7 @@
 //! in a terminal opened it.
 use super::{COMMENT, Open, Picked, key};
 use crate::app::{
+    dictation,
     overlay::look::{self, Frame},
     question_card::FIELD,
     theme::*,
@@ -11,8 +12,10 @@ use rex_rune::keymap::command_key;
 use rune::{Cursor, El, ImageFilter, Phase, PointerEvent, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{TextArea, TextAreaMetrics};
 
-/// The comment, beside what it is on.
-const NOTE: [f32; 2] = [360., 112.];
+/// How wide the comment is, beside what it is on.
+const NOTE: f32 = 360.;
+/// Around its text.
+const INSET: f32 = 14.;
 
 /// The page over everything else in the window. In Answer Stack it is in the frame there.
 pub(in crate::app) fn view(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
@@ -162,42 +165,63 @@ fn comment(s: &Workspace, picked: &Picked, place: [f32; 2]) -> [El; 2] {
         .radius(6.)
         .border(2., rgb(accent()))
         .inert();
-    let below = bottom + 8. + NOTE[1] <= place[1] - 8.;
+    [
+        ring,
+        note(s, &picked.quote, [left, top, right, bottom], place),
+    ]
+}
+
+/// The comment below what it is on, or above it where there is no room.
+pub(super) fn note(
+    s: &Workspace,
+    on: &str,
+    [left, top, _, bottom]: [f32; 4],
+    place: [f32; 2],
+) -> El {
+    // Its button stands below the words, so it never covers one.
+    let speaks = dictation::button(s, "comment-dictation");
+    let foot = if speaks.is_some() { 36. } else { 0. };
+    let words = &s.page.comment.text;
+    let wide = NOTE - 2. * INSET;
+    let tall = rune::text::measure(words, &[], look::body(), Some(wide)).1;
+    let lines = (tall / look::LINE).ceil().clamp(3., 8.);
+    let high = lines * look::LINE + 2. * INSET + foot;
+    let lines = lines as usize;
+    let below = bottom + 8. + high <= place[1] - 8.;
     let at = [
-        left.min(place[0] - NOTE[0] - 8.).max(8.),
-        if below {
-            bottom + 8.
-        } else {
-            top - 8. - NOTE[1]
-        }
-        .max(8.),
+        left.min(place[0] - NOTE - 8.).max(8.),
+        if below { bottom + 8. } else { top - 8. - high }.max(8.),
     ];
     let mut kit = palette().kit().clone();
     kit.metrics.text_area = Some(TextAreaMetrics {
         style: look::body(),
-        padding: 14.,
+        padding: INSET,
     });
     let field = TextArea::new(&s.page.comment)
         .plain()
-        .auto_grow(4, 4)
+        .auto_grow(lines, lines)
         .placeholder("Add a comment")
-        .label(format!("Comment on {}", picked.quote))
+        .label(format!("Comment on {on}"))
         .on_edit(|s: &mut Workspace| &mut s.page.comment)
         .on_key(key)
         .width(None)
         .build(&kit)
         .key(COMMENT);
-    let note = el()
-        .key("page-comment-note")
+    el().key("page-comment-note")
         .absolute(at[0], at[1])
-        .size(NOTE[0], NOTE[1])
+        .size(NOTE, high)
         .radius(10.)
         .continuous_corners()
         .fill(rgb(popover()))
         .box_shadow(shadow(0., 8., 28., drop_shadow(0.5)))
         .preserve_focus_on_press(true)
-        .child(field.w_full());
-    [ring, note]
+        .on_press(|_: &mut Workspace| {})
+        .child(field.w_full())
+        .children(speaks.map(|button| {
+            el().key("comment-dictation-corner")
+                .pin(None, None, Some(6.), Some(4.))
+                .child(button)
+        }))
 }
 
 fn comment_caps() -> &'static str {
@@ -206,7 +230,7 @@ fn comment_caps() -> &'static str {
 
 /// Comments on what the next click in the page meets, and says how many wait for the answer.
 pub(in crate::app) fn comments(s: &Workspace) -> Option<El> {
-    if !s.page_asks() {
+    if !s.page_asks() && !s.shows_pictures() {
         return None;
     }
     let waiting = s.comments_waiting();
@@ -218,14 +242,24 @@ pub(in crate::app) fn comments(s: &Workspace) -> Option<El> {
         .font(look::body())
         .font_features([look::TABULAR])
         .color(rgb(look::tone(0.94)));
-    let picks = s.picks_in_page();
+    let pictures = s.shows_pictures();
+    let picks = if pictures {
+        s.points_at_pictures()
+    } else {
+        s.picks_in_page()
+    };
     let button = look::icon_action(
         "page-comments",
         &look::COMMENT,
         &label,
         comment_caps(),
-        |s, _| {
-            s.pick_in_page();
+        move |s, tx| {
+            if pictures {
+                s.point_at_pictures();
+                s.enter_bar(tx);
+            } else {
+                s.pick_in_page();
+            }
         },
     )
     .checked(picks)

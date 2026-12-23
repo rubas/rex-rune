@@ -3,10 +3,11 @@
 use super::{Shot, picture::Picture, view::digits_count};
 use crate::app::{
     overlay::look::{self, Frame},
+    page,
     theme::*,
     workspace::Workspace,
 };
-use rune::{Cursor, El, Key, KeyEvent, Mods, ScrollSpec, Tx, el, row, text};
+use rune::{Cursor, El, Key, KeyEvent, Mods, Phase, ScrollSpec, Tx, el, row, text};
 
 /// Above and below the pictures.
 const MARGIN: f32 = 16.;
@@ -100,6 +101,7 @@ impl Workspace {
             return false;
         };
         self.changed_view();
+        self.leave_spot();
         match view {
             View::Terminal => {
                 self.put_page_aside();
@@ -127,6 +129,7 @@ impl Workspace {
     /// Shows this one by itself, or all of them again.
     fn look_at(&mut self, gallery: Gallery, tx: &mut Tx) {
         if self.answer_stack_takes_keys(tx) {
+            self.leave_spot();
             self.question_card.gallery = gallery;
         }
     }
@@ -150,6 +153,11 @@ impl Workspace {
 pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, empty: bool, tx: &mut Tx) -> bool {
     if ev.mods != Mods::default() || !s.shows_pictures() {
         return false;
+    }
+    if ev.key == Key::Escape && s.points_at_pictures() {
+        s.point_at_pictures();
+        crate::app::input::consume_key(s, ev, tx);
+        return true;
     }
     match (&ev.key, s.question_card.gallery) {
         (Key::Escape, Gallery::One(_)) => s.question_card.gallery = Gallery::All,
@@ -322,13 +330,19 @@ fn all(s: &Workspace, room: [f32; 2], px: f32, pictures: &[Pictured]) -> Vec<El>
             s.look_at(first, tx);
         })
     });
-    let places = pictures.iter().zip(beside_each_other(room, &sizes));
+    let places = beside_each_other(room, &sizes);
+    let pins = pictures.iter().zip(&places).flat_map(|(one, place)| {
+        let place = snap(*place, px);
+        page::pins(s, path_of(s, one.0), place, room)
+    });
+    let places = pictures.iter().zip(places.clone());
     places
         .flat_map(|(one, place)| {
             let place = snap(place, px);
-            let press = closer.then_some(Gallery::One(one.0));
+            let press = (closer && !s.points_at_pictures()).then_some(Gallery::One(one.0));
             [number(s, one.0, place), drawn(s, *one, place, press)]
         })
+        .chain(pins.collect::<Vec<_>>())
         .chain([keys().children(key)])
         .collect()
 }
@@ -354,20 +368,26 @@ fn alone(s: &Workspace, room: [f32; 2], px: f32, one: Pictured, several: bool) -
     let place = snap(by_itself(room, one.1.size), px);
     let [x, _, w, h] = place;
     let picture = if scrolls(room, place) {
-        let whole = drawn(s, one, [x, 0., w, h], Some(Gallery::All));
+        let whole = drawn(s, one, [x, 0., w, h], None);
+        let pins = page::pins(s, path_of(s, one.0), [x, 0., w, h], [room[0], h]);
         el().key(ALONE)
             .absolute(0., LINE)
             .size(room[0], room[1] - LINE)
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
-            .child(el().w_full().h(h).child(whole))
+            .child(el().w_full().h(h).child(whole).children(pins))
     } else {
-        drawn(s, one, place, Some(Gallery::All))
+        let pins = page::pins(s, path_of(s, one.0), place, room);
+        el().key("answer-stack-picture-pinned")
+            .absolute(0., 0.)
+            .size(room[0], room[1])
+            .child(drawn(s, one, place, None))
+            .children(pins)
     };
     vec![
-        number(s, one.0, place),
         picture,
+        number(s, one.0, place),
         keys().children(next).child(back),
     ]
 }
@@ -402,7 +422,13 @@ fn number(s: &Workspace, at: usize, [x, y, ..]: [f32; 4]) -> El {
         .child(look::number(at + 1, digits_count(s)))
 }
 
-/// A press on it shows `press`.
+fn path_of(s: &Workspace, at: usize) -> &str {
+    let asked = s.question_card.asked();
+    let path = asked.and_then(|asked| asked.question.choices[at].picture.as_deref());
+    path.unwrap_or_default()
+}
+
+/// A press on it shows `press`, or else begins a comment on that spot.
 fn drawn(
     s: &Workspace,
     (at, picture): Pictured,
@@ -418,7 +444,17 @@ fn drawn(
         .size(w, h)
         .pixels(&picture.pixels);
     let Some(gallery) = press else {
-        return drawn.role("img");
+        let (path, size) = (path_of(s, at).to_owned(), picture.size);
+        return drawn
+            .role("img")
+            .cursor(Cursor::Crosshair)
+            .preserve_focus_on_press(true)
+            .on_drag(move |s: &mut Workspace, d, tx: &mut Tx| {
+                if d.phase != Phase::Up || d.cancelled() || !s.answer_stack_takes_keys(tx) {
+                    return tx.live_only();
+                }
+                s.point_at(&path, [d.x / w, d.y / h], size, tx);
+            });
     };
     drawn
         .role("button")

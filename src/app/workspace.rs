@@ -374,6 +374,7 @@ pub struct Workspace {
     pub(super) background_projects: Vec<super::projects::Pending>,
     pub(super) usage_preview: super::server_usage::Preview,
     pub usage_log: rex_rune::usage_log::UsageLog,
+    pub dictation: super::dictation::Dictation,
     pub(super) shown: super::usage_events::Shown,
     pub question_card: super::question_card::QuestionCard,
     pub page: super::page::Pages,
@@ -706,6 +707,7 @@ impl Workspace {
             background_projects: Vec::new(),
             usage_preview: Default::default(),
             usage_log: Default::default(),
+            dictation: Default::default(),
             shown: Default::default(),
             question_card: Default::default(),
             page: Default::default(),
@@ -1784,6 +1786,7 @@ impl Workspace {
             self.check_compositing();
         } else {
             self.cancel_voice_note(Some("Recording cancelled. Rex lost focus."));
+            self.cancel_dictation();
             self.terminal_list.show_terminal_keys = false;
             self.usage_preview = Default::default();
             self.claimed.clear();
