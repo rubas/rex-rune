@@ -713,7 +713,6 @@ fn the_shortcut_starts_with_the_tab_on_screen() {
     let (mut rt, _hosts) = two();
     shortcut(&mut rt);
     assert!(has(&rt, "question-bar:front"));
-    look(&mut rt);
     press(&mut rt, Key::Escape);
     wake(&mut rt, |s| {
         s.active = 1;

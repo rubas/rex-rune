@@ -89,8 +89,8 @@ pub(super) fn one_asks() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
 fn open(rt: &mut Runtime<Workspace>) {
     rt.update(|s, tx| {
         let panes = s.waiting_panes(std::time::Instant::now());
-        if let Some(asks) = panes.into_iter().find(|pane| pane.asks) {
-            s.open_answer_stack_at(|p| p.same_pane(&asks.place), tx);
+        if let Some(at) = panes.iter().position(|pane| pane.asks) {
+            s.open_round(&panes, at, tx);
         }
     });
     settle(rt);
@@ -260,8 +260,11 @@ fn the_pane_it_opens_on_comes_first_and_each_gets_its_own_answer() {
             split(s);
             asks(s, 1, "beside", "How far?", &["Near"]);
         });
-        let host = rt.state.hosts[1].id;
-        rt.update(|s, tx| s.open_answer_stack_at(|p| p.host == host && p.block == pressed, tx));
+        rt.update(|s, tx| {
+            let panes = s.waiting_panes(std::time::Instant::now());
+            let at = panes.iter().position(|pane| pane.place.block == pressed);
+            s.open_round(&panes, at.unwrap(), tx);
+        });
         settle(&mut rt);
         assert!(has(&rt, &format!("question-bar:{pressed}")));
         press(&mut rt, Key::Tab);
@@ -326,19 +329,18 @@ fn a_program_that_works_beside_its_question_is_known_to_work() {
 #[test]
 fn a_press_on_a_row_that_waits_goes_to_its_terminal_and_its_button_opens_the_question() {
     let (mut rt, hosts) = asking((1280., 800.));
-    let row = format!("terminal:1:other:{}", window_of(&rt));
-    let button = format!("terminal-answer:1:{}", window_of(&rt));
-    let [x, y, _, h] = rect(&rt, &row);
-    assert!(!has(&rt, &button));
+    let (row, button) = ("terminal:1:other:build", "terminal-answer:1:build");
+    let [x, y, _, h] = rect(&rt, row);
+    assert!(!has(&rt, button));
     rt.pointer_move(x + 20., y + h / 2.);
     settle(&mut rt);
-    click(&mut rt, &button);
+    click(&mut rt, button);
     settle(&mut rt);
     assert!(has(&rt, BAR));
     assert_ne!(rt.state.active, 1, "the screen behind it stays");
     press(&mut rt, Key::Escape);
     settle(&mut rt);
-    click(&mut rt, &row);
+    click(&mut rt, row);
     settle(&mut rt);
     assert!(!has(&rt, BAR));
     assert_eq!(rt.state.active, 1);
@@ -366,7 +368,25 @@ fn in_the_other_sidebars_a_row_that_waits_goes_to_its_terminal_too() {
     assert_eq!(rt.state.active, 1);
 }
 
-fn window_of(rt: &Runtime<Workspace>) -> String {
-    let panes = rt.state.waiting_panes(std::time::Instant::now());
-    panes[0].place.window.clone()
+/// Its row waits until the program has read the answer.
+#[test]
+fn the_button_of_an_answered_question_never_opens_another() {
+    let (mut rt, hosts) = asking((1280., 800.));
+    wake(&mut rt, |s| {
+        asks(s, 0, "front", "How far?", &["Near", "Far"]);
+    });
+    let answer = |rt: &mut Runtime<Workspace>| {
+        rt.update(|s, tx| s.answer_tab(1, "other", "build", tx));
+        settle(rt);
+    };
+    answer(&mut rt);
+    assert!(has(&rt, BAR));
+    std::thread::sleep(Duration::from_millis(400));
+    press(&mut rt, Key::Text("2".into()));
+    press(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert_eq!(answers(&hosts[1]).len(), 1);
+    answer(&mut rt);
+    assert!(!rt.state.is_answer_stack_open());
+    assert_eq!(rt.state.active, 1);
 }

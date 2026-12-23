@@ -837,9 +837,6 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         })
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             open_rail_row(s, nav_pin.as_ref(), nav_target.as_ref(), is_active, tx);
-            if s.question_card.is_open() {
-                return;
-            }
             if !s.is_quick_preview_open() {
                 tx.blur();
             }

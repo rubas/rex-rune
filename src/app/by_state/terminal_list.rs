@@ -492,6 +492,18 @@ fn group_header(section: Group, open: bool) -> El {
         ))
 }
 
+/// A button that shows at the end of a row while the pointer is on it.
+fn row_button(key: String, label: &'static str, press: rune::TxHandler) -> El {
+    el().key(key)
+        .center()
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(label)
+        .help(label)
+        .preserve_focus_on_press(true)
+        .on_press(press)
+}
+
 fn row_key(listed: &Listed) -> String {
     let Listed { host, terminal: t } = listed;
     format!("terminal:{host}:{}:{}", t.session, t.window)
@@ -701,16 +713,10 @@ fn terminal_row(
                 s.answer_tab(host, &session, &window, tx);
             });
             card = card.a11y_action_handler("answer", "Answer", answer.clone());
+            let key = format!("terminal-answer:{id}");
             line = line.children(hovered.then(|| {
-                el().key(format!("terminal-answer:{id}"))
+                row_button(key, "Answer", answer)
                     .size(22., 20.)
-                    .center()
-                    .cursor(Cursor::Pointer)
-                    .role("button")
-                    .label("Answer")
-                    .help("Answer")
-                    .preserve_focus_on_press(true)
-                    .on_press(answer)
                     .child(glyph(&look::COMMENT, 15., rgb(lit)))
             }));
         }
@@ -721,15 +727,11 @@ fn terminal_row(
             });
             card = card.a11y_action_handler("close-helper", "Close helper", close.clone());
             hovered.then(|| {
-                el().key(format!("terminal-close:{id}"))
-                    .center()
-                    .cursor(Cursor::Pointer)
-                    .role("button")
-                    .label("Close helper")
-                    .help("Close helper")
-                    .preserve_focus_on_press(true)
-                    .on_press(close)
-                    .child(glyph(&CLOSE, 16., rgb(lit)))
+                row_button(format!("terminal-close:{id}"), "Close helper", close).child(glyph(
+                    &CLOSE,
+                    16.,
+                    rgb(lit),
+                ))
             })
         } else {
             let clock = hovered && t.show_snooze_clock();
