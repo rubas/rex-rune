@@ -1,9 +1,7 @@
 //! Voice notes in an answer: he records one as his reply or as a comment, and it goes along with
-//! what he typed. An agent that can listen gets the recording. For any other, a command of his own
-//! turns it into words, which he never sees or edits.
-//!
-//! `voice.json` beside the settings names that command. The recordings stay in memory until their
-//! answer has arrived.
+//! what he typed, as the file itself. One agent can listen to it. `voice.json` beside the settings
+//! holds what he tells any other to do with it. The recordings stay in memory until their answer has
+//! arrived.
 use super::{
     input,
     overlay::look,
@@ -17,9 +15,7 @@ use rex_rune::{settings::PageComment, upload::File};
 use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, row, text};
 use serde::Deserialize;
 use std::{
-    io::Write,
     path::Path,
-    process::{Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -30,12 +26,11 @@ const TICK: Duration = Duration::from_millis(250);
 const LISTEN: &str = "The voice notes are the MP3 files named above, in that order. Listen to each with functions.exec audio() (audio/mpeg, base64 without whitespace). Follow them directly without transcribing.";
 /// Stands in the empty field that he speaks for.
 pub(super) const STOP: &str = "Space to stop, Esc to discard";
-const WRITTEN: &str = "I spoke some of this, so a word may be misheard.";
 
 #[derive(Deserialize)]
 struct Config {
-    /// Reads an MP3 from its input and prints what is said in it.
-    command: Vec<String>,
+    /// Goes behind the path of a recording.
+    note: String,
 }
 
 /// What a recording is about, in the pane that asked.
@@ -59,12 +54,9 @@ struct Recording {
     about: About,
     length: Duration,
     sound: Arc<[u8]>,
-    /// None until the command said them, for an agent that can't listen.
-    words: Option<String>,
-    coming: bool,
 }
 
-/// What he pressed while a voice note wasn't ready.
+/// What he pressed while he still spoke.
 #[derive(Clone, Copy)]
 pub(super) enum Press {
     Choice(usize),
@@ -82,7 +74,8 @@ enum Now {
 
 #[derive(Default)]
 pub struct Spoken {
-    command: Vec<String>,
+    /// What tells an agent that can't listen how to take a recording.
+    note: Option<String>,
     now: Now,
     kept: Vec<Recording>,
     /// Counts recordings, so what a dropped one still brings is ignored.
@@ -90,7 +83,7 @@ pub struct Spoken {
     waits: Option<Waits>,
 }
 
-/// An answer that goes out by itself once its voice notes are ready, unless he changes it.
+/// An answer that goes out by itself once its last voice note is there, unless he changes it.
 struct Waits {
     asked: Asked,
     typed: Typed,
@@ -119,7 +112,7 @@ impl Spoken {
             eprintln!("{} is ignored: {error}", path.display());
         }
         Self {
-            command: config.map_or_else(|_| Vec::new(), |config| config.command),
+            note: config.ok().map(|config| config.note),
             ..Self::default()
         }
     }
@@ -144,21 +137,6 @@ impl Spoken {
     }
 }
 
-/// Runs the command, whatever its machine takes.
-fn words(command: &[String], sound: &[u8]) -> Option<String> {
-    let mut child = Command::new(command.first()?)
-        .args(&command[1..])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .ok()?;
-    let fed = child.stdin.take()?.write_all(sound);
-    let output = child.wait_with_output().ok()?;
-    fed.ok().filter(|()| output.status.success())?;
-    Some(String::from_utf8(output.stdout).ok()?.trim().to_owned())
-}
-
 fn joined(typed: &str, said: &str, by: &str) -> String {
     let parts = [typed.trim(), said].into_iter().filter(|p| !p.is_empty());
     parts.collect::<Vec<_>>().join(by)
@@ -176,6 +154,20 @@ impl Workspace {
             && model.facts(block).model.as_deref() == Some("astra")
     }
 
+    /// What an agent is told about a recording: `listen` where it takes sound, or his own note. None
+    /// where it could do nothing with one.
+    pub(super) fn takes_sound<'a>(
+        &'a self,
+        host: HostId,
+        block: &str,
+        listen: &'a str,
+    ) -> Option<&'a str> {
+        if self.hears(host, block) {
+            return Some(listen);
+        }
+        self.spoken.note.as_deref()
+    }
+
     fn about_reply(&self) -> Option<About> {
         let asked = self.question_card.asked()?;
         Some(About {
@@ -191,8 +183,7 @@ impl Workspace {
     }
 
     fn can_record(&self, about: &About) -> bool {
-        voice::SUPPORTED
-            && (!self.spoken.command.is_empty() || self.hears(about.host, &about.block))
+        voice::SUPPORTED && self.takes_sound(about.host, &about.block, LISTEN).is_some()
     }
 
     pub(super) fn records(&self) -> bool {
@@ -284,22 +275,15 @@ impl Workspace {
             self.notify("We couldn’t record your voice note. Check your microphone.");
             return;
         };
-        let hears = self.hears(about.host, &about.block);
         self.spoken.kept.push(Recording {
             id,
             about,
             length,
             sound: sound.into(),
-            words: None,
-            coming: false,
         });
         let extra = self.spoken.kept.len().saturating_sub(KEPT);
         self.spoken.kept.drain(..extra);
-        if hears {
-            self.press_again(tx);
-        } else {
-            self.write_down(id);
-        }
+        self.press_again(tx);
     }
 
     fn typed(&self, asked: &Asked) -> Typed {
@@ -326,51 +310,6 @@ impl Workspace {
         if let Some(press) = self.waiting_press() {
             self.forget_press();
             self.press_answer(press, tx);
-        }
-    }
-
-    /// Asks for the words of a recording, beside the window.
-    fn write_down(&mut self, id: u64) {
-        let command = self.spoken.command.clone();
-        let Some(recording) = self.spoken.kept.iter_mut().find(|r| r.id == id) else {
-            return;
-        };
-        if std::mem::replace(&mut recording.coming, true) {
-            return;
-        }
-        let (sound, handle) = (recording.sound.clone(), self.handle.clone());
-        std::thread::spawn(move || {
-            let words = words(&command, &sound);
-            handle.update(move |s: &mut Self, tx| s.written_down(id, words, tx));
-        });
-    }
-
-    fn written_down(&mut self, id: u64, words: Option<String>, tx: &mut Tx) {
-        let Some(at) = self.spoken.kept.iter().position(|r| r.id == id) else {
-            return;
-        };
-        self.spoken.kept[at].coming = false;
-        let waited = self.waits_on(&self.spoken.kept[at].about);
-        match words {
-            Some(words) if words.is_empty() => {
-                self.spoken.kept.remove(at);
-                if waited {
-                    self.forget_press();
-                }
-                self.notify("We couldn’t make out any words, so we removed your voice note.");
-            }
-            Some(words) => {
-                self.spoken.kept[at].words = Some(words);
-                self.press_again(tx);
-            }
-            // Enter tries again.
-            None if waited => {
-                self.forget_press();
-                self.notify(
-                    "We couldn’t transcribe your voice note. Nothing was sent. Press the same key again.",
-                );
-            }
-            None => {}
         }
     }
 
@@ -402,15 +341,7 @@ impl Workspace {
         };
         self.end_recording();
         self.save_comment();
-        let hears = self.hears(asked.place.host, &asked.place.block);
-        let missing = self.recordings_for(&asked);
-        let missing = missing.filter(|r| !hears && r.words.is_none());
-        let missing: Vec<u64> = missing.map(|r| r.id).collect();
-        for id in &missing {
-            self.write_down(*id);
-        }
-        let ends = matches!(&self.spoken.now, Now::Ends(_, about) if self.is_about(&asked, about));
-        let waits = ends || !missing.is_empty();
+        let waits = matches!(&self.spoken.now, Now::Ends(_, about) if self.is_about(&asked, about));
         let typed = self.typed(&asked);
         self.spoken.waits = waits.then_some(Waits {
             asked,
@@ -429,7 +360,6 @@ impl Workspace {
     pub(super) fn along(&mut self, asked: &Asked, typed: &str) -> Along {
         let comments = self.comments_to_send(asked);
         let mut parts = comments.clone();
-        let hears = self.hears(asked.place.host, &asked.place.block);
         let mut text = typed.to_owned();
         let (mut files, mut recordings) = (Vec::new(), Vec::new());
         for recording in self.recordings_for(asked) {
@@ -441,14 +371,10 @@ impl Workspace {
                 continue;
             }
             recordings.push(recording.id);
-            let said = if hears {
-                let n = files.len() + 1;
-                let sound = recording.sound.clone();
-                files.push(File::bytes(format!("voice-note-{n}.mp3"), sound));
-                format!("Voice note {n}.")
-            } else {
-                recording.words.clone().unwrap_or_default()
-            };
+            let n = files.len() + 1;
+            let sound = recording.sound.clone();
+            files.push(File::bytes(format!("voice-note-{n}.mp3"), sound));
+            let said = format!("Voice note {n}.");
             let On::Part(part) = &recording.about.on else {
                 text = joined(&text, &said, "\n");
                 continue;
@@ -464,7 +390,8 @@ impl Workspace {
         }
         text += &super::page::behind(&parts);
         if !recordings.is_empty() {
-            let how = if hears { LISTEN } else { WRITTEN };
+            let (host, block) = (asked.place.host, &asked.place.block);
+            let how = self.takes_sound(host, block, LISTEN).unwrap_or_default();
             text = format!("{text}\n\n{how}");
         }
         Along {

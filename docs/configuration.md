@@ -961,15 +961,19 @@ Press Space, Enter or Ctrl Shift M to stop and keep the recording. Switching win
 
 Space only records when you see a microphone. Otherwise it still scrolls a web page in the question.
 
-By default, only Codex with Astra shows a microphone. Astra listens to the MP3, which stays on the Codex host.
+We upload the MP3 to the machine your agent runs on. The recording stays there.
+
+By default, only Codex with Astra accepts voice notes. Astra listens to the recording.
 
 For other agents, put `voice.json` beside `workspace.json` and restart Rex Rune.
 
 ```json
-{ "command": ["my-transcriber", "--stdin"] }
+{ "note": "This is my voice note. Run my-transcriber on the file, then follow it." }
 ```
 
-Your local command reads the MP3 from stdin and writes text to stdout. We send your answer automatically when the transcript is ready and mark it as spoken. You can't preview or edit the transcript. If the command fails, nothing goes out. Press Enter to retry. If it returns no text, we discard the recording and tell you.
+We add your note after the path to the MP3. Use it to tell your agent how to transcribe the recording.
+
+You can send voice notes to any agent from its terminal too. Press Ctrl Shift M to start recording. Press it again to stop and send, or Esc to cancel.
 
 Restarting clears unsent recordings from memory but keeps written comments.
 

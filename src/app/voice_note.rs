@@ -1,5 +1,6 @@
 //! A local recording follows a single foreground agent, including across the upload.
 use super::{
+    integrations::AGENTS,
     platform::voice,
     workspace::{HostId, NoticeTone, Workspace},
 };
@@ -13,7 +14,7 @@ use rex_rune::{
 use std::sync::{Arc, Weak};
 
 pub(super) const ACTION: &str = "pane.voice_note";
-const NOTE: &str = " Listen to this voice note with functions.exec audio() (audio/mpeg, base64 without whitespace). Follow it directly without transcribing.";
+const LISTEN: &str = "Listen to this voice note with functions.exec audio() (audio/mpeg, base64 without whitespace). Follow it directly without transcribing.";
 
 #[derive(PartialEq)]
 struct Target {
@@ -59,7 +60,13 @@ impl Workspace {
         let model = self.model();
         let (host, block) = self.focused_key()?;
         let pane = self.active_terminal()?;
-        if !self.hears(host, &block)
+        let agent = model.protocol.api_revision_at_least(35)
+            && model
+                .programs
+                .get(&block)
+                .is_some_and(|p| AGENTS.iter().any(|(id, _)| id == p));
+        if !agent
+            || self.takes_sound(host, &block, LISTEN).is_none()
             || !model.connected
             || model.activity.get(&block).is_some_and(|records| {
                 statuses(records)
@@ -107,7 +114,7 @@ impl Workspace {
         };
         changed
             && self.cancel_voice_note(Some(
-                "Recording cancelled. Return to the Codex prompt to try again.",
+                "Recording cancelled. Return to the agent’s prompt to try again.",
             ))
     }
 
@@ -133,12 +140,11 @@ impl Workspace {
             return;
         }
         let Some(target) = self.voice_target() else {
-            self.inform("Open a Codex tab running Astra to record a voice note.");
+            self.inform("Open a pane with an agent that accepts voice notes.");
             return;
         };
-        let keys = self.shortcut_detail(ACTION, &serde_json::Value::Null);
-        let text = format!("Recording. {keys} sends. Esc cancels.");
-        let id = self.push_sticky_notice(&text, NoticeTone::Info);
+        let text = "Recording. Press the same shortcut to send. Esc cancels.";
+        let id = self.push_sticky_notice(text, NoticeTone::Info);
         let handle = self.handle.clone();
         let finished =
             Box::new(move |bytes| handle.update(move |s, _| s.voice_finished(id, bytes)));
@@ -193,11 +199,14 @@ impl Workspace {
             );
             return;
         }
+        // It goes behind the path and the space that Rex typed.
+        let note = self.takes_sound(target.host, &target.block, LISTEN);
+        let note = note.unwrap_or_default();
         let input = HostCommand::Request {
             method: "com.superlogical.terminal.input".into(),
             payload: serde_json::json!({
                 "session_id": target.session, "block_id": target.block,
-                "args": {"parts": [{"paste": NOTE}, {"key": "enter"}]}
+                "args": {"parts": [{"paste": note}, {"key": "enter"}]}
             }),
         };
         let host = &self.hosts[self.active].connection;

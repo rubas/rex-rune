@@ -63,13 +63,15 @@ is saved as `ui_scale`, and is independent of the terminal font size. `Ctrl =` a
 the numpad `+`/`−` also work. Commands lists the zoom actions too, and every other
 action here that needs no argument.
 
-On Linux, press Ctrl Shift M in a Codex pane running Astra to start a voice
-note. Press it again to send, or Esc to cancel. Changing panes while recording
-also cancels. Rex uses FFmpeg with the default PulseAudio input and uploads
-the MP3 to the terminal host. It asks the agent to listen directly. The host
-keeps the recording like any other upload. Sending also submits any text
-already in the prompt. In Answer Stack the same shortcut records a
-[voice note](configuration.md#voice-notes) that goes along with your answer.
+On Linux, press Ctrl Shift M in an agent's pane to start a voice note. Press it
+again to send, or Esc to cancel. Changing panes while recording also cancels.
+We record with FFmpeg using the default PulseAudio input and upload the MP3 to
+the terminal host. The host keeps the recording like any other upload. Codex
+with Astra listens to the recording. For other agents,
+[set up `voice.json`](configuration.md#voice-notes) to tell them how to
+transcribe it. Sending also submits any text already in the prompt. In Answer
+Stack the same shortcut records a [voice note](configuration.md#voice-notes)
+that goes along with your answer.
 
 To change or remove this shortcut, find **Record or send a voice note** in
 **Settings → Shortcuts**. Only a local shortcut can start `pane.voice_note`.
