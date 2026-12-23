@@ -894,7 +894,7 @@ most pressing activity word. See [view ordering](parity-2026-11/M3.2-activity-by
 ### Answer Stack
 
 Press Ctrl Shift J (Shift Cmd J on macOS) or the chip to answer everything under Needs you,
-on every connected host. Answer Stack fills the window with one waiting pane at a time. It
+on every connected host. It starts with the tab on screen if that one waits. Answer Stack fills the window with one waiting pane at a time. It
 shows the pictures of the choices, the [page](#pages) or the live terminal. If the pane asks a
 question, the question, its choices and the reply stand below. An answer or a skip shows the next one. A skipped pane keeps its number and comes
 back after the last. When nothing waits anymore, you are back where you were.
@@ -928,9 +928,10 @@ type and never resizes the program.
 ### Questions
 
 When a program asks a question, the tab's row under Needs you shows it. So does the pane's row
-in Activity, and the session's row while the toolbar has the tabs. Press the row to open the
-question in [Answer Stack](#answer-stack). The keys there are the same, and after an answer the
-next waiting pane shows. A question never opens by itself.
+in Activity, and the session's row while the toolbar has the tabs. Press the row to go to its
+terminal. The speech bubble that shows while the pointer is on a row under Needs you opens the
+question in [Answer Stack](#answer-stack), and so does Ctrl Shift J once the tab is on screen.
+After an answer the next waiting pane shows. A question never opens by itself.
 
 Right before it sends an answer, Rex Rune checks that the pane still asks the same question. If the connection
 drops on the way, a notice says that the answer may not have arrived. Rex Rune never

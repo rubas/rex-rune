@@ -206,11 +206,6 @@ fn open_rail_row(
     active: bool,
     tx: &mut Tx,
 ) {
-    if let Some((host, session, window)) = target
-        && s.open_question_at(*host, session, window, tx)
-    {
-        return;
-    }
     if pin.is_some() || active {
         navigate_target(s, pin, target, tx);
     } else if let Some((host, session, window)) = target

@@ -4,6 +4,7 @@ use super::{
     matching,
     navigation::Visit,
     notify::NoteTarget,
+    overlay::look,
     panel::{Entry, Intent, PanelKind},
     project_icons, projects,
     tabs::{TabAction, target_ring},
@@ -561,7 +562,7 @@ fn terminal_row(
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             if tx.button() == PointerButton::Middle {
                 close_tab(s, host, &session, &window, tx);
-            } else if !s.open_question_at(host, &session, &window, tx) {
+            } else {
                 s.select_window(host, session.clone(), window.clone(), tx);
                 tx.blur();
             }
@@ -689,10 +690,29 @@ fn terminal_row(
         line = line.child(icon(hint.as_deref()))
     }
     let helper = t.facts.opener.is_some();
-    if helper || t.show_snooze_clock() {
+    if helper || t.waiting() || t.show_snooze_clock() {
         let hover_id = (s.hosts[host].id, t.window.clone());
         let hovered = !s.terminal_list.show_terminal_keys
             && s.terminal_list.hovered_terminal.as_ref() == Some(&hover_id);
+        if t.waiting() {
+            let (session, window) = (t.session.clone(), t.window.clone());
+            let answer = rune::TxHandler::new(move |s: &mut Workspace, tx| {
+                s.answer_tab(host, &session, &window, tx);
+            });
+            card = card.a11y_action_handler("answer", "Answer", answer.clone());
+            line = line.children(hovered.then(|| {
+                el().key(format!("terminal-answer:{id}"))
+                    .size(22., 20.)
+                    .center()
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .label("Answer")
+                    .help("Answer")
+                    .preserve_focus_on_press(true)
+                    .on_press(answer)
+                    .child(glyph(&look::COMMENT, 15., rgb(lit)))
+            }));
+        }
         let action = if helper {
             let (session, window) = (t.session.clone(), t.window.clone());
             let close = rune::TxHandler::new(move |s: &mut Workspace, tx| {
@@ -711,7 +731,8 @@ fn terminal_row(
                     .child(glyph(&CLOSE, 16., rgb(lit)))
             })
         } else {
-            hovered.then(|| super::snooze::clock(host, &t.session, &t.window, lit))
+            let clock = hovered && t.show_snooze_clock();
+            clock.then(|| super::snooze::clock(host, &t.session, &t.window, lit))
         };
         if let Some(action) = action {
             line = line.child(action.size(22., 20.));

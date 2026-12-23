@@ -109,7 +109,17 @@ impl Workspace {
         if let Some(round) = self.round() {
             return Some(round.panes[round.next(&left, true)?].clone());
         }
-        left.first().map(|waits| waits.place.clone())
+        let first = left.get(self.in_front(&left))?;
+        Some(first.place.clone())
+    }
+
+    /// Where among these the tab on screen is, or else the first.
+    fn in_front(&self, left: &[Waits]) -> usize {
+        let shown = |Waits { place, .. }: &Waits| {
+            let host = self.host_index(place.host);
+            host.is_some_and(|host| self.tab_in_front(host, &place.session, &place.window))
+        };
+        left.iter().position(shown).unwrap_or(0)
     }
 
     pub(super) fn round(&self) -> Option<&Round> {
@@ -154,19 +164,25 @@ impl Workspace {
         takes
     }
 
-    /// Goes through every pane under Needs you. Does nothing while a `rex.ui` prompt or the
-    /// shortcut recorder has the window.
+    /// Goes through every pane under Needs you, first the one of the tab on screen. Does nothing
+    /// while a `rex.ui` prompt or the shortcut recorder has the window.
     pub fn open_answer_stack(&mut self, tx: &mut Tx) {
+        self.open_answer_stack_at(|_| false, tx);
+    }
+
+    /// The same, first the pane that `first` names.
+    pub(in crate::app) fn open_answer_stack_at(
+        &mut self,
+        first: impl Fn(&Place) -> bool,
+        tx: &mut Tx,
+    ) {
         if self.overlay_blocked_by_modal() {
             return;
         }
         let left = self.waiting_panes(Instant::now());
-        self.open_round(&left, 0, tx);
-    }
-
-    /// Goes through these panes, first the one `at` this place.
-    pub(in crate::app) fn open_round(&mut self, left: &[Waits], at: usize, tx: &mut Tx) {
-        let Some(round) = Round::new(left, Instant::now()) else {
+        let at = left.iter().position(|w| first(&w.place));
+        let at = at.unwrap_or_else(|| self.in_front(&left));
+        let Some(round) = Round::new(&left, Instant::now()) else {
             self.inform("Nothing needs you right now.");
             return;
         };

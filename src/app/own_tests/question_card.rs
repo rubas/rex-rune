@@ -85,12 +85,12 @@ pub(super) fn one_asks() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     (ws, hosts)
 }
 
-/// Presses the row of the first pane that asks.
+/// Opens Answer Stack on the first pane that asks.
 fn open(rt: &mut Runtime<Workspace>) {
     rt.update(|s, tx| {
         let panes = s.waiting_panes(std::time::Instant::now());
         if let Some(asks) = panes.into_iter().find(|pane| pane.asks) {
-            s.open_question_in(asks.place.host, &asks.place.block, tx);
+            s.open_answer_stack_at(|p| p.same_pane(&asks.place), tx);
         }
     });
     settle(rt);
@@ -253,7 +253,7 @@ pub(super) fn split(ws: &mut Workspace) {
 }
 
 #[test]
-fn the_pane_of_the_row_he_presses_comes_first_and_each_gets_its_own_answer() {
+fn the_pane_it_opens_on_comes_first_and_each_gets_its_own_answer() {
     for (pressed, other) in [("build", "beside"), ("beside", "build")] {
         let (mut rt, hosts) = asking((1280., 800.));
         wake(&mut rt, |s| {
@@ -261,7 +261,7 @@ fn the_pane_of_the_row_he_presses_comes_first_and_each_gets_its_own_answer() {
             asks(s, 1, "beside", "How far?", &["Near"]);
         });
         let host = rt.state.hosts[1].id;
-        rt.update(|s, tx| assert!(s.open_question_in(host, pressed, tx)));
+        rt.update(|s, tx| s.open_answer_stack_at(|p| p.host == host && p.block == pressed, tx));
         settle(&mut rt);
         assert!(has(&rt, &format!("question-bar:{pressed}")));
         press(&mut rt, Key::Tab);
@@ -322,35 +322,51 @@ fn a_program_that_works_beside_its_question_is_known_to_work() {
     assert!(has(&rt, BAR), "it still asks");
 }
 
-/// With the tabs in the toolbar the sidebar lists sessions, and one says that a tab waits.
+/// Its terminal has everything the question view shows, and more.
 #[test]
-fn a_press_on_a_session_that_waits_opens_its_question() {
+fn a_press_on_a_row_that_waits_goes_to_its_terminal_and_its_button_opens_the_question() {
     let (mut rt, hosts) = asking((1280., 800.));
+    let row = format!("terminal:1:other:{}", window_of(&rt));
+    let button = format!("terminal-answer:1:{}", window_of(&rt));
+    let [x, y, _, h] = rect(&rt, &row);
+    assert!(!has(&rt, &button));
+    rt.pointer_move(x + 20., y + h / 2.);
+    settle(&mut rt);
+    click(&mut rt, &button);
+    settle(&mut rt);
+    assert!(has(&rt, BAR));
+    assert_ne!(rt.state.active, 1, "the screen behind it stays");
+    press(&mut rt, Key::Escape);
+    settle(&mut rt);
+    click(&mut rt, &row);
+    settle(&mut rt);
+    assert!(!has(&rt, BAR));
+    assert_eq!(rt.state.active, 1);
+    assert!(answers(&hosts[1]).is_empty());
+}
+
+#[test]
+fn in_the_other_sidebars_a_row_that_waits_goes_to_its_terminal_too() {
+    let (mut rt, _hosts) = asking((1280., 800.));
     wake(&mut rt, |s| s.settings.vertical_tabs = false);
     click(&mut rt, "session:1:other");
     settle(&mut rt);
-    assert!(has(&rt, BAR));
-    std::thread::sleep(Duration::from_millis(400));
-    press(&mut rt, Key::Text("1".into()));
-    assert_eq!(answers(&hosts[1])[0].text, "1. Left");
-}
+    assert!(!has(&rt, BAR));
+    assert_eq!(rt.state.active, 1);
 
-/// The sidebar's Activity lists panes: two of one tab may ask.
-#[test]
-fn in_activity_the_row_of_the_pane_that_asks_opens_its_question() {
-    let (mut rt, hosts) = asking((1280., 800.));
+    let (mut rt, _hosts) = asking((1280., 800.));
     wake(&mut rt, |s| s.settings.interface.sidebar_activity = true);
     let (id, epoch) = (rt.state.hosts[1].id, rt.state.hosts[1].model.activity_epoch);
-    let row = crate::app::activity_sidebar::pane_key(id, epoch, "build");
-    click(&mut rt, &row);
+    click(
+        &mut rt,
+        &crate::app::activity_sidebar::pane_key(id, epoch, "build"),
+    );
     settle(&mut rt);
-    assert!(has(&rt, BAR), "a press on the row opens its question");
-    std::thread::sleep(Duration::from_millis(400));
-    press(&mut rt, Key::Text("1".into()));
-    let sent = answers(&hosts[1]);
-    assert_eq!(sent[0].text, "1. Left");
-    sent[0].reply.send(Sent::Yes).unwrap();
-    click(&mut rt, &row);
-    settle(&mut rt);
-    assert!(!has(&rt, BAR), "once answered, a press goes to the pane");
+    assert!(!has(&rt, BAR));
+    assert_eq!(rt.state.active, 1);
+}
+
+fn window_of(rt: &Runtime<Workspace>) -> String {
+    let panes = rt.state.waiting_panes(std::time::Instant::now());
+    panes[0].place.window.clone()
 }
