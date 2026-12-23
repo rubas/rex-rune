@@ -84,12 +84,11 @@ impl Workspace {
         }
     }
 
-    /// What Ctrl+R does, on the card and in Answer Stack.
+    /// What Ctrl+R does.
     pub(in crate::app) fn view_action(&self) -> Option<&'static str> {
         Some(match self.next_view()? {
             View::Page(action) => action,
-            View::Pictures if self.is_answer_stack_open() => "Show pictures",
-            View::Pictures => "Enlarge",
+            View::Pictures => "Show pictures",
             View::Terminal => "Show terminal",
         })
     }

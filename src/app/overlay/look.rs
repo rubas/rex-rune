@@ -1,6 +1,6 @@
-//! The look that Answer Stack, the question card and a page's frame share: one surface, one grid and
-//! few type sizes. Line heights are even and boxes too, so the capitals of a line stand in the
-//! middle of its box at 1x and at 2x.
+//! The look that Answer Stack and a page's own frame share: one surface, one grid and few type
+//! sizes. Line heights are even and boxes too, so the capitals of a line stand in the middle of
+//! its box at 1x and at 2x.
 use crate::app::{
     theme::{self, *},
     workspace::Workspace,
@@ -107,11 +107,6 @@ pub(in crate::app) fn surface() -> u32 {
 pub(in crate::app) fn raised(more: f32) -> Color {
     let ink = if palette().dark { 0.065 } else { 0.04 };
     rgb(theme::ink()).alpha(ink + more)
-}
-
-/// The reply: darker than the surface in a dark theme, and lighter in a light one.
-pub(in crate::app) fn well() -> u32 {
-    ground()
 }
 
 /// Behind pictures, so that a white one has an edge in a light theme.

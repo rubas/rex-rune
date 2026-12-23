@@ -1,9 +1,9 @@
-//! The question card: a program's question ([`questions`]) beside its sidebar row, answered with
-//! one key or a typed reply while the terminal stays where it is.
+//! The question card: a program's question ([`questions`]) in Answer Stack, answered with one key or
+//! a typed reply below the pane that asks.
 //!
-//! A question never opens the card on its own. The Answer waiting shortcut, the chip and a
-//! press on the row do, and only then does the card take the keyboard. A waiting program with
-//! no such question, such as a permission dialog, keeps the Answer Stack and its live terminal.
+//! A question never opens on its own. The shortcut of Answer Stack, the chip and a press on the
+//! row do, and only then does the reply take the keyboard. A waiting program with no such
+//! question, such as a permission dialog, shows its live terminal alone.
 mod flow;
 mod gallery;
 pub(super) mod picture;
@@ -11,9 +11,6 @@ mod view;
 
 use super::{
     activity::{blocks, waiting_block},
-    navigation::Visit,
-    notify::NoteTarget,
-    terminal_search::PendingFind,
     workspace::{HostId, Workspace},
 };
 pub(super) use flow::{Asked, GUARD, Place, SETTLE, Waits, World};
@@ -36,7 +33,7 @@ use std::{
 };
 
 pub(super) use gallery::content as pictures;
-pub(super) use view::{bar, page_caps, pane_fill, row_fill, session_fill, view};
+pub(super) use view::{bar, page_caps};
 
 /// The card's reply field, which has the keyboard while the card is open.
 pub(super) const FIELD: &str = "question-reply";
@@ -79,11 +76,7 @@ pub struct QuestionCard {
     /// The answers on their way, each with the comments on its page.
     replies: Vec<(u64, Vec<PageComment>, flume::Receiver<Sent>)>,
     pictures: HashMap<PictureKey, Shot>,
-    /// How they show in Answer Stack.
     gallery: Gallery,
-    /// Bring the row of the question on the card into view.
-    reveal: bool,
-    seat: Option<view::Seat>,
 }
 
 impl QuestionCard {
@@ -107,12 +100,6 @@ impl QuestionCard {
     pub(super) fn comments_under_way(&self) -> impl Iterator<Item = &PageComment> {
         self.replies.iter().flat_map(|reply| &reply.1)
     }
-}
-
-/// While the sidebar is closed the card hangs under the chip, so a toolbar that shows on hover
-/// stays out with it.
-pub(super) fn holds_toolbar(s: &Workspace) -> bool {
-    s.question_card.is_open() && !s.effective_sidebar_open() && !s.is_answer_stack_open()
 }
 
 impl Workspace {
@@ -211,15 +198,14 @@ impl Workspace {
     pub(super) fn ask_in_bar(&mut self, pane: &Place, tx: &mut Tx) -> bool {
         let now = Instant::now();
         let world = self.questions(now);
-        let asks = self.question_card.flow.open_alone(&world, pane, now);
+        let asks = self.question_card.flow.open(&world, pane, now);
         if asks {
             self.question_shown(tx);
         }
         asks
     }
 
-    /// A press on a tab's row: its question on the card, or false when the press means the tab,
-    /// as it does while the card already shows this question.
+    /// A press on a tab's row: its question in Answer Stack, or false when the press means the tab.
     pub(super) fn open_question_at(
         &mut self,
         host: usize,
@@ -249,32 +235,17 @@ impl Workspace {
     }
 
     fn press_question(&mut self, at: impl Fn(&Place) -> bool, tx: &mut Tx) -> bool {
-        !self.question_at(&at) && self.open_question_where(at, tx) || {
-            self.close_question(tx);
-            false
-        }
-    }
-
-    fn open_question_where(&mut self, at: impl Fn(&Place) -> bool, tx: &mut Tx) -> bool {
-        if self.is_prompt_open() || self.recording().is_some() {
+        if self.overlay_blocked_by_modal() {
             return false;
         }
         let waiting = self.waiting_panes(Instant::now());
-        let Some(pane) = waiting.into_iter().find(|w| w.asks && at(&w.place)) else {
+        let pane = waiting.into_iter().find(|w| w.asks && at(&w.place));
+        let Some(pane) = pane else {
             return false;
         };
         self.close_overlay(tx);
         self.open_answer_stack_at(Some(pane.place), tx);
         true
-    }
-
-    /// The keyboard goes back to the terminal that had it.
-    pub(super) fn close_question(&mut self, tx: &mut Tx) -> bool {
-        if self.is_answer_stack_open() {
-            self.close_overlay(tx);
-            return true;
-        }
-        self.put_question_away(tx)
     }
 
     /// Takes the question off the screen, and keeps what was typed.
@@ -287,7 +258,6 @@ impl Workspace {
     }
 
     fn question_closed(&mut self, tx: &mut Tx) {
-        self.question_card.seat = None;
         self.page_follows_question();
         self.leave_bar(tx);
     }
@@ -306,29 +276,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn step_question(&mut self, forward: bool, tx: &mut Tx) -> bool {
-        if self.is_answer_stack_open() {
-            self.go_on(forward, GUARD, tx);
-            return true;
-        }
-        if !self.question_card.is_open() {
-            return false;
-        }
-        let now = Instant::now();
-        let world = self.questions(now);
-        self.question_card.flow.step(&world, forward, now);
-        self.question_shown(tx);
-        true
-    }
-
-    /// Whether the card shows a question from here.
-    fn question_at(&self, at: impl Fn(&Place) -> bool) -> bool {
-        let card = self.question_card.flow.card();
-        card.is_some_and(|c| at(&c.asked.place))
-    }
-
     fn question_shown(&mut self, tx: &mut Tx) {
-        self.question_card.reveal = !self.is_answer_stack_open();
         // What couldn't be read when it loaded ahead may be there by now.
         let pictures = &mut self.question_card.pictures;
         pictures.retain(|_, shot| !matches!(shot, Shot::Missing));
@@ -343,31 +291,6 @@ impl Workspace {
             self.page_after_pictures();
         }
         self.enter_bar(tx);
-    }
-
-    fn open_terminal_of_question(&mut self, tx: &mut Tx) {
-        let Some(card) = self.question_card.flow.card() else {
-            return;
-        };
-        let place = card.asked.place.clone();
-        self.close_question(tx);
-        let visit = Visit {
-            host: place.host,
-            session: place.session.clone(),
-            window: Some(place.window.clone()),
-        };
-        if self.slots.in_workspace() {
-            self.choose_slot(self.slots.focused, visit, tx);
-        } else {
-            self.observe_navigation();
-            self.navigate_to(visit, tx);
-        }
-        let tab = NoteTarget {
-            host: place.host,
-            session: place.session,
-            window: Some(place.window),
-        };
-        self.pending_find = Some(PendingFind::new(tab, place.block, None));
     }
 
     fn choose_answer(&mut self, n: usize, tx: &mut Tx) {
@@ -393,7 +316,7 @@ impl Workspace {
         });
     }
 
-    /// Sends it, and in Answer Stack goes on to the next pane without waiting for the program.
+    /// Sends it and goes on to the next pane without waiting for the program.
     fn send_answer(&mut self, send: Option<Send>, tx: &mut Tx) {
         if let Some(send) = send {
             self.hand_over(send);
@@ -563,7 +486,7 @@ impl Workspace {
             if sent == Sent::Yes {
                 self.comments_sent(&comments);
             }
-            if let Some((send, sent)) = self.question_card.flow.landed(id, sent, &world, now) {
+            if let Some((send, sent)) = self.question_card.flow.landed(id, sent, now) {
                 self.warn(unsent(&send, &sent));
             }
         }
@@ -589,12 +512,7 @@ impl Workspace {
         if !self.question_card.is_open() {
             return changed;
         }
-        if std::mem::take(&mut self.question_card.reveal) {
-            for row in view::row_keys(self) {
-                tx.scroll_into_view(row);
-            }
-        }
-        // A dialog over the card has the keyboard until it closes, and so has a field of the page.
+        // A dialog over it has the keyboard until it closes, and so has a field of the page.
         let away = self.panel.is_some() || self.page.takes_typing(tx);
         if !away && !tx.focus_within(FIELD) && !self.types_in_answer_stack() {
             self.enter_bar(tx);
@@ -637,10 +555,9 @@ fn unsent(send: &Send, sent: &Sent) -> String {
     }
 }
 
-/// Every key while the card is open. What the card has no use for goes to the reply field, and
-/// nothing to a terminal.
+/// Every key while a question shows. What it has no use for goes to the reply field, and nothing
+/// to a terminal.
 pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let primary = super::platform::keys::primary(ev.mods);
     let bare = ev.mods == Mods::default();
     // Shift types the digits of some layouts.
     let typed = Mods {
@@ -651,15 +568,13 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let empty = s.question_card.flow.reply_is_empty();
     let choices = card.map_or(0, |c| c.asked.question.choices.len());
     s.last_keypress = Some(Instant::now());
-    if s.is_answer_stack_open() {
-        if super::input::overlay_key(s, ev, tx, None) {
-            return true;
-        }
-        let goes = matches!(ev.key, Key::Tab | Key::Escape);
-        if !goes && !s.answer_stack_takes_keys(tx) {
-            super::input::consume_key(s, ev, tx);
-            return true;
-        }
+    if super::input::overlay_key(s, ev, tx, None) {
+        return true;
+    }
+    let goes = matches!(ev.key, Key::Tab | Key::Escape);
+    if !goes && !s.answer_stack_takes_keys(tx) {
+        super::input::consume_key(s, ev, tx);
+        return true;
     }
     if tx.key_repeat() && matches!(ev.key, Key::Enter | Key::Escape) {
         return true;
@@ -668,20 +583,9 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     match &ev.key {
-        // In Answer Stack it is [`Workspace::switch_view`].
-        Key::Command('r') if primary && !s.is_answer_stack_open() && s.view_action().is_some() => {
-            super::input::consume_key(s, ev, tx);
-            s.open_answer_stack(tx);
-            return true;
-        }
         Key::Escape if bare => {
             super::input::consume_key(s, ev, tx);
-            s.close_question(tx);
-            return true;
-        }
-        Key::Enter if primary => {
-            super::input::consume_key(s, ev, tx);
-            s.open_terminal_of_question(tx);
+            s.close_overlay(tx);
             return true;
         }
         Key::Enter if bare => {
@@ -707,7 +611,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Tab => {
             super::input::consume_key(s, ev, tx);
-            s.step_question(!ev.mods.shift, tx);
+            s.go_on(!ev.mods.shift, GUARD, tx);
             return true;
         }
         // What is asked scrolls in a low window. The arrows are the reply's once it has text.

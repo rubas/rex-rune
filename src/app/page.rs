@@ -199,7 +199,7 @@ impl Pages {
 }
 
 impl Workspace {
-    /// The page that the card's question names.
+    /// The page that the question names.
     fn page_asked(&self) -> Option<Of> {
         Of::new(self.question_card.asked()?)
     }
@@ -211,7 +211,7 @@ impl Workspace {
         open.is_some_and(|open| self.page_asked().as_ref() == Some(&open.of))
     }
 
-    /// What Ctrl+R does, on the card and in Answer Stack.
+    /// What Ctrl+R does in Answer Stack without pictures.
     pub(super) fn page_action(&self) -> Option<&'static str> {
         if self.page.is_shown() {
             return Some("Show terminal");
@@ -221,14 +221,12 @@ impl Workspace {
         }
         Some(if self.page_failed().is_some() {
             "Try the page again"
-        } else if self.is_answer_stack_open() {
-            "Show page"
         } else {
-            "Open page"
+            "Show page"
         })
     }
 
-    /// Why the page of the card's question can't be shown.
+    /// Why the page of the question can't be shown.
     pub(super) fn page_failed(&self) -> Option<&str> {
         let asked = self.page_asked()?;
         let failed = self.page.failed.as_ref();
@@ -676,7 +674,7 @@ impl Workspace {
         self.save();
     }
 
-    /// How many comments an answer to the card's question takes along.
+    /// How many comments an answer to the question takes along.
     pub(super) fn comments_waiting(&self) -> usize {
         self.page_asked()
             .map_or(0, |of| self.comments_on(&of).count())
@@ -684,7 +682,7 @@ impl Workspace {
 
     /// Whether a key scrolls the page or copies from it although the reply has the keyboard. The
     /// arrows and the space bar are the reply's once it has text.
-    fn moves_page(&self, ev: &KeyEvent) -> bool {
+    pub(super) fn moves_page(&self, ev: &KeyEvent) -> bool {
         let Some(card) = self.question_card.card() else {
             return false;
         };
@@ -747,7 +745,7 @@ impl Workspace {
     }
 
     /// Saves what is written as it is written, and forgets the comments of a question that is
-    /// gone, whether or not the card is open.
+    /// gone, whether or not it shows.
     pub(super) fn keep_comments(&mut self, now: Instant, tx: &mut Tx) {
         self.store_comment(now);
         if let Some(since) = self.page.unsaved {

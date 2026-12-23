@@ -791,8 +791,6 @@ fn terminal_row(
         ),
         (false, false) => (None, rgb(ink()).alpha(l.hover)),
     };
-    let asks = super::question_card::row_fill(s, host, &t.window);
-    let (rest, lift) = asks.map_or((rest, lift), |fill| (Some(fill), fill));
     if let Some(rest) = rest {
         card = card.fill(rest);
     }

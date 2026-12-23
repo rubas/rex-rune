@@ -123,10 +123,6 @@ fn one_shortcut_answers_every_pane_that_waits_and_ends_where_he_was() {
     shortcut(&mut rt);
     let first = shown(&rt).unwrap();
     assert_eq!(first.1, "1 of 2");
-    assert!(
-        !has(&rt, &format!("question-card:{}", first.0)),
-        "no card beside it"
-    );
     look(&mut rt);
     let now = Instant::now();
     digit(&mut rt, 2);

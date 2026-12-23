@@ -8,7 +8,7 @@ use std::io::Cursor;
 const MAX_SIDE: u32 = 8192;
 /// The most memory its decoder may take, and the most its pixels.
 const MAX_MEMORY: u64 = 256 << 20;
-/// The widest that Answer Stack draws one, on a screen with two pixels for each point.
+/// The widest it keeps of one, which no 1440 pt window at two pixels a point exceeds.
 const WIDEST: f32 = 2880.;
 /// The most pixels it keeps of one: as many as that screen has, so four take about 110 MB.
 const MOST: f32 = 2880. * 2400.;

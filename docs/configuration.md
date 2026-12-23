@@ -894,9 +894,9 @@ most pressing activity word. See [view ordering](parity-2026-11/M3.2-activity-by
 ### Answer Stack
 
 Press Ctrl Shift J (Shift Cmd J on macOS) or the chip to answer everything under Needs you,
-on every connected host. Answer Stack shows one waiting pane at a time over the window, with
-its live terminal or its [page](#pages) and, if it asks a question, the question and its
-choices. An answer or a skip shows the next one. A skipped pane keeps its number and comes
+on every connected host. Answer Stack fills the window with one waiting pane at a time. It
+shows the pictures of the choices, the [page](#pages) or the live terminal. If the pane asks a
+question, the question, its choices and the reply stand below. An answer or a skip shows the next one. A skipped pane keeps its number and comes
 back after the last. When nothing waits anymore, you are back where you were.
 
 | Key | What it does |
@@ -905,7 +905,7 @@ back after the last. When nothing waits anymore, you are back where you were.
 | Any letter | Start a reply. Enter sends it and Shift Enter adds a line |
 | Tab / Shift Tab | Skip to the next pane / go back to the one before |
 | Ctrl Enter (Cmd Enter on macOS) | Type in the terminal, and go back to the question |
-| Ctrl R (Cmd R on macOS) | Cycle through the page, the choice pictures and the terminal |
+| Ctrl R (Cmd R on macOS) | Cycle through the choice pictures, the page and the terminal |
 | Ctrl Shift Enter (Shift Cmd Enter on macOS) | Open the pane's tab |
 | Esc | Close Answer Stack and keep what you typed |
 
@@ -918,9 +918,8 @@ Space or a click opens one picture by itself at up to its own size. It shows who
 large enough. A picture that would stay small, like a long web page or a phone screenshot in a
 low window, fills the width instead and scrolls with the wheel or Up and Down. The left and
 right arrows switch pictures. Space or Esc goes back to all of them. If the question also has a
-page, the page shows first. Ctrl R, or Cmd R on macOS, goes on to the pictures and then to the
-terminal. On the small card beside the sidebar, Ctrl R opens the pictures large in Answer
-Stack. The next question's pictures load ahead.
+page, the pictures show first. Ctrl R, or Cmd R on macOS, goes on to the page and then to the
+terminal. The next question's pictures load ahead.
 
 A pane takes no key in its first 0.3 seconds, so a key meant for one never answers the next.
 Answer Stack shows a pane at the size its own tab gave it. It draws a very wide one in smaller
@@ -929,26 +928,14 @@ type and never resizes the program.
 ### Questions
 
 When a program asks a question, the tab's row under Needs you shows it. So does the pane's row
-in Activity, and the session's row while the toolbar has the tabs. Press the row and a card
-opens beside it, or under the chip while the sidebar is closed. The terminal stays where it
-is. A question never opens the card by itself.
-
-| Key | What it does |
-| --- | --- |
-| 1 to 4 | Send that choice |
-| Any letter | Start a reply. Enter sends it and Shift Enter adds a line |
-| Up / Down, PageUp / PageDown | Scroll a card that doesn't fit the window |
-| Tab / Shift Tab | Next / previous question |
-| Ctrl Enter (Cmd Enter on macOS) | Open the terminal |
-| Ctrl R (Cmd R on macOS) | Open Answer Stack to show the choice pictures large, or the page if there is one |
-| Esc | Close the card and keep what you typed |
-
-After an answer the next question opens.
+in Activity, and the session's row while the toolbar has the tabs. Press the row to open the
+question in [Answer Stack](#answer-stack). The keys there are the same, and after an answer the
+next waiting pane shows. A question never opens by itself.
 
 Right before it sends an answer, Rex Rune checks that the pane still asks the same question. If the connection
 drops on the way, a notice says that the answer may not have arrived. Rex Rune never
 sends it again by itself, so check the terminal. It says the same when the program still
-asks ten seconds after your answer. A program that is working can take longer, so the card
+asks ten seconds after your answer. A program that is working can take longer, so Rex Rune
 waits until it stops.
 
 A program asks with OSC 7501 status records of its pane. Choose any `<id>` that isn't
@@ -979,22 +966,24 @@ typed answer.
 ### Pages
 
 A question can bring a web page, such as a report or a prototype to click through. Answer
-Stack then shows the page first, with the question and its choices below. From the card,
-Ctrl R (Cmd R on macOS) opens it there. You can click, scroll, select and type in the page.
+Stack shows the page where the terminal would be, with the question and its choices below. You
+can click, scroll, select and type in the page. What you type goes to the reply unless you
+click into a field of the page.
 
 | Key | What it does |
 | --- | --- |
 | 1 to 4 | Send that choice with your comments |
-| C | Comment on the selected text, or else on what is under the pointer. Otherwise C comments on what you click next, as the speech bubble in the header does. Esc cancels |
+| Any letter | Start a reply, as without a page |
+| Ctrl K (Cmd K on macOS) | Comment on the selected text, or else on what is under the pointer. Otherwise it comments on what you click next, as the speech bubble in the header does. Esc cancels |
+| PageUp / PageDown | Scroll the page. While the reply is empty the arrows, Space, Home and End do too |
 | Tab / Shift Tab | Next / previous pane that waits |
-| Ctrl R (Cmd R on macOS) | Show the terminal, and the page again as you left it |
+| Ctrl R (Cmd R on macOS) | Show the terminal, then the pictures if there are any, and the page again as you left it |
 | Esc | Leave the field you type in, or else close Answer Stack |
 
 A page that no question names opens with a Ctrl click (Cmd click on macOS) on its absolute
 path in a terminal. There Ctrl R loads it again, and Esc closes it.
 
-Your comments go out behind your answer in the same message, also when you answer from the
-card. Until then Rex Rune keeps them in `workspace.json`, so a restart loses none. It drops
+Your comments go out behind your answer in the same message. Until then Rex Rune keeps them in `workspace.json`, so a restart loses none. It drops
 them when the question is gone.
 
 Rex Rune reads the page from the program's host through Rex, so nothing is uploaded. The
