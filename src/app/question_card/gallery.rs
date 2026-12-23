@@ -335,10 +335,10 @@ fn all(s: &Workspace, room: [f32; 2], px: f32, pictures: &[Pictured]) -> Vec<El>
         let place = snap(*place, px);
         page::pins(s, path_of(s, one.0), place, room)
     });
-    let places = pictures.iter().zip(places.clone());
+    let places = pictures.iter().zip(&places);
     places
         .flat_map(|(one, place)| {
-            let place = snap(place, px);
+            let place = snap(*place, px);
             let press = (closer && !s.points_at_pictures()).then_some(Gallery::One(one.0));
             [number(s, one.0, place), drawn(s, *one, place, press)]
         })

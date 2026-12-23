@@ -289,9 +289,9 @@ impl Workspace {
         }
     }
 
-    /// Answers now, or once the words of his voice notes are there.
+    /// Answers now, or once his voice notes are ready to go along.
     pub(super) fn press_answer(&mut self, press: Press, tx: &mut Tx) {
-        if !self.question_card.flow.answerable() || self.waits_for_words(press) {
+        if !self.question_card.flow.answerable() || self.waits_for_voice(press) {
             return;
         }
         let now = Instant::now();

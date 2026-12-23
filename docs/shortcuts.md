@@ -68,7 +68,8 @@ note. Press it again to send, or Esc to cancel. Changing panes while recording
 also cancels. Rex uses FFmpeg with the default PulseAudio input and uploads
 the MP3 to the terminal host. It asks the agent to listen directly. The host
 keeps the recording like any other upload. Sending also submits any text
-already in the prompt.
+already in the prompt. In Answer Stack the same shortcut records a
+[voice note](configuration.md#voice-notes) that goes along with your answer.
 
 To change or remove this shortcut, find **Record or send a voice note** in
 **Settings → Shortcuts**. Only a local shortcut can start `pane.voice_note`.

@@ -314,9 +314,9 @@ fn reply(s: &Workspace, card: &Card, status: &Option<Status>, height: f32) -> El
         .plain()
         .auto_grow(1, most)
         .placeholder(if s.reply_is_spoken() {
-            "Enter sends your voice note, or type a reply too"
+            "Type a reply or press Enter to send your voice note"
         } else if s.comments_waiting() > 0 {
-            "Enter sends your comments, or type a reply too"
+            "Type a reply or press Enter to send your comments"
         } else if card.asked.question.choices.is_empty() {
             "Type a reply"
         } else {

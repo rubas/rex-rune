@@ -61,7 +61,7 @@ struct Recording {
     coming: bool,
 }
 
-/// What he pressed while words were still missing.
+/// What he pressed while a voice note wasn't ready.
 #[derive(Clone, Copy)]
 pub(super) enum Press {
     Choice(usize),
@@ -217,7 +217,7 @@ impl Workspace {
         self.spoken.last += 1;
         let (id, handle) = (self.spoken.last, self.handle.clone());
         let finished = Box::new(move |sound: Option<Vec<u8>>| {
-            handle.update(move |s: &mut Self, _| s.recorded(id, sound));
+            handle.update(move |s: &mut Self, tx| s.recorded(id, sound, tx));
         });
         match voice::start(finished) {
             Ok(recorder) => self.spoken.now = Now::Listens(recorder, Instant::now(), about),
@@ -225,13 +225,14 @@ impl Workspace {
         }
     }
 
-    fn recorded(&mut self, id: u64, sound: Option<Vec<u8>>) {
+    fn recorded(&mut self, id: u64, sound: Option<Vec<u8>>, tx: &mut Tx) {
         if self.spoken.last != id {
             return;
         }
         let (Now::Ends(length, about), Some(sound)) = (std::mem::take(&mut self.spoken.now), sound)
         else {
-            self.notify("Couldn’t record your voice note. Check your microphone.");
+            self.forget_press();
+            self.notify("We couldn’t record your voice note. Check your microphone.");
             return;
         };
         let hears = self.hears(about.host, &about.block);
@@ -245,8 +246,19 @@ impl Workspace {
         });
         let extra = self.spoken.kept.len().saturating_sub(KEPT);
         self.spoken.kept.drain(..extra);
-        if !hears {
+        if hears {
+            self.press_again(tx);
+        } else {
             self.write_down(id);
+        }
+    }
+
+    /// Sends the answer that waited for a voice note.
+    fn press_again(&mut self, tx: &mut Tx) {
+        if let Some((place, press)) = self.spoken.then.take()
+            && self.question_card.place() == Some(&place)
+        {
+            self.press_answer(press, tx);
         }
     }
 
@@ -275,20 +287,16 @@ impl Workspace {
             Some(words) if words.is_empty() => {
                 self.spoken.kept.remove(at);
                 self.spoken.then = None;
-                self.notify("We didn’t hear anything in your voice note, so it’s gone.");
+                self.notify("We couldn’t make out any words, so we removed your voice note.");
             }
             Some(words) => {
                 self.spoken.kept[at].words = Some(words);
-                if let Some((place, press)) = self.spoken.then.take()
-                    && self.question_card.place() == Some(&place)
-                {
-                    self.press_answer(press, tx);
-                }
+                self.press_again(tx);
             }
             // Enter tries again.
             None if self.spoken.then.take().is_some() => {
                 self.notify(
-                    "Your answer wasn’t sent. We couldn’t read your voice note. Try again.",
+                    "We couldn’t transcribe your voice note. Nothing was sent. Press the same key again.",
                 );
             }
             None => {}
@@ -312,11 +320,17 @@ impl Workspace {
         about.is_some_and(|about| kept.any(|r| r.about == about))
     }
 
-    /// Whether the answer goes out by itself once all words are there.
-    pub(super) fn waits_for_words(&mut self, press: Press) -> bool {
+    /// Whether the answer goes out by itself once all he says is there. An answer ends what he still
+    /// records.
+    pub(super) fn waits_for_voice(&mut self, press: Press) -> bool {
         let Some(asked) = self.question_card.asked().cloned() else {
             return false;
         };
+        self.end_recording();
+        if !matches!(self.spoken.now, Now::Quiet) {
+            self.spoken.then = Some((asked.place, press));
+            return true;
+        }
         if self.hears(asked.place.host, &asked.place.block) {
             return false;
         }
@@ -506,7 +520,10 @@ fn kept(recording: &Recording) -> El {
         .preserve_focus_on_press(true)
         .tab_index(-1)
         .transition(no_presence())
-        .on_press(move |s: &mut Workspace, _: &mut Tx| s.spoken.drop_sent(&[id]))
+        .on_press(move |s: &mut Workspace, _: &mut Tx| {
+            s.forget_press();
+            s.spoken.drop_sent(&[id]);
+        })
         .child(look::glyph(&look::WAVE))
         .child(figures(length))
         .child(look::glyph(&look::REMOVE))

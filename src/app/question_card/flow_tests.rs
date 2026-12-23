@@ -64,7 +64,7 @@ fn an_arrived_answer_closes_the_question_and_never_asks_it_again() {
     assert!(!flow.open(&both, &place(0), now));
     assert!(flow.open(&both, &place(1), now));
     typed(&mut flow, " later ");
-    let send = flow.submit(now + GUARD).unwrap();
+    let send = flow.submit(false, now + GUARD).unwrap();
     assert_eq!((send.asked, send.text.as_str()), (b, "later"));
 }
 
@@ -93,14 +93,14 @@ fn an_answer_that_may_have_arrived_is_never_sent_again() {
     let mut flow = Flow::default();
     flow.open(&open, &place(0), start);
     typed(&mut flow, "go");
-    let send = flow.submit(start + GUARD).unwrap();
+    let send = flow.submit(false, start + GUARD).unwrap();
     flow.landed(send.id, Sent::Unknown, start + GUARD);
     assert_eq!(flow.status(), Some(Status::Unsure));
     assert_eq!(flow.card().unwrap().reply.text, "go");
-    assert_eq!(flow.submit(start + GUARD * 2), None);
+    assert_eq!(flow.submit(false, start + GUARD * 2), None);
     flow.close();
     flow.open(&open, &place(0), start + GUARD * 3);
-    assert_eq!(flow.submit(start + GUARD * 5), None);
+    assert_eq!(flow.submit(false, start + GUARD * 5), None);
 }
 
 #[test]
@@ -142,12 +142,12 @@ fn a_question_that_comes_back_still_has_its_answer() {
     let mut flow = Flow::default();
     flow.open(&open, &place(0), start);
     typed(&mut flow, "go");
-    let send = flow.submit(start + GUARD).unwrap();
+    let send = flow.submit(false, start + GUARD).unwrap();
     flow.landed(send.id, Sent::Unknown, start + GUARD);
     flow.sync(&world(&[]), start + ms(1000));
     flow.sync(&open, start + ms(2000));
     assert_eq!(flow.status(), Some(Status::Unsure));
-    assert_eq!(flow.submit(start + ms(3000)), None);
+    assert_eq!(flow.submit(false, start + ms(3000)), None);
 }
 
 /// The choices are records of their own, which a program may report again.
@@ -210,7 +210,7 @@ fn a_typed_reply_outlives_its_question_and_an_empty_one_does_not() {
         assert_eq!(flow.card().is_some(), !text.is_empty());
         if !text.is_empty() {
             assert_eq!(flow.status(), Some(Status::Closed));
-            assert_eq!(flow.submit(start + ms(5000)), None);
+            assert_eq!(flow.submit(false, start + ms(5000)), None);
         }
     }
 }
@@ -396,7 +396,7 @@ fn run(seed: u64) {
                 }
             }
             Event::Choose(n) => sent = flow.choose(n, now),
-            Event::Submit => sent = flow.submit(now),
+            Event::Submit => sent = flow.submit(false, now),
             Event::Land(at, how) if at < real.flying.len() => {
                 let send = real.flying.remove(at);
                 let outcome = [

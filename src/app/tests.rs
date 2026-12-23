@@ -130,6 +130,9 @@ mod sidebar_tests;
 mod slots_tests;
 #[path = "sound_tests.rs"]
 mod sound_tests;
+#[cfg(target_os = "linux")]
+#[path = "own_tests/spoken.rs"]
+mod spoken_tests;
 #[path = "ssh_agent_tests.rs"]
 mod ssh_agent_tests;
 #[path = "tab_fill_tests.rs"]
