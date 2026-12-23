@@ -172,7 +172,7 @@ impl Process {
                     {
                         s.perform(Intent::Window(tab, TabAction::Close), tx);
                     }
-                } else if !s.open_question_in(target.tab.host, &target.block, tx) {
+                } else {
                     s.choose_activity_pane(target.clone(), tx);
                     tx.blur();
                 }

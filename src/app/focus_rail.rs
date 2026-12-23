@@ -206,11 +206,6 @@ fn open_rail_row(
     active: bool,
     tx: &mut Tx,
 ) {
-    if let Some((host, session, window)) = target
-        && s.open_question_at(*host, session, window, tx)
-    {
-        return;
-    }
     if pin.is_some() || active {
         navigate_target(s, pin, target, tx);
     } else if let Some((host, session, window)) = target
@@ -842,9 +837,6 @@ fn rail_row(s: &Workspace, item: RailRow, first_active: &mut bool) -> El {
         })
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             open_rail_row(s, nav_pin.as_ref(), nav_target.as_ref(), is_active, tx);
-            if s.question_card.is_open() {
-                return;
-            }
             if !s.is_quick_preview_open() {
                 tx.blur();
             }

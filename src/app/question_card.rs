@@ -1,8 +1,8 @@
 //! The question card: a program's question ([`questions`]) in Answer Stack, answered with one key or
 //! a typed reply below the pane that asks.
 //!
-//! A question never opens on its own. The shortcut of Answer Stack, the chip and a press on the
-//! row do, and only then does the reply take the keyboard. A waiting program with no such
+//! A question never opens on its own. The shortcut of Answer Stack, the chip and the button on its
+//! row do, and only then does the reply take the keyboard. A press on the row goes to the terminal. A waiting program with no such
 //! question, such as a permission dialog, shows its live terminal alone.
 mod flow;
 mod gallery;
@@ -205,46 +205,17 @@ impl Workspace {
         asks
     }
 
-    /// A press on a tab's row: its question in Answer Stack, or false when the press means the tab.
-    pub(super) fn open_question_at(
-        &mut self,
-        host: usize,
-        session: &str,
-        window: &str,
-        tx: &mut Tx,
-    ) -> bool {
+    /// Opens Answer Stack on a waiting tab, as the button on its row does. Just after an answer
+    /// the row still waits but nothing is left to answer, and then this goes to the terminal.
+    pub(super) fn answer_tab(&mut self, host: usize, session: &str, window: &str, tx: &mut Tx) {
         let id = self.hosts[host].id;
-        let tab = |p: &Place| p.host == id && p.session == session && p.window == window;
-        self.press_question(tab, tx)
-    }
-
-    /// The same for a pane's row in Activity, where a tab has a row for each of its panes.
-    pub(super) fn open_question_in(&mut self, host: HostId, block: &str, tx: &mut Tx) -> bool {
-        self.press_question(|p| p.host == host && p.block == block, tx)
-    }
-
-    /// The same for a session's row, which says that a tab waits only while the toolbar has the
-    /// tabs and another session is on screen.
-    pub(super) fn open_question_of(&mut self, host: usize, session: &str, tx: &mut Tx) -> bool {
-        let id = self.hosts[host].id;
-        let on_screen = !self.slots.in_workspace()
-            && host == self.active
-            && self.model().selected.as_deref() == Some(session);
-        let says = !self.settings.vertical_tabs && !on_screen;
-        self.press_question(|p| says && p.host == id && p.session == session, tx)
-    }
-
-    fn press_question(&mut self, at: impl Fn(&Place) -> bool, tx: &mut Tx) -> bool {
-        if self.overlay_blocked_by_modal() {
-            return false;
-        }
         let left = self.waiting_panes(Instant::now());
-        let Some(at) = left.iter().position(|w| w.asks && at(&w.place)) else {
-            return false;
-        };
-        self.close_overlay(tx);
-        self.open_round(&left, at, tx);
-        true
+        let tab = |p: &Place| p.host == id && p.session == session && p.window == window;
+        if let Some(at) = left.iter().position(|w| tab(&w.place)) {
+            self.open_round(&left, at, tx);
+        } else {
+            self.select_window(host, session.into(), window.into(), tx);
+        }
     }
 
     /// Takes the question off the screen, and keeps what was typed.

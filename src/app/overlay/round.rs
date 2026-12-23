@@ -109,7 +109,24 @@ impl Workspace {
         if let Some(round) = self.round() {
             return Some(round.panes[round.next(&left, true)?].clone());
         }
-        left.first().map(|waits| waits.place.clone())
+        let first = left.get(self.in_front(&left))?;
+        Some(first.place.clone())
+    }
+
+    /// Where among these the pane is that has the keyboard, or else the tab on screen, or else
+    /// the first.
+    fn in_front(&self, left: &[Waits]) -> usize {
+        let front = self.overlay_focused_block().or_else(|| self.focused_key());
+        let focused = |Waits { place, .. }: &Waits| {
+            let front = front.as_ref();
+            front.is_some_and(|(host, block)| *host == place.host && *block == place.block)
+        };
+        let shown = |Waits { place, .. }: &Waits| {
+            let host = self.host_index(place.host);
+            host.is_some_and(|host| self.tab_in_front(host, &place.session, &place.window))
+        };
+        let at = left.iter().position(focused);
+        at.or_else(|| left.iter().position(shown)).unwrap_or(0)
     }
 
     pub(super) fn round(&self) -> Option<&Round> {
@@ -154,18 +171,18 @@ impl Workspace {
         takes
     }
 
-    /// Goes through every pane under Needs you. Does nothing while a `rex.ui` prompt or the
-    /// shortcut recorder has the window.
+    /// Goes through every pane under Needs you, first the one of the tab on screen. Does nothing
+    /// while a `rex.ui` prompt or the shortcut recorder has the window.
     pub fn open_answer_stack(&mut self, tx: &mut Tx) {
-        if self.overlay_blocked_by_modal() {
-            return;
-        }
         let left = self.waiting_panes(Instant::now());
-        self.open_round(&left, 0, tx);
+        self.open_round(&left, self.in_front(&left), tx);
     }
 
     /// Goes through these panes, first the one `at` this place.
     pub(in crate::app) fn open_round(&mut self, left: &[Waits], at: usize, tx: &mut Tx) {
+        if self.overlay_blocked_by_modal() {
+            return;
+        }
         let Some(round) = Round::new(left, Instant::now()) else {
             self.inform("Nothing needs you right now.");
             return;

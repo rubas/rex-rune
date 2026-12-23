@@ -482,9 +482,6 @@ fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
         .preserve_focus_on_press(true)
         .tab_index(-1)
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
-            if s.open_question_of(index, &target, tx) {
-                return;
-            }
             s.leave_for_server(tx);
             s.select(index, target.clone(), tx);
             tx.blur();
@@ -662,7 +659,7 @@ fn window_row(
                 if let Some(target) = s.tab_target(index, &target_session, &target_window) {
                     s.perform(Intent::Window(target, TabAction::Close), tx);
                 }
-            } else if !s.open_question_at(index, &target_session, &target_window, tx) {
+            } else {
                 s.leave_for_server(tx);
                 s.select_window(index, target_session.clone(), target_window.clone(), tx);
                 tx.blur();

@@ -4,6 +4,7 @@ use super::{
     matching,
     navigation::Visit,
     notify::NoteTarget,
+    overlay::look,
     panel::{Entry, Intent, PanelKind},
     project_icons, projects,
     tabs::{TabAction, target_ring},
@@ -491,6 +492,18 @@ fn group_header(section: Group, open: bool) -> El {
         ))
 }
 
+/// A button that shows at the end of a row while the pointer is on it.
+fn row_button(key: String, label: &'static str, press: rune::TxHandler) -> El {
+    el().key(key)
+        .center()
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(label)
+        .help(label)
+        .preserve_focus_on_press(true)
+        .on_press(press)
+}
+
 fn row_key(listed: &Listed) -> String {
     let Listed { host, terminal: t } = listed;
     format!("terminal:{host}:{}:{}", t.session, t.window)
@@ -561,7 +574,7 @@ fn terminal_row(
         .on_press(move |s: &mut Workspace, tx: &mut Tx| {
             if tx.button() == PointerButton::Middle {
                 close_tab(s, host, &session, &window, tx);
-            } else if !s.open_question_at(host, &session, &window, tx) {
+            } else {
                 s.select_window(host, session.clone(), window.clone(), tx);
                 tx.blur();
             }
@@ -689,10 +702,23 @@ fn terminal_row(
         line = line.child(icon(hint.as_deref()))
     }
     let helper = t.facts.opener.is_some();
-    if helper || t.show_snooze_clock() {
+    if helper || t.waiting() || t.show_snooze_clock() {
         let hover_id = (s.hosts[host].id, t.window.clone());
         let hovered = !s.terminal_list.show_terminal_keys
             && s.terminal_list.hovered_terminal.as_ref() == Some(&hover_id);
+        if t.waiting() {
+            let (session, window) = (t.session.clone(), t.window.clone());
+            let answer = rune::TxHandler::new(move |s: &mut Workspace, tx| {
+                s.answer_tab(host, &session, &window, tx);
+            });
+            card = card.a11y_action_handler("answer", "Answer", answer.clone());
+            let key = format!("terminal-answer:{id}");
+            line = line.children(hovered.then(|| {
+                row_button(key, "Answer", answer)
+                    .size(22., 20.)
+                    .child(glyph(&look::COMMENT, 15., rgb(lit)))
+            }));
+        }
         let action = if helper {
             let (session, window) = (t.session.clone(), t.window.clone());
             let close = rune::TxHandler::new(move |s: &mut Workspace, tx| {
@@ -700,18 +726,15 @@ fn terminal_row(
             });
             card = card.a11y_action_handler("close-helper", "Close helper", close.clone());
             hovered.then(|| {
-                el().key(format!("terminal-close:{id}"))
-                    .center()
-                    .cursor(Cursor::Pointer)
-                    .role("button")
-                    .label("Close helper")
-                    .help("Close helper")
-                    .preserve_focus_on_press(true)
-                    .on_press(close)
-                    .child(glyph(&CLOSE, 16., rgb(lit)))
+                row_button(format!("terminal-close:{id}"), "Close helper", close).child(glyph(
+                    &CLOSE,
+                    16.,
+                    rgb(lit),
+                ))
             })
         } else {
-            hovered.then(|| super::snooze::clock(host, &t.session, &t.window, lit))
+            let clock = hovered && t.show_snooze_clock();
+            clock.then(|| super::snooze::clock(host, &t.session, &t.window, lit))
         };
         if let Some(action) = action {
             line = line.child(action.size(22., 20.));
