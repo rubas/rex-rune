@@ -65,15 +65,19 @@ fn voice_note_handoff() {
     assert!(!rt.state.voice.recording());
     ctrl_shift(&mut rt, 'm');
     rt.state.window_focus(false);
+    rt.frame(0.);
+    rt.state.typed_into_terminal();
+    assert!(rt.state.voice.recording(), "another window keeps it going");
+    rt.state.window_focus(true);
+    rt.state.last_terminal_input = None;
+    press(&mut rt, Key::Escape);
     assert!(!rt.state.voice.recording());
     assert!(
-        rt.state
+        !rt.state
             .notices
             .iter()
-            .any(|n| n.sticky && n.text.contains("lost focus"))
+            .any(|n| n.text.contains("Recording"))
     );
-    rt.state.window_focus(true);
-    rt.state.notices.clear();
     // Until the server focuses the split an Activity row named, the pane may still change.
     rt.state.navigation.selecting_pane = true;
     ctrl_shift(&mut rt, 'm');
@@ -82,14 +86,14 @@ fn voice_note_handoff() {
     ctrl_shift(&mut rt, 'm');
     assert!(rt.state.voice.recording());
     rt.state.navigation.selecting_pane = true;
-    assert!(rt.state.check_voice_note());
-    assert!(!rt.state.voice.recording());
-    rt.state.navigation.selecting_pane = false;
+    // Newer notices push the oldest out, and only closing it drops the recording.
     rt.state.notices.clear();
-    ctrl_shift(&mut rt, 'm');
-    let recording = rt.state.notices.last().unwrap().id;
-    rt.state.dismiss_notice(recording);
     assert!(rt.state.check_voice_note());
+    assert!(rt.state.voice.recording());
+    rt.state.navigation.selecting_pane = false;
+    let recording = rt.state.notices.last().unwrap().id;
+    rt.state.close_notice(recording);
+    assert!(!rt.state.voice.recording());
     assert!(rt.state.notices.is_empty());
 
     rt.state.local_keymap =
@@ -104,7 +108,7 @@ fn voice_note_handoff() {
         "removed shortcut must reach the PTY"
     );
     assert!(rt.state.last_terminal_input.is_some());
-    for interrupt in ["sent", "typing", "escape", "switched"] {
+    for interrupt in ["sent", "typing", "away", "restarted"] {
         rt.state.notices.clear();
         rt.state.last_terminal_input = None;
         ctrl_shift(&mut rt, 'y');
@@ -134,8 +138,8 @@ fn voice_note_handoff() {
         );
         match interrupt {
             "typing" => rt.state.typed_into_terminal(),
-            "escape" => press(&mut rt, Key::Escape),
-            "switched" => {
+            "away" => rt.state.window_focus(false),
+            "restarted" => {
                 rt.state.hosts[0]
                     .model
                     .foreground
@@ -153,13 +157,14 @@ fn voice_note_handoff() {
             }
             _ => None,
         });
-        if interrupt != "sent" {
+        rt.state.window_focus(true);
+        if interrupt == "restarted" {
             assert!(posted.is_none());
             assert!(
                 rt.state
                     .notices
                     .iter()
-                    .any(|n| n.sticky && n.text.contains("uploaded but not sent"))
+                    .any(|n| n.sticky && n.text.contains("Nothing was submitted"))
             );
         } else {
             assert!(rt.state.last_terminal_input.is_some());
@@ -168,6 +173,32 @@ fn voice_note_handoff() {
             assert_eq!(payload["args"]["parts"][1]["key"], "enter");
         }
     }
+
+    // What the agent can't take now stays for the next one, also when the transfer fails.
+    rt.state.notices.clear();
+    let uploaded = |rx: &flume::Receiver<HostCommand>| {
+        rx.try_iter()
+            .find(|c| matches!(c, HostCommand::Upload { .. }))
+    };
+    let model = &mut rt.state.hosts[0].model;
+    model.foreground.insert("block:a".into(), vec![132]);
+    ctrl_shift(&mut rt, 'y');
+    assert!(rt.state.voice.recording());
+    rt.state.hosts[0].model.connected = false;
+    ctrl_shift(&mut rt, 'y');
+    assert!(uploaded(&rx).is_none() && rt.state.voice.keeps());
+    ctrl_shift(&mut rt, 'y');
+    assert!(uploaded(&rx).is_none() && rt.state.voice.keeps());
+    rt.state.hosts[0].model.connected = true;
+    ctrl_shift(&mut rt, 'y');
+    let failed = uploaded(&rx);
+    assert!(failed.is_some() && !rt.state.voice.keeps());
+    drop(failed);
+    assert!(rt.state.check_voice_note());
+    assert!(rt.state.voice.keeps());
+    let kept = rt.state.notices.last().unwrap().id;
+    rt.state.close_notice(kept);
+    assert!(!rt.state.voice.keeps() && !rt.state.check_voice_note());
 
     // Any other agent gets what he tells it in voice.json, and a shell never does.
     let folder = tempfile::tempdir().unwrap();
