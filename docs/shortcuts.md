@@ -63,11 +63,15 @@ is saved as `ui_scale`, and is independent of the terminal font size. `Ctrl =` a
 the numpad `+`/`−` also work. Commands lists the zoom actions too, and every other
 action here that needs no argument.
 
-On Linux, press Ctrl Shift M in an agent's pane to start a voice note. Press it
-again to send, or Esc to cancel. Changing panes while recording also cancels.
+On Linux, press Ctrl Shift M in an agent's terminal to record a voice note.
+Recording continues when you switch tabs, windows or apps. Press Ctrl Shift M
+again in any Rex Rune tab to stop and send the note to the original agent. Esc
+only cancels in the original tab. If we can't send the note, we keep it until you
+send it to another agent or close the notice.
 We record with FFmpeg using the default PulseAudio input and upload the MP3 to
 the terminal host. The host keeps the recording like any other upload. Codex
-with Astra listens to the recording. For other agents,
+with Astra and Antigravity (`agy`) with a Gemini model (Neon or Helium) listen
+directly to the recording. For other agents,
 [set up `voice.json`](configuration.md#voice-notes) to tell them how to
 transcribe it. Sending also submits any text already in the prompt. In Answer
 Stack the same shortcut records a [voice note](configuration.md#voice-notes)

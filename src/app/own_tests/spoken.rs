@@ -146,7 +146,7 @@ fn an_agent_that_listens_gets_the_recordings_before_the_answer() {
         let records = model.activity.get_mut("build").unwrap();
         records.insert("rex-rune/model".into(), fact);
     });
-    assert!(rt.state.hears(rt.state.hosts[1].id, "build"));
+    assert!(rt.state.hears(rt.state.hosts[1].id, "build").is_some());
     speak(&mut rt);
     write(&mut rt, "See");
     press(&mut rt, Key::Enter);
