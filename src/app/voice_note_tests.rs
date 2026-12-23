@@ -166,6 +166,9 @@ fn voice_note_handoff() {
                     .iter()
                     .any(|n| n.sticky && n.text.contains("Nothing was submitted"))
             );
+            assert!(rt.state.voice.keeps());
+            let kept = rt.state.notices.last().unwrap().id;
+            rt.state.close_notice(kept);
         } else {
             assert!(rt.state.last_terminal_input.is_some());
             let payload = posted.expect("input");

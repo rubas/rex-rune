@@ -254,7 +254,12 @@ impl Workspace {
         match &self.spoken.now {
             Now::Listens(..) => self.end_recording(),
             Now::Ends(..) => {}
-            Now::Quiet => self.start_recording(),
+            // One recording at a time: what he says for a terminal ends first.
+            Now::Quiet => {
+                if !self.finish_voice_note() {
+                    self.start_recording();
+                }
+            }
         }
     }
 

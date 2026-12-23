@@ -124,9 +124,10 @@ impl Workspace {
         tab.map_or_else(|| "the agent’s tab".into(), |t| t.name)
     }
 
-    /// Esc cancels in the terminal that he records for. Anywhere else the key is not for this.
+    /// Esc cancels in the terminal that he records for. Anywhere else, and in copy mode, the key is
+    /// not for this.
     pub(super) fn escape_voice_note(&mut self) -> bool {
-        let here = self.focused_key();
+        let here = self.focused_key().filter(|_| !self.in_copy_mode());
         let recorded = self.voice.capture.take_if(|r| {
             here.is_some_and(|(host, block)| {
                 (host, block) == (r.target.host, r.target.block.clone())
@@ -182,15 +183,23 @@ impl Workspace {
         self.voice.kept = Some(Kept { sound, notice });
     }
 
+    /// Ends what he records for an agent, which then gets it. False when he records nothing.
+    pub(super) fn finish_voice_note(&mut self) -> bool {
+        let Some(r) = &mut self.voice.capture else {
+            return false;
+        };
+        if let Some(recorder) = r.recorder.take() {
+            recorder.finish();
+        }
+        true
+    }
+
     pub(super) fn toggle_voice_note(&mut self) {
         if let Some(reason) = super::compatibility::unsupported(ACTION) {
             self.inform(reason);
             return;
         }
-        if let Some(r) = &mut self.voice.capture {
-            if let Some(recorder) = r.recorder.take() {
-                recorder.finish();
-            }
+        if self.finish_voice_note() {
             return;
         }
         if self.is_answer_stack_open() {
@@ -269,12 +278,15 @@ impl Workspace {
     }
 
     fn voice_pasted(&mut self, target: &Target) {
-        self.voice.sending = None;
+        let sending = self.voice.sending.take();
         let Some(host) = self.voice_host(target) else {
             let tab = self.voice_tab(target);
             let text =
                 format!("Nothing was submitted. Check the prompt in {tab} for the MP3 path.");
             self.push_sticky_notice(&text, NoticeTone::Warning);
+            if let Some(sending) = sending {
+                self.keep_voice_note(sending.sound);
+            }
             return;
         };
         // It goes behind the path and the space that Rex typed.
