@@ -135,7 +135,7 @@ it, so that you can see later what you use. It is off and sends nothing unless
 Rex Rune reads the file when it starts and posts to `/v1/logs` there. The endpoint must be
 `https`, or `http` on this computer. While the collector doesn't answer, the last 5000 events
 wait in memory. An event never holds the name of a tab, a project or a machine, a path or any
-text.
+text. An action or a model that you added to Rex yourself goes out under its name.
 
 | Event | What it says |
 | --- | --- |

@@ -3,6 +3,7 @@
 //!
 //! Off unless `usage.json` beside the settings names the collector. A thread of its own posts the
 //! events as OTLP logs, so nothing in the app waits for it.
+use flume::RecvTimeoutError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -14,6 +15,8 @@ use std::{
 /// Events of this long go out together.
 const GATHER: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long after a failure it tries again.
+const RETRY: Duration = Duration::from_secs(30);
 /// How many events wait at most while the collector doesn't answer.
 const KEPT: usize = 5000;
 
@@ -133,13 +136,24 @@ fn post(url: &str, events: &flume::Receiver<Event>) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .max_redirects(0)
+        // One from the environment would carry plain http off this computer.
+        .proxy(None)
         .user_agent("rex-rune")
         .build()
         .into();
     let run = format!("{:x}-{:x}", nanos(SystemTime::now()), std::process::id());
     let mut waiting = Vec::new();
-    while let Ok(event) = events.recv() {
-        waiting.push(event);
+    loop {
+        let event = if waiting.is_empty() {
+            events.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            events.recv_timeout(RETRY)
+        };
+        match event {
+            Ok(event) => waiting.push(event),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
         std::thread::sleep(GATHER);
         waiting.extend(events.drain());
         waiting.drain(..waiting.len().saturating_sub(KEPT));
@@ -147,7 +161,7 @@ fn post(url: &str, events: &flume::Receiver<Event>) {
             .post(url)
             .content_type("application/json")
             .send(request(&run, &waiting).to_string());
-        if sent.is_ok() {
+        if sent.is_ok_and(|answer| answer.status().is_success()) {
             waiting.clear();
         }
     }

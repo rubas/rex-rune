@@ -24,13 +24,13 @@ fn a_question_says_how_he_left_it_and_nothing_it_asked() {
     let heard = logged(&mut rt);
     rt.update(|s, tx| s.open_answer_stack(tx));
     settle(&mut rt);
-    std::thread::sleep(Duration::from_millis(400));
     press(&mut rt, Key::Tab);
     settle(&mut rt);
     std::thread::sleep(Duration::from_millis(400));
     press(&mut rt, Key::Text("2".into()));
     settle(&mut rt);
-    std::thread::sleep(Duration::from_millis(400));
+    // Nothing else waits, so this one stays.
+    press(&mut rt, Key::Tab);
     press(&mut rt, Key::Escape);
     settle(&mut rt);
     let events: Vec<Event> = heard.drain().collect();

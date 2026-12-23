@@ -240,7 +240,7 @@ impl Workspace {
         round.meet(&left);
         match round.next(&left, forward) {
             Some(at) => self.show_pane(at, guard, tx),
-            None if waits(&left, round.front()).is_some() => {}
+            None if waits(&left, round.front()).is_some() => round.log.left = None,
             None => self.close_overlay(tx),
         }
     }

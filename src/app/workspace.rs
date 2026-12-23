@@ -2853,6 +2853,13 @@ impl Workspace {
     }
 
     pub fn perform(&mut self, action: Intent, tx: &mut Tx) {
+        self.log_intent(&action, tx);
+        let quiet = std::mem::replace(&mut self.usage_log.quiet, true);
+        self.perform_quietly(action, tx);
+        self.usage_log.quiet = quiet;
+    }
+
+    fn perform_quietly(&mut self, action: Intent, tx: &mut Tx) {
         // Refused while Settings → Experimental is off, before anything else moves: the panel,
         // the focus history walk and a pending pin stay as they were.
         let experimental = match &action {
@@ -2878,7 +2885,6 @@ impl Workspace {
         if experimental && !self.require_multi_server() {
             return;
         }
-        self.log_intent(&action, tx);
         if !matches!(
             action,
             Intent::ClientAction(super::actions::FOCUS_HISTORY_REVERSE, _)

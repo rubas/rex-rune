@@ -13,7 +13,7 @@ use rex_rune::connection::{
     },
 };
 use rex_rune::settings::project_history::{Choice, Draft, History};
-use rex_rune::usage_log::{millis, variant};
+use rex_rune::usage_log::millis;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
@@ -872,8 +872,9 @@ impl Workspace {
         let epoch = self.hosts[index].model.connection_epoch;
         let agent = b.agent;
         let effort = b.effort(self, agent).map(|e| e.id.clone());
+        let picked = b.model(self, agent).map(|m| m.id.clone());
         // The server's own default can say more than a name, such as a context size.
-        let model = b.model(self, agent).map(|m| m.id.clone()).filter(|id| {
+        let model = picked.clone().filter(|id| {
             let choices = b.catalog(self).and_then(|c| c.choices(agent));
             choices.is_some_and(|c| c.model != *id)
         });
@@ -881,8 +882,8 @@ impl Workspace {
         self.usage_log.note(
             "rex_rune.project",
             [
-                ("agent", variant(&agent).to_lowercase().into()),
-                ("model", model.clone().into()),
+                ("agent", serde_json::json!(agent)),
+                ("model", picked.into()),
                 ("effort", effort.clone().into()),
                 ("letters", task.chars().count().into()),
                 ("another", another.into()),
