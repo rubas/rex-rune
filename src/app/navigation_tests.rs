@@ -857,6 +857,33 @@ fn switch_claimed_pane_is_recorded_in_focus_period_so_another_client_is_not_recl
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
+/// A tab named before its view arrives, such as a new agent's, is claimed on the way there,
+/// although the tab shown now is claimed already.
+#[test]
+fn navigation_claims_a_tab_that_is_not_known_yet() {
+    let (ws, rx) = tabbed_workspace("single");
+    let session = ws.hosts[0].model.selected.clone().expect("session");
+    let mut rt = runtime(ws);
+    rt.update(|s, tx| {
+        let host = s.hosts[0].id;
+        s.claimed.insert((host, "block:a".into()));
+        let window = Some("new".into());
+        s.navigate_to(
+            Visit {
+                host,
+                session,
+                window,
+            },
+            tx,
+        );
+    });
+    let claim = rx.try_iter().find_map(|c| match c {
+        HostCommand::Navigate { claim, .. } => Some(claim),
+        _ => None,
+    });
+    assert_eq!(claim, Some(true));
+}
+
 /// A tab claimed in this focus period is remembered in `Workspace::claimed_tabs` even if a
 /// reconnect drops `HostModel::views`, so navigating back to it does not pipeline `claim: true`.
 #[test]

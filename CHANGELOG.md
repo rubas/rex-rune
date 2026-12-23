@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Model and effort in Open project.** Pick the model and effort for a new Codex, Claude Code or Antigravity agent. Each project remembers your choices. The new tab opens at once.
 - **Terminals by state.** The sidebar groups tabs from connected hosts under Needs you, Ready and Running. A check marks an unread result. Expand a tab to see its helpers. A helper that waits for you has its own row in Needs you. Hold Ctrl or Command to see jump keys in place of machine names.
 - **Background.** Move a tab to Background to keep it at the bottom of the sidebar. If it needs your attention, it moves to Needs you.
 - **Answer Stack.** Press Ctrl Shift J (Shift Cmd J on macOS) or the chip to go through everything under Needs you, on every connected host. Each pane that waits shows over the window, with its page or its live terminal, its question and its choices. Press 1 to 4, type a reply, or skip with Tab. The next pane is already there, and after the last one you are back where you were. A permission dialog gets your keys in its terminal. [All keys](docs/configuration.md#answer-stack).
@@ -19,6 +20,7 @@
 
 ### Changed
 
+- Open project no longer lists running agents. Use the sidebar or Find a terminal to open them.
 - Rows in By state and Focus keep their height. Each has room for its title and two lines of text, so the list no longer moves when an agent's text changes. In Focus, a long title now ends in an ellipsis, and the age and machine are at the end of the title line. Hover over a row to read its whole title and the machine's name.
 - In By state, a tab with an agent keeps the agent's name, project and icon when you click into a shell or another pane beside it. With two agents in one tab, Answer Stack and the question card name the one that asks.
 - **This computer's Rex config stays on this computer unless you ask.** **Use this computer's Rex config in every session** in Settings → Shortcuts starts off, so a session on another host keeps that host's own keys and actions. Turn it on to use yours there too. An action of yours that reads every session (`session.attach_all`) can't run on another host.

@@ -1,11 +1,9 @@
-//! A single search field over projects and their agents. The machine belongs
-//! to the new-task field; a click on an existing agent never moves it.
+//! A search field over the projects, and the task of a new agent in the selected one.
 use super::*;
 use crate::app::{
-    bindings, dialogs, input, machine_icons, panel::Intent, platform::keys, program_icons,
-    project_icons, settings_kit::on_return, theme::*, widgets, widgets::glyph,
+    bindings, dialogs, input, machine_icons, platform::keys, project_icons,
+    settings_kit::on_return, theme::*, widgets::glyph,
 };
-use rex_rune::keymap::{self, Chord, Modifiers};
 use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Spinner, TextArea, TextAreaMetrics, TextInput};
 
@@ -62,7 +60,7 @@ pub fn server_buttons(s: &Workspace) -> El {
         .children(server_usage::card(s))
 }
 
-fn choose_server(s: &mut Workspace, id: HostId) {
+pub(super) fn choose_server(s: &mut Workspace, id: HostId) {
     let Some(index) = s.host_index(id) else {
         return;
     };
@@ -95,76 +93,10 @@ fn choose_server(s: &mut Workspace, id: HostId) {
     s.composing_project();
 }
 
-fn choose_agent(s: &mut Workspace, agent: Agent) {
-    let Some(b) = s.browser_mut() else { return };
-    b.selected = b.editing.clone();
-    b.agent = agent;
-    b.menu = None;
-    s.panel.as_mut().unwrap().error = None;
-}
-
-const LEVELS: [Effort; 6] = [
-    Effort::Low,
-    Effort::Medium,
-    Effort::High,
-    Effort::XHigh,
-    Effort::Max,
-    Effort::Ultra,
-];
-
-fn effort_name(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Low => "Low",
-        Effort::Medium => "Medium",
-        Effort::High => "High",
-        Effort::XHigh => "Extra high",
-        Effort::Max => "Max",
-        Effort::Ultra => "Ultra",
+pub(super) fn field_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.browser().is_none() {
+        return false;
     }
-}
-
-fn choose_effort(s: &mut Workspace, level: Effort) {
-    let Some(b) = s.browser() else { return };
-    let Some(current) = b.effort(s) else { return };
-    if current != level {
-        let target = b.editing.clone().unwrap();
-        s.update_history(|h| h.set_effort(&target, level));
-    }
-    s.composing_project();
-}
-
-fn cycle<T: Copy + Eq>(items: &[T], current: Option<T>, reverse: bool) -> Option<T> {
-    let Some(i) = items.iter().position(|item| Some(*item) == current) else {
-        return if reverse { items.last() } else { items.first() }.copied();
-    };
-    let n = items.len();
-    let next = if reverse { i + n - 1 } else { i + 1 };
-    Some(items[next % n])
-}
-
-impl Menu {
-    fn shortcut(self, shift: bool) -> Chord {
-        // Leave Option available for typing on Mac.
-        let mac = keymap::command_key();
-        Chord {
-            modifiers: Modifiers {
-                ctrl: mac,
-                alt: !mac,
-                shift,
-                logo: false,
-            },
-            key: keymap::Key::Character(match self {
-                Menu::Host => 's',
-                Menu::Agent if mac => 'g', // Ctrl+A moves to the start of the line.
-                Menu::Agent => 'a',
-                Menu::Effort => 'l', // Keep Ctrl+E for the end of a line on Mac.
-            }),
-        }
-    }
-}
-
-fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(b) = s.browser() else { return false };
     if ev.key == Key::Escape {
         if s.browser_mut().unwrap().menu.take().is_some() {
             return true;
@@ -194,55 +126,15 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let pressed = bindings::Input::from_tx(ev, tx);
     let reverse = ev.mods.shift;
-    if !pressed.alt_graph
-        && !input::unnamed_chord(tx)
-        && let Some(choice) = [Menu::Host, Menu::Agent, Menu::Effort]
-            .into_iter()
-            .find(|choice| bindings::matches(&choice.shortcut(reverse), pressed))
-        && (choice != Menu::Effort || b.effort(s).is_some())
-    {
-        if pressed.repeat {
-            return true;
-        }
-        match choice {
-            Menu::Host => {
-                // Cycling never reconnects a server or retries a failed read.
-                let hosts: Vec<_> = s
-                    .hosts
-                    .iter()
-                    .filter(|h| h.catalog().is_some())
-                    .map(|h| h.id)
-                    .collect();
-                if let Some(id) = cycle(&hosts, b.host, reverse) {
-                    choose_server(s, id);
-                }
-            }
-            Menu::Agent => {
-                if let Some(c) = b.catalog(s)
-                    && let Some(agent) = cycle(&c.agents, Some(b.agent), reverse)
-                {
-                    choose_agent(s, agent);
-                }
-            }
-            Menu::Effort => {
-                if let Some(level) = cycle(&LEVELS, b.effort(s), reverse) {
-                    choose_effort(s, level);
-                }
-            }
-        }
+    if !pressed.alt_graph && !input::unnamed_chord(tx) && choices::shortcut(s, pressed, reverse) {
         return true;
     }
+    let Some(b) = s.browser() else { return false };
     let task = tx.focus_within("project-task");
     if ev.key == Key::Tab && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo) {
         let next = match (task, ev.mods.shift) {
             (false, false) => "project-task",
             (true, true) => "project-search",
-            (false, true)
-                if b.selected(&s.project_rows())
-                    .is_some_and(|p| !p.tasks.is_empty()) =>
-            {
-                "project-agents"
-            }
             _ => return false,
         };
         tx.focus(next, true);
@@ -271,7 +163,7 @@ fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     input::global_key(s, ev, tx)
 }
 
-fn control(
+pub(super) fn control(
     id: impl Into<String>,
     label: impl Into<String>,
     action: impl Fn(&mut Workspace, &mut Tx) + 'static + Clone,
@@ -303,14 +195,14 @@ fn search(s: &Workspace) -> El {
         .width(None)
         .read_only(s.project_launch.is_some())
         .on_edit(|s: &mut Workspace| s.edit_input(0))
-        .on_key(key);
+        .on_key(field_key);
 
     if let Some(browser) = s.browser()
         && browser.this_server_only
         && let Some(index) = browser.host.and_then(|id| s.host_index(id))
     {
         input = input.placeholder(format!(
-            "Search projects and agents on {}",
+            "Find a project on {}",
             s.settings.hosts[index].label
         ));
     }
@@ -335,24 +227,27 @@ fn search(s: &Workspace) -> El {
         .min_w(0.)
 }
 
-fn task_field(s: &Workspace, compact: bool) -> El {
+fn task_field(s: &Workspace, error: bool, compact: bool) -> El {
     let panel = s.panel.as_ref().unwrap();
     let mut kit = palette().kit().clone();
     kit.metrics.text_area = Some(TextAreaMetrics {
         style: ui(if compact { 15. } else { 16. }),
-        padding: if compact { 10. } else { 14. },
+        padding: if compact { 10. } else { 12. },
     });
-    let lines = if compact { 3 } else { 5 };
+    // The most lines that fit the smallest window of each layout.
+    let (lines, most) = if compact { (2, 12) } else { (3, 14) };
+    let most = if error { most - 2 } else { most };
     TextArea::new(&panel.inputs[1])
         .label(panel.fields[1].0.clone())
         .placeholder(panel.fields[1].1.clone())
         .width(None)
         .plain()
-        .auto_grow(lines, lines)
+        .auto_grow(lines, most)
         .scroll_bar(true)
         .read_only(s.project_launch.is_some())
         .on_edit(|s: &mut Workspace| s.edit_input(1))
-        .on_key(key)
+        .on_key(field_key)
+        .on_change(|s: &mut Workspace, _: &mut Tx| s.fetch_ahead())
         .on_focus_change(|s: &mut Workspace, focused, _: &mut Tx| {
             if focused {
                 s.composing_project()
@@ -362,7 +257,7 @@ fn task_field(s: &Workspace, compact: bool) -> El {
         .key("project-task")
 }
 
-fn caption(label: &str) -> El {
+pub(super) fn caption(label: &str) -> El {
     text(label.to_owned())
         .font(medium(12.))
         .color(rgb(muted_on_popover()))
@@ -407,11 +302,6 @@ fn project_item(s: &Workspace, p: &Project, selected: bool) -> El {
             .shrink()
             .help_when_truncated(id.to_owned()),
     )
-    .children((!p.tasks.is_empty()).then(|| {
-        text(p.tasks.len().to_string())
-            .font(mono(11.))
-            .color(rgb(muted_on_rail()))
-    }))
 }
 
 fn project_list(s: &Workspace, b: &Browser, rows: Arc<Vec<Project>>, width: f32) -> El {
@@ -512,360 +402,33 @@ fn project_list(s: &Workspace, b: &Browser, rows: Arc<Vec<Project>>, width: f32)
         .children(footer)
 }
 
-fn tasks(p: &Project, compact: bool) -> El {
-    let mut list = col()
-        .key("project-agents")
-        .focus_group()
-        .no_focus_follows()
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .scroll_edge_fade(18.)
-        .scroll_margin(16.);
-    list = list.child(
-        row()
-            .h(32.)
-            .center_y()
-            .child(text("Open agents").font(strong(15.)).color(rgb(ink()))),
-    );
-    for t in &p.tasks {
-        let target = t.target.clone();
-        let mut name = col().grow(1.).shrink().min_w(0.).gap(3.).child(
-            text(t.title.clone())
-                .font(medium(13.))
-                .color(rgb(ink()))
-                .truncate()
-                .help_when_truncated(t.title.clone()),
-        );
-        if let Some(branch) = &t.branch {
-            name = name.child(
-                text(branch.clone())
-                    .font(mono(11.))
-                    .color(rgb(muted_on_popover()))
-                    .truncate()
-                    .help_when_truncated(branch.clone()),
-            );
-        }
-        let (icon, tone) = match t.section {
-            Section::NeedsYou => (&WAITING, warning_on_tint()),
-            Section::Running => (&PROJECT_CLOCK, palette().live),
-            _ => (&CHECK, muted_on_popover()),
-        };
-        list = list.child(
-            control(
-                format!(
-                    "agent:{}:{}",
-                    t.target.host.0,
-                    t.target.window.as_deref().unwrap()
-                ),
-                format!("Resume {} on {}", t.title, t.host),
-                move |s, tx| s.perform(Intent::ActivityTab(target.clone()), tx),
-            )
-            .gap(10.)
-            .px(8.)
-            .h(if t.branch.is_none() {
-                44.
-            } else if compact {
-                50.
-            } else {
-                58.
-            })
-            .child(glyph(icon, 16., rgb(tone)).help(t.section.label().to_owned()))
-            .child(name)
-            .child(
-                text(t.host.clone())
-                    .font(mono(11.))
-                    .color(rgb(muted_on_popover()))
-                    .max_w(128.)
-                    .truncate(),
-            ),
-        );
-    }
-    list
-}
-
-fn agent_name(agent: Agent) -> &'static str {
-    match agent {
-        Agent::Codex => "Codex",
-        Agent::Claude => "Claude Code",
-        Agent::Agy => "Antigravity",
-    }
-}
-
-fn agent_icon(agent: Agent) -> El {
-    widgets::program_tile(
-        program_icons::program_icon(Some(agent_name(agent)), None, None),
-        20.,
-    )
-}
-
-fn menu_button(s: &Workspace, b: &Browser, menu: Menu, compact: bool) -> El {
-    let (id, label, icon) = match menu {
-        Menu::Host => {
-            let host = b
-                .host
-                .and_then(|id| s.host_index(id))
-                .map(|i| &s.settings.hosts[i]);
-            (
-                "project-host",
-                host.map_or("Choose server", |h| h.label.as_str()),
-                host.map(|h| {
-                    glyph(
-                        machine_icons::icon(h.icon.as_deref()),
-                        17.,
-                        rgb(muted_on_popover()),
-                    )
-                }),
-            )
-        }
-        Menu::Agent => (
-            "project-tool",
-            agent_name(b.agent),
-            Some(agent_icon(b.agent)),
-        ),
-        Menu::Effort => (
-            "project-effort",
-            effort_name(b.effort(s).unwrap()),
-            Some(glyph(&PROJECT_EFFORT, 17., rgb(muted_on_popover()))),
-        ),
-    };
-    let name = if menu == Menu::Effort {
-        format!("Codex effort, {label}")
-    } else {
-        label.to_owned()
-    };
-    control(id, name, move |s, tx| {
-        let Some(b) = s.browser() else { return };
-        let open = b.menu != Some(menu);
-        if open {
-            let current = match menu {
-                Menu::Host => b.host.map(|id| format!("project-server:{}", id.0)),
-                Menu::Agent => b
-                    .catalog(s)
-                    .filter(|c| c.agents.contains(&b.agent))
-                    .map(|_| format!("project-agent:{}", agent_name(b.agent))),
-                Menu::Effort => b
-                    .effort(s)
-                    .map(|e| format!("project-level:{}", effort_name(e))),
-            };
-            tx.focus(current.unwrap_or_else(|| "project-options".into()), true);
-        } else {
-            tx.focus(id, true);
-        }
-        s.browser_mut().unwrap().menu = open.then_some(menu);
-    })
-    .px(if compact { 7. } else { 9. })
-    .gap(if compact { 5. } else { 8. })
-    .h(36.)
-    .shrink()
-    .min_w(0.)
-    .fill(if b.menu == Some(menu) {
-        selection(false).0
-    } else {
-        tint(0.04)
-    })
-    .children(icon.filter(|_| !compact))
-    .child(
-        text(label.to_owned())
-            .font(medium(13.))
-            .color(rgb(ink()))
-            .shrink()
-            .truncate(),
-    )
-    .child(glyph(&CHEVRON, 14., rgb(muted_on_popover())))
-}
-
-fn choices(s: &Workspace, b: &Browser, menu: Menu, p: Option<&Project>) -> El {
-    let mut list = col()
-        .key("project-options")
-        .on_key_preview(move |s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx| {
-            let next = match ev.key {
-                Key::Escape => match menu {
-                    Menu::Host => "project-host",
-                    Menu::Agent => "project-tool",
-                    Menu::Effort => "project-effort",
-                },
-                Key::Tab => match (menu, ev.mods.shift) {
-                    (Menu::Host, false) => "project-tool",
-                    (Menu::Agent, true) => "project-host",
-                    (Menu::Agent, false) if s.browser().is_some_and(|b| b.effort(s).is_some()) => {
-                        "project-effort"
-                    }
-                    (Menu::Effort, true) => "project-tool",
-                    _ => "project-task",
-                },
-                Key::Enter if tx.key_repeat() => return true,
-                _ => return false,
-            };
-            s.browser_mut().unwrap().menu = None;
-            tx.focus(next, true);
-            true
-        })
-        .focus_group()
-        .no_focus_follows()
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .scroll_edge_fade(18.)
-        .scroll_margin(16.);
-    let option = |e: El, icon: Option<El>, label: &str, checked: bool, info: &str| {
-        e.focus_selected(checked)
-            .px(8.)
-            .gap(8.)
-            .h(if menu == Menu::Effort { 32. } else { 38. })
-            .children(icon)
-            .child(
-                text(label.to_owned())
-                    .font(medium(13.))
-                    .color(rgb(ink()))
-                    .truncate()
-                    .grow(1.)
-                    .shrink(),
-            )
-            .children((!info.is_empty()).then(|| caption(info)))
-            .children(checked.then(|| glyph(&CHECK, 16., rgb(palette().match_ink))))
-    };
-    match menu {
-        Menu::Host => {
-            list = list.child(
-                row()
-                    .px(8.)
-                    .h(28.)
-                    .center_y()
-                    .child(caption("Server for the new agent")),
-            );
-            for (i, machine) in s.hosts.iter().enumerate() {
-                let id = machine.id;
-                let label = &s.settings.hosts[i].label;
-                let status = if !machine.model.connected {
-                    "Reconnect"
-                } else if let Some(l) = machine.project_listing() {
-                    match l {
-                        Listing::Loading(_) => "Loading…",
-                        Listing::Failed(_) => "Retry",
-                        Listing::Ready(c, _) if p.is_some_and(|p| !c.offers(&p.target)) => {
-                            if p.is_some_and(|p| p.target == Target::NoProject) {
-                                "Project required"
-                            } else {
-                                "No checkout"
-                            }
-                        }
-                        _ if s.settings.project_host.as_ref() == Some(label) => "Default",
-                        _ => "",
-                    }
-                } else {
-                    "Unavailable"
-                };
-                let item = control(
-                    format!("project-server:{}", id.0),
-                    label.clone(),
-                    move |s, tx| {
-                        choose_server(s, id);
-                        if s.browser().is_some_and(|b| b.menu.is_none()) {
-                            tx.focus(
-                                if tx.focus_visible() {
-                                    "project-tool"
-                                } else {
-                                    "project-task"
-                                },
-                                true,
-                            );
-                        }
-                    },
-                );
-                let icon = glyph(
-                    machine_icons::icon(s.settings.hosts[i].icon.as_deref()),
-                    16.,
-                    rgb(muted_on_popover()),
-                );
-                list = list.child(option(item, Some(icon), label, b.host == Some(id), status));
-            }
-        }
-        Menu::Agent => {
-            list = list.child(row().px(8.).h(28.).center_y().child(caption("Agent")));
-            if let Some(c) = b.catalog(s) {
-                for &agent in &c.agents {
-                    let name = agent_name(agent);
-                    let item = control(format!("project-agent:{name}"), name, move |s, tx| {
-                        choose_agent(s, agent);
-                        let next = if tx.focus_visible()
-                            && s.browser().is_some_and(|b| b.effort(s).is_some())
-                        {
-                            "project-effort"
-                        } else {
-                            "project-task"
-                        };
-                        tx.focus(next, true);
-                    });
-                    list = list.child(option(
-                        item,
-                        Some(agent_icon(agent)),
-                        name,
-                        b.agent == agent,
-                        "",
-                    ));
-                }
-            }
-        }
-        Menu::Effort => {
-            list = list.child(
-                row()
-                    .px(8.)
-                    .h(28.)
-                    .center_y()
-                    .child(caption("Codex effort")),
-            );
-            let current = b.effort(s);
-            for level in LEVELS {
-                let name = effort_name(level);
-                let item = control(format!("project-level:{name}"), name, move |s, tx| {
-                    choose_effort(s, level);
-                    tx.focus("project-task", true);
-                });
-                list = list.child(option(item, None, name, current == Some(level), ""));
-            }
-        }
-    }
-    list
-}
-
-fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El {
+/// The project and the task of its new agent, in a column `room` points high.
+fn details(s: &Workspace, b: &Browser, p: Option<&Project>, room: f32, compact: bool) -> El {
     let panel = s.panel.as_ref().unwrap();
-    let mut col = col()
-        .key("project-details")
-        .instant_changes()
-        .padding(if compact { 14. } else { 26. })
-        .gap(if compact { 8. } else { 20. })
-        .grow(1.)
-        .min_w(0.)
-        .shrink();
+    let [inset, height, mark, size, pad] = if compact {
+        [12., 40., 32., 18., 8.]
+    } else {
+        [24., 44., 40., 20., 12.]
+    };
+    let mut title = row().key("project-title").h(height).gap(pad).center_y();
     if let Some(p) = p {
         let owner = p.target.session().rsplit_once('/').map(|(owner, _)| owner);
-        let mut title = row()
-            .key("project-title")
-            .gap(14.)
-            .center_y()
-            .children(owner.map(|_| {
-                project_icons::mark(s, p.target.session(), if compact { 36. } else { 44. })
-            }))
+        title = title
+            .children(owner.map(|_| project_icons::mark(s, p.target.session(), mark)))
             .child(
                 rune::col()
                     .grow(1.)
                     .shrink()
                     .min_w(0.)
-                    .gap(3.)
+                    .gap(2.)
                     .child(
                         text(p.name().to_owned())
-                            .font(strong(if compact { 18. } else { 22. }))
+                            .font(strong(size))
                             .color(rgb(ink()))
                             .truncate()
                             .help_when_truncated(p.target.session().to_owned()),
                     )
-                    .children(owner.map(caption)),
+                    .children(owner.map(|owner| caption(owner).font(ui(12.)))),
             );
         if let Target::Project(id) = &p.target {
             let pin = if p.pinned {
@@ -878,7 +441,7 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
                 control("project-pin", pin, move |s, tx| {
                     s.toggle_project_pin(id.clone(), tx)
                 })
-                .size(32., 32.)
+                .size(36., 36.)
                 .center()
                 .help(pin)
                 .child(glyph(
@@ -892,52 +455,35 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
                 )),
             );
         }
-        col = col.child(title);
-    }
-    let open = if let Some(menu) = b.menu {
-        choices(s, b, menu, p)
-    } else if let Some(p) = p.filter(|p| !p.tasks.is_empty()) {
-        tasks(p, compact)
     } else {
-        let message = if p.is_some() {
-            "No open agents"
-        } else if s
-            .hosts
-            .iter()
-            .filter(|h| b.includes(h.id))
-            .any(|h| matches!(h.project_listing(), Some(Listing::Loading(_))))
-        {
+        let mut hosts = s.hosts.iter().filter(|h| b.includes(h.id));
+        let message = if hosts.any(|h| matches!(h.project_listing(), Some(Listing::Loading(_)))) {
             "Loading projects…"
         } else if b.selected.is_some() && b.this_server_only && b.catalog(s).is_some() {
             "Choose a project on this server"
         } else if !s.query().is_empty() {
-            "No matching projects or agents"
+            "No matching projects"
         } else {
             "No projects available"
         };
-        row()
-            .key("project-empty")
-            .grow(1.)
-            .center()
-            .child(caption(message))
-    };
+        title = title.child(caption(message).key("project-empty"));
+    }
     let destination = b.destination(s, p);
     let busy = s.project_launch.is_some();
-    let enabled = matches!(destination, Ok(Some(_)));
+    let waiting = busy && b.sent.is_none();
+    let enabled = busy || matches!(destination, Ok(Some(_)));
     let reason = destination.err();
-    if let Some(error) = panel.error.as_ref().or(reason.as_ref()) {
-        col = col.child(
-            text(error.clone())
-                .key("project-error")
-                .max_lines(2)
-                .help_when_truncated(error.clone())
-                .font(ui(12.))
-                .color(rgb(warning_on_tint()))
-                .mx(8.)
-                .wrap(),
-        );
-    }
-    let start = if busy {
+    let error = panel.error.as_ref().or(reason.as_ref()).map(|error| {
+        text(error.clone())
+            .key("project-error")
+            .max_lines(2)
+            .help_when_truncated(error.clone())
+            .font(ui(12.))
+            .color(rgb(warning_on_tint()))
+            .wrap()
+            .mb(8.)
+    });
+    let start = if waiting {
         row()
             .key("project-starting")
             .center_y()
@@ -969,44 +515,48 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
             button.opacity(0.45).inert()
         }
     };
-    let effort = b.effort(s);
-    let compact_buttons = compact && effort.is_some();
-    let controls = row()
-        .center_y()
-        .gap(if compact { 6. } else { 10. })
-        .px(if compact { 8. } else { 12. })
-        .pb(if compact { 8. } else { 12. })
-        .child(menu_button(s, b, Menu::Host, compact_buttons))
-        .child(menu_button(s, b, Menu::Agent, compact_buttons))
-        .children(effort.map(|_| menu_button(s, b, Menu::Effort, compact_buttons)))
-        .child(el().grow(1.))
-        .child(start);
     let composer = rune::col()
         .key("project-composer")
         .fill(rgb(palette().surface_rail))
-        .border(1., border_strong())
         .radius(14.)
         .continuous_corners()
         .focus_within_ring(1.5, -1.5, rgb(palette().focus_border))
-        .child(task_field(s, compact))
-        .child(controls);
-    col.child(composer)
-        .child(el().h(1.).fill(border_subtle()))
-        .child(open)
+        // The controls show their own.
+        .focus_within_ring_except("project-host")
+        .focus_within_ring_except("project-model")
+        .focus_within_ring_except("project-effort")
+        .child(task_field(s, error.is_some(), compact))
+        .child(choices::controls(s, b, start, compact));
+    let gap = height - mark + pad;
+    // The group rests in the middle for an empty task. A longer one grows down first, and
+    // takes the space above once it reaches the bottom.
+    let rest = room - 2. * inset - (height + gap + if compact { 102. } else { 132. });
+    rune::col()
+        .key("project-details")
+        .instant_changes()
+        .padding(inset)
+        .grow(1.)
+        .min_w(0.)
+        .shrink()
+        .child(el().h((rest / 2.).round()).min_h(0.).shrink())
+        .child(title.mb(gap))
+        .children(error)
+        .child(composer)
 }
 
 pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
     let b = s.browser().unwrap();
     let rows = s.project_rows();
-    let width = (viewport[0] - 32.).min(944.);
-    let height = (viewport[1] - 36.).min(618.);
-    let left = (width * 0.31).round();
+    let width = (viewport[0] - 32.).min(912.);
+    let height = (viewport[1] - 36.).min(540.);
+    let left = (156. + (width - 608.).max(0.) / 3.).round().min(256.);
     let compact = width < 840. || height < 540.;
+    let header_height = if compact { 54. } else { 64. };
     let header = row()
         .pl(12.)
         .pr(16.)
         .gap(8.)
-        .h(if compact { 54. } else { 64. })
+        .h(header_height)
         .center_y()
         .child(search(s))
         .children(
@@ -1019,8 +569,12 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
                 .center()
                 .child(glyph(&CLOSE, 16., rgb(muted_on_popover()))),
         );
-    let detail = details(s, b, b.selected(&rows), compact);
+    let p = b.selected(&rows);
+    let room = height - header_height - 3.;
+    let detail = details(s, b, p, room, compact);
+    let menu = choices::popover(s, b, p, room, compact);
     let body = row()
+        .key("project-body")
         .grow(1.)
         .min_h(0.)
         .child(project_list(s, b, rows, left))
@@ -1028,19 +582,23 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
         .child(detail);
     dialogs::modal_frame(
         s,
-        col().size(width, height).padding(1.).child(
-            col()
-                .grow(1.)
-                .min_h(0.)
-                .clip_rounded(11.)
-                .continuous_corners()
-                .child(header)
-                .child(el().h(1.).fill(border_subtle()))
-                .child(if s.project_launch.is_some() {
-                    body.inert()
-                } else {
-                    body
-                }),
-        ),
+        col()
+            .size(width, height)
+            .padding(1.)
+            .child(
+                col()
+                    .grow(1.)
+                    .min_h(0.)
+                    .clip_rounded(11.)
+                    .continuous_corners()
+                    .child(header)
+                    .child(el().h(1.).fill(border_subtle()))
+                    .child(if s.project_launch.is_some() {
+                        body.inert()
+                    } else {
+                        body
+                    }),
+            )
+            .children(menu),
     )
 }

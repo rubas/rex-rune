@@ -4345,9 +4345,9 @@ async fn run_host(
                         }
                         // A catalog read uses its own socket and cannot overtake
                         // input on this one. Launches still wait for ordered input.
-                        let catalog = matches!(&command, HostCommand::Project { request, .. }
-                            if matches!(**request, projects::Request::List(_)));
-                        if !catalog && (exclusive || blocked_front || !inputs.admits(&command, shared)) {
+                        let aside = matches!(&command, HostCommand::Project { request, .. }
+                            if request.aside());
+                        if !aside && (exclusive || blocked_front || !inputs.admits(&command, shared)) {
                             deferred_commands.push_back(command);
                             continue;
                         }
@@ -4737,11 +4737,13 @@ async fn run_host(
                                 request.finish(shared, Err("The connection changed. Reopen the project.".into()));
                                 continue;
                             }
-                            if let projects::Request::List(reply) = *request {
-                                discovery_reads.spawn(projects::read_catalog(endpoint.clone(), shared.clone(), reply));
+                            if request.aside() {
+                                discovery_reads.spawn(projects::aside(endpoint.clone(), shared.clone(), *request));
                                 continue;
                             }
                             state.prompts.expire(shared);
+                            // Its pane wants a data socket as soon as the answer names it.
+                            shared.dial.predial(&endpoint, "/api/data", wire::PROTOCOL);
                             state.actions.start_project(&mut control, shared, request, state.prompts.deadline()).await?;
                             continue;
                         }
@@ -6265,6 +6267,7 @@ async fn handle_command(
                 attach(control, shared, state, sweep, &session).await?;
             }
             let mut recorded_view = None;
+            let mut focused = None;
             if let Some(window) = &window {
                 // Another client may have created and focused a tab or session before
                 // its event reaches us. Always confirm the named tab and record the visit.
@@ -6279,16 +6282,29 @@ async fn handle_command(
                     } else {
                         None
                     };
-                let reply = request(
-                    control,
-                    "session.focus_window",
-                    json!({"session_id":session,"window_id":window}),
-                )
-                .await?;
-                if cached_revision
-                    .is_none_or(|revision| reply["revision"].as_u64() != Some(revision))
-                {
-                    refresh(control, shared, state, sweep, &session).await?;
+                let focus = json!({"session_id":session,"window_id":window});
+                if let Some(revision) = cached_revision {
+                    let reply = request(control, "session.focus_window", focus).await?;
+                    if reply["revision"].as_u64() != Some(revision) {
+                        refresh(control, shared, state, sweep, &session).await?;
+                    }
+                } else {
+                    // A tab this client doesn't know needs the view anyway, so both go in one
+                    // round trip. Rex may answer the read first, so it's an attach, which unlike a
+                    // view never counts as a visit to the tab that was active until now.
+                    let pipe = control.transport();
+                    let reply = pipe.detach("session.focus_window", focus.clone()).await?;
+                    refresh_background(control, shared, state, sweep, &session).await?;
+                    let known = {
+                        let m = shared.model.lock().expect("host model");
+                        m.window_in(&session, Some(window)).is_some()
+                    };
+                    if known {
+                        focused = Some((reply, focus));
+                    } else {
+                        request(control, "session.focus_window", focus).await?;
+                        refresh_background(control, shared, state, sweep, &session).await?;
+                    }
                 }
             } else if switching
                 && needs_attach
@@ -6301,16 +6317,22 @@ async fn handle_command(
             } else if switching {
                 reselect(control, shared, state, sweep, &session, api19).await?;
             }
-            // Before the switch shows, so the UI sees these panes already claimed.
-            if switching {
-                let pane = Arrival {
-                    session: &session,
-                    window: window.as_deref(),
-                    claim,
-                    focus_generation,
-                    size,
+            // Before the switch or a new tab shows, so the UI sees these panes already claimed.
+            let pane = Arrival {
+                session: &session,
+                window: window.as_deref(),
+                claim,
+                focus_generation,
+                size,
+            };
+            bring_up(control, shared, state, workers, pane, theme.as_ref()).await?;
+            if let Some((mut reply, focus)) = focused {
+                // The refusal of a tab closed meanwhile. `bring_up` read it from the socket,
+                // unless no pane had to open.
+                match reply.try_recv() {
+                    Ok(text) => transport::detached_result::<Value>(&text)?,
+                    Err(_) => request(control, "session.focus_window", focus).await?,
                 };
-                bring_up(control, shared, state, workers, pane, theme.as_ref()).await?;
             }
             if let Some(mut reply) = recorded_view
                 && let Ok(text) = reply.try_recv()
@@ -7261,44 +7283,45 @@ async fn open_data(
     host: &flume::Sender<HostCommand>,
     pane: &Arc<Mutex<Model>>,
 ) -> Result<(transport::Socket, wire::Welcome)> {
-    // A pane a switch opened has its ticket already and a socket being dialed.
-    let early = pane
+    // A pane a switch opened has its ticket already.
+    let mut early = pane
         .lock()
         .expect("terminal model")
         .early_ticket
         .take()
-        .filter(|(_, expires)| Instant::now() < *expires);
-    if let Some((token, _)) = early {
-        let (mut next, used_spare) = match dial.take_spare(endpoint).await {
-            Some(socket) => (socket, true),
-            None => (
-                transport::socket_via(dial, endpoint, "/api/data", wire::PROTOCOL).await?,
-                false,
-            ),
-        };
-        match wire::handshake(&mut next, &token).await {
-            Ok(welcome) => return Ok((next, welcome)),
-            // Spent or refused, or the speculative pre-dialed socket closed before HELLO:
-            // ask for a fresh ticket and socket below.
-            Err(error) if used_spare || error.is::<wire::HandshakeRejected>() => {}
-            Err(error) => return Err(error),
-        }
-    }
+        .filter(|(_, expires)| Instant::now() < *expires)
+        .map(|(token, _)| TerminalTicket {
+            token,
+            bundled: true,
+        });
     loop {
-        let (reply, ticket) = tokio::sync::oneshot::channel();
-        host.send(HostCommand::Ticket {
-            session: session.into(),
-            block: block.into(),
-            reply,
-        })
-        .map_err(|_| anyhow::anyhow!("host worker stopped"))?;
-        let ticket = ticket.await?.map_err(anyhow::Error::msg)?;
-        let mut next = transport::socket_via(dial, endpoint, "/api/data", wire::PROTOCOL).await?;
+        let ticket = async {
+            if let Some(ticket) = early.take() {
+                return Ok(ticket);
+            }
+            let (reply, ticket) = tokio::sync::oneshot::channel();
+            host.send(HostCommand::Ticket {
+                session: session.into(),
+                block: block.into(),
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("host worker stopped"))?;
+            ticket.await?.map_err(anyhow::Error::msg)
+        };
+        // The switch or launch that opened this pane may have dialed a socket for it.
+        let (ticket, spare) = tokio::join!(ticket, dial.take_spare(endpoint));
+        let ticket = ticket?;
+        let used_spare = spare.is_some();
+        let mut next = match spare {
+            Some(socket) => socket,
+            None => transport::socket_via(dial, endpoint, "/api/data", wire::PROTOCOL).await?,
+        };
         match wire::handshake(&mut next, &ticket.token).await {
             Ok(welcome) => return Ok((next, welcome)),
-            // The pool removed this single-use token before handing it out. The
-            // next request goes through data.connect on a fresh socket.
-            Err(error) if ticket.bundled && error.is::<wire::HandshakeRejected>() => {}
+            // The token came ahead and is spent or refused, or the spare closed before HELLO.
+            // The next round asks for both anew.
+            Err(error) if used_spare || ticket.bundled && error.is::<wire::HandshakeRejected>() => {
+            }
             Err(error) => return Err(error),
         }
     }

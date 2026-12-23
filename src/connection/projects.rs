@@ -4,14 +4,14 @@ use super::Shared;
 use rexrs::api::client::Action;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use tokio::time::timeout;
 
 pub const ACTION: &str = "project_agent";
 /// Repository session names always contain an owner and a slash.
 pub const NO_PROJECT: &str = "No project";
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
     Codex,
@@ -19,28 +19,119 @@ pub enum Agent {
     Agy,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Effort {
-    Low,
-    Medium,
-    #[default]
-    High,
-    XHigh,
-    Max,
-    Ultra,
+/// A level of effort as the server names it. The catalog lists them from low to high.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Effort {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    #[serde(default, deserialize_with = "list")]
+    pub efforts: Vec<String>,
+}
+
+/// What an agent accepts, and what it uses when nobody chose.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Choices {
+    pub model: String,
+    pub effort: String,
+    #[serde(deserialize_with = "list")]
+    pub models: Vec<Model>,
+}
+
+impl Choices {
+    /// A server that takes only an effort offers one model without a name.
+    pub fn names_models(&self) -> bool {
+        self.models.iter().any(|m| !m.name.is_empty())
+    }
+}
+
+/// The last choice for an agent in a project. `None` follows the server's default.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Pick {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(from = "Listed")]
 pub struct Catalog {
-    #[serde(deserialize_with = "list")]
     pub projects: Vec<String>,
-    #[serde(deserialize_with = "list")]
     pub agents: Vec<Agent>,
-    #[serde(default)]
     pub without_project: bool,
+    /// The server can fetch a project while its task is being written.
+    pub prepare: bool,
+    pub efforts: Vec<Effort>,
+    pub choices: BTreeMap<Agent, Choices>,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    #[serde(deserialize_with = "list")]
+    projects: Vec<String>,
+    #[serde(deserialize_with = "list")]
+    agents: Vec<Agent>,
     #[serde(default)]
-    pub codex_effort: bool,
+    without_project: bool,
+    #[serde(default)]
+    codex_effort: bool,
+    #[serde(default)]
+    prepare: bool,
+    #[serde(default, deserialize_with = "list")]
+    efforts: Vec<Effort>,
+    #[serde(default)]
+    choices: BTreeMap<Agent, Choices>,
+}
+
+impl From<Listed> for Catalog {
+    fn from(l: Listed) -> Self {
+        let mut catalog = Self {
+            projects: l.projects,
+            agents: l.agents,
+            without_project: l.without_project,
+            prepare: l.prepare,
+            efforts: l.efforts,
+            choices: l.choices,
+        };
+        // A server from before the choices takes these efforts for Codex.
+        if l.codex_effort && !catalog.choices.contains_key(&Agent::Codex) {
+            if catalog.efforts.is_empty() {
+                catalog.efforts = [
+                    ("low", "Low"),
+                    ("medium", "Medium"),
+                    ("high", "High"),
+                    ("xhigh", "Extra high"),
+                    ("max", "Max"),
+                    ("ultra", "Ultra"),
+                ]
+                .map(|(id, name)| Effort {
+                    id: id.into(),
+                    name: name.into(),
+                })
+                .into();
+            }
+            let model = Model {
+                id: String::new(),
+                name: String::new(),
+                efforts: catalog.efforts.iter().map(|e| e.id.clone()).collect(),
+            };
+            catalog.choices.insert(
+                Agent::Codex,
+                Choices {
+                    model: String::new(),
+                    effort: "high".into(),
+                    models: vec![model],
+                },
+            );
+        }
+        catalog
+    }
 }
 
 /// A general agent is a separate server operation. A failed checkout lookup
@@ -67,6 +158,47 @@ impl Catalog {
             Target::NoProject => self.without_project,
         }
     }
+
+    /// The agent's choices, unless it isn't installed.
+    pub fn choices(&self, agent: Agent) -> Option<&Choices> {
+        self.choices
+            .get(&agent)
+            .filter(|c| self.agents.contains(&agent) && !c.models.is_empty())
+    }
+
+    /// The picked model, or the default where this server doesn't offer it.
+    pub fn model(&self, agent: Agent, pick: &Pick) -> Option<&Model> {
+        let choices = self.choices(agent)?;
+        let named = |id: &str| choices.models.iter().find(|m| m.id == id);
+        pick.model
+            .as_deref()
+            .and_then(named)
+            .or_else(|| named(&choices.model))
+            .or(choices.models.first())
+    }
+
+    /// The efforts of the picked model, from low to high.
+    pub fn efforts(&self, agent: Agent, pick: &Pick) -> impl Iterator<Item = &Effort> {
+        let model = self.model(agent, pick);
+        self.efforts
+            .iter()
+            .filter(move |e| model.is_some_and(|m| m.efforts.contains(&e.id)))
+    }
+
+    /// The picked effort. A model without that level gets its next lower one, so the pick
+    /// returns with a model that has it.
+    pub fn effort(&self, agent: Agent, pick: &Pick) -> Option<&Effort> {
+        let level = |id: &String| self.efforts.iter().position(|e| &e.id == id);
+        let wanted = pick
+            .effort
+            .as_ref()
+            .and_then(level)
+            .or_else(|| level(&self.choices(agent)?.effort))?;
+        self.efforts(agent, pick)
+            .take_while(|e| level(&e.id) <= Some(wanted))
+            .last()
+            .or_else(|| self.efforts(agent, pick).next())
+    }
 }
 
 // An empty Lua table has no keys to tell an array from a map.
@@ -89,23 +221,22 @@ pub type Reply<T> = Result<T, String>;
 
 pub enum Request {
     List(flume::Sender<Reply<Catalog>>),
+    /// Fetch the project ahead of a launch. The launch fetches itself when this fails.
+    Prepare(String),
     Start {
         target: Target,
         agent: Agent,
-        effort: Option<Effort>,
+        /// Only what differs from the server's default.
+        model: Option<String>,
+        effort: Option<String>,
         task: String,
         reply: flume::Sender<Reply<Opened>>,
     },
 }
 
 // Rex orders actions on a socket. Use a short-lived discovery client on
-// the existing endpoint so scanning the server cannot stall typing or Start.
-pub(super) async fn read_catalog(
-    endpoint: String,
-    shared: Shared,
-    reply: flume::Sender<Reply<Catalog>>,
-) {
-    let request = Request::List(reply);
+// the existing endpoint so a scan or a fetch cannot stall typing or Start.
+pub(super) async fn aside(endpoint: String, shared: Shared, request: Request) {
     let mut client = match super::discovery(&shared, &endpoint, "Rex Rune (projects)").await {
         Ok(client) => client,
         Err(error) => return request.finish(&shared, Err(format!("{error:#}"))),
@@ -119,12 +250,19 @@ pub(super) async fn read_catalog(
 }
 
 impl Request {
+    /// A read uses its own socket. A launch waits for ordered input.
+    pub(super) fn aside(&self) -> bool {
+        !matches!(self, Self::Start { .. })
+    }
+
     fn args(&self) -> Value {
         match self {
             Self::List(_) => json!({"op":"list"}),
+            Self::Prepare(path) => json!({"op":"prepare", "project":path}),
             Self::Start {
                 target,
                 agent,
+                model,
                 effort,
                 task,
                 ..
@@ -133,8 +271,11 @@ impl Request {
                     Target::Project(path) => json!({"op":"start", "project":path, "agent":agent}),
                     Target::NoProject => json!({"op":"start_without_project", "agent":agent}),
                 };
-                if let Some(level) = effort {
-                    args["effort"] = json!(level);
+                if let Some(model) = model {
+                    args["model"] = json!(model);
+                }
+                if let Some(effort) = effort {
+                    args["effort"] = json!(effort);
                 }
                 if !task.is_empty() {
                     args["task"] = json!(task);
@@ -168,6 +309,12 @@ impl Request {
         }
         match self {
             Self::List(reply) => answer(reply, result),
+            Self::Prepare(path) => {
+                if let Err(error) = result {
+                    log::debug!("{path} was not fetched ahead: {error}");
+                }
+                return;
+            }
             Self::Start { reply, .. } => answer(reply, result),
         }
         shared.wake.notify();

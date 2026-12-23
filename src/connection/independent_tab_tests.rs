@@ -1815,7 +1815,8 @@ async fn named_session_switch_records_history_and_reconnect_requires_a_new_attac
     let epoch = host.model.lock().unwrap().connection_epoch;
     let from = log_len(&server);
     navigated(&host, 1, R, Some("r")).await;
-    let cold = ["session.attach", "session.focus_window", "session.view"];
+    // Rex may answer the read first, and only an attach leaves the focus history alone.
+    let cold = ["session.attach", "session.focus_window", "session.attach"];
     assert_eq!(navigation_rpcs(&server, from, R), cold);
     // Both sessions are now attached. Every foreground switch still records the visit.
     for (id, session, window) in [(2, S, "t"), (3, R, "r")] {
@@ -1859,10 +1860,11 @@ async fn a_named_session_switch_confirms_focus_once_even_if_the_server_moved() {
         server.with(|f| f.focus(S, "t2").unwrap());
         let from = log_len(&server);
         navigated(&host, 2, S, Some("t1")).await;
-        let mut expected = vec!["session.focus_window", "session.view"];
-        if api == 18 {
-            expected.insert(0, "session.attach");
-        }
+        let expected: &[_] = if api == 18 {
+            &["session.attach", "session.focus_window", "session.attach"]
+        } else {
+            &["session.focus_window", "session.view"]
+        };
         assert_eq!(navigation_rpcs(&server, from, S), expected);
         assert_eq!(
             host.model.lock().unwrap().server_active_window_id(S),
@@ -1891,7 +1893,7 @@ async fn a_named_visit_requires_agreement_between_the_local_and_server_tab() {
         navigated(&host, id, S, Some(target)).await;
         assert_eq!(
             navigation_rpcs(&server, from, S),
-            ["session.focus_window", "session.view"]
+            ["session.focus_window", "session.attach"]
         );
         assert_eq!(
             tab_of(&host.model.lock().unwrap(), S).as_deref(),
@@ -1930,7 +1932,7 @@ async fn a_tab_change_before_the_view_event_invalidates_the_fast_path() {
         navigation_rpcs(&server, from, S),
         [
             "session.focus_window",
-            "session.view",
+            "session.attach",
             "session.focus_window"
         ]
     );

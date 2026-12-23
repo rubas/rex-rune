@@ -511,42 +511,53 @@ terminal** in **By state** or the filter in **Focus**.
 The tab menu and **Commands** also offer **Wake now**.
 Snoozing leaves the tab open and keeps your notification settings.
 
-Click a server icon at the bottom of By state to browse that server's projects
-and agents. The icon turns red when the server is offline. Hover for its name.
-In any layout, **Open project** (Ctrl Shift O or Cmd Shift O on macOS)
-searches all connected servers that offer the `project_agent` action.
-Search by project, branch or agent title. Press Enter to open a fresh
-agent in the selected project, even if another agent is already there. You can
-give it a task once it opens or press Tab to add one before you start.
-In the task field, Shift Enter adds a line. Ctrl Enter (Cmd Enter on macOS)
-starts the agent in the background and leaves the field ready for another task.
-Tab moves from the task to the server and agent menus. Press Enter to open a
-menu, move with the arrow keys and press Enter to choose.
-To resume an existing agent, click its title or press Shift Tab from search,
-choose the agent with the arrow keys and press Enter.
+Click a server icon at the bottom of By state to open its projects. It
+turns red when offline. Hover for its name. In any layout, **Open project**
+(Ctrl Shift O or Cmd Shift O on macOS) searches projects only, by name or
+owner, on connected servers offering `project_agent`. Open running agents
+from the sidebar or **Find a terminal**. Enter starts a new agent in the
+selected project with its remembered choices, even if one is already there.
+Tab moves to the task. Enter starts there too, Shift Enter adds a line and
+Ctrl Enter (Cmd Enter) starts in the background and leaves the field ready.
+
+One line under the task has the server, model and effort. Tab reaches each
+and Enter opens it. The model button stands for the agent too, shows its
+icon and lists models for installed Codex, Claude Code and Antigravity
+agents. Type to search by model or agent. Up and Down move. Left and Right
+switch agents while the search is empty. Enter picks and Escape closes.
+The effort list shows only what that model takes. A model without effort
+levels has no effort button. From the search or the task, Alt S, Alt A,
+Alt M and Alt L step to the next server, agent, model and effort without
+opening a list. On macOS, use Ctrl S, Ctrl G, Ctrl M and Ctrl L. Add Shift
+to go back. The server names models and efforts, so new ones appear without
+updating Rex Rune. Older servers offer agents without a model choice.
 
 The client asks each connected server for its project list when it offers
 the action. Opening the browser refreshes the lists in view over a short-lived
 connection so typing and launches can continue. If a refresh fails, you
 can keep using the last list until that server disconnects.
 
+While you write a task, the client asks the server over that same kind of
+short-lived connection to get the project ready so it starts faster. The
+new tab opens at once. Any checkout the server makes runs in the tab.
+
 If a server offers **No project**, click it below the project list or
 press Up from the first project with an empty search. Press Enter to start.
 New agents start in the server's work directory without creating a checkout
-or branch. You can resume them from the same list.
+or branch.
 
 Set `project_host` in `workspace.json` to a saved host label to choose the
-default for new projects. When unset, it follows the active host. Each project
-remembers the server and agent from its last successful launch. Opening the
-chooser from a server icon keeps that server selected. If a server is
+default for new projects. When unset, it follows the active host. Each
+project remembers its server, agent, model and effort. Picking **Default**
+follows the server's default from then on, even when it changes. Opening
+the chooser from a server icon keeps that server selected. If a server is
 unavailable, the task waits for you to choose another one.
 
 The chooser saves unfinished tasks when you change projects, close it or quit.
 Draft text and launch choices stay in `workspace.json.projects/history.json`
 beside your settings. The five most recent unpinned projects appear below
 your pins. The pin beside the project name saves its full `owner/repo`
-in `pinned_projects`, shared across hosts. Set each host's `session_directory`
-to the parent of the owner folders so the browser can match existing tabs by path.
+in `pinned_projects`, shared across hosts.
 
 **Commands → Show activity in sidebar** (`client.sidebar.activity.toggle`) swaps
 the list for **Activity**, with one row per reporting pane from cached status and

@@ -68,7 +68,8 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
                 request: Box::new(projects::Request::Start {
                     target,
                     agent: projects::Agent::Codex,
-                    effort: Some(projects::Effort::XHigh),
+                    model: Some("sonnet".into()),
+                    effort: Some("xhigh".into()),
                     task,
                     reply,
                 }),
@@ -76,7 +77,9 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
         );
         receive
     };
+    // Each launch dials a data socket for its pane.
     let large = launch(projects::Target::NoProject, "x".repeat(65536));
+    let _spare = accept(&listener, wire::PROTOCOL).await;
     let size_error = timeout(WAIT, large.recv_async())
         .await
         .unwrap()
@@ -87,11 +90,12 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
         projects::Target::Project("team/editor".into()),
         "Review changes".into(),
     );
+    let _spare = accept(&listener, wire::PROTOCOL).await;
     let request = next(&mut ws, "client.action").await;
     assert_eq!(request["payload"]["action"], projects::ACTION);
     assert_eq!(
         request["payload"]["args"],
-        json!({"op":"start","project":"team/editor","agent":"codex","effort":"xhigh","task":"Review changes"})
+        json!({"op":"start","project":"team/editor","agent":"codex","model":"sonnet","effort":"xhigh","task":"Review changes"})
     );
     barrier(&host);
     until(&host, |m| (m.actions_in_flight == 1).then_some(())).await;
@@ -131,10 +135,11 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     assert_eq!(tab.window_id, "t");
     pass_barrier(&mut ws).await;
     let general = launch(projects::Target::NoProject, String::new());
+    let _spare = accept(&listener, wire::PROTOCOL).await;
     let request = next(&mut ws, "client.action").await;
     assert_eq!(
         request["payload"]["args"],
-        json!({"op":"start_without_project","agent":"codex","effort":"xhigh"})
+        json!({"op":"start_without_project","agent":"codex","model":"sonnet","effort":"xhigh"})
     );
     reply(
         &mut ws,
@@ -152,6 +157,121 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     assert_eq!(host.model.lock().unwrap().connection_epoch, epoch);
     drop(host);
     close(&mut ws).await;
+}
+
+fn visit(window: String) -> HostCommand {
+    HostCommand::Navigate {
+        id: 1,
+        epoch: None,
+        deadline: Instant::now() + WAIT,
+        session: SESSION.into(),
+        window: Some(window),
+        claim: true,
+        focus_generation: None,
+        size: Some((80, 24, 9, 18)),
+    }
+}
+
+async fn refuse(ws: &mut WebSocketStream<TcpStream>, request: &Value) {
+    let error = json!({"code":"conflict","message":"tab closed","status":409});
+    let response = json!({"type":"response","id":request["id"],"error":error});
+    send(ws, response).await;
+}
+
+/// No pane opens for an empty tab, so nothing else reads its refusal from the socket.
+#[tokio::test]
+async fn an_empty_tab_that_closes_during_the_visit_fails_it() {
+    use input_tests::{live_pane, next};
+    let (_listener, host, mut ws) = live_pane().await;
+    command(&host, visit("empty".into()));
+    next(&mut ws, "session.focus_window").await;
+    let read = next(&mut ws, "session.attach").await;
+    let windows = json!([{"window_id":"w1","layers":[]},{"window_id":"empty","layers":[]}]);
+    let view = json!({"revision":2,"session_id":SESSION,"active_window_id":"w1","windows":windows});
+    let attached = json!({"client_id":"client:test","view":view});
+    reply(&mut ws, &read, 6, attached).await;
+    let again = next(&mut ws, "session.focus_window").await;
+    refuse(&mut ws, &again).await;
+    let result = until(&host, |m| m.navigation_result).await;
+    assert_eq!(result, (1, false));
+}
+
+/// On a slow link each round trip shows. The launch dials the data socket, the visit reads the
+/// layout with its focus, and the ticket comes before the tab shows.
+#[tokio::test]
+async fn a_launched_tab_opens_in_two_round_trips_on_the_socket_dialed_with_the_launch() {
+    for closed in [false, true] {
+        open_launched_tab(closed).await;
+    }
+}
+
+/// `closed`: another client closes the tab after Rex read the view that still lists it.
+async fn open_launched_tab(closed: bool) {
+    use input_tests::{live_pane, next};
+    let (listener, host, mut ws) = live_pane().await;
+    let epoch = host.model.lock().unwrap().connection_epoch;
+    let (started, receive) = flume::bounded(1);
+    command(
+        &host,
+        HostCommand::Project {
+            epoch,
+            request: Box::new(projects::Request::Start {
+                target: projects::Target::Project("team/editor".into()),
+                agent: projects::Agent::Codex,
+                model: None,
+                effort: None,
+                task: String::new(),
+                reply: started,
+            }),
+        },
+    );
+    let launch = next(&mut ws, "client.action").await;
+    let mut data = accept(&listener, wire::PROTOCOL).await;
+    let opened = json!({"result":{"session_id":SESSION,"window_id":"new"}});
+    reply(&mut ws, &launch, 5, opened).await;
+    let tab = timeout(WAIT, receive.recv_async()).await.unwrap().unwrap();
+    command(&host, visit(tab.unwrap().window_id));
+    let focus = next(&mut ws, "session.focus_window").await;
+    let read = next(&mut ws, "session.attach").await;
+    // Rex can answer the view first, from before the focus.
+    let block = json!({"block_id":"block:new","creator_name":activity::TERMINAL});
+    let layer = json!({"kind":"tiled","bounds":[0,0,1,1],"layout":{"block_id":"block:new"},"blocks":[block]});
+    let windows = json!([{"window_id":"w1","layers":[]},{"window_id":"new","focused_block_id":"block:new","layers":[layer]}]);
+    let view = json!({"revision":2,"session_id":SESSION,"active_window_id":"w1","windows":windows});
+    let attached = json!({"client_id":"client:test","view":view});
+    reply(&mut ws, &read, 6, attached).await;
+    if closed {
+        refuse(&mut ws, &focus).await;
+    } else {
+        reply(&mut ws, &focus, 6, json!({"revision":3})).await;
+    }
+    let owner = json!({"blocks":[{"block_id":"block:new","owner":"client:test"}]});
+    let ticket = json!({"ticket":"AAAAAAAAAAAAAAAAAAAAAA","expires_in_ms":60000});
+    for (method, answer) in [
+        ("session.own_block".into(), owner),
+        (format!("{}.resize", activity::TERMINAL), json!({})),
+        ("data.connect".into(), ticket),
+    ] {
+        let request = next(&mut ws, &method).await;
+        reply(&mut ws, &request, 7, answer).await;
+    }
+    if closed {
+        let result = until(&host, |m| m.navigation_result).await;
+        assert_eq!(result, (1, false), "the visit takes the refusal");
+        return;
+    }
+    let first = timeout(WAIT, data.next()).await.unwrap().unwrap().unwrap();
+    assert_eq!(
+        first.into_data().len(),
+        17,
+        "the pane sends its ticket on it"
+    );
+    let model = host.model.lock().unwrap();
+    assert_eq!(model.navigation_result, Some((1, true)));
+    assert_eq!(
+        model.window_of(SESSION).unwrap().window_id.as_deref(),
+        Some("new")
+    );
 }
 
 #[tokio::test]
