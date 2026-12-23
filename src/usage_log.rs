@@ -3,7 +3,6 @@
 //!
 //! Off unless `usage.json` beside the settings names the collector. A thread of its own posts the
 //! events as OTLP logs, so nothing in the app waits for it.
-use flume::RecvTimeoutError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -16,7 +15,7 @@ use std::{
 const GATHER: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// How long after a failure it tries again.
-const RETRY: Duration = Duration::from_secs(30);
+const RETRY: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 30 });
 /// How many events wait at most while the collector doesn't answer.
 const KEPT: usize = 5000;
 
@@ -143,27 +142,22 @@ fn post(url: &str, events: &flume::Receiver<Event>) {
         .into();
     let run = format!("{:x}-{:x}", nanos(SystemTime::now()), std::process::id());
     let mut waiting = Vec::new();
-    loop {
-        let event = if waiting.is_empty() {
-            events.recv().map_err(|_| RecvTimeoutError::Disconnected)
-        } else {
-            events.recv_timeout(RETRY)
-        };
-        match event {
-            Ok(event) => waiting.push(event),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+    while let Ok(event) = events.recv() {
+        waiting.push(event);
+        loop {
+            std::thread::sleep(GATHER);
+            waiting.extend(events.drain());
+            waiting.drain(..waiting.len().saturating_sub(KEPT));
+            let sent = agent
+                .post(url)
+                .content_type("application/json")
+                .send(request(&run, &waiting).to_string());
+            if sent.is_ok_and(|answer| answer.status().is_success()) {
+                break;
+            }
+            std::thread::sleep(RETRY);
         }
-        std::thread::sleep(GATHER);
-        waiting.extend(events.drain());
-        waiting.drain(..waiting.len().saturating_sub(KEPT));
-        let sent = agent
-            .post(url)
-            .content_type("application/json")
-            .send(request(&run, &waiting).to_string());
-        if sent.is_ok_and(|answer| answer.status().is_success()) {
-            waiting.clear();
-        }
+        waiting.clear();
     }
 }
 
