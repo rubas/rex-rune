@@ -227,22 +227,21 @@ fn search(s: &Workspace) -> El {
         .min_w(0.)
 }
 
-fn task_field(s: &Workspace, error: bool, compact: bool) -> El {
+/// The task fills the pane below its project, so a click anywhere there writes in it.
+fn task_field(s: &Workspace, inset: f32, compact: bool) -> El {
     let panel = s.panel.as_ref().unwrap();
     let mut kit = palette().kit().clone();
     kit.metrics.text_area = Some(TextAreaMetrics {
         style: ui(if compact { 15. } else { 16. }),
-        padding: if compact { 10. } else { 12. },
+        padding: inset,
     });
-    // The most lines that fit the smallest window of each layout.
-    let (lines, most) = if compact { (2, 12) } else { (3, 14) };
-    let most = if error { most - 2 } else { most };
     TextArea::new(&panel.inputs[1])
         .label(panel.fields[1].0.clone())
         .placeholder(panel.fields[1].1.clone())
         .width(None)
         .plain()
-        .auto_grow(lines, most)
+        // The pane limits its height, not a number of lines.
+        .auto_grow(1, usize::from(u16::MAX))
         .scroll_bar(true)
         .read_only(s.project_launch.is_some())
         .on_edit(|s: &mut Workspace| s.edit_input(1))
@@ -255,6 +254,9 @@ fn task_field(s: &Workspace, error: bool, compact: bool) -> El {
         })
         .build(&kit)
         .key("project-task")
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
 }
 
 pub(super) fn caption(label: &str) -> El {
@@ -402,15 +404,21 @@ fn project_list(s: &Workspace, b: &Browser, rows: Arc<Vec<Project>>, width: f32)
         .children(footer)
 }
 
-/// The project and the task of its new agent, in a column `room` points high.
-fn details(s: &Workspace, b: &Browser, p: Option<&Project>, room: f32, compact: bool) -> El {
+/// The project and the task of its new agent.
+fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El {
     let panel = s.panel.as_ref().unwrap();
     let [inset, height, mark, size, pad] = if compact {
         [12., 40., 32., 18., 8.]
     } else {
         [24., 44., 40., 20., 12.]
     };
-    let mut title = row().key("project-title").h(height).gap(pad).center_y();
+    let mut title = row()
+        .key("project-title")
+        .h(height)
+        .mx(inset)
+        .mt(inset)
+        .gap(pad)
+        .center_y();
     if let Some(p) = p {
         let owner = p.target.session().rsplit_once('/').map(|(owner, _)| owner);
         title = title
@@ -481,7 +489,8 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, room: f32, compact: 
             .font(ui(12.))
             .color(rgb(warning_on_tint()))
             .wrap()
-            .mb(8.)
+            .mx(inset)
+            .mt(8.)
     });
     let start = if waiting {
         row()
@@ -515,33 +524,16 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, room: f32, compact: 
             button.opacity(0.45).inert()
         }
     };
-    let composer = rune::col()
-        .key("project-composer")
-        .fill(rgb(palette().surface_rail))
-        .radius(14.)
-        .continuous_corners()
-        .focus_within_ring(1.5, -1.5, rgb(palette().focus_border))
-        // The controls show their own.
-        .focus_within_ring_except("project-host")
-        .focus_within_ring_except("project-model")
-        .focus_within_ring_except("project-effort")
-        .child(task_field(s, error.is_some(), compact))
-        .child(choices::controls(s, b, start, compact));
-    let gap = height - mark + pad;
-    // The group rests in the middle for an empty task. A longer one grows down first, and
-    // takes the space above once it reaches the bottom.
-    let rest = room - 2. * inset - (height + gap + if compact { 102. } else { 132. });
     rune::col()
         .key("project-details")
         .instant_changes()
-        .padding(inset)
         .grow(1.)
         .min_w(0.)
         .shrink()
-        .child(el().h((rest / 2.).round()).min_h(0.).shrink())
-        .child(title.mb(gap))
+        .child(title)
         .children(error)
-        .child(composer)
+        .child(task_field(s, inset, compact))
+        .child(choices::controls(s, b, start, compact).mx(inset).mb(inset))
 }
 
 pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
@@ -571,7 +563,7 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {
         );
     let p = b.selected(&rows);
     let room = height - header_height - 3.;
-    let detail = details(s, b, p, room, compact);
+    let detail = details(s, b, p, compact);
     let menu = choices::popover(s, b, p, room, compact);
     let body = row()
         .key("project-body")

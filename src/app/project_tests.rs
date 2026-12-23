@@ -717,6 +717,28 @@ fn project_browser_draw() {
 }
 
 #[test]
+fn the_task_fills_the_pane_and_long_text_scrolls_above_the_controls() {
+    for size in [(1120., 720.), (640., 480.)] {
+        let (ws, rx) = projects();
+        let mut rt = runtime_at(ws, size);
+        ready(&mut rt, &rx);
+        let pane = rect(&rt, "project-details");
+        let task = rect(&rt, "project-task");
+        let controls = rect(&rt, "project-controls");
+        assert_eq!((task[0], task[2]), (pane[0], pane[2]));
+        assert!(task[3] > pane[3] / 2., "{task:?} in {pane:?}");
+        assert_eq!(task[1] + task[3], controls[1]);
+        // The middle of the field is far below its first line.
+        click(&mut rt, "project-task");
+        assert!(focused(&rt).unwrap().contains("project-task"));
+        rt.ime(rune::Ime::Commit("One line of a long task.\n".repeat(60)));
+        settle(&mut rt);
+        assert_eq!(rect(&rt, "project-task"), task);
+        assert_eq!(rect(&rt, "project-controls"), controls);
+    }
+}
+
+#[test]
 fn closing_the_project_browser_does_not_lose_the_launch_or_steal_focus_when_it_finishes() {
     for success in [true, false] {
         let (ws, rx) = projects();
@@ -1152,7 +1174,8 @@ fn dismissing_the_server_menu_keeps_a_multiline_draft() {
     assert!(focused(&rt).unwrap().ends_with("/project-host"));
     assert_eq!(element_text(&rt, "project-host"), ["build-server"]);
     assert!(!has(&rt, "project-options"));
-    click(&mut rt, "project-model");
+    click(&mut rt, "project-host");
+    assert!(has(&rt, "project-options"));
     click(&mut rt, "project-task");
     assert!(!has(&rt, "project-options"));
     press(&mut rt, Key::Enter);
