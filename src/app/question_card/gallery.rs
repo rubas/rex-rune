@@ -57,7 +57,7 @@ impl Workspace {
         shots.filter(|(_, shot)| !matches!(shot, Shot::Missing))
     }
 
-    fn has_pictures(&self) -> bool {
+    pub(super) fn has_pictures(&self) -> bool {
         self.pictured().next().is_some()
     }
 
@@ -69,15 +69,18 @@ impl Workspace {
             && self.has_pictures()
     }
 
-    /// From the page to the pictures, on to the terminal and around.
+    /// From the pictures to the page, on to the terminal and around.
     fn next_view(&self) -> Option<View> {
-        let page = self.page_action();
+        let page = self.page_action().map(View::Page);
         if self.shows_pictures() {
+            let page = page.filter(|_| self.page_failed().is_none());
+            Some(page.unwrap_or(View::Terminal))
+        } else if !self.has_pictures() {
+            page
+        } else if self.page.is_shown() {
             Some(View::Terminal)
-        } else if self.has_pictures() && (page.is_none() || self.page.is_shown()) {
-            Some(View::Pictures)
         } else {
-            page.map(View::Page)
+            Some(View::Pictures)
         }
     }
 
@@ -95,7 +98,10 @@ impl Workspace {
     pub(in crate::app) fn switch_view(&mut self, tx: &mut Tx) -> bool {
         match self.next_view() {
             None => return false,
-            Some(View::Terminal) => self.put_pictures_aside(),
+            Some(View::Terminal) => {
+                self.put_page_aside();
+                self.put_pictures_aside();
+            }
             Some(View::Pictures) => {
                 self.put_page_aside();
                 self.question_card.gallery = Gallery::All;
@@ -103,7 +109,7 @@ impl Workspace {
                 self.enter_bar(tx);
             }
             Some(View::Page(_)) => {
-                // They come after it, and at once if it can't load.
+                // They are back at once if it can't load.
                 self.question_card.gallery = Gallery::All;
                 return self.switch_page(tx);
             }

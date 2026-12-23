@@ -17,8 +17,10 @@ pub(in crate::app) struct Frame {
     pub header: f32,
 }
 
-/// The widest frame and grid: a page has room, and the eye still finds the answers together.
-const WIDEST: (f32, f32) = (1440., 1120.);
+/// The widest grid: a page has the whole window, and the eye still finds the answers together.
+const WIDEST: f32 = 1120.;
+/// What shows of the window around the frame.
+const MARGIN: f32 = 8.;
 /// Below this grid the header shows the agent alone, and the bar's actions have their own line.
 pub(in crate::app) const NARROW: f32 = 800.;
 const RADIUS: f32 = 16.;
@@ -26,21 +28,12 @@ const RADIUS: f32 = 16.;
 impl Frame {
     /// The same for every pane and every view, so nothing moves from one to the next.
     pub fn of([width, height]: [f32; 2]) -> Self {
-        let margin = match (width, height) {
-            (w, h) if w >= 1100. && h >= 900. => 40.,
-            (w, h) if w >= 1100. && h >= 760. => 24.,
-            (w, _) if w >= 800. => 16.,
-            _ => 8.,
-        };
-        let size = [
-            (width - 2. * margin).clamp(1., WIDEST.0),
-            (height - 2. * margin).max(1.),
-        ];
+        let size = [width, height].map(|side| (side - 2. * MARGIN).max(1.));
         let edge = if size[0] >= NARROW { 24. } else { 16. };
         Self {
             size,
             edge,
-            grid: (size[0] - 2. * edge).clamp(1., WIDEST.1),
+            grid: (size[0] - 2. * edge).clamp(1., WIDEST),
             header: match size[0] {
                 w if w >= 1100. => 56.,
                 w if w >= NARROW => 52.,

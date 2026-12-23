@@ -87,6 +87,10 @@ pub struct QuestionCard {
 }
 
 impl QuestionCard {
+    pub(super) fn card(&self) -> Option<&flow::Card> {
+        self.flow.card()
+    }
+
     pub fn is_open(&self) -> bool {
         self.flow.card().is_some()
     }
@@ -255,20 +259,12 @@ impl Workspace {
         if self.is_prompt_open() || self.recording().is_some() {
             return false;
         }
-        if self.is_answer_stack_open() {
-            self.close_overlay(tx);
-        }
-        let now = Instant::now();
-        let world = self.questions(now);
-        if !self.question_card.flow.open(&world, at, now) {
+        let waiting = self.waiting_panes(Instant::now());
+        let Some(pane) = waiting.into_iter().find(|w| w.asks && at(&w.place)) else {
             return false;
-        }
-        if self.panel.is_some() {
-            self.close_panel(tx);
-        }
+        };
         self.close_overlay(tx);
-        self.prepare_overlay(tx);
-        self.question_shown(tx);
+        self.open_answer_stack_at(Some(pane.place), tx);
         true
     }
 
@@ -343,9 +339,10 @@ impl Workspace {
             return self.put_pictures_aside();
         }
         self.question_card.gallery = Gallery::All;
-        if !self.page.is_shown() {
-            self.enter_bar(tx);
+        if self.has_pictures() {
+            self.page_after_pictures();
         }
+        self.enter_bar(tx);
     }
 
     fn open_terminal_of_question(&mut self, tx: &mut Tx) {
@@ -477,6 +474,9 @@ impl Workspace {
                         let slot = s.question_card.pictures.get_mut(&key);
                         if let Some(slot) = slot.filter(|slot| slot.waits_for(&this)) {
                             *slot = shot.flatten().into();
+                            if !s.has_pictures() && s.question_card.gallery != Gallery::Aside {
+                                s.page_without_pictures();
+                            }
                         }
                     },
                 );
@@ -594,12 +594,9 @@ impl Workspace {
                 tx.scroll_into_view(row);
             }
         }
-        // Over a page the bar has the keyboard only after a click into its reply.
-        if self.page.is_shown() {
-            return changed;
-        }
-        // A dialog over the card has the keyboard until it closes.
-        if self.panel.is_none() && !tx.focus_within(FIELD) && !self.types_in_answer_stack() {
+        // A dialog over the card has the keyboard until it closes, and so has a field of the page.
+        let away = self.panel.is_some() || self.page.takes_typing(tx);
+        if !away && !tx.focus_within(FIELD) && !self.types_in_answer_stack() {
             self.enter_bar(tx);
         }
         changed
@@ -651,9 +648,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ..ev.mods
     } == Mods::default();
     let card = s.question_card.flow.card();
-    // A page keeps the keyboard out of the reply, whatever that has already.
-    let empty =
-        s.question_card.flow.reply_is_empty() || s.page.is_shown() && !tx.focus_within(FIELD);
+    let empty = s.question_card.flow.reply_is_empty();
     let choices = card.map_or(0, |c| c.asked.question.choices.len());
     s.last_keypress = Some(Instant::now());
     if s.is_answer_stack_open() {

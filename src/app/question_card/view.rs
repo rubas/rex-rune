@@ -18,7 +18,9 @@ use rex_rune::{
     connection::questions::{Choice, Question, Refused},
     keymap::command_key,
 };
-use rune::{Align, Color, Cursor, Cx, El, PixelsWrap, ScrollSpec, Side, Tx, col, el, row, text};
+use rune::{
+    Align, Color, Cursor, Cx, El, PixelsWrap, ScrollSpec, Side, TextStyle, Tx, col, el, row, text,
+};
 use rune_kit::{TextArea, TextAreaMetrics};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -420,7 +422,7 @@ pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> 
         .motion(STILL)
         .transition(no_presence())
         .child(asked)
-        .child(row().w_full().mt(before_reply).child(reply(card, &status)))
+        .child(open_reply(card, &status).mt(before_reply))
         .children(below.map(|actions| actions.w_full().mt(12.)))
         .children(says(s, place.host, &status).map(|line| line.mt(10.)));
     Some(bar)
@@ -702,17 +704,41 @@ pub(in crate::app) fn page_caps() -> &'static str {
     if command_key() { "⌘ R" } else { "Ctrl R" }
 }
 
-/// The reply field.
+/// The reply in Answer Stack: no box of its own, its text on the grid.
+fn open_reply(card: &Card, status: &Option<Status>) -> El {
+    let style = TextStyle::new(17., 500.).lh(26.);
+    row()
+        .w_full()
+        .child(field(card, status, style, [1, 8]).mx(-FIELD_PAD))
+}
+
+/// Around the text of a reply.
+const FIELD_PAD: f32 = 11.;
+
+/// The reply on the card.
 fn reply(card: &Card, status: &Option<Status>) -> El {
+    row()
+        .key("question-reply-well")
+        .grow(1.)
+        .min_w(0.)
+        // The field has room of its own.
+        .px(INSET - FIELD_PAD)
+        .radius(10.)
+        .continuous_corners()
+        .fill(rgb(look::well()))
+        .child(field(card, status, look::body(), [1, 5]).w_full())
+}
+
+fn field(card: &Card, status: &Option<Status>, style: TextStyle, lines: [usize; 2]) -> El {
     let mut kit = palette().kit().clone();
     kit.metrics.text_area = Some(TextAreaMetrics {
-        style: look::body(),
-        padding: 11.,
+        style,
+        padding: FIELD_PAD,
     });
     // It grows with a pasted text or Shift+Enter, and the whole of it goes as one answer.
-    let field = TextArea::new(&card.reply)
+    TextArea::new(&card.reply)
         .plain()
-        .auto_grow(1, 5)
+        .auto_grow(lines[0], lines[1])
         .placeholder(if card.asked.question.choices.is_empty() {
             "Type a reply"
         } else {
@@ -730,15 +756,6 @@ fn reply(card: &Card, status: &Option<Status>) -> El {
         })
         .width(None)
         .build(&kit)
-        .key(FIELD);
-    row()
-        .key("question-reply-well")
+        .key(FIELD)
         .grow(1.)
-        .min_w(0.)
-        // The field has 11 of its own.
-        .px(INSET - 11.)
-        .radius(10.)
-        .continuous_corners()
-        .fill(rgb(look::well()))
-        .child(field.w_full())
 }

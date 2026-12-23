@@ -160,12 +160,17 @@ impl Workspace {
     /// Goes through every pane under Needs you, first the one a question card shows. Does
     /// nothing while a `rex.ui` prompt or the shortcut recorder has the window.
     pub fn open_answer_stack(&mut self, tx: &mut Tx) {
+        self.open_answer_stack_at(None, tx);
+    }
+
+    /// The same, but first `pane`.
+    pub(in crate::app) fn open_answer_stack_at(&mut self, pane: Option<Place>, tx: &mut Tx) {
         if self.overlay_blocked_by_modal() {
             return;
         }
         let now = Instant::now();
         let world = self.questions(now);
-        let first = self.next_waiting_place(&world, now);
+        let first = pane.or_else(|| self.next_waiting_place(&world, now));
         let Some(mut round) = Round::new(&self.waiting_in(&world, now), now) else {
             self.inform("Nothing needs you right now.");
             return;
