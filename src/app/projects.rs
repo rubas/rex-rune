@@ -567,6 +567,8 @@ impl Workspace {
         if b.editing == target {
             return false;
         }
+        self.forget_start();
+        let b = self.browser().unwrap();
         // Text can arrive while the first catalog is still loading.
         if b.editing.is_none() && !self.panel.as_ref().unwrap().inputs[1].text.is_empty() {
             let b = self.browser_mut().unwrap();

@@ -172,7 +172,7 @@ impl Spoken {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn keep(&mut self, about: About, length: Duration) {
         self.last += 1;
         self.kept.push(Recording {
