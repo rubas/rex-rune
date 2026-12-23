@@ -1,5 +1,6 @@
 //! What works or waits folds away, and what holds something for the person stays in sight.
 use super::*;
+use crate::app::tests::pane_verb_tests::{Camera, studio};
 use rex_rune::settings::interface::SidebarMode;
 
 /// The agent in `block` reports `state`, and what it says of a turn that is over.
@@ -134,6 +135,51 @@ fn work_of_another_program_in_the_pane_still_counts() {
     assert_eq!(section_now(&ws, "s", 1), Section::Running);
 }
 
+/// The agent's turns can start and end while this client is away or between two looks, so it
+/// may see nothing but the result, live or read back.
+#[test]
+fn a_result_that_came_unnoticed_is_unread_until_the_tab_was_in_front() {
+    for live in [true, false] {
+        for (says, after) in [
+            ("finished watching", Section::Watching),
+            ("finished working", Section::Running),
+        ] {
+            let (mut ws, _rx) = fixture();
+            ws.set_tab_position(TabPosition::ByState);
+            look_at(&mut ws, "other", 0);
+            agent(&mut ws, 0, "s-1-0", ProgramState::Working, Some("watching"));
+            assert_eq!(section_now(&ws, "s", 1), Section::Watching);
+            let BlockEvent::StatusChanged { id, mut record } = fact("rest", says, 7) else {
+                unreachable!()
+            };
+            record.live = live;
+            // As a read of the pane has it.
+            record.age = (!live).then(|| Age {
+                observed: Instant::now(),
+                initial: Duration::from_secs(5),
+                reported: true,
+            });
+            report(
+                &mut ws,
+                0,
+                "s-1-0",
+                BlockEvent::StatusChanged { id, record },
+            );
+            assert_eq!(section_now(&ws, "s", 1), Section::Ready, "{says} {live}");
+            assert!(ws.unseen_on(0, &window_id("s", 1)));
+            look_at(&mut ws, "s", 1);
+            look_at(&mut ws, "other", 0);
+            assert_eq!(section_now(&ws, "s", 1), after, "{says} {live}");
+            // What still runs can be set aside too.
+            let target = ws.tab_target(0, "s", &window_id("s", 1)).unwrap();
+            if after == Section::Running {
+                ws.toggle_tab_watched(&target);
+                assert_eq!(section_now(&ws, "s", 1), Section::Watching);
+            }
+        }
+    }
+}
+
 /// A tab moves to Watching by hand while it runs. Once it stops there, it is ready again.
 #[test]
 fn a_running_tab_moves_to_watching_by_hand_until_it_stops() {
@@ -167,7 +213,6 @@ fn a_running_tab_moves_to_watching_by_hand_until_it_stops() {
     agent(&mut ws, 0, "s-1-0", ProgramState::Working, None);
     ws.toggle_pin_in_rail(&target);
     assert_eq!(offered(&ws), None);
-    std::fs::remove_file(&ws.settings_path).ok();
 }
 
 /// Running and Watching start as one line each with their count, in By state and in Focus.
@@ -206,7 +251,6 @@ fn running_and_watching_start_as_a_line_with_a_count() {
             assert!(!element_text(&rt, &heading).contains(&count.to_owned()));
             assert!(has(&rt, &row(i)));
         }
-        std::fs::remove_file(&rt.state.settings_path).ok();
     }
 }
 
@@ -215,11 +259,9 @@ fn running_and_watching_start_as_a_line_with_a_count() {
 #[test]
 fn watching_draw() {
     for (mode, name) in [(None, "by-state"), (Some(SidebarMode::Focus), "focus")] {
-        let Some(mut camera) = crate::app::tests::pane_verb_tests::Camera::new() else {
+        let Some(mut camera) = Camera::new() else {
             return;
         };
-        let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
-        let _families = rune::text::with_families("Inter", "IBM Plex Mono");
         let (mut ws, _rx) = drawn_terminals();
         ws.settings.running_open = false;
         if let Some(mode) = mode {
@@ -240,13 +282,7 @@ fn watching_draw() {
         ws.unseen_done.clear();
         let size = (1024., 1180.);
         ws.viewport = [size.0, size.1];
-        let mut rt = Runtime::with_text(
-            ws,
-            crate::app::view,
-            size,
-            Env::new(true, 2.),
-            rune::text::TextSystem::new(fonts.files, fonts.families),
-        );
+        let mut rt = studio(ws, size, Env::new(true, 2.), true);
         settle(&mut rt);
         camera.snap(&mut rt, name);
         let asks = (
@@ -260,6 +296,5 @@ fn watching_draw() {
         rt.update(|s, _| s.settings.watching_open = true);
         settle(&mut rt);
         camera.snap(&mut rt, &format!("{name}-open"));
-        std::fs::remove_file(&rt.state.settings_path).ok();
     }
 }

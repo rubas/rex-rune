@@ -1,7 +1,10 @@
 //! Mutes and highlights: the marks this client keeps on tabs, on any host.
 use super::*;
-use crate::app::{activity::tab_activity, terminals::running};
-use rex_rune::settings::MarkedTab;
+use crate::app::{
+    activity::{tab_activity, tab_facts},
+    terminals::running,
+};
+use rex_rune::{connection::activity::Left, settings::MarkedTab};
 
 /// Why a tab can't be highlighted: only the list by state shows it.
 pub const HIGHLIGHT_ELSEWHERE: &str = "Only with tabs by state";
@@ -122,11 +125,14 @@ impl Workspace {
         if self.tab_watched(target.host, &target.window) {
             return Some("Move out of Watching");
         }
-        let activity = tab_activity(&self.hosts[target.host].model, self.tab_window(target)?);
+        let model = &self.hosts[target.host].model;
+        let window = self.tab_window(target)?;
+        let left = tab_facts(model, window).rest.and_then(|rest| rest.left);
+        let runs = running(&tab_activity(model, window)) || left == Some(Left::Working);
         let pinned = self
             .pin_index(target.host, &target.session, &target.window)
             .is_some();
-        (running(&activity) && !pinned).then_some("Move to Watching")
+        (runs && !pinned).then_some("Move to Watching")
     }
 
     pub fn toggle_tab_watched(&mut self, target: &TabTarget) {
@@ -160,23 +166,7 @@ impl Workspace {
         };
         let hosts = &self.settings.hosts;
         let endpoint = &hosts[index].endpoint;
-        let muted = forget_closed(
-            &mut self.settings.muted_tabs,
-            |m| m,
-            hosts,
-            endpoint,
-            model,
-            moving,
-        );
-        let highlighted = forget_closed(
-            &mut self.settings.highlighted_tabs,
-            |m| m,
-            hosts,
-            endpoint,
-            model,
-            moving,
-        );
-        let snoozed = forget_closed(
+        let mut changed = forget_closed(
             &mut self.settings.snoozed_tabs,
             |m| &mut m.tab,
             hosts,
@@ -184,16 +174,15 @@ impl Workspace {
             model,
             moving,
         );
-        let watched = forget_closed(
+        for marks in [
+            &mut self.settings.muted_tabs,
+            &mut self.settings.highlighted_tabs,
             &mut self.settings.watched_tabs,
-            |m| m,
-            hosts,
-            endpoint,
-            model,
-            moving,
-        );
-        let pins_changed = self.sync_closed_pins(index);
-        if watched || muted || highlighted || snoozed || pins_changed {
+        ] {
+            changed |= forget_closed(marks, |m| m, hosts, endpoint, model, moving);
+        }
+        changed |= self.sync_closed_pins(index);
+        if changed {
             self.save();
         }
     }

@@ -15,10 +15,10 @@ use rex_rune::connection::{
 use rex_rune::notify_coord::{Claim, Request, SeenSnapshot, Server};
 use rexrs::api::session;
 use rune::{El, Tx, el, row};
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, time::Instant};
 
 mod tab_facts;
-use rex_rune::connection::activity::{Facts, statuses};
+use rex_rune::connection::activity::{Facts, statuses, time::Age};
 pub use rex_rune::connection::titles::default_title;
 pub use tab_facts::*;
 
@@ -413,7 +413,7 @@ impl Workspace {
     /// the user now sees, and notify about live changes in tabs they can't see.
     pub fn track_activity(&mut self, index: usize) {
         self.sync_presence();
-        self.track_activity_times_at(index, std::time::Instant::now());
+        self.track_activity_times_at(index, Instant::now());
         let id = self.hosts[index].id;
         let epoch = self.hosts[index].model.activity_epoch;
         // A completed pane stays read across grouping, filter and visibility changes.
@@ -456,7 +456,15 @@ impl Workspace {
                 let news = before != Some(state)
                     && (done || (activity.live && state != ProgramState::Idle));
                 let shown = if done { ProgramState::Done } else { state };
-                let latch = news && !seen && shown == ProgramState::Done;
+                // A result beside work that goes on lies in a folded section, so it counts as
+                // unread until it was in front, also one that came while this client was away.
+                let unread = blocks(window)
+                    .filter_map(|block| model.result_since(block))
+                    .any(|since| {
+                        let read = self.results_read.get(&key);
+                        read.is_none_or(|read| since.cmp_start(Age::live(*read)).is_gt())
+                    });
+                let latch = !seen && (unread || news && shown == ProgramState::Done);
                 waking.note(self, index, window, &activity, news);
                 now.insert(key.clone(), (state, seen, latch, quiet));
                 if news {
@@ -472,6 +480,7 @@ impl Workspace {
             }
             let runs = matches!(state, ProgramState::Working | ProgramState::Blocked);
             if *seen {
+                self.results_read.insert(key.clone(), Instant::now());
                 self.unseen_done.remove(key);
                 self.covered_done.remove(key);
             } else if runs {
@@ -483,6 +492,8 @@ impl Workspace {
                 self.unseen_done.insert(key.clone());
             }
         }
+        self.results_read
+            .retain(|key, _| key.0 != id || now.contains_key(key));
         self.covered_done
             .retain(|key| key.0 != id || now.contains_key(key));
         self.unseen_done

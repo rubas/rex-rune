@@ -1,5 +1,5 @@
 //! What a program says about itself in records that report no state: its title, model, folder.
-use super::*;
+use super::{time::Age, *};
 use crate::connection::HostModel;
 use std::collections::BTreeMap;
 
@@ -155,5 +155,11 @@ impl HostModel {
             .map_or_else(Default::default, |records| {
                 Facts::of(records, self.foreground.get(block).map(Vec::as_slice))
             })
+    }
+
+    /// Since when the agent in `block` has a result to read beside what it left running.
+    pub fn result_since(&self, block: &str) -> Option<Age> {
+        self.facts(block).rest.filter(|rest| rest.finished)?;
+        self.activity.get(block)?.get(REST)?.age
     }
 }

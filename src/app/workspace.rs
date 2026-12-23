@@ -319,6 +319,8 @@ pub struct Workspace {
     pub unseen_done: HashSet<(HostId, String)>,
     /// Unseen results that a new turn covers: a turn without news of its own brings one back.
     pub covered_done: HashSet<(HostId, String)>,
+    /// When each tab was last in front, for the results that its agents leave beside work.
+    pub results_read: HashMap<(HostId, String), std::time::Instant>,
     /// Tabs whose programs rang the bell while the user wasn't looking; they show "Bell".
     pub unseen_bells: HashSet<(HostId, String)>,
     pub activity_epochs: HashMap<HostId, u64>,
@@ -667,6 +669,7 @@ impl Workspace {
             terminal_list: Default::default(),
             unseen_done: HashSet::new(),
             covered_done: HashSet::new(),
+            results_read: HashMap::new(),
             unseen_bells: HashSet::new(),
             activity_epochs: HashMap::new(),
             notifier: None,
@@ -893,6 +896,7 @@ impl Workspace {
         self.tab_states.retain(|(host, _), _| *host != id);
         self.unseen_done.retain(|(host, _)| *host != id);
         self.covered_done.retain(|(host, _)| *host != id);
+        self.results_read.retain(|(host, _), _| *host != id);
         self.unseen_bells.retain(|(host, _)| *host != id);
         self.activity_epochs.remove(&id);
         self.overlay_windows.remove(&id);

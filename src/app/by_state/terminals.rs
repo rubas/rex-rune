@@ -435,20 +435,22 @@ impl Workspace {
                 {
                     terminal.name.drain(..terminal.name.len() - rest.len());
                 }
-                if terminal.section != Section::NeedsYou
-                    && let Some(wake) = self.snooze_label(index, id)
-                {
-                    terminal.wake = Some(wake);
-                    terminal.section = Section::Snoozed;
-                } else if terminal.section == Section::Running && self.tab_watched(index, id) {
-                    terminal.section = Section::Watching;
-                } else if terminal.section == Section::Ready && shown && !unseen {
-                    // A result stays in Ready until it is seen, then what goes on decides.
+                // A result stays in Ready until it is seen, then what goes on decides.
+                if terminal.section == Section::Ready && shown && !unseen {
                     match terminal.facts.rest.and_then(|rest| rest.left) {
                         Some(Left::Watching) => terminal.section = Section::Watching,
                         Some(Left::Working) => terminal.section = Section::Running,
                         None => {}
                     }
+                }
+                if terminal.section == Section::Running && self.tab_watched(index, id) {
+                    terminal.section = Section::Watching;
+                }
+                if terminal.section != Section::NeedsYou
+                    && let Some(wake) = self.snooze_label(index, id)
+                {
+                    terminal.wake = Some(wake);
+                    terminal.section = Section::Snoozed;
                 }
                 terminals.push(terminal);
             }

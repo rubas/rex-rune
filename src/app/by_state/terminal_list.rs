@@ -282,6 +282,8 @@ struct Arranged {
     pub section: Group,
     pub rows: Vec<Listed>,
     pub entries: Vec<terminal_rows::Entry>,
+    /// How many tabs Running and Watching hold while they are folded to one line.
+    pub count: Option<usize>,
 }
 
 pub struct Drawn {
@@ -366,24 +368,10 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
             }
         }
     }
-    // Folded, Running and Watching are one line each that says how many they hold.
-    let folded: Vec<_> = listed
-        .iter()
-        .map(|(group, rows)| {
-            let counted = matches!(group, Group::Activity(Section::Running | Section::Watching))
-                && !unfolded(s, *group);
-            counted.then(|| {
-                rows.iter()
-                    .filter(|l| l.terminal.facts.opener.is_none())
-                    .count()
-            })
-        })
-        .collect();
     let mut numbers = 1..=JUMPS;
     s.arrange(listed)
         .into_iter()
-        .zip(folded)
-        .map(|(a, count)| {
+        .map(|a| {
             let open = unfolded(s, a.section);
             // The sections that stay put need their height.
             let section_key = format!("terminal-section:{}", key(a.section));
@@ -393,7 +381,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
             let mut body = col()
                 .key(section_key)
                 .instant_changes()
-                .child(group_header(a.section, open, count));
+                .child(group_header(a.section, open, a.count));
             let mut current = None;
             for (i, entry) in a.entries.iter().enumerate() {
                 let listed = &a.rows[entry.index];
@@ -1170,6 +1158,14 @@ impl Workspace {
         listed
             .into_iter()
             .map(|(section, rows)| {
+                let counted = matches!(
+                    section,
+                    Group::Activity(Section::Running | Section::Watching)
+                ) && !unfolded(self, section);
+                let count = counted.then(|| {
+                    let tabs = rows.iter().filter(|l| l.terminal.facts.opener.is_none());
+                    tabs.count()
+                });
                 let rows: Vec<Listed> = rows
                     .into_iter()
                     .filter(|l| self.row_shown(section, l))
@@ -1187,6 +1183,7 @@ impl Workspace {
                     section,
                     rows,
                     entries,
+                    count,
                 }
             })
             .collect()
