@@ -1,8 +1,9 @@
 //! The cell and the text style under the typography settings: line height, character
 //! spacing, the face ordinary text is drawn in, and whether bold and italic are drawn.
 use super::*;
+use crate::app::sprites::{Branch, Commit, Fade, Weight};
 use rex_rune::settings::typography::{BoldItalic, FontStyle, SpacingUnit, Typography};
-use rune::{Cx, Env};
+use rune::{Color, Cx, Env};
 
 fn font(edit: impl FnOnce(&mut Typography)) -> Typography {
     let mut font = Typography::default();
@@ -506,6 +507,381 @@ fn powerline_range_is_covered_by_sprites() {
             ch as u32
         );
     }
+}
+
+#[test]
+fn git_branch_range_is_covered_by_sprites() {
+    for cp in 0xf5d0..=0xf60d {
+        let ch = char::from_u32(cp).unwrap();
+        assert!(
+            Sprite::of(ch).is_some(),
+            "U+{cp:04X} should be drawn as a sprite"
+        );
+    }
+    for ch in ['\u{f5cf}', '\u{f60e}'] {
+        assert!(
+            Sprite::of(ch).is_none(),
+            "U+{:04X} should stay a font glyph",
+            ch as u32
+        );
+    }
+}
+
+#[test]
+fn git_branch_symbols_match_kitty_form_and_direction() {
+    assert_eq!(
+        Sprite::of('\u{f5d0}'),
+        Some(Sprite::Lines([
+            Weight::None,
+            Weight::Light,
+            Weight::None,
+            Weight::Light
+        ]))
+    );
+    assert_eq!(
+        Sprite::of('\u{f5d1}'),
+        Some(Sprite::Lines([
+            Weight::Light,
+            Weight::None,
+            Weight::Light,
+            Weight::None
+        ]))
+    );
+    for (ch, fade) in [
+        ('\u{f5d2}', Fade::Right),
+        ('\u{f5d3}', Fade::Left),
+        ('\u{f5d4}', Fade::Down),
+        ('\u{f5d5}', Fade::Up),
+    ] {
+        assert_eq!(Sprite::of(ch), Some(Sprite::Branch(Branch::Fade(fade))));
+    }
+    for (ch, dx, dy) in [
+        ('\u{f5d6}', 1., 1.),
+        ('\u{f5d7}', -1., 1.),
+        ('\u{f5d8}', 1., -1.),
+        ('\u{f5d9}', -1., -1.),
+    ] {
+        assert_eq!(
+            Sprite::of(ch),
+            Some(Sprite::Arc { dx, dy }),
+            "U+{:04X} rounded corner",
+            ch as u32
+        );
+    }
+    type Arcs = &'static [(f32, f32)];
+    let junctions: [(char, bool, bool, Arcs); 20] = [
+        ('\u{f5da}', false, true, &[(1., -1.)]),
+        ('\u{f5db}', false, true, &[(1., 1.)]),
+        ('\u{f5dc}', false, false, &[(1., -1.), (1., 1.)]),
+        ('\u{f5dd}', false, true, &[(-1., -1.)]),
+        ('\u{f5de}', false, true, &[(-1., 1.)]),
+        ('\u{f5df}', false, false, &[(-1., -1.), (-1., 1.)]),
+        ('\u{f5e0}', true, false, &[(-1., 1.)]),
+        ('\u{f5e1}', true, false, &[(1., 1.)]),
+        ('\u{f5e2}', false, false, &[(1., 1.), (-1., 1.)]),
+        ('\u{f5e3}', true, false, &[(-1., -1.)]),
+        ('\u{f5e4}', true, false, &[(1., -1.)]),
+        ('\u{f5e5}', false, false, &[(1., -1.), (-1., -1.)]),
+        ('\u{f5e6}', false, true, &[(-1., -1.), (1., -1.)]),
+        ('\u{f5e7}', false, true, &[(1., 1.), (-1., 1.)]),
+        ('\u{f5e8}', true, false, &[(-1., 1.), (-1., -1.)]),
+        ('\u{f5e9}', true, false, &[(1., -1.), (1., 1.)]),
+        ('\u{f5ea}', false, true, &[(-1., -1.), (1., 1.)]),
+        ('\u{f5eb}', false, true, &[(1., -1.), (-1., 1.)]),
+        ('\u{f5ec}', true, false, &[(-1., -1.), (1., 1.)]),
+        ('\u{f5ed}', true, false, &[(1., -1.), (-1., 1.)]),
+    ];
+    for (ch, horizontal, vertical, arcs) in junctions {
+        assert_eq!(
+            Sprite::of(ch),
+            Some(Sprite::Branch(Branch::Junction {
+                horizontal,
+                vertical,
+                arcs,
+            })),
+            "U+{:04X} junction",
+            ch as u32
+        );
+    }
+    let commit = |up: bool, right: bool, down: bool, left: bool, filled: bool| {
+        Some(Sprite::Branch(Branch::Commit(Commit {
+            up,
+            right,
+            down,
+            left,
+            filled,
+        })))
+    };
+    for (cp, up, right, down, left, filled) in [
+        (0xf5ee, false, false, false, false, true),
+        (0xf5ef, false, false, false, false, false),
+        (0xf5f0, false, true, false, false, true),
+        (0xf5f1, false, true, false, false, false),
+        (0xf5f2, false, false, false, true, true),
+        (0xf5f3, false, false, false, true, false),
+        (0xf5f4, false, true, false, true, true),
+        (0xf5f5, false, true, false, true, false),
+        (0xf5f6, false, false, true, false, true),
+        (0xf5f7, false, false, true, false, false),
+        (0xf5f8, true, false, false, false, true),
+        (0xf5f9, true, false, false, false, false),
+        (0xf5fa, true, false, true, false, true),
+        (0xf5fb, true, false, true, false, false),
+        (0xf5fc, false, true, true, false, true),
+        (0xf5fd, false, true, true, false, false),
+        (0xf5fe, false, false, true, true, true),
+        (0xf5ff, false, false, true, true, false),
+        (0xf600, true, true, false, false, true),
+        (0xf601, true, true, false, false, false),
+        (0xf602, true, false, false, true, true),
+        (0xf603, true, false, false, true, false),
+        (0xf604, true, true, true, false, true),
+        (0xf605, true, true, true, false, false),
+        (0xf606, true, false, true, true, true),
+        (0xf607, true, false, true, true, false),
+        (0xf608, false, true, true, true, true),
+        (0xf609, false, true, true, true, false),
+        (0xf60a, true, true, false, true, true),
+        (0xf60b, true, true, false, true, false),
+        (0xf60c, true, true, true, true, true),
+        (0xf60d, true, true, true, true, false),
+    ] {
+        let ch = char::from_u32(cp).unwrap();
+        assert_eq!(
+            Sprite::of(ch),
+            commit(up, right, down, left, filled),
+            "U+{cp:04X} commit"
+        );
+    }
+}
+
+fn render_sprite_metrics(ch: char, m: Metrics) -> (Vec<u8>, u32, u32, u32) {
+    let _fonts = rune::text::with_fonts(rune_theme_opencode::FONTS, ("Inter", "ui-monospace"));
+    let cell = Cell {
+        text: ch.to_string(),
+        ..blank_cell()
+    };
+    let (buf, dw, _) = render_rows(vec![vec![cell]], m, (160., 120.));
+    let cw = (m.cell.0 * m.px).round() as u32;
+    let ch_px = (m.cell.1 * m.px).round() as u32;
+    (buf, dw, cw, ch_px)
+}
+
+fn render_sprite(ch: char, px: f32) -> (Vec<u8>, u32, u32, u32) {
+    let _fonts = rune::text::with_fonts(rune_theme_opencode::FONTS, ("Inter", "ui-monospace"));
+    let m = Metrics {
+        cell: (10., 20.),
+        px,
+        ..metrics_for(15., &font(|f| f.line_height = 20))
+    };
+    render_sprite_metrics(ch, m)
+}
+
+fn alpha_at(buf: &[u8], dw: u32, x: u32, y: u32) -> u8 {
+    buf[((y * dw + x) * 4 + 3) as usize]
+}
+
+#[test]
+fn git_branch_sprites_draw_without_panicking_in_zero_size_cells() {
+    for cp in 0xf5d0..=0xf60d {
+        let glyph = char::from_u32(cp).unwrap();
+        let sprite = Sprite::of(glyph).unwrap();
+        for size in [(0., 0.), (0., 20.), (10., 0.), (1., 1.), (10., 20.)] {
+            let _ = sprite.draw(el(), 0., size, 2., Color::WHITE);
+        }
+    }
+}
+
+#[test]
+fn git_branch_ink_meets_edges_and_fades_and_commits_stay_distinct() {
+    let (buf, dw, cw, ch) = render_sprite('\u{f5d0}', 2.);
+    let (mid_x, mid_y) = (cw / 2, ch / 2);
+    assert!(
+        alpha_at(&buf, dw, 0, mid_y) > 128,
+        "horizontal line reaches left"
+    );
+    assert!(
+        alpha_at(&buf, dw, cw - 1, mid_y) > 128,
+        "horizontal line reaches right"
+    );
+    assert_eq!(
+        alpha_at(&buf, dw, mid_x, 0),
+        0,
+        "horizontal line stays centred"
+    );
+
+    let (buf, dw, cw, ch) = render_sprite('\u{f5d1}', 2.);
+    let (mid_x, mid_y) = (cw / 2, ch / 2);
+    assert!(
+        alpha_at(&buf, dw, mid_x, 0) > 128,
+        "vertical line reaches top"
+    );
+    assert!(
+        alpha_at(&buf, dw, mid_x, ch - 1) > 128,
+        "vertical line reaches bottom"
+    );
+    assert_eq!(
+        alpha_at(&buf, dw, 0, mid_y),
+        0,
+        "vertical line stays centred"
+    );
+
+    let (buf, dw, cw, ch) = render_sprite('\u{f5d6}', 2.);
+    let (mid_x, mid_y) = (cw / 2, ch / 2);
+    assert!(alpha_at(&buf, dw, cw - 1, mid_y) > 128, "arc reaches right");
+    assert!(
+        alpha_at(&buf, dw, mid_x, ch - 1) > 128,
+        "arc reaches bottom"
+    );
+    assert_eq!(alpha_at(&buf, dw, mid_x, 0), 0, "arc leaves top clear");
+    assert_eq!(alpha_at(&buf, dw, 0, mid_y), 0, "arc leaves left clear");
+
+    let (buf, dw, cw, ch) = render_sprite('\u{f5e6}', 2.);
+    let (mid_x, mid_y) = (cw / 2, ch / 2);
+    assert!(
+        alpha_at(&buf, dw, mid_x, 0) > 128,
+        "compound junction joins top"
+    );
+    assert!(
+        alpha_at(&buf, dw, mid_x, ch - 1) > 128,
+        "compound junction joins bottom"
+    );
+    assert!(
+        alpha_at(&buf, dw, 0, mid_y) > 128,
+        "compound junction joins left"
+    );
+    assert!(
+        alpha_at(&buf, dw, cw - 1, mid_y) > 128,
+        "compound junction joins right"
+    );
+
+    let (buf, dw, cw, ch) = render_sprite('\u{f5d2}', 2.);
+    let y = ch / 2;
+    let left = alpha_at(&buf, dw, 0, y);
+    let right = alpha_at(&buf, dw, cw - 1, y);
+    assert!(
+        left > 200 && left > right + 100 && right <= 16,
+        "fade right: {left} then {right}"
+    );
+    let (buf, dw, cw, ch) = render_sprite('\u{f5d3}', 2.);
+    let y = ch / 2;
+    let left = alpha_at(&buf, dw, 0, y);
+    let right = alpha_at(&buf, dw, cw - 1, y);
+    assert!(
+        right > 200 && right > left + 100 && left <= 16,
+        "fade left: {left} then {right}"
+    );
+    let (buf, dw, cw, ch) = render_sprite('\u{f5d4}', 2.);
+    let x = cw / 2;
+    let top = alpha_at(&buf, dw, x, 0);
+    let bottom = alpha_at(&buf, dw, x, ch - 1);
+    assert!(
+        top > 200 && top > bottom + 100 && bottom <= 16,
+        "fade down: {top} then {bottom}"
+    );
+    let (buf, dw, cw, ch) = render_sprite('\u{f5d5}', 2.);
+    let x = cw / 2;
+    let top = alpha_at(&buf, dw, x, 0);
+    let bottom = alpha_at(&buf, dw, x, ch - 1);
+    assert!(
+        bottom > 200 && bottom > top + 100 && top <= 16,
+        "fade up: {top} then {bottom}"
+    );
+
+    let (filled, dw, cw, ch) = render_sprite('\u{f5ee}', 2.);
+    let (hollow, _, _, _) = render_sprite('\u{f5ef}', 2.);
+    assert!(
+        alpha_at(&filled, dw, cw / 2, ch / 2) > 200,
+        "filled commit has ink at centre"
+    );
+    assert_eq!(
+        alpha_at(&hollow, dw, cw / 2, ch / 2),
+        0,
+        "hollow commit has no ink at centre"
+    );
+    let ink = |buf: &[u8]| {
+        (0..ch)
+            .flat_map(|y| (0..cw).map(move |x| (x, y)))
+            .filter(|&(x, y)| alpha_at(buf, dw, x, y) > 0)
+            .count()
+    };
+    assert!(ink(&hollow) > 0, "hollow commit draws a ring");
+    assert!(
+        ink(&filled) > ink(&hollow),
+        "filled commit draws more ink than a ring"
+    );
+
+    let (buf, dw, cw, ch) = render_sprite('\u{f5f0}', 2.);
+    let (right_arm, left_edge) = (
+        alpha_at(&buf, dw, cw - 1, ch / 2),
+        alpha_at(&buf, dw, 0, ch / 2),
+    );
+    assert!(
+        right_arm > 200 && right_arm > left_edge + 100,
+        "right arm joins the right edge: {left_edge} then {right_arm}"
+    );
+    let (buf, dw, cw, ch) = render_sprite('\u{f5f2}', 2.);
+    let (left_arm, right_edge) = (
+        alpha_at(&buf, dw, 0, ch / 2),
+        alpha_at(&buf, dw, cw - 1, ch / 2),
+    );
+    assert!(
+        left_arm > 200 && left_arm > right_edge + 100,
+        "left arm joins the left edge: {right_edge} then {left_arm}"
+    );
+}
+
+#[test]
+fn hollow_commit_arms_stay_out_of_the_hole_at_one_pixel_scale() {
+    let _fonts = rune::text::with_fonts(rune_theme_opencode::FONTS, ("Inter", "ui-monospace"));
+    let m = Metrics {
+        cell: (11., 21.),
+        px: 1.,
+        ..metrics_for(15., &font(|f| f.line_height = 20))
+    };
+    let render = |ch| render_sprite_metrics(ch, m);
+    let (hollow, dw, cw, ch) = render('\u{f5ef}');
+    assert_eq!((cw, ch), (11, 21));
+    let (right, _, _, _) = render('\u{f5f1}');
+    let (left, _, _, _) = render('\u{f5f3}');
+    let (vertical, _, _, _) = render('\u{f5fb}');
+    assert_eq!(alpha_at(&right, dw, 5, 10), 0, "hollow centre clear");
+    assert_eq!(
+        alpha_at(&right, dw, 9, 10),
+        alpha_at(&hollow, dw, 9, 10),
+        "right arm does not bleed into the hole"
+    );
+    assert!(
+        alpha_at(&right, dw, 10, 10) > 200,
+        "right arm reaches cell edge"
+    );
+    assert_eq!(
+        alpha_at(&left, dw, 1, 10),
+        alpha_at(&hollow, dw, 1, 10),
+        "left arm does not bleed into the hole"
+    );
+    assert!(
+        alpha_at(&left, dw, 0, 10) > 200,
+        "left arm reaches cell edge"
+    );
+    assert_eq!(
+        alpha_at(&vertical, dw, 5, 6),
+        alpha_at(&hollow, dw, 5, 6),
+        "up arm does not bleed into the hole"
+    );
+    assert_eq!(
+        alpha_at(&vertical, dw, 5, 14),
+        alpha_at(&hollow, dw, 5, 14),
+        "down arm does not bleed into the hole"
+    );
+    assert!(
+        alpha_at(&vertical, dw, 5, 0) > 200,
+        "up arm reaches cell edge"
+    );
+    assert!(
+        alpha_at(&vertical, dw, 5, 20) > 200,
+        "down arm reaches cell edge"
+    );
 }
 
 fn blank_cell() -> Cell {
