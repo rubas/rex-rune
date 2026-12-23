@@ -14,7 +14,8 @@ use rex_rune::{
 use std::sync::{Arc, Weak};
 
 pub(super) const ACTION: &str = "pane.voice_note";
-const LISTEN: &str = "Listen to this voice note with functions.exec audio() (audio/mpeg, base64 without whitespace). Follow it directly without transcribing.";
+const LISTEN: &str =
+    "Listen to this voice note with {tool}. Follow it directly without transcribing.";
 
 #[derive(PartialEq)]
 struct Target {
@@ -148,7 +149,7 @@ impl Workspace {
         let handle = self.handle.clone();
         let finished =
             Box::new(move |bytes| handle.update(move |s, _| s.voice_finished(id, bytes)));
-        match voice::start(finished) {
+        match voice::start(self.spoken.recorder(), finished) {
             Ok(recorder) => {
                 self.voice.capture = Some(Capture {
                     target,

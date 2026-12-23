@@ -963,7 +963,7 @@ Space only records when you see a microphone. Otherwise it still scrolls a web p
 
 We upload the MP3 to the machine your agent runs on. The recording stays there.
 
-By default, only Codex with Astra accepts voice notes. Astra listens to the recording.
+By default, only Codex with Astra and Antigravity (`agy`) with a Gemini model (Neon or Helium) accept voice notes. They listen directly to the recording.
 
 For other agents, put `voice.json` beside `workspace.json` and restart Rex Rune.
 
@@ -972,6 +972,15 @@ For other agents, put `voice.json` beside `workspace.json` and restart Rex Rune.
 ```
 
 We add your note after the path to the MP3. Use it to tell your agent how to transcribe the recording.
+
+You can set `recorder` to the name or path of a program that Rex Rune starts in place of `ffmpeg` with the same arguments. A script can mute your music first. Rex Rune stops the process it started, so your script must end with `exec ffmpeg "$@"`. The `note` key is still required.
+
+```json
+{
+  "note": "This is my voice note. Run my-transcriber on the file, then follow it.",
+  "recorder": "my-recorder"
+}
+```
 
 You can send voice notes to any agent from its terminal too. Press Ctrl Shift M to start recording. Press it again to stop and send, or Esc to cancel.
 

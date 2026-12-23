@@ -180,15 +180,29 @@ fn voice_note_handoff() {
         assert_eq!(rt.state.voice.recording(), program == "claude");
     }
     ctrl_shift(&mut rt, 'y');
-    let upload = rx.try_iter().find_map(|c| match c {
-        HostCommand::Upload { on_paste, .. } => on_paste,
-        _ => None,
-    });
-    upload.expect("upload")();
-    rt.frame(0.);
-    let note = rx.try_iter().find_map(|c| match c {
-        HostCommand::Request { payload, .. } => Some(payload["args"]["parts"][0]["paste"].clone()),
-        _ => None,
-    });
-    assert_eq!(note.unwrap(), "Read it.");
+    let note = |rt: &mut Runtime<Workspace>| {
+        let upload = rx.try_iter().find_map(|c| match c {
+            HostCommand::Upload { on_paste, .. } => on_paste,
+            _ => None,
+        });
+        upload.expect("upload")();
+        rt.frame(0.);
+        let sent = rx.try_iter().find_map(|c| match c {
+            HostCommand::Request { payload, .. } => payload["args"]["parts"][0]["paste"]
+                .as_str()
+                .map(String::from),
+            _ => None,
+        });
+        sent.expect("note")
+    };
+    assert_eq!(note(&mut rt), "Read it.");
+    // In Antigravity, only a Gemini model takes sound.
+    let programs = &mut rt.state.hosts[0].model.programs;
+    programs.insert("block:a".into(), "agy".into());
+    for (model, listens) in [("neon", true), ("helium", true), ("sonnet", false)] {
+        model_fact(&mut rt.state, model);
+        ctrl_shift(&mut rt, 'y');
+        ctrl_shift(&mut rt, 'y');
+        assert_eq!(note(&mut rt).contains("read_file"), listens, "{model}");
+    }
 }

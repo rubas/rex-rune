@@ -12,15 +12,16 @@ impl Recorder {
 
 type Finished = Box<dyn FnOnce(Option<Vec<u8>>) + Send + Sync>;
 
+/// Records with `program`, which takes the arguments of FFmpeg and becomes it.
 #[cfg(all(target_os = "linux", not(test)))]
-pub fn start(finished: Finished) -> std::io::Result<Recorder> {
+pub fn start(program: &str, finished: Finished) -> std::io::Result<Recorder> {
     use std::{process::Stdio, time::Duration};
     use tokio::{io::AsyncWriteExt, process::Command, sync::oneshot, time::timeout};
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let guard = runtime.enter();
-    let mut command = Command::new("ffmpeg");
+    let mut command = Command::new(program);
     // Rex can exit without running destructors. Never leave its microphone on.
     // SAFETY: the child only asks the kernel for a parent-death signal before exec.
     unsafe {
@@ -76,13 +77,13 @@ pub fn start(finished: Finished) -> std::io::Result<Recorder> {
 }
 
 #[cfg(test)]
-pub fn start(finished: Finished) -> std::io::Result<Recorder> {
+pub fn start(_: &str, finished: Finished) -> std::io::Result<Recorder> {
     Ok(Recorder(Box::new(move || {
         finished(Some(b"ID3 test fixture".to_vec()))
     })))
 }
 
 #[cfg(all(not(target_os = "linux"), not(test)))]
-pub fn start(_: Finished) -> std::io::Result<Recorder> {
+pub fn start(_: &str, _: Finished) -> std::io::Result<Recorder> {
     Err(std::io::ErrorKind::Unsupported.into())
 }

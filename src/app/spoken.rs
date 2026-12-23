@@ -1,5 +1,5 @@
 //! Voice notes in an answer: he records one as his reply or as a comment, and it goes along with
-//! what he typed, as the file itself. One agent can listen to it. `voice.json` beside the settings
+//! what he typed, as the file itself. Some agents can listen to it. `voice.json` beside the settings
 //! holds what he tells any other to do with it. The recordings stay in memory until their answer has
 //! arrived.
 use super::{
@@ -23,7 +23,7 @@ use std::{
 /// How many recordings stay at most, as many as drafts of a reply.
 const KEPT: usize = 32;
 const TICK: Duration = Duration::from_millis(250);
-const LISTEN: &str = "The voice notes are the MP3 files named above, in that order. Listen to each with functions.exec audio() (audio/mpeg, base64 without whitespace). Follow them directly without transcribing.";
+const LISTEN: &str = "The voice notes are the MP3 files named above, in that order. Listen to each with {tool}. Follow them directly without transcribing.";
 /// Stands in the empty field that he speaks for.
 pub(super) const STOP: &str = "Space to stop, Esc to discard";
 
@@ -31,6 +31,9 @@ pub(super) const STOP: &str = "Space to stop, Esc to discard";
 struct Config {
     /// Goes behind the path of a recording.
     note: String,
+    /// Runs in place of FFmpeg with its arguments, such as a script that mutes the music and then
+    /// becomes FFmpeg.
+    recorder: Option<String>,
 }
 
 /// What a recording is about, in the pane that asked.
@@ -76,6 +79,7 @@ enum Now {
 pub struct Spoken {
     /// What tells an agent that can't listen how to take a recording.
     note: Option<String>,
+    recorder: Option<String>,
     now: Now,
     kept: Vec<Recording>,
     /// Counts recordings, so what a dropped one still brings is ignored.
@@ -111,10 +115,17 @@ impl Spoken {
         if let Err(error) = &config {
             eprintln!("{} is ignored: {error}", path.display());
         }
-        Self {
-            note: config.ok().map(|config| config.note),
-            ..Self::default()
-        }
+        config
+            .map(|config| Self {
+                note: Some(config.note),
+                recorder: config.recorder,
+                ..Self::default()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn recorder(&self) -> &str {
+        self.recorder.as_deref().unwrap_or("ffmpeg")
     }
 
     /// The parts of pages and pictures that a recording is about.
@@ -143,29 +154,30 @@ fn joined(typed: &str, said: &str, by: &str) -> String {
 }
 
 impl Workspace {
-    /// Codex with Astra takes sound. No other agent does.
-    pub(super) fn hears(&self, host: HostId, block: &str) -> bool {
-        let Some(host) = self.host_index(host) else {
-            return false;
-        };
-        let model = &self.hosts[host].model;
-        model.protocol.api_revision_at_least(35)
-            && model.programs.get(block).is_some_and(|p| p == "codex")
-            && model.facts(block).model.as_deref() == Some("astra")
+    /// What an agent opens a recording with, where its model takes sound: Astra in Codex, and
+    /// Gemini in Antigravity.
+    pub(super) fn hears(&self, host: HostId, block: &str) -> Option<&'static str> {
+        let model = &self.hosts[self.host_index(host)?].model;
+        if !model.protocol.api_revision_at_least(35) {
+            return None;
+        }
+        let facts = model.facts(block);
+        match (model.programs.get(block)?.as_str(), facts.model.as_deref()?) {
+            ("codex", "astra") => {
+                Some("functions.exec audio() (audio/mpeg, base64 without whitespace)")
+            }
+            ("agy", "neon" | "helium") => Some("read_file, which gives you the sound as media"),
+            _ => None,
+        }
     }
 
-    /// What an agent is told about a recording: `listen` where it takes sound, or his own note. None
-    /// where it could do nothing with one.
-    pub(super) fn takes_sound<'a>(
-        &'a self,
-        host: HostId,
-        block: &str,
-        listen: &'a str,
-    ) -> Option<&'a str> {
-        if self.hears(host, block) {
-            return Some(listen);
+    /// What an agent is told about a recording: `listen` with its tool where it takes sound, or his
+    /// own note. None where it could do nothing with one.
+    pub(super) fn takes_sound(&self, host: HostId, block: &str, listen: &str) -> Option<String> {
+        match self.hears(host, block) {
+            Some(tool) => Some(listen.replace("{tool}", tool)),
+            None => self.spoken.note.clone(),
         }
-        self.spoken.note.as_deref()
     }
 
     fn about_reply(&self) -> Option<About> {
@@ -253,7 +265,7 @@ impl Workspace {
         let finished = Box::new(move |sound: Option<Vec<u8>>| {
             handle.update(move |s: &mut Self, tx| s.recorded(id, sound, tx));
         });
-        match voice::start(finished) {
+        match voice::start(self.spoken.recorder(), finished) {
             Ok(recorder) => self.spoken.now = Now::Listens(recorder, Instant::now(), about),
             Err(error) => self.notify(format!("Couldn’t start FFmpeg. {error}")),
         }
