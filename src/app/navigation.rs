@@ -204,6 +204,7 @@ impl Workspace {
         if self.navigation.pending.is_none()
             && let Some(visit) = self.current_visit()
         {
+            self.log_visit(&visit);
             self.navigation.observe(visit);
         }
     }

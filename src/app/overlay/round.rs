@@ -7,6 +7,7 @@
 //! [`SLID`] when the pane before it left by itself).
 use super::*;
 use crate::app::question_card::{GUARD, SETTLE, Waits};
+use rex_rune::usage_log::millis;
 use std::time::Duration;
 
 /// A pane that came without a key of his: he may still be about to press one for the last.
@@ -28,6 +29,20 @@ pub struct Round {
     gone: Option<Instant>,
     /// How high the terminal area is.
     pub(super) room: f32,
+    log: Log,
+}
+
+/// What the usage log says about the front pane once he leaves it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Log {
+    since: Option<Instant>,
+    choices: usize,
+    pictures: usize,
+    page: bool,
+    /// How often he changed between the pictures, the page and the terminal.
+    views: usize,
+    /// What he did last, when that takes him on.
+    left: Option<&'static str>,
 }
 
 impl Round {
@@ -42,6 +57,7 @@ impl Round {
             quiet: true,
             gone: None,
             room: 0.,
+            log: Log::default(),
         })
     }
 
@@ -200,6 +216,7 @@ impl Workspace {
     }
 
     pub fn answer_stack_step(&mut self, delta: isize, tx: &mut Tx) {
+        self.leaves_by(if delta > 0 { "skip" } else { "back" });
         self.go_on(delta > 0, GUARD, tx);
     }
 
@@ -208,6 +225,7 @@ impl Workspace {
         let at = number.saturating_sub(1);
         let pane = self.round().and_then(|round| round.panes.get(at));
         if pane.is_some_and(|pane| waits(&left, pane).is_some()) {
+            self.leaves_by("skip");
             self.show_pane(at, GUARD, tx);
         }
     }
@@ -226,7 +244,45 @@ impl Workspace {
         }
     }
 
+    /// Says how he leaves the front pane, for the usage log.
+    pub(in crate::app) fn leaves_by(&mut self, left: &'static str) {
+        if let Some(round) = self.round_mut() {
+            round.log.left = Some(left);
+        }
+    }
+
+    pub(in crate::app) fn changed_view(&mut self) {
+        if let Some(round) = self.round_mut() {
+            round.log.views += 1;
+        }
+    }
+
+    /// The front pane goes off the screen.
+    pub(super) fn log_question(&mut self) {
+        let Some(round) = self.round_mut() else {
+            return;
+        };
+        let log = std::mem::take(&mut round.log);
+        let (at, of) = round.position();
+        if let Some(since) = log.since {
+            self.usage_log.note(
+                "rex_rune.question",
+                [
+                    ("left", log.left.unwrap_or("close").into()),
+                    ("choices", log.choices.into()),
+                    ("pictures", log.pictures.into()),
+                    ("page", log.page.into()),
+                    ("views", log.views.into()),
+                    ("at", at.into()),
+                    ("of", of.into()),
+                    ("duration_ms", millis(since)),
+                ],
+            );
+        }
+    }
+
     fn show_pane(&mut self, at: usize, guard: Duration, tx: &mut Tx) {
+        self.log_question();
         self.put_question_away(tx);
         self.leave_page();
         self.restore_pane_rects();
@@ -240,7 +296,16 @@ impl Workspace {
         round.quiet = true;
         let place = round.front().clone();
         let asks = self.ask_in_bar(&place, tx);
+        let question = self.question_card.asked().map(|asked| &asked.question);
+        let log = Log {
+            since: Some(Instant::now()),
+            choices: question.map_or(0, |q| q.choices.len()),
+            pictures: question.map_or(0, |q| q.choices.iter().flat_map(|c| &c.picture).count()),
+            page: question.is_some_and(|q| q.page.is_some()),
+            ..Log::default()
+        };
         if let Some(round) = self.round_mut() {
+            round.log = log;
             round.asks = asks;
             round.typing = !asks;
         }
@@ -300,6 +365,7 @@ impl Workspace {
             round.gone = None;
             if round.asks || front.asks {
                 let at = round.at;
+                round.log.left = Some("gone");
                 self.show_pane(at, SLID, tx);
                 return true;
             }
@@ -310,6 +376,7 @@ impl Workspace {
             if !round.asks && gone < SETTLE {
                 tx.wake_after(SETTLE - gone);
             } else {
+                self.leaves_by("gone");
                 self.go_on(true, SLID, tx);
                 return true;
             }

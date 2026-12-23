@@ -38,4 +38,5 @@ pub mod terminal_theme;
 pub mod transport;
 pub mod update;
 pub mod upload;
+pub mod usage_log;
 pub mod wire;

@@ -13,6 +13,7 @@ use rex_rune::connection::{
     },
 };
 use rex_rune::settings::project_history::{Choice, Draft, History};
+use rex_rune::usage_log::{millis, variant};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
@@ -93,6 +94,7 @@ pub struct Browser {
     cursor: usize,
     fetched: Option<(Target, HostId, Instant)>,
     sent: Option<Instant>,
+    opened: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,6 +429,7 @@ impl Workspace {
             cursor: 0,
             fetched: None,
             sent: None,
+            opened: Instant::now(),
         };
         self.open_panel(
             PanelKind::Projects(Box::new(browser)),
@@ -875,6 +878,17 @@ impl Workspace {
             choices.is_some_and(|c| c.model != *id)
         });
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
+        self.usage_log.note(
+            "rex_rune.project",
+            [
+                ("agent", variant(&agent).to_lowercase().into()),
+                ("model", model.clone().into()),
+                ("effort", effort.clone().into()),
+                ("letters", task.chars().count().into()),
+                ("another", another.into()),
+                ("duration_ms", millis(b.opened)),
+            ],
+        );
         let (reply, receive) = flume::bounded(1);
         self.browser_mut().unwrap().selected = Some(p.target.clone());
         if let Some(previous) = self.browser_mut().unwrap().restored.take() {

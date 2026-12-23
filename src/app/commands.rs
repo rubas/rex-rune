@@ -236,9 +236,13 @@ impl Run {
             }
             Run::CloseApp => tx.close_window(),
             Run::ServerAction(name) => {
+                s.usage_log.action(&name, "command");
                 s.run_server_action(rexrs::api::client::Action::new(name).origin("palette"));
             }
-            Run::HomeAction(name) => s.run_home_action(name, None, "palette"),
+            Run::HomeAction(name) => {
+                s.usage_log.action(&name, "command");
+                s.run_home_action(name, None, "palette");
+            }
             Run::Config(row) => s.run_config_row(row, tx),
             Run::OpenKind(flavor) => s.open_kind(&flavor),
         }

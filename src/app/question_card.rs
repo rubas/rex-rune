@@ -207,6 +207,7 @@ impl Workspace {
 
     /// Opens Answer Stack on a waiting tab, as the button on its row does.
     pub(super) fn answer_tab(&mut self, host: usize, session: &str, window: &str, tx: &mut Tx) {
+        self.usage_log.action("row.answer", "pointer");
         let id = self.hosts[host].id;
         self.open_answer_stack_at(
             |p| p.host == id && p.session == session && p.window == window,
@@ -260,13 +261,13 @@ impl Workspace {
     fn choose_answer(&mut self, n: usize, tx: &mut Tx) {
         if self.answer_stack_takes_keys(tx) {
             let send = self.question_card.flow.choose(n, Instant::now());
-            self.send_answer(send, tx);
+            self.send_answer(send, "choice", tx);
         }
     }
 
     fn submit_reply(&mut self, tx: &mut Tx) {
         let send = self.question_card.flow.submit(Instant::now());
-        self.send_answer(send, tx);
+        self.send_answer(send, "reply", tx);
     }
 
     fn paste_into_reply(&mut self, tx: &mut Tx) {
@@ -281,8 +282,9 @@ impl Workspace {
     }
 
     /// Sends it and goes on to the next pane without waiting for the program.
-    fn send_answer(&mut self, send: Option<Send>, tx: &mut Tx) {
+    fn send_answer(&mut self, send: Option<Send>, by: &'static str, tx: &mut Tx) {
         if let Some(send) = send {
+            self.leaves_by(by);
             self.hand_over(send);
             self.go_on(true, GUARD, tx);
         }
@@ -591,7 +593,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Tab => {
             super::input::consume_key(s, ev, tx);
-            s.go_on(!ev.mods.shift, GUARD, tx);
+            s.answer_stack_step(if ev.mods.shift { -1 } else { 1 }, tx);
             return true;
         }
         // What is asked scrolls in a low window. The arrows are the reply's once it has text.

@@ -158,6 +158,8 @@ mod toolbar_buttons_tests;
 mod toolbar_reveal_tests;
 #[path = "updates_tests.rs"]
 mod updates_tests;
+#[path = "own_tests/usage_events.rs"]
+mod usage_events_tests;
 #[path = "wheel_commit_tests.rs"]
 mod wheel_commit_tests;
 #[path = "window_controls_tests.rs"]

@@ -113,9 +113,10 @@ mod server_usage;
 mod snooze;
 mod terminal_rows;
 mod terminal_search;
+mod usage_events;
 mod voice_note;
 
-use rex_rune::{connection::Options, settings::Settings};
+use rex_rune::{connection::Options, settings::Settings, usage_log::UsageLog};
 use rune::{AppSpec, Cx, El, ResizeEdge, Tx, col, el, row};
 use std::time::Duration;
 use theme::*;
@@ -340,6 +341,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 rune::PointerButton::Forward => actions::HISTORY_FORWARD,
                 _ => return,
             };
+            s.usage_log.action(action, "pointer");
             actions::run(s, action, &serde_json::Value::Null, tx);
         })
         // With no focused control, Rune sends releases only to the outermost node.
@@ -710,6 +712,8 @@ pub fn run(
             workspace.sounds = sounds;
             workspace.notify_coord = coord;
             workspace.links.registration = links;
+            workspace.usage_log = UsageLog::start(&workspace.settings_path);
+            workspace.usage_log.note("rex_rune.start", []);
             workspace.sync_presence();
             workspace.font_catalog();
             workspace.check_compositing();

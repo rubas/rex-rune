@@ -373,6 +373,8 @@ pub struct Workspace {
     pub(super) project_history: rex_rune::settings::project_history::History,
     pub(super) background_projects: Vec<super::projects::Pending>,
     pub(super) usage_preview: super::server_usage::Preview,
+    pub usage_log: rex_rune::usage_log::UsageLog,
+    pub(super) shown: super::usage_events::Shown,
     pub question_card: super::question_card::QuestionCard,
     pub page: super::page::Pages,
     /// Only the Focus row under the pointer shows pin and snooze controls.
@@ -703,6 +705,8 @@ impl Workspace {
             project_history: Default::default(),
             background_projects: Vec::new(),
             usage_preview: Default::default(),
+            usage_log: Default::default(),
+            shown: Default::default(),
             question_card: Default::default(),
             page: Default::default(),
             hovered_rail_row: None,
@@ -1766,6 +1770,7 @@ impl Workspace {
 
     pub fn window_focus(&mut self, focused: bool) {
         self.window_focused = focused;
+        self.usage_log.focus(focused);
         self.focus_generation = self.focus_generation.wrapping_add(1);
         for host in &self.hosts {
             host.connection
@@ -2873,6 +2878,7 @@ impl Workspace {
         if experimental && !self.require_multi_server() {
             return;
         }
+        self.log_intent(&action, tx);
         if !matches!(
             action,
             Intent::ClientAction(super::actions::FOCUS_HISTORY_REVERSE, _)

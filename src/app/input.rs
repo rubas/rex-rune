@@ -200,6 +200,9 @@ fn dispatch_over(
                 return false;
             }
             let binding = binding.clone();
+            if !input.repeat {
+                s.usage_log.action(&binding.action, "key");
+            }
             // A shortcut rejected during pane selection must require a fresh press.
             let mut suppress_repeat = sequence || s.awaiting_pane();
             if let Some(mode) = binding.mode.as_deref()

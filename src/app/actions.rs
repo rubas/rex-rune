@@ -954,6 +954,13 @@ impl Spec {
 
 /// False means unknown action or invalid args, not that an offline action failed.
 pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
+    let quiet = std::mem::replace(&mut s.usage_log.quiet, true);
+    let ran = run_quietly(s, name, args, tx);
+    s.usage_log.quiet = quiet;
+    ran
+}
+
+fn run_quietly(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
     // A preview action is refused by name while the preview is off, whatever its arguments.
     if find(name).is_some_and(|spec| spec.is_experimental()) && !s.require_multi_server() {
         return true;
