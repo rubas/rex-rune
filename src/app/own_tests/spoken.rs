@@ -256,3 +256,42 @@ fn a_recording_ends_with_its_comment_and_stays_there() {
     assert_eq!(rt.state.spoken.parts().count(), 1);
     assert!(!rt.state.reply_is_spoken());
 }
+
+#[test]
+fn the_space_bar_records_in_an_empty_field_and_types_in_one_with_text() {
+    let (mut rt, host) = asked(SAYS);
+    let space = |rt: &mut Runtime<Workspace>| press(rt, Key::Text(" ".into()));
+    space(&mut rt);
+    assert!(rt.state.records() && has(&rt, PICTURE));
+    space(&mut rt);
+    assert!(!rt.state.records() && rt.state.reply_is_spoken());
+    write(&mut rt, "a");
+    write(&mut rt, " ");
+    write(&mut rt, "b");
+    assert!(!rt.state.records());
+    assert_eq!(rt.state.question_card.card().unwrap().reply.text, "a b");
+
+    point(&mut rt);
+    space(&mut rt);
+    assert!(rt.state.records());
+    space(&mut rt);
+    assert_eq!(rt.state.spoken.parts().count(), 1);
+    write(&mut rt, "Here");
+    write(&mut rt, " ");
+    assert!(!rt.state.records());
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Enter);
+    let sent = sent(&mut rt, &host);
+    assert!(sent[0].text.starts_with("a b\ntoo tight\n"));
+    assert!(sent[0].text.contains("too tight\n\nI spoke"));
+}
+
+#[test]
+fn the_space_bar_records_nothing_without_a_microphone() {
+    let (mut rt, _host) = asked(SAYS);
+    rt.state.spoken = Default::default();
+    settle(&mut rt);
+    assert!(!has(&rt, "reply-voice"));
+    press(&mut rt, Key::Text(" ".into()));
+    assert!(!rt.state.records());
+}

@@ -568,7 +568,7 @@ fn one_picture_shows_by_itself_and_its_number_answers_from_there() {
     let (mut rt, host) = over_pictures();
     let wide = |rt: &_, key| super::pane_verb_tests::rect(rt, key)[2];
     let beside = wide(&rt, PICTURES[0]);
-    press(&mut rt, Key::Text(" ".into()));
+    press(&mut rt, Key::Right);
     assert!(wide(&rt, PICTURES[0]) > 1.5 * beside && !has(&rt, PICTURES[1]));
     press(&mut rt, Key::Right);
     assert!(has(&rt, PICTURES[1]) && !has(&rt, PICTURES[0]));
@@ -707,14 +707,14 @@ fn a_read_that_nobody_waits_for_changes_nothing() {
 }
 
 #[test]
-fn space_does_nothing_where_a_single_picture_is_as_large_as_it_gets() {
+fn an_arrow_does_nothing_where_a_single_picture_is_as_large_as_it_gets() {
     let (mut rt, host) = window();
     wake(&mut rt, |s| pictured(s, 1, "build", "Which?", &[SCREEN]));
     wanted(&host).iter().for_each(send);
     shortcut(&mut rt);
     until(&mut rt, "the picture", |rt| has(rt, PICTURES[0]));
     look(&mut rt);
-    press(&mut rt, Key::Text(" ".into()));
+    press(&mut rt, Key::Right);
     assert!(!has(&rt, "answer-stack-all-pictures"));
     press(&mut rt, Key::Escape);
     assert!(!rt.state.is_answer_stack_open(), "one Esc closes it");

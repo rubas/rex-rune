@@ -62,7 +62,8 @@ pub fn own_name(model: &HostModel, window: &session::Window, generated: bool) ->
     Some(sanitize_text(&title, 160))
 }
 
-/// A sibling pane is not a parent tab.
+/// A sibling pane is not a parent tab, and neither is one that has closed: its tab stands for
+/// itself, as no agent is left to hear of it.
 pub fn tab_facts(model: &HostModel, window: &session::Window) -> Facts {
     let mut facts = naming_block(model, window)
         .map(|b| model.facts(b))
@@ -70,11 +71,20 @@ pub fn tab_facts(model: &HostModel, window: &session::Window) -> Facts {
     if facts
         .opener
         .as_deref()
-        .is_some_and(|opener| blocks(window).any(|b| b == opener))
+        .is_some_and(|opener| blocks(window).any(|b| b == opener) || has_closed(model, opener))
     {
         facts.opener = None;
     }
     facts
+}
+
+/// Whether no tab of the host has this pane, once all of its layouts are known.
+fn has_closed(model: &HostModel, block: &str) -> bool {
+    let mut views = model
+        .sessions
+        .iter()
+        .map(|s| model.views.get(&s.session_id));
+    views.all(|view| view.is_some_and(|v| !v.windows.iter().flat_map(blocks).any(|b| b == block)))
 }
 
 /// The pane of `window` whose program waits for the person: the pane of the record that

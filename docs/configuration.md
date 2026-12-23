@@ -940,10 +940,10 @@ and gets every key, also Tab and Esc. There Ctrl Shift J skips, Ctrl Shift K goe
 Shift Esc closes.
 
 When choices have pictures, Answer Stack shows each one whole in the middle, as large as fits.
-Space or a click opens one picture by itself at up to its own size. It shows whole if that is
+Press the right or left arrow or click a picture to open it by itself at up to its own size. It shows whole if that is
 large enough. A picture that would stay small, like a long web page or a phone screenshot in a
 low window, fills the width instead and scrolls with the wheel or Up and Down. The left and
-right arrows switch pictures. Space or Esc goes back to all of them. If the question also has a
+right arrows switch pictures. Press Esc to go back to all of them. If the question also has a
 page, the pictures show first. Ctrl R, or Cmd R on macOS, goes on to the page and then to the
 terminal. The next question's pictures load ahead.
 
@@ -955,9 +955,11 @@ type and never resizes the program.
 
 ### Voice notes
 
-On Linux, press Ctrl Shift M in Answer Stack or click the microphone beside your reply or in a picture or page comment. We record with FFmpeg using the default PulseAudio input.
+On Linux, press Space in an empty reply or comment in Answer Stack to start recording. You don't need to hold it down. Once you've typed something, Space types a space. You can also press Ctrl Shift M or click the microphone beside your reply or in a picture or page comment. We record with FFmpeg using the default PulseAudio input.
 
-Press Ctrl Shift M again or Enter to stop and keep the recording. Switching windows does the same. Esc discards it. Click the duration to remove it. You can type too. Pressing 1 to 4 while recording stops and sends the note with your choice.
+Press Space, Enter or Ctrl Shift M to stop and keep the recording. Switching windows does the same. Esc discards it. Click the duration to remove it. You can type too. Pressing 1 to 4 while recording stops and sends the note with your choice.
+
+Space only records when you see a microphone. Otherwise it still scrolls a web page in the question.
 
 By default, only Codex with Astra shows a microphone. Astra listens to the MP3, which stays on the Codex host.
 
@@ -1022,7 +1024,7 @@ click into a field of the page.
 | 1 to 4 | Send that choice with your comments |
 | Any letter | Start a reply, as without a page |
 | Ctrl K (Cmd K on macOS) | Comment on the selected text, or else on what is under the pointer. Otherwise it comments on what you click next, as the speech bubble in the header does. Esc cancels |
-| PageUp / PageDown | Scroll the page. While the reply is empty the arrows, Space, Home and End do too |
+| PageUp / PageDown | Scroll the page. While the reply is empty the arrows, Home and End do too, and so does Space unless it [records](#voice-notes) |
 | Tab / Shift Tab | Next / previous pane that waits |
 | Ctrl R (Cmd R on macOS) | Show the terminal, then the pictures if there are any, and the page again as you left it |
 | Esc | Leave the field you type in, or else close Answer Stack |
