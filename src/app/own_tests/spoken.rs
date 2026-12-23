@@ -287,6 +287,29 @@ fn the_space_bar_records_in_an_empty_field_and_types_in_one_with_text() {
 }
 
 #[test]
+fn the_space_bar_ends_a_shortcut_of_several_keys() {
+    let (mut rt, _host) = asked(SAYS);
+    rt.state.local_keymap =
+        crate::app::actions::resolve(&rex_rune::keymap::Overrides::parse(&serde_json::json!([
+            {"keys":"ctrl+b>space","action":"pane.voice_note"}
+        ])));
+    rt.state.keymap_generation += 1;
+    let b = KeyEvent {
+        key: Key::Command('b'),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    };
+    rt.key(b);
+    settle(&mut rt);
+    assert_eq!(rt.state.bindings.sequence.depth, 1);
+    press(&mut rt, Key::Text(" ".into()));
+    assert_eq!(rt.state.bindings.sequence.depth, 0);
+    assert!(rt.state.records());
+}
+
+#[test]
 fn the_space_bar_records_nothing_without_a_microphone() {
     let (mut rt, _host) = asked(SAYS);
     rt.state.spoken = Default::default();

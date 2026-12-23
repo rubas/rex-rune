@@ -576,17 +576,9 @@ fn check(ws: &Workspace, run: usize) {
         );
         let ages: Vec<_> = rows
             .iter()
-            .map(|l| {
-                (
-                    l.terminal.facts.opener.is_some() && !l.terminal.waiting(),
-                    l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)),
-                )
-            })
+            .map(|l| l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)))
             .collect();
-        assert!(
-            ages.is_sorted(),
-            "run {run}: newest parents first in {section:?}"
-        );
+        assert!(ages.is_sorted(), "run {run}: newest first in {section:?}");
         // The random script's opener values are never real block IDs.
         assert!(rows.iter().all(|r| r.terminal.facts.opener.is_none()));
     }

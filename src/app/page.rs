@@ -166,7 +166,7 @@ pub struct Pages {
     /// Why the last page didn't open.
     failed: Option<(Of, String)>,
     /// The comment that is written. The settings hold them all.
-    comment: TextEdit,
+    pub(super) comment: TextEdit,
     /// The spot of a picture that the comment is on, instead of a part of the page.
     spot: Option<spot::Spot>,
     /// The next click on a picture says where a comment goes, also where it would zoom.

@@ -313,23 +313,25 @@ fn reply(s: &Workspace, card: &Card, status: &Option<Status>, height: f32) -> El
     let field = TextArea::new(&card.reply)
         .plain()
         .auto_grow(1, most)
-        .placeholder(if s.records() && !s.page.has_keyboard() {
-            spoken::STOP
-        } else if s.reply_is_spoken() {
-            "Type a reply or press Enter to send your voice note"
-        } else if s.comments_waiting() > 0 {
-            "Type a reply or press Enter to send your comments"
-        } else {
-            match (
-                card.asked.question.choices.is_empty(),
-                s.reply_offers_voice(),
-            ) {
-                (true, true) => "Type a reply or press Space to record",
-                (true, false) => "Type a reply",
-                (false, true) => "Or type a reply. Press Space to record.",
-                (false, false) => "Or type a reply",
-            }
-        })
+        .placeholder(
+            if s.records() && !s.page.has_keyboard() && !s.types_in_answer_stack() {
+                spoken::STOP
+            } else if s.reply_is_spoken() {
+                "Type a reply or press Enter to send your voice note"
+            } else if s.comments_waiting() > 0 {
+                "Type a reply or press Enter to send your comments"
+            } else {
+                match (
+                    card.asked.question.choices.is_empty(),
+                    s.reply_offers_voice(),
+                ) {
+                    (true, true) => "Type a reply or press Space to record",
+                    (true, false) => "Type a reply",
+                    (false, true) => "Or type a reply. Press Space to record.",
+                    (false, false) => "Or type a reply",
+                }
+            },
+        )
         .label("Reply")
         .read_only(*status == Some(Status::Sending))
         .on_edit(|s: &mut Workspace| s.question_card.flow.reply_mut())

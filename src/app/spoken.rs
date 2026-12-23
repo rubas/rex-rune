@@ -199,30 +199,32 @@ impl Workspace {
         matches!(self.spoken.now, Now::Listens(..))
     }
 
-    /// Whether he could record for the reply, which is empty.
-    pub(super) fn reply_offers_voice(&self) -> bool {
-        self.question_card.reply_text().is_empty()
-            && self
-                .about_reply()
-                .is_some_and(|about| self.can_record(&about))
+    /// Whether he could record here and typed nothing yet, so the space bar is free for it.
+    fn offers_voice(&self, about: &About) -> bool {
+        let empty = match about.on {
+            On::Question(_) => self.question_card.reply_text().is_empty(),
+            On::Part(_) => self.page.comment.text.is_empty(),
+        };
+        empty && self.can_record(about)
     }
 
-    /// Whether he could record for the comment that is written, which is empty.
+    pub(super) fn reply_offers_voice(&self) -> bool {
+        self.about_reply()
+            .is_some_and(|about| self.offers_voice(&about))
+    }
+
     pub(super) fn comment_offers_voice(&self) -> bool {
-        self.comment_written()
-            .is_some_and(|(_, comment)| comment.text.is_empty())
-            && self
-                .about_comment()
-                .is_some_and(|about| self.can_record(&about))
+        self.about_comment()
+            .is_some_and(|about| self.offers_voice(&about))
     }
 
     fn space_records(&mut self, tx: &mut Tx) -> bool {
-        let offers = if self.about_comment().is_some() {
-            self.comment_offers_voice()
-        } else {
-            self.reply_offers_voice() && !self.page.takes_typing(tx)
+        let Some(about) = self.about_now().filter(|about| self.offers_voice(about)) else {
+            return false;
         };
-        offers && self.answer_stack_takes_keys(tx)
+        let free = matches!(about.on, On::Part(_)) || !self.page.takes_typing(tx);
+        // A shortcut of several keys may end with it.
+        free && self.bindings.sequence.depth == 0 && self.answer_stack_takes_keys(tx)
     }
 
     fn drop_recording(&mut self) {
@@ -562,11 +564,7 @@ fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> O
         "Record a voice note"
     };
     let button = records.then(|| {
-        let empty = match about.on {
-            On::Question(_) => s.reply_offers_voice(),
-            On::Part(_) => s.comment_offers_voice(),
-        };
-        let keys = if empty {
+        let keys = if s.offers_voice(about) {
             "Space".into()
         } else {
             s.shortcut_detail(voice_note::ACTION, &serde_json::Value::Null)
