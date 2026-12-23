@@ -88,7 +88,12 @@ pub(super) fn choose_server(s: &mut Workspace, id: HostId) {
     let PanelKind::Projects(b) = &mut panel.kind else {
         return;
     };
-    b.this_server_only &= !clones;
+    b.waits = None;
+    if b.this_server_only && clones {
+        // The next project starts here too, unless it has a server of its own.
+        b.this_server_only = false;
+        b.default_host = Some(id);
+    }
     // Keep a task on its project until the person picks another.
     if b.this_server_only && panel.inputs[1].text.is_empty() && !spoken {
         b.selected = b

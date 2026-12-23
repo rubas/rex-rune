@@ -645,7 +645,8 @@ impl Workspace {
                     continue;
                 }
             }
-            let (reply, rx) = flume::bounded(1);
+            let rx = self.ask(index, epoch, Request::List);
+            let host = &mut self.hosts[index];
             let listing = match host.projects.take() {
                 Some((known, Listing::Ready(c, _))) if known == epoch => {
                     Listing::Ready(c, Some(rx))
@@ -653,13 +654,6 @@ impl Workspace {
                 _ => Listing::Loading(rx),
             };
             host.projects = Some((epoch, listing));
-            self.send(
-                index,
-                HostCommand::Project {
-                    epoch,
-                    request: Box::new(Request::List(reply)),
-                },
-            );
             changed = true;
         }
         changed
@@ -786,15 +780,12 @@ impl Workspace {
         let mut changed = self.read_projects(false) && open;
         self.fetch_ahead();
         // A background reply never navigates or replaces a newer draft.
-        let mut i = 0;
-        while i < self.background_projects.len() {
-            let mut pending = self.background_projects.remove(i);
+        for mut pending in std::mem::take(&mut self.background_projects) {
             if let Some(reply) = self.advance(&mut pending) {
                 self.finish_start(pending, reply, false, tx);
                 changed = true;
             } else {
-                self.background_projects.insert(i, pending);
-                i += 1;
+                self.background_projects.push(pending);
             }
         }
         // From here on the button shows the wait, which needs a draw of its own.
@@ -872,6 +863,7 @@ impl Workspace {
     fn pick_project(&mut self, target: Target, tx: &mut rune::Tx) {
         let Some(b) = self.browser_mut() else { return };
         b.menu = None;
+        b.waits = None;
         tx.scroll_into_view(format!("project:{}", target.session()));
         b.selected = Some(target);
         // After deliberately switching to a server without this checkout,

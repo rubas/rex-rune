@@ -307,8 +307,17 @@ fn the_chooser_says_who_takes_no_voice_note() {
     choose_model(&mut rt, "gemini neon");
     settle(&mut rt);
     assert!(!has(&rt, "project-error") && has(&rt, "task-voice"));
+    // He sees that he records, and can stop, where he picks another that takes none.
+    shortcut(&mut rt);
+    choose_model(&mut rt, "opus");
+    settle(&mut rt);
+    assert!(rt.state.records() && has(&rt, "voice-status"));
+    click(&mut rt, "task-voice");
+    settle(&mut rt);
+    assert!(!rt.state.records() && !has(&rt, "task-voice"));
+    assert_eq!(notes(&rt), 2);
     switch_server(&mut rt, 0);
     let error = "laptop doesn’t accept voice notes. Choose another server.";
     assert_eq!(element_text(&rt, "project-error"), [error]);
-    assert_eq!(notes(&rt), 1);
+    assert_eq!(notes(&rt), 2);
 }

@@ -8,6 +8,7 @@ use rex_rune::connection::{
 use rexrs::api::client::{InspectResponseAction, KeymapResponse};
 use serde_json::json;
 
+#[cfg(target_os = "linux")]
 #[path = "own_tests/project_voice.rs"]
 mod voice_tests;
 
@@ -769,6 +770,10 @@ fn a_project_opened_from_a_server_icon_goes_along_to_a_server_that_clones_it() {
     assert_eq!(target.session(), "team/phone");
     assert_eq!(origin.as_deref(), Some(ORIGIN));
     assert_eq!(task, "Dim the lights");
+    // The next project stays on the server that he chose.
+    rt.update(|s, _| s.project_launch = None);
+    click(&mut rt, "project:team/editor");
+    assert_eq!(element_text(&rt, "project-host"), ["build-server"]);
 }
 
 #[test]

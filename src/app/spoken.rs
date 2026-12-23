@@ -591,7 +591,8 @@ pub(super) fn controls(s: &Workspace, about: &About, key: &'static str, records:
         Now::Listens(_, _, on) | Now::Ends(_, on) => Some(on == about),
         Now::Quiet => None,
     };
-    let records = here.unwrap_or(records) && s.can_record(about);
+    // It can end where another model or server has been picked that takes none.
+    let records = here.unwrap_or(records && s.can_record(about));
     let kept: Vec<El> = s
         .spoken
         .kept
