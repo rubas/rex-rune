@@ -255,7 +255,6 @@ fn task_field(s: &Workspace, inset: f32, compact: bool) -> El {
         .build(&kit)
         .key("project-task")
         .grow(1.)
-        .shrink()
         .min_h(0.)
 }
 

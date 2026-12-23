@@ -37,6 +37,15 @@ impl Age {
             .saturating_add(now.saturating_duration_since(self.observed))
     }
 
+    /// In whole minutes or whole hours, as a row has room for: `<1m`, `12m` or `3h`.
+    pub fn short(self, now: Instant) -> String {
+        match self.elapsed(now).as_secs() / 60 {
+            0 => "<1m".into(),
+            minutes @ 1..60 => format!("{minutes}m"),
+            minutes => format!("{}h", minutes / 60),
+        }
+    }
+
     /// Orders two ages by when their state began (`observed - initial`), without
     /// subtracting from the monotonic clock's boot epoch. Newer start times sort greater.
     pub fn cmp_start(self, other: Self) -> std::cmp::Ordering {

@@ -157,12 +157,7 @@ fn running(s: &Workspace) -> Option<(String, String)> {
     let Some(age) = age.filter(|_| activity.state == ProgramState::Working) else {
         return Some(("Running".into(), "Running".into()));
     };
-    let minutes = age.elapsed(now).as_secs() / 60;
-    let time = match minutes {
-        0 => "<1m".into(),
-        1..60 => format!("{minutes}m"),
-        _ => format!("{}h", minutes / 60),
-    };
+    let time = age.short(now);
     Some(if age.reported {
         let full = format!("Reported {time} ago");
         (full.clone(), full)

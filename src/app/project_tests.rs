@@ -735,6 +735,15 @@ fn the_task_fills_the_pane_and_long_text_scrolls_above_the_controls() {
         settle(&mut rt);
         assert_eq!(rect(&rt, "project-task"), task);
         assert_eq!(rect(&rt, "project-controls"), controls);
+        // The end of the text, where the caret is, stands at the end of the field.
+        let inside = |key: &str| {
+            let all = rt.elements().into_iter();
+            let mut all = all.filter(|e| e.path.contains("/project-task/"));
+            all.find(|e| e.key.as_deref() == Some(key)).unwrap().rect
+        };
+        let (view, text) = (inside("scroll"), inside("input"));
+        assert!(text[3] > 2. * view[3], "{text:?} in {view:?}");
+        assert_eq!(text[1] + text[3], view[1] + view[3]);
     }
 }
 
