@@ -86,7 +86,7 @@ pub(in crate::app) fn pins(s: &Workspace, path: &str, place: [f32; 4], room: [f3
     };
     let written = s.page.spot.as_ref().filter(|spot| spot.of == of);
     // Numbered through all pictures, in the order in which the program reads them.
-    let all = s.comments_for(asked).filter(|c| c.spot.is_some());
+    let all = s.parts_for(asked).into_iter().filter(|c| c.spot.is_some());
     let mut kept: Vec<_> = all.enumerate().map(|(n, c)| (n + 1, c)).collect();
     let next = kept.len() + 1;
     kept.retain(|(_, c)| c.page == path);

@@ -102,7 +102,6 @@ mod workspace;
 
 // Ours, apart from upstream's list so that a module added there never meets one of these.
 mod block_panes;
-mod dictation;
 mod focus_rail;
 mod machine_icons;
 mod overlay;
@@ -112,6 +111,7 @@ mod projects;
 mod reading_width;
 mod server_usage;
 mod snooze;
+mod spoken;
 mod terminal_rows;
 mod terminal_search;
 mod usage_events;
@@ -714,7 +714,7 @@ pub fn run(
             workspace.notify_coord = coord;
             workspace.links.registration = links;
             workspace.usage_log = UsageLog::start(&workspace.settings_path);
-            workspace.dictation = dictation::Dictation::start(&workspace.settings_path);
+            workspace.spoken = spoken::Spoken::start(&workspace.settings_path);
             workspace.usage_log.note("rex_rune.start", []);
             workspace.sync_presence();
             workspace.font_catalog();

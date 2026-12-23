@@ -71,7 +71,7 @@ pub(super) fn drop_all<'a>(
 }
 
 /// The comments as the program reads them behind the answer, in the order they were written.
-pub(super) fn behind(comments: &[PageComment]) -> String {
+pub(in crate::app) fn behind(comments: &[PageComment]) -> String {
     if comments.is_empty() {
         return String::new();
     }

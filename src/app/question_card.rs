@@ -11,6 +11,7 @@ mod view;
 
 use super::{
     activity::{blocks, waiting_block},
+    spoken::Press,
     workspace::{HostId, Workspace},
 };
 pub(super) use flow::{Asked, GUARD, Place, SETTLE, Waits, World};
@@ -70,11 +71,19 @@ impl From<Option<Decoded>> for Shot {
     }
 }
 
+/// An answer on its way, with the comments and the voice notes that it took along.
+struct Reply {
+    id: u64,
+    comments: Vec<PageComment>,
+    recordings: Vec<u64>,
+    receiver: flume::Receiver<Sent>,
+}
+
 #[derive(Default)]
 pub struct QuestionCard {
     flow: Flow,
-    /// The answers on their way, each with the comments on its page.
-    replies: Vec<(u64, Vec<PageComment>, flume::Receiver<Sent>)>,
+    /// The answers on their way.
+    replies: Vec<Reply>,
     pictures: HashMap<PictureKey, Shot>,
     gallery: Gallery,
 }
@@ -98,7 +107,13 @@ impl QuestionCard {
     }
 
     pub(super) fn comments_under_way(&self) -> impl Iterator<Item = &PageComment> {
-        self.replies.iter().flat_map(|reply| &reply.1)
+        self.replies.iter().flat_map(|reply| &reply.comments)
+    }
+
+    pub(super) fn recordings_under_way(&self) -> impl Iterator<Item = u64> {
+        self.replies
+            .iter()
+            .flat_map(|reply| reply.recordings.clone())
     }
 }
 
@@ -228,7 +243,8 @@ impl Workspace {
 
     fn question_closed(&mut self, tx: &mut Tx) {
         self.leave_spot();
-        self.cancel_dictation();
+        self.end_recording();
+        self.forget_press();
         self.page_follows_question();
         self.leave_bar(tx);
     }
@@ -249,6 +265,8 @@ impl Workspace {
 
     fn question_shown(&mut self, tx: &mut Tx) {
         self.leave_spot();
+        self.end_recording();
+        self.forget_press();
         // What couldn't be read when it loaded ahead may be there by now.
         let pictures = &mut self.question_card.pictures;
         pictures.retain(|_, shot| !matches!(shot, Shot::Missing));
@@ -267,42 +285,28 @@ impl Workspace {
 
     fn choose_answer(&mut self, n: usize, tx: &mut Tx) {
         if self.answer_stack_takes_keys(tx) {
-            let send = self.question_card.flow.choose(n, Instant::now());
-            self.send_answer(send, "choice", tx);
+            self.press_answer(Press::Choice(n), tx);
         }
+    }
+
+    /// Answers now, or once the words of his voice notes are there.
+    pub(super) fn press_answer(&mut self, press: Press, tx: &mut Tx) {
+        if !self.question_card.flow.answerable() || self.waits_for_words(press) {
+            return;
+        }
+        let now = Instant::now();
+        let (send, by) = match press {
+            Press::Choice(n) => (self.question_card.flow.choose(n, now), "choice"),
+            Press::Reply => {
+                let along = self.comments_waiting() > 0 || self.reply_is_spoken();
+                (self.question_card.flow.submit(along, now), "reply")
+            }
+        };
+        self.send_answer(send, by, tx);
     }
 
     fn submit_reply(&mut self, tx: &mut Tx) {
-        let comments = self.comments_waiting() > 0;
-        let send = self.question_card.flow.submit(comments, Instant::now());
-        self.send_answer(send, "reply", tx);
-    }
-
-    /// Puts what he said where he types: into the comment that is written, or the reply. False when
-    /// neither takes text now.
-    pub(super) fn say(&mut self, words: &str) -> bool {
-        let spaced = |field: &rune::TextEdit| {
-            let apart = field.text.is_empty() || field.text.ends_with(char::is_whitespace);
-            if apart {
-                words.to_owned()
-            } else {
-                format!(" {words}")
-            }
-        };
-        if let Some(comment) = self.page.comment_mut() {
-            let words = spaced(comment);
-            comment.paste(&words);
-            return true;
-        }
-        if !self.question_card.is_open()
-            || self.question_card.flow.status() == Some(flow::Status::Sending)
-        {
-            return false;
-        }
-        let reply = self.question_card.flow.reply_mut();
-        let words = spaced(reply);
-        reply.paste(&words);
-        true
+        self.press_answer(Press::Reply, tx);
     }
 
     fn paste_into_reply(&mut self, tx: &mut Tx) {
@@ -325,25 +329,46 @@ impl Workspace {
         }
     }
 
-    fn hand_over(&mut self, mut send: Send) {
-        let (behind, comments) = self.comments_to_send(&send.asked);
-        send.text = (send.text + &behind).trim_start().to_owned();
+    fn hand_over(&mut self, send: Send) {
+        let along = self.along(&send.asked, &send.text);
+        self.answers_with(along.comments.len(), along.recordings.len());
         // Before anything can fail, so an answer that goes nowhere still ends.
         let (reply, receiver) = flume::bounded(1);
-        self.question_card
-            .replies
-            .push((send.id, comments, receiver));
-        let Some(host) = self.host_index(send.asked.place.host) else {
+        self.question_card.replies.push(Reply {
+            id: send.id,
+            comments: along.comments,
+            recordings: along.recordings,
+            receiver,
+        });
+        let place = send.asked.place;
+        let Some(host) = self.host_index(place.host) else {
             return;
         };
         let request = Request::Answer(Answer {
-            session: send.asked.place.session,
-            block: send.asked.place.block,
+            session: place.session.clone(),
+            block: place.block.clone(),
             question: send.asked.question,
-            text: send.text,
+            text: along.text,
             reply,
         });
-        self.send(host, HostCommand::Question(Box::new(request)));
+        let answer = HostCommand::Question(Box::new(request));
+        if along.files.is_empty() {
+            return self.send(host, answer);
+        }
+        // Rex types their paths into the prompt, and the answer goes behind them.
+        let handle = self.handle.clone();
+        let then = move |s: &mut Self, _: &mut Tx| {
+            if let Some(host) = s.host_index(place.host) {
+                s.send(host, answer);
+            }
+        };
+        let upload = HostCommand::Upload {
+            session: place.session,
+            block: place.block,
+            files: along.files,
+            on_paste: Some(Box::new(move || handle.update(then))),
+        };
+        self.send(host, upload);
     }
 
     /// Reads the pictures of the question that he gets to next before he does, as its page is, and
@@ -471,26 +496,25 @@ impl Workspace {
         let world = self.questions(now);
         let before = (self.shown_question(), self.question_card.flow.status());
         let mut landed = Vec::new();
-        self.question_card
-            .replies
-            .retain_mut(|(id, comments, receiver)| {
-                let sent = match receiver.try_recv() {
-                    Ok(sent) => sent,
-                    Err(flume::TryRecvError::Empty) => return true,
-                    // The worker ended with it under way.
-                    Err(flume::TryRecvError::Disconnected) => Sent::Unknown,
-                };
-                landed.push((*id, std::mem::take(comments), sent));
-                false
-            });
-        for (id, comments, sent) in landed {
+        let mut waiting = Vec::new();
+        for reply in std::mem::take(&mut self.question_card.replies) {
+            match reply.receiver.try_recv() {
+                Ok(sent) => landed.push((reply, sent)),
+                Err(flume::TryRecvError::Empty) => waiting.push(reply),
+                // The worker ended with it under way.
+                Err(flume::TryRecvError::Disconnected) => landed.push((reply, Sent::Unknown)),
+            }
+        }
+        self.question_card.replies = waiting;
+        for (reply, sent) in landed {
             if !matches!(sent, Sent::No(_)) {
                 self.typed_into_terminal();
             }
             if sent == Sent::Yes {
-                self.comments_sent(&comments);
+                self.comments_sent(&reply.comments);
+                self.spoken.drop_sent(&reply.recordings);
             }
-            if let Some((send, sent)) = self.question_card.flow.landed(id, sent, now) {
+            if let Some((send, sent)) = self.question_card.flow.landed(reply.id, sent, now) {
                 self.warn(unsent(&send, &sent));
             }
         }
@@ -511,7 +535,7 @@ impl Workspace {
     }
 
     pub(super) fn poll_question(&mut self, tx: &mut Tx) -> bool {
-        let mut changed = self.sync_question(tx);
+        let mut changed = self.sync_question(tx) | self.tick_recording(tx);
         changed |= self.sync_round(tx);
         if !self.question_card.is_open() {
             return changed;
@@ -585,7 +609,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         tx.copy(selected);
         return true;
     }
-    if super::dictation::key(s, ev, tx) {
+    if super::spoken::key(s, ev, tx) {
         return true;
     }
     let comments = ev.key == Key::Command('k') && super::platform::keys::primary(ev.mods);

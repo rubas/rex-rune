@@ -2,9 +2,9 @@
 //! in a terminal opened it.
 use super::{COMMENT, Open, Picked, key};
 use crate::app::{
-    dictation,
     overlay::look::{self, Frame},
     question_card::FIELD,
+    spoken,
     theme::*,
     workspace::Workspace,
 };
@@ -179,7 +179,7 @@ pub(super) fn note(
     place: [f32; 2],
 ) -> El {
     // Its button stands below the words, so it never covers one.
-    let speaks = dictation::button(s, "comment-dictation");
+    let speaks = spoken::beside_comment(s);
     let foot = if speaks.is_some() { 36. } else { 0. };
     let words = &s.page.comment.text;
     let wide = NOTE - 2. * INSET;
@@ -218,8 +218,8 @@ pub(super) fn note(
         .on_press(|_: &mut Workspace| {})
         .child(field.w_full())
         .children(speaks.map(|button| {
-            el().key("comment-dictation-corner")
-                .pin(None, None, Some(6.), Some(4.))
+            el().key("comment-voice-corner")
+                .pin(None, None, Some(INSET), Some(4.))
                 .child(button)
         }))
 }

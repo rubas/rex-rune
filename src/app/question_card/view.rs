@@ -4,8 +4,8 @@ use super::{
     flow::{self, Asked, Card, Status},
 };
 use crate::app::{
-    dictation,
     overlay::look::{self, action},
+    spoken,
     theme::*,
     workspace::{HostId, Workspace},
 };
@@ -313,7 +313,9 @@ fn reply(s: &Workspace, card: &Card, status: &Option<Status>, height: f32) -> El
     let field = TextArea::new(&card.reply)
         .plain()
         .auto_grow(1, most)
-        .placeholder(if s.comments_waiting() > 0 {
+        .placeholder(if s.reply_is_spoken() {
+            "Enter sends your voice note, or type a reply too"
+        } else if s.comments_waiting() > 0 {
             "Enter sends your comments, or type a reply too"
         } else if card.asked.question.choices.is_empty() {
             "Type a reply"
@@ -341,14 +343,5 @@ fn reply(s: &Workspace, card: &Card, status: &Option<Status>, height: f32) -> El
         .w_full()
         .gap(16.)
         .child(field)
-        // While he writes a comment, what he says goes there. Its icon ends where the choices do.
-        .children(
-            dictation::button(s, "reply-dictation")
-                .filter(|_| !s.page.has_keyboard())
-                .map(|button| {
-                    button
-                        .mt(6.)
-                        .mr(if s.dictation.is_quiet() { -8. } else { 0. })
-                }),
-        )
+        .children(spoken::beside_reply(s).map(|row| row.h(LINE + 2. * REPLY)))
 }

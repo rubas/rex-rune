@@ -41,6 +41,9 @@ struct Log {
     page: bool,
     /// How often he changed between the pictures, the page and the terminal.
     views: usize,
+    /// How many comments and voice notes his answer took along.
+    comments: usize,
+    voice_notes: usize,
     /// What he did last, when that takes him on.
     left: Option<&'static str>,
 }
@@ -252,6 +255,12 @@ impl Workspace {
         }
     }
 
+    pub(in crate::app) fn answers_with(&mut self, comments: usize, voice_notes: usize) {
+        if let Some(round) = self.round_mut() {
+            (round.log.comments, round.log.voice_notes) = (comments, voice_notes);
+        }
+    }
+
     pub(in crate::app) fn changed_view(&mut self) {
         if let Some(round) = self.round_mut() {
             round.log.views += 1;
@@ -274,6 +283,8 @@ impl Workspace {
                     ("pictures", log.pictures.into()),
                     ("page", log.page.into()),
                     ("views", log.views.into()),
+                    ("comments", log.comments.into()),
+                    ("voice_notes", log.voice_notes.into()),
                     ("at", at.into()),
                     ("of", of.into()),
                     ("duration_ms", millis(since)),

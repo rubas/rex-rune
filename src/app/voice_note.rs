@@ -59,10 +59,8 @@ impl Workspace {
         let model = self.model();
         let (host, block) = self.focused_key()?;
         let pane = self.active_terminal()?;
-        if !model.protocol.api_revision_at_least(35)
+        if !self.hears(host, &block)
             || !model.connected
-            || model.programs.get(&block)? != "codex"
-            || model.facts(&block).model.as_deref() != Some("astra")
             || model.activity.get(&block).is_some_and(|records| {
                 statuses(records)
                     .any(|r| matches!(r.kind, Some(BlockedKind::Permission | BlockedKind::Auth)))

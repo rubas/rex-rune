@@ -7,6 +7,7 @@ use super::{
     overlay::look::Frame,
     platform::keys,
     question_card::{Asked, FIELD, Place, World},
+    spoken::{About, On},
     workspace::{HostId, Workspace},
 };
 use browser::Browser;
@@ -28,6 +29,7 @@ mod pictures;
 mod spot;
 mod tab;
 mod view;
+pub(super) use comments::behind;
 pub(super) use spot::pins;
 pub(super) use view::{comments, content, view};
 
@@ -172,6 +174,7 @@ pub struct Pages {
     /// Since when a comment waits to be saved.
     unsaved: Option<Instant>,
     gone: comments::Gone,
+    gone_spoken: comments::Gone,
 }
 
 impl Pages {
@@ -224,11 +227,6 @@ impl Pages {
     pub(super) fn has_keyboard(&self) -> bool {
         let open = self.open.as_ref().filter(|open| !open.aside);
         self.spot.is_some() || open.is_some_and(|open| open.typing || open.picked.is_some())
-    }
-
-    /// The comment that is written now.
-    pub(super) fn comment_mut(&mut self) -> Option<&mut TextEdit> {
-        self.commented().is_some().then_some(&mut self.comment)
     }
 
     /// Whether [`key`] sees a key first.
@@ -689,13 +687,12 @@ impl Workspace {
         })
     }
 
-    /// What the page's program reads behind the answer to its question, and the comments that it
-    /// holds. One under way with an earlier answer isn't sent twice.
-    pub(super) fn comments_to_send(&mut self, asked: &Asked) -> (String, Vec<PageComment>) {
+    /// What an answer takes along. One under way with an earlier answer isn't sent twice.
+    pub(super) fn comments_to_send(&mut self, asked: &Asked) -> Vec<PageComment> {
         self.store_comment(Instant::now());
         let mut comments: Vec<_> = self.comments_for(asked).cloned().collect();
         comments::drop_all(&mut comments, self.question_card.comments_under_way());
-        (comments::behind(&comments), comments)
+        comments
     }
 
     /// They arrived with their answer. What was written since stays.
@@ -711,23 +708,38 @@ impl Workspace {
     }
 
     /// Those on the page and the pictures of this question.
-    fn comments_for<'a>(&'a self, asked: &'a Asked) -> impl Iterator<Item = &'a PageComment> {
+    fn comments_for(&self, asked: &Asked) -> impl Iterator<Item = &PageComment> {
+        let comments = self.settings.page_comments.iter();
+        comments.filter(move |c| self.is_on(asked, c))
+    }
+
+    /// Whether this is on the page or a picture of the question.
+    pub(super) fn is_on(&self, asked: &Asked, comment: &PageComment) -> bool {
         let host = self.host_index(asked.place.host);
-        let endpoint = host.map(|at| &self.settings.hosts[at].endpoint);
         let question = &asked.question;
-        self.settings.page_comments.iter().filter(move |c| {
-            let pictures = question.choices.iter().filter_map(|c| c.picture.as_ref());
-            let mut files = pictures.chain(question.page.as_ref().filter(|_| PAGES));
-            endpoint == Some(&c.endpoint)
-                && c.block == asked.place.block
-                && files.any(|file| *file == c.page)
-        })
+        let pictures = question.choices.iter().filter_map(|c| c.picture.as_ref());
+        let mut files = pictures.chain(question.page.as_ref().filter(|_| PAGES));
+        host.is_some_and(|at| self.settings.hosts[at].endpoint == comment.endpoint)
+            && comment.block == asked.place.block
+            && files.any(|file| *file == comment.page)
+    }
+
+    /// What he commented on, each once, also where he only spoke.
+    fn parts_for(&self, asked: &Asked) -> Vec<&PageComment> {
+        let mut parts: Vec<_> = self.comments_for(asked).collect();
+        for part in self.spoken.parts().filter(|part| self.is_on(asked, part)) {
+            let same = |c: &&PageComment| (&c.page, &c.quote) == (&part.page, &part.quote);
+            if !parts.iter().any(same) {
+                parts.push(part);
+            }
+        }
+        parts
     }
 
     /// How many comments an answer to the question takes along.
     pub(super) fn comments_waiting(&self) -> usize {
         let asked = self.question_card.asked();
-        asked.map_or(0, |asked| self.comments_for(asked).count())
+        asked.map_or(0, |asked| self.parts_for(asked).len())
     }
 
     /// Whether a key scrolls the page or copies from it although the reply has the keyboard. The
@@ -771,23 +783,42 @@ impl Workspace {
     }
 
     fn store_comment(&mut self, now: Instant) {
-        let Some((of, quote, spot)) = self.page.commented() else {
-            return;
-        };
-        let Some(host) = self.host_index(of.host) else {
-            return;
-        };
+        if let Some((_, comment)) = self.comment_written()
+            && comments::keep(&mut self.settings.page_comments, comment)
+        {
+            self.page.unsaved.get_or_insert(now);
+        }
+    }
+
+    /// The comment as it is now, and the host of what it is on.
+    fn comment_written(&self) -> Option<(HostId, PageComment)> {
+        let (of, quote, spot) = self.page.commented()?;
         let comment = PageComment {
-            endpoint: self.settings.hosts[host].endpoint.clone(),
+            endpoint: self.settings.hosts[self.host_index(of.host)?]
+                .endpoint
+                .clone(),
             block: of.block.clone(),
             page: of.path.clone(),
             quote: quote.to_owned(),
             spot,
             text: self.page.comment.text.clone(),
         };
-        if comments::keep(&mut self.settings.page_comments, comment) {
-            self.page.unsaved.get_or_insert(now);
-        }
+        Some((of.host, comment))
+    }
+
+    /// What a voice note recorded now would be about. A page from a terminal has no answer that
+    /// would take one along.
+    pub(super) fn about_comment(&self) -> Option<About> {
+        let (host, comment) = self.comment_written()?;
+        self.is_on(self.question_card.asked()?, &comment)
+            .then(|| About {
+                host,
+                block: comment.block.clone(),
+                on: On::Part(PageComment {
+                    text: String::new(),
+                    ..comment
+                }),
+            })
     }
 
     /// Saves the comment as it is now, also when he quits in the middle of it.
@@ -823,9 +854,15 @@ impl Workspace {
         };
         let before = self.settings.page_comments.len();
         let kept = &mut self.settings.page_comments;
-        if let Some(later) = self.page.gone.sweep(kept, asks, now) {
+        let mut spoken: Vec<_> = self.spoken.parts().cloned().collect();
+        let later = [
+            self.page.gone.sweep(kept, asks, now),
+            self.page.gone_spoken.sweep(&mut spoken, asks, now),
+        ];
+        for later in later.into_iter().flatten() {
             tx.wake_after(later);
         }
+        self.spoken.keep_parts(&spoken);
         if self.settings.page_comments.len() < before {
             self.save();
         }
@@ -863,7 +900,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let bare = ev.mods == Mods::default();
     s.last_keypress = Some(Instant::now());
     let edits = primary && matches!(ev.key, Key::Command('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
-    if crate::app::dictation::key(s, ev, tx) {
+    if crate::app::spoken::key(s, ev, tx) {
         return true;
     }
     // A press in the field may come in the same frame as the key.
