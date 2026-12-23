@@ -245,3 +245,14 @@ fn another_picture_closes_the_comment_and_a_shortcut_of_his_own_records() {
     }
     assert!(rt.state.reply_is_spoken());
 }
+
+#[test]
+fn a_recording_ends_with_its_comment_and_stays_there() {
+    let (mut rt, _host) = asked(SAYS);
+    point(&mut rt);
+    switch(&mut rt);
+    click(&mut rt, "answer-stack-next-picture");
+    settle(&mut rt);
+    assert_eq!(rt.state.spoken.parts().count(), 1);
+    assert!(!rt.state.reply_is_spoken());
+}

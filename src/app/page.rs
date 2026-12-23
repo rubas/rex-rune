@@ -708,7 +708,7 @@ impl Workspace {
     }
 
     /// Those on the page and the pictures of this question.
-    fn comments_for(&self, asked: &Asked) -> impl Iterator<Item = &PageComment> {
+    pub(super) fn comments_for(&self, asked: &Asked) -> impl Iterator<Item = &PageComment> {
         let comments = self.settings.page_comments.iter();
         comments.filter(move |c| self.is_on(asked, c))
     }
@@ -791,7 +791,7 @@ impl Workspace {
     }
 
     /// The comment as it is now, and the host of what it is on.
-    fn comment_written(&self) -> Option<(HostId, PageComment)> {
+    pub(super) fn comment_written(&self) -> Option<(HostId, PageComment)> {
         let (of, quote, spot) = self.page.commented()?;
         let comment = PageComment {
             endpoint: self.settings.hosts[self.host_index(of.host)?]

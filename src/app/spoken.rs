@@ -91,9 +91,12 @@ pub struct Spoken {
 /// An answer that goes out by itself once its voice notes are ready, unless he changes it.
 struct Waits {
     asked: Asked,
-    typed: String,
+    typed: Typed,
     press: Press,
 }
+
+/// His reply, his comments, and the one that he writes now.
+type Typed = (String, Vec<PageComment>, Option<(HostId, PageComment)>);
 
 /// What goes out with an answer.
 pub(super) struct Along {
@@ -238,9 +241,15 @@ impl Workspace {
         if self.spoken.last != id {
             return;
         }
-        let now = std::mem::take(&mut self.spoken.now);
-        let (Now::Ends(length, about), Some(sound)) = (now, sound) else {
-            self.forget_press();
+        let (length, about) = match std::mem::take(&mut self.spoken.now) {
+            Now::Listens(_, since, about) => (since.elapsed(), about),
+            Now::Ends(length, about) => (length, about),
+            Now::Quiet => return,
+        };
+        let Some(sound) = sound else {
+            if self.waits_on(&about) {
+                self.forget_press();
+            }
             self.notify("We couldn’t record your voice note. Check your microphone.");
             return;
         };
@@ -262,16 +271,23 @@ impl Workspace {
         }
     }
 
-    /// What he pressed, as long as the question and his reply are the same.
+    fn typed(&self, asked: &Asked) -> Typed {
+        let comments = self.comments_for(asked).cloned().collect();
+        let reply = self.question_card.reply_text().to_owned();
+        (reply, comments, self.comment_written())
+    }
+
+    /// What he pressed, as long as the question and all he typed are the same.
     fn waiting_press(&self) -> Option<Press> {
-        let Waits {
-            asked,
-            typed,
-            press,
-        } = self.spoken.waits.as_ref()?;
-        let same =
-            self.question_card.asked() == Some(asked) && self.question_card.reply_text() == typed;
-        same.then_some(*press)
+        let waits = self.spoken.waits.as_ref()?;
+        let same = self.question_card.asked() == Some(&waits.asked)
+            && self.typed(&waits.asked) == waits.typed;
+        same.then_some(waits.press)
+    }
+
+    fn waits_on(&self, about: &About) -> bool {
+        let waits = self.spoken.waits.as_ref();
+        waits.is_some_and(|waits| self.is_about(&waits.asked, about))
     }
 
     /// Sends the answer that waited for a voice note.
@@ -303,9 +319,7 @@ impl Workspace {
             return;
         };
         self.spoken.kept[at].coming = false;
-        let waits = self.spoken.waits.as_ref();
-        let waited = waits.is_some_and(|w| self.is_about(&w.asked, &self.spoken.kept[at].about))
-            && self.waiting_press().is_some();
+        let waited = self.waits_on(&self.spoken.kept[at].about);
         match words {
             Some(words) if words.is_empty() => {
                 self.spoken.kept.remove(at);
@@ -356,6 +370,7 @@ impl Workspace {
             return false;
         };
         self.end_recording();
+        self.save_comment();
         let hears = self.hears(asked.place.host, &asked.place.block);
         let missing = self.recordings_for(&asked);
         let missing = missing.filter(|r| !hears && r.words.is_none());
@@ -365,7 +380,7 @@ impl Workspace {
         }
         let ends = matches!(&self.spoken.now, Now::Ends(_, about) if self.is_about(&asked, about));
         let waits = ends || !missing.is_empty();
-        let typed = self.question_card.reply_text().to_owned();
+        let typed = self.typed(&asked);
         self.spoken.waits = waits.then_some(Waits {
             asked,
             typed,
@@ -430,7 +445,18 @@ impl Workspace {
     }
 
     /// Keeps the time on the button right while he speaks.
-    pub(super) fn tick_recording(&self, tx: &mut Tx) -> bool {
+    /// What he records ends once he goes on to something else, so its button always shows, and a
+    /// waiting answer that he changed waits no more.
+    pub(super) fn tick_recording(&mut self, tx: &mut Tx) -> bool {
+        let now = self.about_now();
+        if matches!(&self.spoken.now, Now::Listens(_, _, about) if now.as_ref() != Some(about)) {
+            self.end_recording();
+            return true;
+        }
+        if self.spoken.waits.is_some() && self.waiting_press().is_none() {
+            self.forget_press();
+            return true;
+        }
         if self.records() {
             tx.wake_after(TICK);
         }
