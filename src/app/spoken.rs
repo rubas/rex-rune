@@ -77,9 +77,8 @@ enum Now {
 
 #[derive(Default)]
 pub struct Spoken {
-    /// What tells an agent that can't listen how to take a recording.
-    note: Option<String>,
-    recorder: Option<String>,
+    /// `voice.json`, which tells an agent that can't listen how to take a recording.
+    config: Option<Config>,
     now: Now,
     kept: Vec<Recording>,
     /// Counts recordings, so what a dropped one still brings is ignored.
@@ -115,17 +114,17 @@ impl Spoken {
         if let Err(error) = &config {
             eprintln!("{} is ignored: {error}", path.display());
         }
-        config
-            .map(|config| Self {
-                note: Some(config.note),
-                recorder: config.recorder,
-                ..Self::default()
-            })
-            .unwrap_or_default()
+        Self {
+            config: config.ok(),
+            ..Self::default()
+        }
     }
 
     pub(super) fn recorder(&self) -> &str {
-        self.recorder.as_deref().unwrap_or("ffmpeg")
+        let config = self.config.as_ref();
+        config
+            .and_then(|c| c.recorder.as_deref())
+            .unwrap_or("ffmpeg")
     }
 
     /// The parts of pages and pictures that a recording is about.
@@ -176,8 +175,12 @@ impl Workspace {
     pub(super) fn takes_sound(&self, host: HostId, block: &str, listen: &str) -> Option<String> {
         match self.hears(host, block) {
             Some(tool) => Some(listen.replace("{tool}", tool)),
-            None => self.spoken.note.clone(),
+            None => self.spoken.config.as_ref().map(|c| c.note.clone()),
         }
+    }
+
+    pub(super) fn takes_recordings(&self, host: HostId, block: &str) -> bool {
+        self.spoken.config.is_some() || self.hears(host, block).is_some()
     }
 
     fn about_reply(&self) -> Option<About> {
@@ -195,7 +198,7 @@ impl Workspace {
     }
 
     fn can_record(&self, about: &About) -> bool {
-        voice::SUPPORTED && self.takes_sound(about.host, &about.block, LISTEN).is_some()
+        voice::SUPPORTED && self.takes_recordings(about.host, &about.block)
     }
 
     pub(super) fn records(&self) -> bool {
@@ -265,9 +268,10 @@ impl Workspace {
         let finished = Box::new(move |sound: Option<Vec<u8>>| {
             handle.update(move |s: &mut Self, tx| s.recorded(id, sound, tx));
         });
-        match voice::start(self.spoken.recorder(), finished) {
+        let program = self.spoken.recorder();
+        match voice::start(program, finished) {
             Ok(recorder) => self.spoken.now = Now::Listens(recorder, Instant::now(), about),
-            Err(error) => self.notify(format!("Couldn’t start FFmpeg. {error}")),
+            Err(error) => self.notify(format!("Couldn’t start {program}. {error}")),
         }
     }
 

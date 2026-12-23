@@ -973,7 +973,7 @@ For other agents, put `voice.json` beside `workspace.json` and restart Rex Rune.
 
 We add your note after the path to the MP3. Use it to tell your agent how to transcribe the recording.
 
-You can set `recorder` to the name or path of a program that Rex Rune starts in place of `ffmpeg` with the same arguments. A script can mute your music first. Rex Rune stops the process it started, so your script must end with `exec ffmpeg "$@"`. The `note` key is still required.
+You can set `recorder` to the name or path of a program that Rex Rune starts in place of `ffmpeg` with the same arguments. A script can mute your music first. Rex Rune stops the process it started, so your script must end with `exec ffmpeg "$@"`. The recording goes through standard output, so send the output of all other commands to `/dev/null`. The `note` key is still required.
 
 ```json
 {

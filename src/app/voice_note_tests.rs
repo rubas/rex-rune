@@ -197,8 +197,9 @@ fn voice_note_handoff() {
     };
     assert_eq!(note(&mut rt), "Read it.");
     // In Antigravity, only a Gemini model takes sound.
-    let programs = &mut rt.state.hosts[0].model.programs;
-    programs.insert("block:a".into(), "agy".into());
+    let model = &mut rt.state.hosts[0].model;
+    model.programs.insert("block:a".into(), "agy".into());
+    model.foreground.insert("block:a".into(), vec![132]);
     for (model, listens) in [("neon", true), ("helium", true), ("sonnet", false)] {
         model_fact(&mut rt.state, model);
         ctrl_shift(&mut rt, 'y');

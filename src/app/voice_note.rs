@@ -67,7 +67,7 @@ impl Workspace {
                 .get(&block)
                 .is_some_and(|p| AGENTS.iter().any(|(id, _)| id == p));
         if !agent
-            || self.takes_sound(host, &block, LISTEN).is_none()
+            || !self.takes_recordings(host, &block)
             || !model.connected
             || model.activity.get(&block).is_some_and(|records| {
                 statuses(records)
@@ -149,7 +149,8 @@ impl Workspace {
         let handle = self.handle.clone();
         let finished =
             Box::new(move |bytes| handle.update(move |s, _| s.voice_finished(id, bytes)));
-        match voice::start(self.spoken.recorder(), finished) {
+        let program = self.spoken.recorder();
+        match voice::start(program, finished) {
             Ok(recorder) => {
                 self.voice.capture = Some(Capture {
                     target,
@@ -158,8 +159,9 @@ impl Workspace {
                 })
             }
             Err(error) => {
+                let text = format!("Couldn’t start {program}. {error}");
                 self.dismiss_notice(id);
-                self.notify(format!("Couldn’t start FFmpeg. {error}"));
+                self.notify(text);
             }
         }
     }
