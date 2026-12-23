@@ -969,13 +969,13 @@ type and never resizes the program.
 
 On Linux, press Space in an empty reply or comment in Answer Stack to start recording. You don't need to hold it down. Once you've typed something, Space types a space. You can also press Ctrl Shift M or click the microphone beside your reply or in a picture or page comment. We record with FFmpeg using the default PulseAudio input.
 
-Press Space, Enter or Ctrl Shift M to stop and keep the recording. Switching windows does the same. Esc discards it. Click the duration to remove it. You can type too. Pressing 1 to 4 while recording stops and sends the note with your choice.
+Press Space, Enter or Ctrl Shift M to stop and keep the recording. Recording continues when you switch windows. Esc discards it. Click the duration to remove it. You can type too. Pressing 1 to 4 while recording stops and sends the note with your choice.
 
 Space only records when you see a microphone. Otherwise it still scrolls a web page in the question.
 
 We upload the MP3 to the machine your agent runs on. The recording stays there.
 
-By default, only Codex with Astra accepts voice notes. Astra listens to the recording.
+By default, only Codex with Astra and Antigravity (`agy`) with a Gemini model (Neon or Helium) accept voice notes. They listen directly to the recording.
 
 For other agents, put `voice.json` beside `workspace.json` and restart Rex Rune.
 
@@ -985,7 +985,16 @@ For other agents, put `voice.json` beside `workspace.json` and restart Rex Rune.
 
 We add your note after the path to the MP3. Use it to tell your agent how to transcribe the recording.
 
-You can send voice notes to any agent from its terminal too. Press Ctrl Shift M to start recording. Press it again to stop and send, or Esc to cancel.
+You can set `recorder` to the name or path of a program that Rex Rune starts in place of `ffmpeg` with the same arguments. A script can mute your music first. Rex Rune stops the process it started, so your script must end with `exec ffmpeg "$@"`. The recording goes through standard output, so send the output of all other commands to `/dev/null`. The `note` key is still required.
+
+```json
+{
+  "note": "This is my voice note. Run my-transcriber on the file, then follow it.",
+  "recorder": "my-recorder"
+}
+```
+
+Press Ctrl Shift M in an agent's terminal to record a voice note. Recording continues when you switch tabs, windows or apps. Press Ctrl Shift M again in any Rex Rune tab to stop and send the note to the original agent. Esc only cancels in the original tab. If we can't send the note, we keep it until you send it to another agent or close the notice.
 
 Restarting clears unsent recordings from memory but keeps written comments.
 

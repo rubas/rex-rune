@@ -1789,8 +1789,6 @@ impl Workspace {
             self.reload_shortcuts();
             self.check_compositing();
         } else {
-            self.cancel_voice_note(Some("Recording cancelled. Rex lost focus."));
-            self.end_recording();
             self.terminal_list.show_terminal_keys = false;
             self.usage_preview = Default::default();
             self.claimed.clear();
@@ -2639,9 +2637,6 @@ impl Workspace {
     /// keys a wheel turn becomes on the alternate screen); and dropped or pasted files,
     /// whose paths Rex types itself into the pane the upload named.
     pub(super) fn typed_into_terminal(&mut self) {
-        self.cancel_voice_note(Some(
-            "Recording cancelled because you typed in the terminal.",
-        ));
         self.last_terminal_input = Some(std::time::Instant::now());
         self.cursor_blink.typed();
     }

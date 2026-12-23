@@ -789,7 +789,7 @@ pub(super) fn toasts(s: &Workspace, viewport: [f32; 2]) -> Option<Toasts> {
             tone,
             card_width,
             move |s| match id {
-                Some(id) => s.dismiss_notice(id),
+                Some(id) => s.close_notice(id),
                 None => s.dismiss_host_notice(active),
             },
         ));
