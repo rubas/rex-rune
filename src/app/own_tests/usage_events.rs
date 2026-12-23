@@ -57,11 +57,11 @@ fn a_shortcut_a_row_and_the_time_on_a_tab_count_once_each() {
     click(&mut rt, &row);
     settle(&mut rt);
     wake(&mut rt, |s| {
-        s.cancel_navigation();
         s.active = 1;
         s.hosts[1].model.selected = Some("other".into());
-        s.observe_navigation();
-        s.observe_navigation();
+        let visit = s.current_visit().unwrap();
+        s.log_visit(&visit);
+        s.log_visit(&visit);
     });
     let mods = Mods {
         ctrl: true,
