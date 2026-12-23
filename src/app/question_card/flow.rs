@@ -307,8 +307,13 @@ impl Flow {
             )
     }
 
+    /// Whether an answer goes out now.
+    pub fn takes(&self, now: Instant) -> bool {
+        self.answerable() && self.card.as_ref().is_some_and(|c| c.ready <= now)
+    }
+
     fn send(&mut self, text: String, now: Instant) -> Option<Send> {
-        if !self.answerable() || self.card.as_ref()?.ready > now {
+        if !self.takes(now) {
             return None;
         }
         let card = self.card.as_mut()?;

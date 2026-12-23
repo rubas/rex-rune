@@ -116,6 +116,12 @@ impl Workspace {
             self.inform(reason);
             return;
         }
+        if self.is_answer_stack_open() {
+            if !self.types_in_answer_stack() {
+                self.switch_recording();
+            }
+            return;
+        }
         if let Some(r) = &mut self.voice.capture {
             if let Some(recorder) = r.recorder.take() {
                 recorder.finish();

@@ -8,8 +8,9 @@ use super::{
     input,
     overlay::look,
     platform::voice,
-    question_card::{Asked, Place},
+    question_card::Asked,
     theme::*,
+    voice_note,
     workspace::{HostId, Workspace},
 };
 use rex_rune::{settings::PageComment, upload::File};
@@ -84,7 +85,14 @@ pub struct Spoken {
     kept: Vec<Recording>,
     /// Counts recordings, so what a dropped one still brings is ignored.
     last: u64,
-    then: Option<(Place, Press)>,
+    waits: Option<Waits>,
+}
+
+/// An answer that goes out by itself once its voice notes are ready, unless he changes it.
+struct Waits {
+    asked: Asked,
+    typed: String,
+    press: Press,
 }
 
 /// What goes out with an answer.
@@ -202,7 +210,7 @@ impl Workspace {
         };
     }
 
-    fn switch_recording(&mut self) {
+    pub(super) fn switch_recording(&mut self) {
         match &self.spoken.now {
             Now::Listens(..) => self.end_recording(),
             Now::Ends(..) => {}
@@ -214,6 +222,7 @@ impl Workspace {
         let Some(about) = self.about_now().filter(|about| self.can_record(about)) else {
             return;
         };
+        self.forget_press();
         self.spoken.last += 1;
         let (id, handle) = (self.spoken.last, self.handle.clone());
         let finished = Box::new(move |sound: Option<Vec<u8>>| {
@@ -229,8 +238,8 @@ impl Workspace {
         if self.spoken.last != id {
             return;
         }
-        let (Now::Ends(length, about), Some(sound)) = (std::mem::take(&mut self.spoken.now), sound)
-        else {
+        let now = std::mem::take(&mut self.spoken.now);
+        let (Now::Ends(length, about), Some(sound)) = (now, sound) else {
             self.forget_press();
             self.notify("We couldn’t record your voice note. Check your microphone.");
             return;
@@ -253,11 +262,22 @@ impl Workspace {
         }
     }
 
+    /// What he pressed, as long as the question and his reply are the same.
+    fn waiting_press(&self) -> Option<Press> {
+        let Waits {
+            asked,
+            typed,
+            press,
+        } = self.spoken.waits.as_ref()?;
+        let same =
+            self.question_card.asked() == Some(asked) && self.question_card.reply_text() == typed;
+        same.then_some(*press)
+    }
+
     /// Sends the answer that waited for a voice note.
     fn press_again(&mut self, tx: &mut Tx) {
-        if let Some((place, press)) = self.spoken.then.take()
-            && self.question_card.place() == Some(&place)
-        {
+        if let Some(press) = self.waiting_press() {
+            self.forget_press();
             self.press_answer(press, tx);
         }
     }
@@ -283,10 +303,15 @@ impl Workspace {
             return;
         };
         self.spoken.kept[at].coming = false;
+        let waits = self.spoken.waits.as_ref();
+        let waited = waits.is_some_and(|w| self.is_about(&w.asked, &self.spoken.kept[at].about))
+            && self.waiting_press().is_some();
         match words {
             Some(words) if words.is_empty() => {
                 self.spoken.kept.remove(at);
-                self.spoken.then = None;
+                if waited {
+                    self.forget_press();
+                }
                 self.notify("We couldn’t make out any words, so we removed your voice note.");
             }
             Some(words) => {
@@ -294,7 +319,8 @@ impl Workspace {
                 self.press_again(tx);
             }
             // Enter tries again.
-            None if self.spoken.then.take().is_some() => {
+            None if waited => {
+                self.forget_press();
                 self.notify(
                     "We couldn’t transcribe your voice note. Nothing was sent. Press the same key again.",
                 );
@@ -304,13 +330,16 @@ impl Workspace {
     }
 
     fn recordings_for(&self, asked: &Asked) -> impl Iterator<Item = &Recording> {
-        self.spoken.kept.iter().filter(|r| {
-            let pane = (r.about.host, &r.about.block) == (asked.place.host, &asked.place.block);
-            pane && match &r.about.on {
+        let kept = self.spoken.kept.iter();
+        kept.filter(|r| self.is_about(asked, &r.about))
+    }
+
+    fn is_about(&self, asked: &Asked, about: &About) -> bool {
+        (about.host, &about.block) == (asked.place.host, &asked.place.block)
+            && match &about.on {
                 On::Question(text) => *text == asked.question.text,
                 On::Part(part) => self.is_on(asked, part),
             }
-        })
     }
 
     /// Whether a recording is his reply, or a part of it.
@@ -327,25 +356,26 @@ impl Workspace {
             return false;
         };
         self.end_recording();
-        if !matches!(self.spoken.now, Now::Quiet) {
-            self.spoken.then = Some((asked.place, press));
-            return true;
-        }
-        if self.hears(asked.place.host, &asked.place.block) {
-            return false;
-        }
-        let missing = self.recordings_for(&asked).filter(|r| r.words.is_none());
+        let hears = self.hears(asked.place.host, &asked.place.block);
+        let missing = self.recordings_for(&asked);
+        let missing = missing.filter(|r| !hears && r.words.is_none());
         let missing: Vec<u64> = missing.map(|r| r.id).collect();
         for id in &missing {
             self.write_down(*id);
         }
-        let waits = !missing.is_empty();
-        self.spoken.then = waits.then_some((asked.place, press));
+        let ends = matches!(&self.spoken.now, Now::Ends(_, about) if self.is_about(&asked, about));
+        let waits = ends || !missing.is_empty();
+        let typed = self.question_card.reply_text().to_owned();
+        self.spoken.waits = waits.then_some(Waits {
+            asked,
+            typed,
+            press,
+        });
         waits
     }
 
     pub(super) fn forget_press(&mut self) {
-        self.spoken.then = None;
+        self.spoken.waits = None;
     }
 
     /// The answer with everything that waits for it. What is under way with an earlier answer isn't
@@ -408,16 +438,10 @@ impl Workspace {
     }
 }
 
-/// Ctrl+Shift+M begins and ends, Enter ends and Esc drops it.
+/// Enter ends the recording and Esc drops it. The shortcut of voice notes does the rest.
 pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let bare = ev.mods == Mods::default();
-    let toggles = ev.key == Key::Command('m') && ev.mods.ctrl && ev.mods.shift;
     match ev.key {
-        _ if toggles && s.about_now().is_some_and(|about| s.can_record(&about)) => {
-            if !tx.key_repeat() {
-                s.switch_recording();
-            }
-        }
         Key::Enter if bare && s.records() => s.end_recording(),
         // Its recording is still on its way.
         Key::Enter if bare && !matches!(s.spoken.now, Now::Quiet) => {}
@@ -450,7 +474,12 @@ pub(super) fn beside_comment(s: &Workspace) -> Option<El> {
 }
 
 fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> Option<El> {
-    let records = records && s.can_record(about);
+    // What it records for the reply shows there, also while a field of the page has the keyboard.
+    let here = match &s.spoken.now {
+        Now::Listens(_, _, on) | Now::Ends(_, on) => Some(on == about),
+        Now::Quiet => None,
+    };
+    let records = here.unwrap_or(records) && s.can_record(about);
     let kept: Vec<El> = s
         .spoken
         .kept
@@ -464,7 +493,7 @@ fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> O
     let says = match &s.spoken.now {
         Now::Listens(_, since, _) => Some(clock(since.elapsed())),
         Now::Ends(length, _) => Some(clock(*length)),
-        Now::Quiet => s.spoken.then.as_ref().map(|_| "Sending…".to_owned()),
+        Now::Quiet => s.waiting_press().map(|_| "Sending…".to_owned()),
     };
     let listens = s.records();
     let label = if listens {
@@ -473,7 +502,8 @@ fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> O
         "Record a voice note"
     };
     let button = records.then(|| {
-        let button = look::icon_action(key, &look::MIC, label, "Ctrl Shift M", |s, _| {
+        let keys = s.shortcut_detail(voice_note::ACTION, &serde_json::Value::Null);
+        let button = look::icon_action(key, &look::MIC, label, &keys, |s, _| {
             s.switch_recording();
         });
         // Its icon ends where everything above it does.

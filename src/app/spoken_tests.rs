@@ -6,6 +6,7 @@ fn a_length_reads_as_a_clock() {
     assert_eq!([clock(0), clock(7), clock(75)], ["0:00", "0:07", "1:15"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_command_reads_the_sound_and_prints_the_words() {
     let command = |line: &str| ["sh", "-c", line].map(str::to_owned);

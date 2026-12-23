@@ -145,6 +145,7 @@ impl Workspace {
         } else {
             all().filter(|other| *other < at).last().or(all().last())
         };
+        self.leave_spot();
         self.question_card.gallery = Gallery::One(next.unwrap_or(at));
     }
 }
@@ -330,19 +331,18 @@ fn all(s: &Workspace, room: [f32; 2], px: f32, pictures: &[Pictured]) -> Vec<El>
             s.look_at(first, tx);
         })
     });
-    let places = beside_each_other(room, &sizes);
-    let pins = pictures.iter().zip(&places).flat_map(|(one, place)| {
-        let place = snap(*place, px);
-        page::pins(s, path_of(s, one.0), place, room)
-    });
-    let places = pictures.iter().zip(&places);
-    places
+    let places = beside_each_other(room, &sizes).into_iter();
+    let places: Vec<_> = pictures.iter().zip(places.map(|p| snap(p, px))).collect();
+    let pins = places.iter();
+    let pins = pins.flat_map(|(one, place)| page::pins(s, path_of(s, one.0), *place, room));
+    let drawn = places.iter();
+    drawn
         .flat_map(|(one, place)| {
-            let place = snap(*place, px);
+            let place = *place;
             let press = (closer && !s.points_at_pictures()).then_some(Gallery::One(one.0));
-            [number(s, one.0, place), drawn(s, *one, place, press)]
+            [number(s, one.0, place), self::drawn(s, **one, place, press)]
         })
-        .chain(pins.collect::<Vec<_>>())
+        .chain(pins)
         .chain([keys().children(key)])
         .collect()
 }
@@ -460,11 +460,7 @@ fn drawn(
         .role("button")
         .tab_index(-1)
         .preserve_focus_on_press(true)
-        .cursor(if gallery == Gallery::All {
-            Cursor::ZoomOut
-        } else {
-            Cursor::ZoomIn
-        })
+        .cursor(Cursor::ZoomIn)
         .on_press(move |s: &mut Workspace, tx: &mut Tx| s.look_at(gallery, tx))
 }
 

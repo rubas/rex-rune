@@ -209,3 +209,39 @@ fn a_choice_that_he_presses_while_he_speaks_takes_the_voice_note_along() {
     let sent = sent(&mut rt, &host);
     assert!(sent[0].text.starts_with("2. Two\ntoo tight\n\nI spoke"));
 }
+
+#[test]
+fn an_answer_that_waits_for_words_never_goes_out_once_he_changes_it() {
+    let slow = "cat > /dev/null; sleep 0.5; echo too tight";
+    let (mut rt, host) = asked(slow);
+    speak(&mut rt);
+    press(&mut rt, Key::Enter);
+    write(&mut rt, "Wait");
+    assert!(sent(&mut rt, &host).is_empty());
+    press(&mut rt, Key::Enter);
+    let sent = sent(&mut rt, &host);
+    assert!(sent[0].text.starts_with("Wait\ntoo tight\n"));
+}
+
+#[test]
+fn another_picture_closes_the_comment_and_a_shortcut_of_his_own_records() {
+    let (mut rt, _host) = asked(SAYS);
+    point(&mut rt);
+    click(&mut rt, "answer-stack-next-picture");
+    settle(&mut rt);
+    assert!(!has(&rt, "page-comment-note"));
+
+    rt.state.local_keymap =
+        crate::app::actions::resolve(&rex_rune::keymap::Overrides::parse(&serde_json::json!([
+            {"keys":"ctrl+shift+m","action":null},
+            {"keys":"ctrl+shift+y","action":"pane.voice_note"}
+        ])));
+    rt.state.keymap_generation += 1;
+    speak(&mut rt);
+    assert!(!rt.state.reply_is_spoken());
+    for _ in 0..2 {
+        ctrl_shift(&mut rt, 'y');
+        settle(&mut rt);
+    }
+    assert!(rt.state.reply_is_spoken());
+}

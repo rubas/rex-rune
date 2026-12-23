@@ -229,6 +229,9 @@ pub fn is_overlay_action(name: &str, answer_stack: bool) -> bool {
     ) || (answer_stack
         && matches!(
             name,
-            overlay::ANSWER_STACK_NEXT | overlay::ANSWER_STACK_PREV | overlay::ANSWER_STACK_JUMP
+            overlay::ANSWER_STACK_NEXT
+                | overlay::ANSWER_STACK_PREV
+                | overlay::ANSWER_STACK_JUMP
+                | super::super::voice_note::ACTION
         ))
 }

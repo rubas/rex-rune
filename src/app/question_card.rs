@@ -110,10 +110,13 @@ impl QuestionCard {
         self.replies.iter().flat_map(|reply| &reply.comments)
     }
 
+    pub(super) fn reply_text(&self) -> &str {
+        self.flow.card().map_or("", |card| &card.reply.text)
+    }
+
     pub(super) fn recordings_under_way(&self) -> impl Iterator<Item = u64> {
-        self.replies
-            .iter()
-            .flat_map(|reply| reply.recordings.clone())
+        let replies = self.replies.iter();
+        replies.flat_map(|reply| reply.recordings.iter().copied())
     }
 }
 
@@ -291,10 +294,10 @@ impl Workspace {
 
     /// Answers now, or once his voice notes are ready to go along.
     pub(super) fn press_answer(&mut self, press: Press, tx: &mut Tx) {
-        if !self.question_card.flow.answerable() || self.waits_for_voice(press) {
+        let now = Instant::now();
+        if !self.question_card.flow.takes(now) || self.waits_for_voice(press) {
             return;
         }
-        let now = Instant::now();
         let (send, by) = match press {
             Press::Choice(n) => (self.question_card.flow.choose(n, now), "choice"),
             Press::Reply => {
