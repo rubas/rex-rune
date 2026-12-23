@@ -269,9 +269,7 @@ impl Workspace {
             Now::Quiet => return,
         };
         let Some(sound) = sound else {
-            if self.waits_on(&about) {
-                self.forget_press();
-            }
+            self.forget_press();
             self.notify("We couldn’t record your voice note. Check your microphone.");
             return;
         };
@@ -298,11 +296,6 @@ impl Workspace {
         let same = self.question_card.asked() == Some(&waits.asked)
             && self.typed(&waits.asked) == waits.typed;
         same.then_some(waits.press)
-    }
-
-    fn waits_on(&self, about: &About) -> bool {
-        let waits = self.spoken.waits.as_ref();
-        waits.is_some_and(|waits| self.is_about(&waits.asked, about))
     }
 
     /// Sends the answer that waited for a voice note.
@@ -342,10 +335,9 @@ impl Workspace {
         self.end_recording();
         self.save_comment();
         let waits = matches!(&self.spoken.now, Now::Ends(_, about) if self.is_about(&asked, about));
-        let typed = self.typed(&asked);
-        self.spoken.waits = waits.then_some(Waits {
+        self.spoken.waits = waits.then(|| Waits {
+            typed: self.typed(&asked),
             asked,
-            typed,
             press,
         });
         waits
@@ -483,7 +475,7 @@ fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> O
     let says = match &s.spoken.now {
         Now::Listens(_, since, _) => Some(clock(since.elapsed())),
         Now::Ends(length, _) => Some(clock(*length)),
-        Now::Quiet => s.waiting_press().map(|_| "Sending…".to_owned()),
+        Now::Quiet => None,
     };
     let listens = s.records();
     let label = if listens {

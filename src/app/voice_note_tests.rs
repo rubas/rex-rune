@@ -95,8 +95,7 @@ fn voice_note_handoff() {
     rt.state.local_keymap =
         crate::app::actions::resolve(&rex_rune::keymap::Overrides::parse(&serde_json::json!([
             {"keys":"ctrl+shift+m","action":null},
-            {"keys":"ctrl+shift+y","action":"pane.voice_note"},
-            {"keys":"super+r","action":"pane.voice_note"}
+            {"keys":"ctrl+shift+y","action":"pane.voice_note"}
         ])));
     rt.state.keymap_generation += 1;
     ctrl_shift(&mut rt, 'm');
@@ -174,25 +173,13 @@ fn voice_note_handoff() {
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("voice.json"), r#"{"note": "Read it."}"#).unwrap();
     rt.state.spoken = crate::app::spoken::Spoken::start(&folder.path().join("workspace.json"));
-    let record = |rt: &mut Runtime<Workspace>| {
-        rt.key(KeyEvent {
-            key: Key::Text("r".into()),
-            mods: Mods {
-                logo: true,
-                ..Mods::default()
-            },
-        });
-        for _ in 0..3 {
-            rt.frame(1. / 60.);
-        }
-    };
     for program in ["zsh", "claude"] {
         let programs = &mut rt.state.hosts[0].model.programs;
         programs.insert("block:a".into(), program.into());
-        record(&mut rt);
+        ctrl_shift(&mut rt, 'y');
         assert_eq!(rt.state.voice.recording(), program == "claude");
     }
-    record(&mut rt);
+    ctrl_shift(&mut rt, 'y');
     let upload = rx.try_iter().find_map(|c| match c {
         HostCommand::Upload { on_paste, .. } => on_paste,
         _ => None,
