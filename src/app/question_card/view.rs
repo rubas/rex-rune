@@ -320,9 +320,10 @@ fn reply(card: &Card, status: &Option<Status>, height: f32) -> El {
         .read_only(*status == Some(Status::Sending))
         .on_edit(|s: &mut Workspace| s.question_card.flow.reply_mut())
         .on_key(super::reply_key)
-        // A click into it takes the keyboard from Answer Stack's terminal.
+        // A click into it takes the keyboard from Answer Stack's terminal or a field of the page.
         .on_focus_change(|s: &mut Workspace, focused, _: &mut Tx| {
             if focused {
+                s.page.blur();
                 s.type_in_answer_stack(false);
             }
         })

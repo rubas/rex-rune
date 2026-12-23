@@ -115,6 +115,12 @@ impl Open {
         self.typing || self.unsure.is_some_and(|at| at.elapsed() < SAYS)
     }
 
+    /// What he types is no longer for a field of the page.
+    fn blur(&mut self) {
+        self.page.blur();
+        (self.typing, self.unsure) = (false, None);
+    }
+
     /// Begins a comment on what is there, or else under the pointer.
     fn pick(&mut self, at: Option<[f32; 2]>) {
         (self.picks, self.unsure) = (false, Some(Instant::now()));
@@ -189,6 +195,13 @@ impl Pages {
             tx.wake_after(SAYS);
         }
         unsure || self.has_keyboard()
+    }
+
+    /// The reply has the keyboard now, not a field of the page.
+    pub(super) fn blur(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.blur();
+        }
     }
 
     /// Whether what he types goes into the page or a comment on it.
@@ -288,8 +301,7 @@ impl Workspace {
         self.put_page_aside();
         if let Some(mut open) = self.page.open.take() {
             // The next key there is for the question again.
-            open.page.blur();
-            open.typing = false;
+            open.blur();
             self.page.kept.push(open);
         }
     }
