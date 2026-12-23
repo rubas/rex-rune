@@ -158,7 +158,7 @@ impl Workspace {
         }
     }
 
-    fn overlay_blocked_by_modal(&self) -> bool {
+    pub(super) fn overlay_blocked_by_modal(&self) -> bool {
         self.is_prompt_open() || self.recording().is_some()
     }
 
@@ -215,7 +215,9 @@ impl Workspace {
         {
             return;
         }
-        self.close_question(tx);
+        if self.is_answer_stack_open() {
+            self.close_overlay(tx);
+        }
         self.install_overlay(Mode::QuickPreview { target }, tx);
         self.prepare_next(tx);
     }

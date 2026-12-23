@@ -48,24 +48,24 @@ fn typed(flow: &mut Flow, text: &str) {
 }
 
 #[test]
-fn an_answer_opens_the_next_question_and_the_last_one_closes_the_card() {
+fn an_arrived_answer_closes_the_question_and_never_asks_it_again() {
     let start = Instant::now();
     let (a, b) = (asked(0, "a", 1), asked(1, "b", 2));
     let both = world(&[a.clone(), b.clone()]);
     let mut flow = Flow::default();
-    assert!(flow.open(&both, |_| true, start));
+    assert!(flow.open(&both, &place(0), start));
     let now = start + GUARD;
     let send = flow.choose(1, now).unwrap();
     assert_eq!((send.asked.clone(), send.text.as_str()), (a, "1. Yes"));
     assert_eq!(flow.status(), Some(Status::Sending));
-    assert_eq!(flow.landed(send.id, Sent::Yes, &both, now), None);
-    // The program has not taken the first answer yet, and it is not asked again.
-    assert_eq!(flow.card().unwrap().asked, b);
+    assert_eq!(flow.landed(send.id, Sent::Yes, now), None);
+    assert!(flow.card().is_none());
+    // The program has not taken it yet.
+    assert!(!flow.open(&both, &place(0), now));
+    assert!(flow.open(&both, &place(1), now));
     typed(&mut flow, " later ");
     let send = flow.submit(now + GUARD).unwrap();
     assert_eq!((send.asked, send.text.as_str()), (b, "later"));
-    flow.landed(send.id, Sent::Yes, &both, now + GUARD);
-    assert!(flow.card().is_none());
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn a_key_pressed_as_the_question_appears_answers_nothing() {
     let start = Instant::now();
     let mut flow = Flow::default();
     let mut open = world(&[asked(0, "a", 1)]);
-    flow.open(&open, |_| true, start);
+    flow.open(&open, &place(0), start);
     assert_eq!(flow.choose(1, start + GUARD - ms(1)), None);
     // Another question takes its place just before the key.
     open = world(&[asked(0, "b", 2)]);
@@ -91,15 +91,15 @@ fn an_answer_that_may_have_arrived_is_never_sent_again() {
     let start = Instant::now();
     let open = world(&[asked(0, "a", 1)]);
     let mut flow = Flow::default();
-    flow.open(&open, |_| true, start);
+    flow.open(&open, &place(0), start);
     typed(&mut flow, "go");
     let send = flow.submit(start + GUARD).unwrap();
-    flow.landed(send.id, Sent::Unknown, &open, start + GUARD);
+    flow.landed(send.id, Sent::Unknown, start + GUARD);
     assert_eq!(flow.status(), Some(Status::Unsure));
     assert_eq!(flow.card().unwrap().reply.text, "go");
     assert_eq!(flow.submit(start + GUARD * 2), None);
     flow.close();
-    flow.open(&open, |_| true, start + GUARD * 3);
+    flow.open(&open, &place(0), start + GUARD * 3);
     assert_eq!(flow.submit(start + GUARD * 5), None);
 }
 
@@ -108,12 +108,12 @@ fn an_answer_its_program_never_took_is_left_to_the_terminal() {
     let start = Instant::now();
     let open = world(&[asked(0, "a", 1)]);
     let mut flow = Flow::default();
-    flow.open(&open, |_| true, start);
+    flow.open(&open, &place(0), start);
     let now = start + GUARD;
     let send = flow.choose(1, now).unwrap();
-    flow.landed(send.id, Sent::Yes, &open, now);
-    assert!(!flow.open(&open, |_| true, now + ANSWERED - ms(1)));
-    assert!(flow.open(&open, |_| true, now + ANSWERED));
+    flow.landed(send.id, Sent::Yes, now);
+    assert!(!flow.open(&open, &place(0), now + ANSWERED - ms(1)));
+    assert!(flow.open(&open, &place(0), now + ANSWERED));
     assert_eq!(flow.status(), Some(Status::Unsure));
     assert_eq!(flow.choose(1, now + ANSWERED + GUARD), None);
 }
@@ -125,12 +125,12 @@ fn an_answer_waits_as_long_as_its_program_works() {
     let mut open = world(&[asked(0, "a", 1)]);
     open.working = vec![open.open[0].place.clone()];
     let mut flow = Flow::default();
-    flow.open(&open, |_| true, start);
+    flow.open(&open, &place(0), start);
     let send = flow.choose(1, start + GUARD).unwrap();
-    flow.landed(send.id, Sent::Yes, &open, start + GUARD);
-    assert!(!flow.open(&open, |_| true, start + ANSWERED * 30));
+    flow.landed(send.id, Sent::Yes, start + GUARD);
+    assert!(!flow.open(&open, &place(0), start + ANSWERED * 30));
     open.working.clear();
-    assert!(flow.open(&open, |_| true, start + ANSWERED * 30));
+    assert!(flow.open(&open, &place(0), start + ANSWERED * 30));
     assert_eq!(flow.status(), Some(Status::Unsure));
 }
 
@@ -140,10 +140,10 @@ fn a_question_that_comes_back_still_has_its_answer() {
     let start = Instant::now();
     let open = world(&[asked(0, "a", 1)]);
     let mut flow = Flow::default();
-    flow.open(&open, |_| true, start);
+    flow.open(&open, &place(0), start);
     typed(&mut flow, "go");
     let send = flow.submit(start + GUARD).unwrap();
-    flow.landed(send.id, Sent::Unknown, &open, start + GUARD);
+    flow.landed(send.id, Sent::Unknown, start + GUARD);
     flow.sync(&world(&[]), start + ms(1000));
     flow.sync(&open, start + ms(2000));
     assert_eq!(flow.status(), Some(Status::Unsure));
@@ -156,13 +156,13 @@ fn other_choices_under_an_answered_question_are_no_new_question() {
     let start = Instant::now();
     let mut open = world(&[asked(0, "a", 1)]);
     let mut flow = Flow::default();
-    flow.open(&open, |_| true, start);
+    flow.open(&open, &place(0), start);
     let now = start + GUARD;
     open.open[0].question.choices.truncate(1);
     flow.sync(&open, now);
     assert_eq!(flow.choose(1, now), None, "a key for the choices before");
     let send = flow.choose(1, now + GUARD).unwrap();
-    flow.landed(send.id, Sent::Unknown, &open, now + GUARD);
+    flow.landed(send.id, Sent::Unknown, now + GUARD);
     open.open[0].question.choices.clear();
     flow.sync(&open, now + GUARD);
     assert_eq!(flow.status(), Some(Status::Unsure));
@@ -172,12 +172,12 @@ fn other_choices_under_an_answered_question_are_no_new_question() {
 fn a_choice_that_came_too_late_is_said_although_the_card_moves_on() {
     let start = Instant::now();
     let mut flow = Flow::default();
-    flow.open(&world(&[asked(0, "a", 1)]), |_| true, start);
+    flow.open(&world(&[asked(0, "a", 1)]), &place(0), start);
     let now = start + GUARD;
     let send = flow.choose(1, now).unwrap();
     let next = world(&[asked(0, "b", 2)]);
     let late = Sent::No(Refused::Closed);
-    let said = flow.landed(send.id, late.clone(), &next, now);
+    let said = flow.landed(send.id, late.clone(), now);
     assert_eq!(said, Some((send, late)));
     flow.sync(&next, now);
     assert_eq!(flow.card().unwrap().asked.question.text, "b");
@@ -189,7 +189,7 @@ fn a_question_already_read_takes_an_answer_while_its_host_reads_the_rest() {
     let mut open = world(&[asked(0, "a", 1)]);
     open.reading.push(HostId(0));
     let mut flow = Flow::default();
-    flow.open(&open, |_| true, start);
+    flow.open(&open, &place(0), start);
     flow.sync(&open, start);
     assert_eq!(flow.status(), None);
     assert!(flow.choose(1, start + GUARD).is_some());
@@ -202,7 +202,7 @@ fn a_typed_reply_outlives_its_question_and_an_empty_one_does_not() {
     let gone = world(&[]);
     for text in ["", "half a tho"] {
         let mut flow = Flow::default();
-        flow.open(&open, |_| true, start);
+        flow.open(&open, &place(0), start);
         typed(&mut flow, text);
         assert_eq!(flow.sync(&gone, start), Some(SETTLE));
         assert!(flow.card().is_some(), "a program that reports again");
@@ -232,10 +232,8 @@ enum Event {
     /// All of the host is.
     Heard(usize),
     Wait(u64),
-    Open(Option<usize>),
     /// Answer Stack comes to this pane.
-    Alone(usize),
-    Step(bool),
+    Open(usize),
     Close,
     Type(usize),
     Choose(usize),
@@ -263,8 +261,7 @@ impl Rng {
             6 => Online(self.below(HOSTS)),
             7 => Heard(self.below(HOSTS)),
             8..12 => Wait([50, 200, 300, 11_000][self.below(4)]),
-            12..15 => Open([None, Some(self.below(PANES))][self.below(2)]),
-            15 => Step(self.below(2) == 0),
+            12..16 => Open(self.below(PANES)),
             16 => Close,
             17..19 => Type(self.below(9)),
             19..21 => Choose(1 + self.below(3)),
@@ -272,7 +269,7 @@ impl Rng {
             23..25 => Read(self.below(PANES)),
             25..27 => Work(self.below(PANES)),
             27..29 => Dialog(self.below(PANES)),
-            29..32 => Alone(self.below(PANES)),
+            29..32 => Open(self.below(PANES)),
             _ => Land(self.below(2), self.below(4)),
         }
     }
@@ -336,7 +333,7 @@ fn run(seed: u64) {
     let mut flow = Flow::default();
     let mut shown: Option<(Asked, Instant)> = None;
     // The pane that Answer Stack shows.
-    let mut alone = None;
+    let mut front = None;
     let mut trace = Vec::new();
     for _ in 0..80 {
         let event = rng.event();
@@ -382,24 +379,9 @@ fn run(seed: u64) {
             Event::Wait(time) => real.now += ms(time),
             Event::Open(pane) => {
                 (opens, moves) = (true, true);
-                alone = None;
-                let at = |p: &Place| {
-                    pane.is_none_or(|pane| {
-                        p.host == HostId((pane % HOSTS) as u64) && p.window == format!("w{pane}")
-                    })
-                };
-                flow.open(&world, at, now);
-            }
-            Event::Alone(pane) => {
-                (opens, moves) = (true, true);
                 flow.close();
-                flow.open_alone(&world, &place(pane), now);
-                alone = Some(place(pane));
-            }
-            Event::Step(forward) => {
-                moves = true;
-                alone = None;
-                flow.step(&world, forward, now);
+                flow.open(&world, &place(pane), now);
+                front = Some(place(pane));
             }
             Event::Close => {
                 moves = true;
@@ -436,7 +418,7 @@ fn run(seed: u64) {
                 // The card keeps the note of a failure only while it keeps the question.
                 let closed = outcome == Sent::No(Refused::Closed);
                 let noted = !closed && flow.card().is_some_and(|c| c.asked.is(&send.asked));
-                let heard = flow.landed(send.id, outcome, &world, now).is_some();
+                let heard = flow.landed(send.id, outcome, now).is_some();
                 assert_eq!(heard, !noted && !drops, "a silent failure, {}", told());
             }
             Event::Land(..) => {}
@@ -490,7 +472,7 @@ fn run(seed: u64) {
             let queued = real.queued.iter().any(|a| a.is(&card.asked));
             assert!(!queued, "asked again before it was taken, {}", told());
         }
-        if let (Some(pane), Some(card)) = (&alone, card) {
+        if let (Some(pane), Some(card)) = (&front, card) {
             assert!(card.asked.place.same_pane(pane), "ran on, {}", told());
         }
         // Its host is gone, or came back and has not read this pane yet.

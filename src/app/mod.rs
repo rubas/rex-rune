@@ -307,7 +307,6 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .children(s.rearrange.drop_cue(scale))
         .children(under)
         .children(overlay::view(s, viewport, cx.env().scale * scale))
-        .children(question_card::view(s, viewport, cx))
         .children(page::view(s, viewport))
         .children(toasts)
         .child(open.unwrap_or_else(popups::overlay))

@@ -494,8 +494,6 @@ fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
         });
     if transfer {
         e = e.fill(rgb(accent()).alpha(0.10)).motion(STILL);
-    } else if let Some(fill) = super::question_card::session_fill(s, index, id) {
-        e = e.fill(fill);
     } else if !targeted {
         e = if selected && !s.settings.vertical_tabs {
             e.child(current_fill("sidebar-current"))
@@ -681,8 +679,6 @@ fn window_row(
     let targeted = s.tab_targeted(index, id);
     row = if targeted {
         row
-    } else if let Some(fill) = super::question_card::row_fill(s, index, id) {
-        row.fill(fill)
     } else if active {
         row.child(current_fill("sidebar-current"))
     } else {

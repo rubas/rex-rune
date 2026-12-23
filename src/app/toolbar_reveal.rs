@@ -61,7 +61,6 @@ pub fn placement(s: &Workspace) -> Placement {
         {
             Placement::Floating
         }
-        ToolbarBehavior::OnHover if super::question_card::holds_toolbar(s) => Placement::Floating,
         ToolbarBehavior::Hidden if reveal.pinned => Placement::Floating,
         ToolbarBehavior::OnHover | ToolbarBehavior::Hidden => Placement::None,
     }

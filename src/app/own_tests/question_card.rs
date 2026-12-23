@@ -1,5 +1,5 @@
-//! The question card in the window: which keys it takes, what leaves for the asking pane, and
-//! where it stands. The order of events is `question_card/flow_tests.rs`.
+//! One question in the window: what opens it, which keys it takes and what leaves for the asking
+//! pane. The order of events is `question_card/flow_tests.rs`.
 use super::activity_list_tests::fixture;
 use super::pane_verb_tests::rect;
 use super::*;
@@ -10,7 +10,7 @@ use rex_rune::connection::{
     questions::{Answer, Request, Sent},
 };
 
-const CARD: &str = "question-card:build";
+const BAR: &str = "question-bar:build";
 
 pub(super) fn record(state: ProgramState) -> StatusRecord {
     StatusRecord {
@@ -94,7 +94,7 @@ fn open(rt: &mut Runtime<Workspace>) {
         }
     });
     settle(rt);
-    // The card takes no answer in its first moment, so a key already on its way answers nothing.
+    // It takes no answer in its first moment, so a key already on its way answers nothing.
     std::thread::sleep(Duration::from_millis(400));
 }
 
@@ -119,11 +119,13 @@ pub(super) fn write(rt: &mut Runtime<Workspace>, text: &str) {
 #[test]
 fn a_question_only_marks_its_row_until_he_opens_it_and_one_key_answers_the_pane_that_asked() {
     let (mut rt, hosts) = asking((1280., 800.));
-    assert!(!has(&rt, CARD), "a question never opens the card");
+    assert!(
+        rt.state.overlay.is_none(),
+        "a question never opens by itself"
+    );
     assert!(!rt.state.question_card.is_open());
     open(&mut rt);
-    assert!(has(&rt, CARD));
-    assert!(rt.state.overlay.is_none(), "no Answer Stack over it");
+    assert!(has(&rt, BAR));
     press(&mut rt, Key::Text("2".into()));
     assert!(answers(&hosts[0]).is_empty(), "the other host");
     let sent = answers(&hosts[1]);
@@ -132,11 +134,12 @@ fn a_question_only_marks_its_row_until_he_opens_it_and_one_key_answers_the_pane_
         (&*sent[0].session, &*sent[0].block, &*sent[0].text),
         ("other", "build", "2. Right")
     );
+    settle(&mut rt);
+    assert!(!has(&rt, BAR), "the last answer closes it");
     press(&mut rt, Key::Text("1".into()));
     assert!(answers(&hosts[1]).is_empty(), "an answer goes out once");
     sent[0].reply.send(Sent::Yes).unwrap();
     settle(&mut rt);
-    assert!(!has(&rt, CARD), "the last answer closes the card");
     assert!(rt.state.last_terminal_input.is_some(), "it was typing");
 }
 
@@ -161,16 +164,37 @@ fn a_reply_of_several_lines_goes_out_whole_and_digits_in_it_pick_nothing() {
 }
 
 #[test]
-fn the_card_stays_where_it_was_with_its_text_while_its_host_is_offline() {
+fn a_page_scrolls_with_its_keys_and_every_other_key_is_the_replys() {
+    let (mut rt, _hosts) = asking((1280., 800.));
+    open(&mut rt);
+    let moves = |rt: &Runtime<Workspace>, key: Key, ctrl: bool| {
+        let mods = Mods {
+            ctrl,
+            ..Mods::default()
+        };
+        rt.state.moves_page(&KeyEvent { key, mods })
+    };
+    let space = || Key::Text(" ".into());
+    for key in [space(), Key::Down, Key::Right, Key::PageDown] {
+        assert!(moves(&rt, key, false));
+    }
+    for letter in ["c", "2", "ü"] {
+        assert!(!moves(&rt, Key::Text(letter.into()), false), "{letter}");
+    }
+    write(&mut rt, "go");
+    for key in [space(), Key::Down, Key::Right, Key::Enter] {
+        assert!(!moves(&rt, key, false), "the reply has text");
+    }
+    assert!(moves(&rt, Key::PageDown, false));
+}
+
+#[test]
+fn a_question_stays_with_its_text_while_its_host_is_offline() {
     let (mut rt, hosts) = asking((1280., 800.));
     open(&mut rt);
     write(&mut rt, "wait");
-    let [x, y, ..] = rect(&rt, CARD);
-    assert!(y > 8., "beside its row, not in the corner: {y}");
     wake(&mut rt, |s| s.hosts[1].model.connected = false);
-    let [now_x, now_y, ..] = rect(&rt, CARD);
-    assert_eq!([now_x, now_y], [x, y]);
-    assert!(has(&rt, "question-status"));
+    assert!(has(&rt, BAR) && has(&rt, "question-status"));
     press(&mut rt, Key::Enter);
     assert!(
         answers(&hosts[1]).is_empty(),
@@ -185,7 +209,8 @@ fn the_card_stays_where_it_was_with_its_text_while_its_host_is_offline() {
 #[test]
 fn in_a_low_window_the_down_key_shows_the_last_choice_and_its_number_picks_it() {
     let (mut rt, hosts) = asking((640., 480.));
-    let long = "A choice with so many words that it needs several lines of the card, and then more";
+    let long =
+        "A choice with so many words that it needs several lines of the window, and then more";
     wake(&mut rt, |s| {
         asks(s, 1, "build", &"Why? ".repeat(60), &[long; 4])
     });
@@ -194,16 +219,27 @@ fn in_a_low_window_the_down_key_shows_the_last_choice_and_its_number_picks_it() 
         let (area, last) = (rect(rt, "question-asked"), rect(rt, "question-choice:4"));
         last[1] + last[3] <= area[1] + area[3] + 1.
     };
-    assert!(!whole(&rt), "the test needs a card that scrolls");
+    assert!(!whole(&rt), "the test needs a question that scrolls");
     for _ in 0..4 {
         press(&mut rt, Key::Down);
     }
     settle(&mut rt);
     assert!(whole(&rt));
-    let [_, y, _, h] = rect(&rt, CARD);
+    let [_, y, _, h] = rect(&rt, BAR);
     assert!(y >= 8. && y + h <= 472., "inside the window");
     press(&mut rt, Key::Text("4".into()));
     assert_eq!(answers(&hosts[1])[0].text, format!("4. {long}"));
+}
+
+#[test]
+fn in_a_low_window_a_long_reply_leaves_room_for_what_is_asked() {
+    let (mut rt, _hosts) = asking((640., 480.));
+    open(&mut rt);
+    rt.ime(rune::Ime::Commit("One more line.\n".repeat(20)));
+    settle(&mut rt);
+    let [_, y, _, h] = rect(&rt, "question-reply");
+    assert!(h > 60. && y + h <= 472., "{y} {h}");
+    assert!(rect(&rt, "question-asked")[3] > 80.);
 }
 
 /// A second pane beside "build" in its tab, which has the keyboard there.
@@ -217,28 +253,28 @@ pub(super) fn split(ws: &mut Workspace) {
 }
 
 #[test]
-fn two_panes_of_one_tab_ask_one_after_the_other_and_each_gets_its_own_answer() {
-    let (mut rt, hosts) = asking((1280., 800.));
-    wake(&mut rt, |s| {
-        split(s);
-        asks(s, 1, "beside", "How far?", &["Near"]);
-    });
-    open(&mut rt);
-    let shown = |rt: &Runtime<Workspace>| {
-        ["build", "beside"].map(|block| has(rt, &format!("question-card:{block}")))
-    };
-    let first = shown(&rt);
-    press(&mut rt, Key::Tab);
-    settle(&mut rt);
-    assert_eq!(shown(&rt), first.map(|shown| !shown));
-    std::thread::sleep(Duration::from_millis(400));
-    press(&mut rt, Key::Text("1".into()));
-    let block = if first[0] { "beside" } else { "build" };
-    assert_eq!(answers(&hosts[1])[0].block, block);
+fn the_pane_of_the_row_he_presses_comes_first_and_each_gets_its_own_answer() {
+    for (pressed, other) in [("build", "beside"), ("beside", "build")] {
+        let (mut rt, hosts) = asking((1280., 800.));
+        wake(&mut rt, |s| {
+            split(s);
+            asks(s, 1, "beside", "How far?", &["Near"]);
+        });
+        let host = rt.state.hosts[1].id;
+        rt.update(|s, tx| assert!(s.open_question_in(host, pressed, tx)));
+        settle(&mut rt);
+        assert!(has(&rt, &format!("question-bar:{pressed}")));
+        press(&mut rt, Key::Tab);
+        settle(&mut rt);
+        assert!(has(&rt, &format!("question-bar:{other}")));
+        std::thread::sleep(Duration::from_millis(400));
+        press(&mut rt, Key::Text("1".into()));
+        assert_eq!(answers(&hosts[1])[0].block, other);
+    }
 }
 
 #[test]
-fn the_terminal_of_a_question_opens_on_the_pane_that_asked() {
+fn the_tab_of_a_question_opens_on_the_pane_that_asked() {
     let (mut rt, hosts) = asking((1280., 800.));
     wake(&mut rt, split);
     open(&mut rt);
@@ -247,11 +283,12 @@ fn the_terminal_of_a_question_opens_on_the_pane_that_asked() {
         key: Key::Enter,
         mods: Mods {
             ctrl: true,
+            shift: true,
             ..Mods::default()
         },
     });
     settle(&mut rt);
-    assert!(!has(&rt, CARD));
+    assert!(!has(&rt, BAR));
     assert!(
         rt.state.pending_find.is_some(),
         "typing waits until the asking pane has the keyboard"
@@ -263,16 +300,15 @@ fn a_pane_shows_no_question_before_its_other_reports_are_read() {
     let (mut rt, _hosts) = asking((1280., 800.));
     wake(&mut rt, |s| s.hosts[1].model.activity_reading = true);
     open(&mut rt);
-    assert!(!has(&rt, CARD));
+    assert!(!has(&rt, BAR));
     wake(&mut rt, |s| {
         s.hosts[1].model.status_read.insert("build".into());
     });
     open(&mut rt);
-    assert!(has(&rt, CARD), "although the host still reads other panes");
+    assert!(has(&rt, BAR), "although the host still reads other panes");
 }
 
-/// With the tabs in the toolbar the sidebar lists sessions, and one says that a tab waits.
-/// Its answer waits in the program's own queue, which the card must not take for a loss.
+/// Its answer waits in the program's own queue, which must not count as lost.
 #[test]
 fn a_program_that_works_beside_its_question_is_known_to_work() {
     let (mut rt, _hosts) = asking((1280., 800.));
@@ -283,20 +319,17 @@ fn a_program_that_works_beside_its_question_is_known_to_work() {
     });
     assert!(rt.state.works(1, "build"));
     open(&mut rt);
-    assert!(has(&rt, CARD), "it still asks");
+    assert!(has(&rt, BAR), "it still asks");
 }
 
+/// With the tabs in the toolbar the sidebar lists sessions, and one says that a tab waits.
 #[test]
-fn a_press_on_a_session_that_waits_opens_its_question_beside_it() {
+fn a_press_on_a_session_that_waits_opens_its_question() {
     let (mut rt, hosts) = asking((1280., 800.));
     wake(&mut rt, |s| s.settings.vertical_tabs = false);
     click(&mut rt, "session:1:other");
     settle(&mut rt);
-    assert!(has(&rt, CARD));
-    let middle = |r: [f32; 4]| r[1] + r[3] / 2.;
-    let (tip, row) = (rect(&rt, "question-tip"), rect(&rt, "session:1:other"));
-    assert!((middle(tip) - middle(row)).abs() <= 0.5, "{tip:?} {row:?}");
-    assert!(has(&rt, "question-from"), "the row names no tab");
+    assert!(has(&rt, BAR));
     std::thread::sleep(Duration::from_millis(400));
     press(&mut rt, Key::Text("1".into()));
     assert_eq!(answers(&hosts[1])[0].text, "1. Left");
@@ -304,24 +337,20 @@ fn a_press_on_a_session_that_waits_opens_its_question_beside_it() {
 
 /// The sidebar's Activity lists panes: two of one tab may ask.
 #[test]
-fn in_activity_the_row_of_the_pane_that_asks_opens_the_card_beside_itself() {
+fn in_activity_the_row_of_the_pane_that_asks_opens_its_question() {
     let (mut rt, hosts) = asking((1280., 800.));
     wake(&mut rt, |s| s.settings.interface.sidebar_activity = true);
     let (id, epoch) = (rt.state.hosts[1].id, rt.state.hosts[1].model.activity_epoch);
     let row = crate::app::activity_sidebar::pane_key(id, epoch, "build");
     click(&mut rt, &row);
     settle(&mut rt);
-    assert!(has(&rt, CARD), "a press on the row opens its question");
-    let middle = |r: [f32; 4]| r[1] + r[3] / 2.;
-    let (tip, beside) = (rect(&rt, "question-tip"), rect(&rt, &row));
-    assert!(
-        (middle(tip) - middle(beside)).abs() <= 0.5,
-        "{tip:?} {beside:?}"
-    );
+    assert!(has(&rt, BAR), "a press on the row opens its question");
     std::thread::sleep(Duration::from_millis(400));
     press(&mut rt, Key::Text("1".into()));
-    assert_eq!(answers(&hosts[1])[0].text, "1. Left");
+    let sent = answers(&hosts[1]);
+    assert_eq!(sent[0].text, "1. Left");
+    sent[0].reply.send(Sent::Yes).unwrap();
     click(&mut rt, &row);
     settle(&mut rt);
-    assert!(!has(&rt, CARD), "a second press goes to the pane");
+    assert!(!has(&rt, BAR), "once answered, a press goes to the pane");
 }

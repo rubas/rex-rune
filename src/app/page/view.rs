@@ -7,6 +7,7 @@ use crate::app::{
     theme::*,
     workspace::Workspace,
 };
+use rex_rune::keymap::command_key;
 use rune::{Cursor, El, ImageFilter, Phase, PointerEvent, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{TextArea, TextAreaMetrics};
 
@@ -199,6 +200,10 @@ fn comment(s: &Workspace, picked: &Picked, place: [f32; 2]) -> [El; 2] {
     [ring, note]
 }
 
+fn comment_caps() -> &'static str {
+    if command_key() { "⌘ K" } else { "Ctrl K" }
+}
+
 /// Comments on what the next click in the page meets, and says how many wait for the answer.
 pub(in crate::app) fn comments(s: &Workspace) -> Option<El> {
     if !s.page_asks() {
@@ -214,9 +219,15 @@ pub(in crate::app) fn comments(s: &Workspace) -> Option<El> {
         .font_features([look::TABULAR])
         .color(rgb(look::tone(0.94)));
     let picks = s.picks_in_page();
-    let button = look::icon_action("page-comments", &look::COMMENT, &label, "C", |s, _| {
-        s.pick_in_page();
-    })
+    let button = look::icon_action(
+        "page-comments",
+        &look::COMMENT,
+        &label,
+        comment_caps(),
+        |s, _| {
+            s.pick_in_page();
+        },
+    )
     .checked(picks)
     .children((waiting > 0).then_some(count));
     Some(match picks {

@@ -412,7 +412,7 @@ fn answer_stack_opens_without_mutating_selected_slots_or_claiming() {
     );
 
     let frame = rect(&rt, "answer-stack");
-    assert_eq!((frame[2], frame[3]), (1360., 960.));
+    assert_eq!((frame[2], frame[3]), (1424., 1024.));
 }
 
 /// A tab he never opened has no size here yet, and is drawn whole in the first frame all the same.

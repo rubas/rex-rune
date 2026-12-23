@@ -10,7 +10,7 @@ pub const GUARD: Duration = Duration::from_millis(300);
 /// How long a question may be gone before the card believes it: a program that reports again
 /// clears its record first.
 pub const SETTLE: Duration = Duration::from_millis(250);
-/// How long an answered question stays out of the queue while its program neither works nor
+/// How long an answered question counts as answered while its program neither works nor
 /// takes it. After that only its terminal can tell why.
 pub const ANSWERED: Duration = Duration::from_secs(10);
 const DRAFTS: usize = 32;
@@ -108,8 +108,6 @@ pub struct Card {
 #[derive(Debug, Default)]
 pub struct Flow {
     card: Option<Card>,
-    /// Answer Stack shows one question and goes on by itself, also to panes that ask none.
-    alone: bool,
     /// Sent, and not heard of yet.
     flights: Vec<Send>,
     answered: Vec<(Asked, Instant)>,
@@ -189,50 +187,15 @@ impl Flow {
         world.panes.iter().filter_map(waits).collect()
     }
 
-    /// The questions still to answer, in order. One whose answer may have arrived comes last.
-    fn queue(&self, world: &World) -> Vec<Asked> {
-        let mut queue: Vec<_> = world
-            .open
-            .iter()
-            .filter(|asked| !self.is_out(asked))
-            .cloned()
-            .collect();
-        queue.sort_by_key(|asked| self.is_unsure(asked));
-        queue
-    }
-
-    /// Opens the card on the first question `at` one of these places. False when there is none.
-    pub fn open(&mut self, world: &World, at: impl Fn(&Place) -> bool, now: Instant) -> bool {
-        self.alone = false;
+    /// Shows what this pane asks. False when it asks nothing.
+    pub fn open(&mut self, world: &World, pane: &Place, now: Instant) -> bool {
         self.settle(world, now);
-        let found = self.queue(world).into_iter().find(|a| at(&a.place));
-        let Some(asked) = found else {
+        let mut open = world.open.iter().filter(|asked| !self.is_out(asked));
+        let Some(asked) = open.find(|asked| asked.place.same_pane(pane)).cloned() else {
             return false;
         };
         self.show(asked, now);
         true
-    }
-
-    /// Shows what this pane asks, and nothing after it.
-    pub fn open_alone(&mut self, world: &World, pane: &Place, now: Instant) -> bool {
-        let shown = self.open(world, |place| place.same_pane(pane), now);
-        self.alone = true;
-        shown
-    }
-
-    /// The next question after this one, or the one before it.
-    pub fn step(&mut self, world: &World, forward: bool, now: Instant) {
-        let Some(card) = &self.card else { return };
-        let queue = self.queue(world);
-        let at = queue.iter().position(|a| a.is(&card.asked));
-        let next = match (at, forward) {
-            (Some(at), true) => (at + 1) % queue.len(),
-            (Some(at), false) => (at + queue.len() - 1) % queue.len(),
-            (None, _) => 0,
-        };
-        if let Some(asked) = queue.into_iter().nth(next).filter(|_| at != Some(next)) {
-            self.show(asked, now);
-        }
     }
 
     /// Closes the card and keeps what was typed.
@@ -279,16 +242,6 @@ impl Flow {
             offline: false,
             note: None,
         });
-    }
-
-    fn advance(&mut self, world: &World, now: Instant) {
-        let next = (!self.alone).then(|| self.queue(world).into_iter().next());
-        match next.flatten() {
-            Some(asked) => self.show(asked, now),
-            None => {
-                self.close();
-            }
-        }
     }
 
     /// An answer is remembered until its pane asks something else: a question that was hidden
@@ -338,18 +291,11 @@ impl Flow {
             return Some(SETTLE - gone);
         }
         if card.reply.text.trim().is_empty() {
-            self.advance(world, now);
+            self.close();
         } else {
             card.note = Some(Status::Closed);
         }
         None
-    }
-
-    /// Whether the card's question still waits in its pane, so that its row is where it belongs.
-    pub fn waiting(&self) -> bool {
-        self.card
-            .as_ref()
-            .is_some_and(|c| c.missing.is_none() && !c.offline && !self.in_flight(&c.asked))
     }
 
     /// Whether an answer to the card's question would go out now.
@@ -401,13 +347,7 @@ impl Flow {
     }
 
     /// How sending ended. Returns what the person must hear when the card no longer shows it.
-    pub fn landed(
-        &mut self,
-        id: u64,
-        sent: Sent,
-        world: &World,
-        now: Instant,
-    ) -> Option<(Send, Sent)> {
+    pub fn landed(&mut self, id: u64, sent: Sent, now: Instant) -> Option<(Send, Sent)> {
         let at = self.flights.iter().position(|f| f.id == id)?;
         let send = self.flights.remove(at);
         let shown = self.card.as_ref().is_some_and(|c| c.asked.is(&send.asked));
@@ -416,10 +356,7 @@ impl Flow {
                 self.answered.push((send.asked.clone(), now));
                 self.forget(&send.asked);
                 if shown {
-                    if let Some(card) = &mut self.card {
-                        card.reply = field("");
-                    }
-                    self.advance(world, now);
+                    self.card = None;
                 }
                 return None;
             }

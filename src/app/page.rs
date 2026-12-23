@@ -115,6 +115,12 @@ impl Open {
         self.typing || self.unsure.is_some_and(|at| at.elapsed() < SAYS)
     }
 
+    /// What he types is no longer for a field of the page.
+    fn blur(&mut self) {
+        self.page.blur();
+        (self.typing, self.unsure) = (false, None);
+    }
+
     /// Begins a comment on what is there, or else under the pointer.
     fn pick(&mut self, at: Option<[f32; 2]>) {
         (self.picks, self.unsure) = (false, Some(Instant::now()));
@@ -180,6 +186,24 @@ impl Pages {
         self.open.as_ref().is_some_and(|open| !open.aside)
     }
 
+    /// Whether what he types now is for a field of the page or for a comment, also while a click
+    /// or a key may still give one the keyboard.
+    pub(super) fn takes_typing(&self, tx: &mut Tx) -> bool {
+        let open = self.open.as_ref().filter(|open| !open.aside);
+        let unsure = open.is_some_and(|open| !open.typing && open.has_keys());
+        if unsure {
+            tx.wake_after(SAYS);
+        }
+        unsure || self.has_keyboard()
+    }
+
+    /// The reply has the keyboard now, not a field of the page.
+    pub(super) fn blur(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.blur();
+        }
+    }
+
     /// Whether what he types goes into the page or a comment on it.
     pub(super) fn has_keyboard(&self) -> bool {
         let open = self.open.as_ref().filter(|open| !open.aside);
@@ -188,7 +212,7 @@ impl Pages {
 }
 
 impl Workspace {
-    /// The page that the card's question names.
+    /// The page that the question names.
     fn page_asked(&self) -> Option<Of> {
         Of::new(self.question_card.asked()?)
     }
@@ -200,7 +224,7 @@ impl Workspace {
         open.is_some_and(|open| self.page_asked().as_ref() == Some(&open.of))
     }
 
-    /// What Ctrl+R does, on the card and in Answer Stack.
+    /// What Ctrl+R does in Answer Stack without pictures.
     pub(super) fn page_action(&self) -> Option<&'static str> {
         if self.page.is_shown() {
             return Some("Show terminal");
@@ -210,14 +234,12 @@ impl Workspace {
         }
         Some(if self.page_failed().is_some() {
             "Try the page again"
-        } else if self.is_answer_stack_open() {
-            "Show page"
         } else {
-            "Open page"
+            "Show page"
         })
     }
 
-    /// Why the page of the card's question can't be shown.
+    /// Why the page of the question can't be shown.
     pub(super) fn page_failed(&self) -> Option<&str> {
         let asked = self.page_asked()?;
         let failed = self.page.failed.as_ref();
@@ -241,8 +263,27 @@ impl Workspace {
             return false;
         }
         self.type_in_answer_stack(false);
-        self.leave_bar(tx);
         true
+    }
+
+    /// The pictures of the question show first, and its page loads behind them.
+    pub(super) fn page_after_pictures(&mut self) {
+        if self.page_asks() {
+            self.put_page_aside();
+        }
+    }
+
+    /// None of the pictures could be read.
+    pub(super) fn page_without_pictures(&mut self) {
+        let asked = self.page_asked();
+        let open = self
+            .page
+            .open
+            .as_mut()
+            .filter(|open| Some(&open.of) == asked.as_ref());
+        if let Some(open) = open {
+            open.put_aside(false);
+        }
     }
 
     /// The terminal takes the place of the page. One that opened from its path there ends.
@@ -260,8 +301,7 @@ impl Workspace {
         self.put_page_aside();
         if let Some(mut open) = self.page.open.take() {
             // The next key there is for the question again.
-            open.page.blur();
-            open.typing = false;
+            open.blur();
             self.page.kept.push(open);
         }
     }
@@ -646,10 +686,27 @@ impl Workspace {
         self.save();
     }
 
-    /// How many comments an answer to the card's question takes along.
+    /// How many comments an answer to the question takes along.
     pub(super) fn comments_waiting(&self) -> usize {
         self.page_asked()
             .map_or(0, |of| self.comments_on(&of).count())
+    }
+
+    /// Whether a key scrolls the page or copies from it although the reply has the keyboard. The
+    /// arrows and the space bar are the reply's once it has text.
+    pub(super) fn moves_page(&self, ev: &KeyEvent) -> bool {
+        let Some(card) = self.question_card.card() else {
+            return false;
+        };
+        let bare = ev.mods == Mods::default();
+        let empty = card.reply.text.is_empty();
+        match &ev.key {
+            Key::PageUp | Key::PageDown => bare,
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End => bare && empty,
+            Key::Text(space) => empty && space == " ",
+            Key::Command('c') => keys::primary(ev.mods) && card.reply.selected().is_empty(),
+            _ => false,
+        }
     }
 
     fn stop_comment(&mut self, tx: &mut Tx) {
@@ -700,7 +757,7 @@ impl Workspace {
     }
 
     /// Saves what is written as it is written, and forgets the comments of a question that is
-    /// gone, whether or not the card is open.
+    /// gone, whether or not it shows.
     pub(super) fn keep_comments(&mut self, now: Instant, tx: &mut Tx) {
         self.store_comment(now);
         if let Some(since) = self.page.unsaved {
@@ -806,16 +863,16 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let typing = open.has_keys();
-    let asked = s.question_card.asked();
-    if let Some(asked) = asked.filter(|_| !typing) {
-        let choices = asked.question.choices.len();
-        let answers = match &ev.key {
-            Key::Text(digit) => digit.parse().is_ok_and(|n| (1..=choices).contains(&n)),
-            key => matches!(key, Key::Escape | Key::Tab),
-        };
-        if answers || tx.focus_within(FIELD) {
-            return false;
+    if ev.key == Key::Command('k') && primary && !ev.mods.shift && s.page_asks() {
+        input::consume_key(s, ev, tx);
+        if let Some(open) = &mut s.page.open {
+            open.pick(None);
         }
+        return true;
+    }
+    // Everything else is the question's, whose reply has the keyboard.
+    if s.question_card.is_open() && !typing && !s.moves_page(ev) {
+        return false;
     }
     let chord = match ev.key {
         Key::Command(_) => !edits,
@@ -844,7 +901,6 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.answer_stack_takes_keys(tx) {
         return true;
     }
-    let comments = !typing && s.page_asks();
     let Some(open) = &mut s.page.open else {
         return true;
     };
@@ -865,7 +921,6 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
             });
         }
-        Key::Text(text) if comments && matches!(text.as_str(), "c" | "C") => open.pick(None),
         _ => page.key(ev, repeat),
     }
     true
