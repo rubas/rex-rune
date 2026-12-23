@@ -208,9 +208,10 @@ impl Workspace {
         empty && self.can_record(about)
     }
 
+    /// Not while the terminal of Answer Stack has the keyboard.
     pub(super) fn reply_offers_voice(&self) -> bool {
-        self.about_reply()
-            .is_some_and(|about| self.offers_voice(&about))
+        let about = self.about_reply();
+        !self.types_in_answer_stack() && about.is_some_and(|about| self.offers_voice(&about))
     }
 
     pub(super) fn comment_offers_voice(&self) -> bool {
