@@ -140,7 +140,7 @@ fn an_answer_waits_for_the_words_and_stays_when_there_are_none() {
     assert!(answers(&host).is_empty(), "its words are not there yet");
     assert!(sent(&mut rt, &host)[0].text.starts_with("too tight\n"));
 
-    let (mut rt, host) = asked("exit 1");
+    let (mut rt, host) = asked("cat > /dev/null; exit 1");
     speak(&mut rt);
     press(&mut rt, Key::Enter);
     assert!(sent(&mut rt, &host).is_empty());
@@ -150,7 +150,7 @@ fn an_answer_waits_for_the_words_and_stays_when_there_are_none() {
 
 #[test]
 fn an_agent_that_listens_gets_the_recordings_before_the_answer() {
-    let (mut rt, host) = asked("exit 1");
+    let (mut rt, host) = asked("cat > /dev/null; exit 1");
     rt.update(|s, _| {
         let model = &mut s.hosts[1].model;
         model.protocol.api_revision = Some(37);
