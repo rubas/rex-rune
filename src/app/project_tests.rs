@@ -8,6 +8,9 @@ use rex_rune::connection::{
 use rexrs::api::client::{InspectResponseAction, KeymapResponse};
 use serde_json::json;
 
+#[path = "own_tests/project_voice.rs"]
+mod voice_tests;
+
 fn projects() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     let (mut ws, rx) = drawn_terminals();
     ws.settings.project_host = Some("build-server".into());

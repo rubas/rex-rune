@@ -167,7 +167,7 @@ impl Action {
             }
             QuickPreviewToggle => s.toggle_quick_preview(tx),
             Projects => s.open_projects(),
-            VoiceNote => s.toggle_voice_note(),
+            VoiceNote => s.toggle_voice_note(tx),
             GotoTerminal => {
                 if let Some(number) = index(args) {
                     s.goto_terminal(number, tx);

@@ -4,6 +4,7 @@ use super::{
     matching,
     navigation::{self, Visit},
     panel::PanelKind,
+    spoken::About,
     workspace::{HostId, HostState, Workspace},
 };
 use rex_rune::connection::{
@@ -22,9 +23,12 @@ use std::{
 
 mod choices;
 mod view;
+mod voice;
 pub use view::{dialog, server_buttons};
 
 pub const ACTION: &str = "client.project.open";
+/// The field with the task.
+pub(super) const TASK: &str = "project-task";
 
 type CatalogReply = flume::Receiver<Reply<Catalog>>;
 
@@ -65,10 +69,28 @@ const FETCH_AGAIN: Duration = Duration::from_secs(90);
 
 pub struct Pending {
     draft: Draft,
+    options: Options,
+    /// The recordings that go along.
+    spoken: Vec<u64>,
     host: HostId,
     epoch: u64,
     started: SystemTime,
-    reply: flume::Receiver<Reply<Opened>>,
+    step: Step,
+}
+
+/// What a start says beside its project, agent and task.
+struct Options {
+    origin: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    /// What the agent does with its voice notes.
+    told: String,
+}
+
+enum Step {
+    /// Its voice notes go first, as the task names their files.
+    Speaking(flume::Receiver<Reply<Vec<String>>>),
+    Starting(flume::Receiver<Reply<Opened>>),
 }
 
 pub enum Launch {
@@ -94,6 +116,8 @@ pub struct Browser {
     cursor: usize,
     fetched: Option<(Target, HostId, Instant)>,
     sent: Option<Instant>,
+    /// Starts once his voice note is there, and whether another task follows.
+    waits: Option<bool>,
     opened: Instant,
 }
 
@@ -214,6 +238,9 @@ impl Browser {
             } else {
                 "Choose an available agent.".into()
             });
+        }
+        if !s.task_sounds(&project.target).is_empty() {
+            s.told_of_voice(self, catalog)?;
         }
         Ok(Some(index))
     }
@@ -447,6 +474,7 @@ impl Workspace {
             cursor: 0,
             fetched: None,
             sent: None,
+            waits: None,
             opened: Instant::now(),
         };
         self.open_panel(
@@ -509,7 +537,8 @@ impl Workspace {
         let Some(index) = b.host.and_then(|h| self.host_index(h)) else {
             return;
         };
-        let next = (!task.is_empty()).then(|| Draft {
+        // A recording has no words to save, but finds its project again.
+        let next = (!task.is_empty() || self.speaks_for(&target)).then(|| Draft {
             choice: Choice {
                 target,
                 endpoint: self.settings.hosts[index].endpoint.clone(),
@@ -654,9 +683,13 @@ impl Workspace {
             host,
             epoch,
             draft,
+            spoken,
             started,
             ..
         } = pending;
+        if reply.is_ok() {
+            self.spoken.drop_sent(&spoken);
+        }
         let index = self.host_index(host).filter(|&i| {
             self.hosts[i].model.connected
                 && self.hosts[i].model.connection_epoch == epoch
@@ -704,7 +737,8 @@ impl Workspace {
                     self.panel.as_mut().unwrap().error = Some(message);
                 } else {
                     self.notify(format!("{} · {message}", draft.choice.target.session()));
-                    if self.host_index(host).is_some() && !draft.task.is_empty() {
+                    let kept = !draft.task.is_empty() || !spoken.is_empty();
+                    if self.host_index(host).is_some() && kept {
                         self.update_history(|h| h.replace(None, Some(&draft)));
                     }
                 }
@@ -716,12 +750,13 @@ impl Workspace {
     // time, so it runs while the task is being written.
     fn fetch_ahead(&mut self) {
         let Some(b) = self.browser() else { return };
-        if self.project_launch.is_some() || self.panel.as_ref().unwrap().inputs[1].text.is_empty() {
-            return;
-        }
         let (Some(target @ Target::Project(path)), Some(id)) = (&b.editing, b.host) else {
             return;
         };
+        let begun = !self.task_text().is_empty() || self.speaks_for(target);
+        if self.project_launch.is_some() || !begun {
+            return;
+        }
         let recent = b
             .fetched
             .as_ref()
@@ -753,11 +788,12 @@ impl Workspace {
         // A background reply never navigates or replaces a newer draft.
         let mut i = 0;
         while i < self.background_projects.len() {
-            if let Some(reply) = result(&self.background_projects[i].reply) {
-                let pending = self.background_projects.remove(i);
+            let mut pending = self.background_projects.remove(i);
+            if let Some(reply) = self.advance(&mut pending) {
                 self.finish_start(pending, reply, false, tx);
                 changed = true;
             } else {
+                self.background_projects.insert(i, pending);
                 i += 1;
             }
         }
@@ -782,12 +818,13 @@ impl Workspace {
             return changed;
         };
         match launch {
-            Launch::Starting(pending) => {
-                let Some(reply) = result(&pending.reply) else {
-                    return changed;
-                };
-                let Some(Launch::Starting(pending)) = self.project_launch.take() else {
+            Launch::Starting(_) => {
+                let Some(Launch::Starting(mut pending)) = self.project_launch.take() else {
                     unreachable!()
+                };
+                let Some(reply) = self.advance(&mut pending) else {
+                    self.project_launch = Some(Launch::Starting(pending));
+                    return changed;
                 };
                 self.finish_start(pending, reply, open, tx);
                 true
@@ -840,14 +877,16 @@ impl Workspace {
         // After deliberately switching to a server without this checkout,
         // choosing a replacement project carries the task to that checkout.
         let b = self.browser().unwrap();
-        let retarget = b.this_server_only
-            && b.editing
-                .as_ref()
-                .is_some_and(|old| b.catalog(self).is_some_and(|c| !self.can_start(c, old)))
-            && !self.panel.as_ref().unwrap().inputs[1].text.is_empty();
-        if retarget {
+        let left = b.editing.clone().filter(|old| {
+            b.this_server_only
+                && b.catalog(self).is_some_and(|c| !self.can_start(c, old))
+                && (!self.task_text().is_empty() || self.speaks_for(old))
+        });
+        if let Some(old) = left {
             let b = self.browser_mut().unwrap();
             b.editing = b.selected.clone();
+            let new = b.editing.clone().unwrap();
+            self.spoken.carry(&About::Task(old), &About::Task(new));
         } else {
             self.sync_project();
         }
@@ -886,6 +925,10 @@ impl Workspace {
         let Ok(Some(index)) = b.destination(self, Some(p)) else {
             return;
         };
+        if self.waits_for_recording(another) {
+            return;
+        }
+        let Some(b) = self.browser() else { return };
         let host = self.hosts[index].id;
         let epoch = self.hosts[index].model.connection_epoch;
         let agent = b.agent;
@@ -896,11 +939,11 @@ impl Workspace {
             let choices = b.catalog(self).and_then(|c| c.choices(agent));
             choices.is_some_and(|c| c.model != *id)
         });
-        let origin = b
-            .catalog(self)
-            .and_then(|c| self.clone_origin(c, &p.target))
-            .map(str::to_owned);
-        let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
+        let catalog = b.catalog(self).unwrap();
+        let origin = self.clone_origin(catalog, &p.target).map(str::to_owned);
+        let sounds = self.task_sounds(&p.target);
+        let told = self.told_of_voice(b, catalog).unwrap_or_default();
+        let task = self.task_text().to_owned();
         self.usage_log.note(
             "rex_rune.project",
             [
@@ -908,52 +951,99 @@ impl Workspace {
                 ("model", picked.into()),
                 ("effort", effort.clone().into()),
                 ("letters", task.chars().count().into()),
+                ("voice_notes", sounds.len().into()),
                 ("another", another.into()),
                 ("duration_ms", millis(b.opened)),
             ],
         );
-        let (reply, receive) = flume::bounded(1);
         self.browser_mut().unwrap().selected = Some(p.target.clone());
         if let Some(previous) = self.browser_mut().unwrap().restored.take() {
             self.update_history(|h| h.replace(Some(&previous), None));
         }
-        let pending = Pending {
-            draft: Draft {
-                choice: Choice {
-                    target: p.target.clone(),
-                    endpoint: self.settings.hosts[index].endpoint.clone(),
-                    agent,
-                },
-                task: task.clone(),
+        let draft = Draft {
+            choice: Choice {
+                target: p.target.clone(),
+                endpoint: self.settings.hosts[index].endpoint.clone(),
+                agent,
             },
+            task,
+        };
+        let options = Options {
+            origin,
+            model,
+            effort,
+            told,
+        };
+        let (spoken, sounds): (Vec<_>, Vec<_>) = sounds.into_iter().unzip();
+        let step = if sounds.is_empty() {
+            let request = |reply| options.start(&draft, draft.task.clone(), reply);
+            Step::Starting(self.ask(index, epoch, request))
+        } else {
+            let request = |reply| Request::VoiceNotes { sounds, reply };
+            Step::Speaking(self.ask(index, epoch, request))
+        };
+        let pending = Pending {
+            draft,
+            options,
+            spoken,
             host,
             epoch,
             started: SystemTime::now(),
-            reply: receive,
+            step,
         };
         if another {
             self.background_projects.push(pending);
             self.edit_input(1).replace_text("");
-            tx.focus("project-task", true);
+            tx.focus(TASK, true);
         } else {
             self.project_launch = Some(Launch::Starting(pending));
             self.browser_mut().unwrap().sent = Some(Instant::now());
         }
         self.panel.as_mut().unwrap().error = None;
-        self.send(
-            index,
-            HostCommand::Project {
-                epoch,
-                request: Box::new(Request::Start {
-                    target: p.target.clone(),
-                    origin,
-                    agent,
-                    model,
-                    effort,
-                    task,
-                    reply,
-                }),
+    }
+
+    fn ask<T>(
+        &mut self,
+        index: usize,
+        epoch: u64,
+        request: impl FnOnce(flume::Sender<Reply<T>>) -> Request,
+    ) -> flume::Receiver<Reply<T>> {
+        let (reply, receive) = flume::bounded(1);
+        let request = Box::new(request(reply));
+        self.send(index, HostCommand::Project { epoch, request });
+        receive
+    }
+
+    /// The tab of the new agent, or why there is none. The start follows its voice notes.
+    fn advance(&mut self, pending: &mut Pending) -> Option<Reply<Opened>> {
+        let paths = match &pending.step {
+            Step::Starting(reply) => return result(reply),
+            Step::Speaking(reply) => match result(reply)? {
+                Ok(paths) => paths,
+                Err(error) => return Some(Err(error)),
             },
-        );
+        };
+        let Some(index) = self.host_index(pending.host) else {
+            return Some(Err("The server is gone. No agent started.".into()));
+        };
+        let (draft, options) = (&pending.draft, &pending.options);
+        let task = voice::task(&draft.task, &paths, &options.told);
+        let request = |reply| options.start(draft, task, reply);
+        pending.step = Step::Starting(self.ask(index, pending.epoch, request));
+        None
+    }
+}
+
+impl Options {
+    fn start(&self, draft: &Draft, task: String, reply: flume::Sender<Reply<Opened>>) -> Request {
+        Request::Start {
+            target: draft.choice.target.clone(),
+            origin: self.origin.clone(),
+            agent: draft.choice.agent,
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            task,
+            reply,
+        }
     }
 }

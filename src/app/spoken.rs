@@ -1,7 +1,7 @@
-//! Voice notes in an answer: he records one as his reply or as a comment, and it goes along with
-//! what he typed, as the file itself. Some agents can listen to it. `voice.json` beside the settings
-//! holds what he tells any other to do with it. The recordings stay in memory until their answer has
-//! arrived.
+//! Voice notes in an answer or in the task of a new agent: he records one as his reply, as a
+//! comment or as the task, and it goes along with what he typed, as the file itself. Some agents
+//! can listen to it. `voice.json` beside the settings holds what he tells any other to do with it.
+//! The recordings stay in memory until their answer has arrived or their agent has started.
 use super::{
     input,
     overlay::look,
@@ -11,7 +11,7 @@ use super::{
     voice_note,
     workspace::{HostId, Workspace},
 };
-use rex_rune::{settings::PageComment, upload::File};
+use rex_rune::{connection::projects::Target, settings::PageComment, upload::File};
 use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, row, text};
 use serde::Deserialize;
 use std::{
@@ -23,7 +23,7 @@ use std::{
 /// How many recordings stay at most, as many as drafts of a reply.
 const KEPT: usize = 32;
 const TICK: Duration = Duration::from_millis(250);
-const LISTEN: &str = "The voice notes are the MP3 files named above, in that order. Listen to each with {tool}. Follow them directly without transcribing.";
+pub(super) const LISTEN: &str = "The voice notes are the MP3 files named above, in that order. Listen to each with {tool}. Follow them directly without transcribing.";
 /// Stands in the empty field that he speaks for.
 pub(super) const STOP: &str = "Space to stop, Esc to discard";
 
@@ -36,12 +36,13 @@ struct Config {
     recorder: Option<String>,
 }
 
-/// What a recording is about, in the pane that asked.
+/// What a recording is about.
 #[derive(Clone, PartialEq)]
-pub(super) struct About {
-    pub host: HostId,
-    pub block: String,
-    pub on: On,
+pub(super) enum About {
+    /// The pane that asked.
+    Answer { host: HostId, block: String, on: On },
+    /// A new agent in this project, on whichever server it starts.
+    Task(Target),
 }
 
 #[derive(Clone, PartialEq)]
@@ -50,6 +51,17 @@ pub(super) enum On {
     Question(String),
     /// A part of its page or a spot on a picture: the comment there, without its text.
     Part(PageComment),
+}
+
+impl About {
+    fn part(&self) -> Option<&PageComment> {
+        match self {
+            Self::Answer {
+                on: On::Part(part), ..
+            } => Some(part),
+            _ => None,
+        }
+    }
 }
 
 struct Recording {
@@ -129,16 +141,45 @@ impl Spoken {
 
     /// The parts of pages and pictures that a recording is about.
     pub(super) fn parts(&self) -> impl Iterator<Item = &PageComment> {
-        self.kept.iter().filter_map(|r| match &r.about.on {
-            On::Part(part) => Some(part),
-            On::Question(_) => None,
-        })
+        self.kept.iter().filter_map(|r| r.about.part())
     }
 
     pub(super) fn keep_parts(&mut self, parts: &[PageComment]) {
-        self.kept.retain(|r| match &r.about.on {
-            On::Part(part) => parts.contains(part),
-            On::Question(_) => true,
+        self.kept
+            .retain(|r| r.about.part().is_none_or(|part| parts.contains(part)));
+    }
+
+    /// The recordings about this, each with its number.
+    pub(super) fn sounds(&self, about: &About) -> impl Iterator<Item = (u64, &Arc<[u8]>)> {
+        let kept = self.kept.iter().filter(move |r| r.about == *about);
+        kept.map(|r| (r.id, &r.sound))
+    }
+
+    /// Whether he still speaks about this, or its recording is on its way.
+    pub(super) fn speaks(&self, about: &About) -> bool {
+        matches!(&self.now, Now::Listens(_, _, now) | Now::Ends(_, now) if now == about)
+    }
+
+    /// Takes all that he said about the one to the other.
+    pub(super) fn carry(&mut self, from: &About, to: &About) {
+        let kept = self.kept.iter_mut().map(|r| &mut r.about);
+        let now = match &mut self.now {
+            Now::Listens(_, _, about) | Now::Ends(_, about) => Some(about),
+            Now::Quiet => None,
+        };
+        for about in kept.chain(now).filter(|about| *about == from) {
+            *about = to.clone();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn keep(&mut self, about: About, length: Duration) {
+        self.last += 1;
+        self.kept.push(Recording {
+            id: self.last,
+            about,
+            length,
+            sound: b"ID3 test fixture".as_slice().into(),
         });
     }
 
@@ -152,28 +193,36 @@ fn joined(typed: &str, said: &str, by: &str) -> String {
     parts.collect::<Vec<_>>().join(by)
 }
 
+/// What an agent opens a recording with, where its model takes sound: Astra in Codex, and
+/// Gemini in Antigravity. The model goes by its short name or its full one.
+pub(super) fn listens(program: &str, model: &str) -> Option<&'static str> {
+    let is = |names: &[&str]| model.split('-').any(|part| names.contains(&part));
+    match program {
+        "codex" if is(&["astra"]) => {
+            Some("functions.exec audio() (audio/mpeg, base64 without whitespace)")
+        }
+        "agy" if is(&["neon", "helium"]) => Some("read_file, which gives you the sound as media"),
+        _ => None,
+    }
+}
+
 impl Workspace {
-    /// What an agent opens a recording with, where its model takes sound: Astra in Codex, and
-    /// Gemini in Antigravity.
     pub(super) fn hears(&self, host: HostId, block: &str) -> Option<&'static str> {
         let model = &self.hosts[self.host_index(host)?].model;
         if !model.protocol.api_revision_at_least(35) {
             return None;
         }
-        let facts = model.facts(block);
-        match (model.programs.get(block)?.as_str(), facts.model.as_deref()?) {
-            ("codex", "astra") => {
-                Some("functions.exec audio() (audio/mpeg, base64 without whitespace)")
-            }
-            ("agy", "neon" | "helium") => Some("read_file, which gives you the sound as media"),
-            _ => None,
-        }
+        listens(model.programs.get(block)?, &model.facts(block).model?)
     }
 
     /// What an agent is told about a recording: `listen` with its tool where it takes sound, or his
     /// own note. None where it could do nothing with one.
     pub(super) fn takes_sound(&self, host: HostId, block: &str, listen: &str) -> Option<String> {
-        match self.hears(host, block) {
+        self.told(self.hears(host, block), listen)
+    }
+
+    pub(super) fn told(&self, tool: Option<&str>, listen: &str) -> Option<String> {
+        match tool {
             Some(tool) => Some(listen.replace("{tool}", tool)),
             None => self.spoken.config.as_ref().map(|c| c.note.clone()),
         }
@@ -185,20 +234,28 @@ impl Workspace {
 
     fn about_reply(&self) -> Option<About> {
         let asked = self.question_card.asked()?;
-        Some(About {
+        Some(About::Answer {
             host: asked.place.host,
             block: asked.place.block.clone(),
             on: On::Question(asked.question.text.clone()),
         })
     }
 
-    /// Where a recording would go now: to the comment that is written, or to the reply.
+    /// Where a recording would go now: to the task in the project chooser, to the comment that is
+    /// written, or to the reply.
     fn about_now(&self) -> Option<About> {
+        if self.chooses_project() {
+            return self.about_task();
+        }
         self.about_comment().or_else(|| self.about_reply())
     }
 
     fn can_record(&self, about: &About) -> bool {
-        voice::SUPPORTED && self.takes_recordings(about.host, &about.block)
+        voice::SUPPORTED
+            && match about {
+                About::Answer { host, block, .. } => self.takes_recordings(*host, block),
+                About::Task(_) => self.task_takes_sound().is_ok(),
+            }
     }
 
     pub(super) fn records(&self) -> bool {
@@ -207,11 +264,14 @@ impl Workspace {
 
     /// Whether he could record here and typed nothing yet, so the space bar is free for it.
     fn offers_voice(&self, about: &About) -> bool {
-        let empty = match about.on {
-            On::Question(_) => self.question_card.reply_text().is_empty(),
-            On::Part(_) => self.page.comment.text.is_empty(),
+        let typed = match about {
+            About::Task(_) => self.task_text(),
+            About::Answer { on, .. } => match on {
+                On::Question(_) => self.question_card.reply_text(),
+                On::Part(_) => &self.page.comment.text,
+            },
         };
-        empty && self.can_record(about)
+        typed.is_empty() && self.can_record(about)
     }
 
     /// Not while the terminal of Answer Stack has the keyboard.
@@ -225,13 +285,24 @@ impl Workspace {
             .is_some_and(|about| self.offers_voice(&about))
     }
 
+    pub(super) fn task_offers_voice(&self) -> bool {
+        self.about_task()
+            .is_some_and(|about| self.offers_voice(&about))
+    }
+
     fn space_records(&mut self, tx: &mut Tx) -> bool {
         let Some(about) = self.about_now().filter(|about| self.offers_voice(about)) else {
             return false;
         };
-        let free = matches!(about.on, On::Part(_)) || !self.page.takes_typing(tx);
+        let free = match about {
+            About::Task(_) => tx.focus_within(super::projects::TASK),
+            About::Answer { on, .. } => {
+                (matches!(on, On::Part(_)) || !self.page.takes_typing(tx))
+                    && self.answer_stack_takes_keys(tx)
+            }
+        };
         // A shortcut of several keys may end with it.
-        free && self.bindings.sequence.depth == 0 && self.answer_stack_takes_keys(tx)
+        free && self.bindings.sequence.depth == 0
     }
 
     fn drop_recording(&mut self) {
@@ -250,23 +321,26 @@ impl Workspace {
         };
     }
 
-    pub(super) fn switch_recording(&mut self) {
+    pub(super) fn switch_recording(&mut self, tx: &mut Tx) {
         match &self.spoken.now {
             Now::Listens(..) => self.end_recording(),
             Now::Ends(..) => {}
             // One recording at a time: what he says for a terminal ends first.
             Now::Quiet => {
                 if !self.finish_voice_note() {
-                    self.start_recording();
+                    self.start_recording(tx);
                 }
             }
         }
     }
 
-    fn start_recording(&mut self) {
+    fn start_recording(&mut self, tx: &mut Tx) {
         let Some(about) = self.about_now().filter(|about| self.can_record(about)) else {
             return;
         };
+        if matches!(about, About::Task(_)) {
+            self.speak_task(tx);
+        }
         self.forget_press();
         self.spoken.last += 1;
         let (id, handle) = (self.spoken.last, self.handle.clone());
@@ -303,6 +377,7 @@ impl Workspace {
         let extra = self.spoken.kept.len().saturating_sub(KEPT);
         self.spoken.kept.drain(..extra);
         self.press_again(tx);
+        self.start_spoken_task(tx);
     }
 
     fn typed(&self, asked: &Asked) -> Typed {
@@ -333,8 +408,11 @@ impl Workspace {
     }
 
     fn is_about(&self, asked: &Asked, about: &About) -> bool {
-        (about.host, &about.block) == (asked.place.host, &asked.place.block)
-            && match &about.on {
+        let About::Answer { host, block, on } = about else {
+            return false;
+        };
+        (host, block) == (&asked.place.host, &asked.place.block)
+            && match on {
                 On::Question(text) => *text == asked.question.text,
                 On::Part(part) => self.is_on(asked, part),
             }
@@ -366,6 +444,7 @@ impl Workspace {
 
     pub(super) fn forget_press(&mut self) {
         self.spoken.waits = None;
+        self.forget_start();
     }
 
     /// The answer with everything that waits for it. What is under way with an earlier answer isn't
@@ -388,7 +467,7 @@ impl Workspace {
             let sound = recording.sound.clone();
             files.push(File::bytes(format!("voice-note-{n}.mp3"), sound));
             let said = format!("Voice note {n}.");
-            let On::Part(part) = &recording.about.on else {
+            let Some(part) = recording.about.part() else {
                 text = joined(&text, &said, "\n");
                 continue;
             };
@@ -442,7 +521,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Text(space) if bare && space == " " && s.space_records(tx) => {
             if !tx.key_repeat() {
-                s.switch_recording();
+                s.switch_recording(tx);
             }
         }
         Key::Enter if bare && s.records() => s.end_recording(),
@@ -469,14 +548,44 @@ fn figures(words: String) -> El {
 
 /// The recordings of the reply, and the button for one more unless he writes a comment.
 pub(super) fn beside_reply(s: &Workspace) -> Option<El> {
-    controls(s, &s.about_reply()?, "reply-voice", !s.page.has_keyboard())
+    row_of(s, &s.about_reply()?, "reply-voice", !s.page.has_keyboard())
 }
 
 pub(super) fn beside_comment(s: &Workspace) -> Option<El> {
-    controls(s, &s.about_comment()?, "comment-voice", true)
+    row_of(s, &s.about_comment()?, "comment-voice", true)
 }
 
-fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> Option<El> {
+fn row_of(s: &Workspace, about: &About, key: &'static str, records: bool) -> Option<El> {
+    let Controls { kept, time, button } = controls(s, about, key, records);
+    if kept.is_empty() && button.is_none() {
+        return None;
+    }
+    let button = button.map(|button| match time {
+        Some(time) => button.child(time),
+        // Its icon ends where everything above it does.
+        None => button.mr(-8.),
+    });
+    Some(
+        row()
+            .key(format!("{key}-row"))
+            .gap(8.)
+            .center_y()
+            .children(kept)
+            .children(button),
+    )
+}
+
+#[derive(Default)]
+pub(super) struct Controls {
+    /// The recordings about this that aren't on their way yet.
+    pub kept: Vec<El>,
+    /// How long he speaks already.
+    pub time: Option<El>,
+    /// For one more, or to stop.
+    pub button: Option<El>,
+}
+
+pub(super) fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> Controls {
     // What it records for the reply shows there, also while a field of the page has the keyboard.
     let here = match &s.spoken.now {
         Now::Listens(_, _, on) | Now::Ends(_, on) => Some(on == about),
@@ -487,12 +596,9 @@ fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> O
         .spoken
         .kept
         .iter()
-        .filter(|r| r.about == *about)
+        .filter(|r| r.about == *about && !s.starts_with(r.id))
         .map(kept)
         .collect();
-    if kept.is_empty() && !records {
-        return None;
-    }
     let says = match &s.spoken.now {
         Now::Listens(_, since, _) => Some(clock(since.elapsed())),
         Now::Ends(length, _) => Some(clock(*length)),
@@ -510,47 +616,41 @@ fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> O
         } else {
             s.shortcut_detail(voice_note::ACTION, &serde_json::Value::Null)
         };
-        let button = look::icon_action(key, &look::MIC, label, &keys, |s, _| {
-            s.switch_recording();
+        let button = look::icon_action(key, &look::MIC, label, &keys, |s, tx| {
+            s.switch_recording(tx);
         });
-        // Its icon ends where everything above it does.
-        let button = match &says {
-            None => button.mr(-8.),
-            Some(_) => button,
-        };
-        let button =
-            button.children(says.map(|says| figures(says).key("voice-status").role("status")));
         if listens {
             button.fill(rgb(accent()).alpha(0.28))
         } else {
             button
         }
     });
-    Some(
-        row()
-            .key(format!("{key}-row"))
-            .gap(8.)
-            .center_y()
-            .children(kept)
-            .children(button),
-    )
+    let time = says.filter(|_| records);
+    let time = time.map(|says| figures(says).key("voice-status").role("status"));
+    Controls { kept, time, button }
 }
 
-/// One that goes along, and a press takes it out.
-fn kept(recording: &Recording) -> El {
-    let id = recording.id;
-    let length = clock(recording.length);
+/// The shape of a recording, whose length goes behind the wave.
+pub(super) fn chip() -> El {
     row()
-        .key(format!("voice-note:{id}"))
-        .role("button")
-        .label(format!("Remove the voice note of {length}"))
-        .help("Remove the voice note")
         .h(28.)
         .px(8.)
         .gap(6.)
         .center_y()
         .radius(7.)
         .continuous_corners()
+        .child(look::glyph(&look::WAVE))
+}
+
+/// One that goes along, and a press takes it out.
+fn kept(recording: &Recording) -> El {
+    let id = recording.id;
+    let length = clock(recording.length);
+    chip()
+        .key(format!("voice-note:{id}"))
+        .role("button")
+        .label(format!("Remove the voice note of {length}"))
+        .help("Remove the voice note")
         .fill(look::raised(0.05))
         .hover_fill(look::raised(0.12))
         .cursor(Cursor::Pointer)
@@ -561,7 +661,6 @@ fn kept(recording: &Recording) -> El {
             s.forget_press();
             s.spoken.drop_sent(&[id]);
         })
-        .child(look::glyph(&look::WAVE))
         .child(figures(length))
         .child(look::glyph(&look::REMOVE))
 }
