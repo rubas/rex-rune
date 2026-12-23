@@ -143,7 +143,7 @@ text. An action or a model that you added to Rex yourself goes out under its nam
 | `rex_rune.action` | The `action`, and `how`: `key` for its shortcut, `command` for Enter in a list such as Commands, or `pointer` |
 | `rex_rune.tab` | Another tab came on screen, and the one before was there for `duration_ms` |
 | `rex_rune.question` | A pane left Answer Stack after `duration_ms`. `left` is `choice`, `reply`, `skip`, `back`, `tab`, `close` or, when it stopped waiting, `gone`. Also its number of `choices` and `pictures`, whether it had a `page`, how many `views` you changed, how many `comments` and `voice_notes` went along, and its place `at` `of` the round |
-| `rex_rune.project` | A task started from the project browser: the `agent`, `model`, `effort`, how many `letters` you wrote, whether `another` came after it and how long the browser was open |
+| `rex_rune.project` | A task started from the project browser: the `agent`, `model`, `effort`, how many `letters` you wrote, how many `voice_notes` went along, whether `another` came after it and how long the browser was open |
 | `rex_rune.focus` | The window had the keyboard for `duration_ms` |
 
 ## Settings
@@ -577,6 +577,19 @@ follows the server's default from then on, even when it changes. Opening
 the chooser from a server icon keeps that server selected. If a server is
 unavailable, the task waits for you to choose another one.
 
+Choose a server marked **Will clone** to start your agent on a server
+that doesn't have the project yet. Your project stays selected even if you
+opened the list from a server icon. The new tab shows Git's progress. If
+the clone fails, press Enter there to try again. In the `project_agent`
+list reply, the server with the checkout maps each `owner/repo` to its
+HTTPS or SSH clone address in `origins`. The chosen server must return
+`clone: true`. We pass the address as `origin` in the `start` call.
+
+Set `voice_notes: true` in the `project_agent` list reply if your action
+accepts `op: "voice_note"` with a recording ID in `note` and base64-encoded
+MP3 data in `data`. We send long recordings in parts, in order, with the
+same ID and expect the file's `path` on the server in every reply.
+
 The chooser saves unfinished tasks when you change projects, close it or quit.
 Draft text and launch choices stay in `workspace.json.projects/history.json`
 beside your settings. The five most recent unpinned projects appear below
@@ -983,6 +996,15 @@ You can set `recorder` to the name or path of a program that Rex Rune starts in 
 ```
 
 Press Ctrl Shift M in an agent's terminal to record a voice note. Recording continues when you switch tabs, windows or apps. Press Ctrl Shift M again in any Rex Rune tab to stop and send the note to the original agent. Esc only cancels in the original tab. If we can't send the note, we keep it until you send it to another agent or close the notice.
+
+In **Open project** on Linux, press Space in the empty task field to
+record. Press Space again or Enter to stop. Esc discards the recording.
+The voice note shortcut (Ctrl Shift M by default) also works from the
+search field or after you've typed part of the task. Press Enter to start
+the agent with one or more voice notes and any text you typed. We send
+each MP3 with the same instructions as in Answer Stack. Unsent recordings
+stay with the project if you close the dialog or the agent fails to start.
+Restarting Rex Rune clears them.
 
 Restarting clears unsent recordings from memory but keeps written comments.
 

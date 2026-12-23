@@ -2,7 +2,7 @@
 use super::*;
 use crate::app::{
     bindings, dialogs, input, machine_icons, platform::keys, project_icons,
-    settings_kit::on_return, theme::*, widgets::glyph,
+    settings_kit::on_return, spoken, theme::*, widgets::glyph,
 };
 use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Spinner, TextArea, TextAreaMetrics, TextInput};
@@ -73,12 +73,29 @@ pub(super) fn choose_server(s: &mut Workspace, id: HostId) {
         s.read_projects(false);
         return;
     }
+    // A server that can clone the project takes it along, though its own list has no such row.
+    let clones = s.browser().is_some_and(|b| {
+        let catalog = s.hosts[index].catalog();
+        catalog
+            .zip(b.editing.as_ref())
+            .is_some_and(|(c, target)| s.clone_origin(c, target).is_some())
+    });
+    let spoken = s
+        .browser()
+        .and_then(|b| b.editing.as_ref())
+        .is_some_and(|target| s.speaks_for(target));
     let Some(panel) = &mut s.panel else { return };
     let PanelKind::Projects(b) = &mut panel.kind else {
         return;
     };
-    // Keep a typed task on its project until the person picks another.
-    if b.this_server_only && panel.inputs[1].text.is_empty() {
+    b.waits = None;
+    if b.this_server_only && clones {
+        // The next project starts here too, unless it has a server of its own.
+        b.this_server_only = false;
+        b.default_host = Some(id);
+    }
+    // Keep a task on its project until the person picks another.
+    if b.this_server_only && panel.inputs[1].text.is_empty() && !spoken {
         b.selected = b
             .selected
             .take()
@@ -97,10 +114,14 @@ pub(super) fn field_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.browser().is_none() {
         return false;
     }
+    if ev.key == Key::Escape && s.browser_mut().unwrap().menu.take().is_some() {
+        return true;
+    }
+    let free = s.project_launch.is_none() && s.browser().unwrap().menu.is_none();
+    if free && spoken::key(s, ev, tx) {
+        return true;
+    }
     if ev.key == Key::Escape {
-        if s.browser_mut().unwrap().menu.take().is_some() {
-            return true;
-        }
         s.cancel_panel(tx);
         return true;
     }
@@ -130,10 +151,10 @@ pub(super) fn field_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let Some(b) = s.browser() else { return false };
-    let task = tx.focus_within("project-task");
+    let task = tx.focus_within(TASK);
     if ev.key == Key::Tab && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo) {
         let next = match (task, ev.mods.shift) {
-            (false, false) => "project-task",
+            (false, false) => TASK,
             (true, true) => "project-search",
             _ => return false,
         };
@@ -228,7 +249,7 @@ fn search(s: &Workspace) -> El {
 }
 
 /// The task fills the pane below its project, so a click anywhere there writes in it.
-fn task_field(s: &Workspace, inset: f32, compact: bool) -> El {
+fn task_field(s: &Workspace, speaks: bool, inset: f32, compact: bool) -> El {
     let panel = s.panel.as_ref().unwrap();
     let mut kit = palette().kit().clone();
     kit.metrics.text_area = Some(TextAreaMetrics {
@@ -237,7 +258,15 @@ fn task_field(s: &Workspace, inset: f32, compact: bool) -> El {
     });
     TextArea::new(&panel.inputs[1])
         .label(panel.fields[1].0.clone())
-        .placeholder(panel.fields[1].1.clone())
+        .placeholder(if s.records() {
+            spoken::STOP
+        } else if speaks {
+            "Add text or press Enter to start the agent"
+        } else if s.task_offers_voice() {
+            "Type a task or press Space to record"
+        } else {
+            &panel.fields[1].1
+        })
         .width(None)
         .plain()
         // The pane limits its height, not a number of lines.
@@ -253,7 +282,7 @@ fn task_field(s: &Workspace, inset: f32, compact: bool) -> El {
             }
         })
         .build(&kit)
-        .key("project-task")
+        .key(TASK)
         .grow(1.)
         .min_h(0.)
 }
@@ -274,7 +303,7 @@ fn project_item(s: &Workspace, p: &Project, selected: bool) -> El {
     let mut item = control(format!("project:{id}"), id.to_owned(), move |s, tx| {
         s.pick_project(target.clone(), tx);
         if general {
-            tx.focus("project-task", true);
+            tx.focus(TASK, true);
         }
     })
     .tab_index(-1)
@@ -491,6 +520,21 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
             .mx(inset)
             .mt(8.)
     });
+    let clones = enabled
+        && b.catalog(s)
+            .zip(p)
+            .is_some_and(|(c, p)| s.clone_origin(c, &p.target).is_some());
+    let note = (clones && error.is_none()).then(|| {
+        let host = b.host.and_then(|id| s.host_index(id)).unwrap();
+        let label = &s.settings.hosts[host].label;
+        text(format!("We’ll clone this project on {label} first."))
+            .key("project-clones")
+            .font(ui(12.))
+            .color(rgb(muted_on_popover()))
+            .wrap()
+            .mx(inset)
+            .mt(8.)
+    });
     let start = if waiting {
         row()
             .key("project-starting")
@@ -523,6 +567,23 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
             button.opacity(0.45).inert()
         }
     };
+    let spoken::Controls {
+        kept,
+        time,
+        button: microphone,
+    } = s
+        .about_task()
+        .map(|about| spoken::controls(s, &about, "task-voice", true))
+        .unwrap_or_default();
+    let speaks = !kept.is_empty();
+    // The time counts here, so the controls below keep their places while he speaks.
+    let notes =
+        (speaks || time.is_some()).then(|| {
+            let notes = row().key("task-voice-notes").flex_wrap().gap(8.);
+            notes.mx(inset).mb(pad).children(kept).children(
+                time.map(|time| spoken::chip().fill(rgb(accent()).alpha(0.28)).child(time)),
+            )
+        });
     rune::col()
         .key("project-details")
         .instant_changes()
@@ -531,8 +592,14 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
         .shrink()
         .child(title)
         .children(error)
-        .child(task_field(s, inset, compact))
-        .child(choices::controls(s, b, start, compact).mx(inset).mb(inset))
+        .children(note)
+        .child(task_field(s, speaks, inset, compact))
+        .children(notes)
+        .child(
+            choices::controls(s, b, microphone, start, compact)
+                .mx(inset)
+                .mb(inset),
+        )
 }
 
 pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> El {

@@ -1,10 +1,11 @@
 //! A host that offers the project_agent action can name its projects and start an
 //! agent without a shell or even an existing session. Neither request is replayed.
-use super::Shared;
+use super::{Client, Shared};
+use base64::Engine as _;
 use rexrs::api::client::Action;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 pub const ACTION: &str = "project_agent";
@@ -67,6 +68,12 @@ pub struct Catalog {
     pub without_project: bool,
     /// The server can fetch a project while its task is being written.
     pub prepare: bool,
+    /// Where the checkouts of its projects came from, for a server that has none.
+    pub origins: BTreeMap<String, String>,
+    /// A start with an address clones a project that the server lacks.
+    pub clone: bool,
+    /// The server keeps voice notes for the agent of a later start.
+    pub voice_notes: bool,
     pub efforts: Vec<Effort>,
     pub choices: BTreeMap<Agent, Choices>,
 }
@@ -83,6 +90,12 @@ struct Listed {
     codex_effort: bool,
     #[serde(default)]
     prepare: bool,
+    #[serde(default)]
+    origins: BTreeMap<String, String>,
+    #[serde(default)]
+    clone: bool,
+    #[serde(default)]
+    voice_notes: bool,
     #[serde(default, deserialize_with = "list")]
     efforts: Vec<Effort>,
     #[serde(default)]
@@ -96,6 +109,9 @@ impl From<Listed> for Catalog {
             agents: l.agents,
             without_project: l.without_project,
             prepare: l.prepare,
+            origins: l.origins,
+            clone: l.clone,
+            voice_notes: l.voice_notes,
             efforts: l.efforts,
             choices: l.choices,
         };
@@ -223,8 +239,15 @@ pub enum Request {
     List(flume::Sender<Reply<Catalog>>),
     /// Fetch the project ahead of a launch. The launch fetches itself when this fails.
     Prepare(String),
+    /// Recordings for the agent of a later start, whose task names their files.
+    VoiceNotes {
+        sounds: Vec<Arc<[u8]>>,
+        reply: flume::Sender<Reply<Vec<String>>>,
+    },
     Start {
         target: Target,
+        /// Where a server without the project clones it from.
+        origin: Option<String>,
         agent: Agent,
         /// Only what differs from the server's default.
         model: Option<String>,
@@ -241,12 +264,52 @@ pub(super) async fn aside(endpoint: String, shared: Shared, request: Request) {
         Ok(client) => client,
         Err(error) => return request.finish(&shared, Err(format!("{error:#}"))),
     };
-    match timeout(super::actions::TIMEOUT, client.call(request.action())).await {
-        Ok(Ok(response)) => request.finish(&shared, Ok(response.result.unwrap_or_default())),
-        Ok(Err(error)) => request.failed(&shared, error),
-        Err(_) => request.finish(&shared, Err("Loading projects timed out.".into())),
-    }
+    let result = match &request {
+        Request::VoiceNotes { sounds, .. } => upload(&mut client, sounds).await,
+        _ => call(&mut client, request.args(), "Loading projects timed out.").await,
+    };
+    request.finish(&shared, result);
     let _ = timeout(Duration::from_secs(1), client.close()).await;
+}
+
+async fn call(client: &mut Client, args: Value, late: &str) -> Reply<Value> {
+    match timeout(super::actions::TIMEOUT, client.call(action(args))).await {
+        Ok(Ok(response)) => Ok(response.result.unwrap_or_default()),
+        Ok(Err(error)) => Err(message(error)),
+        Err(_) => Err(late.into()),
+    }
+}
+
+/// Sends each recording in parts under an ID of its own, and gives the paths of their files.
+async fn upload(client: &mut Client, sounds: &[Arc<[u8]>]) -> Reply<Value> {
+    // Base64 adds a third.
+    let part = client.welcome().limits.max_message_bytes / 2;
+    let mut paths = Vec::new();
+    for sound in sounds {
+        let note = crate::upload::new_uuid().map_err(|e| e.to_string())?;
+        let mut path = Value::Null;
+        for part in sound.chunks(part) {
+            let data = base64::engine::general_purpose::STANDARD.encode(part);
+            let args = json!({"op":"voice_note", "note":note, "data":data});
+            path = call(client, args, "Sending your voice note timed out.").await?["path"].take();
+        }
+        paths.push(path);
+    }
+    Ok(paths.into())
+}
+
+fn action(args: Value) -> Action {
+    Action::new(ACTION).origin("palette").args(args)
+}
+
+fn message(error: rexrs::Error) -> String {
+    match error {
+        rexrs::Error::RequestTooLarge { .. } => {
+            "This task is too long for the server. Shorten it and try again.".into()
+        }
+        rexrs::Error::Api(api) => api.message().trim_start_matches("fatal: ").to_string(),
+        _ => error.to_string(),
+    }
 }
 
 impl Request {
@@ -259,8 +322,10 @@ impl Request {
         match self {
             Self::List(_) => json!({"op":"list"}),
             Self::Prepare(path) => json!({"op":"prepare", "project":path}),
+            Self::VoiceNotes { .. } => unreachable!("sent in parts"),
             Self::Start {
                 target,
+                origin,
                 agent,
                 model,
                 effort,
@@ -271,6 +336,9 @@ impl Request {
                     Target::Project(path) => json!({"op":"start", "project":path, "agent":agent}),
                     Target::NoProject => json!({"op":"start_without_project", "agent":agent}),
                 };
+                if let Some(origin) = origin {
+                    args["origin"] = json!(origin);
+                }
                 if let Some(model) = model {
                     args["model"] = json!(model);
                 }
@@ -286,18 +354,11 @@ impl Request {
     }
 
     pub(super) fn action(&self) -> Action {
-        Action::new(ACTION).origin("palette").args(self.args())
+        action(self.args())
     }
 
     pub(super) fn failed(self, shared: &Shared, error: rexrs::Error) {
-        let message = match error {
-            rexrs::Error::RequestTooLarge { .. } => {
-                "This task is too long for the server. Shorten it and try again.".into()
-            }
-            rexrs::Error::Api(api) => api.message().trim_start_matches("fatal: ").to_string(),
-            _ => error.to_string(),
-        };
-        self.finish(shared, Err(message));
+        self.finish(shared, Err(message(error)));
     }
 
     pub(super) fn finish(self, shared: &Shared, result: Reply<Value>) {
@@ -315,6 +376,7 @@ impl Request {
                 }
                 return;
             }
+            Self::VoiceNotes { reply, .. } => answer(reply, result),
             Self::Start { reply, .. } => answer(reply, result),
         }
         shared.wake.notify();

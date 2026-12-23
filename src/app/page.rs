@@ -811,7 +811,7 @@ impl Workspace {
     pub(super) fn about_comment(&self) -> Option<About> {
         let (host, comment) = self.comment_written()?;
         self.is_on(self.question_card.asked()?, &comment)
-            .then(|| About {
+            .then(|| About::Answer {
                 host,
                 block: comment.block.clone(),
                 on: On::Part(PageComment {

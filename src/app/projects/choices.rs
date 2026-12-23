@@ -16,7 +16,10 @@ use rex_rune::{
 use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, row, text};
 use rune_kit::TextInput;
 
-fn agent_name(agent: Agent) -> &'static str {
+/// Beside a server that gets the project once its agent starts there.
+const CLONES: &str = "Will clone";
+
+pub(super) fn agent_name(agent: Agent) -> &'static str {
     match agent {
         Agent::Codex => "Codex",
         Agent::Claude => "Claude Code",
@@ -169,7 +172,7 @@ impl Menu {
             (Menu::Host, false) | (Menu::Effort, true) => "project-model",
             (Menu::Model, false) if effort => "project-effort",
             (Menu::Model, true) => "project-host",
-            _ => "project-task",
+            _ => TASK,
         }
     }
 }
@@ -207,8 +210,14 @@ fn value(label: &str) -> El {
         .help_when_truncated(label.to_owned())
 }
 
-/// The line under the task: where the agent runs, what it runs with, and its start.
-pub(super) fn controls(s: &Workspace, b: &Browser, start: El, compact: bool) -> El {
+/// The line under the task: where the agent runs, what it runs with, the microphone and its start.
+pub(super) fn controls(
+    s: &Workspace,
+    b: &Browser,
+    microphone: Option<El>,
+    start: El,
+    compact: bool,
+) -> El {
     let host = b
         .host
         .and_then(|id| s.host_index(id))
@@ -262,6 +271,7 @@ pub(super) fn controls(s: &Workspace, b: &Browser, start: El, compact: bool) -> 
             b.effort(s, b.agent)
                 .map(|e| button(Menu::Effort, "Effort", &e.name, None).w(effort)),
         )
+        .children(microphone)
         .child(start)
 }
 
@@ -380,7 +390,7 @@ fn effort_options(s: &Workspace, b: &Browser, height: f32) -> Vec<El> {
                 height,
                 move |s, tx| {
                     choose_effort(s, &id);
-                    tx.focus("project-task", true);
+                    tx.focus(TASK, true);
                 },
             )
         })
@@ -397,6 +407,11 @@ fn server_options(s: &Workspace, b: &Browser, p: Option<&Project>, height: f32) 
             match l {
                 Listing::Loading(_) => "Loading…",
                 Listing::Failed(_) => "Retry",
+                Listing::Ready(c, _)
+                    if p.is_some_and(|p| s.clone_origin(c, &p.target).is_some()) =>
+                {
+                    CLONES
+                }
                 Listing::Ready(c, _) if p.is_some_and(|p| !c.offers(&p.target)) => {
                     if p.is_some_and(|p| p.target == Target::NoProject) {
                         "Project required"
@@ -422,14 +437,7 @@ fn server_options(s: &Workspace, b: &Browser, p: Option<&Project>, height: f32) 
                 choose_server(s, id);
                 if s.browser().is_some_and(|b| b.menu.is_none()) {
                     let keys = tx.focus_visible();
-                    tx.focus(
-                        if keys {
-                            "project-model"
-                        } else {
-                            "project-task"
-                        },
-                        true,
-                    );
+                    tx.focus(if keys { "project-model" } else { TASK }, true);
                 }
             },
         )
@@ -479,7 +487,7 @@ fn take(s: &mut Workspace, row: usize, tx: &mut Tx) {
         Some(id) => choose_model(s, agent, &id),
         None => choose_agent(s, agent),
     }
-    tx.focus("project-task", true);
+    tx.focus(TASK, true);
 }
 
 fn finder_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {

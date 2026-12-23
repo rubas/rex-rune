@@ -75,7 +75,7 @@ directly to the recording. For other agents,
 [set up `voice.json`](configuration.md#voice-notes) to tell them how to
 transcribe it. Sending also submits any text already in the prompt. In Answer
 Stack the same shortcut records a [voice note](configuration.md#voice-notes)
-that goes along with your answer.
+that goes along with your answer. In **Open project** it records your task.
 
 To change or remove this shortcut, find **Record or send a voice note** in
 **Settings → Shortcuts**. Only a local shortcut can start `pane.voice_note`.
