@@ -152,6 +152,7 @@ fn dispatch_over(
             actions::Kind::Local(spec) => {
                 !global_only
                     || spec.global()
+                    || offered.in_panel(spec.name)
                     || searching && matches!(spec.name, "client.find.next" | "client.find.previous")
                     || overlay
                         && overlay_open

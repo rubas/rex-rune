@@ -66,6 +66,8 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
             HostCommand::Project {
                 epoch,
                 request: Box::new(projects::Request::Start {
+                    origin: (target != projects::Target::NoProject)
+                        .then(|| "https://example.com/team/editor".into()),
                     target,
                     agent: projects::Agent::Codex,
                     model: Some("sonnet".into()),
@@ -95,7 +97,7 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     assert_eq!(request["payload"]["action"], projects::ACTION);
     assert_eq!(
         request["payload"]["args"],
-        json!({"op":"start","project":"team/editor","agent":"codex","model":"sonnet","effort":"xhigh","task":"Review changes"})
+        json!({"op":"start","project":"team/editor","origin":"https://example.com/team/editor","agent":"codex","model":"sonnet","effort":"xhigh","task":"Review changes"})
     );
     barrier(&host);
     until(&host, |m| (m.actions_in_flight == 1).then_some(())).await;
@@ -159,6 +161,53 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     close(&mut ws).await;
 }
 
+/// A recording goes in parts that fit a message, each under the ID of its recording.
+#[tokio::test]
+async fn voice_notes_reach_the_server_in_parts_beside_the_controls() {
+    use base64::Engine as _;
+    let (listener, host) = fixture().await;
+    let (mut ws, boot) = boot_req(&listener, 21).await;
+    boot_empty(&mut ws, &boot).await;
+    let epoch = until(&host, |m| m.connected.then_some(m.connection_epoch)).await;
+    let long: Vec<u8> = (0..70_000_u32).map(|i| (i % 251) as u8).collect();
+    let sounds: [Vec<u8>; 2] = [long, b"short".to_vec()];
+    let (reply_to, receive) = flume::bounded(1);
+    command(
+        &host,
+        HostCommand::Project {
+            epoch,
+            request: Box::new(projects::Request::VoiceNotes {
+                sounds: sounds.iter().map(|sound| sound.clone().into()).collect(),
+                reply: reply_to,
+            }),
+        },
+    );
+    let mut aside = timeout(WAIT, accept(&listener, "rex.control.v1"))
+        .await
+        .unwrap();
+    welcome(&mut aside, 21).await;
+    let mut kept: Vec<(String, Vec<u8>)> = Vec::new();
+    for seq in 1..=4 {
+        let request = next(&mut aside, "client.action").await;
+        let args = &request["payload"]["args"];
+        assert_eq!(args["op"], "voice_note");
+        let note = args["note"].as_str().unwrap().to_owned();
+        let data = base64::engine::general_purpose::STANDARD.decode(args["data"].as_str().unwrap());
+        if kept.last().is_none_or(|(last, _)| *last != note) {
+            kept.push((note, Vec::new()));
+        }
+        kept.last_mut().unwrap().1.extend(data.unwrap());
+        let path = format!("/notes/{}.mp3", kept.len());
+        reply(&mut aside, &request, seq, json!({"result":{"path":path}})).await;
+    }
+    let sent: Vec<_> = kept.into_iter().map(|(_, sound)| sound).collect();
+    assert_eq!(sent, sounds);
+    let paths = timeout(WAIT, receive.recv_async()).await.unwrap().unwrap();
+    assert_eq!(paths.unwrap(), ["/notes/1.mp3", "/notes/2.mp3"]);
+    drop(host);
+    close(&mut ws).await;
+}
+
 fn visit(window: String) -> HostCommand {
     HostCommand::Navigate {
         id: 1,
@@ -217,6 +266,7 @@ async fn open_launched_tab(closed: bool) {
             epoch,
             request: Box::new(projects::Request::Start {
                 target: projects::Target::Project("team/editor".into()),
+                origin: None,
                 agent: projects::Agent::Codex,
                 model: None,
                 effort: None,

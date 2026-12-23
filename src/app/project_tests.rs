@@ -8,6 +8,10 @@ use rex_rune::connection::{
 use rexrs::api::client::{InspectResponseAction, KeymapResponse};
 use serde_json::json;
 
+#[cfg(target_os = "linux")]
+#[path = "own_tests/project_voice.rs"]
+mod voice_tests;
+
 fn projects() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     let (mut ws, rx) = drawn_terminals();
     ws.settings.project_host = Some("build-server".into());
@@ -381,6 +385,7 @@ fn new_task_prefers_the_configured_host_and_preserves_the_text_on_failure() {
         model: None,
         effort: Some(effort),
         reply,
+        origin: None,
     } = request(&rx[1])
     else {
         panic!()
@@ -643,6 +648,132 @@ fn duplicate_names_keep_their_owner_when_pinned_and_started() {
         panic!()
     };
     assert_eq!(project, "studio/tools");
+}
+
+const ORIGIN: &str = "https://example.com/team/phone.git";
+
+/// "laptop" has team/phone, and "build-server" lacks it.
+fn phone(origin: bool, clones: bool) -> [Catalog; 2] {
+    let list = |paths: &[&str]| catalog(paths, &[Agent::Codex, Agent::Claude], true);
+    let mut here = list(&["team/editor", "team/phone"]);
+    if origin {
+        here.origins = [("team/phone".into(), ORIGIN.into())].into();
+    }
+    let there = Catalog {
+        clone: clones,
+        ..list(&["team/editor"])
+    };
+    [here, there]
+}
+
+fn list(rt: &mut Runtime<Workspace>, rx: &[flume::Receiver<HostCommand>], catalogs: [Catalog; 2]) {
+    for (rx, catalog) in rx.iter().zip(catalogs) {
+        let Request::List(list) = request(rx) else {
+            panic!("a catalog, not a launch")
+        };
+        list.send(Ok(catalog)).unwrap();
+    }
+    rt.update(|s, tx| {
+        s.poll_projects(tx);
+    });
+    settle(rt);
+}
+
+#[test]
+fn a_server_clones_a_project_that_it_lacks_from_where_another_has_it() {
+    for (origin, clones) in [(true, true), (false, true), (true, false)] {
+        let (ws, rx) = projects();
+        let mut rt = runtime_at(ws, (900., 640.));
+        settle(&mut rt);
+        rt.update(|s, _| s.open_projects());
+        list(&mut rt, &rx, phone(origin, clones));
+        assert!(!has(&rt, "project-clones"));
+        click(&mut rt, "project:team/phone");
+        settle(&mut rt);
+        assert_eq!(element_text(&rt, "project-host"), ["build-server"]);
+        click(&mut rt, "project-host");
+        let id = rt.state.hosts[1].id.0;
+        let status = element_text(&rt, &format!("project-server:{id}"));
+        press(&mut rt, Key::Escape);
+        press(&mut rt, Key::Escape);
+        let command = |rt: &mut Runtime<Workspace>| {
+            rt.update(|s, _| s.open_projects());
+            settle(rt);
+            click(rt, "project:team/phone");
+            press(rt, Key::Enter);
+            rx[1].try_iter().find_map(|c| match c {
+                HostCommand::Project { request, .. } => match *request {
+                    Request::Start { target, origin, .. } => Some((target, origin)),
+                    _ => None,
+                },
+                _ => None,
+            })
+        };
+        if origin && clones {
+            assert_eq!(status, ["build-server", "Will clone"]);
+            let sent = command(&mut rt);
+            let project = Target::Project("team/phone".into());
+            assert_eq!(sent, Some((project, Some(ORIGIN.into()))));
+        } else {
+            assert_eq!(status, ["build-server", "No checkout"]);
+            assert_eq!(command(&mut rt), None);
+            assert_eq!(
+                element_text(&rt, "project-error"),
+                ["No checkout on build-server. Choose another server."]
+            );
+        }
+        assert_eq!(has(&rt, "project-clones"), origin && clones);
+    }
+}
+
+#[test]
+fn a_checkout_that_the_server_has_is_never_cloned() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (900., 640.));
+    settle(&mut rt);
+    rt.update(|s, _| s.open_projects());
+    let mut catalogs = phone(true, true);
+    catalogs[0]
+        .origins
+        .insert("team/editor".into(), ORIGIN.into());
+    list(&mut rt, &rx, catalogs);
+    press(&mut rt, Key::Enter);
+    let Request::Start { target, origin, .. } = request(&rx[1]) else {
+        panic!()
+    };
+    assert_eq!((target.session(), origin), ("team/editor", None));
+}
+
+#[test]
+fn a_project_opened_from_a_server_icon_goes_along_to_a_server_that_clones_it() {
+    let (ws, rx) = projects();
+    let mut rt = runtime_at(ws, (1024., 700.));
+    settle(&mut rt);
+    click_server(&mut rt, 0);
+    list(&mut rt, &rx, phone(true, true));
+    click(&mut rt, "project:team/phone");
+    click(&mut rt, "project-task");
+    switch_server(&mut rt, 1);
+    assert_eq!(element_text(&rt, "project-host"), ["build-server"]);
+    assert!(has(&rt, "project-clones"));
+    rt.ime(rune::Ime::Commit("Dim the lights".into()));
+    press(&mut rt, Key::Enter);
+    let Request::Start {
+        target,
+        origin,
+        task,
+        ..
+    } = request(&rx[1])
+    else {
+        panic!()
+    };
+    assert_eq!(target.session(), "team/phone");
+    assert_eq!(origin.as_deref(), Some(ORIGIN));
+    assert_eq!(task, "Dim the lights");
+    // The next project stays on the server that he chose.
+    rt.update(|s, _| s.project_launch = None);
+    click(&mut rt, "project:team/editor");
+    assert_eq!(element_text(&rt, "project-host"), ["build-server"]);
 }
 
 #[test]

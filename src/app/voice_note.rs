@@ -194,7 +194,7 @@ impl Workspace {
         true
     }
 
-    pub(super) fn toggle_voice_note(&mut self) {
+    pub(super) fn toggle_voice_note(&mut self, tx: &mut rune::Tx) {
         if let Some(reason) = super::compatibility::unsupported(ACTION) {
             self.inform(reason);
             return;
@@ -202,9 +202,13 @@ impl Workspace {
         if self.finish_voice_note() {
             return;
         }
+        if self.chooses_project() {
+            self.toggle_spoken_task(tx);
+            return;
+        }
         if self.is_answer_stack_open() {
             if !self.types_in_answer_stack() {
-                self.switch_recording();
+                self.switch_recording(tx);
             }
             return;
         }

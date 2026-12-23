@@ -5,6 +5,8 @@
 ### Added
 
 - **Model and effort in Open project.** Pick the model and effort for a new Codex, Claude Code or Antigravity agent. Each project remembers your choices. The new tab opens at once.
+- **Open a project on another server.** In Open project, choose a server marked **Will clone** to clone the project there before your agent starts. The new tab shows Git's progress. If the clone fails, you'll see Git's error and your task. Press Enter to try again.
+- **Voice notes in Open project.** On Linux, press Space in the empty task field to record. Press Space again to stop or Esc to discard. You can give your agent several voice notes, with or without a written task. [How it works](docs/configuration.md#voice-notes).
 - **Terminals by state.** The sidebar groups tabs from connected hosts under Needs you, Ready and Running. A check marks an unread result. Expand a tab to see its helpers. A helper that waits for you has its own row in Needs you. Hold Ctrl or Command to see jump keys in place of machine names.
 - **Background.** Move a tab to Background to keep it at the bottom of the sidebar. If it needs your attention, it moves to Needs you.
 - **Answer Stack.** Press Ctrl Shift J (Shift Cmd J on macOS) or the chip to go through everything under Needs you, on every connected host. Each pane that waits shows over the window, with its page or its live terminal, its question and its choices. Press 1 to 4, type a reply, or skip with Tab. The next pane is already there, and after the last one you are back where you were. A permission dialog gets your keys in its terminal. [All keys](docs/configuration.md#answer-stack).
