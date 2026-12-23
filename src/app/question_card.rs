@@ -238,23 +238,20 @@ impl Workspace {
         if self.overlay_blocked_by_modal() {
             return false;
         }
-        let waiting = self.waiting_panes(Instant::now());
-        let pane = waiting.into_iter().find(|w| w.asks && at(&w.place));
-        let Some(pane) = pane else {
+        let left = self.waiting_panes(Instant::now());
+        let Some(at) = left.iter().position(|w| w.asks && at(&w.place)) else {
             return false;
         };
         self.close_overlay(tx);
-        self.open_answer_stack_at(Some(pane.place), tx);
+        self.open_round(&left, at, tx);
         true
     }
 
     /// Takes the question off the screen, and keeps what was typed.
-    pub(super) fn put_question_away(&mut self, tx: &mut Tx) -> bool {
-        let closed = self.question_card.flow.close();
-        if closed {
+    pub(super) fn put_question_away(&mut self, tx: &mut Tx) {
+        if self.question_card.flow.close() {
             self.question_closed(tx);
         }
-        closed
     }
 
     fn question_closed(&mut self, tx: &mut Tx) {
@@ -397,7 +394,10 @@ impl Workspace {
                         let slot = s.question_card.pictures.get_mut(&key);
                         if let Some(slot) = slot.filter(|slot| slot.waits_for(&this)) {
                             *slot = shot.flatten().into();
-                            if !s.has_pictures() && s.question_card.gallery != Gallery::Aside {
+                            // One read ahead belongs to the next question.
+                            let card = &s.question_card;
+                            let its = card.asked().is_some_and(|asked| names(asked, &key));
+                            if its && card.gallery != Gallery::Aside && !s.has_pictures() {
                                 s.page_without_pictures();
                             }
                         }
@@ -555,6 +555,11 @@ fn unsent(send: &Send, sent: &Sent) -> String {
     }
 }
 
+/// Every key while the reply has the keyboard. The page takes its own before the reply is edited.
+fn reply_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    s.page.is_shown() && super::page::key(s, ev, tx) || key(s, ev, tx)
+}
+
 /// Every key while a question shows. What it has no use for goes to the reply field, and nothing
 /// to a terminal.
 pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -568,6 +573,14 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let empty = s.question_card.flow.reply_is_empty();
     let choices = card.map_or(0, |c| c.asked.question.choices.len());
     s.last_keypress = Some(Instant::now());
+    // What is selected in the reply, before the terminal's own copy takes the key.
+    let selected = card.map_or(String::new(), |c| c.reply.selected().into());
+    let copies = super::platform::keys::primary(ev.mods) || ev.mods.ctrl && ev.mods.shift;
+    if ev.key == Key::Command('c') && copies && !selected.is_empty() {
+        super::input::consume_key(s, ev, tx);
+        tx.copy(selected);
+        return true;
+    }
     if super::input::overlay_key(s, ev, tx, None) {
         return true;
     }

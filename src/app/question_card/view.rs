@@ -30,6 +30,10 @@ const LABEL: f32 = 48.;
 const INSET: f32 = 12.;
 /// Around the text of the reply.
 const REPLY: f32 = 11.;
+/// The height of its lines.
+const LINE: f32 = 26.;
+/// What a long reply leaves of a low bar, so that what is asked still shows above it.
+const ABOVE_REPLY: f32 = 170.;
 
 /// Below the terminal or the page in Answer Stack: the question, the reason, the answers side by
 /// side and the reply, all as wide as each other. None while only the terminal can answer.
@@ -102,7 +106,7 @@ pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> 
         .motion(STILL)
         .transition(no_presence())
         .child(asked)
-        .child(reply(card, &status).mt(before_reply))
+        .child(reply(card, &status, height).mt(before_reply))
         .children(below.map(|actions| actions.w_full().mt(12.)))
         .children(says(s, place.host, &status).map(|line| line.mt(10.)));
     Some(bar)
@@ -296,16 +300,17 @@ pub(in crate::app) fn page_caps() -> &'static str {
 }
 
 /// The reply has no box of its own, and its text stands on the grid.
-fn reply(card: &Card, status: &Option<Status>) -> El {
+fn reply(card: &Card, status: &Option<Status>, height: f32) -> El {
     let mut kit = palette().kit().clone();
     kit.metrics.text_area = Some(TextAreaMetrics {
-        style: TextStyle::new(17., 500.).lh(26.),
+        style: TextStyle::new(17., 500.).lh(LINE),
         padding: REPLY,
     });
     // It grows with a pasted text or Shift+Enter, and the whole of it goes as one answer.
+    let most = ((height - ABOVE_REPLY) / LINE).clamp(1., 8.) as usize;
     let field = TextArea::new(&card.reply)
         .plain()
-        .auto_grow(1, 8)
+        .auto_grow(1, most)
         .placeholder(if card.asked.question.choices.is_empty() {
             "Type a reply"
         } else {
@@ -314,7 +319,7 @@ fn reply(card: &Card, status: &Option<Status>) -> El {
         .label("Reply")
         .read_only(*status == Some(Status::Sending))
         .on_edit(|s: &mut Workspace| s.question_card.flow.reply_mut())
-        .on_key(super::key)
+        .on_key(super::reply_key)
         // A click into it takes the keyboard from Answer Stack's terminal.
         .on_focus_change(|s: &mut Workspace, focused, _: &mut Tx| {
             if focused {

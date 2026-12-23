@@ -69,13 +69,14 @@ impl Workspace {
             && self.has_pictures()
     }
 
-    /// From the pictures to the page, on to the terminal and around.
+    /// From the pictures to the page, on to the terminal and around. A page that failed is tried
+    /// again only from the terminal, or its pictures would come back each time.
     fn next_view(&self) -> Option<View> {
         let page = self.page_action().map(View::Page);
         if self.shows_pictures() {
             let page = page.filter(|_| self.page_failed().is_none());
             Some(page.unwrap_or(View::Terminal))
-        } else if !self.has_pictures() {
+        } else if !self.has_pictures() || !self.page.is_shown() && self.page_failed().is_some() {
             page
         } else if self.page.is_shown() {
             Some(View::Terminal)

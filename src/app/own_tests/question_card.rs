@@ -175,14 +175,14 @@ fn a_page_scrolls_with_its_keys_and_every_other_key_is_the_replys() {
         rt.state.moves_page(&KeyEvent { key, mods })
     };
     let space = || Key::Text(" ".into());
-    for key in [space(), Key::Down, Key::Home, Key::PageDown] {
+    for key in [space(), Key::Down, Key::Right, Key::PageDown] {
         assert!(moves(&rt, key, false));
     }
     for letter in ["c", "2", "ü"] {
         assert!(!moves(&rt, Key::Text(letter.into()), false), "{letter}");
     }
     write(&mut rt, "go");
-    for key in [space(), Key::Down, Key::Home, Key::Enter] {
+    for key in [space(), Key::Down, Key::Right, Key::Enter] {
         assert!(!moves(&rt, key, false), "the reply has text");
     }
     assert!(moves(&rt, Key::PageDown, false));
@@ -229,6 +229,17 @@ fn in_a_low_window_the_down_key_shows_the_last_choice_and_its_number_picks_it() 
     assert!(y >= 8. && y + h <= 472., "inside the window");
     press(&mut rt, Key::Text("4".into()));
     assert_eq!(answers(&hosts[1])[0].text, format!("4. {long}"));
+}
+
+#[test]
+fn in_a_low_window_a_long_reply_leaves_room_for_what_is_asked() {
+    let (mut rt, _hosts) = asking((640., 480.));
+    open(&mut rt);
+    rt.ime(rune::Ime::Commit("One more line.\n".repeat(20)));
+    settle(&mut rt);
+    let [_, y, _, h] = rect(&rt, "question-reply");
+    assert!(h > 60. && y + h <= 472., "{y} {h}");
+    assert!(rect(&rt, "question-asked")[3] > 80.);
 }
 
 /// A second pane beside "build" in its tab, which has the keyboard there.

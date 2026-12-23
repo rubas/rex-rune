@@ -184,11 +184,11 @@ impl Pages {
     /// or a key may still give one the keyboard.
     pub(super) fn takes_typing(&self, tx: &mut Tx) -> bool {
         let open = self.open.as_ref().filter(|open| !open.aside);
-        let takes = open.is_some_and(|open| open.has_keys() || open.picked.is_some());
-        if takes {
+        let unsure = open.is_some_and(|open| !open.typing && open.has_keys());
+        if unsure {
             tx.wake_after(SAYS);
         }
-        takes
+        unsure || self.has_keyboard()
     }
 
     /// Whether what he types goes into the page or a comment on it.
@@ -690,7 +690,7 @@ impl Workspace {
         let empty = card.reply.text.is_empty();
         match &ev.key {
             Key::PageUp | Key::PageDown => bare,
-            Key::Up | Key::Down | Key::Home | Key::End => bare && empty,
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End => bare && empty,
             Key::Text(space) => empty && space == " ",
             Key::Command('c') => keys::primary(ev.mods) && card.reply.selected().is_empty(),
             _ => false,
@@ -851,7 +851,7 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let typing = open.has_keys();
-    if ev.key == Key::Command('k') && primary && s.page_asks() {
+    if ev.key == Key::Command('k') && primary && !ev.mods.shift && s.page_asks() {
         input::consume_key(s, ev, tx);
         if let Some(open) = &mut s.page.open {
             open.pick(None);

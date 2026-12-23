@@ -157,22 +157,19 @@ impl Workspace {
     /// Goes through every pane under Needs you. Does nothing while a `rex.ui` prompt or the
     /// shortcut recorder has the window.
     pub fn open_answer_stack(&mut self, tx: &mut Tx) {
-        self.open_answer_stack_at(None, tx);
-    }
-
-    /// The same, but first `pane`.
-    pub(in crate::app) fn open_answer_stack_at(&mut self, pane: Option<Place>, tx: &mut Tx) {
         if self.overlay_blocked_by_modal() {
             return;
         }
-        let now = Instant::now();
-        let Some(mut round) = Round::new(&self.waiting_panes(now), now) else {
+        let left = self.waiting_panes(Instant::now());
+        self.open_round(&left, 0, tx);
+    }
+
+    /// Goes through these panes, first the one `at` this place.
+    pub(in crate::app) fn open_round(&mut self, left: &[Waits], at: usize, tx: &mut Tx) {
+        let Some(round) = Round::new(left, Instant::now()) else {
             self.inform("Nothing needs you right now.");
             return;
         };
-        let at = round.panes.iter().position(|p| Some(p) == pane.as_ref());
-        let at = at.unwrap_or(0);
-        round.at = at;
         self.install_overlay(Mode::AnswerStack(round), tx);
         self.show_pane(at, GUARD, tx);
     }
