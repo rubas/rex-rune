@@ -319,8 +319,8 @@ pub struct Workspace {
     pub unseen_done: HashSet<(HostId, String)>,
     /// Unseen results that a new turn covers: a turn without news of its own brings one back.
     pub covered_done: HashSet<(HostId, String)>,
-    /// When each tab was last in front, for the results that its agents leave beside work.
-    pub results_read: HashMap<(HostId, String), std::time::Instant>,
+    /// The stamp of the last result read in each pane, of those that an agent leaves beside work.
+    pub results_read: HashMap<(HostId, String), Option<String>>,
     /// Tabs whose programs rang the bell while the user wasn't looking; they show "Bell".
     pub unseen_bells: HashSet<(HostId, String)>,
     pub activity_epochs: HashMap<HostId, u64>,

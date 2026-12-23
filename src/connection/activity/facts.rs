@@ -1,5 +1,5 @@
 //! What a program says about itself in records that report no state: its title, model, folder.
-use super::{time::Age, *};
+use super::*;
 use crate::connection::HostModel;
 use std::collections::BTreeMap;
 
@@ -157,9 +157,10 @@ impl HostModel {
             })
     }
 
-    /// Since when the agent in `block` has a result to read beside what it left running.
-    pub fn result_since(&self, block: &str) -> Option<Age> {
+    /// The report of the result that the agent in `block` leaves beside what still runs. Until the pane's processes are read, the agent may have ended since.
+    pub fn result(&self, block: &str) -> Option<&StatusRecord> {
+        self.foreground.get(block)?;
         self.facts(block).rest.filter(|rest| rest.finished)?;
-        self.activity.get(block)?.get(REST)?.age
+        self.activity.get(block)?.get(REST)
     }
 }

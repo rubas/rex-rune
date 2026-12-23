@@ -2,18 +2,30 @@
 use super::*;
 use crate::app::tests::pane_verb_tests::{Camera, studio};
 use rex_rune::settings::interface::SidebarMode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The agent in `block` reports `state`, and what it says of a turn that is over.
 fn agent(ws: &mut Workspace, h: usize, block: &str, state: ProgramState, rest: Option<&str>) {
+    ws.hosts[h].model.foreground.insert(block.into(), vec![7]);
     report(ws, h, block, fact("model", "opus", 7));
     let rest = match rest {
-        Some(rest) => fact("rest", rest, 7),
+        Some(rest) => left(rest),
         None => BlockEvent::StatusRemoved {
             ids: vec![format!("{}/rest", activity::FACTS)],
         },
     };
     report(ws, h, block, rest);
     report(ws, h, block, status_from(state, 7));
+}
+
+/// What the agent says of its last turn, stamped by the server as each report is.
+fn left(rest: &str) -> BlockEvent {
+    static STAMP: AtomicUsize = AtomicUsize::new(0);
+    let BlockEvent::StatusChanged { id, mut record } = fact("rest", rest, 7) else {
+        unreachable!()
+    };
+    record.stamp = Some(STAMP.fetch_add(1, Ordering::Relaxed).to_string());
+    BlockEvent::StatusChanged { id, record }
 }
 
 fn status_from(state: ProgramState, owner: u64) -> BlockEvent {
@@ -75,7 +87,8 @@ fn nothing_that_needs_the_person_hides_in_a_folded_section() {
                     agent(&mut ws, 0, &block, ProgramState::Blocked, None);
                     does[at] = Does::Asks;
                 }
-                3 | 4 if does[at] == Does::Works => {
+                // Its turn ends, also one of which this client saw nothing else.
+                3 | 4 if does[at] != Does::Asks => {
                     let (rest, left, news) = [
                         ("finished", None, true),
                         ("finished watching", Some(activity::Left::Watching), true),
@@ -139,45 +152,59 @@ fn work_of_another_program_in_the_pane_still_counts() {
 /// may see nothing but the result, live or read back.
 #[test]
 fn a_result_that_came_unnoticed_is_unread_until_the_tab_was_in_front() {
-    for live in [true, false] {
-        for (says, after) in [
-            ("finished watching", Section::Watching),
-            ("finished working", Section::Running),
-        ] {
-            let (mut ws, _rx) = fixture();
-            ws.set_tab_position(TabPosition::ByState);
-            look_at(&mut ws, "other", 0);
-            agent(&mut ws, 0, "s-1-0", ProgramState::Working, Some("watching"));
+    for (live, (says, after)) in [true, false].into_iter().flat_map(|live| {
+        [
+            (live, ("finished watching", Section::Watching)),
+            (live, ("finished working", Section::Running)),
+        ]
+    }) {
+        let (mut ws, _rx) = fixture();
+        ws.set_tab_position(TabPosition::ByState);
+        agent(&mut ws, 0, "s-1-0", ProgramState::Working, Some("watching"));
+        look_at(&mut ws, "s", 1);
+        look_at(&mut ws, "other", 0);
+        assert_eq!(section_now(&ws, "s", 1), Section::Watching);
+        let BlockEvent::StatusChanged { id, mut record } = left(says) else {
+            unreachable!()
+        };
+        record.live = live;
+        report(
+            &mut ws,
+            0,
+            "s-1-0",
+            BlockEvent::StatusChanged { id, record },
+        );
+        assert_eq!(section_now(&ws, "s", 1), Section::Ready, "{says} {live}");
+        assert!(ws.unseen_on(0, &window_id("s", 1)));
+        look_at(&mut ws, "s", 1);
+        look_at(&mut ws, "other", 0);
+        assert_eq!(section_now(&ws, "s", 1), after, "{says} {live}");
+        // A new connection reads the tabs again, and the result stays read.
+        let views = std::mem::take(&mut ws.hosts[0].model.views);
+        ws.track_activity(0);
+        ws.hosts[0].model.views = views;
+        ws.track_activity(0);
+        assert_eq!(section_now(&ws, "s", 1), after, "{says} {live}");
+        // What still runs can be set aside too.
+        let target = ws.tab_target(0, "s", &window_id("s", 1)).unwrap();
+        if after == Section::Running {
+            ws.toggle_tab_watched(&target);
             assert_eq!(section_now(&ws, "s", 1), Section::Watching);
-            let BlockEvent::StatusChanged { id, mut record } = fact("rest", says, 7) else {
-                unreachable!()
-            };
-            record.live = live;
-            // As a read of the pane has it.
-            record.age = (!live).then(|| Age {
-                observed: Instant::now(),
-                initial: Duration::from_secs(5),
-                reported: true,
-            });
-            report(
-                &mut ws,
-                0,
-                "s-1-0",
-                BlockEvent::StatusChanged { id, record },
-            );
-            assert_eq!(section_now(&ws, "s", 1), Section::Ready, "{says} {live}");
-            assert!(ws.unseen_on(0, &window_id("s", 1)));
-            look_at(&mut ws, "s", 1);
-            look_at(&mut ws, "other", 0);
-            assert_eq!(section_now(&ws, "s", 1), after, "{says} {live}");
-            // What still runs can be set aside too.
-            let target = ws.tab_target(0, "s", &window_id("s", 1)).unwrap();
-            if after == Section::Running {
-                ws.toggle_tab_watched(&target);
-                assert_eq!(section_now(&ws, "s", 1), Section::Watching);
-            }
         }
     }
+}
+
+/// Reports are read before the pane's processes, which tell that their agent has ended.
+#[test]
+fn a_result_of_an_agent_that_ended_is_not_unread() {
+    let (mut ws, _rx) = fixture();
+    look_at(&mut ws, "other", 0);
+    ws.hosts[0].model.foreground.remove("s-1-0");
+    report(&mut ws, 0, "s-1-0", left("finished watching"));
+    assert!(!ws.unseen_on(0, &window_id("s", 1)));
+    ws.hosts[0].model.foreground.insert("s-1-0".into(), vec![9]);
+    ws.track_activity(0);
+    assert!(!ws.unseen_on(0, &window_id("s", 1)));
 }
 
 /// A tab moves to Watching by hand while it runs. Once it stops there, it is ready again.
