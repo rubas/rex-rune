@@ -205,13 +205,17 @@ impl Workspace {
         asks
     }
 
-    /// Opens Answer Stack on a waiting tab, as the button on its row does.
+    /// Opens Answer Stack on a waiting tab, as the button on its row does. Just after an answer
+    /// the row still waits but nothing is left to answer, and then this goes to the terminal.
     pub(super) fn answer_tab(&mut self, host: usize, session: &str, window: &str, tx: &mut Tx) {
         let id = self.hosts[host].id;
-        self.open_answer_stack_at(
-            |p| p.host == id && p.session == session && p.window == window,
-            tx,
-        );
+        let left = self.waiting_panes(Instant::now());
+        let tab = |p: &Place| p.host == id && p.session == session && p.window == window;
+        if let Some(at) = left.iter().position(|w| tab(&w.place)) {
+            self.open_round(&left, at, tx);
+        } else {
+            self.select_window(host, session.into(), window.into(), tx);
+        }
     }
 
     /// Takes the question off the screen, and keeps what was typed.
