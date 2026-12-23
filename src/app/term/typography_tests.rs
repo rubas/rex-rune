@@ -1,7 +1,6 @@
 //! The cell and the text style under the typography settings: line height, character
 //! spacing, the face ordinary text is drawn in, and whether bold and italic are drawn.
 use super::*;
-use crate::app::sprites::{Branch, Commit, Fade, Weight};
 use rex_rune::settings::typography::{BoldItalic, FontStyle, SpacingUnit, Typography};
 use rune::{Color, Cx, Env};
 
@@ -528,130 +527,76 @@ fn git_branch_range_is_covered_by_sprites() {
 }
 
 #[test]
-fn git_branch_symbols_match_kitty_form_and_direction() {
-    assert_eq!(
-        Sprite::of('\u{f5d0}'),
-        Some(Sprite::Lines([
-            Weight::None,
-            Weight::Light,
-            Weight::None,
-            Weight::Light
-        ]))
-    );
-    assert_eq!(
-        Sprite::of('\u{f5d1}'),
-        Some(Sprite::Lines([
-            Weight::Light,
-            Weight::None,
-            Weight::Light,
-            Weight::None
-        ]))
-    );
-    for (ch, fade) in [
-        ('\u{f5d2}', Fade::Right),
-        ('\u{f5d3}', Fade::Left),
-        ('\u{f5d4}', Fade::Down),
-        ('\u{f5d5}', Fade::Up),
-    ] {
-        assert_eq!(Sprite::of(ch), Some(Sprite::Branch(Branch::Fade(fade))));
-    }
-    for (ch, dx, dy) in [
-        ('\u{f5d6}', 1., 1.),
-        ('\u{f5d7}', -1., 1.),
-        ('\u{f5d8}', 1., -1.),
-        ('\u{f5d9}', -1., -1.),
-    ] {
-        assert_eq!(
-            Sprite::of(ch),
-            Some(Sprite::Arc { dx, dy }),
-            "U+{:04X} rounded corner",
-            ch as u32
-        );
-    }
-    type Arcs = &'static [(f32, f32)];
-    let junctions: [(char, bool, bool, Arcs); 20] = [
-        ('\u{f5da}', false, true, &[(1., -1.)]),
-        ('\u{f5db}', false, true, &[(1., 1.)]),
-        ('\u{f5dc}', false, false, &[(1., -1.), (1., 1.)]),
-        ('\u{f5dd}', false, true, &[(-1., -1.)]),
-        ('\u{f5de}', false, true, &[(-1., 1.)]),
-        ('\u{f5df}', false, false, &[(-1., -1.), (-1., 1.)]),
-        ('\u{f5e0}', true, false, &[(-1., 1.)]),
-        ('\u{f5e1}', true, false, &[(1., 1.)]),
-        ('\u{f5e2}', false, false, &[(1., 1.), (-1., 1.)]),
-        ('\u{f5e3}', true, false, &[(-1., -1.)]),
-        ('\u{f5e4}', true, false, &[(1., -1.)]),
-        ('\u{f5e5}', false, false, &[(1., -1.), (-1., -1.)]),
-        ('\u{f5e6}', false, true, &[(-1., -1.), (1., -1.)]),
-        ('\u{f5e7}', false, true, &[(1., 1.), (-1., 1.)]),
-        ('\u{f5e8}', true, false, &[(-1., 1.), (-1., -1.)]),
-        ('\u{f5e9}', true, false, &[(1., -1.), (1., 1.)]),
-        ('\u{f5ea}', false, true, &[(-1., -1.), (1., 1.)]),
-        ('\u{f5eb}', false, true, &[(1., -1.), (-1., 1.)]),
-        ('\u{f5ec}', true, false, &[(-1., -1.), (1., 1.)]),
-        ('\u{f5ed}', true, false, &[(1., -1.), (-1., 1.)]),
-    ];
-    for (ch, horizontal, vertical, arcs) in junctions {
-        assert_eq!(
-            Sprite::of(ch),
-            Some(Sprite::Branch(Branch::Junction {
-                horizontal,
-                vertical,
-                arcs,
-            })),
-            "U+{:04X} junction",
-            ch as u32
-        );
-    }
-    let commit = |up: bool, right: bool, down: bool, left: bool, filled: bool| {
-        Some(Sprite::Branch(Branch::Commit(Commit {
-            up,
-            right,
-            down,
-            left,
-            filled,
-        })))
-    };
-    for (cp, up, right, down, left, filled) in [
-        (0xf5ee, false, false, false, false, true),
-        (0xf5ef, false, false, false, false, false),
-        (0xf5f0, false, true, false, false, true),
-        (0xf5f1, false, true, false, false, false),
-        (0xf5f2, false, false, false, true, true),
-        (0xf5f3, false, false, false, true, false),
-        (0xf5f4, false, true, false, true, true),
-        (0xf5f5, false, true, false, true, false),
-        (0xf5f6, false, false, true, false, true),
-        (0xf5f7, false, false, true, false, false),
-        (0xf5f8, true, false, false, false, true),
-        (0xf5f9, true, false, false, false, false),
-        (0xf5fa, true, false, true, false, true),
-        (0xf5fb, true, false, true, false, false),
-        (0xf5fc, false, true, true, false, true),
-        (0xf5fd, false, true, true, false, false),
-        (0xf5fe, false, false, true, true, true),
-        (0xf5ff, false, false, true, true, false),
-        (0xf600, true, true, false, false, true),
-        (0xf601, true, true, false, false, false),
-        (0xf602, true, false, false, true, true),
-        (0xf603, true, false, false, true, false),
-        (0xf604, true, true, true, false, true),
-        (0xf605, true, true, true, false, false),
-        (0xf606, true, false, true, true, true),
-        (0xf607, true, false, true, true, false),
-        (0xf608, false, true, true, true, true),
-        (0xf609, false, true, true, true, false),
-        (0xf60a, true, true, false, true, true),
-        (0xf60b, true, true, false, true, false),
-        (0xf60c, true, true, true, true, true),
-        (0xf60d, true, true, true, true, false),
+fn git_branch_junctions_and_commits_render_expected_edges_and_fill() {
+    // 20 compound junctions (U+F5DA–U+F5ED): expected edges ("URDL"), centre ink, and
+    // curve quadrants (bitmask: 1=TL, 2=TR, 4=BL, 8=BR).
+    const TL: u8 = 1;
+    const TR: u8 = 2;
+    const BL: u8 = 4;
+    const BR: u8 = 8;
+    for (cp, edges, center, quads) in [
+        (0xf5da, "URD", true, TR),
+        (0xf5db, "URD", true, BR),
+        (0xf5dc, "URD", false, TR | BR),
+        (0xf5dd, "UDL", true, TL),
+        (0xf5de, "UDL", true, BL),
+        (0xf5df, "UDL", false, TL | BL),
+        (0xf5e0, "RDL", true, BL),
+        (0xf5e1, "RDL", true, BR),
+        (0xf5e2, "RDL", false, BR | BL),
+        (0xf5e3, "URL", true, TL),
+        (0xf5e4, "URL", true, TR),
+        (0xf5e5, "URL", false, TR | TL),
+        (0xf5e6, "URDL", true, TL | TR),
+        (0xf5e7, "URDL", true, BR | BL),
+        (0xf5e8, "URDL", true, BL | TL),
+        (0xf5e9, "URDL", true, TR | BR),
+        (0xf5ea, "URDL", true, TL | BR),
+        (0xf5eb, "URDL", true, TR | BL),
+        (0xf5ec, "URDL", true, TL | BR),
+        (0xf5ed, "URDL", true, TR | BL),
     ] {
         let ch = char::from_u32(cp).unwrap();
-        assert_eq!(
-            Sprite::of(ch),
-            commit(up, right, down, left, filled),
-            "U+{cp:04X} commit"
-        );
+        let (buf, dw, cw, ch_px) = render_sprite(ch, 2.);
+        let (mx, my) = (cw / 2, ch_px / 2);
+        for (label, flag, x, y) in [
+            ("U", edges.contains('U'), mx, 0),
+            ("R", edges.contains('R'), cw - 1, my),
+            ("D", edges.contains('D'), mx, ch_px - 1),
+            ("L", edges.contains('L'), 0, my),
+            ("center", center, mx, my),
+            ("TL", quads & TL != 0, mx - 3, my - 3),
+            ("TR", quads & TR != 0, mx + 2, my - 3),
+            ("BL", quads & BL != 0, mx - 3, my + 2),
+            ("BR", quads & BR != 0, mx + 2, my + 2),
+        ] {
+            let a = alpha_at(&buf, dw, x, y);
+            assert_eq!(a > 128, flag, "U+{cp:04X} {label} alpha={a}");
+        }
+    }
+
+    // 32 commit nodes (U+F5EE–U+F60D): even = filled merge, odd = hollow commit.
+    let commit_edges = [
+        "", "R", "L", "RL", "D", "U", "UD", "RD", "DL", "UR", "UL", "URD", "UDL", "RDL", "URL",
+        "URDL",
+    ];
+    for (idx, edges) in commit_edges.iter().enumerate() {
+        for (filled, offset) in [(true, 0u32), (false, 1u32)] {
+            let cp = 0xf5ee + idx as u32 * 2 + offset;
+            let ch = char::from_u32(cp).unwrap();
+            let (buf, dw, cw, ch_px) = render_sprite(ch, 2.);
+            let (mx, my) = (cw / 2, ch_px / 2);
+            for (label, flag, x, y) in [
+                ("U", edges.contains('U'), mx, 0),
+                ("R", edges.contains('R'), cw - 1, my),
+                ("D", edges.contains('D'), mx, ch_px - 1),
+                ("L", edges.contains('L'), 0, my),
+                ("center", filled, mx, my),
+            ] {
+                let a = alpha_at(&buf, dw, x, y);
+                assert_eq!(a > 128, flag, "U+{cp:04X} {label} alpha={a}");
+            }
+        }
     }
 }
 
@@ -726,15 +671,30 @@ fn git_branch_ink_meets_edges_and_fades_and_commits_stay_distinct() {
         "vertical line stays centred"
     );
 
-    let (buf, dw, cw, ch) = render_sprite('\u{f5d6}', 2.);
-    let (mid_x, mid_y) = (cw / 2, ch / 2);
-    assert!(alpha_at(&buf, dw, cw - 1, mid_y) > 128, "arc reaches right");
-    assert!(
-        alpha_at(&buf, dw, mid_x, ch - 1) > 128,
-        "arc reaches bottom"
-    );
-    assert_eq!(alpha_at(&buf, dw, mid_x, 0), 0, "arc leaves top clear");
-    assert_eq!(alpha_at(&buf, dw, 0, mid_y), 0, "arc leaves left clear");
+    for (glyph, edges) in [
+        ('\u{f5d6}', "RD"),
+        ('\u{f5d7}', "LD"),
+        ('\u{f5d8}', "RU"),
+        ('\u{f5d9}', "LU"),
+    ] {
+        let (buf, dw, cw, ch_px) = render_sprite(glyph, 2.);
+        let (mid_x, mid_y) = (cw / 2, ch_px / 2);
+        for (label, flag, x, y) in [
+            ("U", edges.contains('U'), mid_x, 0),
+            ("R", edges.contains('R'), cw - 1, mid_y),
+            ("D", edges.contains('D'), mid_x, ch_px - 1),
+            ("L", edges.contains('L'), 0, mid_y),
+            ("center", false, mid_x, mid_y),
+        ] {
+            let a = alpha_at(&buf, dw, x, y);
+            assert_eq!(
+                a > 128,
+                flag,
+                "U+{:04X} arc {label} alpha={a}",
+                glyph as u32
+            );
+        }
+    }
 
     let (buf, dw, cw, ch) = render_sprite('\u{f5e6}', 2.);
     let (mid_x, mid_y) = (cw / 2, ch / 2);
