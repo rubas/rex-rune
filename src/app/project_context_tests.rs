@@ -83,7 +83,7 @@ fn explicit_clicks_open_the_focused_checkout_and_project_chooser() {
     let (ws, _rx) = sample();
     let mut rt = runtime_at(ws, (1024., 700.));
     settle(&mut rt);
-    assert_eq!(element_text(&rt, "project-runtime"), ["Running 12m"]);
+    assert_eq!(element_text(&rt, "project-runtime"), ["12m"]);
     let key = format!("terminal-project:0:{}", window_id("s", 0));
     assert_eq!(element_text(&rt, &key), ["S"]);
     assert!(element_text(&rt, "project-context-name").contains(&"S".into()));

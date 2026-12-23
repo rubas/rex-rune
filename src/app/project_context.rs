@@ -134,7 +134,8 @@ fn link(key: &'static str, title: &str, icon: &'static Icon, url: String) -> El 
         .on_press(move |s: &mut Workspace| s.open_link(url.clone()))
 }
 
-fn running(s: &Workspace, compact: bool) -> Option<String> {
+/// How long the tab's program has been running, short and in full.
+fn running(s: &Workspace) -> Option<(String, String)> {
     let model = s.model();
     let window = model.window()?;
     let id = window.window_id.as_deref()?;
@@ -154,20 +155,15 @@ fn running(s: &Workspace, compact: bool) -> Option<String> {
         now,
     );
     let Some(age) = age.filter(|_| activity.state == ProgramState::Working) else {
-        return Some("Running".into());
+        return Some(("Running".into(), "Running".into()));
     };
-    let minutes = age.elapsed(now).as_secs() / 60;
-    let time = match minutes {
-        0 => "<1m".into(),
-        1..60 => format!("{minutes}m"),
-        _ => format!("{}h", minutes / 60),
-    };
+    let time = age.short(now);
     Some(if age.reported {
-        format!("Reported {time} ago")
-    } else if compact {
-        time
+        let full = format!("Reported {time} ago");
+        (full.clone(), full)
     } else {
-        format!("Running {time}")
+        let full = format!("Running for {time}");
+        (time, full)
     })
 }
 
@@ -236,6 +232,17 @@ pub(super) fn context(s: &Workspace, show_host: bool) -> El {
             url,
         ));
     }
+    if let Some((time, full)) = running(s) {
+        bar = bar.child(
+            text(time)
+                .key("project-runtime")
+                .label(full.clone())
+                .font(ui(11.))
+                .color(rgb(muted()))
+                .ml(4.)
+                .help(full),
+        );
+    }
     bar = bar.child(el().grow(1.).min_w(8.));
     if show_host {
         let host = &s.settings.hosts[s.active].label;
@@ -243,13 +250,6 @@ pub(super) fn context(s: &Workspace, show_host: bool) -> El {
         if !compact {
             bar = bar.child(label(host).max_w(125.).help_when_truncated(host.clone()));
         }
-    }
-    if let Some(time) = running(s, compact) {
-        bar = bar.child(
-            label(&time)
-                .key("project-runtime")
-                .ml(if compact { 2. } else { 14. }),
-        );
     }
     bar
 }

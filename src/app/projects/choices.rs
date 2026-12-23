@@ -220,10 +220,10 @@ pub(super) fn controls(s: &Workspace, b: &Browser, start: El, compact: bool) -> 
     });
     let agent = agent_name(b.agent);
     let model = b.model(s, b.agent).map_or(agent, |m| m.name.as_str());
-    let [gap, inset, server, effort, size] = if compact {
-        [6., 8., 108., 88., 12.]
+    let [gap, server, effort, size] = if compact {
+        [6., 108., 88., 12.]
     } else {
-        [8., 12., 144., 112., 13.]
+        [8., 144., 112., 13.]
     };
     let button = |menu: Menu, what: &str, label: &str, icon: Option<El>| {
         control(menu.trigger(), format!("{what}, {label}"), move |s, tx| {
@@ -251,8 +251,6 @@ pub(super) fn controls(s: &Workspace, b: &Browser, start: El, compact: bool) -> 
         .key("project-controls")
         .center_y()
         .gap(gap)
-        .px(inset)
-        .pb(inset)
         .child(button(Menu::Host, "Server", host_name, machine).w(server))
         .child(
             button(Menu::Model, agent, model, Some(icon))
