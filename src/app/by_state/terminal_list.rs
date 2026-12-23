@@ -523,14 +523,8 @@ fn terminal_row(
     let window = t.window.clone();
     let (rename_session, rename_window) = (session.clone(), window.clone());
     let (menu_session, menu_window) = (session.clone(), window.clone());
-    let duration = t.age.filter(|_| t.section == Section::Running).map(|age| {
-        let minutes = age.elapsed(layout.now).as_secs() / 60;
-        match minutes {
-            0 => "<1m".to_owned(),
-            1..60 => format!("{minutes}m"),
-            _ => format!("{}h", minutes / 60),
-        }
-    });
+    let duration = t.age.filter(|_| t.section == Section::Running);
+    let duration = duration.map(|age| age.short(layout.now));
     let label = [
         Some(t.name.as_str()),
         t.wake.as_deref(),
