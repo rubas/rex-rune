@@ -711,17 +711,14 @@ fn space_does_nothing_where_a_single_picture_is_as_large_as_it_gets() {
 #[test]
 fn the_shortcut_starts_with_the_tab_on_screen() {
     let (mut rt, _hosts) = two();
-    let window = |rt: &Runtime<Workspace>| {
-        let panes = rt.state.waiting_panes(Instant::now());
-        let build = panes.into_iter().find(|w| w.place.block == "build");
-        build.unwrap().place.window
-    };
-    let row = format!("terminal:1:other:{}", window(&rt));
     shortcut(&mut rt);
     assert!(has(&rt, "question-bar:front"));
+    look(&mut rt);
     press(&mut rt, Key::Escape);
-    click(&mut rt, &row);
-    settle(&mut rt);
+    wake(&mut rt, |s| {
+        s.active = 1;
+        s.hosts[1].model.selected = Some("other".into());
+    });
     shortcut(&mut rt);
     assert!(has(&rt, "question-bar:build"));
 }
