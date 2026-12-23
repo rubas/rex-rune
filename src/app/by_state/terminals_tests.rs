@@ -576,26 +576,11 @@ fn check(ws: &Workspace, run: usize) {
         );
         let ages: Vec<_> = rows
             .iter()
-            .map(|l| {
-                (
-                    l.terminal.facts.opener.is_some() && !l.terminal.waiting(),
-                    l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)),
-                )
-            })
+            .map(|l| l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)))
             .collect();
-        assert!(
-            ages.is_sorted(),
-            "run {run}: newest parents first in {section:?}"
-        );
-        for row in rows.iter().filter(|r| r.terminal.facts.opener.is_some()) {
-            // The random script's opener values are never real block IDs.
-            let place = if row.terminal.waiting() {
-                Section::NeedsYou
-            } else {
-                Section::Ready
-            };
-            assert_eq!(*section, place, "run {run}: {}", row.terminal.name);
-        }
+        assert!(ages.is_sorted(), "run {run}: newest first in {section:?}");
+        // The random script's opener values are never real block IDs.
+        assert!(rows.iter().all(|r| r.terminal.facts.opener.is_none()));
     }
     for h in 0..2 {
         let model = &ws.hosts[h].model;
@@ -1059,10 +1044,31 @@ fn children_stay_under_the_caller_also_with_an_error_and_a_question_takes_its_ow
         assert!(!has(&rt, &child_row) && !asks(&rt.state));
         assert_eq!(chip(&rt.state), quiet);
     }
-    // It asks also when its parent is gone, and says nothing once muted.
+    // Once its parent has closed it stands for itself, and says nothing once muted.
     let (mut ws, _, _) = by_state();
     report(&mut ws, 1, child, fact("opener", "gone", 7));
-    report(&mut ws, 1, child, status(ProgramState::Blocked, None));
+    for (state, section) in [
+        (ProgramState::Working, Section::Running),
+        (ProgramState::Error, Section::NeedsYou),
+        (ProgramState::Blocked, Section::NeedsYou),
+    ] {
+        report(&mut ws, 1, child, status(state, None));
+        let listed = ws.terminals_by_state(Instant::now());
+        let own = |l: &super::super::terminals::Listed| {
+            l.host == 1 && l.terminal.window == window_id("s", 1)
+        };
+        let place = listed.iter().find(|(_, rows)| rows.iter().any(own));
+        assert_eq!(place.unwrap().0, section);
+    }
+    // A layout that isn't known yet may still hold the parent.
+    let third = ws.hosts[1].model.views.remove("third").unwrap();
+    assert!(
+        find(&ws.terminals(1, Instant::now()), "s", 1)
+            .facts
+            .opener
+            .is_some()
+    );
+    ws.hosts[1].model.views.insert("third".into(), third);
     assert!(asks(&ws));
     let tab = ws.tab_target(1, "s", &window_id("s", 1)).unwrap();
     ws.set_tab_muted(&tab, true);

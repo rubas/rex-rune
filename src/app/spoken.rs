@@ -28,6 +28,8 @@ use std::{
 const KEPT: usize = 32;
 const TICK: Duration = Duration::from_millis(250);
 const LISTEN: &str = "The voice notes are the MP3 files named above, in that order. Listen to each with functions.exec audio() (audio/mpeg, base64 without whitespace). Follow them directly without transcribing.";
+/// Stands in the empty field that he speaks for.
+pub(super) const STOP: &str = "Space to stop, Esc to discard";
 const WRITTEN: &str = "I spoke some of this, so a word may be misheard.";
 
 #[derive(Deserialize)]
@@ -193,8 +195,37 @@ impl Workspace {
             && (!self.spoken.command.is_empty() || self.hears(about.host, &about.block))
     }
 
-    fn records(&self) -> bool {
+    pub(super) fn records(&self) -> bool {
         matches!(self.spoken.now, Now::Listens(..))
+    }
+
+    /// Whether he could record here and typed nothing yet, so the space bar is free for it.
+    fn offers_voice(&self, about: &About) -> bool {
+        let empty = match about.on {
+            On::Question(_) => self.question_card.reply_text().is_empty(),
+            On::Part(_) => self.page.comment.text.is_empty(),
+        };
+        empty && self.can_record(about)
+    }
+
+    /// Not while the terminal of Answer Stack has the keyboard.
+    pub(super) fn reply_offers_voice(&self) -> bool {
+        let about = self.about_reply();
+        !self.types_in_answer_stack() && about.is_some_and(|about| self.offers_voice(&about))
+    }
+
+    pub(super) fn comment_offers_voice(&self) -> bool {
+        self.about_comment()
+            .is_some_and(|about| self.offers_voice(&about))
+    }
+
+    fn space_records(&mut self, tx: &mut Tx) -> bool {
+        let Some(about) = self.about_now().filter(|about| self.offers_voice(about)) else {
+            return false;
+        };
+        let free = matches!(about.on, On::Part(_)) || !self.page.takes_typing(tx);
+        // A shortcut of several keys may end with it.
+        free && self.bindings.sequence.depth == 0 && self.answer_stack_takes_keys(tx)
     }
 
     fn drop_recording(&mut self) {
@@ -464,10 +495,16 @@ impl Workspace {
     }
 }
 
-/// Enter ends the recording and Esc drops it. The shortcut of voice notes does the rest.
+/// The space bar begins a recording where nothing is typed yet, and ends it there. Enter ends it
+/// too, and Esc drops it. The shortcut of voice notes does the same with text.
 pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let bare = ev.mods == Mods::default();
-    match ev.key {
+    match &ev.key {
+        Key::Text(space) if bare && space == " " && s.space_records(tx) => {
+            if !tx.key_repeat() {
+                s.switch_recording();
+            }
+        }
         Key::Enter if bare && s.records() => s.end_recording(),
         // Its recording is still on its way.
         Key::Enter if bare && !matches!(s.spoken.now, Now::Quiet) => {}
@@ -528,7 +565,11 @@ fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> O
         "Record a voice note"
     };
     let button = records.then(|| {
-        let keys = s.shortcut_detail(voice_note::ACTION, &serde_json::Value::Null);
+        let keys = if s.offers_voice(about) {
+            "Space".into()
+        } else {
+            s.shortcut_detail(voice_note::ACTION, &serde_json::Value::Null)
+        };
         let button = look::icon_action(key, &look::MIC, label, &keys, |s, _| {
             s.switch_recording();
         });

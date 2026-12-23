@@ -150,7 +150,7 @@ impl Workspace {
     }
 }
 
-/// What a key does with the pictures. The space bar and the arrows are the reply's once it has text.
+/// What a key does with the pictures. The arrows are the reply's once it has text.
 pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, empty: bool, tx: &mut Tx) -> bool {
     if ev.mods != Mods::default() || !s.shows_pictures() {
         return false;
@@ -162,12 +162,9 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, empty: bool, tx: &mut Tx) ->
     }
     match (&ev.key, s.question_card.gallery) {
         (Key::Escape, Gallery::One(_)) => s.question_card.gallery = Gallery::All,
-        (Key::Text(space), _) if empty && space == " " && tx.key_repeat() => {}
-        (Key::Text(space), Gallery::One(_)) if empty && space == " " => {
-            s.question_card.gallery = Gallery::All;
-        }
+        (Key::Left | Key::Right, Gallery::One(_)) if empty => s.next_picture(ev.key == Key::Right),
         // Only where it says so: a single picture may be as large as it gets.
-        (Key::Text(space), _) if empty && space == " " => {
+        (Key::Left | Key::Right, _) if empty => {
             tx.read_layout(CLOSER, |s: &mut Workspace, there, _| {
                 let first = s.pictured().next().map(|(at, _)| at);
                 if let Some(first) = first.filter(|_| there.is_some()) {
@@ -175,7 +172,6 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, empty: bool, tx: &mut Tx) ->
                 }
             });
         }
-        (Key::Left | Key::Right, Gallery::One(_)) if empty => s.next_picture(ev.key == Key::Right),
         (Key::Up | Key::Down, Gallery::One(_)) if empty => {
             tx.scroll_page(ALONE, if ev.key == Key::Down { 1 } else { -1 });
         }
@@ -327,7 +323,7 @@ fn all(s: &Workspace, room: [f32; 2], px: f32, pictures: &[Pictured]) -> Vec<El>
     let first = Gallery::One(pictures[0].0);
     let key = closer && s.question_card.flow.reply_is_empty();
     let key = key.then(|| {
-        action(CLOSER, "Look closer", "Space", move |s, tx| {
+        action(CLOSER, "Look closer", "→", move |s, tx| {
             s.look_at(first, tx);
         })
     });
@@ -362,7 +358,7 @@ fn alone(s: &Workspace, room: [f32; 2], px: f32, one: Pictured, several: bool) -
     let back = action(
         "answer-stack-all-pictures",
         if several { "Show all" } else { "Fit in view" },
-        if empty { "Space" } else { "Esc" },
+        "Esc",
         |s, tx| s.look_at(Gallery::All, tx),
     );
     let place = snap(by_itself(room, one.1.size), px);

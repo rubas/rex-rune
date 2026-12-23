@@ -20,8 +20,9 @@ Select a heading to fold it. The tab on screen stays visible. In a short window 
 A chevron beside a tab opens or folds its helpers. The opener is a pane ID on the same
 machine. The parent's activity sets its place. Expand it to see the errors of its helpers.
 A helper that asks you a question, for an approval or for a sign-in gets a row of its own in
-Needs you with its parent's name beside it, and goes back once it has your answer. Any other
-helper whose parent is missing appears in Ready. Select the cross
+Needs you with its parent's name beside it, and goes back once it has your answer. When the
+parent tab closes, each helper appears as a tab of its own under Needs you, Ready or
+Running, depending on its state. Select the cross
 on a helper to close its tab. Middle click, double click and the tab menu also work here.
 
 ## What programs tell it

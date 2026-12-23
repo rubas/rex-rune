@@ -200,7 +200,13 @@ pub(super) fn note(
     let field = TextArea::new(&s.page.comment)
         .plain()
         .auto_grow(lines, lines)
-        .placeholder("Add a comment")
+        .placeholder(if s.records() {
+            spoken::STOP
+        } else if s.comment_offers_voice() {
+            "Comment or press Space to record"
+        } else {
+            "Add a comment"
+        })
         .label(format!("Comment on {on}"))
         .on_edit(|s: &mut Workspace| &mut s.page.comment)
         .on_key(key)
