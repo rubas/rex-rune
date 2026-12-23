@@ -33,6 +33,7 @@ fn a_hooks_facts_hold_while_their_program_runs_and_say_nothing_of_its_state() {
         github: Some("team/atlas main =".into()),
         opener: Some("block:a".into()),
         title: None,
+        rest: None,
     };
     assert_eq!(
         model.facts("b"),
@@ -65,6 +66,54 @@ fn a_hooks_facts_hold_while_their_program_runs_and_say_nothing_of_its_state() {
     );
     model.apply_block_event("s", "b".into(), process(vec![9]));
     assert_eq!(model.facts("b"), Facts::default(), "its program ended");
+}
+
+#[test]
+fn an_agent_whose_turn_is_over_no_longer_counts_as_working() {
+    use activity::{Left, ProgramState::*, Rest};
+    let rest = |finished, left| Some(Rest { finished, left });
+    for (says, expected) in [
+        ("finished", rest(true, None)),
+        ("finished working", rest(true, Some(Left::Working))),
+        ("finished watching", rest(true, Some(Left::Watching))),
+        ("watching", rest(false, Some(Left::Watching))),
+        ("a later word", rest(false, None)),
+    ] {
+        let mut model = HostModel::default();
+        let mut report = |id: &str, state, owner| {
+            let record = StatusRecord {
+                state,
+                owner: Some(owner),
+                title: (id == "rex-rune/rest").then(|| says.into()),
+                ..Default::default()
+            };
+            let id = id.into();
+            let event = activity::BlockEvent::StatusChanged { id, record };
+            model.apply_block_event("s", "b".into(), event);
+        };
+        report("", Working, 7);
+        report("b1", Working, 7);
+        report("rex-rune/rest", Idle, 7);
+        assert_eq!(model.facts("b").rest, expected, "{says}");
+        assert_eq!(activity::statuses(&model.activity["b"]).count(), 0);
+        // A question of its own counts, and so does the work of another program.
+        model
+            .activity
+            .get_mut("b")
+            .unwrap()
+            .get_mut("b1")
+            .unwrap()
+            .state = Blocked;
+        assert_eq!(activity::statuses(&model.activity["b"]).count(), 1);
+        model
+            .activity
+            .get_mut("b")
+            .unwrap()
+            .get_mut("")
+            .unwrap()
+            .owner = Some(8);
+        assert_eq!(activity::statuses(&model.activity["b"]).count(), 2);
+    }
 }
 
 #[test]

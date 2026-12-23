@@ -73,7 +73,7 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   settles for one second);
 - tab position (`vertical_tabs`, with `tabs_by_state` for By state; a client that predates
   By state reads that as Sidebar), the sections By state folds (`needs_you_folded`,
-  `ready_folded` and `running_folded`), pane density (`pane_density`: `"compact"` or
+  `ready_folded`) or opens (`running_open`, `watching_open`), pane density (`pane_density`: `"compact"` or
   `"comfortable"`, the default), pane headers (`pane_header`: `"auto"`, the
   default, `"always"`, `"on_hover"` or `"hidden"`; an unknown value is Auto),
   horizontal pane padding (`pane_padding`: 0–32 pt, default 8 pt) and optional
@@ -109,8 +109,8 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   [Shortcuts](shortcuts.md#this-computers-rex-config-in-every-session));
 - the activity and notification choices (`notifications`), the Activity popup's
   last view (`activity_view`: `"session"` or `"priority"`, the default, omitted
-  when saved), the tabs muted (`muted_tabs`), highlighted (`highlighted_tabs`)
-  or snoozed (`snoozed_tabs`) on this client, automatic update
+  when saved), the tabs muted (`muted_tabs`), highlighted (`highlighted_tabs`),
+  snoozed (`snoozed_tabs`) or moved to Watching (`watched_tabs`) on this client, automatic update
   checks (`updates.check`, default `true`), automatic installation for eligible
   install.sh installs (`updates.install_automatically`, default `false`), the
   optional SSH agent socket (`ssh.agent`, omitted when System default), and
@@ -504,10 +504,11 @@ opens their terminals, and a failed read is retried after 1, 5 and then every 30
 seconds. **Top** keeps tabs in the toolbar.
 
 **Tab position → By state** opens the sidebar and lists every terminal of every
-connected machine under **Needs you**, **Ready** or **Running**. Background
-tabs follow the same rules. A dot marks a new result until you open that tab.
-Empty sections disappear. Those three headings remember whether you folded
-them. The current tab stays visible.
+connected machine under **Pinned**, **Needs you**, **Ready**, **Running**,
+**Watching** or **Snoozed**. Background tabs follow the same rules. A dot marks
+a new result until you open that tab. Empty sections disappear. **Running** and
+**Watching** start folded to one line each with a count. Rex remembers if you
+open them. The current tab stays visible.
 A brief gap between jobs keeps a terminal in Running for two seconds.
 The icon on the right identifies the machine. Hover for its name. In Running,
 the list hides a program's leading dot spinner so the title stays still.
@@ -534,6 +535,17 @@ terminal** in **By state** or the filter in **Focus**.
 
 The tab menu and **Commands** also offer **Wake now**.
 Snoozing leaves the tab open and keeps your notification settings.
+
+An agent moves to **Watching** on its own when it finishes its turn and is
+only waiting for something like a chat message or a check on a pull request.
+If all that's left running is a dev server, the tab goes to **Ready**.
+To move a running tab to **Watching** yourself, right-click it and choose
+**Move to Watching** or use **Commands → Move to Watching**. **Move out of
+Watching** brings it back. Pinned tabs stay under **Pinned**.
+
+A question or an error moves a tab from **Running** or **Watching** to
+**Needs you**. A new result moves it to **Ready**. Once you answer the
+question or read the result, the tab goes back if something is still running.
 
 Click a server icon at the bottom of By state to open its projects. It
 turns red when offline. Hover for its name. In any layout, **Open project**

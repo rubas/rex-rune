@@ -180,6 +180,7 @@ impl Intent {
                 TabAction::SnoozeMenu
                 | TabAction::Snooze(_)
                 | TabAction::Unsnooze
+                | TabAction::Watch
                 | TabAction::ToBackground
                 | TabAction::MoveBack => return None,
                 TabAction::CloseOthers => ("client.tab.close_others", Value::Null),

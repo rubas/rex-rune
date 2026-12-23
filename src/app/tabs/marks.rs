@@ -1,5 +1,6 @@
 //! Mutes and highlights: the marks this client keeps on tabs, on any host.
 use super::*;
+use crate::app::{activity::tab_activity, terminals::running};
 use rex_rune::settings::MarkedTab;
 
 /// Why a tab can't be highlighted: only the list by state shows it.
@@ -103,6 +104,39 @@ impl Workspace {
         true
     }
 
+    /// Whether `window` on host `host` waits under Watching while it asks nothing.
+    pub fn tab_watched(&self, host: usize, window: &str) -> bool {
+        marked(
+            &self.settings.watched_tabs,
+            &self.settings.hosts[host].endpoint,
+            window,
+        )
+    }
+
+    /// Only a running tab moves to Watching by hand, in By state and Focus. A quiet one can
+    /// snooze, and a pin keeps its tab at the top.
+    pub(in crate::app) fn watch_label(&self, target: &TabTarget) -> Option<&'static str> {
+        if !self.lists_by_state() && !self.focus_rail_active() {
+            return None;
+        }
+        if self.tab_watched(target.host, &target.window) {
+            return Some("Move out of Watching");
+        }
+        let activity = tab_activity(&self.hosts[target.host].model, self.tab_window(target)?);
+        let pinned = self
+            .pin_index(target.host, &target.session, &target.window)
+            .is_some();
+        (running(&activity) && !pinned).then_some("Move to Watching")
+    }
+
+    pub fn toggle_tab_watched(&mut self, target: &TabTarget) {
+        let on = !self.tab_watched(target.host, &target.window);
+        let endpoint = self.settings.hosts[target.host].endpoint.clone();
+        set_mark(&mut self.settings.watched_tabs, &endpoint, target, on);
+        self.save();
+        self.relist();
+    }
+
     /// Forget the marks and the pins of host `index`'s tabs that closed ([`forget_closed`]).
     pub(super) fn forget_closed_marks(&mut self, index: usize) {
         let id = self.hosts[index].id;
@@ -150,8 +184,16 @@ impl Workspace {
             model,
             moving,
         );
+        let watched = forget_closed(
+            &mut self.settings.watched_tabs,
+            |m| m,
+            hosts,
+            endpoint,
+            model,
+            moving,
+        );
         let pins_changed = self.sync_closed_pins(index);
-        if muted || highlighted || snoozed || pins_changed {
+        if watched || muted || highlighted || snoozed || pins_changed {
             self.save();
         }
     }

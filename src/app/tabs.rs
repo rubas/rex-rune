@@ -51,6 +51,8 @@ pub enum TabAction {
     SnoozeMenu,
     Snooze(super::snooze::When),
     Unsnooze,
+    /// Set the tab aside under Watching, or take it back.
+    Watch,
     /// Copy its `rex://session` link; nothing is sent to the server.
     CopyLink,
     Pin,
@@ -606,6 +608,10 @@ impl Workspace {
             }
             TabAction::Unsnooze => {
                 self.unsnooze_tab(&target);
+                tx.instant();
+            }
+            TabAction::Watch => {
+                self.toggle_tab_watched(&target);
                 tx.instant();
             }
             TabAction::Pin => {

@@ -4,8 +4,8 @@ use crate::connection::HostModel;
 use std::collections::BTreeMap;
 
 /// The id under which a program tells this client about itself, in idle records that say no
-/// state: `rex-rune/model`, `rex-rune/repo`, `rex-rune/github`, `rex-rune/opener` and `rex-rune/title`, each
-/// with its value as the record's title. A program reports them as it reports its status
+/// state: `rex-rune/model`, `rex-rune/repo`, `rex-rune/github`, `rex-rune/opener`, `rex-rune/title` and
+/// `rex-rune/rest`, each with its value as the record's title. A program reports them as it reports its status
 /// (OSC 7501), and may change them at any time.
 pub const FACTS: &str = "rex-rune";
 
@@ -14,12 +14,49 @@ pub fn is_fact(id: &str) -> bool {
     id.split('/').next() == Some(FACTS)
 }
 
-/// A pane's status records, without its [`FACTS`].
+/// A pane's status records, without its [`FACTS`]. An agent reports Working for as long as a
+/// shell of it runs, also a dev server after its last word. Once it says its turn is over
+/// ([`Rest`]), its Working records no longer count; those of another program in the pane do.
 pub fn statuses(records: &BTreeMap<String, StatusRecord>) -> impl Iterator<Item = &StatusRecord> {
+    let over = records.get(REST).map(|rest| rest.owner);
     records
         .iter()
-        .filter(|(id, _)| !is_fact(id))
+        .filter(move |(id, record)| {
+            let left = record.state == ProgramState::Working && over == Some(record.owner);
+            !is_fact(id) && !left
+        })
         .map(|(_, record)| record)
+}
+
+/// What an agent whose turn is over says of it: `finished` when its reply is a result to read,
+/// and `working` or `watching` for what it left running, separated by a space.
+const REST: &str = "rex-rune/rest";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rest {
+    pub finished: bool,
+    pub left: Option<Left>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    Working,
+    /// It only waits for something outside, such as a message.
+    Watching,
+}
+
+impl Rest {
+    fn parse(value: &str) -> Self {
+        let says = |word| value.split(' ').any(|w| w == word);
+        Self {
+            finished: says("finished"),
+            left: if says("working") {
+                Some(Left::Working)
+            } else {
+                says("watching").then_some(Left::Watching)
+            },
+        }
+    }
 }
 
 /// What the program in a pane says about itself ([`FACTS`]), for the list by state.
@@ -35,6 +72,8 @@ pub struct Facts {
     pub opener: Option<String>,
     /// Its agent's own title for its work, such as a conversation's.
     pub title: Option<String>,
+    /// Its agent's turn is over.
+    pub rest: Option<Rest>,
 }
 
 impl Facts {
@@ -52,17 +91,22 @@ impl Facts {
                 .owner
                 .zip(foreground)
                 .is_some_and(|(owner, chain)| !chain.contains(&owner));
+            if ended {
+                continue;
+            }
             let slot = match name {
                 "model" => &mut facts.model,
                 "repo" => &mut facts.repo,
                 "github" => &mut facts.github,
                 "opener" => &mut facts.opener,
                 "title" => &mut facts.title,
+                "rest" => {
+                    facts.rest = record.title.as_deref().map(Rest::parse);
+                    continue;
+                }
                 _ => continue,
             };
-            if !ended {
-                *slot = record.title.clone();
-            }
+            *slot = record.title.clone();
         }
         facts
     }

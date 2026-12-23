@@ -273,6 +273,7 @@ pub fn key(section: Group) -> &'static str {
         Group::Activity(Section::Ready) => "ready",
         Group::Activity(Section::Running) => "running",
         Group::Activity(Section::Tools) => "tools",
+        Group::Activity(Section::Watching) => "watching",
         Group::Activity(Section::Snoozed) => "snoozed",
     }
 }
@@ -365,10 +366,24 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
             }
         }
     }
+    // Folded, Running and Watching are one line each that says how many they hold.
+    let folded: Vec<_> = listed
+        .iter()
+        .map(|(group, rows)| {
+            let counted = matches!(group, Group::Activity(Section::Running | Section::Watching))
+                && !unfolded(s, *group);
+            counted.then(|| {
+                rows.iter()
+                    .filter(|l| l.terminal.facts.opener.is_none())
+                    .count()
+            })
+        })
+        .collect();
     let mut numbers = 1..=JUMPS;
     s.arrange(listed)
         .into_iter()
-        .map(|a| {
+        .zip(folded)
+        .map(|(a, count)| {
             let open = unfolded(s, a.section);
             // The sections that stay put need their height.
             let section_key = format!("terminal-section:{}", key(a.section));
@@ -378,7 +393,7 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
             let mut body = col()
                 .key(section_key)
                 .instant_changes()
-                .child(group_header(a.section, open));
+                .child(group_header(a.section, open, count));
             let mut current = None;
             for (i, entry) in a.entries.iter().enumerate() {
                 let listed = &a.rows[entry.index];
@@ -436,18 +451,21 @@ fn unfolded(s: &Workspace, section: Group) -> bool {
         Group::Pinned => set.pinned_expanded,
         Group::Activity(Section::NeedsYou) => !set.needs_you_folded,
         Group::Activity(Section::Ready) => !set.ready_folded,
-        Group::Activity(Section::Running) => !set.running_folded,
+        Group::Activity(Section::Running) => set.running_open,
         Group::Activity(Section::Tools) => !set.tools_folded,
+        Group::Activity(Section::Watching) => set.watching_open,
         Group::Activity(Section::Snoozed) => s.terminal_list.snoozed_open,
     }
 }
 
-fn group_header(section: Group, open: bool) -> El {
+fn group_header(section: Group, open: bool, count: Option<usize>) -> El {
     let l = list_inks();
     let rest = match section {
         Group::Activity(Section::NeedsYou) => l.amber,
         Group::Pinned | Group::Activity(Section::Ready) => l.sec,
-        Group::Activity(Section::Running | Section::Tools | Section::Snoozed) => l.muted,
+        Group::Activity(
+            Section::Running | Section::Tools | Section::Watching | Section::Snoozed,
+        ) => l.muted,
     };
     let id = format!("terminal-section-header:{}", key(section));
     let label = section.label();
@@ -473,8 +491,9 @@ fn group_header(section: Group, open: bool) -> El {
                 Group::Pinned => &mut s.settings.pinned_expanded,
                 Group::Activity(Section::NeedsYou) => &mut s.settings.needs_you_folded,
                 Group::Activity(Section::Ready) => &mut s.settings.ready_folded,
-                Group::Activity(Section::Running) => &mut s.settings.running_folded,
+                Group::Activity(Section::Running) => &mut s.settings.running_open,
                 Group::Activity(Section::Tools) => &mut s.settings.tools_folded,
+                Group::Activity(Section::Watching) => &mut s.settings.watching_open,
                 Group::Activity(Section::Snoozed) => &mut s.terminal_list.snoozed_open,
             };
             *flag = !*flag;
@@ -487,6 +506,11 @@ fn group_header(section: Group, open: bool) -> El {
         })
         .child(text(label).font(medium(11.5).lh(17.)).color(rgb(rest)))
         .child(el().h(1.).grow(1.).fill(rgb(l.line)).inert())
+        .children(count.map(|n| {
+            text(n.to_string())
+                .font(medium(11.5).lh(17.).features("'tnum' 1"))
+                .color(rgb(rest))
+        }))
         .child(el().w(MARK).center().child(
             glyph(if open { &STEP_DOWN } else { &RIGHT }, 16., rgb(rest)).group_color(rgb(l.ink)),
         ))

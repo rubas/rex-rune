@@ -21,6 +21,7 @@ fn settle(rt: &mut Runtime<Workspace>) {
 fn focus_fixture() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     let mut ws = workspace_hosts(2);
     ws.window_focused = true;
+    ws.settings.running_open = true;
     ws.settings.notifications.system_notifications = false;
     ws.settings.hosts[0].label = "local".into();
     ws.settings.hosts[0].endpoint = "unix:///run/user/1000/rex.sock".into();
