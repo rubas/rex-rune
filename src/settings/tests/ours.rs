@@ -164,6 +164,7 @@ fn comments_on_pages_merge_by_what_they_are_on() {
         block: block.into(),
         page: "/srv/page.html".into(),
         quote: quote.into(),
+        spot: None,
         text: text.into(),
     };
     for swap in [true, false] {

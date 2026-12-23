@@ -59,10 +59,8 @@ impl Workspace {
         let model = self.model();
         let (host, block) = self.focused_key()?;
         let pane = self.active_terminal()?;
-        if !model.protocol.api_revision_at_least(35)
+        if !self.hears(host, &block)
             || !model.connected
-            || model.programs.get(&block)? != "codex"
-            || model.facts(&block).model.as_deref() != Some("astra")
             || model.activity.get(&block).is_some_and(|records| {
                 statuses(records)
                     .any(|r| matches!(r.kind, Some(BlockedKind::Permission | BlockedKind::Auth)))
@@ -116,6 +114,12 @@ impl Workspace {
     pub(super) fn toggle_voice_note(&mut self) {
         if let Some(reason) = super::compatibility::unsupported(ACTION) {
             self.inform(reason);
+            return;
+        }
+        if self.is_answer_stack_open() {
+            if !self.types_in_answer_stack() {
+                self.switch_recording();
+            }
             return;
         }
         if let Some(r) = &mut self.voice.capture {

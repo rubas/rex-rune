@@ -111,6 +111,7 @@ mod projects;
 mod reading_width;
 mod server_usage;
 mod snooze;
+mod spoken;
 mod terminal_rows;
 mod terminal_search;
 mod usage_events;
@@ -713,6 +714,7 @@ pub fn run(
             workspace.notify_coord = coord;
             workspace.links.registration = links;
             workspace.usage_log = UsageLog::start(&workspace.settings_path);
+            workspace.spoken = spoken::Spoken::start(&workspace.settings_path);
             workspace.usage_log.note("rex_rune.start", []);
             workspace.sync_presence();
             workspace.font_catalog();

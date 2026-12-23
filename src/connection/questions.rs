@@ -118,11 +118,16 @@ pub fn question(records: &BTreeMap<String, StatusRecord>) -> Option<Question> {
     })
 }
 
-/// Whether a pane still names this page, also while something else hides its question.
-pub fn names_page(records: &BTreeMap<String, StatusRecord>, path: &str) -> bool {
-    let names =
-        |(id, r): (&String, &StatusRecord)| id.ends_with("/page") && r.msg.as_deref() == Some(path);
-    records.iter().any(names)
+/// Whether a pane still names this page, or this picture of a choice, also while something else
+/// hides its question.
+pub fn names_file(records: &BTreeMap<String, StatusRecord>, path: &str) -> bool {
+    let holds = |id: &str| {
+        id.rsplit_once('/')
+            .is_some_and(|(_, name)| name == "page" || name.parse::<usize>().is_ok())
+    };
+    records
+        .iter()
+        .any(|(id, r)| holds(id) && r.msg.as_deref() == Some(path))
 }
 
 /// How sending an answer ended.

@@ -5,6 +5,7 @@ use super::{
 };
 use crate::app::{
     overlay::look::{self, action},
+    spoken,
     theme::*,
     workspace::{HostId, Workspace},
 };
@@ -106,7 +107,7 @@ pub(in crate::app) fn bar(s: &Workspace, width: f32, height: f32) -> Option<El> 
         .motion(STILL)
         .transition(no_presence())
         .child(asked)
-        .child(reply(card, &status, height).mt(before_reply))
+        .child(reply(s, card, &status, height).mt(before_reply))
         .children(below.map(|actions| actions.w_full().mt(12.)))
         .children(says(s, place.host, &status).map(|line| line.mt(10.)));
     Some(bar)
@@ -141,8 +142,9 @@ fn says(s: &Workspace, host: HostId, status: &Option<Status>) -> Option<El> {
         let words = format!("{why} You can still answer.");
         (words, warning_on_tint())
     });
-    // Over the page itself, its header counts them.
-    let comments = s.comments_waiting() > 0 && !s.page.is_shown();
+    // Over the page or the pictures themselves, the header counts them.
+    let covered = s.page.is_shown() || s.shows_pictures();
+    let comments = s.comments_waiting() > 0 && !covered;
     let comments = comments.then(|| (COMMENTS_GO_ALONG.to_owned(), muted_on_popover()));
     let (words, tone) = status.or(missing).or(comments)?;
     let line = text(words)
@@ -300,7 +302,7 @@ pub(in crate::app) fn page_caps() -> &'static str {
 }
 
 /// The reply has no box of its own, and its text stands on the grid.
-fn reply(card: &Card, status: &Option<Status>, height: f32) -> El {
+fn reply(s: &Workspace, card: &Card, status: &Option<Status>, height: f32) -> El {
     let mut kit = palette().kit().clone();
     kit.metrics.text_area = Some(TextAreaMetrics {
         style: TextStyle::new(17., 500.).lh(LINE),
@@ -311,7 +313,11 @@ fn reply(card: &Card, status: &Option<Status>, height: f32) -> El {
     let field = TextArea::new(&card.reply)
         .plain()
         .auto_grow(1, most)
-        .placeholder(if card.asked.question.choices.is_empty() {
+        .placeholder(if s.reply_is_spoken() {
+            "Type a reply or press Enter to send your voice note"
+        } else if s.comments_waiting() > 0 {
+            "Type a reply or press Enter to send your comments"
+        } else if card.asked.question.choices.is_empty() {
             "Type a reply"
         } else {
             "Or type a reply"
@@ -324,6 +330,7 @@ fn reply(card: &Card, status: &Option<Status>, height: f32) -> El {
         .on_focus_change(|s: &mut Workspace, focused, _: &mut Tx| {
             if focused {
                 s.page.blur();
+                s.leave_spot();
                 s.type_in_answer_stack(false);
             }
         })
@@ -332,5 +339,9 @@ fn reply(card: &Card, status: &Option<Status>, height: f32) -> El {
         .key(FIELD)
         .grow(1.)
         .mx(-REPLY);
-    row().w_full().child(field)
+    row()
+        .w_full()
+        .gap(16.)
+        .child(field)
+        .children(spoken::beside_reply(s).map(|row| row.h(LINE + 2. * REPLY)))
 }

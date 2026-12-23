@@ -297,6 +297,36 @@ lucide!(
     r#"path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719""#
 );
 
+lucide!(
+    MIC,
+    "lucide-mic",
+    r#"path d="M12 19v3""#,
+    r#"path d="M19 10v2a7 7 0 0 1-14 0v-2""#,
+    r#"rect x="9" y="2" width="6" height="13" rx="3""#
+);
+
+lucide!(
+    WAVE,
+    "lucide-audio-lines",
+    r#"path d="M2 10v3""#,
+    r#"path d="M6 6v11""#,
+    r#"path d="M10 3v18""#,
+    r#"path d="M14 8v7""#,
+    r#"path d="M18 5v13""#,
+    r#"path d="M22 10v3""#
+);
+lucide!(
+    REMOVE,
+    "lucide-x",
+    r#"path d="M18 6 6 18""#,
+    r#"path d="m6 6 12 12""#
+);
+
+/// An icon beside text of [`body`].
+pub(in crate::app) fn glyph(glyph: &'static Icon) -> El {
+    icon(glyph, 16.).color(rgb(tone(0.70)))
+}
+
 #[cfg(test)]
 #[path = "look_tests.rs"]
 mod tests;

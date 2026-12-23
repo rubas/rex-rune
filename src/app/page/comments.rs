@@ -71,16 +71,33 @@ pub(super) fn drop_all<'a>(
 }
 
 /// The comments as the program reads them behind the answer, in the order they were written.
-pub(super) fn behind(comments: &[PageComment]) -> String {
+pub(in crate::app) fn behind(comments: &[PageComment]) -> String {
     if comments.is_empty() {
         return String::new();
     }
     let line = |comment: &PageComment| {
         let text = comment.text.trim().replace('\n', "\n  ");
-        format!("- On \"{}\": {text}", comment.quote)
+        match comment.spot {
+            Some([x, y, width, height]) => format!(
+                "- On {} at x {x}, y {y} of {width} x {height} px: {text}",
+                comment.page
+            ),
+            None => format!("- On \"{}\": {text}", comment.quote),
+        }
     };
-    let lines: Vec<String> = comments.iter().map(line).collect();
-    format!("\n\nMy comments on the page:\n{}", lines.join("\n"))
+    let part = |title: &str, on_picture: bool| {
+        let these = comments.iter().filter(|c| c.spot.is_some() == on_picture);
+        let lines: Vec<String> = these.map(line).collect();
+        match lines.is_empty() {
+            true => String::new(),
+            false => format!("\n\n{title}:\n{}", lines.join("\n")),
+        }
+    };
+    part("My comments on the page", false)
+        + &part(
+            "My comments on the pictures, each at the spot I clicked",
+            true,
+        )
 }
 
 #[cfg(test)]

@@ -752,7 +752,7 @@ pub fn on_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if s.page.is_shown() && super::page::key(s, ev, tx) {
+    if s.page.takes_keys() && super::page::key(s, ev, tx) {
         return true;
     }
     if s.question_card.is_open() && !s.types_in_answer_stack() {

@@ -142,7 +142,7 @@ text. An action or a model that you added to Rex yourself goes out under its nam
 | `rex_rune.start` | The app started |
 | `rex_rune.action` | The `action`, and `how`: `key` for its shortcut, `command` for Enter in a list such as Commands, or `pointer` |
 | `rex_rune.tab` | Another tab came on screen, and the one before was there for `duration_ms` |
-| `rex_rune.question` | A pane left Answer Stack after `duration_ms`. `left` is `choice`, `reply`, `skip`, `back`, `tab`, `close` or, when it stopped waiting, `gone`. Also its number of `choices` and `pictures`, whether it had a `page`, how many `views` you changed, and its place `at` `of` the round |
+| `rex_rune.question` | A pane left Answer Stack after `duration_ms`. `left` is `choice`, `reply`, `skip`, `back`, `tab`, `close` or, when it stopped waiting, `gone`. Also its number of `choices` and `pictures`, whether it had a `page`, how many `views` you changed, how many `comments` and `voice_notes` went along, and its place `at` `of` the round |
 | `rex_rune.project` | A task started from the project browser: the `agent`, `model`, `effort`, how many `letters` you wrote, whether `another` came after it and how long the browser was open |
 | `rex_rune.focus` | The window had the keyboard for `duration_ms` |
 
@@ -930,6 +930,8 @@ back after the last. When nothing waits anymore, you are back where you were.
 | Tab / Shift Tab | Skip to the next pane / go back to the one before |
 | Ctrl Enter (Cmd Enter on macOS) | Type in the terminal, and go back to the question |
 | Ctrl R (Cmd R on macOS) | Cycle through the choice pictures, the page and the terminal |
+| Ctrl K (Cmd K on macOS) | [Comment](#pages) on what you click next in a picture or the page |
+| Ctrl Shift M | Record a [voice note](#voice-notes), and end it. Linux only |
 | Ctrl Shift Enter (Shift Cmd Enter on macOS) | Open the pane's tab |
 | Esc | Close Answer Stack and keep what you typed |
 
@@ -945,9 +947,29 @@ right arrows switch pictures. Space or Esc goes back to all of them. If the ques
 page, the pictures show first. Ctrl R, or Cmd R on macOS, goes on to the page and then to the
 terminal. The next question's pictures load ahead.
 
+In Answer Stack, click a picture shown alone to comment at that spot. With several pictures, click one to enlarge it. To comment directly, press Ctrl K (Cmd K on macOS) or click the header's speech bubble, then click any picture. Esc cancels. Enter saves your comment. Click its numbered pin to reopen it. We append comments with file paths and pixel coordinates to replies and choices (1 to 4). Press Enter with an empty reply to send comments alone.
+
 A pane takes no key in its first 0.3 seconds, so a key meant for one never answers the next.
 Answer Stack shows a pane at the size its own tab gave it. It draws a very wide one in smaller
 type and never resizes the program.
+
+### Voice notes
+
+On Linux, press Ctrl Shift M in Answer Stack or click the microphone beside your reply or in a picture or page comment. We record with FFmpeg using the default PulseAudio input.
+
+Press Ctrl Shift M again or Enter to stop and keep the recording. Switching windows does the same. Esc discards it. Click the duration to remove it. You can type too. Pressing 1 to 4 while recording stops and sends the note with your choice.
+
+By default, only Codex with Astra shows a microphone. Astra listens to the MP3, which stays on the Codex host.
+
+For other agents, put `voice.json` beside `workspace.json` and restart Rex Rune.
+
+```json
+{ "command": ["my-transcriber", "--stdin"] }
+```
+
+Your local command reads the MP3 from stdin and writes text to stdout. We send your answer automatically when the transcript is ready and mark it as spoken. You can't preview or edit the transcript. If the command fails, nothing goes out. Press Enter to retry. If it returns no text, we discard the recording and tell you.
+
+Restarting clears unsent recordings from memory but keeps written comments.
 
 ### Questions
 

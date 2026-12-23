@@ -425,7 +425,13 @@ fn quick_preview_takes_the_place_of_answer_stack_and_its_question() {
 }
 
 /// The pane asks with a picture of this size for each choice.
-fn pictured(ws: &mut Workspace, host: usize, block: &str, text: &str, sizes: &[(u32, u32)]) {
+pub(super) fn pictured(
+    ws: &mut Workspace,
+    host: usize,
+    block: &str,
+    text: &str,
+    sizes: &[(u32, u32)],
+) {
     asks(
         ws,
         host,
@@ -459,7 +465,9 @@ fn window() -> (Runtime<Workspace>, flume::Receiver<HostCommand>) {
 }
 
 /// What the app wants to read from this host now.
-fn wanted(host: &flume::Receiver<HostCommand>) -> Vec<rex_rune::connection::questions::Picture> {
+pub(super) fn wanted(
+    host: &flume::Receiver<HostCommand>,
+) -> Vec<rex_rune::connection::questions::Picture> {
     host.try_iter()
         .filter_map(|command| match command {
             HostCommand::Question(request) => match *request {
@@ -472,7 +480,7 @@ fn wanted(host: &flume::Receiver<HostCommand>) -> Vec<rex_rune::connection::ques
 }
 
 /// The host sends this one, in the size that its path names.
-fn send(picture: &rex_rune::connection::questions::Picture) {
+pub(super) fn send(picture: &rex_rune::connection::questions::Picture) {
     let size = picture.path.split('/').nth(2).unwrap();
     let (w, h) = size.split_once('x').unwrap();
     let image = image::RgbImage::new(w.parse().unwrap(), h.parse().unwrap());
@@ -481,7 +489,11 @@ fn send(picture: &rex_rune::connection::questions::Picture) {
     picture.reply.send(Ok(bytes.into_inner())).unwrap();
 }
 
-fn until(rt: &mut Runtime<Workspace>, what: &str, is: impl Fn(&Runtime<Workspace>) -> bool) {
+pub(super) fn until(
+    rt: &mut Runtime<Workspace>,
+    what: &str,
+    is: impl Fn(&Runtime<Workspace>) -> bool,
+) {
     let end = Instant::now() + Duration::from_secs(20);
     while !is(rt) {
         assert!(Instant::now() < end, "{what}");

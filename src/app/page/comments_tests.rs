@@ -9,6 +9,7 @@ fn comment(pane: usize, quote: usize, text: &str) -> PageComment {
         block: format!("block:{pane}"),
         page: "/srv/page.html".into(),
         quote: format!("Part {quote}"),
+        spot: None,
         text: text.into(),
     }
 }

@@ -307,8 +307,13 @@ impl Flow {
             )
     }
 
+    /// Whether an answer goes out now.
+    pub fn takes(&self, now: Instant) -> bool {
+        self.answerable() && self.card.as_ref().is_some_and(|c| c.ready <= now)
+    }
+
     fn send(&mut self, text: String, now: Instant) -> Option<Send> {
-        if !self.answerable() || self.card.as_ref()?.ready > now {
+        if !self.takes(now) {
             return None;
         }
         let card = self.card.as_mut()?;
@@ -337,10 +342,10 @@ impl Flow {
         self.send(text, now)
     }
 
-    /// Answers with what was typed.
-    pub fn submit(&mut self, now: Instant) -> Option<Send> {
+    /// Answers with what was typed, or with nothing where comments go along.
+    pub fn submit(&mut self, comments: bool, now: Instant) -> Option<Send> {
         let text = self.card.as_ref()?.reply.text.trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && !comments {
             return None;
         }
         self.send(text, now)
