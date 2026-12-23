@@ -67,6 +67,10 @@ pub struct Catalog {
     pub without_project: bool,
     /// The server can fetch a project while its task is being written.
     pub prepare: bool,
+    /// Where the checkouts of its projects came from, for a server that has none.
+    pub origins: BTreeMap<String, String>,
+    /// A start with an address clones a project that the server lacks.
+    pub clone: bool,
     pub efforts: Vec<Effort>,
     pub choices: BTreeMap<Agent, Choices>,
 }
@@ -83,6 +87,10 @@ struct Listed {
     codex_effort: bool,
     #[serde(default)]
     prepare: bool,
+    #[serde(default)]
+    origins: BTreeMap<String, String>,
+    #[serde(default)]
+    clone: bool,
     #[serde(default, deserialize_with = "list")]
     efforts: Vec<Effort>,
     #[serde(default)]
@@ -96,6 +104,8 @@ impl From<Listed> for Catalog {
             agents: l.agents,
             without_project: l.without_project,
             prepare: l.prepare,
+            origins: l.origins,
+            clone: l.clone,
             efforts: l.efforts,
             choices: l.choices,
         };
@@ -225,6 +235,8 @@ pub enum Request {
     Prepare(String),
     Start {
         target: Target,
+        /// Where a server without the project clones it from.
+        origin: Option<String>,
         agent: Agent,
         /// Only what differs from the server's default.
         model: Option<String>,
@@ -261,6 +273,7 @@ impl Request {
             Self::Prepare(path) => json!({"op":"prepare", "project":path}),
             Self::Start {
                 target,
+                origin,
                 agent,
                 model,
                 effort,
@@ -271,6 +284,9 @@ impl Request {
                     Target::Project(path) => json!({"op":"start", "project":path, "agent":agent}),
                     Target::NoProject => json!({"op":"start_without_project", "agent":agent}),
                 };
+                if let Some(origin) = origin {
+                    args["origin"] = json!(origin);
+                }
                 if let Some(model) = model {
                     args["model"] = json!(model);
                 }

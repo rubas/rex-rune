@@ -82,6 +82,7 @@ impl Projects {
         host.commands.try_send(HostCommand::Project {
             epoch,
             request: Box::new(Request::Start {
+                origin: None,
                 target,
                 agent: launch.agent,
                 model: None,

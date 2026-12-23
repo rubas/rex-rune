@@ -66,6 +66,8 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
             HostCommand::Project {
                 epoch,
                 request: Box::new(projects::Request::Start {
+                    origin: (target != projects::Target::NoProject)
+                        .then(|| "https://example.com/team/editor".into()),
                     target,
                     agent: projects::Agent::Codex,
                     model: Some("sonnet".into()),
@@ -95,7 +97,7 @@ async fn project_action_rejects_oversized_tasks_and_waits_for_the_server_before_
     assert_eq!(request["payload"]["action"], projects::ACTION);
     assert_eq!(
         request["payload"]["args"],
-        json!({"op":"start","project":"team/editor","agent":"codex","model":"sonnet","effort":"xhigh","task":"Review changes"})
+        json!({"op":"start","project":"team/editor","origin":"https://example.com/team/editor","agent":"codex","model":"sonnet","effort":"xhigh","task":"Review changes"})
     );
     barrier(&host);
     until(&host, |m| (m.actions_in_flight == 1).then_some(())).await;
@@ -217,6 +219,7 @@ async fn open_launched_tab(closed: bool) {
             epoch,
             request: Box::new(projects::Request::Start {
                 target: projects::Target::Project("team/editor".into()),
+                origin: None,
                 agent: projects::Agent::Codex,
                 model: None,
                 effort: None,

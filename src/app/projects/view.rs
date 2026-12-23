@@ -73,10 +73,18 @@ pub(super) fn choose_server(s: &mut Workspace, id: HostId) {
         s.read_projects(false);
         return;
     }
+    // A server that can clone the project takes it along, though its own list has no such row.
+    let clones = s.browser().is_some_and(|b| {
+        let catalog = s.hosts[index].catalog();
+        catalog
+            .zip(b.editing.as_ref())
+            .is_some_and(|(c, target)| s.clone_origin(c, target).is_some())
+    });
     let Some(panel) = &mut s.panel else { return };
     let PanelKind::Projects(b) = &mut panel.kind else {
         return;
     };
+    b.this_server_only &= !clones;
     // Keep a typed task on its project until the person picks another.
     if b.this_server_only && panel.inputs[1].text.is_empty() {
         b.selected = b
@@ -491,6 +499,21 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
             .mx(inset)
             .mt(8.)
     });
+    let clones = enabled
+        && b.catalog(s)
+            .zip(p)
+            .is_some_and(|(c, p)| s.clone_origin(c, &p.target).is_some());
+    let note = (clones && error.is_none()).then(|| {
+        let host = b.host.and_then(|id| s.host_index(id)).unwrap();
+        let label = &s.settings.hosts[host].label;
+        text(format!("We’ll clone this project on {label} first."))
+            .key("project-clones")
+            .font(ui(12.))
+            .color(rgb(muted_on_popover()))
+            .wrap()
+            .mx(inset)
+            .mt(8.)
+    });
     let start = if waiting {
         row()
             .key("project-starting")
@@ -531,6 +554,7 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
         .shrink()
         .child(title)
         .children(error)
+        .children(note)
         .child(task_field(s, inset, compact))
         .child(choices::controls(s, b, start, compact).mx(inset).mb(inset))
 }

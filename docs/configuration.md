@@ -577,6 +577,14 @@ follows the server's default from then on, even when it changes. Opening
 the chooser from a server icon keeps that server selected. If a server is
 unavailable, the task waits for you to choose another one.
 
+Choose a server marked **Will clone** to start your agent on a server
+that doesn't have the project yet. Your project stays selected even if you
+opened the list from a server icon. The new tab shows Git's progress. If
+the clone fails, press Enter there to try again. In the `project_agent`
+list reply, the server with the checkout maps each `owner/repo` to its
+HTTPS or SSH clone address in `origins`. The chosen server must return
+`clone: true`. We pass the address as `origin` in the `start` call.
+
 The chooser saves unfinished tasks when you change projects, close it or quit.
 Draft text and launch choices stay in `workspace.json.projects/history.json`
 beside your settings. The five most recent unpinned projects appear below

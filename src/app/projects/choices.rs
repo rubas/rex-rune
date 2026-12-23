@@ -16,6 +16,9 @@ use rex_rune::{
 use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, row, text};
 use rune_kit::TextInput;
 
+/// Beside a server that gets the project once its agent starts there.
+const CLONES: &str = "Will clone";
+
 fn agent_name(agent: Agent) -> &'static str {
     match agent {
         Agent::Codex => "Codex",
@@ -397,6 +400,11 @@ fn server_options(s: &Workspace, b: &Browser, p: Option<&Project>, height: f32) 
             match l {
                 Listing::Loading(_) => "Loading…",
                 Listing::Failed(_) => "Retry",
+                Listing::Ready(c, _)
+                    if p.is_some_and(|p| s.clone_origin(c, &p.target).is_some()) =>
+                {
+                    CLONES
+                }
                 Listing::Ready(c, _) if p.is_some_and(|p| !c.offers(&p.target)) => {
                     if p.is_some_and(|p| p.target == Target::NoProject) {
                         "Project required"

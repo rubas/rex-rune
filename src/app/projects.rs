@@ -202,7 +202,7 @@ impl Browser {
         let Some(project) = project else {
             return Ok(None);
         };
-        if !catalog.offers(&project.target) {
+        if !s.can_start(catalog, &project.target) {
             return Err(match project.target {
                 Target::Project(_) => format!("No checkout on {label}. Choose another server."),
                 Target::NoProject => format!("{label} requires a project. Choose another server."),
@@ -231,6 +231,24 @@ impl Browser {
 }
 
 impl Workspace {
+    /// Where a server that lacks a project would clone it from: the address that another names.
+    fn clone_origin(&self, catalog: &Catalog, target: &Target) -> Option<&str> {
+        let Target::Project(path) = target else {
+            return None;
+        };
+        if !catalog.clone || catalog.offers(target) {
+            return None;
+        }
+        let mut catalogs = self.hosts.iter().filter_map(HostState::catalog);
+        catalogs
+            .find_map(|c| c.origins.get(path))
+            .map(String::as_str)
+    }
+
+    fn can_start(&self, catalog: &Catalog, target: &Target) -> bool {
+        catalog.offers(target) || self.clone_origin(catalog, target).is_some()
+    }
+
     fn project_rows(&self) -> Arc<Vec<Project>> {
         let browser = self.browser().unwrap();
         let catalogs = self
@@ -825,7 +843,7 @@ impl Workspace {
         let retarget = b.this_server_only
             && b.editing
                 .as_ref()
-                .is_some_and(|old| b.catalog(self).is_some_and(|c| !c.offers(old)))
+                .is_some_and(|old| b.catalog(self).is_some_and(|c| !self.can_start(c, old)))
             && !self.panel.as_ref().unwrap().inputs[1].text.is_empty();
         if retarget {
             let b = self.browser_mut().unwrap();
@@ -878,6 +896,10 @@ impl Workspace {
             let choices = b.catalog(self).and_then(|c| c.choices(agent));
             choices.is_some_and(|c| c.model != *id)
         });
+        let origin = b
+            .catalog(self)
+            .and_then(|c| self.clone_origin(c, &p.target))
+            .map(str::to_owned);
         let task = self.panel.as_ref().unwrap().inputs[1].text.clone();
         self.usage_log.note(
             "rex_rune.project",
@@ -924,6 +946,7 @@ impl Workspace {
                 epoch,
                 request: Box::new(Request::Start {
                     target: p.target.clone(),
+                    origin,
                     agent,
                     model,
                     effort,
