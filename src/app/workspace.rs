@@ -1323,6 +1323,7 @@ impl Workspace {
             tx.animated();
         }
         self.hosts[index].model = model;
+        self.note_places(index);
         self.publish_tailnet_relay();
         // Any host's keymap can change the map in effect on screen: this computer's is
         // layered over the others'.

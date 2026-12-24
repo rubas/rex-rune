@@ -1,6 +1,7 @@
 //! A path in a pane of another machine. Its text can name more than one file there, and only
 //! that machine knows which of them exists.
 use super::*;
+use crate::connection::titles::Place;
 
 #[cfg(test)]
 #[path = "remote_tests.rs"]
@@ -79,16 +80,22 @@ impl RemotePath {
 
     /// `/src/main.rs:12:5` names a place in `/src/main.rs`.
     pub(super) fn new(path: String) -> Self {
-        let mut file = path.as_str();
-        while let Some((rest, number)) = file.rsplit_once(':')
-            && !number.is_empty()
-            && number.bytes().all(|b| b.is_ascii_digit())
-        {
-            file = rest;
-        }
+        let file = without_line(&path);
         let file = (file != path && valid_path(file)).then(|| file.to_owned());
         Self(file.into_iter().chain([path]).collect())
     }
+}
+
+/// `main.rs` of `main.rs:12:5`.
+pub(super) fn without_line(path: &str) -> &str {
+    let mut file = path;
+    while let Some((rest, number)) = file.rsplit_once(':')
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
+    {
+        file = rest;
+    }
+    file
 }
 
 /// Whether a `file:` address names a machine. The pane's own name for itself isn't known here,
@@ -99,18 +106,29 @@ pub(super) fn names_machine(uri: &str) -> bool {
     })
 }
 
+fn blank(cell: &Cell) -> bool {
+    cell.text.trim().is_empty()
+}
+
+/// Where the text of a row starts.
+pub(super) fn indent(frame: &Frame, row: usize) -> Option<usize> {
+    let cells = frame.cells.get(row)?;
+    cells.iter().position(|cell| !blank(cell))
+}
+
 /// The path at `index`, if the program itself broke it at the right edge and went on in the next
 /// row, below its indent, as Claude Code does. The same rows can also be a path that ends at the
 /// edge and another word, so the names after the first are what the text means then.
-pub(super) fn broken(frame: &Frame, index: usize, options: LinkOptions) -> Option<Link> {
+pub(super) fn broken(
+    frame: &Frame,
+    index: usize,
+    options: LinkOptions,
+    place: &Place,
+) -> Option<Link> {
     let cols = frame.cols as usize;
     let row = index / cols;
     let wrapped = |r: usize| frame.wrapped.get(r).copied().unwrap_or(false);
-    let blank = |cell: &Cell| cell.text.trim().is_empty();
-    let indent = |r: usize| {
-        let cells = frame.cells.get(r)?;
-        cells.iter().position(|cell| !blank(cell))
-    };
+    let indent = |r: usize| indent(frame, r);
     let filled = |r: usize| {
         let last = frame.cells[r].last();
         last.is_some_and(|cell| cell.spacer_tail || !blank(cell))
@@ -158,16 +176,18 @@ pub(super) fn broken(frame: &Frame, index: usize, options: LinkOptions) -> Optio
     let byte = offsets[at];
     let found = token_range(&text, byte)?;
     breaks.retain(|b| found.start < *b && *b < found.end);
-    if breaks.is_empty() || !valid_path(&text[found.clone()]) {
+    if breaks.is_empty() {
         return None;
     }
+    // A short name is not put together from rows: any two words could make one.
+    let path = |raw: &str| short::anchored(raw).then(|| short::resolve(raw, place))?;
+    let whole = path(&text[found.clone()])?;
     let range =
         offsets.partition_point(|&o| o < found.start)..offsets.partition_point(|&o| o < found.end);
     if cells[range.clone()].iter().any(|(_, c)| c.link.is_some()) {
         return None;
     }
 
-    let whole = text[found.clone()].to_owned();
     let shorter = breaks.iter().rev().filter(|b| **b > byte);
     let shorter = shorter.map(|b| found.start..trim(&text, found.start, *b));
     let later = breaks.iter().rev().filter(|b| **b <= byte);
@@ -177,8 +197,7 @@ pub(super) fn broken(frame: &Frame, index: usize, options: LinkOptions) -> Optio
     let others: Vec<_> = shorter
         .chain(later)
         .chain(own)
-        .map(|r| text[r].to_owned())
-        .filter(|path| valid_path(path))
+        .filter_map(|r| path(&text[r]))
         .collect();
     let target = if options.pages && others.iter().any(|path| is_page(path)) {
         return None;

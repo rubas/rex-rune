@@ -112,6 +112,8 @@ pub struct Term {
     pub pressed_link: Option<Link>,
     /// The machine that `link` leads to, when it is not this one.
     pub link_machine: Option<String>,
+    /// Where the program is, as the host last said.
+    pub place: rex_rune::connection::titles::Place,
     /// The search field over the grid, while this terminal is being searched.
     pub search: Option<TextEdit>,
     /// The last text searched here and the corner the find bar is in.
@@ -372,6 +374,7 @@ impl Term {
             link: None,
             pressed_link: None,
             link_machine: None,
+            place: Default::default(),
             search: None,
             find: Default::default(),
             copy_epoch: 0,
@@ -566,24 +569,7 @@ impl Term {
             self.pressed_link = None;
         }
         self.frame = frame;
-        // The same cell may hold a different link, or none, after output.
-        if let Some((index, previous)) = self.link.take() {
-            self.link = self
-                .frame
-                .as_ref()
-                .and_then(|f| {
-                    f.link_at_with(
-                        index,
-                        LinkOptions {
-                            files: live && matches!(previous.target, Target::LocalPath(_)),
-                            pages: live && matches!(previous.target, Target::Page(_)),
-                            apps: live && matches!(previous.target, Target::App(_)),
-                            remote: live && matches!(previous.target, Target::RemotePath(_)),
-                        },
-                    )
-                })
-                .map(|l| (index, l));
-        }
+        self.look_again(live);
     }
 
     pub fn cache_images(&mut self, cache: Option<&rune::ImageCache>) {
@@ -1262,10 +1248,7 @@ impl Term {
         if x < 0. || x >= f32::from(self.frame.as_ref()?.cols) * cell.0 {
             return None;
         }
-        self.frame
-            .as_ref()?
-            .link_at_with(index, options)
-            .map(|l| (index, l))
+        self.link_in(index, options).map(|l| (index, l))
     }
 
     /// The server's cell (column, row) under a point in the grid's own coordinates, clamped
