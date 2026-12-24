@@ -69,7 +69,8 @@ fn a_file_address_leads_there_unless_it_names_a_machine() {
     for (uri, leads) in [
         ("file:///srv/a%20b.mp4".to_owned(), true),
         ("file://localhost/srv/a%20b.mp4".into(), true),
-        (format!("file://{here}/srv/a%20b.mp4"), false),
+        // The sandbox of a Nix build is called localhost.
+        (format!("file://{here}/srv/a%20b.mp4"), here == "localhost"),
         ("file://other.invalid/srv/a%20b.mp4".into(), false),
     ] {
         let f = frame(60, &format!("\x1b]8;;{uri}\x1b\\the video\x1b]8;;\x1b\\"));
