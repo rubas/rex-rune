@@ -44,14 +44,17 @@ pub(super) struct VoiceNote {
     last: u64,
 }
 
+/// Where a terminal is, and how many columns and rows it has.
+type Grid = ([f32; 4], Option<(u16, u16)>);
+
 struct Capture {
     id: u64,
     target: Target,
     level: Level,
     recorder: Option<voice::Recorder>,
-    /// Where the pane was when its prompt was looked up. The bar keeps that place while the
-    /// agent writes on, which moves the cursor.
-    prompt: Cell<Option<([f32; 4], Option<f32>)>>,
+    /// The middle of the prompt, for the place and the size that its terminal had then. The bar
+    /// stays there while the agent writes on, which may move the cursor.
+    prompt: Cell<Option<(Grid, Option<f32>)>>,
 }
 
 /// The upload owns the target until Rex confirms the paste. A failed transfer drops it without
@@ -159,15 +162,12 @@ impl Workspace {
         let target = recorded.or(self.voice.lost.as_ref().map(|(target, _)| target));
         if target.is_some_and(|t| (&t.host, &t.block) == (host, block)) {
             let prompt = self.voice.capture.as_ref().and_then(|r| {
-                let kept = r.prompt.get().filter(|(pane, _)| *pane == rect);
-                let (_, prompt) = kept.unwrap_or_else(|| {
-                    let term = self.terminals.get(&(*host, block.clone()));
-                    (
-                        rect,
-                        term.and_then(|t| t.cursor_middle(self.metrics().cell)),
-                    )
-                });
-                r.prompt.set(Some((rect, prompt)));
+                let term = self.terminals.get(&(*host, block.clone()))?;
+                let grid = (term.rect, term.frame.as_ref().map(|f| (f.cols, f.rows)));
+                let kept = r.prompt.get().filter(|(at, _)| *at == grid);
+                let (_, prompt) =
+                    kept.unwrap_or_else(|| (grid, term.cursor_middle(self.metrics().cell)));
+                r.prompt.set(Some((grid, prompt)));
                 prompt
             });
             self.voice.pane.set(Some((rect, prompt)));
@@ -202,14 +202,9 @@ impl Workspace {
         self.voice.capture.take_if(|r| r.recorder.is_some());
     }
 
-    /// Keeps the time and the words about silence right while he speaks.
+    /// Keeps the wave, the time and the words about silence right while he speaks.
     pub(super) fn tick_voice_note(&self, tx: &mut rune::Tx) -> bool {
-        let Some(r) = &self.voice.capture else {
-            return false;
-        };
-        tx.wake_after(super::spoken::TICK);
-        r.level.draw();
-        r.level.changed()
+        self.voice.open().is_some_and(|r| r.level.tick(tx))
     }
 
     /// Closing the notice of a recording that wasn't sent drops it.

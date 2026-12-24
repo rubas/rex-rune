@@ -14,7 +14,7 @@ fn silence_from_the_start_shows_after_two_seconds_and_a_sound_ends_it_at_once() 
     assert_eq!(level.hears(opens), Hears::Nothing);
     level.push_at(-60., sound);
     assert_eq!(level.hears(sound), Hears::Sound);
-    assert_eq!(level.wave.lock().unwrap().levels, [None, None, Some(0.)]);
+    assert_eq!(level.wave.borrow().levels, [None, None, Some(0.)]);
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn with_reduce_motion_the_level_changes_twice_a_second() {
     let mut seen = Vec::new();
     for i in 0..3 * HOLD {
         level.push_at(if i == 3 { 0. } else { -60. }, now);
-        seen.push(level.wave.lock().unwrap().held());
+        seen.push(level.wave.borrow().held());
     }
     seen.dedup();
     assert_eq!(seen, [None, Some(1.), Some(0.)]);
@@ -88,7 +88,7 @@ fn the_wave_glides_while_its_levels_come_in_bursts() {
             level.push_at(-30., at(ms));
             sent += 1;
         }
-        let head = level.wave.lock().unwrap().head(at(ms));
+        let head = level.wave.borrow().head(at(ms));
         let step = head - last;
         last = head;
         assert!(step >= 0., "it never goes back");
@@ -106,7 +106,7 @@ fn a_quiet_voice_fills_the_wave() {
     for peak in [-60., -32., -20., -32.] {
         level.push_at(peak, now);
     }
-    let wave = level.wave.lock().unwrap();
+    let wave = level.wave.borrow();
     let [room, soft, loud, after] = [0, 1, 2, 3].map(|i| wave.levels[i].unwrap());
     assert_eq!([room, soft, loud], [0., 1., 1.]);
     assert!(after < 0.7, "{after}");

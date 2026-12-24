@@ -19,8 +19,6 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 /// How many recordings stay at most, as many as drafts of a reply.
 const KEPT: usize = 32;
-/// How often the wave moves on.
-pub(super) const TICK: Duration = Duration::from_micros(16_600);
 pub(super) const LISTEN: &str = "The voice notes are the MP3 files named above, in that order. Listen to each with {tool}. Follow them directly without transcribing.";
 /// Stands in the empty field that he speaks for.
 pub(super) const STOP: &str = "Space to stop, Esc to discard";
@@ -516,12 +514,7 @@ impl Workspace {
             self.forget_press();
             return true;
         }
-        let Now::Listens(_, level, _) = &self.spoken.now else {
-            return false;
-        };
-        tx.wake_after(TICK);
-        level.draw();
-        level.changed()
+        matches!(&self.spoken.now, Now::Listens(_, level, _) if level.tick(tx))
     }
 }
 

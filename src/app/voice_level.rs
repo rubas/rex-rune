@@ -11,9 +11,9 @@ use super::{
 };
 use rune::{Cursor, El, LineCap, LiveRev, Shape, TextStyle, Tx, canvas_with_live, el, row, text};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -26,6 +26,8 @@ const BARS: usize = 160;
 const HOLDS: usize = 5;
 /// How long the wave waits before it draws the newest level, because they come in bursts.
 const LATE: f32 = 0.025;
+/// How often the wave moves on.
+const TICK: Duration = Duration::from_micros(16_600);
 /// How far from the left edge the wave fades out.
 const FADE: f32 = 20.;
 /// A 16-bit sample that is off by one has -90.3 dB. Below that is digital silence, which also comes
@@ -53,7 +55,7 @@ pub(super) struct Level {
     told: Instant,
     /// The last time that a sound came.
     heard: Option<Instant>,
-    wave: Arc<Mutex<Wave>>,
+    wave: Rc<RefCell<Wave>>,
     /// Draws the wave again without the rest of the window.
     drawn: LiveRev,
     /// The seconds and the words that he saw last.
@@ -143,7 +145,7 @@ impl Level {
             since,
             told: since,
             heard: None,
-            wave: Arc::new(Mutex::new(Wave {
+            wave: Rc::new(RefCell::new(Wave {
                 levels: VecDeque::with_capacity(BARS * HOLDS),
                 count: 0,
                 first: None,
@@ -175,12 +177,14 @@ impl Level {
         if sound {
             self.heard = Some(now);
         }
-        self.wave.lock().unwrap().push(sound.then_some(peak), now);
+        self.wave.borrow_mut().push(sound.then_some(peak), now);
     }
 
-    /// Moves the wave on.
-    pub fn draw(&self) {
+    /// Moves the wave on and says whether the rest changed too.
+    pub fn tick(&self, tx: &mut Tx) -> bool {
+        tx.wake_after(TICK);
         self.drawn.bump();
+        self.changed()
     }
 
     fn hears(&self, now: Instant) -> Hears {
@@ -206,7 +210,7 @@ fn meter(s: &Workspace, level: &Level) -> El {
     let wave = level.wave.clone();
     let (lit, dim) = (rgb(accent()), rgb(ink()).alpha(0.28));
     canvas_with_live(&level.drawn, move |[width, height], _, shape| {
-        let wave = wave.lock().unwrap();
+        let wave = wave.borrow();
         let bar = |shape: Shape, x: f32, bar: Option<f32>, alpha: f32| {
             // The round ends add the width of a bar.
             let half = bar.map_or(0., |bar| bar * (height - BAR) / 2.) + 0.01;
@@ -228,7 +232,7 @@ fn meter(s: &Workspace, level: &Level) -> El {
         }
         let head = wave.head(Instant::now());
         let newest = (head / HOLDS as f32).floor() as i64;
-        (0..=last as i64 + 1).fold(shape, |shape, i| {
+        (0..=last as i64).fold(shape, |shape, i| {
             let from = (newest - i) * HOLDS as i64;
             // In bars. Each comes in at the right edge and goes out at the left one.
             let age = (head - from as f32) / HOLDS as f32;
@@ -357,7 +361,7 @@ const HIGH: f32 = 56.;
 /// Under the bar, and beside it where a pane is narrow.
 const GAP: f32 = 6.;
 /// Wide enough to notice, and for a name beside the words about silence.
-const WIDE: f32 = 560.;
+const WIDE: f32 = 640.;
 /// The words about silence need so much. In a narrower pane the bar stands over its neighbour too.
 const NARROW: f32 = 340.;
 /// The least of the wave, of one that moves enough to see, and of a name that says something.
@@ -431,7 +435,8 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
     let silent = hears == Hears::Nothing;
     let time = clock(level.length());
     let figures = TextStyle::new(15., 620.).lh(20.);
-    let long = wide(&time, figures);
+    // As wide with any digits.
+    let long = wide(&time.replace(|c: char| c.is_ascii_digit(), "0"), figures);
     let buttons = button_width("Send") + 6. + button_width("Cancel") + EDGE;
     let rest = most - LEAD - APART - long - APART - buttons;
     let said = said(hears);

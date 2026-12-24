@@ -541,10 +541,8 @@ fn the_bar_covers_the_prompt_and_stays_there() {
         return;
     }
     let (mut rt, _rx) = agent((1024., 700.), "ffmpeg");
-    let screen = format!("{}> \r\n\r\nbelow\x1b[2A", "\r\n".repeat(20));
-    let mut harness = super::copy_mode_tests::Harness::new(80, 26, "block:a", screen.as_bytes());
     let commands = rt.state.hosts[0].connection.commands.clone();
-    harness.attach(&mut rt.state, &commands);
+    super::pane_verb_tests::framed_terminal(&mut rt.state, "block:a", &commands, b"\r\n\r\n\r\n> ");
     rt.frame(0.);
     rt.frame(1.);
     let cell = rt.state.metrics().cell;
@@ -560,7 +558,7 @@ fn the_bar_covers_the_prompt_and_stays_there() {
     {
         let mut model = term.connection.model.lock().unwrap();
         let mut frame = (**model.frame.as_ref().unwrap()).clone();
-        (frame.cursor, frame.cursor_at) = (None, Some((0, 3)));
+        (frame.cursor, frame.cursor_at) = (None, Some((0, 0)));
         model.frame = Some(std::sync::Arc::new(frame));
     }
     term.refresh();
