@@ -215,7 +215,7 @@ fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
         Some(i) if !short::anchored(&text[start..]) && !text[start..end].contains("://") => {
             start + i + 2
         }
-        _ => start,
+        _ => start + short::in_call(&text[start..end]).unwrap_or(0),
     };
     if start > byte || end == byte {
         return None;

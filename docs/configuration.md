@@ -1114,7 +1114,7 @@ Ctrl over one to see the whole path in a tooltip before you click. On macOS, onl
 | Text in the terminal | Where it leads |
 | --- | --- |
 | `~/report.html` | The home folder on the pane's machine |
-| `docs/report.html`, `../notes.md`, `src/main.rs:12` | The folder the pane's program is in now |
+| `docs/report.html`, `../notes.md`, `src/main.rs:12`, `Write(docs/report.html)` | The folder the pane's program is in now |
 | `report.html`, `shot.png` | The same folder. Without a slash, only web pages, pictures, videos, sound and PDFs are links |
 
 A path from the program's folder needs a file extension because most words with a slash aren't

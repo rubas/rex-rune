@@ -106,6 +106,16 @@ pub(super) fn names_machine(uri: &str) -> bool {
     })
 }
 
+fn blank(cell: &Cell) -> bool {
+    cell.text.trim().is_empty()
+}
+
+/// Where the text of a row starts.
+pub(super) fn indent(frame: &Frame, row: usize) -> Option<usize> {
+    let cells = frame.cells.get(row)?;
+    cells.iter().position(|cell| !blank(cell))
+}
+
 /// The path at `index`, if the program itself broke it at the right edge and went on in the next
 /// row, below its indent, as Claude Code does. The same rows can also be a path that ends at the
 /// edge and another word, so the names after the first are what the text means then.
@@ -118,11 +128,7 @@ pub(super) fn broken(
     let cols = frame.cols as usize;
     let row = index / cols;
     let wrapped = |r: usize| frame.wrapped.get(r).copied().unwrap_or(false);
-    let blank = |cell: &Cell| cell.text.trim().is_empty();
-    let indent = |r: usize| {
-        let cells = frame.cells.get(r)?;
-        cells.iter().position(|cell| !blank(cell))
-    };
+    let indent = |r: usize| indent(frame, r);
     let filled = |r: usize| {
         let last = frame.cells[r].last();
         last.is_some_and(|cell| cell.spacer_tail || !blank(cell))

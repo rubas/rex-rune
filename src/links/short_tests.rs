@@ -51,6 +51,7 @@ fn a_short_path_starts_where_the_program_is() {
         ("report.html", "/home/u/work/site/report.html"),
         ("shot.png", "/home/u/work/site/shot.png"),
         ("src/main.rs:12:5", "/home/u/work/site/src/main.rs"),
+        ("~/main.rs:12", "/home/u/main.rs"),
         (".github/a.yml", "/home/u/work/site/.github/a.yml"),
         (
             "node_modules/@x/a.js",
@@ -80,6 +81,7 @@ fn a_word_that_names_no_file_is_no_link() {
         "docs/../a.html",
         "docs//a.html",
         "docs/.html",
+        ".../docs/a.html",
         "../../../../../a.html",
         "docs\\a.html",
         "docs/a\u{202e}.html",
@@ -122,6 +124,26 @@ fn a_short_path_is_found_in_prose_and_markdown() {
 }
 
 #[test]
+fn the_file_of_a_tool_call_is_found() {
+    let whole = "/home/u/work/site/docs/a_(1).html";
+    for text in ["Write(docs/a_(1).html)", "● Update(docs/a_(1).html)."] {
+        assert_eq!(path(text, 0, 14).as_deref(), Some(whole), "{text}");
+        assert_eq!(path(text, 0, 3), None, "the tool's name");
+    }
+    assert_eq!(
+        path("Read(/srv/a.png)", 0, 8).as_deref(),
+        Some("/srv/a.png")
+    );
+    assert_eq!(
+        path("Copy(1).png", 0, 6).as_deref(),
+        Some("/home/u/work/site/Copy(1).png")
+    );
+    for text in ["Fetch(demo://host/a.html)", "f(docs/a.html)"] {
+        assert_eq!(path(text, 0, 7), None, "{text}");
+    }
+}
+
+#[test]
 fn part_of_a_broken_path_is_no_short_one() {
     // 40 columns: the program broke the path itself, and either row could be read alone.
     let start = "/srv/a-long-folder-name/and-one-more-fol";
@@ -137,6 +159,10 @@ fn part_of_a_broken_path_is_no_short_one() {
     );
     let short = format!("{}\r\nder/report.html", start.replacen('/', "x", 1));
     assert_eq!(path(&short, 1, 6), None);
+    let dot = "a-long-folder-name/and-one-more-of/page.\r\nhtml";
+    assert_eq!(path(dot, 0, 6), None);
+    let dot = "a-long-folder-name/and-one1/a-page.test.\r\nts";
+    assert_eq!(path(dot, 0, 6), None);
     let ends = "a-long-folder-name/and-one-more/page.htm\r\nl is there";
     assert_eq!(path(ends, 0, 6), None);
 

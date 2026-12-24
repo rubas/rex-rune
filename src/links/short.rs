@@ -17,7 +17,8 @@ pub(super) fn resolve(raw: &str, place: &Place) -> Option<String> {
     let path = if raw.starts_with('/') {
         raw.to_owned()
     } else if let Some(name) = raw.strip_prefix("~/") {
-        format!("{}/{name}", place.home.as_deref()?.trim_end_matches('/'))
+        let home = place.home.as_deref()?.trim_end_matches('/');
+        format!("{home}/{}", remote::without_line(name))
     } else {
         relative(raw, place.cwd.as_deref()?)?
     };
@@ -34,8 +35,10 @@ fn relative(raw: &str, cwd: &str) -> Option<String> {
         folder = folder.rsplit_once('/')?.0;
         name = rest;
     }
-    // `main:docs/a.html` is a file in a commit, and `--out=docs/a.html` an option.
+    // `main:docs/a.html` is a file in a commit, `--out=docs/a.html` an option, and Git cuts a
+    // long path down to `.../a.html`.
     if !name.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | '_'))
+        || name.starts_with("...")
         || name.contains([':', '=', ',', '*', '$', '{', '|', ';'])
     {
         return None;
@@ -51,24 +54,28 @@ fn relative(raw: &str, cwd: &str) -> Option<String> {
     (raw.contains('/') || is_page(&path) || Media::of_name(&path).is_some()).then_some(path)
 }
 
+/// Where the path starts in `Write(docs/a.html)`, as Claude Code names the file that it works on.
+pub(super) fn in_call(token: &str) -> Option<usize> {
+    let (tool, rest) = token.split_once('(')?;
+    let named = tool.starts_with(|c: char| c.is_ascii_uppercase())
+        && tool.bytes().all(|b| b.is_ascii_alphabetic());
+    let whole = rest.trim_end_matches(['.', ',', ':', ';']).ends_with(')');
+    (named && whole && !rest.contains("://")).then_some(tool.len() + 1)
+}
+
 /// Whether the cells from `start` to `end` meet the edge of the pane where the text can go on in
 /// another row. A name there can be the rest of a longer path, or miss its own end.
 pub(super) fn at_break(frame: &Frame, start: usize, end: usize) -> bool {
     let cols = frame.cols as usize;
-    let words = |cell: Option<&Cell>| {
-        cell.and_then(|cell| cell.text.chars().next())
-            .is_some_and(|c| !stops(c))
-    };
-    let first = |r: usize| {
-        let cells = frame.cells.get(r)?;
-        cells.iter().position(|cell| !cell.text.trim().is_empty())
-    };
+    let words = |cell: &Cell| cell.text.chars().next().is_some_and(|c| !stops(c));
     let (row, last) = (start / cols, end / cols);
-    let before = row > 0 && first(row) == Some(start % cols) && {
-        let above = &frame.cells[row - 1];
-        words(above.iter().rev().find(|cell| !cell.spacer_tail))
+    let before = row > 0 && remote::indent(frame, row) == Some(start % cols) && {
+        let mut above = frame.cells[row - 1].iter().rev();
+        above.find(|cell| !cell.spacer_tail).is_some_and(words)
     };
-    let after = end % cols == cols - 1
-        && first(last + 1).is_some_and(|c| words(frame.cells[last + 1].get(c)));
+    // What follows the name up to the edge can be part of it, such as the dot of `a.test.`.
+    let mut rest = frame.cells[last][end % cols + 1..].iter();
+    let after = rest.all(|cell| cell.spacer_tail || words(cell))
+        && remote::indent(frame, last + 1).is_some_and(|c| words(&frame.cells[last + 1][c]));
     before || after
 }

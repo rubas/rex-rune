@@ -142,6 +142,7 @@ def files(there):
         f"{there}/table.gif",
         f"{there}/link.png",
         "I saved docs/day.png and ~/report.html for you.",
+        "* Write(docs/day.png)",
     ]
     return rows, broken, edge
 
@@ -298,6 +299,7 @@ def exercise(root, run, rex, binary, before):
         opens(edge, 10, 20)
         print("PASS a path broken at the edge and one that ends there")
         opens(there / "docs/day.png", 14, 12)
+        opens(there / "docs/day.png", 15, 12)
         click(window, 14, 30, "page", settle=4)
         desktop.key("Escape")
         assert len(lines(opened_log)) == count and lines(portal_log) == []

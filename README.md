@@ -88,7 +88,7 @@ client, launcher and icons, never the `rex` server.
 - **Local file links (Linux prototype).** On your personal default Rex socket,
   Ctrl+click an absolute path or a local `file:` link to review the destination.
   [Short paths](docs/configuration.md#short-paths) work too.
-  Quote paths containing spaces or use `%20` in a URI. Cancel has focus.
+  Quote an absolute or `~/` path containing spaces, or use `%20` in a URI. Cancel has focus.
   Review the filename and full path. Non-ASCII paths also have an escaped
   spelling. **Open with…** asks the desktop for an app. Rex Rune blocks
   symbolic links and requests a folder view for files with any execute bit
