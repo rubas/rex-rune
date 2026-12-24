@@ -998,7 +998,7 @@ For other agents, put `voice.json` beside `workspace.json` and restart Rex Rune.
 
 We add your note after the path to the MP3. Use it to tell your agent how to transcribe the recording.
 
-You can set `recorder` to the name or path of a program that Rex Rune starts in place of `ffmpeg` with the same arguments. A script can mute your music first. Rex Rune stops the process it started, so your script must end with `exec ffmpeg "$@"`. The recording goes through standard output, so send the output of all other commands to `/dev/null`. The `note` key is still required.
+You can set `recorder` to the name or path of a program that Rex Rune starts in place of `ffmpeg` with the same arguments. A script can mute your music first. Rex Rune stops the process it started, so your script must end with `exec ffmpeg "$@"`. The recording goes through standard output, so send the output of all other commands to `/dev/null`. We read the microphone level from FFmpeg's standard error, so don't redirect it. The `note` key is still required.
 
 ```json
 {
@@ -1008,6 +1008,8 @@ You can set `recorder` to the name or path of a program that Rex Rune starts in 
 ```
 
 Press Ctrl Shift M in an agent's terminal to record a voice note. Recording continues when you switch tabs, windows or apps. Press Ctrl Shift M again in any Rex Rune tab to stop and send the note to the original agent. Esc only cancels in the original tab. If we can't send the note, we keep it until you send it to another agent or close the notice.
+
+While you record, a bar at the bottom of the pane shows the tab name, a live microphone wave, the time and buttons to send or cancel. It stays at the bottom of the window when you switch tabs. After 6 seconds with no sound at the start or no level updates, the bar turns amber and says "We can’t hear you. Check your microphone." If recording fails, we show a notice that stays until you close it or record again. Answer Stack and Open project show the same live microphone level beside the field.
 
 In **Open project** on Linux, press Space in the empty task field to
 record. Press Space again or Enter to stop. Esc discards the recording.
