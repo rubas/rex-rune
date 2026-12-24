@@ -72,12 +72,6 @@ fn voice_note_handoff() {
     rt.state.last_terminal_input = None;
     press(&mut rt, Key::Escape);
     assert!(!rt.state.voice.recording());
-    assert!(
-        !rt.state
-            .notices
-            .iter()
-            .any(|n| n.text.contains("Recording"))
-    );
     // Until the server focuses the split an Activity row named, the pane may still change.
     rt.state.navigation.selecting_pane = true;
     ctrl_shift(&mut rt, 'm');
@@ -86,15 +80,14 @@ fn voice_note_handoff() {
     ctrl_shift(&mut rt, 'm');
     assert!(rt.state.voice.recording());
     rt.state.navigation.selecting_pane = true;
-    // Newer notices push the oldest out, and only closing it drops the recording.
-    rt.state.notices.clear();
-    assert!(rt.state.check_voice_note());
-    assert!(rt.state.voice.recording());
+    // Its card stays, and Cancel in it works like Esc.
+    rt.frame(0.);
+    assert!(has(&rt, "voice-card"));
     rt.state.navigation.selecting_pane = false;
-    let recording = rt.state.notices.last().unwrap().id;
-    rt.state.close_notice(recording);
+    click(&mut rt, "voice-cancel");
     assert!(!rt.state.voice.recording());
-    assert!(rt.state.notices.is_empty());
+    rt.frame(0.);
+    assert!(!has(&rt, "voice-send"));
 
     rt.state.local_keymap =
         crate::app::actions::resolve(&rex_rune::keymap::Overrides::parse(&serde_json::json!([
@@ -202,6 +195,29 @@ fn voice_note_handoff() {
     let kept = rt.state.notices.last().unwrap().id;
     rt.state.close_notice(kept);
     assert!(!rt.state.voice.keeps() && !rt.state.check_voice_note());
+
+    // A recorder that ends by itself says so until he closes it or records again.
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("voice.json");
+    let settings = folder.path().join("workspace.json");
+    std::fs::write(&config, r#"{"note": "", "recorder": "broken"}"#).unwrap();
+    rt.state.spoken = crate::app::spoken::Spoken::start(&settings);
+    ctrl_shift(&mut rt, 'y');
+    rt.frame(0.);
+    assert!(!rt.state.voice.recording());
+    let lost = |rt: &Runtime<Workspace>| {
+        let mut notices = rt.state.notices.iter();
+        notices.any(|n| {
+            n.sticky
+                && n.text
+                    .starts_with("We couldn’t record your voice note for ")
+        })
+    };
+    assert!(lost(&rt));
+    rt.state.spoken = Default::default();
+    ctrl_shift(&mut rt, 'y');
+    assert!(rt.state.voice.recording() && !lost(&rt));
+    press(&mut rt, Key::Escape);
 
     // Any other agent gets what he tells it in voice.json, and a shell never does.
     let folder = tempfile::tempdir().unwrap();

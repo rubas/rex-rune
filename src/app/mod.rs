@@ -115,6 +115,7 @@ mod spoken;
 mod terminal_rows;
 mod terminal_search;
 mod usage_events;
+mod voice_level;
 mod voice_note;
 
 use rex_rune::{connection::Options, settings::Settings, usage_log::UsageLog};
@@ -485,7 +486,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     // After the navigation, whose arrival opens a matching line's find bar.
     changed |= s.poll_pending_find(now, tx);
     changed |= s.poll_projects(tx);
-    changed |= s.check_voice_note();
+    changed |= s.check_voice_note() | s.tick_voice_note(tx);
     changed |= s.poll_question(tx);
     s.poll_page(tx);
     changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);

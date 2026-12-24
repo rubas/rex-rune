@@ -3,6 +3,7 @@
 use super::{
     integrations::AGENTS,
     platform::voice,
+    voice_level::Level,
     workspace::{HostId, NoticeTone, Workspace},
 };
 use rex_rune::{
@@ -41,7 +42,7 @@ pub(super) struct VoiceNote {
 struct Capture {
     id: u64,
     target: Target,
-    notice: u64,
+    level: Level,
     recorder: Option<voice::Recorder>,
 }
 
@@ -124,26 +125,50 @@ impl Workspace {
         tab.map_or_else(|| "the agent’s tab".into(), |t| t.name)
     }
 
-    /// Esc cancels in the terminal that he records for. Anywhere else, and in copy mode, the key is
-    /// not for this.
-    pub(super) fn escape_voice_note(&mut self) -> bool {
-        let here = self.focused_key().filter(|_| !self.in_copy_mode());
-        let recorded = self.voice.capture.take_if(|r| {
-            here.is_some_and(|(host, block)| {
-                (host, block) == (r.target.host, r.target.block.clone())
-            })
-        });
-        recorded.map(|r| self.dismiss_notice(r.notice)).is_some()
+    /// How well he is heard, the tab that he records for and whether Esc cancels here.
+    pub(super) fn recorded_for(&self) -> Option<(&Level, String, bool)> {
+        let r = self.voice.capture.as_ref()?;
+        let tab = self.voice_tab(&r.target);
+        Some((&r.level, tab, self.escapes_voice_note()))
     }
 
-    /// Closing the notice of a recording drops it.
+    /// Esc cancels in the terminal that he records for. Anywhere else, and in copy mode, the key is
+    /// not for this.
+    fn escapes_voice_note(&self) -> bool {
+        let here = self.focused_key().filter(|_| !self.in_copy_mode());
+        let target = self.voice.capture.as_ref().map(|r| &r.target);
+        here.zip(target)
+            .is_some_and(|((host, block), target)| (host, &block) == (target.host, &target.block))
+    }
+
+    pub(super) fn escape_voice_note(&mut self) -> bool {
+        let escapes = self.escapes_voice_note();
+        if escapes {
+            self.cancel_voice_note();
+        }
+        escapes
+    }
+
+    pub(super) fn cancel_voice_note(&mut self) {
+        self.voice.capture = None;
+    }
+
+    /// Keeps the time and the words about silence right while he speaks.
+    pub(super) fn tick_voice_note(&self, tx: &mut rune::Tx) -> bool {
+        let records = self.voice.capture.is_some();
+        if records {
+            tx.wake_after(super::spoken::TICK);
+        }
+        records
+    }
+
+    /// Closing the notice of a recording that wasn't sent drops it.
     pub(super) fn close_notice(&mut self, id: u64) {
-        self.voice.capture.take_if(|r| r.notice == id);
         self.voice.kept.take_if(|k| k.notice == id);
         self.dismiss_notice(id);
     }
 
-    /// Keeps what a failed upload didn't send, and the notices that newer ones pushed out.
+    /// Keeps what a failed upload didn't send, and the notice that newer ones pushed out.
     pub(super) fn check_voice_note(&mut self) -> bool {
         let failed = self
             .voice
@@ -154,27 +179,11 @@ impl Workspace {
             return true;
         }
         let shows = |id: u64| self.notices.iter().any(|n| n.id == id);
-        if let Some(r) = self.voice.capture.take_if(|r| !shows(r.notice)) {
-            let notice = self.recording_notice(&r.target);
-            self.voice.capture = Some(Capture { notice, ..r });
-            return true;
-        }
         if let Some(kept) = self.voice.kept.take_if(|k| !shows(k.notice)) {
             self.keep_voice_note(kept.sound);
             return true;
         }
         false
-    }
-
-    fn recording_notice(&mut self, target: &Target) -> u64 {
-        let tab = self.voice_tab(target);
-        let bound = Some(self.shortcut_detail(ACTION, &serde_json::Value::Null));
-        let keys = bound.filter(|keys| !keys.is_empty());
-        let keys = keys.unwrap_or_else(|| "The same shortcut".into());
-        let text = format!(
-            "Recording for {tab}. {keys} sends from any Rex Rune tab. Esc cancels in the original tab."
-        );
-        self.push_sticky_notice(&text, NoticeTone::Info)
     }
 
     fn keep_voice_note(&mut self, sound: Arc<[u8]>) {
@@ -230,32 +239,29 @@ impl Workspace {
             return;
         }
         self.voice.last += 1;
-        let (id, handle) = (self.voice.last, self.handle.clone());
-        let finished =
-            Box::new(move |bytes| handle.update(move |s, _| s.voice_finished(id, bytes)));
-        let program = self.spoken.recorder();
-        match voice::start(program, finished) {
-            Ok(recorder) => {
-                let notice = self.recording_notice(&target);
-                self.voice.capture = Some(Capture {
-                    id,
-                    target,
-                    notice,
-                    recorder: Some(recorder),
-                })
-            }
-            Err(error) => self.notify(format!("Couldn’t start {program}. {error}")),
-        }
+        let id = self.voice.last;
+        let recorder = self.record(
+            move |s, bytes, _| s.voice_finished(id, bytes),
+            move |s| {
+                let r = s.voice.capture.as_mut().filter(|r| r.id == id)?;
+                Some(&mut r.level)
+            },
+        );
+        self.voice.capture = recorder.map(|recorder| Capture {
+            id,
+            target,
+            level: Level::start(),
+            recorder: Some(recorder),
+        });
     }
 
     fn voice_finished(&mut self, id: u64, bytes: Option<Vec<u8>>) {
         let Some(r) = self.voice.capture.take_if(|r| r.id == id) else {
             return;
         };
-        self.dismiss_notice(r.notice);
         match bytes.filter(|_| r.recorder.is_none()) {
             Some(bytes) => self.send_voice_note(r.target, bytes.into()),
-            None => self.notify("Couldn’t record your voice note. Check your microphone."),
+            None => self.lost_recording(Some(&self.voice_tab(&r.target))),
         }
     }
 
