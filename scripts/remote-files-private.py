@@ -10,7 +10,7 @@ what would have opened. Checks:
 - a path that Claude Code broke at the edge of the pane, and one ending there;
 - a missing file, a folder, a file Rex may not read and one that is too large each say so;
 - a text file asks first, then goes to the app chooser; a script goes to its folder only;
-- a web page with a picture's name asks first, too;
+- a table with a picture's name asks first, too;
 - a large video says that it loads (the server is stopped meanwhile), then that the
   connection dropped once the server is gone;
 - in a pane of this computer the same click asks about the local path, as before.
@@ -106,7 +106,8 @@ def files(there):
     (there / "tool.txt").write_text("#!/bin/sh\necho no\n")
     (there / "secret.pdf").write_bytes(b"%PDF-1.7")
     (there / "secret.pdf").chmod(0)
-    (there / "page.png").write_text("<!--free--><script>alert(1)</script>")
+    # A table, whatever a picture starts with.
+    (there / "table.gif").write_text("GIF89a,a,b\n" + "1,2,3\n" * 12)
     (there / "link.png").symlink_to(there / "tool.txt")
 
     def filled(indent, ending):
@@ -134,7 +135,7 @@ def files(there):
         f"    {text[COLUMNS - 4:]}\x1b[m",
         f"  {edge}",
         "  it ends there",
-        f"{there}/page.png",
+        f"{there}/table.gif",
         f"{there}/link.png",
     ]
     return rows, broken, edge
@@ -314,7 +315,7 @@ def exercise(root, run, rex, binary, before):
         wait(lambda: len(lines(portal_log)) == 3, "the linked script did not reach its folder")
         method, link = lines(portal_log)[-1]
         assert method == "OpenDirectory" and Path(link).name == "link.png", lines(portal_log)
-        print("PASS a page and a script behind a picture's name ask first")
+        print("PASS a table and a script behind a picture's name ask first")
 
         server.send_signal(signal.SIGSTOP)
         click(window, 1, 20, "loading")
@@ -356,7 +357,7 @@ def main():
     parser.add_argument("--before", action="store_true")
     args = parser.parse_args()
     binary = Path(os.environ.get("REX_BIN", ROOT / "target/debug/rex-rune")).resolve()
-    for tool in (str(args.rex), str(binary), "Xvfb", "openbox", "xdotool", "import", "dbus-daemon", "file"):
+    for tool in (str(args.rex), str(binary), "Xvfb", "openbox", "xdotool", "import", "dbus-daemon", "file", "xdg-mime"):
         if not shutil.which(tool):
             parser.error(f"{tool} required")
     sys.dont_write_bytecode = True
