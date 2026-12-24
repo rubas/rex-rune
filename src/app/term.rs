@@ -721,6 +721,15 @@ impl Term {
             })
     }
 
+    /// The middle of the cursor's row in the window, also when the program hides its cursor and
+    /// draws one itself.
+    pub fn cursor_middle(&self, cell: (f32, f32)) -> Option<f32> {
+        let frame = self.display_frame()?;
+        let (_, y) = frame.cursor_at?;
+        let row = usize::from(y).checked_sub(self.display_row(cell))?;
+        (row < self.visible_rows(cell)).then(|| self.rect[1] + (row as f32 + 0.5) * cell.1)
+    }
+
     /// Where the cursor is and what its row holds. A change to either is activity at the
     /// cursor, which a blinking cursor is drawn for at once.
     pub fn cursor_mark(&self) -> Option<((u16, u16), u64)> {

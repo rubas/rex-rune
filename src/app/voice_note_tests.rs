@@ -346,7 +346,7 @@ fn voice_note_handoff() {
     ctrl_shift(&mut rt, 'm');
     assert!(rt.state.voice.recording());
     rt.state.navigation.selecting_pane = true;
-    // Its bar stays at the bottom of the pane, and Cancel in it works like Esc.
+    // Without a prompt its bar stays at the bottom of the pane, and Cancel in it works like Esc.
     let pane = rect(&rt, "pane:block:a");
     rt.frame(0.);
     rt.frame(1.);
@@ -354,7 +354,7 @@ fn voice_note_handoff() {
     assert_eq!(rect(&rt, "pane:block:a"), pane, "it moves no pane");
     let middle = pane[0] + pane[2] / 2.;
     assert!((x + w / 2. - middle).abs() <= 0.5);
-    assert_eq!((pane[1] + pane[3] - y - h, h), (6., 36.));
+    assert_eq!((pane[1] + pane[3] - y - h, h), (6., 56.));
     // It takes the clicks on it, and one right beside it still reaches what is there.
     let under = |rt: &Runtime<Workspace>, [x, y]: [f32; 2]| {
         let pick = rune::Pick::new().interactive(true);
@@ -533,4 +533,37 @@ fn voice_note_handoff() {
         ctrl_shift(&mut rt, 'y');
         assert_eq!(note(&mut rt).contains("read_file"), listens, "{model}");
     }
+}
+
+#[test]
+fn the_bar_covers_the_prompt_and_stays_there() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, _rx) = agent((1024., 700.), "ffmpeg");
+    let commands = rt.state.hosts[0].connection.commands.clone();
+    super::pane_verb_tests::framed_terminal(&mut rt.state, "block:a", &commands, b"\r\n\r\n\r\n> ");
+    rt.frame(0.);
+    rt.frame(1.);
+    let cell = rt.state.metrics().cell;
+    let key = rt.state.term_key("block:a");
+    let middle = |rt: &Runtime<Workspace>| rt.state.terminals[&key].cursor_middle(cell);
+    let prompt = middle(&rt).unwrap();
+    ctrl_shift(&mut rt, 'm');
+    rt.frame(1.);
+    let [_, y, _, h] = rect(&rt, "voice-bar");
+    assert!((y + h / 2. - prompt).abs() <= 0.5, "{y} {h} {prompt}");
+    // The agent writes on, and its cursor goes elsewhere.
+    let term = rt.state.terminals.get_mut(&key).unwrap();
+    {
+        let mut model = term.connection.model.lock().unwrap();
+        let mut frame = (**model.frame.as_ref().unwrap()).clone();
+        (frame.cursor, frame.cursor_at) = (None, Some((0, 0)));
+        model.frame = Some(std::sync::Arc::new(frame));
+    }
+    term.refresh();
+    rt.update(|_, _| ());
+    rt.frame(1.);
+    assert!(middle(&rt).unwrap() < prompt - h);
+    assert_eq!(rect(&rt, "voice-bar")[1], y);
 }

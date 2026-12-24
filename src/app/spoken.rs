@@ -19,7 +19,6 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 /// How many recordings stay at most, as many as drafts of a reply.
 const KEPT: usize = 32;
-pub(super) const TICK: Duration = Duration::from_millis(250);
 pub(super) const LISTEN: &str = "The voice notes are the MP3 files named above, in that order. Listen to each with {tool}. Follow them directly without transcribing.";
 /// Stands in the empty field that he speaks for.
 pub(super) const STOP: &str = "Space to stop, Esc to discard";
@@ -334,7 +333,7 @@ impl Workspace {
             Now::Listens(..) => self.end_recording(),
             Now::Ends(..) => {}
             Now::Quiet => match self.recorded_for() {
-                Some((_, tab, _)) => self.still_records(&tab),
+                Some((_, tab)) => self.still_records(&tab),
                 None => self.start_recording(tx),
             },
         }
@@ -502,7 +501,7 @@ impl Workspace {
         }
     }
 
-    /// Keeps the time on the button right while he speaks.
+    /// Keeps the time on the button right and moves the wave on while he speaks.
     /// What he records ends once he goes on to something else, so its button always shows, and a
     /// waiting answer that he changed waits no more.
     pub(super) fn tick_recording(&mut self, tx: &mut Tx) -> bool {
@@ -515,10 +514,7 @@ impl Workspace {
             self.forget_press();
             return true;
         }
-        if self.records() {
-            tx.wake_after(TICK);
-        }
-        self.records()
+        matches!(&self.spoken.now, Now::Listens(_, level, _) if level.tick(tx))
     }
 }
 

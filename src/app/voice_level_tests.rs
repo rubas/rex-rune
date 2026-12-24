@@ -14,7 +14,7 @@ fn silence_from_the_start_shows_after_two_seconds_and_a_sound_ends_it_at_once() 
     assert_eq!(level.hears(opens), Hears::Nothing);
     level.push_at(-60., sound);
     assert_eq!(level.hears(sound), Hears::Sound);
-    assert_eq!(level.bars, [None, None, Some(0.)]);
+    assert_eq!(level.wave.borrow().levels, [None, None, Some(0.)]);
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn with_reduce_motion_the_level_changes_twice_a_second() {
     let mut seen = Vec::new();
     for i in 0..3 * HOLD {
         level.push_at(if i == 3 { 0. } else { -60. }, now);
-        seen.push(level.held());
+        seen.push(level.wave.borrow().held());
     }
     seen.dedup();
     assert_eq!(seen, [None, Some(1.), Some(0.)]);
@@ -72,4 +72,42 @@ fn with_reduce_motion_the_level_changes_twice_a_second() {
 fn a_length_reads_as_a_clock() {
     let clock = |seconds| clock(Duration::from_secs(seconds));
     assert_eq!([clock(0), clock(7), clock(75)], ["0:00", "0:07", "1:15"]);
+}
+
+#[test]
+fn the_wave_glides_while_its_levels_come_in_bursts() {
+    let mut level = Level::start();
+    let start = level.since;
+    let at = |ms: f32| start + Duration::from_secs_f32(ms / 1000.);
+    let (mut sent, mut last) = (0, 0.);
+    for frame in 0..600 {
+        let ms = frame as f32 * 1000. / 60.;
+        // FFmpeg hands over what came in the last 43 ms.
+        let come = ((ms / 43.).floor() * 43. * voice::RATE as f32 / 1000.) as usize;
+        while sent < come {
+            level.push_at(-30., at(ms));
+            sent += 1;
+        }
+        let head = level.wave.borrow().head(at(ms));
+        let step = head - last;
+        last = head;
+        assert!(step >= 0., "it never goes back");
+        if frame > 60 {
+            assert!((0.5..1.5).contains(&step), "frame {frame} moves by {step}");
+        }
+    }
+    assert!(sent as f32 - last < 6., "it shows a sound within 0.1 s");
+}
+
+#[test]
+fn a_quiet_voice_fills_the_wave() {
+    let mut level = Level::start();
+    let now = level.since;
+    for peak in [-60., -32., -20., -32.] {
+        level.push_at(peak, now);
+    }
+    let wave = level.wave.borrow();
+    let [room, soft, loud, after] = [0, 1, 2, 3].map(|i| wave.levels[i].unwrap());
+    assert_eq!([room, soft, loud], [0., 1., 1.]);
+    assert!(after < 0.7, "{after}");
 }

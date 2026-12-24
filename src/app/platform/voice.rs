@@ -11,13 +11,15 @@ impl Recorder {
 }
 
 type Finished = Box<dyn FnOnce(Option<Vec<u8>>) + Send + Sync>;
-/// Gets the peak of each fifteenth of a second in dB, which is -inf for digital silence.
+/// How many levels a second has.
+pub const RATE: usize = 60;
+/// Gets each level, the peak in dB, which is -inf for digital silence.
 type Heard = Box<dyn Fn(f32) + Send + Sync>;
 
 /// The level goes to a second output, so the MP3 is the same as without it. FFmpeg's pulse input
 /// always delivers 48 kHz.
 #[cfg(all(target_os = "linux", not(test)))]
-const LEVEL: &str = "asetnsamples=n=3200:p=0,\
+const LEVEL: &str = "asetnsamples=n=800:p=0,\
     astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,\
     ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:file=pipe\\\\:2:direct=1";
 
@@ -61,6 +63,9 @@ pub fn start(program: &str, finished: Finished, heard: Heard) -> std::io::Result
             "error",
             "-f",
             "pulse",
+            // 20 ms, so that the levels come evenly.
+            "-fragment_size",
+            "3840",
             "-i",
             "default",
         ])
