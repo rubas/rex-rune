@@ -142,6 +142,11 @@ impl Workspace {
         Some((&r.level, tab, self.escapes_voice_note()))
     }
 
+    #[cfg(test)]
+    pub(super) fn level_mut(&mut self) -> Option<&mut Level> {
+        self.voice.capture.as_mut().map(|r| &mut r.level)
+    }
+
     pub(super) fn lost_voice_note(&self) -> Option<&str> {
         self.voice.lost.as_ref().map(|(_, text)| text.as_str())
     }
@@ -193,6 +198,7 @@ impl Workspace {
             return false;
         };
         tx.wake_after(super::spoken::TICK);
+        r.level.draw();
         r.level.changed()
     }
 

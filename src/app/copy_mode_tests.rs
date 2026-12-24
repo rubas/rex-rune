@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 /// Live terminal harness backed by a real Ghostty `Terminal`, `copy_mode::Controller`,
 /// `search::Controller`, and `Renderer` so headless UI tests verify end-to-end state.
-struct Harness {
+pub(super) struct Harness {
     terminal: ghostty_vt::Terminal,
     copy: Controller,
     search: search::Controller,
@@ -35,7 +35,7 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(cols: u16, rows: u16, block: &str, output: &[u8]) -> Self {
+    pub(super) fn new(cols: u16, rows: u16, block: &str, output: &[u8]) -> Self {
         let mut terminal = ghostty_vt::Terminal::new(ghostty_vt::TerminalOptions {
             cols,
             rows,
@@ -53,7 +53,7 @@ impl Harness {
         }
     }
 
-    fn attach(&mut self, ws: &mut Workspace, sender: &flume::Sender<HostCommand>) {
+    pub(super) fn attach(&mut self, ws: &mut Workspace, sender: &flume::Sender<HostCommand>) {
         let connection = Connection {
             model: Default::default(),
             commands: TerminalSender::new(sender.clone(), "s".into(), self.block.clone()),

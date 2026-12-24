@@ -14,7 +14,7 @@ fn silence_from_the_start_shows_after_two_seconds_and_a_sound_ends_it_at_once() 
     assert_eq!(level.hears(opens), Hears::Nothing);
     level.push_at(-60., sound);
     assert_eq!(level.hears(sound), Hears::Sound);
-    assert_eq!(level.bars, [None, None, Some(0.)]);
+    assert_eq!(level.wave.lock().unwrap().levels, [None, None, Some(0.)]);
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn with_reduce_motion_the_level_changes_twice_a_second() {
     let mut seen = Vec::new();
     for i in 0..3 * HOLD {
         level.push_at(if i == 3 { 0. } else { -60. }, now);
-        seen.push(level.held());
+        seen.push(level.wave.lock().unwrap().held());
     }
     seen.dedup();
     assert_eq!(seen, [None, Some(1.), Some(0.)]);

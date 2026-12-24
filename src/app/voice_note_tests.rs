@@ -534,3 +534,65 @@ fn voice_note_handoff() {
         assert_eq!(note(&mut rt).contains("read_file"), listens, "{model}");
     }
 }
+
+/// Films the bar: REX_WAVE names a file with a level per line.
+#[test]
+#[ignore]
+fn voice_bar_draw() {
+    use std::time::{Duration, Instant};
+    let Some(mut camera) = pane_verb_tests::Camera::new() else {
+        return;
+    };
+    let text = std::fs::read_to_string(std::env::var("REX_WAVE").unwrap()).unwrap();
+    let levels: Vec<f32> = text.lines().filter_map(|l| l.parse().ok()).collect();
+    let screen = std::fs::read(std::env::var("REX_SCREEN").unwrap()).unwrap();
+    let (mut ws, rx) = tabbed_workspace("single");
+    ws.spoken = recorder_named("ffmpeg");
+    let size = (1100., 700.);
+    let app = rune::App::new(AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: crate::app::fonts::TEST_FAMILIES,
+        on_key: Some(crate::app::input::on_window_key),
+        ..AppSpec::new("Rex", size, placeholder, view)
+    });
+    ws.handle = app.handle();
+    let tx = ws.hosts[0].connection.commands.clone();
+    ws.settings.chrome_theme = rex_rune::settings::ChromeTheme::GruvboxDark;
+    let mut harness = super::copy_mode_tests::Harness::new(88, 34, "block:a", &screen);
+    harness.attach(&mut ws, &tx);
+    let model = &mut ws.hosts[0].model;
+    model.protocol.api_revision = Some(37);
+    model.foreground.insert("block:a".into(), vec![132]);
+    model.programs.insert("block:a".into(), "codex".into());
+    model_fact(&mut ws, "astra");
+    ws.viewport = [size.0, size.1];
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let mut rt = app
+        .init(move || ws)
+        .headless_runtime(size, Env::new(true, 2.));
+    rt.frame(0.);
+    rt.frame(1.);
+    let start = Instant::now();
+    let now = &crate::app::voice_level::NOW;
+    now.set(Some(start));
+    ctrl_shift(&mut rt, 'm');
+    assert!(rt.state.voice.recording());
+    let mut sent = 0;
+    for frame in 0..levels.len() - 6 {
+        let at = Duration::from_secs_f32(frame as f32 / 60.);
+        now.set(Some(start + at));
+        let level = rt.state.level_mut().unwrap();
+        // In bursts of 21 ms, as FFmpeg hands them over.
+        let come = ((at.as_secs_f32() / 0.0213).floor() * 0.0213 * 60.) as usize;
+        while sent < come {
+            level.push_at(levels[sent], start + at);
+            sent += 1;
+        }
+        level.draw();
+        rt.update(|_, _| ());
+        rt.frame(1. / 60.);
+        camera.snap(&mut rt, &format!("f{frame:04}"));
+    }
+    now.set(None);
+    drop(rx);
+}
