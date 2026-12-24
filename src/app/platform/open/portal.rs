@@ -106,11 +106,12 @@ fn system_interface(file: &File) -> std::io::Result<bool> {
 }
 
 /// Suffixes the desktop may run or install rather than show, whatever the execute bits.
-const LAUNCHERS: [&str; 26] = [
+const LAUNCHERS: [&str; 27] = [
     ".desktop",
     ".kdelnk",
     ".directory",
     ".appimage",
+    ".flatpak",
     ".flatpakref",
     ".flatpakrepo",
     ".deb",
@@ -244,7 +245,9 @@ async fn portal(
                 })
                 .await??
             }
-            Target::Url(_) | Target::Page(_) => anyhow::bail!("Unexpected direct URL."),
+            Target::Url(_) | Target::Page(_) | Target::RemotePath(_) => {
+                anyhow::bail!("Unexpected direct URL.")
+            }
         };
         Ok::<_, anyhow::Error>((desktop, request, replies, prepared, slot))
     };
