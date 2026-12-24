@@ -43,6 +43,7 @@ enum RailSection {
     Ready,
     Working,
     Tools,
+    Watching,
     Snoozed,
 }
 
@@ -53,6 +54,7 @@ impl RailSection {
             Self::Ready => "ready",
             Self::Working => "working",
             Self::Tools => "tools",
+            Self::Watching => "watching",
             Self::Snoozed => "snoozed",
         }
     }
@@ -63,7 +65,32 @@ impl RailSection {
             Self::Ready => "Ready",
             Self::Working => "Working",
             Self::Tools => "Tools",
+            Self::Watching => "Watching",
             Self::Snoozed => "Snoozed",
+        }
+    }
+
+    /// Whether the section shows its rows, for one that folds to its heading.
+    fn open(self, s: &Workspace) -> Option<bool> {
+        match self {
+            Self::Working => Some(s.settings.running_open),
+            Self::Watching => Some(s.settings.watching_open),
+            Self::Snoozed => Some(s.terminal_list.snoozed_open),
+            Self::Pinned | Self::Ready | Self::Tools => None,
+        }
+    }
+
+    /// By state shares what is open.
+    fn toggle(self, s: &mut Workspace) {
+        let open = match self {
+            Self::Working => &mut s.settings.running_open,
+            Self::Watching => &mut s.settings.watching_open,
+            Self::Snoozed => &mut s.terminal_list.snoozed_open,
+            Self::Pinned | Self::Ready | Self::Tools => return,
+        };
+        *open = !*open;
+        if self != Self::Snoozed {
+            s.save();
         }
     }
 }
@@ -244,7 +271,7 @@ fn filter_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
             super::input::consume_key(s, ev, tx);
             if let Some(first) = collect_sections(s, Instant::now())
                 .into_iter()
-                .flat_map(|(_, rows)| rows)
+                .flat_map(|(_, rows, _)| rows)
                 .next()
             {
                 navigate_target(s, first.pinned.as_ref(), first.target.as_ref(), tx);
@@ -495,7 +522,8 @@ pub(super) fn pinned_row_key(pin: &PinnedTab) -> String {
     format!("pinned:{ep_hash:016x}:{}:{}", pin.session, pin.window)
 }
 
-fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRow>)> {
+/// Each section that has rows, with those it shows and how many it holds.
+fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRow>, usize)> {
     let mut terminals_by_host: Vec<Vec<Terminal>> = (0..s.hosts.len())
         .map(|host| {
             if s.hosts[host].model.connected {
@@ -549,6 +577,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     let mut ready_rows = Vec::new();
     let mut working_rows = Vec::new();
     let mut tool_rows = Vec::new();
+    let mut watching_rows = Vec::new();
     for (host, terms) in terminals_by_host.into_iter().enumerate() {
         for t in terms {
             if pinned_keys.contains(&(host, t.session.clone(), t.window.clone())) {
@@ -558,6 +587,7 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
             let rows = match t.section {
                 Section::Snoozed => &mut snoozed_rows,
                 Section::Running => &mut working_rows,
+                Section::Watching => &mut watching_rows,
                 Section::Tools => &mut tool_rows,
                 Section::NeedsYou | Section::Ready => &mut ready_rows,
             };
@@ -568,35 +598,29 @@ fn collect_sections(s: &Workspace, now: Instant) -> Vec<(RailSection, Vec<RailRo
     // Rounding to seconds makes near-simultaneous results trade places under the pointer.
     ready_rows.sort_by_key(|r| (r.ready_rank, r.age));
     working_rows.sort_by_key(|r| r.age);
+    watching_rows.sort_by_key(|r| r.age);
 
     let query = fuzzy::fold(s.focus_rail_filter.text.trim());
     let matches_query = |r: &RailRow| query.is_empty() || r.search_blob.contains(&query);
-    pinned_rows.retain(matches_query);
-    ready_rows.retain(matches_query);
-    working_rows.retain(matches_query);
-    tool_rows.retain(matches_query);
-    snoozed_rows.retain(matches_query);
 
-    let mut sections = Vec::new();
-    if !pinned_rows.is_empty() {
-        sections.push((RailSection::Pinned, pinned_rows));
-    }
-    if !ready_rows.is_empty() {
-        sections.push((RailSection::Ready, ready_rows));
-    }
-    if !working_rows.is_empty() {
-        sections.push((RailSection::Working, working_rows));
-    }
-    if !tool_rows.is_empty() {
-        sections.push((RailSection::Tools, tool_rows));
-    }
-    if !snoozed_rows.is_empty() {
-        if !s.terminal_list.snoozed_open && query.is_empty() {
-            snoozed_rows.retain(|r| r.active);
+    [
+        (RailSection::Pinned, pinned_rows),
+        (RailSection::Ready, ready_rows),
+        (RailSection::Working, working_rows),
+        (RailSection::Tools, tool_rows),
+        (RailSection::Watching, watching_rows),
+        (RailSection::Snoozed, snoozed_rows),
+    ]
+    .into_iter()
+    .filter_map(|(section, mut rows)| {
+        rows.retain(matches_query);
+        let total = rows.len();
+        if query.is_empty() && section.open(s) == Some(false) {
+            rows.retain(|r| r.active);
         }
-        sections.push((RailSection::Snoozed, snoozed_rows));
-    }
-    sections
+        (total > 0).then_some((section, rows, total))
+    })
+    .collect()
 }
 
 fn host_meta<'a>(s: &'a Workspace, item: &'a RailRow) -> (&'static rune::Icon, &'a str) {
@@ -620,7 +644,7 @@ fn host_meta<'a>(s: &'a Workspace, item: &'a RailRow) -> (&'static rune::Icon, &
     (machine_icons::icon(Some("monitor")), "local")
 }
 
-fn section_heading(s: &Workspace, section: RailSection) -> El {
+fn section_heading(s: &Workspace, section: RailSection, total: usize) -> El {
     let heading = row()
         .key(format!("focus-section-heading:{}", section.key()))
         .px(6.)
@@ -632,33 +656,35 @@ fn section_heading(s: &Workspace, section: RailSection) -> El {
                 .text_case(rune::TextCase::Uppercase)
                 .color(rgb(muted_on_rail())),
         );
-    if section != RailSection::Snoozed || !s.focus_rail_filter.text.trim().is_empty() {
+    let Some(open) = section
+        .open(s)
+        .filter(|_| s.focus_rail_filter.text.trim().is_empty())
+    else {
         return heading;
-    }
+    };
+    let action = if open { "Fold" } else { "Show" };
     heading
         .role("button")
-        .label(if s.terminal_list.snoozed_open {
-            "Fold Snoozed"
-        } else {
-            "Show Snoozed"
-        })
+        .label(format!("{action} {}", section.heading()))
         .hover(tint(0.06))
         .radius(6.)
         .cursor(Cursor::Pointer)
         .center_y()
         .preserve_focus_on_press(true)
-        .on_press(|s: &mut Workspace, tx: &mut Tx| {
-            s.terminal_list.snoozed_open = !s.terminal_list.snoozed_open;
-            // Wake now must already be under the pointer as the section opens.
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+            section.toggle(s);
+            // Wake now must already be under the pointer as Snoozed opens.
             tx.instant();
         })
         .child(el().grow(1.))
+        .children((!open && section != RailSection::Snoozed).then(|| {
+            text(total.to_string())
+                .font(label_caps().features("'tnum' 1"))
+                .color(rgb(muted_on_rail()))
+                .pr(6.)
+        }))
         .child(glyph(
-            if s.terminal_list.snoozed_open {
-                &STEP_DOWN
-            } else {
-                &RIGHT
-            },
+            if open { &STEP_DOWN } else { &RIGHT },
             14.,
             rgb(muted_on_rail()),
         ))
@@ -902,8 +928,8 @@ pub(super) fn list(s: &Workspace, now: Instant, dock_snoozed: bool) -> (El, Opti
     }
 
     let mut first_active = false;
-    let total = sections.len();
-    for (idx, (section, rows)) in sections.into_iter().enumerate() {
+    let count = sections.len();
+    for (idx, (section, rows, total)) in sections.into_iter().enumerate() {
         let foot = dock_snoozed
             && section == RailSection::Snoozed
             && s.focus_rail_filter.text.trim().is_empty();
@@ -922,11 +948,11 @@ pub(super) fn list(s: &Workspace, now: Instant, dock_snoozed: bool) -> (El, Opti
         let mut group = col()
             .key(format!("focus-section:{}", section.key()))
             .gap(2.)
-            .child(section_heading(s, section));
+            .child(section_heading(s, section, total));
         for item in rows {
             group = group.child(rail_row(s, item, &mut first_active));
         }
-        if idx + 1 == total {
+        if idx + 1 == count {
             group = group.pb(8.);
         }
         if foot {

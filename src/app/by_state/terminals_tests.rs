@@ -13,6 +13,8 @@ mod snooze_tests;
 mod steady_rows;
 #[path = "../own_tests/tab_names.rs"]
 mod tab_names;
+#[path = "../own_tests/watching.rs"]
+mod watching;
 use crate::app::panel::Entry;
 use crate::app::tabs::TabAction;
 use crate::app::terminal_list::{Group, Row};
@@ -663,7 +665,7 @@ fn check(ws: &Workspace, run: usize) {
                         && (t.state == State::Working || t.running || held)
                 }
                 Section::Ready => matches!(t.state, State::Done { .. } | State::Idle) && !held,
-                Section::Tools | Section::Snoozed => false, // Neither is in this run.
+                Section::Tools | Section::Watching | Section::Snoozed => false, // None is in this run.
             };
             assert!(placed, "run {run}: {t:?} held {held}");
         }
@@ -700,6 +702,7 @@ fn record(
 fn by_state() -> (Workspace, Vec<flume::Receiver<HostCommand>>, Instant) {
     let (mut ws, rx) = fixture();
     ws.set_tab_position(TabPosition::ByState);
+    ws.settings.running_open = true;
     let base = Instant::now();
     record(
         &mut ws,
@@ -937,10 +940,10 @@ fn the_grid_groups_by_attention_and_keeps_the_selected_tab_visible() {
     click(&mut rt, "terminal-section-header:running");
     settle(&mut rt);
     assert!(!has(&rt, &run));
-    assert!(rt.state.settings.running_folded);
+    assert!(!rt.state.settings.running_open);
     let saved: Value =
         serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap();
-    assert_eq!(saved["running_folded"], true);
+    assert_eq!(saved.get("running_open"), None);
     click(&mut rt, "terminal-section-header:ready");
     settle(&mut rt);
     assert_eq!(keys(&rt, "terminal:").len(), 11);
@@ -3187,7 +3190,7 @@ fn the_screen_follows_the_list_when_its_terminal_closes_in_any_order() {
     for run in 0..150 {
         let (mut ws, rx, _base) = by_state();
         ws.settings.interface.close_confirm = CloseConfirm::Never;
-        ws.settings.running_folded = rng.below(2) == 0;
+        ws.settings.running_open = rng.below(2) == 0;
         let mut tx = rune::Tx::default();
         let mut queues: Vec<std::collections::VecDeque<Delivery>> = vec![Default::default(); 2];
         let pinned = window_id("s", 0);
@@ -4660,7 +4663,7 @@ fn highlighted_terminals_draw() {
         ws.sidebar = rune_kit::PaneState::new(236.)
             .range(200., 360.)
             .with_width(width);
-        ws.settings.running_folded = !open;
+        ws.settings.running_open = open;
         // Busy also highlights the terminal on screen.
         let on_screen = (name == "busy").then_some((0, "s", 0));
         for (host, session, i) in [(0, "third", 0), (1, "other", 1)]

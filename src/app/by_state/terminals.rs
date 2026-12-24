@@ -17,7 +17,7 @@ use super::{
 pub(super) use rex_rune::connection::titles::stands_in;
 use rex_rune::connection::{
     HostModel,
-    activity::{BlockedKind, Facts, ProgramState, TerminalProgress, time::Age},
+    activity::{BlockedKind, Facts, Left, ProgramState, TerminalProgress, time::Age},
     titles::row_name,
 };
 use std::{
@@ -145,15 +145,19 @@ pub enum Section {
     Running,
     /// Tabs with only file browsers, viewers and plugin panes, where no program runs.
     Tools,
+    /// Agents that only wait for something outside, such as a message ([`Left::Watching`]), and
+    /// the running tabs that the person set aside ([`Workspace::tab_watched`]).
+    Watching,
     Snoozed,
 }
 
 impl Section {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::NeedsYou,
         Self::Ready,
         Self::Running,
         Self::Tools,
+        Self::Watching,
         Self::Snoozed,
     ];
 
@@ -163,6 +167,7 @@ impl Section {
             Self::Ready => "Ready",
             Self::Running => "Running",
             Self::Tools => "Tools",
+            Self::Watching => "Watching",
             Self::Snoozed => "Snoozed",
         }
     }
@@ -429,6 +434,17 @@ impl Workspace {
                     && title == Some(terminal.name.as_str())
                 {
                     terminal.name.drain(..terminal.name.len() - rest.len());
+                }
+                // A result stays in Ready until it is seen, then what goes on decides.
+                if terminal.section == Section::Ready && shown && !unseen {
+                    match terminal.facts.rest.and_then(|rest| rest.left) {
+                        Some(Left::Watching) => terminal.section = Section::Watching,
+                        Some(Left::Working) => terminal.section = Section::Running,
+                        None => {}
+                    }
+                }
+                if terminal.section == Section::Running && self.tab_watched(index, id) {
+                    terminal.section = Section::Watching;
                 }
                 if terminal.section != Section::NeedsYou
                     && let Some(wake) = self.snooze_label(index, id)

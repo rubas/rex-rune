@@ -48,6 +48,17 @@ impl Workspace {
                     );
                 }
             }
+            if let Some(label) = self.watch_label(&target) {
+                rows.push(
+                    Command::new(
+                        "tab.watch",
+                        G,
+                        label,
+                        Intent::Window(target.clone(), tabs::TabAction::Watch),
+                    )
+                    .keywords("watching background aside running hide"),
+                );
+            }
             let (label, action, reason) = self.snooze_option(&target);
             rows.push(
                 Command::new("tab.snooze", G, label, Intent::Window(target, action))

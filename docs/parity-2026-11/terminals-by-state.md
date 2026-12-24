@@ -11,7 +11,8 @@ to see the first nine jump keys there. Press a digit while holding the key to sw
 | --- | --- |
 | Needs you | Questions, errors, failed progress reports and unseen bells |
 | Ready | Shells, paused work and finished runs. A small dot marks a new result until you read it. |
-| Running | Active work in a quieter colour, without a program title's leading dot spinner. A short pause between updates keeps the tab in place for two seconds. |
+| Running | Active work in a quieter colour, without a program title's leading dot spinner. A short pause between updates keeps the tab in place for two seconds. Starts folded to a line with its count. |
+| Watching | Agents whose turn is over and that only wait for something outside, such as a chat message, and running tabs moved there by hand. Also starts folded to a line with its count. |
 
 The newest change comes first within each section. Shells without a timestamp stay in server
 order. Muting activity keeps a tab in Ready. An empty section disappears.
@@ -30,12 +31,21 @@ on a helper to close its tab. Middle click, double click and the tab menu also w
 The model, the repository, the opener and the agent's own title aren't things Rex knows. A
 program reports them as OSC 7501 records with ids under `rex-rune/`, `state=idle` and the
 value in `title`: `rex-rune/model`, `rex-rune/repo`, `rex-rune/opener` (the opener
-pane's `REX_BLOCK`) and `rex-rune/title`. Each report replaces the last, so a model switched
+pane's `REX_BLOCK`), `rex-rune/title` and `rex-rune/rest`. Each report replaces the last, so a model switched
 in the middle of a conversation, or a title an agent renames, shows at once.
 
+`rex-rune/rest` says that the agent's turn is over. Its words are `finished` for a reply that is a
+result to read, and `working` or `watching` for what still runs. Claude Code reports that it works
+as long as a background shell of it runs, so before this record a finished task with a dev server
+and an agent waiting for a message both looked like work. While the record stands, the working
+records of the same program don't count. A result shows under Ready until the tab was in front,
+then the tab goes to Watching or Running by what is left. When a message wakes an agent that only
+watches, the end of that turn is no news, and an unread result from before shows again. The agent
+removes the record when its next turn starts.
+
 `HostModel` keeps them with the other records, so Rex's ordering of reports and reads
-covers them too, and `activity::statuses` leaves them out of every status reader: they
-decide no state, age, word or notification. Rex keeps a record after its program exits,
+covers them too, and `activity::statuses` leaves them out of every status reader: apart from
+`rest`, they decide no state, age, word or notification. Rex keeps a record after its program exits,
 with the program that was in front when it arrived as its `owner`. `Facts::of` drops a
 fact whose owner is no longer in the pane's foreground chain (`HostModel::foreground`), so
 a shell left behind by an agent doesn't keep the agent's model.

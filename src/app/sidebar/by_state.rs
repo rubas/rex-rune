@@ -121,6 +121,13 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .growth(GrowthSpec::default())
         .instant_entrances();
     let mut back = None;
+    // Watching and Snoozed stand together at the foot.
+    let foot_starts = sections.iter().position(|d| {
+        matches!(
+            d.section,
+            Group::Activity(Section::Watching | Section::Snoozed)
+        )
+    });
     for (i, d) in sections.into_iter().enumerate() {
         let head = above > 0. && d.section == top;
         let foot = below > 0. && d.section == Group::Activity(Section::Snoozed);
@@ -164,7 +171,7 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             } else {
                 SECTION_GAP
             };
-            if d.section == Group::Activity(Section::Snoozed) {
+            if foot_starts == Some(i) {
                 gap += extra;
             }
             slot = slot.pt(gap);

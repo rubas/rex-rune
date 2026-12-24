@@ -142,6 +142,8 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                 let state = match record.map(|r| r.state).unwrap_or_default() {
                     ProgramState::Blocked | ProgramState::Error => "waiting",
                     ProgramState::Working => "running",
+                    // The app has no Watching: what an agent left running still runs.
+                    _ if facts.rest.is_some_and(|rest| !rest.finished) => "running",
                     ProgramState::Done | ProgramState::Idle => "ready",
                 };
                 let topic = [

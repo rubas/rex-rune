@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 fn sample() -> (Workspace, Vec<flume::Receiver<HostCommand>>) {
     let (mut ws, rx) = fixture();
+    ws.settings.running_open = true;
     ws.sidebar.set_width(304.);
     ws.hosts.truncate(1);
     ws.settings.hosts.truncate(1);

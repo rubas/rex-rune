@@ -201,8 +201,8 @@ fn arrows_choose_a_time_and_a_disappearing_choice_never_becomes_close() {
         s.restore_row_selection();
     });
     let entries = rt.state.entries();
-    assert_eq!(entries[2].label, "Pin tab");
-    assert!(entries[3].danger);
+    assert_eq!(entries[2].label, "Move to Watching");
+    assert!(entries[4].danger);
     assert_eq!(rt.state.highlighted_row(&entries), None);
     press(&mut rt, Key::Enter);
     assert!(

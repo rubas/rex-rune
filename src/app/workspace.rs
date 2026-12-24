@@ -317,6 +317,10 @@ pub struct Workspace {
     pub terminal_list: super::terminal_list::List,
     /// Tabs whose programs finished while the user wasn't looking; they show "Done".
     pub unseen_done: HashSet<(HostId, String)>,
+    /// Unseen results that a new turn covers: a turn without news of its own brings one back.
+    pub covered_done: HashSet<(HostId, String)>,
+    /// The stamp of the last result read in each pane, of those that an agent leaves beside work.
+    pub results_read: HashMap<(HostId, String), Option<String>>,
     /// Tabs whose programs rang the bell while the user wasn't looking; they show "Bell".
     pub unseen_bells: HashSet<(HostId, String)>,
     pub activity_epochs: HashMap<HostId, u64>,
@@ -664,6 +668,8 @@ impl Workspace {
             activity_times: HashMap::new(),
             terminal_list: Default::default(),
             unseen_done: HashSet::new(),
+            covered_done: HashSet::new(),
+            results_read: HashMap::new(),
             unseen_bells: HashSet::new(),
             activity_epochs: HashMap::new(),
             notifier: None,
@@ -889,6 +895,8 @@ impl Workspace {
         self.claims_sent.retain(|(host, _), _| *host != id);
         self.tab_states.retain(|(host, _), _| *host != id);
         self.unseen_done.retain(|(host, _)| *host != id);
+        self.covered_done.retain(|(host, _)| *host != id);
+        self.results_read.retain(|(host, _), _| *host != id);
         self.unseen_bells.retain(|(host, _)| *host != id);
         self.activity_epochs.remove(&id);
         self.overlay_windows.remove(&id);

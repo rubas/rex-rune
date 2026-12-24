@@ -449,14 +449,30 @@ impl Workspace {
                 }
                 let before = self.tab_states.get(&key).copied();
                 let state = activity.state;
-                let done = before.is_some_and(|b| finished(b, state));
+                // An agent that only watches also ends a turn each time a message wakes it.
+                let quiet = tab_facts(model, window).rest.is_some_and(|r| !r.finished);
+                let done = !quiet && before.is_some_and(|b| finished(b, state));
                 // Queries only restore what was already true; only live reports are news.
                 let news = before != Some(state)
                     && (done || (activity.live && state != ProgramState::Idle));
                 let shown = if done { ProgramState::Done } else { state };
-                let latch = news && !seen && shown == ProgramState::Done;
+                // A result beside work that goes on lies in a folded section, so it counts as
+                // unread until it was in front, also one that came while this client was away.
+                let mut unread = false;
+                for block in blocks(window) {
+                    let Some(result) = model.result(block) else {
+                        continue;
+                    };
+                    let block = (id, block.to_owned());
+                    if seen {
+                        self.results_read.insert(block, result.stamp.clone());
+                    } else {
+                        unread |= self.results_read.get(&block) != Some(&result.stamp);
+                    }
+                }
+                let latch = !seen && (unread || news && shown == ProgramState::Done);
                 waking.note(self, index, window, &activity, news);
-                now.insert(key.clone(), (state, seen, latch));
+                now.insert(key.clone(), (state, seen, latch, quiet));
                 if news {
                     notes.push((shown, session.clone(), window_id, activity, seen));
                 }
@@ -464,19 +480,30 @@ impl Workspace {
         }
         self.hosts[index].pane_results = results;
         self.wake_snoozed(index, waking);
-        for (key, (state, seen, latch)) in &now {
+        for (key, (state, seen, latch, quiet)) in &now {
             if *latch {
                 self.unseen_done.insert(key.clone());
             }
-            if *seen || matches!(state, ProgramState::Working | ProgramState::Blocked) {
+            let runs = matches!(state, ProgramState::Working | ProgramState::Blocked);
+            if *seen {
                 self.unseen_done.remove(key);
+                self.covered_done.remove(key);
+            } else if runs {
+                if self.unseen_done.remove(key) {
+                    self.covered_done.insert(key.clone());
+                }
+            } else if self.covered_done.remove(key) && *quiet {
+                // The turn that covered this result brought no news, so it is still the latest.
+                self.unseen_done.insert(key.clone());
             }
         }
+        self.covered_done
+            .retain(|key| key.0 != id || now.contains_key(key));
         self.unseen_done
             .retain(|key| key.0 != id || now.contains_key(key));
         // A bell shows until its tab is in front, and goes with its tab.
         self.unseen_bells
-            .retain(|key| key.0 != id || now.get(key).is_some_and(|(_, seen, _)| !seen));
+            .retain(|key| key.0 != id || now.get(key).is_some_and(|(_, seen, ..)| !seen));
         self.tab_states.retain(|(host, _), _| *host != id);
         self.tab_states
             .extend(now.into_iter().map(|(k, (state, ..))| (k, state)));

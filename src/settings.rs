@@ -422,8 +422,9 @@ pub struct Settings {
     pub needs_you_folded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ready_folded: bool,
+    /// Running and Watching start as one line with a count: what works or waits needs nobody.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub running_folded: bool,
+    pub running_open: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tools_folded: bool,
     /// Tabs highlighted from their rename form, until unhighlighted or closed.
@@ -431,6 +432,11 @@ pub struct Settings {
     pub highlighted_tabs: Vec<MutedTab>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub snoozed_tabs: Vec<SnoozedTab>,
+    /// Running tabs that the person set aside under Watching.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub watched_tabs: Vec<MarkedTab>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub watching_open: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub page_comments: Vec<PageComment>,
     pub pane_density: PaneDensity,
@@ -612,10 +618,12 @@ impl Default for Settings {
             pinned_expanded: false,
             needs_you_folded: false,
             ready_folded: false,
-            running_folded: false,
+            running_open: false,
             tools_folded: false,
             highlighted_tabs: Vec::new(),
             snoozed_tabs: Vec::new(),
+            watched_tabs: Vec::new(),
+            watching_open: false,
             page_comments: Vec::new(),
             pane_density: PaneDensity::default(),
             pane_header: PaneHeader::default(),
@@ -935,9 +943,10 @@ type Identity = fn(&Value) -> Option<Value>;
 
 /// Lists merged item by item: `hosts` by endpoint, so another window's consent changes stay,
 /// `muted_tabs` by endpoint and window, and `pinned_tabs` by their full target.
-const KEYED_LISTS: [(&str, Identity); 9] = [
+const KEYED_LISTS: [(&str, Identity); 10] = [
     ("highlighted_tabs", marked_identity),
     ("snoozed_tabs", marked_identity),
+    ("watched_tabs", marked_identity),
     ("page_comments", comment_identity),
     ("project_marks", |mark| {
         mark.get("project").filter(|v| v.is_string()).cloned()

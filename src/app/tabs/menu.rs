@@ -31,6 +31,9 @@ impl Workspace {
                 }
             }
         }
+        if let Some(label) = self.watch_label(target) {
+            entries.push(item(label, TabAction::Watch, connected).in_section(2));
+        }
         if self.lists_by_state() {
             entries.push(item(self.pin_label(target), TabAction::Pin, connected).in_section(2));
         }
