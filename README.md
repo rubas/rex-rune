@@ -92,8 +92,8 @@ client, launcher and icons, never the `rex` server.
   spelling. **Open with…** asks the desktop for an app. Rex Rune blocks
   symbolic links and requests a folder view for files with any execute bit
   set or a launcher, installer or script suffix (`.desktop`, `.AppImage`,
-  `.flatpakref`, `.deb`, `.rpm`, `.sh`, `.py`, `.jar` and others). Paths
-  printed by any other host are not links. Trust both the file and the chosen app.
+  `.flatpakref`, `.deb`, `.rpm`, `.sh`, `.py`, `.jar` and others). Trust
+  both the file and the chosen app.
   The desktop receives a read-only descriptor, but another writer can still
   change the contents and the app may reopen the path.
   Both actions can access network mounts. If preparation takes more than
@@ -105,6 +105,17 @@ client, launcher and icons, never the `rex` server.
   version 3 or later. If either is unavailable, the action stops.
   Check the path even inside a local pane. A nested SSH session or container
   can print a path that refers to a different file on this computer.
+- **Remote file links (Linux).** In another host's pane, Ctrl+click an absolute path
+  or `file:` link. Paths a program broke at the edge work too. The tooltip names the
+  host. Rex Rune copies the remote file to the private cache folder
+  `~/.cache/rex-rune/opened`, never Downloads. It never opens the same path on this
+  computer and puts each copy in its own folder. Rex Rune deletes that folder after a
+  day unless you change the copy or another file is beside it. Pictures, videos, audio
+  and PDFs open directly in their default app if the content matches the name. SVGs
+  and other files ask first, with Cancel, **Show in folder** and **Open with…**.
+  Launchers, installers, scripts and programs are only shown in their folder. Rex
+  doesn't report execute bits, so Rex Rune checks names and first bytes. Files from 1
+  GiB up don't open this way. **Download file…** saves them.
 - **Selection and clipboard.** Word and line selection, drag autoscroll, Shift
   selection over mouse-reporting programs, copy on selection, opt-in PRIMARY
   ownership and focused-pane OSC 52 copies that never answer reads.

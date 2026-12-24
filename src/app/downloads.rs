@@ -311,7 +311,9 @@ impl Workspace {
             .enumerate()
             .flat_map(|(index, host)| {
                 let label = self.settings.hosts[index].label.as_str();
-                host.model.downloads.iter().map(move |transfer| Row {
+                let his = |t: &&Transfer| !(t.temporary && t.state.is_final());
+                let rows = host.model.downloads.iter().filter(his);
+                rows.map(move |transfer| Row {
                     host: host.id,
                     label,
                     transfer,
@@ -509,6 +511,7 @@ impl Workspace {
 
     /// Cancel on a running row.
     pub fn cancel_download(&mut self, host: HostId, id: u64) {
+        self.cancel_remote_file(host, id);
         if let Some(index) = self.host_index(host) {
             self.send(index, HostCommand::DownloadCancel(id));
         }
@@ -582,6 +585,9 @@ impl Workspace {
         let transfers = self.hosts[index].model.downloads.clone();
         let owned = self.dialog_transfer().map(|t| t.id);
         for transfer in transfers {
+            if self.follow_remote_file(index, &transfer) {
+                continue;
+            }
             let key = (id, transfer.id);
             if transfer.state.is_final() {
                 if self.downloads.announced.insert(key) {

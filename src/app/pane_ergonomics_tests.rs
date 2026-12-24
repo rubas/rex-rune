@@ -1,4 +1,6 @@
 //! M2.7 first piece: independent padding and chrome-only active-pane outlines.
+#[path = "own_tests/remote_files.rs"]
+mod remote_files;
 use super::pane_verb_tests::{Camera, framed_terminal, rect};
 use super::*;
 use crate::app::{find, panel::SettingsSection, panes};

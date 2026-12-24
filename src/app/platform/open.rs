@@ -117,6 +117,20 @@ pub fn path_command(target: &Path) -> Option<Command> {
     target.is_absolute().then(|| command(target))
 }
 
+/// The type that `xdg-open` picks the app for a file by. None when the desktop has no answer.
+#[cfg_attr(test, allow(dead_code))]
+pub fn file_type(path: &Path) -> Option<String> {
+    let answer = Command::new("timeout")
+        .args(["5", "xdg-mime", "query", "filetype"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let answer = answer.status.success().then_some(answer.stdout)?;
+    Some(String::from_utf8(answer).ok()?.trim().to_owned())
+}
+
 /// Run a prepared opener call and wait for it. A failure is its text.
 #[cfg_attr(test, allow(dead_code))]
 pub fn run(mut command: Command) -> Result<(), String> {

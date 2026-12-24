@@ -4,6 +4,7 @@
 //! | --- | --- | --- | --- |
 //! | settings | `$XDG_CONFIG_HOME/rex-rune` (`~/.config/rex-rune`) | `~/Library/Application Support/rex-rune` | `%APPDATA%\rex-rune` (`<home>\AppData\Roaming\rex-rune`) |
 //! | state | `$XDG_STATE_HOME/rex-rune` (`~/.local/state/rex-rune`) | `~/Library/Application Support/rex-rune` | `%LOCALAPPDATA%\rex-rune` (`<home>\AppData\Local\rex-rune`) |
+//! | cache | `$XDG_CACHE_HOME/rex-rune` (`~/.cache/rex-rune`) | `~/Library/Caches/rex-rune` | `%LOCALAPPDATA%\rex-rune` |
 //! | runtime | `$XDG_RUNTIME_DIR/rex-rune`, else `<tmp>/rex-rune-<uid>` | `<tmp>/rex-rune-<uid>` | `<state>/runtime` |
 //! | home | `$HOME` | `$HOME` | `%USERPROFILE%` |
 //!
@@ -70,6 +71,11 @@ pub fn xdg_data_dir() -> PathBuf {
 /// Where update and download records live.
 pub fn state() -> PathBuf {
     state_base().join(APP)
+}
+
+/// Where files live that can go at any time, as copies of a host's files do.
+pub fn cache() -> PathBuf {
+    cache_base().join(APP)
 }
 
 /// Where this user's SSH tunnel sockets live, one folder per process.
@@ -207,6 +213,19 @@ fn state_base() -> PathBuf {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home().join(".local/state"))
+}
+
+fn cache_base() -> PathBuf {
+    if cfg!(windows) {
+        return windows_base(std::env::var_os("LOCALAPPDATA"), "Local");
+    }
+    if cfg!(target_os = "macos") {
+        return home().join("Library/Caches");
+    }
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home().join(".cache"))
 }
 
 fn windows_base(value: Option<std::ffi::OsString>, kind: &str) -> PathBuf {

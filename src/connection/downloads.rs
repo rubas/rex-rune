@@ -32,6 +32,8 @@ pub struct Request {
     pub path: String,
     /// The folder to save into; it must be a real folder, not a symbolic link.
     pub directory: PathBuf,
+    /// See [`Transfer::temporary`].
+    pub temporary: bool,
     pub config: Config,
 }
 
@@ -49,6 +51,7 @@ impl Request {
             block: block.into(),
             path: path.into(),
             directory: directory.into(),
+            temporary: false,
             config: Config::default(),
         }
     }
@@ -85,14 +88,16 @@ pub(super) fn refuse(shared: &Shared, request: Request, failure: Failure) {
 }
 
 fn new_transfer(request: &Request, epoch: u64) -> Transfer {
-    Transfer::new(
+    let mut transfer = Transfer::new(
         request.id,
         request.session.clone(),
         request.block.clone(),
         request.path.clone(),
         request.directory.clone(),
         epoch,
-    )
+    );
+    transfer.temporary = request.temporary;
+    transfer
 }
 
 impl Downloads {

@@ -914,6 +914,7 @@ fn pane_card(
                     let in_copy = s.copy_mode_on(&k4);
                     let primary = super::platform::keys::primary(tx.mods());
                     let options = s.link_options(k4.0, primary);
+                    let machine = s.link_machine(k4.0);
                     let Some(t) = s.terminals.get_mut(&k4) else {
                         tx.live_only();
                         return;
@@ -930,6 +931,7 @@ fn pane_card(
                     };
                     let same = link.as_ref().map(|(_, l)| l) == t.link.as_ref().map(|(_, l)| l);
                     t.link = link;
+                    t.link_machine = machine;
                     if same {
                         tx.live_only();
                     }

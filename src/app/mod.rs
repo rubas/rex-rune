@@ -719,6 +719,7 @@ pub fn run(
             workspace.usage_log = UsageLog::start(&workspace.settings_path);
             workspace.spoken = spoken::Spoken::start(&workspace.settings_path);
             workspace.usage_log.note("rex_rune.start", []);
+            workspace.clean_up_remote_files();
             workspace.sync_presence();
             workspace.font_catalog();
             workspace.check_compositing();
