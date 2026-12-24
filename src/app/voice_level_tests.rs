@@ -1,22 +1,41 @@
 use super::*;
 
 #[test]
-fn silence_shows_after_two_seconds_and_a_sound_ends_it_at_once() {
+fn silence_from_the_start_shows_after_two_seconds_and_a_sound_ends_it_at_once() {
     let mut level = Level::start();
     let at = |ms| level.since + Duration::from_millis(ms);
-    let [start, two, opens, late, sound, again] = [0, 2000, 3500, 5000, 5100, 7100].map(at);
+    let [start, two, almost, opens, sound] = [0, 2000, 5900, 6000, 6100].map(at);
     level.push_at(f32::NEG_INFINITY, start);
     assert_eq!(level.hears(start), Hears::Sound);
     // Nothing at all arrives, or only digital silence.
     level.push_at(-90.3, two);
     assert_eq!(level.hears(two), Hears::NothingYet);
+    assert_eq!(level.hears(almost), Hears::NothingYet);
     assert_eq!(level.hears(opens), Hears::Nothing);
-    assert_eq!(level.hears(late), Hears::Nothing);
     level.push_at(-60., sound);
     assert_eq!(level.hears(sound), Hears::Sound);
-    // In the middle of a note there is no microphone to wait for.
-    assert_eq!(level.hears(again), Hears::Nothing);
     assert_eq!(level.bars, [None, None, Some(0.)]);
+}
+
+#[test]
+fn a_pause_is_never_an_alarm() {
+    let mut level = Level::start();
+    let start = level.since;
+    // A microphone with a noise gate: a second of sound, then four of digital silence.
+    for i in 0..15 * 60 {
+        let now = start + Duration::from_secs(i) / 15;
+        let speaks = i / 15 % 5 == 0;
+        level.push_at(if speaks { -20. } else { f32::NEG_INFINITY }, now);
+        assert_eq!(level.hears(now), Hears::Sound);
+    }
+    let heard = level.heard.unwrap();
+    for (seconds, hears) in [
+        (14, Hears::Sound),
+        (15, Hears::NothingNow),
+        (600, Hears::NothingNow),
+    ] {
+        assert_eq!(level.hears(heard + Duration::from_secs(seconds)), hears);
+    }
 }
 
 #[test]

@@ -22,14 +22,19 @@ const STEP: f32 = 5.;
 const BAR: f32 = 3.;
 /// As many bars as the widest meter has.
 const BARS: usize = 160;
-/// A 16-bit sample that is off by one has -90.3 dB. A microphone that is on never gets that quiet.
+/// A 16-bit sample that is off by one has -90.3 dB. Below that is digital silence, which also comes
+/// from a microphone with a noise gate while he pauses.
 const SILENCE: f32 = -90.;
 /// No bar for a quiet room.
 const FLOOR: f32 = -55.;
-/// How long nothing may arrive until he reads it.
+/// How long nothing may arrive from the start until he reads it.
 const QUIET: Duration = Duration::from_secs(2);
-/// Headphones need up to 3 s until their microphone is open, which is no reason for an alarm.
-const OPENS: Duration = Duration::from_millis(3500);
+/// Headphones need up to 3 s until their microphone is open, and he may only think before he speaks,
+/// so the alarm waits longer.
+const OPENS: Duration = Duration::from_secs(6);
+/// Once he was heard, silence is a pause. After so much of it he reads that nothing arrives, without
+/// an alarm.
+const PAUSE: Duration = Duration::from_secs(15);
 /// With Reduce Motion the meter stands still for so many levels, about half a second.
 const HOLD: usize = 8;
 
@@ -48,6 +53,8 @@ pub(super) struct Level {
 enum Hears {
     Sound,
     NothingYet,
+    NothingNow,
+    /// Reason for an alarm.
     Nothing,
 }
 
@@ -93,9 +100,11 @@ impl Level {
     fn hears(&self, now: Instant) -> Hears {
         let quiet = now.saturating_duration_since(self.heard.unwrap_or(self.since));
         match self.heard {
-            _ if quiet < QUIET => Hears::Sound,
+            Some(_) if quiet < PAUSE => Hears::Sound,
+            Some(_) => Hears::NothingNow,
+            None if quiet < QUIET => Hears::Sound,
             None if quiet < OPENS => Hears::NothingYet,
-            _ => Hears::Nothing,
+            None => Hears::Nothing,
         }
     }
 
@@ -155,6 +164,7 @@ fn said(hears: Hears) -> Option<&'static str> {
     match hears {
         Hears::Sound => None,
         Hears::NothingYet => Some("No sound yet"),
+        Hears::NothingNow => Some("No sound right now"),
         Hears::Nothing => Some("We can’t hear you. Check your microphone."),
     }
 }
