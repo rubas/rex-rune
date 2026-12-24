@@ -542,24 +542,34 @@ fn figures(words: String) -> El {
 
 /// The recordings of the reply, and the button for one more unless he writes a comment.
 pub(super) fn beside_reply(s: &Workspace) -> Option<El> {
-    row_of(s, &s.about_reply()?, "reply-voice", !s.page.has_keyboard())
+    let key = "reply-voice";
+    let controls = controls(s, &s.about_reply()?, key, !s.page.has_keyboard());
+    row_of(s, controls, key, false)
 }
 
-pub(super) fn beside_comment(s: &Workspace) -> Option<El> {
-    row_of(s, &s.about_comment()?, "comment-voice", true)
+pub(super) fn beside_comment(s: &Workspace) -> Option<(El, f32)> {
+    let key = "comment-voice";
+    let mut controls = controls(s, &s.about_comment()?, key, true);
+    if controls.level.is_none() || controls.kept.is_empty() {
+        return Some((row_of(s, controls, key, true)?, 36.));
+    }
+    // While he speaks, the ones before stand above, as the words about silence need the whole row.
+    let kept = row().gap(8.).children(std::mem::take(&mut controls.kept));
+    let speaks = row_of(s, controls, key, true)?;
+    let both = rune::col().items_end().gap(8.).child(kept).child(speaks);
+    Some((both, 28. + 8. + 36.))
 }
 
-fn row_of(s: &Workspace, about: &About, key: &'static str, records: bool) -> Option<El> {
+fn row_of(s: &Workspace, controls: Controls, key: &'static str, small: bool) -> Option<El> {
     let Controls {
         kept,
         level,
         time,
         button,
-    } = controls(s, about, key, records);
+    } = controls;
     if kept.is_empty() && button.is_none() {
         return None;
     }
-    let small = about.part().is_some();
     let level = level.map(|level| voice_level::beside(s, level, small));
     let button = button.map(|button| match time {
         Some(time) => button.children(level).child(time),

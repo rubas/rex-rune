@@ -180,7 +180,7 @@ pub(super) fn note(
 ) -> El {
     // Its button stands below the words, so it never covers one.
     let speaks = spoken::beside_comment(s);
-    let foot = if speaks.is_some() { 36. } else { 0. };
+    let foot = speaks.as_ref().map_or(0., |(_, high)| *high);
     let words = &s.page.comment.text;
     let wide = NOTE - 2. * INSET;
     let tall = rune::text::measure(words, &[], look::body(), Some(wide)).1;
@@ -223,7 +223,7 @@ pub(super) fn note(
         .preserve_focus_on_press(true)
         .on_press(|_: &mut Workspace| {})
         .child(field.w_full())
-        .children(speaks.map(|button| {
+        .children(speaks.map(|(button, _)| {
             el().key("comment-voice-corner")
                 .pin(None, None, Some(INSET), Some(4.))
                 .child(button)
