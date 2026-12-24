@@ -631,6 +631,55 @@ fn a_changed_connection_and_a_removed_host_leave_no_silence() {
     assert!(b.notices().is_empty(), "nothing loads any more");
 }
 
+#[test]
+fn a_short_path_shows_where_it_leads_and_opens_that() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let mut b = bench(b"docs/shot.png\r\n~/report.html");
+    b.hover(0., 3.);
+    let term = |b: &Bench| b.rt.state.term_key("block:a");
+    assert!(
+        b.rt.state.terminals[&term(&b)].link.is_none(),
+        "no folder yet"
+    );
+
+    let moves = |b: &mut Bench, cwd: &str| {
+        let place = rex_rune::connection::titles::Place {
+            cwd: Some(cwd.into()),
+            home: Some("/home/u".into()),
+            shell: None,
+        };
+        b.rt.update(|s, _| {
+            s.hosts[0].model.places.insert("block:a".into(), place);
+            s.note_places(0);
+        });
+        settle(&mut b.rt);
+    };
+    let shows = |b: &Bench, help: &str| {
+        b.rt.elements()
+            .iter()
+            .any(|e| e.help.as_deref() == Some(help))
+    };
+    moves(&mut b, "/srv/site");
+    b.hover(0., 4.);
+    assert!(shows(
+        &b,
+        "Ctrl+click to open /srv/site/docs/shot.png from epyc"
+    ));
+    // The program goes elsewhere while he points at it.
+    moves(&mut b, "/srv/other");
+    assert!(shows(
+        &b,
+        "Ctrl+click to open /srv/other/docs/shot.png from epyc"
+    ));
+    b.click(0., 4.);
+    assert_eq!(b.asked().unwrap().path, "/srv/other/docs/shot.png");
+
+    b.hover(1., 4.);
+    assert!(shows(&b, "Ctrl+click to open the page /home/u/report.html"));
+}
+
 fn rex_target(b: &Bench) -> Target {
     let options = rex_rune::links::LinkOptions {
         remote: true,

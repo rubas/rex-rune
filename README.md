@@ -87,6 +87,7 @@ client, launcher and icons, never the `rex` server.
   and a printed `rex://` link is never handed to the desktop.
 - **Local file links (Linux prototype).** On your personal default Rex socket,
   Ctrl+click an absolute path or a local `file:` link to review the destination.
+  [Short paths](docs/configuration.md#short-paths) work too.
   Quote paths containing spaces or use `%20` in a URI. Cancel has focus.
   Review the filename and full path. Non-ASCII paths also have an escaped
   spelling. **Open with…** asks the desktop for an app. Rex Rune blocks
@@ -106,9 +107,9 @@ client, launcher and icons, never the `rex` server.
   Check the path even inside a local pane. A nested SSH session or container
   can print a path that refers to a different file on this computer.
 - **Remote file links (Linux).** In another host's pane, Ctrl+click an absolute path
-  or `file:` link. Paths a program broke at the edge work too. The tooltip names the
-  host. Rex Rune copies the remote file to the private cache folder
-  `~/.cache/rex-rune/opened`, never Downloads. It never opens the same path on this
+  or `file:` link. [Short paths](docs/configuration.md#short-paths) and paths a program
+  broke at the edge work too. The tooltip names the host. Rex Rune copies the remote file
+  to the private cache folder `~/.cache/rex-rune/opened`, never Downloads. It never opens the same path on this
   computer and puts each copy in its own folder. Rex Rune deletes that folder after a
   day unless you change the copy or another file is beside it. Pictures, videos, audio
   and PDFs open directly in their default app if the content matches the name. SVGs

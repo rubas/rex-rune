@@ -6,12 +6,13 @@ use super::{
     workspace::{HostId, HostState, Workspace},
 };
 use rex_rune::{
-    links::{LinkOptions, Target},
+    links::{Link, LinkOptions, Target},
     settings::terminal::AppLinks,
 };
 use rune::Tx;
 use std::sync::{Arc, Mutex, Weak};
 
+mod places;
 mod remote;
 pub use remote::{COPY_WARNING, RemoteFiles, remote_help};
 

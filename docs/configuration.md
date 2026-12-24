@@ -1076,8 +1076,9 @@ click into a field of the page.
 | Ctrl R (Cmd R on macOS) | Show the terminal, then the pictures if there are any, and the page again as you left it |
 | Esc | Leave the field you type in, or else close Answer Stack |
 
-A page that no question names opens with a Ctrl click (Cmd click on macOS) on its absolute
-path in a terminal. There Ctrl R loads it again, and Esc closes it.
+A page that no question names opens with a Ctrl click (Cmd click on macOS) on its path in a
+terminal, which can be a [short one](#short-paths). There Ctrl R loads it again, and Esc
+closes it.
 
 Your comments go out behind your answer in the same message. Until then Rex Rune keeps them in `workspace.json`, so a restart loses none. It drops
 them when the question is gone.
@@ -1103,3 +1104,22 @@ names one and keeps it ready for 15 minutes. That takes about 210 MB with
 `chrome-headless-shell` and 400 MB with Chrome. While you go through Answer Stack, the page
 after the current one loads ahead and the last ones stay as you left them. The browser ends
 when no page is ready or open.
+
+### Short paths
+
+Ctrl click (Cmd click on macOS) in a terminal opens short file paths as well as full paths. Hold
+Ctrl over one to see the whole path in a tooltip before you click. On macOS, only `.html` and
+`.htm` web pages open this way. Other files open on Linux only.
+
+| Text in the terminal | Where it leads |
+| --- | --- |
+| `~/report.html` | The home folder on the pane's machine |
+| `docs/report.html`, `../notes.md`, `src/main.rs:12` | The folder the pane's program is in now |
+| `report.html`, `shot.png` | The same folder. Without a slash, only web pages, pictures, videos, sound and PDFs are links |
+
+A path from the program's folder needs a file extension because most words with a slash aren't
+files. If it touches the edge of the pane, it isn't a link when it could have started on the
+row above or when text continues on the next row. It could be part of a longer path.
+
+An agent can work in a different folder from where it started. Then a path it prints can lead
+to the wrong place, so check the tooltip.

@@ -1,11 +1,13 @@
 //! Links in a rendered frame: OSC 8 hyperlinks, plain URLs and local paths.
 use crate::{
+    connection::titles::Place,
     settings::recent_paths,
     terminal::{Cell, Frame},
 };
 use std::ops::Range;
 
 mod remote;
+mod short;
 pub use remote::{Media, RemotePath};
 
 /// Plain-text URL prefixes, lowercase.
@@ -88,9 +90,14 @@ impl Frame {
         self.link_at_with(index, LinkOptions::default())
     }
 
+    pub fn link_at_with(&self, index: usize, options: LinkOptions) -> Option<Link> {
+        self.link_in(index, options, &Place::default())
+    }
+
     /// Only the client knows whether this pane may offer local file actions.
     /// Recognition is purely textual, even when the path points to a mount.
-    pub fn link_at_with(&self, index: usize, options: LinkOptions) -> Option<Link> {
+    /// A short path starts at `place`, where the pane's program is.
+    pub fn link_in(&self, index: usize, options: LinkOptions, place: &Place) -> Option<Link> {
         let cols = self.cols as usize;
         let row = index.checked_div(cols)?;
         self.cells.get(row)?.get(index % cols)?;
@@ -138,7 +145,7 @@ impl Frame {
         }
 
         if options.remote
-            && let Some(link) = remote::broken(self, index, options)
+            && let Some(link) = remote::broken(self, index, options, place)
         {
             return Some(link);
         }
@@ -153,6 +160,7 @@ impl Frame {
             });
         }
         let byte = offsets[at];
+        let mut unanchored = false;
         let (found, target) =
             if let Some(range) = find_urls(&text).into_iter().find(|r| r.contains(&byte)) {
                 let url = openable(&text[range.clone()])?;
@@ -160,8 +168,9 @@ impl Frame {
             } else if options.files || options.apps || options.pages || options.remote {
                 let range = token_range(&text, byte)?;
                 let raw = &text[range.clone()];
-                let target = if raw.starts_with('/') {
-                    options.path(valid_path(raw).then(|| raw.to_owned())?)?
+                let target = if let Some(path) = short::resolve(raw, place) {
+                    unanchored = !short::anchored(raw);
+                    options.path(path)?
                 } else {
                     options.destination(raw)?
                 };
@@ -177,19 +186,19 @@ impl Frame {
         {
             return None;
         }
-        Some(Link {
-            target,
-            start: cells[start].0,
-            end: end_of(end - 1),
-        })
+        let (start, end) = (cells[start].0, end_of(end - 1));
+        if unanchored && short::at_break(self, start, end) {
+            return None;
+        }
+        Some(Link { target, start, end })
     }
 }
 
 /// Match a whole token. In particular, never extract /path from another URI.
 fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
-    // Paired quotes delimit a literal absolute path, including any spaces.
+    // Paired quotes delimit a literal path from / or ~/, including any spaces.
     if let Some((i, quote)) = text[..byte].rmatch_indices(['\'', '"', '`']).next()
-        && text[i + 1..].starts_with('/')
+        && short::anchored(&text[i + 1..])
     {
         let start = i + 1;
         let end = start + text[start..].find(quote)?;
@@ -202,8 +211,10 @@ fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
     let start = text.len() - text[start..].trim_start_matches(['(', '[', '{']).len();
     let end = text[byte..].find(stops).map_or(text.len(), |i| byte + i);
     // A picture or a link in Markdown, such as `![](/tmp/shot.png)`.
-    let start = match text[start..end].find("](/") {
-        Some(i) if !text[start..].starts_with('/') => start + i + 2,
+    let start = match text[start..end].find("](") {
+        Some(i) if !short::anchored(&text[start..]) && !text[start..end].contains("://") => {
+            start + i + 2
+        }
         _ => start,
     };
     if start > byte || end == byte {
@@ -221,7 +232,7 @@ fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
         if token.len() > FILE_URI_MAX || token.contains(['?', '#']) {
             return None;
         }
-    } else if token.len() > recent_paths::PATH_MAX || !token.contains("://") {
+    } else if token.len() > recent_paths::PATH_MAX {
         return None;
     }
     let trimmed = trim(text, start, end);

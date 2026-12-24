@@ -8,12 +8,13 @@ what would have opened. Checks:
 
 - a picture opens with one click: the copy in the private cache, never the path itself;
 - a path that Claude Code broke at the edge of the pane, and one ending there;
+- a path from the folder that the program went to, and a page from the home folder;
 - a missing file, a folder, a file Rex may not read and one that is too large each say so;
 - a text file asks first, then goes to the app chooser; a script goes to its folder only;
 - a table with a picture's name asks first, too;
 - a large video says that it loads (the server is stopped meanwhile), then that the
   connection dropped once the server is gone;
-- in a pane of this computer the same click asks about the local path, as before.
+- in a pane of this computer the same click asks about the local path, also a short one.
 
 Requires rex (API 27 or newer), Xvfb, openbox, xdotool, ImageMagick, dbus-daemon, file,
 python-gobject and a built client. REX_BIN names the client (default target/debug/rex-rune). --captures DIR
@@ -109,6 +110,9 @@ def files(there):
     # A table, whatever a picture starts with.
     (there / "table.gif").write_text("GIF89a,a,b\n" + "1,2,3\n" * 12)
     (there / "link.png").symlink_to(there / "tool.txt")
+    (there / "docs").mkdir()
+    (there / "docs/day.png").write_bytes(PNG)
+    Path(os.environ["HOME"], "report.html").write_text("<h1>From the home folder</h1>")
 
     def filled(indent, ending):
         """A path that ends in the last column of a row with this indent."""
@@ -137,6 +141,7 @@ def files(there):
         "  it ends there",
         f"{there}/table.gif",
         f"{there}/link.png",
+        "I saved docs/day.png and ~/report.html for you.",
     ]
     return rows, broken, edge
 
@@ -210,7 +215,7 @@ def exercise(root, run, rex, binary, before):
                  json.dumps({"label": name, "initial_windows": [{"layout": {
                      "type": "block", "block": {
                          "flavor": "com.superlogical.terminal.shell",
-                         "options": {"command": ["/bin/sh", "-c", f"sleep 4; cat {text}; exec sleep 999"]},
+                         "options": {"command": ["/bin/sh", "-c", f"cd {there}; sleep 4; cat {text}; exec sleep 999"]},
                      }}}]})],
                 cwd=root, text=True, capture_output=True, timeout=15, check=True)
             return server, endpoint, json.loads(created.stdout)["session_id"]
@@ -253,6 +258,10 @@ def exercise(root, run, rex, binary, before):
         hover(window, 0, 30)
         time.sleep(1.5)
         shot(window, "hover")
+        for column, name in ((12, "short"), (30, "home")):
+            hover(window, 14, column)
+            time.sleep(1.5)
+            shot(window, f"hover-{name}")
         desktop.x("keyup", "ctrl")
         if before:
             click(window, 0, 30, "click")
@@ -288,6 +297,11 @@ def exercise(root, run, rex, binary, before):
         opens(broken, 9, 6)
         opens(edge, 10, 20)
         print("PASS a path broken at the edge and one that ends there")
+        opens(there / "docs/day.png", 14, 12)
+        click(window, 14, 30, "page", settle=4)
+        desktop.key("Escape")
+        assert len(lines(opened_log)) == count and lines(portal_log) == []
+        print("PASS a path from the program's folder and a page from the home folder (see the capture)")
 
         for row, name in ((2, "missing"), (3, "folder"), (4, "denied"), (5, "too-large")):
             click(window, row, 20, name)
@@ -347,7 +361,12 @@ def exercise(root, run, rex, binary, before):
         desktop.key("Tab", "Tab", "Return")
         wait(lambda: len(lines(portal_log)) == 4, "the local file did not reach the app chooser")
         assert lines(portal_log)[-1] == ["OpenFile", str(there / "shot.png")], lines(portal_log)
-        print("PASS a pane of this computer asks about the file itself, as before")
+        click(window, 14, 12, "local-short")
+        assert len(lines(opened_log)) == count, "a short local path opened without a question"
+        desktop.key("Tab", "Tab", "Return")
+        wait(lambda: len(lines(portal_log)) == 5, "the short local path did not reach the app chooser")
+        assert lines(portal_log)[-1] == ["OpenFile", str(there / "docs/day.png")], lines(portal_log)
+        print("PASS a pane of this computer asks about the file itself, also by a short path")
 
 
 def main():
