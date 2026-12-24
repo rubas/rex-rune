@@ -9,8 +9,8 @@ Without an asset for a source, Zig asks the hosts as before.
 
 After a bump of `ghostty-vt`, run prefetch-ghostty.py on an empty cache and upload its packages:
 
-    python3 scripts/prefetch-ghostty.py --work-dir <folder>/work --zig-cache <folder>/cache
-    python3 scripts/zig_packages.py <folder>/work <folder>/cache
+    python3 scripts/prefetch-ghostty.py --work-dir <folder>/work --zig-cache <folder>/cache &&
+        python3 scripts/zig_packages.py <folder>/work <folder>/cache
 """
 import http.client
 import io
@@ -26,7 +26,7 @@ RELEASE = f'https://github.com/{REPO}/releases/download/zig-packages'
 
 def seed(tarball, zig_cache):
     """Fill the Zig cache with the packages for this Ghostty source tarball."""
-    url = f'{RELEASE}/zig-packages-{tarball.name.removesuffix(".gz")}'
+    url = f'{RELEASE}/zig-packages-{tarball.stem}'
     try:
         with urllib.request.urlopen(url, timeout=60) as response:
             archive = io.BytesIO(response.read())
@@ -40,7 +40,7 @@ def seed(tarball, zig_cache):
 
 def main(work_dir, zig_cache):
     [tarball] = Path(work_dir).glob('ghostty-*.tar.gz')
-    archive = Path(work_dir) / f'zig-packages-{tarball.name.removesuffix(".gz")}'
+    archive = Path(work_dir) / f'zig-packages-{tarball.stem}'
     with tarfile.open(archive, 'w') as tar:
         for package in sorted(Path(zig_cache, 'p').glob('*.tar.gz')):
             tar.add(package, package.name)
