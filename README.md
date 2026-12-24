@@ -108,14 +108,14 @@ client, launcher and icons, never the `rex` server.
 - **Remote file links (Linux).** In another host's pane, Ctrl+click an absolute path
   or `file:` link. Paths a program broke at the edge work too. The tooltip names the
   host. Rex Rune copies the remote file to the private cache folder
-  `~/.cache/rex-rune/opened`, never Downloads. It deletes the copy after a day and
-  never opens the same path on this computer. Rex Rune keeps the copy if you change it
-  and doesn't delete files you save beside it. Pictures, videos, audio and PDFs open
-  directly in their default app if the content matches the name. SVGs and other files
-  ask first, with Cancel, **Show in folder** and **Open with…**. Launchers,
-  installers, scripts and programs are only shown in their folder. Rex doesn't report
-  execute bits, so Rex Rune checks names and first bytes. Files from 1 GiB up don't
-  open this way. **Download file…** saves them.
+  `~/.cache/rex-rune/opened`, never Downloads. It never opens the same path on this
+  computer and puts each copy in its own folder. Rex Rune deletes that folder after a
+  day unless you change the copy or another file is beside it. Pictures, videos, audio
+  and PDFs open directly in their default app if the content matches the name. SVGs
+  and other files ask first, with Cancel, **Show in folder** and **Open with…**.
+  Launchers, installers, scripts and programs are only shown in their folder. Rex
+  doesn't report execute bits, so Rex Rune checks names and first bytes. Files from 1
+  GiB up don't open this way. **Download file…** saves them.
 - **Selection and clipboard.** Word and line selection, drag autoscroll, Shift
   selection over mouse-reporting programs, copy on selection, opt-in PRIMARY
   ownership and focused-pane OSC 52 copies that never answer reads.
