@@ -32,14 +32,13 @@ impl Term {
 
     /// The same cell may hold a different link, or none, after output.
     pub(in crate::app) fn look_again(&mut self, live: bool) {
-        let Some((index, previous)) = self.link.take() else {
+        let Some((index, _)) = self.link.take() else {
             return;
         };
-        let options = LinkOptions {
-            files: live && matches!(previous.target, Target::LocalPath(_)),
-            pages: live && matches!(previous.target, Target::Page(_)),
-            apps: live && matches!(previous.target, Target::App(_)),
-            remote: live && matches!(previous.target, Target::RemotePath(_)),
+        let options = if live {
+            self.link_options
+        } else {
+            LinkOptions::default()
         };
         self.link = self.link_in(index, options).map(|link| (index, link));
     }

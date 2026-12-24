@@ -100,6 +100,19 @@ fn a_short_path_is_found_in_prose_and_markdown() {
     assert_eq!(path(text, 0, 6), Some(format!("{site}/docs/a.html")));
     assert_eq!(path(text, 0, 21), Some(format!("{site}/b/c.png")));
     assert_eq!(path(text, 0, 1), None);
+    let text = "[~/a.html](/srv/b.html)";
+    assert_eq!(path(text, 0, 14), Some("/srv/b.html".into()));
+    assert_eq!(path(text, 0, 3), None);
+    let text = "[Open ~/a.html](/srv/b.html)";
+    assert_eq!(path(text, 0, 20), Some("/srv/b.html".into()));
+    let text = "\"/srv/James'/a.html\" /srv/b.html";
+    assert_eq!(path(text, 0, 14), Some("/srv/James'/a.html".into()));
+    assert_eq!(path(text, 0, 25), Some("/srv/b.html".into()));
+    let text = "\"/srv/Sam's old/a.html\" b/c.html";
+    for col in [3, 18] {
+        assert_eq!(path(text, 0, col), Some("/srv/Sam's old/a.html".into()));
+    }
+    assert_eq!(path(text, 0, 28), Some(format!("{site}/b/c.html")));
     let text = "[the page](docs/a.html) ![](~/b.png)";
     assert_eq!(path(text, 0, 12), Some(format!("{site}/docs/a.html")));
     assert_eq!(path(text, 0, 30), Some("/home/u/b.png".into()));
@@ -214,4 +227,30 @@ fn part_of_a_broken_path_is_no_short_one() {
             .unwrap()
             .ends_with("folder/report.html")
     );
+}
+
+#[test]
+fn part_of_a_name_that_scrolled_out_of_view_is_no_short_path() {
+    let url = "https://example.org/a-folder-with-a-nam/report.html";
+    let line = format!("{url}\r\nreport.html\r\n\r\n\r\n");
+    assert!(path(&line, 0, 4).unwrap().starts_with("https:"));
+    assert_eq!(path(&format!("{line}\r\n"), 0, 4), None);
+    let bracket = line.replacen("/report.html", "/(report.html)", 1);
+    assert_eq!(path(&format!("{bracket}\r\n"), 0, 4), None);
+    // The next line is a whole one.
+    let next = path(&format!("{line}\r\n\r\n"), 0, 4).unwrap();
+    assert!(next.ends_with("site/report.html"));
+
+    let mut terminal = Terminal::new(TerminalOptions {
+        cols: 40,
+        rows: 2,
+        max_scrollback: 100,
+    })
+    .unwrap();
+    let above = "a-long-folder-name/and-one-more/page.htm";
+    terminal.vt_write(format!("\r\n{above}l.bak\r\n").as_bytes());
+    terminal.scroll_viewport(ghostty_vt::terminal::ScrollViewport::Top);
+    let frame = Renderer::new().unwrap().frame(&terminal).unwrap();
+    assert!(frame.wrapped[1], "the name goes on below the pane");
+    assert_eq!(frame.link_in(40 + 6, PAGES, &place()), None);
 }

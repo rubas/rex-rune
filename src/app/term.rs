@@ -108,6 +108,8 @@ pub struct Term {
     image_stamp: u64,
     /// The link under the pointer while Ctrl is held, with the cell the pointer is on.
     pub link: Option<(usize, Link)>,
+    /// What could be a link there, so that new output shows what a click opens then.
+    pub link_options: LinkOptions,
     /// The link a Ctrl+press went down on; releasing over the same link opens it.
     pub pressed_link: Option<Link>,
     /// The machine that `link` leads to, when it is not this one.
@@ -372,6 +374,7 @@ impl Term {
             images: HashMap::new(),
             image_stamp: 0,
             link: None,
+            link_options: LinkOptions::default(),
             pressed_link: None,
             link_machine: None,
             place: Default::default(),
