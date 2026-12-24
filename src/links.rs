@@ -6,7 +6,7 @@ use crate::{
 use std::ops::Range;
 
 mod remote;
-pub use remote::{RemotePath, is_media};
+pub use remote::{Media, RemotePath};
 
 /// Plain-text URL prefixes, lowercase.
 const PREFIXES: [&str; 4] = ["https://", "http://", "ftp://", "mailto:"];
@@ -59,6 +59,9 @@ impl LinkOptions {
             && !(self.remote && remote::names_machine(raw))
             && let Some(target) = self.path(path)
         {
+            if let Target::RemotePath(file) = target {
+                return Some(Target::RemotePath(file.of_address()));
+            }
             return Some(target);
         }
         if self.apps {

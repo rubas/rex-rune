@@ -3,9 +3,9 @@
 use super::*;
 use crate::app::platform::open::PORTAL_SUPPORTED;
 use rex_rune::download::{Confirmation, Event, Failure, Reason, Transfer};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR....";
 
 struct Bench {
     rt: Runtime<Workspace>,
@@ -18,6 +18,8 @@ struct Bench {
 struct Asked {
     id: u64,
     path: String,
+    /// What Rex calls the file.
+    name: String,
     folder: PathBuf,
 }
 
@@ -74,11 +76,15 @@ impl Bench {
 
     fn asked(&self) -> Option<Asked> {
         self.host.drain().find_map(|command| match command {
-            HostCommand::Download(request) => Some(Asked {
-                id: request.id,
-                path: request.path,
-                folder: request.directory,
-            }),
+            HostCommand::Download(request) => {
+                assert!(request.temporary, "no download of his");
+                Some(Asked {
+                    id: request.id,
+                    name: request.path.rsplit('/').next().unwrap().into(),
+                    path: request.path,
+                    folder: request.directory,
+                })
+            }
             _ => None,
         })
     }
@@ -87,14 +93,11 @@ impl Bench {
         self.rt.update(|s, tx| {
             let list = &mut s.hosts[0].model.downloads;
             if !list.iter().any(|t| t.id == asked.id) {
-                list.push(Transfer::new(
-                    asked.id,
-                    "s".into(),
-                    "block:a".into(),
-                    asked.path.clone(),
-                    asked.folder.clone(),
-                    0,
-                ));
+                let (path, folder) = (asked.path.clone(), asked.folder.clone());
+                let (session, block) = ("s".into(), "block:a".into());
+                let mut new = Transfer::new(asked.id, session, block, path, folder, 0);
+                new.temporary = true;
+                list.push(new);
             }
             let transfer = list.iter_mut().find(|t| t.id == asked.id).unwrap();
             assert!(transfer.apply(event));
@@ -104,10 +107,9 @@ impl Bench {
     }
 
     fn begun(&mut self, asked: &Asked, hint: u64, confirmation: Option<Confirmation>) {
-        let name = Path::new(&asked.path).file_name().unwrap();
         let begun = Event::Begun {
             resolved: asked.path.clone(),
-            name: name.to_string_lossy().into_owned(),
+            name: asked.name.clone(),
             hint,
             confirmation,
         };
@@ -115,18 +117,35 @@ impl Bench {
     }
 
     fn arrives(&mut self, asked: &Asked, content: &[u8]) -> PathBuf {
+        self.arrives_short_of(asked, content, None)
+    }
+
+    fn arrives_short_of(
+        &mut self,
+        asked: &Asked,
+        content: &[u8],
+        short_of: Option<u64>,
+    ) -> PathBuf {
         self.begun(asked, 80_000_000, None);
-        let path = asked
-            .folder
-            .join(Path::new(&asked.path).file_name().unwrap());
+        let path = asked.folder.join(&asked.name);
         std::fs::write(&path, content).unwrap();
         let saved = Event::Saved {
             path: path.clone(),
             bytes: content.len() as u64,
-            short_of: None,
+            short_of,
         };
         self.event(asked, saved);
         path
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        let elements = self.rt.elements();
+        elements.iter().any(|e| e.text.as_deref() == Some(text))
+    }
+
+    fn answer(&mut self, reveal: bool) {
+        self.rt.update(|s, tx| s.confirm_link(reveal, tx));
+        settle(&mut self.rt);
     }
 
     fn notices(&self) -> Vec<&str> {
@@ -205,13 +224,8 @@ fn a_file_that_can_do_more_asks_first_and_names_its_machine() {
     let mut b = bench(b"/srv/notes.txt\r\n/srv/run.sh\r\n/srv/tool.txt");
     b.click(0., 3.);
     assert!(b.asked().is_none(), "nothing is copied before his answer");
-    let shows = |b: &Bench, text: &str| {
-        b.rt.elements()
-            .iter()
-            .any(|e| e.text.as_deref() == Some(text))
-    };
-    assert!(shows(&b, "Open this file from epyc?"));
-    assert!(shows(&b, "/srv/notes.txt"));
+    assert!(b.shows("Open this file from epyc?"));
+    assert!(b.shows("/srv/notes.txt"));
     assert!(focused(&b.rt).is_some_and(|p| p.ends_with("cancel-link")));
     press(&mut b.rt, Key::Enter);
     assert!(b.rt.state.panel.is_none() && b.asked().is_none());
@@ -227,7 +241,7 @@ fn a_file_that_can_do_more_asks_first_and_names_its_machine() {
         b.rt.state.opened_links.clear();
         b.rt.state.downloads.shown.clear();
         b.click(row, 3.);
-        b.rt.update(|s, tx| s.confirm_link(reveal, tx));
+        b.answer(reveal);
         let asked = b.asked().unwrap();
         assert_eq!(b.notices().len(), 1, "{:?}", b.notices());
         let copy = b.arrives(&asked, content);
@@ -242,27 +256,35 @@ fn a_file_that_can_do_more_asks_first_and_names_its_machine() {
 }
 
 #[test]
-fn a_picture_that_is_none_is_only_shown_in_its_folder() {
+fn a_picture_that_is_none_asks_first() {
     if !PORTAL_SUPPORTED {
         return;
     }
-    for content in [
-        &b"#!/bin/sh\n"[..],
-        b"<html><script>",
-        b"",
-        b"[Desktop Entry]\n",
+    for (content, runs) in [
+        (&b"#!/bin/sh\n"[..], true),
+        (b"[Desktop Entry]\n", true),
+        (b"MZ\0\0free", true),
+        (b"%PDF-1.7", false),
+        (b"<html><script>", false),
+        (b"BM<html>", false),
+        (b"", false),
     ] {
         let mut b = bench(b"/srv/a.png");
         b.click(0., 3.);
         let asked = b.asked().unwrap();
         let copy = b.arrives(&asked, content);
-        assert!(b.opened().is_empty());
-        assert_eq!(b.rt.state.downloads.shown, [copy]);
-        let said = b.notices().concat();
-        assert!(
-            said.starts_with("a.png is empty or isn't what its name says."),
-            "{said}"
+        assert!(b.opened().is_empty() && b.rt.state.downloads.shown.is_empty());
+        assert!(b.shows("Open this file from epyc?") && b.shows("/srv/a.png"));
+        assert!(focused(&b.rt).is_some_and(|p| p.ends_with("cancel-link")));
+        assert_eq!(
+            b.notices(),
+            ["a.png is empty or isn't what its name says. Rex Rune is asking before opening it."]
         );
+        b.answer(false);
+        assert!(b.rt.state.panel.is_none() && b.asked().is_none());
+        let shown = b.rt.state.downloads.shown.clone();
+        let (opened, shown) = (b.opened() == [copy.clone()], shown == [copy]);
+        assert_eq!((opened, shown), (!runs, runs));
     }
 }
 
@@ -365,18 +387,161 @@ fn a_broken_path_opens_the_file_that_is_there() {
 }
 
 #[test]
-fn a_picture_that_leads_to_another_file_does_not_open() {
+fn a_file_that_is_no_picture_is_asked_about_by_its_own_name() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    // The first row fills all 40 columns, so both rows together are a picture's path, too.
+    let log = "/srv/a-folder-with-a-long-name/output.l";
+    let log = format!("{log}{}", "g".repeat(40 - log.len()));
+    let output = format!("{log}\r\n/srv/shots/a.png\r\n/srv/notes.txt");
+    let mut b = bench(output.as_bytes());
+    b.click(0., 4.);
+    let first = b.asked().unwrap();
+    assert_eq!(first.path, format!("{log}/srv/shots/a.png"));
+    b.event(&first, server("not found: it does not exist"));
+    assert!(b.asked().is_none(), "nothing is copied before his answer");
+    assert!(b.notices().is_empty(), "{:?}", b.notices());
+    assert!(b.shows("Open this file from epyc?") && b.shows(&log));
+    b.answer(false);
+    let second = b.asked().unwrap();
+    assert_eq!(second.path, log);
+    let copy = b.arrives(&second, b"text");
+    assert_eq!(b.opened(), [copy]);
+
+    // While another question is open, this one can't be asked.
+    b.click(0., 4.);
+    let first = b.asked().unwrap();
+    b.click(2., 4.);
+    b.event(&first, server("not found: it does not exist"));
+    assert!(b.shows("/srv/notes.txt") && b.asked().is_none());
+    assert_eq!(b.notices().len(), 1);
+    assert!(b.notices()[0].contains("while another dialog is open"));
+}
+
+#[test]
+fn a_copy_that_cannot_be_asked_about_now_says_so() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let mut b = bench(b"/srv/a.png\r\n/srv/notes.txt");
+    b.click(0., 3.);
+    let asked = b.asked().unwrap();
+    b.click(1., 3.);
+    b.arrives(&asked, b"text");
+    assert!(b.shows("/srv/notes.txt") && b.opened().is_empty());
+    assert!(b.notices()[0].starts_with("a.png arrived from epyc. Nothing opened."));
+}
+
+#[test]
+fn cancel_stops_every_meaning_of_the_text() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let output = b"  /srv/a-folder-with-a-long-nam/shot.png\r\n  then.png";
+    let cancel = |b: &mut Bench, asked: &Asked| {
+        b.rt.update(|s, _| s.cancel_download(s.hosts[0].id, asked.id));
+    };
+    // Rex can answer before it hears of the cancel.
+    let mut b = bench(output);
+    b.click(0., 4.);
+    let first = b.asked().unwrap();
+    cancel(&mut b, &first);
+    b.event(&first, server("not found: it does not exist"));
+    assert!(b.asked().is_none() && b.notices().is_empty());
+    assert!(!first.folder.exists());
+
+    let mut b = bench(output);
+    b.click(0., 4.);
+    let first = b.asked().unwrap();
+    cancel(&mut b, &first);
+    let copy = b.arrives(&first, PNG);
+    assert!(b.opened().is_empty() && b.notices().is_empty());
+    assert!(!copy.exists() && !first.folder.exists());
+}
+
+#[test]
+fn a_copy_that_came_up_short_does_not_open() {
     if !PORTAL_SUPPORTED {
         return;
     }
     let mut b = bench(b"/srv/a.png");
     b.click(0., 3.);
-    let mut asked = b.asked().unwrap();
-    // Rex names the file that a symbolic link leads to.
-    asked.path = "/srv/setup.desktop".into();
-    let copy = b.arrives(&asked, PNG);
-    assert!(b.opened().is_empty() && b.notices().is_empty());
-    assert_eq!(b.rt.state.downloads.shown, [copy]);
+    let asked = b.asked().unwrap();
+    let copy = b.arrives_short_of(&asked, PNG, Some(80_000_000));
+    assert!(b.opened().is_empty() && b.rt.state.downloads.shown.is_empty());
+    assert!(!copy.exists() && !asked.folder.exists());
+    let says = format!(
+        "a.png on epyc shrank while Rex Rune copied it. Only {} of 80 MB arrived. Nothing \
+         opened. The partial copy was deleted. Click the link again.",
+        rex_rune::download::size_text(PNG.len() as u64)
+    );
+    assert_eq!(b.notices(), [says]);
+}
+
+#[test]
+fn copies_push_no_download_out_of_the_list() {
+    use rex_rune::download::{KEEP_FINISHED, push};
+    let mut list = Vec::new();
+    for id in 0..2 * KEEP_FINISHED as u64 {
+        for temporary in [false, true] {
+            let mut t = Transfer::new(id, "s".into(), "b".into(), "f".into(), "/d".into(), 1);
+            t.temporary = temporary;
+            t.apply(Event::Cancelled);
+            // His downloads come first, all the copies after them.
+            if temporary || id < KEEP_FINISHED as u64 {
+                push(&mut list, t);
+            }
+        }
+    }
+    let his = list.iter().filter(|t| !t.temporary);
+    assert!(his.map(|t| t.id).eq(0..KEEP_FINISHED as u64));
+    assert_eq!(list.len(), 2 * KEEP_FINISHED, "old copies go, too");
+}
+
+#[test]
+fn two_files_of_one_name_have_a_notice_each() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let mut b = bench(b"/a/video.png\r\n/b/video.png");
+    b.click(0., 3.);
+    let one = b.asked().unwrap();
+    b.click(1., 3.);
+    let two = b.asked().unwrap();
+    assert_eq!(b.notices(), ["Copying video.png from epyc…"; 2]);
+    b.begun(&two, 80_000_000, None);
+    b.event(
+        &two,
+        Event::Progress {
+            received: 12_400_000,
+        },
+    );
+    let progress = "Copying video.png from epyc · 12.4 of 80 MB";
+    assert_eq!(b.notices(), ["Copying video.png from epyc…", progress]);
+    b.arrives(&one, PNG);
+    assert_eq!(b.notices(), [progress]);
+}
+
+#[test]
+fn a_path_that_leads_to_another_kind_of_file_only_shows_its_folder() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    for (asks, output) in [(false, &b"/srv/a.png"[..]), (true, b"/srv/a.txt")] {
+        let mut b = bench(output);
+        b.click(0., 3.);
+        if asks {
+            b.answer(false);
+        }
+        let mut asked = b.asked().unwrap();
+        asked.name = "page.html".into();
+        let copy = b.arrives(&asked, PNG);
+        assert!(b.opened().is_empty() && b.rt.state.panel.is_none());
+        assert_eq!(b.rt.state.downloads.shown, [copy]);
+        assert_eq!(b.notices().len(), 1);
+        assert!(b.notices()[0].contains("page.html"), "{:?}", b.notices());
+    }
 }
 
 #[test]

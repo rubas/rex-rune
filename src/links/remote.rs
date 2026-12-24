@@ -6,17 +6,31 @@ use super::*;
 #[path = "remote_tests.rs"]
 mod tests;
 
-/// Pictures, videos, sound and PDFs open without a question. An SVG is a page with scripts to a
-/// browser, so it isn't one of them.
-const MEDIA: [&str; 37] = [
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif", "ico",
-    "jxl", "mp4", "m4v", "mov", "mkv", "webm", "avi", "mpg", "mpeg", "ogv", "wmv", "flv", "3gp",
-    "mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "aif", "aiff", "wma", "pdf",
-];
+/// What a file is that opens without a question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Media {
+    Picture,
+    /// Video or sound: many a container can hold either.
+    Playable,
+    Pdf,
+}
 
-pub fn is_media(path: &str) -> bool {
-    let ending = path.rsplit_once('.').map(|(_, ending)| ending);
-    ending.is_some_and(|ending| MEDIA.iter().any(|known| ending.eq_ignore_ascii_case(known)))
+impl Media {
+    /// What the name says. An SVG is a page with scripts to a browser, so it is none of these.
+    pub fn of_name(path: &str) -> Option<Self> {
+        let name = path.rsplit('/').next()?;
+        // `.pdf` is a hidden file without an ending.
+        let (_, ending) = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty())?;
+        match ending.to_ascii_lowercase().as_str() {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif"
+            | "avif" | "jxl" => Some(Self::Picture),
+            "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "mpg" | "mpeg" | "ogv" | "wmv"
+            | "flv" | "3gp" | "mp3" | "m4a" | "aac" | "wav" | "flac" | "ogg" | "oga" | "opus"
+            | "aif" | "aiff" | "wma" => Some(Self::Playable),
+            "pdf" => Some(Self::Pdf),
+            _ => None,
+        }
+    }
 }
 
 /// A file on the pane's own machine, never one on this computer.
@@ -27,6 +41,23 @@ impl RemotePath {
     /// The paths that the text can mean, likeliest first.
     pub fn names(&self) -> &[String] {
         &self.0
+    }
+
+    /// The one path that the text can only mean.
+    pub fn exact(path: impl Into<String>) -> Self {
+        Self(vec![path.into()])
+    }
+
+    /// The names after that one, for when it is not there.
+    pub fn after(&self, tried: usize) -> Option<Self> {
+        let names = self.0.get(tried + 1..)?;
+        (!names.is_empty()).then(|| Self(names.to_vec()))
+    }
+
+    /// The path of an address, whose `:2` is more likely part of the name.
+    pub(super) fn of_address(mut self) -> Self {
+        self.0.reverse();
+        self
     }
 
     /// `/src/main.rs:12:5` names a place in `/src/main.rs`.
@@ -124,8 +155,11 @@ pub(super) fn broken(frame: &Frame, index: usize, options: LinkOptions) -> Optio
     let shorter = shorter.map(|b| found.start..trim(&text, found.start, *b));
     let later = breaks.iter().rev().filter(|b| **b <= byte);
     let later = later.map(|b| *b..found.end);
+    let own = breaks.iter().rposition(|b| *b <= byte);
+    let own = own.and_then(|i| Some(breaks[i]..trim(&text, breaks[i], *breaks.get(i + 1)?)));
     let others: Vec<_> = shorter
         .chain(later)
+        .chain(own)
         .map(|r| text[r].to_owned())
         .filter(|path| valid_path(path))
         .collect();
@@ -143,7 +177,7 @@ pub(super) fn broken(frame: &Frame, index: usize, options: LinkOptions) -> Optio
             }
         }
         // A path that ends as a picture at the edge is more likely one than `a.pngthen` is.
-        names.sort_by_key(|name| !is_media(name));
+        names.sort_by_key(|name| Media::of_name(name).is_none());
         Target::RemotePath(RemotePath(names))
     };
     let end = cells[range.end - 1].0;

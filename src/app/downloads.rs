@@ -311,8 +311,8 @@ impl Workspace {
             .enumerate()
             .flat_map(|(index, host)| {
                 let label = self.settings.hosts[index].label.as_str();
-                let ours = |t: &&Transfer| !self.is_opened_file(host.id, t.id);
-                let rows = host.model.downloads.iter().filter(ours);
+                let his = |t: &&Transfer| !(t.temporary && t.state.is_final());
+                let rows = host.model.downloads.iter().filter(his);
                 rows.map(move |transfer| Row {
                     host: host.id,
                     label,
@@ -511,6 +511,7 @@ impl Workspace {
 
     /// Cancel on a running row.
     pub fn cancel_download(&mut self, host: HostId, id: u64) {
+        self.cancel_remote_file(host, id);
         if let Some(index) = self.host_index(host) {
             self.send(index, HostCommand::DownloadCancel(id));
         }

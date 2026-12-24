@@ -23,6 +23,8 @@ pub struct PendingLink {
     key: (HostId, String),
     terminal: Weak<Mutex<rex_rune::connection::Model>>,
     epochs: (u64, u64, u64),
+    /// The copy of a file from another host, when the question is what to do with it.
+    copy: Option<std::path::PathBuf>,
 }
 
 impl Workspace {
@@ -89,7 +91,7 @@ impl Workspace {
             self.open_page_at(key.0, &key.1, path);
             return;
         }
-        if self.open_media(key, &target) {
+        if self.load_media(key, &target) {
             return;
         }
         let heading = self.remote_heading(key.0);
@@ -116,6 +118,7 @@ impl Workspace {
                 key: key.clone(),
                 terminal: Arc::downgrade(&self.terminals[key].connection.model),
                 epochs,
+                copy: None,
             }),
             title,
             &[],
@@ -126,6 +129,11 @@ impl Workspace {
         let Some(PanelKind::OpenLink(link)) = self.panel.as_ref().map(|p| &p.kind) else {
             return;
         };
+        if let Some(copy) = link.copy.clone() {
+            self.close_panel(tx);
+            self.use_copy(&copy, reveal);
+            return;
+        }
         // Undo or a session move can reuse the block ID and all three counters.
         let current = self.terminals.get(&link.key).is_some_and(|term| {
             link.terminal

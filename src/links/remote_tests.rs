@@ -103,7 +103,7 @@ fn a_path_that_the_program_broke_at_the_edge_is_joined() {
     assert_eq!(names(at(&f, 0, 5)), first);
     assert_eq!(
         names(at(&f, 1, 5)),
-        [whole, "/and-another/file.mp4", first[1]]
+        [whole, "/and-another/file.mp4", first[1], "/and-another/fil"]
     );
     for (row, col) in [(1, 2), (2, 1), (2, 9), (2, 12)] {
         assert_eq!(at(&f, row, col), None, "{row}:{col}");
