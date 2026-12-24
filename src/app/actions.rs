@@ -526,9 +526,6 @@ impl Spec {
     /// Actions that write to the PTY or replace terminal selection and must be swallowed
     /// while copy mode is active.
     pub fn blocked_in_copy_mode(&self) -> bool {
-        if let Handler::Ours(action) = self.handler {
-            return action.blocked_in_copy_mode();
-        }
         matches!(
             self.handler,
             Handler::Paste

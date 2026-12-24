@@ -2,7 +2,7 @@
 use super::*;
 use crate::app::{
     bindings, dialogs, input, machine_icons, platform::keys, project_icons,
-    settings_kit::on_return, spoken, theme::*, widgets::glyph,
+    settings_kit::on_return, spoken, theme::*, voice_level, widgets::glyph,
 };
 use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Spinner, TextArea, TextAreaMetrics, TextInput};
@@ -569,6 +569,7 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
     };
     let spoken::Controls {
         kept,
+        level,
         time,
         button: microphone,
     } = s
@@ -577,13 +578,17 @@ fn details(s: &Workspace, b: &Browser, p: Option<&Project>, compact: bool) -> El
         .unwrap_or_default();
     let speaks = !kept.is_empty();
     // The time counts here, so the controls below keep their places while he speaks.
-    let notes =
-        (speaks || time.is_some()).then(|| {
-            let notes = row().key("task-voice-notes").flex_wrap().gap(8.);
-            notes.mx(inset).mb(pad).children(kept).children(
-                time.map(|time| spoken::chip().fill(rgb(accent()).alpha(0.28)).child(time)),
-            )
-        });
+    let notes = (speaks || time.is_some()).then(|| {
+        let notes = row().key("task-voice-notes").flex_wrap().gap(8.);
+        notes
+            .mx(inset)
+            .mb(pad)
+            .children(kept)
+            .children(time.map(|time| match level {
+                Some(level) => voice_level::strip(s, level, time),
+                None => spoken::chip().fill(rgb(accent()).alpha(0.28)).child(time),
+            }))
+    });
     rune::col()
         .key("project-details")
         .instant_changes()

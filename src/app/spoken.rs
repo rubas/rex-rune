@@ -8,21 +8,18 @@ use super::{
     platform::voice,
     question_card::Asked,
     theme::*,
+    voice_level::{self, Level, clock},
     voice_note,
     workspace::{HostId, Workspace},
 };
 use rex_rune::{connection::projects::Target, settings::PageComment, upload::File};
 use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, row, text};
 use serde::Deserialize;
-use std::{
-    path::Path,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{path::Path, sync::Arc, time::Duration};
 
 /// How many recordings stay at most, as many as drafts of a reply.
 const KEPT: usize = 32;
-const TICK: Duration = Duration::from_millis(250);
+pub(super) const TICK: Duration = Duration::from_millis(250);
 pub(super) const LISTEN: &str = "The voice notes are the MP3 files named above, in that order. Listen to each with {tool}. Follow them directly without transcribing.";
 /// Stands in the empty field that he speaks for.
 pub(super) const STOP: &str = "Space to stop, Esc to discard";
@@ -82,7 +79,7 @@ pub(super) enum Press {
 enum Now {
     #[default]
     Quiet,
-    Listens(voice::Recorder, Instant, About),
+    Listens(voice::Recorder, Level, About),
     /// Until the recorder hands over its last bytes.
     Ends(Duration, About),
 }
@@ -262,6 +259,17 @@ impl Workspace {
         matches!(self.spoken.now, Now::Listens(..))
     }
 
+    /// Whether the shortcut of voice notes does what a click on the microphone in view does, as its
+    /// tooltip says. Without a microphone it is for the terminal of an agent.
+    pub(super) fn microphone_has_shortcut(&self) -> bool {
+        self.chooses_project()
+            || self.records()
+            || self.panel.is_none()
+                && self
+                    .about_now()
+                    .is_some_and(|about| self.can_record(&about))
+    }
+
     /// Whether he could record here and typed nothing yet, so the space bar is free for it.
     fn offers_voice(&self, about: &About) -> bool {
         let typed = match about {
@@ -313,9 +321,9 @@ impl Workspace {
     /// Ends the recording and keeps it.
     pub(super) fn end_recording(&mut self) {
         self.spoken.now = match std::mem::take(&mut self.spoken.now) {
-            Now::Listens(recorder, since, about) => {
+            Now::Listens(recorder, level, about) => {
                 recorder.finish();
-                Now::Ends(since.elapsed(), about)
+                Now::Ends(level.length(), about)
             }
             other => other,
         };
@@ -325,12 +333,10 @@ impl Workspace {
         match &self.spoken.now {
             Now::Listens(..) => self.end_recording(),
             Now::Ends(..) => {}
-            // One recording at a time: what he says for a terminal ends first.
-            Now::Quiet => {
-                if !self.finish_voice_note() {
-                    self.start_recording(tx);
-                }
-            }
+            Now::Quiet => match self.recorded_for() {
+                Some((_, tab, _)) => self.still_records(&tab),
+                None => self.start_recording(tx),
+            },
         }
     }
 
@@ -343,14 +349,16 @@ impl Workspace {
         }
         self.forget_press();
         self.spoken.last += 1;
-        let (id, handle) = (self.spoken.last, self.handle.clone());
-        let finished = Box::new(move |sound: Option<Vec<u8>>| {
-            handle.update(move |s: &mut Self, tx| s.recorded(id, sound, tx));
-        });
-        let program = self.spoken.recorder();
-        match voice::start(program, finished) {
-            Ok(recorder) => self.spoken.now = Now::Listens(recorder, Instant::now(), about),
-            Err(error) => self.notify(format!("Couldn’t start {program}. {error}")),
+        let id = self.spoken.last;
+        let recorder = self.record(
+            move |s, sound, tx| s.recorded(id, sound, tx),
+            move |s| match &mut s.spoken.now {
+                Now::Listens(_, level, _) if s.spoken.last == id => Some(level),
+                _ => None,
+            },
+        );
+        if let Some(recorder) = recorder {
+            self.spoken.now = Now::Listens(recorder, Level::start(), about);
         }
     }
 
@@ -359,13 +367,13 @@ impl Workspace {
             return;
         }
         let (length, about) = match std::mem::take(&mut self.spoken.now) {
-            Now::Listens(_, since, about) => (since.elapsed(), about),
+            Now::Listens(_, level, about) => (level.length(), about),
             Now::Ends(length, about) => (length, about),
             Now::Quiet => return,
         };
         let Some(sound) = sound else {
             self.forget_press();
-            self.notify("We couldn’t record your voice note. Check your microphone.");
+            self.lost_recording();
             return;
         };
         self.spoken.kept.push(Recording {
@@ -534,11 +542,6 @@ pub(super) fn key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn clock(length: Duration) -> String {
-    let seconds = length.as_secs();
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}
-
 fn figures(words: String) -> El {
     text(words)
         .font(look::body())
@@ -548,20 +551,37 @@ fn figures(words: String) -> El {
 
 /// The recordings of the reply, and the button for one more unless he writes a comment.
 pub(super) fn beside_reply(s: &Workspace) -> Option<El> {
-    row_of(s, &s.about_reply()?, "reply-voice", !s.page.has_keyboard())
+    let key = "reply-voice";
+    let controls = controls(s, &s.about_reply()?, key, !s.page.has_keyboard());
+    row_of(s, controls, key, false)
 }
 
-pub(super) fn beside_comment(s: &Workspace) -> Option<El> {
-    row_of(s, &s.about_comment()?, "comment-voice", true)
+pub(super) fn beside_comment(s: &Workspace) -> Option<(El, f32)> {
+    let key = "comment-voice";
+    let mut controls = controls(s, &s.about_comment()?, key, true);
+    if controls.level.is_none() || controls.kept.is_empty() {
+        return Some((row_of(s, controls, key, true)?, 36.));
+    }
+    // While he speaks, the ones before stand above, as the words about silence need the whole row.
+    let kept = row().gap(8.).children(std::mem::take(&mut controls.kept));
+    let speaks = row_of(s, controls, key, true)?;
+    let both = rune::col().items_end().gap(8.).child(kept).child(speaks);
+    Some((both, 28. + 8. + 36.))
 }
 
-fn row_of(s: &Workspace, about: &About, key: &'static str, records: bool) -> Option<El> {
-    let Controls { kept, time, button } = controls(s, about, key, records);
+fn row_of(s: &Workspace, controls: Controls, key: &'static str, small: bool) -> Option<El> {
+    let Controls {
+        kept,
+        level,
+        time,
+        button,
+    } = controls;
     if kept.is_empty() && button.is_none() {
         return None;
     }
+    let level = level.map(|level| voice_level::beside(s, level, small));
     let button = button.map(|button| match time {
-        Some(time) => button.child(time),
+        Some(time) => button.children(level).child(time),
         // Its icon ends where everything above it does.
         None => button.mr(-8.),
     });
@@ -576,16 +596,23 @@ fn row_of(s: &Workspace, about: &About, key: &'static str, records: bool) -> Opt
 }
 
 #[derive(Default)]
-pub(super) struct Controls {
+pub(super) struct Controls<'a> {
     /// The recordings about this that aren't on their way yet.
     pub kept: Vec<El>,
+    /// How well he is heard while he speaks.
+    pub level: Option<&'a Level>,
     /// How long he speaks already.
     pub time: Option<El>,
     /// For one more, or to stop.
     pub button: Option<El>,
 }
 
-pub(super) fn controls(s: &Workspace, about: &About, key: &'static str, records: bool) -> Controls {
+pub(super) fn controls<'a>(
+    s: &'a Workspace,
+    about: &About,
+    key: &'static str,
+    records: bool,
+) -> Controls<'a> {
     // What it records for the reply shows there, also while a field of the page has the keyboard.
     let here = match &s.spoken.now {
         Now::Listens(_, _, on) | Now::Ends(_, on) => Some(on == about),
@@ -600,12 +627,12 @@ pub(super) fn controls(s: &Workspace, about: &About, key: &'static str, records:
         .filter(|r| r.about == *about && !s.starts_with(r.id))
         .map(kept)
         .collect();
-    let says = match &s.spoken.now {
-        Now::Listens(_, since, _) => Some(clock(since.elapsed())),
-        Now::Ends(length, _) => Some(clock(*length)),
-        Now::Quiet => None,
+    let (level, length) = match &s.spoken.now {
+        Now::Listens(_, level, _) => (Some(level), Some(level.length())),
+        Now::Ends(length, _) => (None, Some(*length)),
+        Now::Quiet => (None, None),
     };
-    let listens = s.records();
+    let listens = level.is_some();
     let label = if listens {
         "Stop recording"
     } else {
@@ -620,15 +647,18 @@ pub(super) fn controls(s: &Workspace, about: &About, key: &'static str, records:
         let button = look::icon_action(key, &look::MIC, label, &keys, |s, tx| {
             s.switch_recording(tx);
         });
-        if listens {
-            button.fill(rgb(accent()).alpha(0.28))
-        } else {
-            button
+        match level {
+            Some(level) => button.fill(voice_level::fill(level)),
+            None => button,
         }
     });
-    let time = says.filter(|_| records);
-    let time = time.map(|says| figures(says).key("voice-status").role("status"));
-    Controls { kept, time, button }
+    let time = length.filter(|_| records).map(clock);
+    Controls {
+        kept,
+        level: level.filter(|_| records),
+        time: time.map(|time| figures(time).key("voice-status").role("status")),
+        button,
+    }
 }
 
 /// The shape of a recording, whose length goes behind the wave.
@@ -665,7 +695,3 @@ fn kept(recording: &Recording) -> El {
         .child(figures(length))
         .child(look::glyph(&look::REMOVE))
 }
-
-#[cfg(test)]
-#[path = "spoken_tests.rs"]
-mod tests;

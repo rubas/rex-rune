@@ -10,7 +10,7 @@ pub(super) struct Offered {
     in_workspace: bool,
     pub(super) answer_stack: bool,
     pastes: bool,
-    projects: bool,
+    voice_note: bool,
 }
 
 impl Offered {
@@ -21,13 +21,14 @@ impl Offered {
             in_workspace: s.slots.in_workspace(),
             answer_stack: s.panel.is_none() && s.is_answer_stack_open(),
             pastes: s.answer_stack_lets_type(),
-            projects: s.chooses_project(),
+            voice_note: s.chooses_project() || s.records() || s.voice.recording(),
         }
     }
 
-    /// Whether an action counts over the panel that is open, although it isn't global.
+    /// Whether an action counts over the panel or the preview that is open, although it isn't global.
+    /// What he records ends from anywhere.
     pub(super) fn in_panel(&self, action: &str) -> bool {
-        self.projects && action == voice_note::ACTION
+        self.voice_note && action == voice_note::ACTION
     }
 
     pub(super) fn includes(&self, binding: &Binding, local: &Resolved) -> bool {

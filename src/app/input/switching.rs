@@ -10,7 +10,7 @@ pub(super) fn awaiting_terminal(s: &Workspace) -> bool {
         && (s.navigation.pending.as_ref().is_some_and(|p| !p.remote) || s.pending_find.is_some())
 }
 
-pub(super) fn switching(s: &mut Workspace) -> bool {
+pub(in crate::app) fn switching(s: &mut Workspace) -> bool {
     let waiting = awaiting_terminal(s);
     if waiting {
         s.inform("Still switching tabs. Please type that again.");

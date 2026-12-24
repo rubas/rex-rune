@@ -115,6 +115,7 @@ mod spoken;
 mod terminal_rows;
 mod terminal_search;
 mod usage_events;
+mod voice_level;
 mod voice_note;
 
 use rex_rune::{connection::Options, settings::Settings, usage_log::UsageLog};
@@ -190,6 +191,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     // Device pixels per point, so terminal box drawing lands on whole pixels.
     let mut toasts = dialogs::toasts(s, viewport);
     let panes = panes::area(s, cx.env().scale * scale, &mut toasts);
+    let voice = voice_level::over_panes(s, &mut toasts);
     body = body.child(project_context::above(s, panes));
     // A floating window only: one that is maximized, full screen or tiled against an edge
     // stays square, as does one whose corners the desktop would show as black.
@@ -255,6 +257,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             }))
         }
     };
+    root = root.children(voice);
     let mut toasts = toasts.map(|toasts| toasts.place(s, viewport));
     // An overlay would dim a warning about the answer he just gave: there they come in front.
     if s.overlay.is_none() && !s.page.is_shown() {
@@ -485,7 +488,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     // After the navigation, whose arrival opens a matching line's find bar.
     changed |= s.poll_pending_find(now, tx);
     changed |= s.poll_projects(tx);
-    changed |= s.check_voice_note();
+    changed |= s.check_voice_note() | s.tick_voice_note(tx);
     changed |= s.poll_question(tx);
     s.poll_page(tx);
     changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);
