@@ -335,7 +335,7 @@ impl Workspace {
             Now::Listens(..) => self.end_recording(),
             Now::Ends(..) => {}
             Now::Quiet => match self.recorded_for() {
-                Some((_, tab, _)) => self.still_records(&tab),
+                Some((_, tab)) => self.still_records(&tab),
                 None => self.start_recording(tx),
             },
         }

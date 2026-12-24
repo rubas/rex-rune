@@ -346,7 +346,7 @@ fn voice_note_handoff() {
     ctrl_shift(&mut rt, 'm');
     assert!(rt.state.voice.recording());
     rt.state.navigation.selecting_pane = true;
-    // Its bar stays at the bottom of the pane, and Cancel in it works like Esc.
+    // Without a prompt its bar stays at the bottom of the pane, and Cancel in it works like Esc.
     let pane = rect(&rt, "pane:block:a");
     rt.frame(0.);
     rt.frame(1.);
@@ -354,7 +354,7 @@ fn voice_note_handoff() {
     assert_eq!(rect(&rt, "pane:block:a"), pane, "it moves no pane");
     let middle = pane[0] + pane[2] / 2.;
     assert!((x + w / 2. - middle).abs() <= 0.5);
-    assert_eq!((pane[1] + pane[3] - y - h, h), (6., 36.));
+    assert_eq!((pane[1] + pane[3] - y - h, h), (6., 56.));
     // It takes the clicks on it, and one right beside it still reaches what is there.
     let under = |rt: &Runtime<Workspace>, [x, y]: [f32; 2]| {
         let pick = rune::Pick::new().interactive(true);
@@ -535,64 +535,37 @@ fn voice_note_handoff() {
     }
 }
 
-/// Films the bar: REX_WAVE names a file with a level per line.
 #[test]
-#[ignore]
-fn voice_bar_draw() {
-    use std::time::{Duration, Instant};
-    let Some(mut camera) = pane_verb_tests::Camera::new() else {
+fn the_bar_covers_the_prompt_and_stays_there() {
+    if !crate::app::platform::voice::SUPPORTED {
         return;
-    };
-    let text = std::fs::read_to_string(std::env::var("REX_WAVE").unwrap()).unwrap();
-    let levels: Vec<f32> = text.lines().filter_map(|l| l.parse().ok()).collect();
-    let screen = std::fs::read(std::env::var("REX_SCREEN").unwrap()).unwrap();
-    let (mut ws, rx) = tabbed_workspace("single");
-    ws.spoken = recorder_named("ffmpeg");
-    let size = (1100., 700.);
-    let app = rune::App::new(AppSpec {
-        fonts: rune_theme_opencode::FONTS,
-        families: crate::app::fonts::TEST_FAMILIES,
-        on_key: Some(crate::app::input::on_window_key),
-        ..AppSpec::new("Rex", size, placeholder, view)
-    });
-    ws.handle = app.handle();
-    let tx = ws.hosts[0].connection.commands.clone();
-    ws.settings.chrome_theme = rex_rune::settings::ChromeTheme::GruvboxDark;
-    let mut harness = super::copy_mode_tests::Harness::new(88, 34, "block:a", &screen);
-    harness.attach(&mut ws, &tx);
-    let model = &mut ws.hosts[0].model;
-    model.protocol.api_revision = Some(37);
-    model.foreground.insert("block:a".into(), vec![132]);
-    model.programs.insert("block:a".into(), "codex".into());
-    model_fact(&mut ws, "astra");
-    ws.viewport = [size.0, size.1];
-    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
-    let mut rt = app
-        .init(move || ws)
-        .headless_runtime(size, Env::new(true, 2.));
+    }
+    let (mut rt, _rx) = agent((1024., 700.), "ffmpeg");
+    let screen = format!("{}> \r\n\r\nbelow\x1b[2A", "\r\n".repeat(20));
+    let mut harness = super::copy_mode_tests::Harness::new(80, 26, "block:a", screen.as_bytes());
+    let commands = rt.state.hosts[0].connection.commands.clone();
+    harness.attach(&mut rt.state, &commands);
     rt.frame(0.);
     rt.frame(1.);
-    let start = Instant::now();
-    let now = &crate::app::voice_level::NOW;
-    now.set(Some(start));
+    let cell = rt.state.metrics().cell;
+    let key = rt.state.term_key("block:a");
+    let middle = |rt: &Runtime<Workspace>| rt.state.terminals[&key].cursor_middle(cell);
+    let prompt = middle(&rt).unwrap();
     ctrl_shift(&mut rt, 'm');
-    assert!(rt.state.voice.recording());
-    let mut sent = 0;
-    for frame in 0..levels.len() - 6 {
-        let at = Duration::from_secs_f32(frame as f32 / 60.);
-        now.set(Some(start + at));
-        let level = rt.state.level_mut().unwrap();
-        // In bursts of 21 ms, as FFmpeg hands them over.
-        let come = ((at.as_secs_f32() / 0.0213).floor() * 0.0213 * 60.) as usize;
-        while sent < come {
-            level.push_at(levels[sent], start + at);
-            sent += 1;
-        }
-        level.draw();
-        rt.update(|_, _| ());
-        rt.frame(1. / 60.);
-        camera.snap(&mut rt, &format!("f{frame:04}"));
+    rt.frame(1.);
+    let [_, y, _, h] = rect(&rt, "voice-bar");
+    assert!((y + h / 2. - prompt).abs() <= 0.5, "{y} {h} {prompt}");
+    // The agent writes on, and its cursor goes elsewhere.
+    let term = rt.state.terminals.get_mut(&key).unwrap();
+    {
+        let mut model = term.connection.model.lock().unwrap();
+        let mut frame = (**model.frame.as_ref().unwrap()).clone();
+        (frame.cursor, frame.cursor_at) = (None, Some((0, 3)));
+        model.frame = Some(std::sync::Arc::new(frame));
     }
-    now.set(None);
-    drop(rx);
+    term.refresh();
+    rt.update(|_, _| ());
+    rt.frame(1.);
+    assert!(middle(&rt).unwrap() < prompt - h);
+    assert_eq!(rect(&rt, "voice-bar")[1], y);
 }

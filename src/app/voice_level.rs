@@ -1,12 +1,11 @@
 //! What he sees while he records: that it hears him, or that no sound arrives, and for how long he
-//! speaks. A terminal's recording has a bar at the bottom of its pane, and the ones for an answer or a
+//! speaks. A terminal's recording has a bar over its prompt, and the ones for an answer or a
 //! task show the same beside their field.
 use super::{
-    dialogs, keycaps,
+    dialogs,
     overlay::look,
     platform::voice,
     theme::*,
-    voice_note,
     widgets::glyph,
     workspace::{NoticeTone, Workspace},
 };
@@ -139,7 +138,7 @@ impl Hears {
 
 impl Level {
     pub fn start() -> Self {
-        let since = now();
+        let since = Instant::now();
         Self {
             since,
             told: since,
@@ -157,20 +156,20 @@ impl Level {
     }
 
     pub fn length(&self) -> Duration {
-        now().saturating_duration_since(self.since)
+        self.since.elapsed()
     }
 
     /// Whether the time or the words changed. The levels draw themselves as they come.
     pub fn changed(&self) -> bool {
-        let now = Some((self.length().as_secs(), self.hears(now())));
+        let now = Some((self.length().as_secs(), self.hears(Instant::now())));
         self.shown.replace(now) != now
     }
 
     pub fn push(&mut self, peak: f32) {
-        self.push_at(peak, now());
+        self.push_at(peak, Instant::now());
     }
 
-    pub(super) fn push_at(&mut self, peak: f32, now: Instant) {
+    fn push_at(&mut self, peak: f32, now: Instant) {
         let sound = peak > SILENCE;
         self.told = now;
         if sound {
@@ -227,7 +226,7 @@ fn meter(s: &Workspace, level: &Level) -> El {
                 bar(shape, BAR / 2. + i as f32 * step, lit, 1.)
             });
         }
-        let head = wave.head(now());
+        let head = wave.head(Instant::now());
         let newest = (head / HOLDS as f32).floor() as i64;
         (0..=last as i64 + 1).fold(shape, |shape, i| {
             let from = (newest - i) * HOLDS as i64;
@@ -248,7 +247,7 @@ fn dot() -> El {
 
 /// The same beside the level, where the warning stands in its place.
 fn mark(level: &Level) -> Option<El> {
-    level.hears(now()).is_fine().then(dot)
+    level.hears(Instant::now()).is_fine().then(dot)
 }
 
 /// Says after a long pause that nothing arrives, beside the level.
@@ -271,7 +270,7 @@ fn said(hears: Hears) -> Option<&'static str> {
 
 /// His level, or in its place that no sound arrives.
 fn hearing(s: &Workspace, level: &Level, height: f32, size: f32) -> El {
-    let hears = level.hears(now());
+    let hears = level.hears(Instant::now());
     let Some(words) = said(hears) else {
         return meter(s, level).h(height);
     };
@@ -301,19 +300,6 @@ fn hearing(s: &Workspace, level: &Level, height: f32, size: f32) -> El {
         )
 }
 
-/// A test can film the wave at any speed.
-#[cfg(not(test))]
-fn now() -> Instant {
-    Instant::now()
-}
-
-#[cfg(test)]
-thread_local!(pub(in crate::app) static NOW: Cell<Option<Instant>> = const { Cell::new(None) });
-#[cfg(test)]
-fn now() -> Instant {
-    NOW.get().unwrap_or_else(Instant::now)
-}
-
 pub(super) fn clock(length: Duration) -> String {
     let seconds = length.as_secs();
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -321,7 +307,7 @@ pub(super) fn clock(length: Duration) -> String {
 
 /// The fill behind a recording: another one while nothing is heard.
 pub(super) fn fill(level: &Level) -> rune::Color {
-    if level.hears(now()) == Hears::Nothing {
+    if level.hears(Instant::now()) == Hears::Nothing {
         rgb(warning()).alpha(0.22)
     } else {
         rgb(accent()).alpha(0.28)
@@ -336,7 +322,7 @@ pub(super) fn beside(s: &Workspace, level: &Level, small: bool) -> El {
         (160., 300., 420., 15.)
     };
     let hearing = hearing(s, level, 24., size);
-    let hearing = match level.hears(now()) {
+    let hearing = match level.hears(Instant::now()) {
         Hears::Sound => hearing.w(wide),
         Hears::NothingNow => hearing.w(paused),
         _ => hearing.max_w(most),
@@ -366,13 +352,12 @@ pub(super) fn strip(s: &Workspace, level: &Level, time: El) -> El {
         .child(time)
 }
 
-/// How high the bar is, so that it covers the hint and the edge below an agent's prompt but not what
-/// he types there.
+/// How high the bar is. Over a prompt it covers the line that he types in and the rules around it.
 const HIGH: f32 = 56.;
 /// Under the bar, and beside it where a pane is narrow.
 const GAP: f32 = 6.;
 /// Wide enough to notice, and for a name beside the words about silence.
-const WIDE: f32 = 640.;
+const WIDE: f32 = 560.;
 /// The words about silence need so much. In a narrower pane the bar stands over its neighbour too.
 const NARROW: f32 = 340.;
 /// The least of the wave, of one that moves enough to see, and of a name that says something.
@@ -396,52 +381,32 @@ fn wide(text: &str, style: TextStyle) -> f32 {
     rune::text::measure(text, &[], style, None).0.ceil()
 }
 
-struct Action {
+/// One of the two buttons, as wide as its words need. The keys that do the same are not on it.
+fn button(
     key: &'static str,
     label: &'static str,
-    icon: &'static rune::Icon,
-    chords: keycaps::Chords,
+    press: impl Fn(&mut Workspace, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(HIGH - 2. * EDGE)
+        .w(button_width(label))
+        .center()
+        .radius(8.)
+        .continuous_corners()
+        .fill(rgb(mix(ink(), popover(), 0.08)))
+        .hover_fill(rgb(mix(ink(), popover(), 0.14)))
+        .press_fill(rgb(mix(ink(), popover(), 0.2)))
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .on_press(press)
+        .child(text(label).font(medium(13.).lh(16.)).color(rgb(ink())))
 }
 
-impl Action {
-    /// In a narrow bar an icon says what the key does.
-    fn width(&self, small: bool) -> f32 {
-        let label = wide(self.label, medium(12.5));
-        let caps = keycaps::width(&self.chords);
-        match (self.chords.is_empty(), small) {
-            (true, _) => label + 24.,
-            (false, true) => caps + 14. + 6. + 20.,
-            (false, false) => caps + label + 8. + 24.,
-        }
-    }
-
-    fn button(self, small: bool, press: impl Fn(&mut Workspace, &mut Tx) + 'static) -> El {
-        let caps = !self.chords.is_empty();
-        let icon = small && caps;
-        row()
-            .key(self.key)
-            .role("button")
-            .label(self.label)
-            .h(HIGH - 2. * EDGE)
-            .w(self.width(small))
-            .center()
-            .gap(if small { 6. } else { 8. })
-            .radius(8.)
-            .continuous_corners()
-            .fill(rgb(mix(ink(), popover(), 0.08)))
-            .hover_fill(rgb(mix(ink(), popover(), 0.14)))
-            .press_fill(rgb(mix(ink(), popover(), 0.2)))
-            .cursor(Cursor::Pointer)
-            .preserve_focus_on_press(true)
-            .on_press(press)
-            .children(icon.then(|| glyph(self.icon, 14., rgb(ink()))))
-            .children(caps.then(|| keycaps::keycaps(&self.chords, false)))
-            .children((!icon).then(|| {
-                text(self.label)
-                    .font(medium(12.5).lh(16.))
-                    .color(rgb(ink()))
-            }))
-    }
+fn button_width(label: &str) -> f32 {
+    wide(label, medium(13.)) + 26.
 }
 
 fn frame(key: &'static str, width: f32, height: f32) -> El {
@@ -461,32 +426,14 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
     if let Some(text) = s.lost_voice_note() {
         return Some(lost_bar(text, most));
     }
-    let (level, tab, here) = s.recorded_for()?;
-    let hears = level.hears(now());
+    let (level, tab) = s.recorded_for()?;
+    let hears = level.hears(Instant::now());
     let silent = hears == Hears::Nothing;
-    let send = Action {
-        key: "voice-send",
-        label: "Send",
-        icon: &PROJECT_SEND,
-        chords: if s.microphone_has_shortcut() {
-            Vec::new()
-        } else {
-            s.shortcut_chords(voice_note::ACTION, &serde_json::Value::Null)
-        },
-    };
-    let cancel = Action {
-        key: "voice-cancel",
-        label: "Cancel",
-        icon: &CLOSE,
-        chords: here.then(|| vec!["Esc".into()]).into_iter().collect(),
-    };
     let time = clock(level.length());
     let figures = TextStyle::new(15., 620.).lh(20.);
     let long = wide(&time, figures);
-    let buttons = |small| send.width(small) + 6. + cancel.width(small) + EDGE;
-    let rest = |small| most - LEAD - APART - long - APART - buttons(small);
-    let small = rest(false) < NAME + APART + WAVE;
-    let rest = rest(small);
+    let buttons = button_width("Send") + 6. + button_width("Cancel") + EDGE;
+    let rest = most - LEAD - APART - long - APART - buttons;
     let said = said(hears);
     let needs = match said {
         None => rest.clamp(FEW, WAVE),
@@ -582,10 +529,10 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
                 .children(name.map(|name| name.mr(APART)))
                 .child(beside)
                 .child(time.mx(APART))
-                .child(send.button(small, |s, _| {
+                .child(button("voice-send", "Send", |s, _| {
                     s.finish_voice_note();
                 }))
-                .child(cancel.button(small, |s, _| s.cancel_voice_note()).ml(6.)),
+                .child(button("voice-cancel", "Cancel", |s, _| s.cancel_voice_note()).ml(6.)),
         );
     Some((bar, [most, height]))
 }
@@ -665,7 +612,7 @@ pub(super) fn notice(s: &Workspace) -> Option<(El, f32)> {
 /// which knows where the pane is.
 pub(super) fn over_panes(s: &Workspace, toasts: &mut Option<dialogs::Toasts>) -> Option<El> {
     let all = s.slots.area;
-    let pane = s.take_voice_pane().unwrap_or(all);
+    let (pane, prompt) = s.take_voice_pane().unwrap_or((all, None));
     if among_notices(s) {
         return None;
     }
@@ -677,8 +624,11 @@ pub(super) fn over_panes(s: &Workspace, toasts: &mut Option<dialogs::Toasts>) ->
     let x = (pane[0] + (pane[2] - width) / 2.)
         .min(left + room - GAP - width)
         .max(left + GAP);
-    let up: f32 = std::env::var("REX_BAR_UP").map_or(GAP, |up| up.parse().unwrap());
-    let y = pane[1] + pane[3] - up - height;
+    // Over the line that he types in, as nobody types while he speaks. The words below it stay.
+    let lowest = pane[1] + pane[3] - GAP - height;
+    let y = prompt.map_or(lowest, |middle| {
+        (middle - height / 2.).min(lowest).max(pane[1] + GAP)
+    });
     if let Some(toasts) = toasts {
         toasts.avoid([x, y, width, height]);
     }

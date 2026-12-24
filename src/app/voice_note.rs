@@ -38,8 +38,8 @@ pub(super) struct VoiceNote {
     kept: Option<Kept>,
     /// The recording that failed last, until he closes the words about it or records again.
     lost: Option<(Target, String)>,
-    /// Where the pane of the recording is in this frame.
-    pane: Cell<Option<[f32; 4]>>,
+    /// Where the pane of the recording is in this frame, and the middle of its prompt.
+    pane: Cell<Option<([f32; 4], Option<f32>)>>,
     /// Counts recordings, so what a cancelled one still brings is ignored.
     last: u64,
 }
@@ -49,6 +49,9 @@ struct Capture {
     target: Target,
     level: Level,
     recorder: Option<voice::Recorder>,
+    /// Where the pane was when its prompt was looked up. The bar keeps that place while the
+    /// agent writes on, which moves the cursor.
+    prompt: Cell<Option<([f32; 4], Option<f32>)>>,
 }
 
 /// The upload owns the target until Rex confirms the paste. A failed transfer drops it without
@@ -135,16 +138,11 @@ impl Workspace {
         tab.map_or_else(|| "the agent’s tab".into(), |t| t.name)
     }
 
-    /// How well he is heard, the tab that he records for and whether Esc cancels here.
-    pub(super) fn recorded_for(&self) -> Option<(&Level, String, bool)> {
+    /// How well he is heard, and the tab that he records for.
+    pub(super) fn recorded_for(&self) -> Option<(&Level, String)> {
         let r = self.voice.open()?;
         let tab = self.voice_tab(&r.target);
-        Some((&r.level, tab, self.escapes_voice_note()))
-    }
-
-    #[cfg(test)]
-    pub(super) fn level_mut(&mut self) -> Option<&mut Level> {
-        self.voice.capture.as_mut().map(|r| &mut r.level)
+        Some((&r.level, tab))
     }
 
     pub(super) fn lost_voice_note(&self) -> Option<&str> {
@@ -160,11 +158,23 @@ impl Workspace {
         let recorded = self.voice.capture.as_ref().map(|r| &r.target);
         let target = recorded.or(self.voice.lost.as_ref().map(|(target, _)| target));
         if target.is_some_and(|t| (&t.host, &t.block) == (host, block)) {
-            self.voice.pane.set(Some(rect));
+            let prompt = self.voice.capture.as_ref().and_then(|r| {
+                let kept = r.prompt.get().filter(|(pane, _)| *pane == rect);
+                let (_, prompt) = kept.unwrap_or_else(|| {
+                    let term = self.terminals.get(&(*host, block.clone()));
+                    (
+                        rect,
+                        term.and_then(|t| t.cursor_middle(self.metrics().cell)),
+                    )
+                });
+                r.prompt.set(Some((rect, prompt)));
+                prompt
+            });
+            self.voice.pane.set(Some((rect, prompt)));
         }
     }
 
-    pub(super) fn take_voice_pane(&self) -> Option<[f32; 4]> {
+    pub(super) fn take_voice_pane(&self) -> Option<([f32; 4], Option<f32>)> {
         self.voice.pane.take()
     }
 
@@ -292,6 +302,7 @@ impl Workspace {
             target,
             level: Level::start(),
             recorder: Some(recorder),
+            prompt: Cell::new(None),
         });
     }
 
