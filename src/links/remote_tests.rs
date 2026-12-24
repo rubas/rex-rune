@@ -167,3 +167,44 @@ fn soft_and_hard_breaks_mix_and_wide_characters_count_twice() {
     let link = at(&f, 0, 19).unwrap();
     assert_eq!((link.start, link.end), (0, 21));
 }
+
+#[test]
+fn a_name_and_a_type_say_what_is_media() {
+    use Media::{Pdf, Picture, Playable};
+    for (name, kind) in [
+        ("/a/b.PNG", Some(Picture)),
+        ("/a/b.ico", Some(Picture)),
+        ("/a/b.c.mp4", Some(Playable)),
+        ("/a/b.pdf", Some(Pdf)),
+        ("/a/b.svg", None),
+        ("/a/b.m3u", None),
+        ("/a/.pdf", None),
+        (".png", None),
+        ("/a/b.html", None),
+        ("/a/png", None),
+        ("/a.png/b", None),
+        ("/a/b.sh", None),
+        ("/a/b.ts", None),
+    ] {
+        assert_eq!(Media::of_name(name), kind, "{name}");
+    }
+    for (mime, kind) in [
+        ("image/vnd.microsoft.icon", Some(Picture)),
+        ("audio/x-hx-aac-adts", Some(Playable)),
+        ("video/x-ms-asf", Some(Playable)),
+        ("application/ogg", Some(Playable)),
+        ("application/pdf", Some(Pdf)),
+        ("image/svg+xml", None),
+        ("image/svg+xml-compressed", None),
+        ("image/x-eps", None),
+        ("image/x-mvg", None),
+        ("audio/x-mpegurl", None),
+        ("text/csv", None),
+        ("application/x-tar", None),
+        ("application/x-dosexec", None),
+        ("inode/x-empty", None),
+        ("", None),
+    ] {
+        assert_eq!(Media::of_type(mime), kind, "{mime}");
+    }
+}

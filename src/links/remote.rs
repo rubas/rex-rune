@@ -23,11 +23,28 @@ impl Media {
         let (_, ending) = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty())?;
         match ending.to_ascii_lowercase().as_str() {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif"
-            | "avif" | "jxl" => Some(Self::Picture),
+            | "avif" | "jxl" | "ico" => Some(Self::Picture),
             "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "mpg" | "mpeg" | "ogv" | "wmv"
             | "flv" | "3gp" | "mp3" | "m4a" | "aac" | "wav" | "flac" | "ogg" | "oga" | "opus"
             | "aif" | "aiff" | "wma" => Some(Self::Playable),
             "pdf" => Some(Self::Pdf),
+            _ => None,
+        }
+    }
+
+    /// What the desktop's type for the content says. A drawing that is a page or a program, and a
+    /// list of addresses to play, are none of these.
+    pub fn of_type(mime: &str) -> Option<Self> {
+        if ["svg", "eps", "mvg", "mpegurl", "scpls", "asx"]
+            .iter()
+            .any(|not| mime.contains(not))
+        {
+            return None;
+        }
+        match mime.split_once('/')? {
+            ("image", _) => Some(Self::Picture),
+            ("audio" | "video", _) | ("application", "ogg") => Some(Self::Playable),
+            ("application", "pdf") => Some(Self::Pdf),
             _ => None,
         }
     }

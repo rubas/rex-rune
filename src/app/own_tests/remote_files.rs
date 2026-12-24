@@ -5,11 +5,13 @@ use crate::app::platform::open::PORTAL_SUPPORTED;
 use rex_rune::download::{Confirmation, Event, Failure, Reason, Transfer};
 use std::path::PathBuf;
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR....";
+const PNG: &[u8] = b"\x89PNG....";
 
 struct Bench {
     rt: Runtime<Workspace>,
     host: flume::Receiver<HostCommand>,
+    /// What the desktop says of a copy.
+    mime: &'static str,
     /// Goes with the copies in it.
     _folder: crate::app::scratch::Folder,
 }
@@ -17,6 +19,7 @@ struct Bench {
 /// What was asked of Rex: the transfer, the path and the folder it goes to.
 struct Asked {
     id: u64,
+    session: String,
     path: String,
     /// What Rex calls the file.
     name: String,
@@ -38,6 +41,7 @@ fn bench(output: &[u8]) -> Bench {
     Bench {
         rt,
         host,
+        mime: "image/png",
         _folder: folder,
     }
 }
@@ -80,6 +84,7 @@ impl Bench {
                 assert!(request.temporary, "no download of his");
                 Some(Asked {
                     id: request.id,
+                    session: request.session,
                     name: request.path.rsplit('/').next().unwrap().into(),
                     path: request.path,
                     folder: request.directory,
@@ -135,7 +140,19 @@ impl Bench {
             short_of,
         };
         self.event(asked, saved);
+        self.looked_at();
         path
+    }
+
+    /// The desktop has said what the copy is.
+    fn looked_at(&mut self) {
+        let mime = self.mime;
+        self.rt.update(|s, _| {
+            for arrived in std::mem::take(&mut s.remote_files.arrived) {
+                s.copy_is(arrived, Some(mime));
+            }
+        });
+        settle(&mut self.rt);
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -205,6 +222,8 @@ fn a_picture_on_another_machine_opens_with_one_click() {
         short_of: None,
     };
     b.event(&asked, saved);
+    assert!(b.opened().is_empty() && b.notices().len() == 1, "not yet");
+    b.looked_at();
     assert_eq!(b.opened(), std::slice::from_ref(&copy));
     assert!(b.notices().is_empty(), "{:?}", b.notices());
     assert!(b.rt.state.download_rows().is_empty(), "no download of his");
@@ -260,16 +279,16 @@ fn a_picture_that_is_none_asks_first() {
     if !PORTAL_SUPPORTED {
         return;
     }
-    for (content, runs) in [
-        (&b"#!/bin/sh\n"[..], true),
-        (b"[Desktop Entry]\n", true),
-        (b"MZ\0\0free", true),
-        (b"%PDF-1.7", false),
-        (b"<html><script>", false),
-        (b"BM<html>", false),
-        (b"", false),
+    for (content, mime, runs) in [
+        (&b"#!/bin/sh\n"[..], "image/png", true),
+        (b"[Desktop Entry]\n", "image/png", true),
+        (b"MZ\0\0free", "application/x-dosexec", true),
+        (b"%PDF-1.7", "application/pdf", false),
+        (b"GIF89a,a,b\n1,2,3\n", "text/csv", false),
+        (b"", "", false),
     ] {
         let mut b = bench(b"/srv/a.png");
+        b.mime = mime;
         b.click(0., 3.);
         let asked = b.asked().unwrap();
         let copy = b.arrives(&asked, content);
@@ -409,7 +428,29 @@ fn a_file_that_is_no_picture_is_asked_about_by_its_own_name() {
     let copy = b.arrives(&second, b"text");
     assert_eq!(b.opened(), [copy]);
 
-    // While another question is open, this one can't be asked.
+    // Only the file in the question was agreed to, so a picture is asked about here, too.
+    let mut b = bench(b"\x1b]8;;file:///srv/a.png:2\x1b\\shot\x1b]8;;\x1b\\");
+    b.click(0., 1.);
+    assert!(b.shows("/srv/a.png:2"));
+    b.answer(false);
+    let first = b.asked().unwrap();
+    b.event(&first, server("not found: it does not exist"));
+    assert!(b.asked().is_none() && b.shows("/srv/a.png"));
+    b.answer(true);
+    let second = b.asked().unwrap();
+    assert_eq!(second.path, "/srv/a.png");
+    let copy = b.arrives(&second, PNG);
+    assert_eq!(b.rt.state.downloads.shown, [copy]);
+}
+
+#[test]
+fn a_question_that_cannot_be_asked_now_says_so() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let log = "/srv/a-folder-with-a-long-name/output-log";
+    let output = format!("{}\r\n/srv/shots/a.png\r\n/srv/notes.txt", &log[..40]);
+    let mut b = bench(output.as_bytes());
     b.click(0., 4.);
     let first = b.asked().unwrap();
     b.click(2., 4.);
@@ -428,6 +469,7 @@ fn a_copy_that_cannot_be_asked_about_now_says_so() {
     b.click(0., 3.);
     let asked = b.asked().unwrap();
     b.click(1., 3.);
+    b.mime = "text/plain";
     b.arrives(&asked, b"text");
     assert!(b.shows("/srv/notes.txt") && b.opened().is_empty());
     assert!(b.notices()[0].starts_with("a.png arrived from epyc. Nothing opened."));
@@ -455,9 +497,14 @@ fn cancel_stops_every_meaning_of_the_text() {
     b.click(0., 4.);
     let first = b.asked().unwrap();
     cancel(&mut b, &first);
+    // A click after it is a new one.
+    b.click(0., 4.);
+    let again = b.asked().unwrap();
     let copy = b.arrives(&first, PNG);
-    assert!(b.opened().is_empty() && b.notices().is_empty());
+    assert!(b.opened().is_empty() && b.notices().len() == 1);
     assert!(!copy.exists() && !first.folder.exists());
+    let copy = b.arrives(&again, PNG);
+    assert_eq!(b.opened(), [copy]);
 }
 
 #[test]
@@ -542,6 +589,22 @@ fn a_path_that_leads_to_another_kind_of_file_only_shows_its_folder() {
         assert_eq!(b.notices().len(), 1);
         assert!(b.notices()[0].contains("page.html"), "{:?}", b.notices());
     }
+}
+
+#[test]
+fn rex_is_asked_in_the_session_of_the_pane() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let mut b = bench(b"/srv/a.txt");
+    let key = b.rt.state.term_key("block:a");
+    let model = b.rt.state.terminals[&key].connection.model.clone();
+    model.lock().unwrap().session = "its own".into();
+    b.click(0., 3.);
+    // Another session comes to the front before he answers.
+    b.rt.update(|s, _| s.hosts[0].model.selected = Some("other".into()));
+    b.rt.update(|s, tx| s.confirm_link(false, tx));
+    assert_eq!(b.asked().unwrap().session, "its own");
 }
 
 #[test]

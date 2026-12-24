@@ -29,6 +29,8 @@ pub struct RemoteFiles {
     /// Holds a folder for each copy, so two files of one name never meet.
     pub(in crate::app) folder: PathBuf,
     loading: Vec<Loading>,
+    #[cfg(test)]
+    pub(in crate::app) arrived: Vec<Arrived>,
 }
 
 impl Default for RemoteFiles {
@@ -36,8 +38,19 @@ impl Default for RemoteFiles {
         Self {
             folder: dirs::cache().join("opened"),
             loading: Vec::new(),
+            #[cfg(test)]
+            arrived: Vec::new(),
         }
     }
+}
+
+/// A copy that he was not asked about, while the desktop looks at what it is.
+pub(in crate::app) struct Arrived {
+    host: HostId,
+    /// Its path on the host.
+    there: String,
+    copy: PathBuf,
+    notice: u64,
 }
 
 struct Loading {
@@ -58,77 +71,13 @@ struct Loading {
     cancelled: bool,
 }
 
-/// What the content is, by its start. `xdg-open` picks the app by what `file` says of the content,
-/// so each start here is one that `file` gives the same kind or doesn't know, whatever follows it:
-/// `BM<html>` is a web page to it, and `MZ..free` a program.
-fn content(head: &[u8]) -> Option<Media> {
-    let at = |i: usize, text: &[u8]| head.get(i..).is_some_and(|rest| rest.starts_with(text));
-    let any = |i: usize, texts: &[&[u8]]| texts.iter().any(|text| at(i, text));
-    let start = &head[..head.len().min(64)];
-    let holds = |text: &[u8]| start.windows(text.len()).any(|part| part == text);
-    const PICTURES: [&[u8]; 8] = [
-        b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR",
-        b"\xff\xd8\xff",
-        b"GIF87a",
-        b"GIF89a",
-        b"II*\0",
-        b"MM\0*",
-        b"\xff\x0a",
-        b"\0\0\0\x0cJXL \r\n\x87\n",
-    ];
-    const PLAYABLES: [&[u8]; 9] = [
-        b"fLaC",
-        b"FLV\x01",
-        b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c",
-        b"\0\0\x01\xba",
-        b"\0\0\x01\xb3",
-        b"\xff\xf0",
-        b"\xff\xf1",
-        b"\xff\xf8",
-        b"\xff\xf9",
-    ];
-    const PICTURE_BRANDS: [&[u8]; 13] = [
-        b"heic", b"heix", b"heim", b"heis", b"hevc", b"mif1", b"msf1", b"avif", b"avis", b"jp2 ",
-        b"jpx ", b"jpm ", b"crx ",
-    ];
-    const OGG: [&[u8]; 6] = [
-        b"\x01vorbis",
-        b"\x80theora",
-        b"OpusHead",
-        b"\x7fFLAC",
-        b"Speex   ",
-        b"fishead\0",
-    ];
-    let bitmap = at(0, b"BM")
-        && at(6, &[0; 4])
-        && matches!(
-            head.get(14..18),
-            Some([12 | 40 | 52 | 56 | 64 | 108 | 124, 0, 0, 0])
-        );
-    let boxed = at(0, b"\0") && any(4, &[b"ftyp", b"moov", b"mdat", b"wide"]);
-    // MP3 without a tag: a real MPEG version, layer III, a bitrate and a sample rate.
-    let mp3 = matches!(head, [0xff, b, c, ..] if b & 0xe6 == 0xe2 && b & 0x18 != 0x08
-        && !matches!(c >> 4, 0 | 15) && c & 0x0c != 0x0c);
-    if any(0, &PICTURES)
-        || bitmap
-        || at(0, b"RIFF") && at(8, b"WEBP")
-        || boxed && at(4, b"ftyp") && any(8, &PICTURE_BRANDS)
-    {
-        Some(Media::Picture)
-    } else if any(0, &PLAYABLES)
-        || boxed
-        || mp3
-        || at(0, b"RIFF") && any(8, &[b"WAVE", b"AVI "])
-        || at(0, b"FORM") && any(8, &[b"AIFF", b"AIFC"])
-        || at(0, b"\x1a\x45\xdf\xa3")
-            && (holds(b"\x42\x82\x88matroska") || holds(b"\x42\x82\x84webm"))
-        || at(0, b"OggS\0") && any(28, &OGG)
-        || matches!(head, [b'I', b'D', b'3', 2..=4, 0, ..])
-    {
-        Some(Media::Playable)
-    } else {
-        at(0, b"%PDF-").then_some(Media::Pdf)
-    }
+/// Whether a copy opens without a question: its content is of the kind that its name says, and no
+/// program. The type is the desktop's, so `xdg-open` picks the app by the same one.
+fn is_as_named(copy: &Path, mime: Option<&str>) -> bool {
+    let kind = mime.and_then(Media::of_type);
+    kind.is_some()
+        && kind == Media::of_name(&copy.to_string_lossy())
+        && head(copy).is_ok_and(|head| !runs(&head))
 }
 
 /// Whether this computer could run the content. Rex doesn't say if the file has an execute bit
@@ -191,15 +140,15 @@ fn mark(copy: &Path) -> std::io::Result<()> {
     std::fs::File::open(copy)?.set_modified(made)
 }
 
-/// Deletes the copies in `root` that are older than [`KEPT`], and nothing of his.
+/// Deletes the copies in `root` that are older than [`KEPT`], and nothing of his. A tool can give
+/// what it saves beside a copy the time of the copy, so any other file there keeps the folder.
 fn clean_up(root: &Path) {
     // Where a link leads to, or a folder with no fixed place, is not ours.
     let ours = std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir());
     if !root.is_absolute() || !ours {
         return;
     }
-    let entries = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten();
-    for entry in entries(root) {
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let folder = entry.path();
         let Some(made) = made(&folder).filter(|at| at.elapsed().is_ok_and(|age| age > KEPT)) else {
             continue;
@@ -207,17 +156,16 @@ fn clean_up(root: &Path) {
         if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        for file in entries(&folder) {
-            let ours = |meta: std::fs::Metadata| {
-                meta.is_file() && meta.modified().is_ok_and(|at| at == made)
-            };
-            if file.metadata().is_ok_and(ours)
-                && let Err(error) = std::fs::remove_file(file.path())
-            {
-                log::warn!("an old copy of a file was not deleted: {error}");
-            }
+        let ours =
+            |meta: std::fs::Metadata| meta.is_file() && meta.modified().is_ok_and(|at| at == made);
+        let files = std::fs::read_dir(&folder).and_then(Iterator::collect::<Result<Vec<_>, _>>);
+        if let Ok([file]) = files.as_deref()
+            && file.metadata().is_ok_and(ours)
+            && let Err(error) = std::fs::remove_file(file.path())
+        {
+            log::warn!("an old copy of a file was not deleted: {error}");
         }
-        // It stays while a file of his is in it.
+        // It stays while a file is in it.
         let _ = std::fs::remove_dir(&folder);
     }
 }
@@ -319,13 +267,15 @@ impl Workspace {
         reveal: Option<bool>,
     ) {
         let (host, block) = key.clone();
-        let place = self.input_session(&block);
-        let Some((index, session)) = place.filter(|(i, _)| self.hosts[*i].id == host) else {
+        let (Some(index), Some(term)) = (self.host_index(host), self.terminals.get(key)) else {
             self.notify(super::CHANGED);
             return;
         };
+        let model = term.connection.model.lock().expect("terminal model");
+        let session = model.session.clone();
+        drop(model);
         let mut known = self.remote_files.loading.iter_mut();
-        if let Some(known) = known.find(|l| l.host == host && l.file == file) {
+        if let Some(known) = known.find(|l| !l.cancelled && l.host == host && l.file == file) {
             known.reveal = reveal;
             return;
         }
@@ -431,23 +381,29 @@ impl Workspace {
                 ))
             }
             State::Saved { path, .. } => {
-                self.dismiss_notice(loading.notice);
                 if let Err(error) = mark(path) {
                     log::warn!("the copy of a file will stay: {error}");
                 }
+                let other = ending(path) != ending(Path::new(&name::sanitize(&transfer.requested)));
+                if !other && loading.reveal.is_none() {
+                    self.check_copy(Arrived {
+                        host: key.0,
+                        there: transfer.requested.clone(),
+                        copy: path.clone(),
+                        notice: loading.notice,
+                    });
+                    return true;
+                }
+                self.dismiss_notice(loading.notice);
                 // Rex can call the file something else than the path he clicked does.
-                if ending(path) != ending(Path::new(&name::sanitize(&transfer.requested))) {
+                if other {
                     let asked = download::display_text(&transfer.requested);
                     self.warn(format!(
                         "{asked} on {host} arrived as {name}. The file extension doesn't match. \
                          Rex Rune is showing the copy in its folder instead of opening it."
                     ));
-                    self.use_copy(path, true);
-                } else if let Some(reveal) = loading.reveal {
-                    self.use_copy(path, reveal);
-                } else {
-                    self.open_or_ask(key.0, &transfer.requested, path);
                 }
+                self.use_copy(path, other || loading.reveal == Some(true));
                 return true;
             }
             State::Failed(failure) => {
@@ -455,7 +411,8 @@ impl Workspace {
                 let first = loading.refused.get_or_insert_with(|| text.clone()).clone();
                 let next = loading.file.after(loading.tried).filter(|_| elsewhere);
                 if let Some(next) = next {
-                    if Media::of_name(&next.names()[0]).is_some() {
+                    // His answer was for the file that the question named.
+                    if loading.reveal.is_none() && Media::of_name(&next.names()[0]).is_some() {
                         loading.tried += 1;
                         self.ask_for_file(loading);
                         return true;
@@ -510,17 +467,53 @@ impl Workspace {
             ));
             return;
         }
-        self.activate_link(key, Target::RemotePath(file));
+        let target = Target::RemotePath(file);
+        let Some(epochs) = self.link_epochs(key, &target) else {
+            self.notify(super::CHANGED);
+            return;
+        };
+        let link = PendingLink {
+            target,
+            key: key.clone(),
+            terminal: Arc::downgrade(&self.terminals[key].connection.model),
+            epochs,
+            copy: None,
+        };
+        self.open_panel(PanelKind::OpenLink(link), &self.remote_heading(key.0), &[]);
+    }
+
+    #[cfg(test)]
+    fn check_copy(&mut self, arrived: Arrived) {
+        self.remote_files.arrived.push(arrived);
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn copy_is(&mut self, arrived: Arrived, mime: Option<&str>) {
+        let as_named = is_as_named(&arrived.copy, mime);
+        self.open_or_ask(arrived, as_named);
+    }
+
+    #[cfg(not(test))]
+    fn check_copy(&mut self, arrived: Arrived) {
+        let handle = self.handle.clone();
+        let _ = std::thread::Builder::new()
+            .name("rex-file-type".into())
+            .spawn(move || {
+                let mime = crate::app::platform::open::file_type(&arrived.copy);
+                let as_named = is_as_named(&arrived.copy, mime.as_deref());
+                handle.update(move |s, _| s.open_or_ask(arrived, as_named));
+            });
     }
 
     /// Opens a copy that he was not asked about if it is what its name says, and asks otherwise.
-    fn open_or_ask(&mut self, id: HostId, there: &str, copy: &Path) {
-        let head = head(copy).unwrap_or_default();
-        let name = copy.file_name().unwrap_or_default().to_string_lossy();
-        if content(&head).is_some_and(|kind| Media::of_name(&name) == Some(kind)) && !runs(&head) {
-            self.open_in_app(copy);
+    fn open_or_ask(&mut self, arrived: Arrived, as_named: bool) {
+        self.dismiss_notice(arrived.notice);
+        let (id, copy) = (arrived.host, arrived.copy);
+        if as_named {
+            self.open_in_app(&copy);
             return;
         }
+        let name = copy.file_name().unwrap_or_default().to_string_lossy();
         if self.panel.is_some() {
             let host = self.host_label(id);
             self.notify(format!(
@@ -533,11 +526,11 @@ impl Workspace {
             "{name} is empty or isn't what its name says. Rex Rune is asking before opening it."
         ));
         let link = PendingLink {
-            target: Target::RemotePath(RemotePath::exact(there)),
+            target: Target::RemotePath(RemotePath::exact(arrived.there)),
             key: (id, String::new()),
             terminal: Weak::new(),
             epochs: (0, 0, 0),
-            copy: Some(copy.to_owned()),
+            copy: Some(copy),
         };
         self.open_panel(PanelKind::OpenLink(link), &self.remote_heading(id), &[]);
     }
@@ -612,9 +605,11 @@ mod tests {
         };
         let (alone, beside, changed) = (folder("alone"), folder("beside"), folder("changed"));
         copy(&alone);
-        let gone = copy(&beside);
-        // His notes on the PDF, saved beside it and in it.
-        std::fs::write(beside.join("a with notes.pdf"), "his").unwrap();
+        // His notes on the PDF, saved beside it and in it. The tool gave one the time of the copy.
+        let notes = beside.join("a with notes.pdf");
+        std::fs::write(&notes, "his").unwrap();
+        mark(&notes).unwrap();
+        let original = copy(&beside);
         std::fs::write(copy(&changed), "his").unwrap();
         let fresh = copy(&new);
         // Neither what a link in there leads to nor a folder of another name is ours.
@@ -627,9 +622,10 @@ mod tests {
         std::fs::create_dir(root.join("1000-notes")).unwrap();
 
         clean_up(&root);
-        assert!(!alone.exists() && !gone.exists());
+        assert!(!alone.exists());
         for kept in [
-            beside.join("a with notes.pdf"),
+            notes,
+            original,
             changed.join("a.pdf"),
             fresh,
             other.join("a.pdf"),
@@ -672,68 +668,23 @@ mod tests {
     }
 
     #[test]
-    fn only_content_of_the_kind_in_the_name_opens_without_a_question() {
-        // Each of the first kind is media to `file --mime-type`, too, and none of the second is.
-        for (kind, head) in [
-            (Media::Picture, &b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..]),
-            (Media::Picture, b"\xff\xd8\xff\xe0"),
-            (Media::Picture, b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0"),
-            (Media::Playable, b"\0\0\0\x20ftypisom"),
-            (Media::Picture, b"RIFF\x10\0\0\0WEBPVP8 "),
-            (Media::Playable, b"FORM\0\0\0\x10AIFF"),
-            (
-                Media::Playable,
-                b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm",
-            ),
-            (
-                Media::Playable,
-                b"OggS\0\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\x13OpusHead",
-            ),
-            (Media::Playable, b"ID3\x04\0\0"),
-            (Media::Playable, b"\xff\xfb\x90\x64"),
-            (Media::Picture, b"\0\0\0\x18ftypavif"),
-            (Media::Pdf, b"%PDF-1.7"),
-        ] {
-            assert_eq!(content(head), Some(kind), "{head:?}");
-            assert!(!runs(head), "{head:?}");
-        }
-        for head in [
-            &b""[..],
-            b"<svg onload=",
-            b"<!doctype html>",
-            b"#!/bin/sh",
-            b"\x7fELF\x02",
-            b"MZ\x90\0",
-            b"MZ\0\0free",
-            b"MZ\0\0ftypisom",
-            b"<h1>free</h1><script>",
-            b"BM<html><script>",
-            b"\x89PNG\r\n\x1a\n<html>",
-            b"\x1a\x45\xdf\xa3<html>",
-            b"OggS<html>",
-            b"ID3<html>",
-            b"FORM<html>",
-            b"PK\x03\x04",
-            b"\xff\xfe<\0h\0",
-            b"\xff\xea\x90\x64",
-        ] {
-            assert_eq!(content(head), None, "{head:?}");
-        }
-        for name in ["/a/b.PNG", "/a/b.c.mp4", "/a/b.pdf"] {
-            assert!(Media::of_name(name).is_some(), "{name}");
-        }
-        for name in [
-            "/a/b.svg",
-            "/a/b.m3u",
-            "/a/.pdf",
-            ".png",
-            "/a/b.html",
-            "/a/png",
-            "/a.png/b",
-            "/a/b.sh",
-            "/a/b.ts",
-        ] {
-            assert!(Media::of_name(name).is_none(), "{name}");
-        }
+    fn a_copy_opens_unasked_only_as_what_its_name_says() {
+        let scratch = Folder::new("kinds");
+        let opens = |name: &str, content: &[u8], mime| {
+            let copy = scratch.path().join(name);
+            std::fs::write(&copy, content).unwrap();
+            is_as_named(&copy, mime)
+        };
+        assert!(opens("a.png", b"theirs", Some("image/png")));
+        assert!(opens("a.jpg", b"theirs", Some("image/png")));
+        assert!(!opens("a.png", b"theirs", Some("application/pdf")));
+        assert!(!opens("a.png", b"theirs", Some("text/csv")));
+        assert!(!opens("a.png", b"theirs", None));
+        assert!(!opens("a.txt", b"theirs", Some("text/plain")));
+        assert!(!opens("a.png", b"#!/bin/sh\n", Some("image/png")));
+        assert!(!is_as_named(
+            &scratch.path().join("gone.png"),
+            Some("image/png")
+        ));
     }
 }
