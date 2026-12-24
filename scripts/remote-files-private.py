@@ -10,12 +10,13 @@ what would have opened. Checks:
 - a path that Claude Code broke at the edge of the pane, and one ending there;
 - a missing file, a folder, a file Rex may not read and one that is too large each say so;
 - a text file asks first, then goes to the app chooser; a script goes to its folder only;
+- a web page with a picture's name asks first, too;
 - a large video says that it loads (the server is stopped meanwhile), then that the
   connection dropped once the server is gone;
 - in a pane of this computer the same click asks about the local path, as before.
 
-Requires rex (API 27 or newer), Xvfb, openbox, xdotool, ImageMagick, dbus-daemon, python-gobject
-and a built client. REX_BIN names the client (default target/debug/rex-rune). --captures DIR
+Requires rex (API 27 or newer), Xvfb, openbox, xdotool, ImageMagick, dbus-daemon, file,
+python-gobject and a built client. REX_BIN names the client (default target/debug/rex-rune). --captures DIR
 keeps screenshots. --before only captures the hover and the click, for a client without this.
 Nothing reaches the person's desktop, servers, bus or settings.
 """
@@ -105,6 +106,8 @@ def files(there):
     (there / "tool.txt").write_text("#!/bin/sh\necho no\n")
     (there / "secret.pdf").write_bytes(b"%PDF-1.7")
     (there / "secret.pdf").chmod(0)
+    (there / "page.png").write_text("<!--free--><script>alert(1)</script>")
+    (there / "link.png").symlink_to(there / "tool.txt")
 
     def filled(indent, ending):
         """A path that ends in the last column of a row with this indent."""
@@ -131,6 +134,8 @@ def files(there):
         f"    {text[COLUMNS - 4:]}\x1b[m",
         f"  {edge}",
         "  it ends there",
+        f"{there}/page.png",
+        f"{there}/link.png",
     ]
     return rows, broken, edge
 
@@ -155,8 +160,11 @@ def exercise(root, run, rex, binary, before):
     opened_log.touch()
     portal_log.touch()
     opener = tools / "xdg-open"
-    opener.write_text(f"#!{sys.executable}\nimport json, sys\n"
-                      f"open({str(opened_log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
+    # The type is what the real one picks the app by on a desktop such as Hyprland.
+    opener.write_text(f"#!{sys.executable}\nimport json, subprocess, sys\n"
+                      "kind = subprocess.check_output(\n"
+                      "    ['file', '--brief', '--mime-type', sys.argv[1]], text=True).strip()\n"
+                      f"open({str(opened_log)!r}, 'a').write(json.dumps([*sys.argv[1:], kind]) + '\\n')\n")
     opener.chmod(0o700)
     os.environ["PATH"] = f"{tools}{os.pathsep}{path}"
     os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={run}/bus"
@@ -263,8 +271,9 @@ def exercise(root, run, rex, binary, before):
             except AssertionError:
                 shot(window, "failed")
                 raise
-            (copy,) = lines(opened_log)[-1]
+            copy, kind = lines(opened_log)[-1]
             copy = Path(copy)
+            assert kind == "image/png", kind
             assert copy.parent.parent == copies and copy.name == original.name, copy
             assert copy.read_bytes() == original.read_bytes()
             assert copy.stat().st_mode & 0o777 == 0o644, oct(copy.stat().st_mode)
@@ -296,6 +305,17 @@ def exercise(root, run, rex, binary, before):
             assert Path(copy).name == name and Path(copy).parent.parent == copies, copy
         print("PASS a text file asks first, a script is only shown in its folder")
 
+        click(window, 12, 20, "disguised")
+        assert len(lines(opened_log)) == count and len(lines(portal_log)) == 2
+        desktop.key("Return")
+        # Rex calls a link by its own name, so only the content tells.
+        click(window, 13, 20)
+        desktop.key("Tab", "Tab", "Return")
+        wait(lambda: len(lines(portal_log)) == 3, "the linked script did not reach its folder")
+        method, link = lines(portal_log)[-1]
+        assert method == "OpenDirectory" and Path(link).name == "link.png", lines(portal_log)
+        print("PASS a page and a script behind a picture's name ask first")
+
         server.send_signal(signal.SIGSTOP)
         click(window, 1, 20, "loading")
         server.send_signal(signal.SIGCONT)
@@ -324,7 +344,7 @@ def exercise(root, run, rex, binary, before):
         click(window, 0, 30, "local")
         assert len(lines(opened_log)) == count, "a local picture opened without a question"
         desktop.key("Tab", "Tab", "Return")
-        wait(lambda: len(lines(portal_log)) == 3, "the local file did not reach the app chooser")
+        wait(lambda: len(lines(portal_log)) == 4, "the local file did not reach the app chooser")
         assert lines(portal_log)[-1] == ["OpenFile", str(there / "shot.png")], lines(portal_log)
         print("PASS a pane of this computer asks about the file itself, as before")
 
@@ -336,7 +356,7 @@ def main():
     parser.add_argument("--before", action="store_true")
     args = parser.parse_args()
     binary = Path(os.environ.get("REX_BIN", ROOT / "target/debug/rex-rune")).resolve()
-    for tool in (str(args.rex), str(binary), "Xvfb", "openbox", "xdotool", "import", "dbus-daemon"):
+    for tool in (str(args.rex), str(binary), "Xvfb", "openbox", "xdotool", "import", "dbus-daemon", "file"):
         if not shutil.which(tool):
             parser.error(f"{tool} required")
     sys.dont_write_bytecode = True
