@@ -103,6 +103,11 @@ fn a_short_path_is_found_in_prose_and_markdown() {
     let text = "[~/a.html](/srv/b.html)";
     assert_eq!(path(text, 0, 14), Some("/srv/b.html".into()));
     assert_eq!(path(text, 0, 3), None);
+    let text = "[Open ~/a.html](/srv/b.html)";
+    assert_eq!(path(text, 0, 20), Some("/srv/b.html".into()));
+    let text = "\"/srv/James'/a.html\" /srv/b.html";
+    assert_eq!(path(text, 0, 14), Some("/srv/James'/a.html".into()));
+    assert_eq!(path(text, 0, 25), Some("/srv/b.html".into()));
     let text = "\"/srv/Sam's old/a.html\" b/c.html";
     for col in [3, 18] {
         assert_eq!(path(text, 0, col), Some("/srv/Sam's old/a.html".into()));
@@ -230,6 +235,8 @@ fn part_of_a_name_that_scrolled_out_of_view_is_no_short_path() {
     let line = format!("{url}\r\nreport.html\r\n\r\n\r\n");
     assert!(path(&line, 0, 4).unwrap().starts_with("https:"));
     assert_eq!(path(&format!("{line}\r\n"), 0, 4), None);
+    let bracket = line.replacen("/report.html", "/(report.html)", 1);
+    assert_eq!(path(&format!("{bracket}\r\n"), 0, 4), None);
     // The next line is a whole one.
     let next = path(&format!("{line}\r\n\r\n"), 0, 4).unwrap();
     assert!(next.ends_with("site/report.html"));

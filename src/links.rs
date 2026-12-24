@@ -200,7 +200,9 @@ fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
     // One of the other quotes can be in it, as in "/tmp/Sam's old/report.html".
     for (i, quote) in text[..byte].rmatch_indices(['\'', '"', '`']) {
         let start = i + 1;
-        if short::anchored(&text[start..]) {
+        // An apostrophe opens nothing.
+        let opens = !text[..i].ends_with(char::is_alphanumeric);
+        if opens && short::anchored(&text[start..]) {
             let end = start + text[start..].find(quote)?;
             if byte < end {
                 return (end - start <= recent_paths::PATH_MAX).then_some(start..end);
@@ -215,12 +217,7 @@ fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
     let end = text[byte..].find(stops).map_or(text.len(), |i| byte + i);
     // A picture or a link in Markdown, such as `![](/tmp/shot.png)`.
     let start = match text[start..end].find("](") {
-        Some(i)
-            if (text[..start].ends_with('[') || !short::anchored(&text[start..]))
-                && !text[start..end].contains("://") =>
-        {
-            start + i + 2
-        }
+        Some(i) if !text[start..end].contains("://") => start + i + 2,
         _ => start + short::in_call(&text[start..end]).unwrap_or(0),
     };
     if start > byte || end == byte {

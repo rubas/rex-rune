@@ -75,7 +75,8 @@ pub(super) fn at_break(frame: &Frame, start: usize, end: usize) -> bool {
     let (row, last) = (start / cols, end / cols);
     // The terminal's own breaks are known, so a name goes on over them.
     let wrapped = |r: usize| frame.wrapped.get(r).copied().unwrap_or(false);
-    let before = (start == 0 && frame.continues)
+    let mut ahead = frame.cells[row][..start % cols].iter();
+    let before = (row == 0 && frame.continues && ahead.all(|cell| cell.spacer_tail || words(cell)))
         || row > 0 && !wrapped(row - 1) && remote::indent(frame, row) == Some(start % cols) && {
             let mut above = frame.cells[row - 1].iter().rev();
             above.find(|cell| !cell.spacer_tail).is_some_and(words)

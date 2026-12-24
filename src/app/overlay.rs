@@ -917,6 +917,7 @@ fn terminal_body(
             };
             let same = link.as_ref().map(|(_, l)| l) == t.link.as_ref().map(|(_, l)| l);
             t.link = link;
+            t.link_options = options;
             t.link_machine = machine;
             if same {
                 tx.live_only();
