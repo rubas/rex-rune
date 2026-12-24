@@ -364,7 +364,7 @@ impl Workspace {
         };
         let Some(sound) = sound else {
             self.forget_press();
-            self.lost_recording(None);
+            self.lost_recording();
             return;
         };
         self.spoken.kept.push(Recording {

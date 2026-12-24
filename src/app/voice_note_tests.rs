@@ -1,4 +1,5 @@
 use super::*;
+use pane_verb_tests::rect;
 use rex_rune::connection::activity::StatusRecord;
 
 #[test]
@@ -80,13 +81,35 @@ fn voice_note_handoff() {
     ctrl_shift(&mut rt, 'm');
     assert!(rt.state.voice.recording());
     rt.state.navigation.selecting_pane = true;
-    // Its card stays, and Cancel in it works like Esc.
+    // Its bar stays at the bottom of the pane, and Cancel in it works like Esc.
+    let pane = rect(&rt, "pane:block:a");
     rt.frame(0.);
-    assert!(has(&rt, "voice-card"));
+    rt.frame(1.);
+    let [x, y, w, h] = rect(&rt, "voice-bar");
+    assert_eq!(rect(&rt, "pane:block:a"), pane, "it moves no pane");
+    let middle = pane[0] + pane[2] / 2.;
+    assert!((x + w / 2. - middle).abs() <= 0.5);
+    assert_eq!((pane[1] + pane[3] - y - h, h), (6., 36.));
+    // It takes the clicks on it, and one right beside it still reaches what is there.
+    let under = |rt: &Runtime<Workspace>, [x, y]: [f32; 2]| {
+        let pick = rune::Pick::new().interactive(true);
+        rt.element_at_with(x, y, pick)
+    };
+    let beside = [
+        [middle, y - 2.],
+        [middle, y + h + 2.],
+        [x - 2., y + h / 2.],
+        [x + w + 2., y + h / 2.],
+    ];
+    let reached = beside.map(|at| under(&rt, at));
+    let on_bar = under(&rt, [middle, y + h / 2.]);
     rt.state.navigation.selecting_pane = false;
     click(&mut rt, "voice-cancel");
     assert!(!rt.state.voice.recording());
     rt.frame(0.);
+    rt.frame(1.);
+    assert_eq!(beside.map(|at| under(&rt, at)), reached);
+    assert_ne!(under(&rt, [middle, y + h / 2.]), on_bar);
     assert!(!has(&rt, "voice-send"));
 
     rt.state.local_keymap =
@@ -205,18 +228,11 @@ fn voice_note_handoff() {
     ctrl_shift(&mut rt, 'y');
     rt.frame(0.);
     assert!(!rt.state.voice.recording());
-    let lost = |rt: &Runtime<Workspace>| {
-        let mut notices = rt.state.notices.iter();
-        notices.any(|n| {
-            n.sticky
-                && n.text
-                    .starts_with("We couldn’t record your voice note for ")
-        })
-    };
-    assert!(lost(&rt));
+    rt.frame(0.);
+    assert!(has(&rt, "voice-lost"));
     rt.state.spoken = Default::default();
     ctrl_shift(&mut rt, 'y');
-    assert!(rt.state.voice.recording() && !lost(&rt));
+    assert!(rt.state.voice.recording() && rt.state.lost_voice_note().is_none());
     press(&mut rt, Key::Escape);
 
     // Any other agent gets what he tells it in voice.json, and a shell never does.

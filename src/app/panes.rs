@@ -496,6 +496,10 @@ fn pane_card(
     let lead = pane_header::lead(s, flat);
     let key = cx.key(block);
     let slot = cx.id;
+    s.place_voice_pane(
+        &key,
+        [cx.area[0] + rect[0], cx.area[1] + rect[1], rect[2], rect[3]],
+    );
     // The search field has the terminal's top-right corner, so nothing floats over it.
     let searching = cx.focused && s.terminals.get(&key).is_some_and(|t| t.search.is_some());
     let placement = match pane_header::placement_in(s, cx, window, block) {

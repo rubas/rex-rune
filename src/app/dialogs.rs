@@ -750,7 +750,7 @@ const NOTICE_MARGIN: f32 = MARGIN + 6.;
 pub(super) fn toasts(s: &Workspace, viewport: [f32; 2]) -> Option<Toasts> {
     let host = s.model().notice.as_deref();
     let update = super::updates::toast_card(s);
-    let voice = super::voice_level::card(s);
+    let voice = super::voice_level::notice(s);
     if s.notices.is_empty() && host.is_none() && update.is_none() && voice.is_none() {
         return None;
     }
@@ -765,7 +765,7 @@ pub(super) fn toasts(s: &Workspace, viewport: [f32; 2]) -> Option<Toasts> {
     }
     if let Some((card, h)) = voice {
         region = region.child(card);
-        width = super::voice_level::WIDTH;
+        width = super::voice_level::NOTICE;
         height += h + if height == 0. { 0. } else { 8. };
     }
     // Each message has 20 pt of padding, two gaps, a 14 pt icon and a 24 pt button.

@@ -1,5 +1,5 @@
 //! What he sees while he records: that it hears him, or that no sound arrives, and for how long he
-//! speaks. A terminal's recording has a card where the notices are, and the ones for an answer or a
+//! speaks. A terminal's recording has a bar at the bottom of its pane, and the ones for an answer or a
 //! task show the same beside their field.
 use super::{
     dialogs, keycaps,
@@ -12,6 +12,7 @@ use super::{
 };
 use rune::{Cursor, El, LineCap, Shape, TextStyle, Tx, canvas_with, el, row, text};
 use std::{
+    cell::Cell,
     collections::VecDeque,
     time::{Duration, Instant},
 };
@@ -39,6 +40,8 @@ pub(super) struct Level {
     /// From 0 to 1, the newest last. None is digital silence.
     bars: VecDeque<Option<f32>>,
     count: usize,
+    /// The seconds and the words that he saw last.
+    shown: Cell<Option<(u64, Hears)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,11 +58,18 @@ impl Level {
             heard: None,
             bars: VecDeque::with_capacity(BARS),
             count: 0,
+            shown: Cell::new(None),
         }
     }
 
     pub fn length(&self) -> Duration {
         self.since.elapsed()
+    }
+
+    /// Whether the time or the words changed. The levels draw themselves as they come.
+    pub fn changed(&self) -> bool {
+        let now = Some((self.length().as_secs(), self.hears(Instant::now())));
+        self.shown.replace(now) != now
     }
 
     pub fn push(&mut self, peak: f32) {
@@ -141,12 +151,18 @@ fn mark(level: &Level) -> Option<El> {
     (level.hears(Instant::now()) == Hears::Sound).then(dot)
 }
 
+fn said(hears: Hears) -> Option<&'static str> {
+    match hears {
+        Hears::Sound => None,
+        Hears::NothingYet => Some("No sound yet"),
+        Hears::Nothing => Some("We can’t hear you. Check your microphone."),
+    }
+}
+
 /// His level, or in its place that no sound arrives.
 fn hearing(s: &Workspace, level: &Level, height: f32, size: f32) -> El {
-    let words = match level.hears(Instant::now()) {
-        Hears::Sound => return meter(s, level).h(height),
-        Hears::NothingYet => "No sound yet",
-        Hears::Nothing => "We can’t hear you. Check your microphone.",
+    let Some(words) = said(level.hears(Instant::now())) else {
+        return meter(s, level).h(height);
     };
     let color = rgb(chip_ink(warning()));
     row()
@@ -219,101 +235,302 @@ pub(super) fn strip(s: &Workspace, level: &Level, time: El) -> El {
         .child(time)
 }
 
-fn action(
-    key: &'static str,
-    label: &'static str,
-    caps: Option<El>,
-    press: impl Fn(&mut Workspace, &mut Tx) + 'static,
-) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .h(28.)
-        .grow(1.)
-        .center()
-        .gap(8.)
-        .radius(8.)
-        .continuous_corners()
-        .fill(tint(0.06))
-        .hover_fill(tint(0.10))
-        .press_fill(tint(0.14))
-        .cursor(Cursor::Pointer)
-        .preserve_focus_on_press(true)
-        .on_press(press)
-        .children(caps)
-        .child(text(label).font(medium(12.5).lh(16.)).color(rgb(ink())))
+/// How high the bar is, so that it covers the hint and the edge below an agent's prompt but not what
+/// he types there.
+const HIGH: f32 = 36.;
+/// Under the bar, and beside it where a pane is narrow.
+const GAP: f32 = 6.;
+/// Wide enough to notice, and for a name beside the words about silence.
+const WIDE: f32 = 740.;
+/// The words about silence need so much. In a narrower pane the bar stands over its neighbour too.
+const NARROW: f32 = 340.;
+/// The least of the wave and of a name that says something.
+const WAVE: f32 = 80.;
+const NAME: f32 = 48.;
+/// The mark and the space around it, then between the parts.
+const LEAD: f32 = 38.;
+const APART: f32 = 12.;
+/// A line about silence above the rest.
+const LINE: f32 = 24.;
+
+fn words() -> TextStyle {
+    TextStyle::new(14., 620.).lh(20.)
 }
 
-/// How wide the card is, as a notice of more than a line.
-pub(super) const WIDTH: f32 = 340.;
-const CARD: f32 = 138.;
+fn wide(text: &str, style: TextStyle) -> f32 {
+    rune::text::measure(text, &[], style, None).0.ceil()
+}
 
-/// What he records for the terminal of an agent, with its height. It stays while he looks at other
-/// tabs.
-pub(super) fn card(s: &Workspace) -> Option<(El, f32)> {
-    let (level, tab, here) = s.recorded_for()?;
-    let silent = level.hears(Instant::now()) == Hears::Nothing;
-    let title = format!("Recording for {tab}");
-    let chords = s.shortcut_chords(voice_note::ACTION, &serde_json::Value::Null);
-    let send = (!chords.is_empty()).then(|| keycaps::keycaps(&chords, false));
-    let cancel = here.then(|| keycaps::keycap("Esc", false));
-    let mut card = glass(
-        rune::col()
-            .key("voice-card")
-            .w(WIDTH)
-            .h(CARD)
-            .px(14.)
-            .py(14.)
-            .justify_between(),
-        12.,
-        false,
-    )
-    .transition(pop_in())
-    .preserve_focus_on_press(true);
-    if silent {
-        card = card
-            .fill(rgb(mix(warning(), popover(), 0.16)))
-            .border(1., rgb(warning()));
+struct Action {
+    key: &'static str,
+    label: &'static str,
+    icon: &'static rune::Icon,
+    chords: keycaps::Chords,
+}
+
+impl Action {
+    /// In a narrow bar an icon says what the key does.
+    fn width(&self, small: bool) -> f32 {
+        let label = wide(self.label, medium(12.5));
+        let caps = keycaps::width(&self.chords);
+        match (self.chords.is_empty(), small) {
+            (true, _) => label + 16.,
+            (false, true) => caps + 14. + 6. + 16.,
+            (false, false) => caps + label + 8. + 16.,
+        }
     }
-    Some((
-        card.child(
-            row().h(20.).gap(10.).center_y().child(dot()).child(
-                text(title.clone())
-                    .font(medium(13.).lh(20.))
+
+    fn button(self, small: bool, press: impl Fn(&mut Workspace, &mut Tx) + 'static) -> El {
+        let caps = !self.chords.is_empty();
+        let icon = small && caps;
+        row()
+            .key(self.key)
+            .role("button")
+            .label(self.label)
+            .h(28.)
+            .w(self.width(small))
+            .center()
+            .gap(if small { 6. } else { 8. })
+            .radius(7.)
+            .continuous_corners()
+            .fill(rgb(mix(ink(), popover(), 0.08)))
+            .hover_fill(rgb(mix(ink(), popover(), 0.14)))
+            .press_fill(rgb(mix(ink(), popover(), 0.2)))
+            .cursor(Cursor::Pointer)
+            .preserve_focus_on_press(true)
+            .on_press(press)
+            .children(icon.then(|| glyph(self.icon, 14., rgb(ink()))))
+            .children(caps.then(|| keycaps::keycaps(&self.chords, false)))
+            .children((!icon).then(|| {
+                text(self.label)
+                    .font(medium(12.5).lh(16.))
                     .color(rgb(ink()))
-                    .role("status")
-                    .truncate()
-                    .shrink()
-                    .help_when_truncated(title),
-            ),
-        )
-        .child(
-            row()
-                .h(40.)
-                .gap(14.)
-                .center_y()
-                .child(hearing(s, level, 40., 15.).grow(1.).shrink().min_w(0.))
-                .child(
-                    text(clock(level.length()))
-                        .key("voice-time")
-                        .font(TextStyle::new(24., 620.).lh(40.))
-                        .font_features([look::TABULAR])
-                        .color(rgb(ink())),
-                ),
-        )
-        .child(
-            row()
+            }))
+    }
+}
+
+fn frame(key: &'static str, width: f32, height: f32) -> El {
+    glass(rune::col().key(key).w(width).h(height), 10., false)
+        // What is behind it is text, which would show through.
+        .fill(rgb(popover()))
+        .transition(pop_in())
+        .cursor(Cursor::Default)
+        .preserve_focus_on_press(true)
+        // A click that misses a button isn't for the terminal behind.
+        .on_press(|_: &mut Workspace| {})
+}
+
+/// What he records for the terminal of an agent, or that it failed, in a row of at most this width.
+/// It stays while he looks at other tabs.
+fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
+    if let Some(text) = s.lost_voice_note() {
+        return Some(lost_bar(text, most));
+    }
+    let (level, tab, here) = s.recorded_for()?;
+    let hears = level.hears(Instant::now());
+    let silent = hears == Hears::Nothing;
+    let send = Action {
+        key: "voice-send",
+        label: "Send",
+        icon: &PROJECT_SEND,
+        chords: s.shortcut_chords(voice_note::ACTION, &serde_json::Value::Null),
+    };
+    let cancel = Action {
+        key: "voice-cancel",
+        label: "Cancel",
+        icon: &CLOSE,
+        // Over the panes Esc closes what covers them.
+        chords: (here && !among_notices(s))
+            .then(|| vec!["Esc".into()])
+            .into_iter()
+            .collect(),
+    };
+    let time = clock(level.length());
+    let figures = TextStyle::new(15., 620.).lh(20.);
+    let long = wide(&time, figures);
+    let buttons = |small| send.width(small) + 4. + cancel.width(small) + 4.;
+    let rest = |small| most - LEAD - APART - long - APART - buttons(small);
+    let small = rest(false) < NAME + APART + WAVE;
+    let rest = rest(small);
+    let said = said(hears);
+    let needs = said.map_or(WAVE, |said| wide(said, words()));
+    // The words get a line of their own before they lose a letter.
+    let above = needs > rest;
+    let room = if above { rest } else { rest - needs - APART };
+    let on = if silent { on_warning() } else { ink() };
+    let alert = if silent { on } else { chip_ink(warning()) };
+    let name = (room >= NAME).then(|| {
+        let title = format!("Recording for {tab}");
+        text(tab)
+            .key("voice-tab")
+            .label(title.clone())
+            .font(medium(13.).lh(20.))
+            .color(rgb(on))
+            .max_w(room.min(220.))
+            .truncate()
+            .help_when_truncated(title)
+    });
+    let said = said.map(|said| {
+        text(said)
+            .key("voice-silent")
+            .role("status")
+            .font(words())
+            .color(rgb(alert))
+    });
+    let mark = || {
+        let mark = if hears == Hears::Sound {
+            dot()
+        } else {
+            glyph(&dialogs::ALERT, 18., rgb(alert))
+        };
+        // Both stand in the same place, so the name does.
+        row().key("voice-mark").w(18.).center().child(mark)
+    };
+    let line = || row().w_full().pl(12.).pr(4.).center_y();
+    let time = text(time)
+        .key("voice-time")
+        .font(figures)
+        .font_features([look::TABULAR])
+        .color(rgb(on));
+    let height = HIGH + if above { LINE } else { 0. };
+    let mut bar = frame("voice-bar", most, height).label("Recording");
+    if silent {
+        bar = bar.fill(rgb(warning())).border(1., rgb(warning()));
+    }
+    let (over, beside) = if above { (said, None) } else { (None, said) };
+    let bar = bar
+        .children(over.map(|said| {
+            line()
+                .key("voice-words")
+                .h(LINE)
+                .pt(4.)
                 .gap(8.)
-                .child(action("voice-send", "Send", send, |s, _| {
+                .child(mark())
+                .child(said)
+        }))
+        .child(
+            line()
+                .key("voice-row")
+                .h(HIGH)
+                .child(
+                    if above {
+                        row().key("voice-mark").w(18.)
+                    } else {
+                        mark()
+                    }
+                    .mr(8.),
+                )
+                .children(name.map(|name| name.mr(APART)))
+                .child(
+                    match beside {
+                        Some(said) => row().child(said),
+                        None if above => el(),
+                        None => meter(s, level).h(26.).min_w(0.),
+                    }
+                    .key("voice-heard")
+                    .grow(1.),
+                )
+                .child(time.mx(APART))
+                .child(send.button(small, |s, _| {
                     s.finish_voice_note();
                 }))
-                .child(action("voice-cancel", "Cancel", cancel, |s, _| {
-                    s.cancel_voice_note();
-                })),
-        ),
-        CARD,
-    ))
+                .child(cancel.button(small, |s, _| s.cancel_voice_note()).ml(4.)),
+        );
+    Some((bar, [most, height]))
+}
+
+/// Says until he closes it or records again that nothing was recorded.
+fn lost_bar(words: &str, most: f32) -> (El, [f32; 2]) {
+    let font = medium(13.).lh(18.);
+    let around = LEAD + 8. + 28. + 4.;
+    let (wide, high) = rune::text::measure(words, &[], font, Some(most - around));
+    let size = [(wide.ceil() + around).min(most), (high + 18.).max(HIGH)];
+    let bar = frame("voice-lost", size[0], size[1])
+        .role("status")
+        .fill(rgb(mix(danger(), popover(), 0.16)))
+        .border(1., rgb(danger()))
+        .child(
+            row()
+                .grow(1.)
+                .pl(12.)
+                .pr(4.)
+                .gap(8.)
+                .center_y()
+                .child(
+                    row()
+                        .w(18.)
+                        .center()
+                        .child(dialogs::notice_icon(NoticeTone::Error)),
+                )
+                .child(
+                    text(words.to_owned())
+                        .font(font)
+                        .color(rgb(ink()))
+                        .wrap()
+                        .grow(1.)
+                        .shrink(),
+                )
+                .child(
+                    row()
+                        .key("voice-lost-close")
+                        .role("button")
+                        .label("Dismiss")
+                        .size(28., 28.)
+                        .center()
+                        .radius(7.)
+                        .hover(tint(0.08))
+                        .cursor(Cursor::Pointer)
+                        .preserve_focus_on_press(true)
+                        .on_press(|s: &mut Workspace, _: &mut Tx| s.forget_lost_voice_note())
+                        .child(glyph(&CLOSE, 13., rgb(ink()))),
+                ),
+        );
+    (bar, size)
+}
+
+fn on_warning() -> u32 {
+    let contrast = |ink| rex_rune::color::contrast(ink, warning());
+    if contrast(ground()) > contrast(ink()) {
+        ground()
+    } else {
+        ink()
+    }
+}
+
+/// Answer Stack and a page have fields of their own at the bottom, so there it is with the notices.
+fn among_notices(s: &Workspace) -> bool {
+    s.overlay.is_some() || s.page.is_shown()
+}
+
+pub(super) const NOTICE: f32 = NARROW;
+
+pub(super) fn notice(s: &Workspace) -> Option<(El, f32)> {
+    let (bar, [_, height]) = among_notices(s).then(|| bar(s, NOTICE)).flatten()?;
+    Some((bar, height))
+}
+
+/// The bar at the bottom of the pane that he records for, where he looks while he speaks. While
+/// that pane is out of sight, it is at the bottom of all panes. After [`super::panes::area`],
+/// which knows where the pane is.
+pub(super) fn over_panes(s: &Workspace, toasts: &mut Option<dialogs::Toasts>) -> Option<El> {
+    let all = s.slots.area;
+    let pane = s.take_voice_pane().unwrap_or(all);
+    if among_notices(s) {
+        return None;
+    }
+    let [left, _, room, _] = all;
+    let most = (pane[2] - 2. * GAP)
+        .clamp(NARROW, WIDE)
+        .min(room - 2. * GAP);
+    let (bar, [width, height]) = bar(s, most)?;
+    let x = (pane[0] + (pane[2] - width) / 2.)
+        .min(left + room - GAP - width)
+        .max(left + GAP);
+    let y = pane[1] + pane[3] - GAP - height;
+    if let Some(toasts) = toasts {
+        toasts.avoid([x, y, width, height]);
+    }
+    Some(bar.absolute(x, y))
 }
 
 impl Workspace {
@@ -339,6 +556,7 @@ impl Workspace {
         match recorder {
             Ok(recorder) => {
                 self.notices.retain(|n| !n.text.starts_with(LOST));
+                self.forget_lost_voice_note();
                 Some(recorder)
             }
             Err(error) => {
@@ -350,9 +568,8 @@ impl Workspace {
 
     /// Stays until he closes it or records again. Open project covers the notices, so it says so
     /// itself.
-    pub(super) fn lost_recording(&mut self, tab: Option<&str>) {
-        let tab = tab.map(|tab| format!(" for {tab}")).unwrap_or_default();
-        let text = format!("{LOST}{tab}. Nothing was sent. Check your microphone.");
+    pub(super) fn lost_recording(&mut self) {
+        let text = lost(None);
         let covered = self.chooses_project();
         match self.panel.as_mut().filter(|_| covered) {
             Some(panel) => panel.error = Some(text),
@@ -362,6 +579,11 @@ impl Workspace {
 }
 
 const LOST: &str = "We couldn’t record your voice note";
+
+pub(super) fn lost(tab: Option<&str>) -> String {
+    let tab = tab.map(|tab| format!(" for {tab}")).unwrap_or_default();
+    format!("{LOST}{tab}. Nothing was sent. Check your microphone.")
+}
 
 #[cfg(test)]
 #[path = "voice_level_tests.rs"]

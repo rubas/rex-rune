@@ -3,7 +3,7 @@
 use super::{
     integrations::AGENTS,
     platform::voice,
-    voice_level::Level,
+    voice_level::{self, Level},
     workspace::{HostId, NoticeTone, Workspace},
 };
 use rex_rune::{
@@ -14,6 +14,7 @@ use rex_rune::{
     upload::File,
 };
 use std::{
+    cell::Cell,
     sync::{Arc, Weak},
     time::Instant,
 };
@@ -35,6 +36,10 @@ pub(super) struct VoiceNote {
     capture: Option<Capture>,
     sending: Option<Sending>,
     kept: Option<Kept>,
+    /// The recording that failed last, until he closes the words about it or records again.
+    lost: Option<(Target, String)>,
+    /// Where the pane of the recording is in this frame.
+    pane: Cell<Option<[f32; 4]>>,
     /// Counts recordings, so what a cancelled one still brings is ignored.
     last: u64,
 }
@@ -132,6 +137,27 @@ impl Workspace {
         Some((&r.level, tab, self.escapes_voice_note()))
     }
 
+    pub(super) fn lost_voice_note(&self) -> Option<&str> {
+        self.voice.lost.as_ref().map(|(_, text)| text.as_str())
+    }
+
+    pub(super) fn forget_lost_voice_note(&mut self) {
+        self.voice.lost = None;
+    }
+
+    /// The panes say where they are as they are drawn.
+    pub(super) fn place_voice_pane(&self, (host, block): &(HostId, String), rect: [f32; 4]) {
+        let recorded = self.voice.capture.as_ref().map(|r| &r.target);
+        let target = recorded.or(self.voice.lost.as_ref().map(|(target, _)| target));
+        if target.is_some_and(|t| (&t.host, &t.block) == (host, block)) {
+            self.voice.pane.set(Some(rect));
+        }
+    }
+
+    pub(super) fn take_voice_pane(&self) -> Option<[f32; 4]> {
+        self.voice.pane.take()
+    }
+
     /// Esc cancels in the terminal that he records for. Anywhere else, and in copy mode, the key is
     /// not for this.
     fn escapes_voice_note(&self) -> bool {
@@ -155,11 +181,11 @@ impl Workspace {
 
     /// Keeps the time and the words about silence right while he speaks.
     pub(super) fn tick_voice_note(&self, tx: &mut rune::Tx) -> bool {
-        let records = self.voice.capture.is_some();
-        if records {
-            tx.wake_after(super::spoken::TICK);
-        }
-        records
+        let Some(r) = &self.voice.capture else {
+            return false;
+        };
+        tx.wake_after(super::spoken::TICK);
+        r.level.changed()
     }
 
     /// Closing the notice of a recording that wasn't sent drops it.
@@ -261,7 +287,11 @@ impl Workspace {
         };
         match bytes.filter(|_| r.recorder.is_none()) {
             Some(bytes) => self.send_voice_note(r.target, bytes.into()),
-            None => self.lost_recording(Some(&self.voice_tab(&r.target))),
+            None if self.chooses_project() => self.lost_recording(),
+            None => {
+                let text = voice_level::lost(Some(&self.voice_tab(&r.target)));
+                self.voice.lost = Some((r.target, text));
+            }
         }
     }
 
