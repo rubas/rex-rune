@@ -40,6 +40,8 @@ const HOLD: usize = 8;
 
 pub(super) struct Level {
     since: Instant,
+    /// The last time that the recorder said how loud it is, with or without a sound.
+    told: Instant,
     /// The last time that a sound came.
     heard: Option<Instant>,
     /// From 0 to 1, the newest last. None is digital silence.
@@ -53,15 +55,25 @@ pub(super) struct Level {
 enum Hears {
     Sound,
     NothingYet,
+    /// Only a long pause.
     NothingNow,
     /// Reason for an alarm.
     Nothing,
 }
 
+impl Hears {
+    /// With the red mark and the level, and without a warning in their place.
+    fn is_fine(self) -> bool {
+        matches!(self, Self::Sound | Self::NothingNow)
+    }
+}
+
 impl Level {
     pub fn start() -> Self {
+        let since = Instant::now();
         Self {
-            since: Instant::now(),
+            since,
+            told: since,
             heard: None,
             bars: VecDeque::with_capacity(BARS),
             count: 0,
@@ -85,6 +97,7 @@ impl Level {
 
     fn push_at(&mut self, peak: f32, now: Instant) {
         let sound = peak > SILENCE;
+        self.told = now;
         if sound {
             self.heard = Some(now);
         }
@@ -98,7 +111,11 @@ impl Level {
     }
 
     fn hears(&self, now: Instant) -> Hears {
-        let quiet = now.saturating_duration_since(self.heard.unwrap_or(self.since));
+        let since = |then| now.saturating_duration_since(then);
+        if since(self.told) >= OPENS {
+            return Hears::Nothing;
+        }
+        let quiet = since(self.heard.unwrap_or(self.since));
         match self.heard {
             Some(_) if quiet < PAUSE => Hears::Sound,
             Some(_) => Hears::NothingNow,
@@ -157,7 +174,16 @@ fn dot() -> El {
 
 /// The same beside the level, where the warning stands in its place.
 fn mark(level: &Level) -> Option<El> {
-    (level.hears(Instant::now()) == Hears::Sound).then(dot)
+    level.hears(Instant::now()).is_fine().then(dot)
+}
+
+/// Says after a long pause that nothing arrives, beside the level.
+fn calm(words: &str, size: f32) -> El {
+    text(words)
+        .key("voice-silent")
+        .role("status")
+        .font(medium(size).lh(20.))
+        .color(rgb(muted()))
 }
 
 fn said(hears: Hears) -> Option<&'static str> {
@@ -171,9 +197,17 @@ fn said(hears: Hears) -> Option<&'static str> {
 
 /// His level, or in its place that no sound arrives.
 fn hearing(s: &Workspace, level: &Level, height: f32, size: f32) -> El {
-    let Some(words) = said(level.hears(Instant::now())) else {
+    let hears = level.hears(Instant::now());
+    let Some(words) = said(hears) else {
         return meter(s, level).h(height);
     };
+    if hears.is_fine() {
+        return row()
+            .gap(10.)
+            .center_y()
+            .child(meter(s, level).h(height).grow(1.).min_w(0.))
+            .child(calm(words, size));
+    }
     let color = rgb(chip_ink(warning()));
     row()
         .key("voice-silent")
@@ -209,22 +243,22 @@ pub(super) fn fill(level: &Level) -> rune::Color {
 
 /// The mark and the level of a recording, before its time. The note of a comment has little room.
 pub(super) fn beside(s: &Workspace, level: &Level, small: bool) -> El {
-    let (wide, most, size) = if small {
-        (64., 190., 13.)
+    let (wide, paused, most, size) = if small {
+        (64., 170., 190., 13.)
     } else {
-        (160., 420., 15.)
+        (160., 300., 420., 15.)
     };
     let hearing = hearing(s, level, 24., size);
-    let mark = mark(level);
-    let hearing = match mark {
-        Some(_) => hearing.w(wide),
-        None => hearing.max_w(most),
+    let hearing = match level.hears(Instant::now()) {
+        Hears::Sound => hearing.w(wide),
+        Hears::NothingNow => hearing.w(paused),
+        _ => hearing.max_w(most),
     };
     row()
         .mr(4.)
         .gap(10.)
         .center_y()
-        .children(mark)
+        .children(mark(level))
         .child(hearing)
 }
 
@@ -254,13 +288,14 @@ const GAP: f32 = 6.;
 const WIDE: f32 = 740.;
 /// The words about silence need so much. In a narrower pane the bar stands over its neighbour too.
 const NARROW: f32 = 340.;
-/// The least of the wave and of a name that says something.
+/// The least of the wave, of one that moves enough to see, and of a name that says something.
 const WAVE: f32 = 80.;
+const FEW: f32 = 40.;
 const NAME: f32 = 48.;
 /// The mark and the space around it, then between the parts.
 const LEAD: f32 = 38.;
 const APART: f32 = 12.;
-/// A line about silence above the rest.
+/// A line of the wave or the words above the rest.
 const LINE: f32 = 24.;
 
 fn words() -> TextStyle {
@@ -364,8 +399,12 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
     let small = rest(false) < NAME + APART + WAVE;
     let rest = rest(small);
     let said = said(hears);
-    let needs = said.map_or(WAVE, |said| wide(said, words()));
-    // The words get a line of their own before they lose a letter.
+    let needs = match said {
+        None => rest.clamp(FEW, WAVE),
+        Some(said) if hears.is_fine() => wide(said, medium(14.)) + APART + FEW,
+        Some(said) => wide(said, words()),
+    };
+    // The wave and the words get a line of their own before there is too little of them.
     let above = needs > rest;
     let room = if above { rest } else { rest - needs - APART };
     let on = if silent { on_warning() } else { ink() };
@@ -382,14 +421,30 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
             .help_when_truncated(title)
     });
     let said = said.map(|said| {
+        if hears.is_fine() {
+            return calm(said, 14.);
+        }
         text(said)
             .key("voice-silent")
             .role("status")
             .font(words())
             .color(rgb(alert))
     });
+    let wave = hears.is_fine().then(|| {
+        let height = if above { 16. } else { 26. };
+        let wave = meter(s, level).key("voice-wave").h(height);
+        wave.grow(1.).min_w(0.)
+    });
+    let heard = row()
+        .key("voice-heard")
+        .grow(1.)
+        .min_w(0.)
+        .gap(APART)
+        .center_y()
+        .children(wave)
+        .children(said);
     let mark = || {
-        let mark = if hears == Hears::Sound {
+        let mark = if hears.is_fine() {
             dot()
         } else {
             glyph(&dialogs::ALERT, 18., rgb(alert))
@@ -408,16 +463,20 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
     if silent {
         bar = bar.fill(rgb(warning())).border(1., rgb(warning()));
     }
-    let (over, beside) = if above { (said, None) } else { (None, said) };
+    let (over, beside) = if above {
+        (Some(heard.mr(8.)), el().grow(1.))
+    } else {
+        (None, heard)
+    };
     let bar = bar
-        .children(over.map(|said| {
+        .children(over.map(|heard| {
             line()
-                .key("voice-words")
+                .key("voice-over")
                 .h(LINE)
                 .pt(4.)
                 .gap(8.)
                 .child(mark())
-                .child(said)
+                .child(heard)
         }))
         .child(
             line()
@@ -432,15 +491,7 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
                     .mr(8.),
                 )
                 .children(name.map(|name| name.mr(APART)))
-                .child(
-                    match beside {
-                        Some(said) => row().child(said),
-                        None if above => el(),
-                        None => meter(s, level).h(26.).min_w(0.),
-                    }
-                    .key("voice-heard")
-                    .grow(1.),
-                )
+                .child(beside)
                 .child(time.mx(APART))
                 .child(send.button(small, |s, _| {
                     s.finish_voice_note();

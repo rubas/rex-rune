@@ -34,8 +34,25 @@ fn a_pause_is_never_an_alarm() {
         (15, Hears::NothingNow),
         (600, Hears::NothingNow),
     ] {
-        assert_eq!(level.hears(heard + Duration::from_secs(seconds)), hears);
+        let now = heard + Duration::from_secs(seconds);
+        level.push_at(f32::NEG_INFINITY, now);
+        assert_eq!(level.hears(now), hears);
+        assert!(hears.is_fine(), "no warning in place of the level");
     }
+}
+
+#[test]
+fn a_recorder_that_stops_telling_is_an_alarm() {
+    let mut level = Level::start();
+    let last = level.since + Duration::from_secs(20);
+    for (after, hears) in [(5900, Hears::Sound), (6000, Hears::Nothing)] {
+        level.push_at(-20., last);
+        assert_eq!(level.hears(last + Duration::from_millis(after)), hears);
+    }
+    // One that goes on ends it at once.
+    let on = last + Duration::from_secs(9);
+    level.push_at(-20., on);
+    assert_eq!(level.hears(on), Hears::Sound);
 }
 
 #[test]

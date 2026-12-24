@@ -140,6 +140,27 @@ fn the_shortcut_sends_from_quick_preview_and_from_a_dialog() {
 }
 
 #[test]
+fn a_narrow_bar_shows_the_mark_and_the_wave() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    for (width, bar) in [(352., 340.), (400., 388.), (480., 468.)] {
+        let (mut rt, _rx) = agent((width, 480.), "ffmpeg");
+        ctrl_shift(&mut rt, 'm');
+        rt.frame(1.);
+        let [x, _, w, _] = rect(&rt, "voice-bar");
+        assert_eq!(w, bar);
+        assert!(has(&rt, "voice-mark"));
+        let wave = rect(&rt, "voice-wave");
+        assert!(wave[2] >= 40. && wave[0] + wave[2] < x + w, "{wave:?}");
+        for button in ["voice-send", "voice-cancel"] {
+            let [bx, _, bw, _] = rect(&rt, button);
+            assert!(bx > x && bx + bw < x + w);
+        }
+    }
+}
+
+#[test]
 fn a_failure_behind_a_dialog_stays_until_he_closes_it() {
     if !crate::app::platform::voice::SUPPORTED {
         return;
