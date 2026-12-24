@@ -110,6 +110,8 @@ pub struct Term {
     pub link: Option<(usize, Link)>,
     /// The link a Ctrl+press went down on; releasing over the same link opens it.
     pub pressed_link: Option<Link>,
+    /// The machine that `link` leads to, when it is not this one.
+    pub link_machine: Option<String>,
     /// The search field over the grid, while this terminal is being searched.
     pub search: Option<TextEdit>,
     /// The last text searched here and the corner the find bar is in.
@@ -369,6 +371,7 @@ impl Term {
             image_stamp: 0,
             link: None,
             pressed_link: None,
+            link_machine: None,
             search: None,
             find: Default::default(),
             copy_epoch: 0,
@@ -575,6 +578,7 @@ impl Term {
                             files: live && matches!(previous.target, Target::LocalPath(_)),
                             pages: live && matches!(previous.target, Target::Page(_)),
                             apps: live && matches!(previous.target, Target::App(_)),
+                            remote: live && matches!(previous.target, Target::RemotePath(_)),
                         },
                     )
                 })
@@ -2596,7 +2600,8 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
         grid = images(grid, 2);
     }
     if let Some((_, link)) = &term.link {
-        for mark in link_marks(key, frame, link, start..start + visible, m, body) {
+        let machine = term.link_machine.as_deref();
+        for mark in link_marks(key, frame, link, machine, start..start + visible, m, body) {
             grid = grid.child(mark);
         }
     }
@@ -2807,6 +2812,7 @@ fn link_marks(
     key: &str,
     frame: &Frame,
     link: &Link,
+    machine: Option<&str>,
     rows: std::ops::Range<usize>,
     m: &Metrics,
     body: u32,
@@ -2819,6 +2825,9 @@ fn link_marks(
         Target::App(uri) => format!("{key_name}+click for app link {}", uri.as_str()),
         Target::LocalPath(path) => format!("{key_name}+click to review local path {path}"),
         Target::Page(path) => format!("{key_name}+click to open the page {path}"),
+        Target::RemotePath(file) => {
+            super::terminal_links::remote_help(key_name, file, machine.unwrap_or_default())
+        }
     };
     let color = frame
         .cells
@@ -3699,7 +3708,7 @@ mod tests {
         }
         let view = |s: &LinkState, _: &mut Cx<LinkState>| {
             let m = metrics(15.);
-            let marks = link_marks("g", &s.frame, &s.link, 0..2, &m, MIDNIGHT.card);
+            let marks = link_marks("g", &s.frame, &s.link, None, 0..2, &m, MIDNIGHT.card);
             el().w_full().h_full().children(marks)
         };
         let mut rt = crate::app::fonts::test_runtime(

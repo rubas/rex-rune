@@ -442,7 +442,8 @@ fn confirmation(
 }
 
 fn confirm_link(heading: &str, target: &rex_rune::links::Target, height: f32) -> El {
-    let file = matches!(target, rex_rune::links::Target::LocalPath(_));
+    let remote = matches!(target, rex_rune::links::Target::RemotePath(_));
+    let file = remote || matches!(target, rex_rune::links::Target::LocalPath(_));
     let destination = target.as_str();
     let mut body = col().gap(12.).child(title(heading));
     let warning = if file {
@@ -460,6 +461,11 @@ fn confirm_link(heading: &str, target: &rex_rune::links::Target, height: f32) ->
         "Trust both the file and the app. Files can change, and mounted folders may use the network. Files with execute bits, launchers, installers and scripts are only shown in their folder."
     } else {
         "Any program can print a link. Only open it if you trust the destination and the app that handles it on this computer."
+    };
+    let warning = if remote {
+        super::terminal_links::COPY_WARNING
+    } else {
+        warning
     };
     // Keep the suffix visible above the scroll area. Backslashes are refused
     // by the parser, so the ASCII spelling below is unambiguous.

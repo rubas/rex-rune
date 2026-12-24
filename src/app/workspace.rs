@@ -382,6 +382,7 @@ pub struct Workspace {
     pub(super) shown: super::usage_events::Shown,
     pub question_card: super::question_card::QuestionCard,
     pub page: super::page::Pages,
+    pub remote_files: super::terminal_links::RemoteFiles,
     /// Only the Focus row under the pointer shows pin and snooze controls.
     pub hovered_rail_row: Option<String>,
     /// Inline filter text in the Focus Rail.
@@ -717,6 +718,7 @@ impl Workspace {
             shown: Default::default(),
             question_card: Default::default(),
             page: Default::default(),
+            remote_files: Default::default(),
             hovered_rail_row: None,
             focus_rail_filter: TextEdit::new(""),
             focus_rail_refresh: None,
@@ -880,6 +882,7 @@ impl Workspace {
         let id = state.id;
         self.pins_before_close = None;
         self.tailnet_relay.forget(id);
+        self.forget_remote_files(id);
         if self.downloads.dragging.is_some_and(|(host, _)| host == id) {
             self.downloads.dragging = None;
         }

@@ -901,6 +901,7 @@ fn terminal_body(
             let cell = s.overlay_cell(&k3);
             let primary = super::platform::keys::primary(tx.mods());
             let options = s.link_options(k3.0, primary);
+            let machine = s.link_machine(k3.0);
             let Some(t) = s.terminals.get_mut(&k3) else {
                 tx.live_only();
                 return;
@@ -916,6 +917,7 @@ fn terminal_body(
             };
             let same = link.as_ref().map(|(_, l)| l) == t.link.as_ref().map(|(_, l)| l);
             t.link = link;
+            t.link_machine = machine;
             if same {
                 tx.live_only();
             }

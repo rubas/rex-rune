@@ -12,6 +12,11 @@ use rex_rune::{
 use rune::Tx;
 use std::sync::{Arc, Mutex, Weak};
 
+mod remote;
+pub use remote::{COPY_WARNING, RemoteFiles, remote_help};
+
+const CHANGED: &str = "The terminal connection changed. Click the link again.";
+
 #[derive(Clone, Debug)]
 pub struct PendingLink {
     pub target: Target,
@@ -31,6 +36,7 @@ impl Workspace {
         LinkOptions {
             pages: PAGES,
             files: self.local_file_host(id).is_some(),
+            remote: self.remote_file_host(id).is_some(),
             apps: self.settings.terminal.links_open_apps != AppLinks::NeverOpen,
         }
     }
@@ -45,6 +51,7 @@ impl Workspace {
     fn link_epochs(&self, key: &(HostId, String), target: &Target) -> Option<(u64, u64, u64)> {
         let host = match target {
             Target::LocalPath(_) if PORTAL_SUPPORTED => self.local_file_host(key.0)?,
+            Target::RemotePath(_) => self.remote_file_host(key.0)?,
             Target::App(_)
                 if PORTAL_SUPPORTED
                     && self.settings.terminal.links_open_apps != AppLinks::NeverOpen =>
@@ -82,6 +89,10 @@ impl Workspace {
             self.open_page_at(key.0, &key.1, path);
             return;
         }
+        if self.open_media(key, &target) {
+            return;
+        }
+        let heading = self.remote_heading(key.0);
         if self.panel.is_some() {
             return;
         }
@@ -94,6 +105,8 @@ impl Workspace {
                 return;
             }
             "Open link in an app?"
+        } else if matches!(target, Target::RemotePath(_)) {
+            &heading
         } else {
             "Open on this computer?"
         };
@@ -119,9 +132,14 @@ impl Workspace {
                 .ptr_eq(&Arc::downgrade(&term.connection.model))
         }) && self.link_epochs(&link.key, &link.target) == Some(link.epochs);
         let target = link.target.clone();
+        let key = link.key.clone();
         self.close_panel(tx);
         if !current {
-            self.notify("The terminal connection changed. Click the link again.");
+            self.notify(CHANGED);
+            return;
+        }
+        if let Target::RemotePath(file) = target {
+            self.load_remote_file(&key, file, Some(reveal));
             return;
         }
         self.send_to_portal(target, reveal);
@@ -149,7 +167,7 @@ impl Workspace {
                 Ok((_, false)) => self.opened_links.push(path),
                 Err(error) => self.notify(error.to_string()),
             },
-            Target::Url(_) | Target::Page(_) => unreachable!(),
+            Target::Url(_) | Target::Page(_) | Target::RemotePath(_) => unreachable!(),
         }
     }
 }

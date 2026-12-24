@@ -311,7 +311,9 @@ impl Workspace {
             .enumerate()
             .flat_map(|(index, host)| {
                 let label = self.settings.hosts[index].label.as_str();
-                host.model.downloads.iter().map(move |transfer| Row {
+                let ours = |t: &&Transfer| !self.is_opened_file(host.id, t.id);
+                let rows = host.model.downloads.iter().filter(ours);
+                rows.map(move |transfer| Row {
                     host: host.id,
                     label,
                     transfer,
@@ -582,6 +584,9 @@ impl Workspace {
         let transfers = self.hosts[index].model.downloads.clone();
         let owned = self.dialog_transfer().map(|t| t.id);
         for transfer in transfers {
+            if self.follow_remote_file(index, &transfer) {
+                continue;
+            }
             let key = (id, transfer.id);
             if transfer.state.is_final() {
                 if self.downloads.announced.insert(key) {

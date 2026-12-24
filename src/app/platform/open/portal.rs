@@ -244,7 +244,9 @@ async fn portal(
                 })
                 .await??
             }
-            Target::Url(_) | Target::Page(_) => anyhow::bail!("Unexpected direct URL."),
+            Target::Url(_) | Target::Page(_) | Target::RemotePath(_) => {
+                anyhow::bail!("Unexpected direct URL.")
+            }
         };
         Ok::<_, anyhow::Error>((desktop, request, replies, prepared, slot))
     };

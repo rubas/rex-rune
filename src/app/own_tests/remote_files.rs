@@ -1,0 +1,415 @@
+//! A click on a path in a pane of another machine: what is asked of Rex there, what he sees, and
+//! what this computer does with the copy.
+use super::*;
+use crate::app::platform::open::PORTAL_SUPPORTED;
+use rex_rune::download::{Confirmation, Event, Failure, Reason, Transfer};
+use std::path::{Path, PathBuf};
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....";
+
+struct Bench {
+    rt: Runtime<Workspace>,
+    host: flume::Receiver<HostCommand>,
+    /// Goes with the copies in it.
+    _folder: crate::app::scratch::Folder,
+}
+
+/// What was asked of Rex: the transfer, the path and the folder it goes to.
+struct Asked {
+    id: u64,
+    path: String,
+    folder: PathBuf,
+}
+
+fn bench(output: &[u8]) -> Bench {
+    let folder = crate::app::scratch::Folder::new("opened");
+    let (mut ws, host) = tabbed_workspace("single");
+    ws.settings.hosts[0].label = "epyc".into();
+    ws.remote_files.folder = folder.path().join("opened");
+    let (sender, _) = flume::unbounded();
+    framed_terminal(&mut ws, "block:a", &sender, output);
+    publish_link_terminal(&mut ws);
+    let mut rt = runtime_at(ws, (1024., 700.));
+    rt.on_key = Some(crate::app::input::on_window_key);
+    settle(&mut rt);
+    host.drain().for_each(drop);
+    Bench {
+        rt,
+        host,
+        _folder: folder,
+    }
+}
+
+impl Bench {
+    fn point(&self, row: f32, col: f32) -> (f32, f32) {
+        let grid = rect(&self.rt, "grid:block:a");
+        let cell = self.rt.state.metrics().cell;
+        (
+            grid[0] + (col + 0.5) * cell.0,
+            grid[1] + (row + 0.5) * cell.1,
+        )
+    }
+
+    fn hover(&mut self, row: f32, col: f32) {
+        let (x, y) = self.point(row, col);
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        let modifiers = rune::PhysicalInput::Modifiers(ctrl);
+        self.rt.physical_input(modifiers);
+        self.rt.pointer_move(x, y);
+        settle(&mut self.rt);
+    }
+
+    fn click(&mut self, row: f32, col: f32) {
+        self.hover(row, col);
+        let (x, y) = self.point(row, col);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        let none = rune::PhysicalInput::Modifiers(Mods::default());
+        self.rt.physical_input(none);
+        settle(&mut self.rt);
+    }
+
+    fn asked(&self) -> Option<Asked> {
+        self.host.drain().find_map(|command| match command {
+            HostCommand::Download(request) => Some(Asked {
+                id: request.id,
+                path: request.path,
+                folder: request.directory,
+            }),
+            _ => None,
+        })
+    }
+
+    fn event(&mut self, asked: &Asked, event: Event) {
+        self.rt.update(|s, tx| {
+            let list = &mut s.hosts[0].model.downloads;
+            if !list.iter().any(|t| t.id == asked.id) {
+                list.push(Transfer::new(
+                    asked.id,
+                    "s".into(),
+                    "block:a".into(),
+                    asked.path.clone(),
+                    asked.folder.clone(),
+                    0,
+                ));
+            }
+            let transfer = list.iter_mut().find(|t| t.id == asked.id).unwrap();
+            assert!(transfer.apply(event));
+            s.process_downloads(0, tx);
+        });
+        settle(&mut self.rt);
+    }
+
+    fn begun(&mut self, asked: &Asked, hint: u64, confirmation: Option<Confirmation>) {
+        let name = Path::new(&asked.path).file_name().unwrap();
+        let begun = Event::Begun {
+            resolved: asked.path.clone(),
+            name: name.to_string_lossy().into_owned(),
+            hint,
+            confirmation,
+        };
+        self.event(asked, begun);
+    }
+
+    fn arrives(&mut self, asked: &Asked, content: &[u8]) -> PathBuf {
+        self.begun(asked, 80_000_000, None);
+        let path = asked
+            .folder
+            .join(Path::new(&asked.path).file_name().unwrap());
+        std::fs::write(&path, content).unwrap();
+        let saved = Event::Saved {
+            path: path.clone(),
+            bytes: content.len() as u64,
+            short_of: None,
+        };
+        self.event(asked, saved);
+        path
+    }
+
+    fn notices(&self) -> Vec<&str> {
+        let notices = self.rt.state.notices.iter();
+        notices.map(|n| n.text.as_str()).collect()
+    }
+
+    fn opened(&self) -> Vec<PathBuf> {
+        let opened = self.rt.state.opened_links.iter();
+        opened.map(PathBuf::from).collect()
+    }
+}
+
+fn server(said: &str) -> Event {
+    Event::Failed(Failure::Server(said.into()))
+}
+
+#[test]
+fn a_picture_on_another_machine_opens_with_one_click() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    // The same path is on this computer, too. It must never be the one that opens.
+    let here = crate::app::scratch::Folder::new("here");
+    let local = here.path().join("a.png");
+    std::fs::write(&local, PNG).unwrap();
+    let mut b =
+        bench(format!("\x1b]8;;file://{}\x1b\\shot\x1b]8;;\x1b\\", local.display()).as_bytes());
+    b.hover(0., 1.);
+    let help: Vec<_> = b.rt.elements().into_iter().filter_map(|e| e.help).collect();
+    let tooltip = format!("Ctrl+click to open {} from epyc", local.display());
+    assert!(help.contains(&tooltip), "{help:?}");
+
+    b.click(0., 1.);
+    assert!(b.rt.state.panel.is_none(), "no question");
+    assert_eq!(b.notices(), ["Copying a.png from epyc…"]);
+    let asked = b.asked().expect("asked Rex on epyc");
+    assert_eq!(asked.path, local.to_str().unwrap());
+    // A second click while it loads asks for nothing more.
+    b.click(0., 1.);
+    assert!(b.asked().is_none());
+
+    b.begun(&asked, 80_000_000, None);
+    b.event(
+        &asked,
+        Event::Progress {
+            received: 12_400_000,
+        },
+    );
+    assert_eq!(b.notices(), ["Copying a.png from epyc · 12.4 of 80 MB"]);
+    assert_eq!(b.rt.state.download_rows().len(), 1, "it can be cancelled");
+    let copy = asked.folder.join("a.png");
+    std::fs::write(&copy, PNG).unwrap();
+    let saved = Event::Saved {
+        path: copy.clone(),
+        bytes: 12,
+        short_of: None,
+    };
+    b.event(&asked, saved);
+    assert_eq!(b.opened(), std::slice::from_ref(&copy));
+    assert!(b.notices().is_empty(), "{:?}", b.notices());
+    assert!(b.rt.state.download_rows().is_empty(), "no download of his");
+
+    // Another file of this name has a folder of its own.
+    b.click(0., 1.);
+    let again = b.asked().unwrap();
+    assert_ne!(again.folder, asked.folder);
+    assert!(copy.exists());
+}
+
+#[test]
+fn a_file_that_can_do_more_asks_first_and_names_its_machine() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let mut b = bench(b"/srv/notes.txt\r\n/srv/run.sh\r\n/srv/tool.txt");
+    b.click(0., 3.);
+    assert!(b.asked().is_none(), "nothing is copied before his answer");
+    let shows = |b: &Bench, text: &str| {
+        b.rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(text))
+    };
+    assert!(shows(&b, "Open this file from epyc?"));
+    assert!(shows(&b, "/srv/notes.txt"));
+    assert!(focused(&b.rt).is_some_and(|p| p.ends_with("cancel-link")));
+    press(&mut b.rt, Key::Enter);
+    assert!(b.rt.state.panel.is_none() && b.asked().is_none());
+
+    for (row, content, reveal, opens) in [
+        (0., &b"hello"[..], false, true),
+        (0., b"hello", true, false),
+        (1., b"echo", false, false),
+        // Rex doesn't say that a file may run, but its content does.
+        (2., b"#!/bin/sh\n", false, false),
+        (2., b"\x7fELF", false, false),
+    ] {
+        b.rt.state.opened_links.clear();
+        b.rt.state.downloads.shown.clear();
+        b.click(row, 3.);
+        b.rt.update(|s, tx| s.confirm_link(reveal, tx));
+        let asked = b.asked().unwrap();
+        assert_eq!(b.notices().len(), 1, "{:?}", b.notices());
+        let copy = b.arrives(&asked, content);
+        let (opened, shown) = if opens {
+            (vec![copy], vec![])
+        } else {
+            (vec![], vec![copy])
+        };
+        assert_eq!((b.opened(), &b.rt.state.downloads.shown), (opened, &shown));
+        assert!(b.notices().is_empty());
+    }
+}
+
+#[test]
+fn a_picture_that_is_none_is_only_shown_in_its_folder() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    for content in [
+        &b"#!/bin/sh\n"[..],
+        b"<html><script>",
+        b"",
+        b"[Desktop Entry]\n",
+    ] {
+        let mut b = bench(b"/srv/a.png");
+        b.click(0., 3.);
+        let asked = b.asked().unwrap();
+        let copy = b.arrives(&asked, content);
+        assert!(b.opened().is_empty());
+        assert_eq!(b.rt.state.downloads.shown, [copy]);
+        let said = b.notices().concat();
+        assert!(
+            said.starts_with("a.png is empty or isn't what its name says."),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn every_failure_says_what_and_where() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let large = Confirmation {
+        reason: Reason::Large,
+        hint: 3_200_000_000,
+        free: None,
+    };
+    for (event, says) in [
+        (
+            server("not found: /srv/a.png does not exist"),
+            "Couldn't find /srv/a.png on epyc.",
+        ),
+        (
+            server("not a regular file: /srv/a.png is a directory"),
+            "/srv/a.png on epyc is a folder. Rex Rune only opens files.",
+        ),
+        (
+            server("opening /srv/a.png: open /srv/a.png: permission denied"),
+            "Rex on epyc doesn't have permission to read /srv/a.png.",
+        ),
+        (
+            server("not a regular file: /srv/a.png is a p---------"),
+            "Rex Rune can't open /srv/a.png on epyc. It isn't a regular file.",
+        ),
+        (
+            Event::Failed(Failure::ConnectionLost),
+            "The connection to epyc dropped while copying a.png. Nothing opened. Click the link again.",
+        ),
+        (
+            Event::Failed(Failure::ServerTooOld),
+            "Rex on epyc is too old to send files; update Rex there.",
+        ),
+        (
+            Event::Failed(Failure::Stalled),
+            "Couldn't copy a.png from epyc: no data for 30 seconds",
+        ),
+        (
+            Event::Begun {
+                resolved: "/srv/a.png".into(),
+                name: "a.png".into(),
+                hint: large.hint,
+                confirmation: Some(large),
+            },
+            "a.png on epyc is 3.2 GB. That's too large to open directly. Use \"Download file…\" in the pane's menu.",
+        ),
+    ] {
+        let mut b = bench(b"/srv/a.png");
+        b.click(0., 3.);
+        let asked = b.asked().unwrap();
+        b.event(&asked, event);
+        assert_eq!(b.notices(), [says]);
+        assert!(!asked.folder.exists(), "no empty folder stays");
+        assert!(b.opened().is_empty() && b.rt.state.panel.is_none());
+        let cancelled = b
+            .host
+            .drain()
+            .any(|c| matches!(c, HostCommand::DownloadCancel(_)));
+        assert_eq!(cancelled, says.contains("too large"));
+    }
+}
+
+#[test]
+fn a_broken_path_opens_the_file_that_is_there() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    // The first row fills all 40 columns, so the next word may belong to the path.
+    let short = "/srv/a-folder-with-a-long-nam/shot.png";
+    let joined = format!("{short}then.png");
+    let output = format!("  {short}\r\n  then.png");
+    for found in [0, 1, 2] {
+        let mut b = bench(output.as_bytes());
+        b.click(0., 4.);
+        let first = b.asked().unwrap();
+        assert_eq!(first.path, joined);
+        if found == 0 {
+            let copy = b.arrives(&first, PNG);
+            assert_eq!(b.opened(), [copy]);
+            continue;
+        }
+        b.event(&first, server("not found: it does not exist"));
+        let second = b.asked().unwrap();
+        assert_eq!(second.path, short);
+        assert_eq!(b.notices().len(), 1, "still loading: {:?}", b.notices());
+        if found == 1 {
+            let copy = b.arrives(&second, PNG);
+            assert_eq!(b.opened(), [copy]);
+        } else {
+            b.event(&second, server("not found: it does not exist"));
+            let says = format!("Couldn't find {joined} on epyc.");
+            assert_eq!(b.notices(), [says]);
+        }
+    }
+}
+
+#[test]
+fn a_picture_that_leads_to_another_file_does_not_open() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let mut b = bench(b"/srv/a.png");
+    b.click(0., 3.);
+    let mut asked = b.asked().unwrap();
+    // Rex names the file that a symbolic link leads to.
+    asked.path = "/srv/setup.desktop".into();
+    let copy = b.arrives(&asked, PNG);
+    assert!(b.opened().is_empty() && b.notices().is_empty());
+    assert_eq!(b.rt.state.downloads.shown, [copy]);
+}
+
+#[test]
+fn a_changed_connection_and_a_removed_host_leave_no_silence() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let mut b = bench(b"/srv/a.png");
+    let target = rex_target(&b);
+    b.rt.update(|s, _| {
+        let key = s.term_key("block:a");
+        s.hosts[0].model.connection_epoch += 1;
+        s.activate_link(&key, target);
+    });
+    assert!(b.asked().is_none());
+    assert_eq!(
+        b.notices(),
+        ["The terminal connection changed. Click the link again."]
+    );
+
+    let mut b = bench(b"/srv/a.png");
+    b.click(0., 3.);
+    b.rt.update(|s, _| s.forget_remote_files(s.hosts[0].id));
+    assert!(b.notices().is_empty(), "nothing loads any more");
+}
+
+fn rex_target(b: &Bench) -> Target {
+    let options = rex_rune::links::LinkOptions {
+        remote: true,
+        ..Default::default()
+    };
+    let frame = b.rt.state.terminals[&b.rt.state.term_key("block:a")]
+        .frame
+        .clone();
+    frame.unwrap().link_at_with(3, options).unwrap().target
+}

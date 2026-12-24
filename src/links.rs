@@ -5,6 +5,9 @@ use crate::{
 };
 use std::ops::Range;
 
+mod remote;
+pub use remote::{RemotePath, is_media};
+
 /// Plain-text URL prefixes, lowercase.
 const PREFIXES: [&str; 4] = ["https://", "http://", "ftp://", "mailto:"];
 /// URL schemes the desktop may open directly. File links require separate consent.
@@ -19,6 +22,8 @@ pub enum Target {
     LocalPath(String),
     /// A web page on the pane's own machine, which the app shows itself.
     Page(String),
+    /// Any other file on the pane's machine, which is not this computer.
+    RemotePath(RemotePath),
 }
 
 impl Target {
@@ -26,6 +31,7 @@ impl Target {
         match self {
             Self::App(uri) => uri.as_str(),
             Self::Url(s) | Self::LocalPath(s) | Self::Page(s) => s,
+            Self::RemotePath(file) => &file.names()[0],
         }
     }
 }
@@ -43,11 +49,14 @@ pub struct LinkOptions {
     pub files: bool,
     pub apps: bool,
     pub pages: bool,
+    /// The pane is on another machine, so `files` is not set.
+    pub remote: bool,
 }
 
 impl LinkOptions {
     fn destination(self, raw: &str) -> Option<Target> {
         if let Some(path) = file_uri(raw)
+            && !(self.remote && remote::names_machine(raw))
             && let Some(target) = self.path(path)
         {
             return Some(target);
@@ -61,6 +70,9 @@ impl LinkOptions {
     fn path(self, path: String) -> Option<Target> {
         if self.pages && is_page(&path) {
             return Some(Target::Page(path));
+        }
+        if self.remote {
+            return Some(Target::RemotePath(RemotePath::new(path)));
         }
         self.files.then_some(Target::LocalPath(path))
     }
@@ -122,6 +134,11 @@ impl Frame {
             });
         }
 
+        if options.remote
+            && let Some(link) = remote::broken(self, index, options)
+        {
+            return Some(link);
+        }
         let mut text = String::new();
         let mut offsets = Vec::with_capacity(cells.len());
         for (_, cell) in &cells {
@@ -137,7 +154,7 @@ impl Frame {
             if let Some(range) = find_urls(&text).into_iter().find(|r| r.contains(&byte)) {
                 let url = openable(&text[range.clone()])?;
                 (range, Target::Url(url))
-            } else if options.files || options.apps || options.pages {
+            } else if options.files || options.apps || options.pages || options.remote {
                 let range = token_range(&text, byte)?;
                 let raw = &text[range.clone()];
                 let target = if raw.starts_with('/') {
@@ -181,6 +198,11 @@ fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
         .map_or(0, |(i, sep)| i + sep.len());
     let start = text.len() - text[start..].trim_start_matches(['(', '[', '{']).len();
     let end = text[byte..].find(stops).map_or(text.len(), |i| byte + i);
+    // A picture or a link in Markdown, such as `![](/tmp/shot.png)`.
+    let start = match text[start..end].find("](/") {
+        Some(i) if !text[start..].starts_with('/') => start + i + 2,
+        _ => start,
+    };
     if start > byte || end == byte {
         return None;
     }
@@ -415,6 +437,7 @@ mod tests {
         files: true,
         apps: false,
         pages: false,
+        remote: false,
     };
 
     fn frame(cols: u16, rows: u16, output: &str) -> Frame {
@@ -487,6 +510,7 @@ mod tests {
             files: true,
             apps: true,
             pages: false,
+            remote: false,
         };
         let printed = frame(12, 4, "(ssh://demo@example.invalid:22).");
         assert!(printed.link_at(2).is_none());
@@ -524,6 +548,7 @@ mod tests {
                     files: false,
                     apps: true,
                     pages: false,
+                    remote: false,
                 }
             )
             .is_none()
@@ -578,6 +603,7 @@ mod tests {
                         files: true,
                         apps: true,
                         pages: false,
+                        remote: false,
                     }
                 )
                 .is_none()
@@ -590,6 +616,7 @@ mod tests {
             files: false,
             apps: false,
             pages: true,
+            remote: false,
         };
         let there = frame(60, 1, "See /srv/report.html, /srv/notes.md");
         let page = there.link_at_with(6, options).unwrap();
