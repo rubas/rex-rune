@@ -69,10 +69,6 @@ impl Action {
         self == AnswerStackToggle
     }
 
-    pub(super) fn blocked_in_copy_mode(self) -> bool {
-        self == VoiceNote
-    }
-
     pub(super) fn repeats(self) -> bool {
         matches!(
             self,

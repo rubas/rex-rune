@@ -228,12 +228,11 @@ impl Workspace {
 
     /// Ends what he records for an agent, which then gets it. False when he records nothing.
     pub(super) fn finish_voice_note(&mut self) -> bool {
-        let Some(r) = &mut self.voice.capture else {
+        let capture = self.voice.capture.as_mut();
+        let Some(recorder) = capture.and_then(|r| r.recorder.take()) else {
             return false;
         };
-        if let Some(recorder) = r.recorder.take() {
-            recorder.finish();
-        }
+        recorder.finish();
         true
     }
 
@@ -242,21 +241,22 @@ impl Workspace {
             self.inform(reason);
             return;
         }
-        if self.chooses_project() {
-            self.toggle_spoken_task(tx);
+        if self.microphone_has_shortcut() {
+            if self.chooses_project() {
+                self.toggle_spoken_task(tx);
+            } else {
+                self.switch_recording(tx);
+            }
             return;
         }
         if self.finish_voice_note() {
             return;
         }
-        if self.is_answer_stack_open() {
-            if !self.types_in_answer_stack() {
-                self.switch_recording(tx);
-            }
+        if self.voice.recording() || self.voice.sending.is_some() {
+            self.inform("Sending your voice note…");
             return;
         }
-        if self.voice.sending.is_some() {
-            self.inform("Sending your voice note…");
+        if self.in_copy_mode() || super::input::switching(self) {
             return;
         }
         let Some(target) = self.voice_target() else {
@@ -281,9 +281,6 @@ impl Workspace {
                 Some(&mut r.level)
             },
         );
-        if recorder.is_some() {
-            self.forget_lost_voice_note();
-        }
         self.voice.capture = recorder.map(|recorder| Capture {
             id,
             target,

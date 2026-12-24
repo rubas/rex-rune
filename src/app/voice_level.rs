@@ -378,8 +378,7 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
         key: "voice-send",
         label: "Send",
         icon: &PROJECT_SEND,
-        // In Open project it records the task.
-        chords: if s.chooses_project() {
+        chords: if s.microphone_has_shortcut() {
             Vec::new()
         } else {
             s.shortcut_chords(voice_note::ACTION, &serde_json::Value::Null)
@@ -617,6 +616,7 @@ impl Workspace {
         );
         match recorder {
             Ok(recorder) => {
+                self.forget_lost_voice_note();
                 self.notices.retain(|n| !n.text.starts_with(LOST));
                 Some(recorder)
             }

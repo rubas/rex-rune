@@ -259,6 +259,17 @@ impl Workspace {
         matches!(self.spoken.now, Now::Listens(..))
     }
 
+    /// Whether the shortcut of voice notes does what a click on the microphone in view does, as its
+    /// tooltip says. Without a microphone it is for the terminal of an agent.
+    pub(super) fn microphone_has_shortcut(&self) -> bool {
+        self.chooses_project()
+            || self.records()
+            || self.panel.is_none()
+                && self
+                    .about_now()
+                    .is_some_and(|about| self.can_record(&about))
+    }
+
     /// Whether he could record here and typed nothing yet, so the space bar is free for it.
     fn offers_voice(&self, about: &About) -> bool {
         let typed = match about {

@@ -21,12 +21,12 @@ impl Offered {
             in_workspace: s.slots.in_workspace(),
             answer_stack: s.panel.is_none() && s.is_answer_stack_open(),
             pastes: s.answer_stack_lets_type(),
-            voice_note: s.chooses_project() || s.voice.recording(),
+            voice_note: s.chooses_project() || s.records() || s.voice.recording(),
         }
     }
 
     /// Whether an action counts over the panel or the preview that is open, although it isn't global.
-    /// What he records for a terminal goes there from anywhere.
+    /// What he records ends from anywhere.
     pub(super) fn in_panel(&self, action: &str) -> bool {
         self.voice_note && action == voice_note::ACTION
     }

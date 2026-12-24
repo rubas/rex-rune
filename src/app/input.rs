@@ -21,8 +21,8 @@ mod overlay_keys;
 mod switching;
 use offered::Offered;
 pub(super) use overlay_keys::overlay_key;
-pub(super) use switching::consume_key;
 use switching::*;
+pub(super) use switching::{consume_key, switching};
 
 const COPY_BLOCK_CHORD: Chord = Chord {
     modifiers: Modifiers {

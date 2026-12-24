@@ -86,6 +86,117 @@ fn another_recording_neither_sends_nor_drops_the_one_for_a_terminal() {
     assert_eq!(uploads(&rx), 1);
 }
 
+/// Opens Answer Stack on the tab "dev", whose agent asks which way to go.
+fn answer(rt: &mut Runtime<Workspace>) {
+    rt.poll = Some(crate::app::poll);
+    question_card_tests::wake(rt, |s| {
+        question_card_tests::asks(s, 0, "block:b", "Which way?", &["Left", "Right"]);
+    });
+    rt.update(|s, tx| {
+        let panes = s.waiting_panes(std::time::Instant::now());
+        s.open_round(&panes, 0, tx);
+    });
+    question_card_tests::settle(rt);
+    // It takes no key in its first moment.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+}
+
+#[test]
+fn in_answer_stack_the_shortcut_does_what_the_microphone_does() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, rx) = agent((1280., 800.), "ffmpeg");
+    ctrl_shift(&mut rt, 'm');
+    answer(&mut rt);
+    question_card_tests::write(&mut rt, "Go on");
+    assert!(has(&rt, "reply-voice") && has(&rt, "voice-bar"));
+    ctrl_shift(&mut rt, 'm');
+    let says = "We’re still recording for “server”. Send or cancel that note first.";
+    assert!(rt.state.notices.iter().any(|n| n.text == says));
+    assert!(rt.state.voice.recording() && !rt.state.records());
+    assert_eq!(uploads(&rx), 0);
+
+    // Without a microphone it's for the terminal's note, as everywhere else.
+    rt.update(|s, _| s.spoken = Default::default());
+    question_card_tests::settle(&mut rt);
+    assert!(!has(&rt, "reply-voice"));
+    ctrl_shift(&mut rt, 'm');
+    assert!(!rt.state.voice.recording());
+    assert_eq!(uploads(&rx), 1);
+}
+
+#[test]
+fn a_note_on_its_way_leaves_the_shortcut_to_the_next_recording() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, _rx) = agent((1280., 800.), "slow");
+    ctrl_shift(&mut rt, 'm');
+    ctrl_shift(&mut rt, 'm');
+    ctrl_shift(&mut rt, 'm');
+    assert!(!has(&rt, "voice-bar"), "the first one still ends");
+    let says = "Sending your voice note…";
+    assert!(rt.state.notices.iter().any(|n| n.text == says));
+    answer(&mut rt);
+    click(&mut rt, "reply-voice");
+    assert!(rt.state.records());
+    ctrl_shift(&mut rt, 'm');
+    assert!(!rt.state.records());
+    assert!(rt.state.voice.recording());
+}
+
+#[test]
+fn any_new_recording_clears_an_old_failure() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, _rx) = agent((1280., 800.), "empty");
+    ctrl_shift(&mut rt, 'm');
+    ctrl_shift(&mut rt, 'm');
+    assert!(rt.state.lost_voice_note().is_some());
+    answer(&mut rt);
+    assert!(has(&rt, "voice-lost"));
+    click(&mut rt, "reply-voice");
+    assert!(rt.state.records() && rt.state.lost_voice_note().is_none());
+}
+
+#[test]
+fn copy_mode_starts_no_note_but_sends_one() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, rx) = agent((1024., 700.), "ffmpeg");
+    let tx = rt.state.hosts[0].connection.commands.clone();
+    pane_verb_tests::framed_terminal(&mut rt.state, "block:a", &tx, b"prompt");
+    let target = crate::app::overlay::Target {
+        host: rt.state.hosts[0].id,
+        session: "s".into(),
+        window: "split".into(),
+    };
+    for preview in [true, false] {
+        ctrl_shift(&mut rt, 'm');
+        rt.update(|s, tx| {
+            s.enter_copy_mode(tx);
+            if preview {
+                s.open_quick_preview(target.clone(), tx);
+            }
+        });
+        rt.frame(1.);
+        assert!(rt.state.in_copy_mode() && rt.state.voice.recording());
+        ctrl_shift(&mut rt, 'm');
+        assert!(!rt.state.voice.recording());
+        assert_eq!(uploads(&rx), 1);
+        rt.update(|s, tx| {
+            s.close_overlay(tx);
+            s.voice = Default::default();
+        });
+        ctrl_shift(&mut rt, 'm');
+        assert!(rt.state.in_copy_mode() && !rt.state.voice.recording());
+        rt.update(|s, _| s.exit_copy_mode());
+    }
+}
+
 #[test]
 fn nothing_cancels_a_note_that_he_sent() {
     if !crate::app::platform::voice::SUPPORTED {
