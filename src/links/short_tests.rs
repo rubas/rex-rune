@@ -82,6 +82,9 @@ fn a_word_that_names_no_file_is_no_link() {
         "docs//a.html",
         "docs/.html",
         ".../docs/a.html",
+        "old}/a.html",
+        "1).pdf",
+        "auth)/page.tsx",
         "../../../../../a.html",
         "docs\\a.html",
         "docs/a\u{202e}.html",
@@ -134,10 +137,17 @@ fn the_file_of_a_tool_call_is_found() {
         path("Read(/srv/a.png)", 0, 8).as_deref(),
         Some("/srv/a.png")
     );
-    assert_eq!(
-        path("Copy(1).png", 0, 6).as_deref(),
-        Some("/home/u/work/site/Copy(1).png")
-    );
+    for text in [
+        "Copy(1).png",
+        "(see Copy(1).png)",
+        "Read(Copy(1).png, pages 1-5)",
+    ] {
+        assert_eq!(
+            path(text, 0, 9).as_deref(),
+            Some("/home/u/work/site/Copy(1).png"),
+            "{text}"
+        );
+    }
     for text in [
         "Read(docs/a_1.html, lines 1-50)",
         "Bash(docs/a_1.html --all)",

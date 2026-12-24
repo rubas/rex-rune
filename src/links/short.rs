@@ -39,8 +39,8 @@ fn relative(raw: &str, cwd: &str) -> Option<String> {
     // long path down to `.../a.html`.
     if !name.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | '_'))
         || name.starts_with("...")
-        || name.matches('(').count() > name.matches(')').count()
-        || name.contains([':', '=', ',', '*', '$', '{', '|', ';'])
+        || name.matches('(').count() != name.matches(')').count()
+        || name.contains([':', '=', ',', '*', '$', '{', '}', '|', ';'])
     {
         return None;
     }
@@ -61,7 +61,8 @@ pub(super) fn in_call(token: &str) -> Option<usize> {
     let named = tool.starts_with(|c: char| c.is_ascii_uppercase())
         && tool.bytes().all(|b| b.is_ascii_alphabetic());
     // The call goes on after a space in `Read(docs/a.html, lines 1-50)`.
-    let whole = !rest.contains(')') || rest.trim_end_matches(['.', ',', ':', ';']).ends_with(')');
+    let inner = &rest[..trim(rest, 0, rest.len())];
+    let whole = inner.matches(')').count() <= inner.matches('(').count();
     (named && whole && !rest.contains("://")).then_some(tool.len() + 1)
 }
 
