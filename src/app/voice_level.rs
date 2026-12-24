@@ -343,17 +343,18 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
         key: "voice-send",
         label: "Send",
         icon: &PROJECT_SEND,
-        chords: s.shortcut_chords(voice_note::ACTION, &serde_json::Value::Null),
+        // In Open project it records the task.
+        chords: if s.chooses_project() {
+            Vec::new()
+        } else {
+            s.shortcut_chords(voice_note::ACTION, &serde_json::Value::Null)
+        },
     };
     let cancel = Action {
         key: "voice-cancel",
         label: "Cancel",
         icon: &CLOSE,
-        // Over the panes Esc closes what covers them.
-        chords: (here && !among_notices(s))
-            .then(|| vec!["Esc".into()])
-            .into_iter()
-            .collect(),
+        chords: here.then(|| vec!["Esc".into()]).into_iter().collect(),
     };
     let time = clock(level.length());
     let figures = TextStyle::new(15., 620.).lh(20.);
@@ -566,7 +567,6 @@ impl Workspace {
         match recorder {
             Ok(recorder) => {
                 self.notices.retain(|n| !n.text.starts_with(LOST));
-                self.forget_lost_voice_note();
                 Some(recorder)
             }
             Err(error) => {
@@ -576,15 +576,26 @@ impl Workspace {
         }
     }
 
-    /// Stays until he closes it or records again. Open project covers the notices, so it says so
-    /// itself.
+    /// Stays until he closes it or records again.
     pub(super) fn lost_recording(&mut self) {
         let text = lost(None);
-        let covered = self.chooses_project();
-        match self.panel.as_mut().filter(|_| covered) {
-            Some(panel) => panel.error = Some(text),
-            None => _ = self.push_sticky_notice(&text, NoticeTone::Error),
+        self.push_sticky_notice(&text, NoticeTone::Error);
+        self.say_in_project(text);
+    }
+
+    /// One recording runs at a time, and another one neither sends nor drops it.
+    pub(super) fn still_records(&mut self, tab: &str) {
+        let text = format!("We’re still recording for “{tab}”. Send or cancel that note first.");
+        if !self.say_in_project(text.clone()) {
+            self.inform(text);
         }
+    }
+
+    /// Open project covers the notices and the bar.
+    pub(super) fn say_in_project(&mut self, text: String) -> bool {
+        let covered = self.chooses_project();
+        let panel = self.panel.as_mut().filter(|_| covered);
+        panel.map(|panel| panel.error = Some(text)).is_some()
     }
 }
 

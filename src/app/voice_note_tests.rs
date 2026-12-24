@@ -2,6 +2,168 @@ use super::*;
 use pane_verb_tests::rect;
 use rex_rune::connection::activity::StatusRecord;
 
+/// A tab whose pane "block:a" runs an agent that listens.
+fn agent(size: (f32, f32), recorder: &str) -> (Runtime<Workspace>, flume::Receiver<HostCommand>) {
+    let (mut ws, rx) = tabbed_workspace("single");
+    ws.spoken = recorder_named(recorder);
+    let app = rune::App::new(AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: crate::app::fonts::TEST_FAMILIES,
+        on_key: Some(crate::app::input::on_window_key),
+        ..AppSpec::new("Rex", size, placeholder, view)
+    });
+    ws.handle = app.handle();
+    let tx = ws.hosts[0].connection.commands.clone();
+    live_terminal(&mut ws, "block:a", &tx);
+    let model = &mut ws.hosts[0].model;
+    model.protocol.api_revision = Some(37);
+    model.foreground.insert("block:a".into(), vec![132]);
+    model.programs.insert("block:a".into(), "codex".into());
+    model_fact(&mut ws, "astra");
+    ws.viewport = [size.0, size.1];
+    let mut rt = app
+        .init(move || ws)
+        .headless_runtime(size, Env::new(true, 1.));
+    rt.frame(0.);
+    rt.frame(1.);
+    (rt, rx)
+}
+
+fn recorder_named(recorder: &str) -> crate::app::spoken::Spoken {
+    let folder = tempfile::tempdir().unwrap();
+    let config = serde_json::json!({"note": "", "recorder": recorder});
+    std::fs::write(folder.path().join("voice.json"), config.to_string()).unwrap();
+    crate::app::spoken::Spoken::start(&folder.path().join("workspace.json"))
+}
+
+fn model_fact(ws: &mut Workspace, name: &str) {
+    set_activity(
+        ws,
+        "block:a",
+        &[(
+            "rex-rune/model",
+            StatusRecord {
+                title: Some(name.into()),
+                owner: Some(132),
+                ..Default::default()
+            },
+        )],
+    )
+}
+
+fn uploads(rx: &flume::Receiver<HostCommand>) -> usize {
+    rx.try_iter()
+        .filter(|c| matches!(c, HostCommand::Upload { .. }))
+        .count()
+}
+
+#[test]
+fn another_recording_neither_sends_nor_drops_the_one_for_a_terminal() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, rx) = agent((1024., 700.), "ffmpeg");
+    ctrl_shift(&mut rt, 'm');
+    let says = "We’re still recording for “server”. Send or cancel that note first.";
+    // The microphone in Answer Stack.
+    rt.update(|s, tx| s.switch_recording(tx));
+    assert!(rt.state.notices.iter().any(|n| n.text == says));
+    // The one in Open project, whose shortcut is the task's.
+    rt.update(|s, tx| {
+        s.open_projects();
+        s.switch_recording(tx);
+    });
+    assert_eq!(
+        rt.state.panel.as_ref().unwrap().error.as_deref(),
+        Some(says)
+    );
+    ctrl_shift(&mut rt, 'm');
+    assert!(rt.state.voice.recording() && !rt.state.records());
+    assert_eq!(uploads(&rx), 0);
+    rt.update(|s, tx| s.close_panel(tx));
+    ctrl_shift(&mut rt, 'm');
+    assert!(!rt.state.voice.recording());
+    assert_eq!(uploads(&rx), 1);
+}
+
+#[test]
+fn nothing_cancels_a_note_that_he_sent() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, _rx) = agent((1024., 700.), "slow");
+    ctrl_shift(&mut rt, 'm');
+    rt.frame(1.);
+    click(&mut rt, "voice-send");
+    rt.frame(0.);
+    rt.frame(1.);
+    assert!(!has(&rt, "voice-bar"));
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.voice.recording(), "Esc is not for it");
+    rt.update(|s, _| s.cancel_voice_note());
+    assert!(rt.state.voice.recording());
+}
+
+#[test]
+fn the_shortcut_sends_from_quick_preview_and_from_a_dialog() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, rx) = agent((1024., 700.), "ffmpeg");
+    let (keys, terminal) = flume::unbounded();
+    live_terminal(&mut rt.state, "block:b", &keys);
+    let target = crate::app::overlay::Target {
+        host: rt.state.hosts[0].id,
+        session: "s".into(),
+        window: "split".into(),
+    };
+    for covers in ["preview", "settings"] {
+        ctrl_shift(&mut rt, 'm');
+        assert!(rt.state.voice.recording());
+        rt.update(|s, tx| match covers {
+            "preview" => s.open_quick_preview(target.clone(), tx),
+            _ => s.open_section(crate::app::panel::SettingsSection::Terminal),
+        });
+        rt.frame(1.);
+        assert_eq!(rt.state.is_quick_preview_open(), covers == "preview");
+        ctrl_shift(&mut rt, 'm');
+        assert!(!rt.state.voice.recording(), "{covers}");
+        assert_eq!(uploads(&rx), 1);
+        assert!(terminal.is_empty(), "no key for the terminal in front");
+        rt.update(|s, tx| {
+            s.close_overlay(tx);
+            s.close_panel(tx);
+            s.voice = Default::default();
+        });
+        rt.frame(1.);
+    }
+}
+
+#[test]
+fn a_failure_behind_a_dialog_stays_until_he_closes_it() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, _rx) = agent((1024., 700.), "empty");
+    ctrl_shift(&mut rt, 'm');
+    rt.update(|s, _| {
+        s.open_projects();
+        s.finish_voice_note();
+    });
+    rt.frame(0.);
+    let says =
+        "We couldn’t record your voice note for server. Nothing was sent. Check your microphone.";
+    assert_eq!(
+        rt.state.panel.as_ref().unwrap().error.as_deref(),
+        Some(says)
+    );
+    rt.update(|s, tx| s.close_panel(tx));
+    rt.frame(1.);
+    assert_eq!(rt.state.lost_voice_note(), Some(says));
+    click(&mut rt, "voice-lost-close");
+    assert!(rt.state.lost_voice_note().is_none());
+}
+
 #[test]
 fn voice_note_handoff() {
     if !crate::app::platform::voice::SUPPORTED {
@@ -13,39 +175,10 @@ fn voice_note_handoff() {
         spec.remote(),
         crate::app::actions::Remote::Never(_)
     ));
-    let (mut ws, rx) = tabbed_workspace("single");
-    let app = rune::App::new(AppSpec {
-        fonts: rune_theme_opencode::FONTS,
-        families: crate::app::fonts::TEST_FAMILIES,
-        on_key: Some(crate::app::input::on_window_key),
-        ..AppSpec::new("Rex", (1024., 700.), placeholder, view)
-    });
-    ws.handle = app.handle();
-    let tx = ws.hosts[0].connection.commands.clone();
-    live_terminal(&mut ws, "block:a", &tx);
-    let model = &mut ws.hosts[0].model;
-    model.protocol.api_revision = Some(37);
-    model.foreground.insert("block:a".into(), vec![132]);
-    model.programs.insert("block:a".into(), "zsh".into());
-    let mut rt = app
-        .init(move || ws)
-        .headless_runtime((1024., 700.), Env::new(true, 1.));
-    rt.frame(0.);
-    let model_fact = |ws: &mut Workspace, name: &str| {
-        set_activity(
-            ws,
-            "block:a",
-            &[(
-                "rex-rune/model",
-                StatusRecord {
-                    title: Some(name.into()),
-                    owner: Some(132),
-                    ..Default::default()
-                },
-            )],
-        )
-    };
-    model_fact(&mut rt.state, "astra");
+    let (mut rt, rx) = agent((1024., 700.), "ffmpeg");
+    rt.state.spoken = Default::default();
+    let programs = &mut rt.state.hosts[0].model.programs;
+    programs.insert("block:a".into(), "zsh".into());
     ctrl_shift(&mut rt, 'm');
     assert!(
         !rt.state.voice.recording(),
@@ -220,11 +353,7 @@ fn voice_note_handoff() {
     assert!(!rt.state.voice.keeps() && !rt.state.check_voice_note());
 
     // A recorder that ends by itself says so until he closes it or records again.
-    let folder = tempfile::tempdir().unwrap();
-    let config = folder.path().join("voice.json");
-    let settings = folder.path().join("workspace.json");
-    std::fs::write(&config, r#"{"note": "", "recorder": "broken"}"#).unwrap();
-    rt.state.spoken = crate::app::spoken::Spoken::start(&settings);
+    rt.state.spoken = recorder_named("broken");
     ctrl_shift(&mut rt, 'y');
     rt.frame(0.);
     assert!(!rt.state.voice.recording());

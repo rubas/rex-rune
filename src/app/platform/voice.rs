@@ -108,7 +108,8 @@ pub fn start(program: &str, finished: Finished, heard: Heard) -> std::io::Result
     })))
 }
 
-/// Hears one level, and with the program "broken" it ends by itself.
+/// Hears one level. The program "broken" ends by itself. At the end, "empty" has nothing to hand
+/// over and "slow" never does.
 #[cfg(test)]
 pub fn start(program: &str, finished: Finished, heard: Heard) -> std::io::Result<Recorder> {
     heard(-20.);
@@ -116,8 +117,11 @@ pub fn start(program: &str, finished: Finished, heard: Heard) -> std::io::Result
         finished(None);
         return Ok(Recorder(Box::new(|| ())));
     }
-    Ok(Recorder(Box::new(move || {
-        finished(Some(b"ID3 test fixture".to_vec()))
+    let program = program.to_owned();
+    Ok(Recorder(Box::new(move || match program.as_str() {
+        "slow" => {}
+        "empty" => finished(None),
+        _ => finished(Some(b"ID3 test fixture".to_vec())),
     })))
 }
 

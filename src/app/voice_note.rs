@@ -64,9 +64,14 @@ struct Kept {
 }
 
 impl VoiceNote {
-    #[cfg(test)]
+    /// Also until the recorder has handed over what he sent.
     pub fn recording(&self) -> bool {
         self.capture.is_some()
+    }
+
+    /// The recording that he can still send or cancel.
+    fn open(&self) -> Option<&Capture> {
+        self.capture.as_ref().filter(|r| r.recorder.is_some())
     }
     #[cfg(test)]
     pub fn keeps(&self) -> bool {
@@ -132,7 +137,7 @@ impl Workspace {
 
     /// How well he is heard, the tab that he records for and whether Esc cancels here.
     pub(super) fn recorded_for(&self) -> Option<(&Level, String, bool)> {
-        let r = self.voice.capture.as_ref()?;
+        let r = self.voice.open()?;
         let tab = self.voice_tab(&r.target);
         Some((&r.level, tab, self.escapes_voice_note()))
     }
@@ -158,11 +163,14 @@ impl Workspace {
         self.voice.pane.take()
     }
 
-    /// Esc cancels in the terminal that he records for. Anywhere else, and in copy mode, the key is
-    /// not for this.
+    /// Esc cancels in the terminal that he records for. Anywhere else, over that terminal and in copy
+    /// mode, the key is not for this.
     fn escapes_voice_note(&self) -> bool {
-        let here = self.focused_key().filter(|_| !self.in_copy_mode());
-        let target = self.voice.capture.as_ref().map(|r| &r.target);
+        let covered = self.panel.is_some() || self.overlay.is_some() || self.page.is_shown();
+        let here = self
+            .focused_key()
+            .filter(|_| !covered && !self.in_copy_mode());
+        let target = self.voice.open().map(|r| &r.target);
         here.zip(target)
             .is_some_and(|((host, block), target)| (host, &block) == (target.host, &target.block))
     }
@@ -176,7 +184,7 @@ impl Workspace {
     }
 
     pub(super) fn cancel_voice_note(&mut self) {
-        self.voice.capture = None;
+        self.voice.capture.take_if(|r| r.recorder.is_some());
     }
 
     /// Keeps the time and the words about silence right while he speaks.
@@ -234,11 +242,11 @@ impl Workspace {
             self.inform(reason);
             return;
         }
-        if self.finish_voice_note() {
-            return;
-        }
         if self.chooses_project() {
             self.toggle_spoken_task(tx);
+            return;
+        }
+        if self.finish_voice_note() {
             return;
         }
         if self.is_answer_stack_open() {
@@ -273,6 +281,9 @@ impl Workspace {
                 Some(&mut r.level)
             },
         );
+        if recorder.is_some() {
+            self.forget_lost_voice_note();
+        }
         self.voice.capture = recorder.map(|recorder| Capture {
             id,
             target,
@@ -287,9 +298,9 @@ impl Workspace {
         };
         match bytes.filter(|_| r.recorder.is_none()) {
             Some(bytes) => self.send_voice_note(r.target, bytes.into()),
-            None if self.chooses_project() => self.lost_recording(),
             None => {
                 let text = voice_level::lost(Some(&self.voice_tab(&r.target)));
+                self.say_in_project(text.clone());
                 self.voice.lost = Some((r.target, text));
             }
         }
