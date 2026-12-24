@@ -109,7 +109,8 @@ client, launcher and icons, never the `rex` server.
   or `file:` link. Paths a program broke at the edge work too. The tooltip names the
   host. Rex Rune copies the remote file to the private cache folder
   `~/.cache/rex-rune/opened`, never Downloads. It deletes the copy after a day and
-  never opens the same path on this computer. Pictures, videos, audio and PDFs open
+  never opens the same path on this computer. Rex Rune keeps the copy if you change it
+  and doesn't delete files you save beside it. Pictures, videos, audio and PDFs open
   directly in their default app if the content matches the name. SVGs and other files
   ask first, with Cancel, **Show in folder** and **Open with…**. Launchers,
   installers, scripts and programs are only shown in their folder. Rex doesn't report
