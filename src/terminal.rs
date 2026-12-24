@@ -548,6 +548,8 @@ pub struct Frame {
     pub selection_revision: u64,
     /// Per row: the row soft-wraps into the next one.
     pub wrapped: Vec<bool>,
+    /// The first row goes on from one above, which isn't shown.
+    pub continues: bool,
     /// The user's search of this terminal, while there is one.
     pub search: Option<search::Results>,
     /// Local VT copy-mode cursor and selection state, while copy mode is active.
@@ -812,6 +814,7 @@ impl Renderer {
                 terminal.height_px()? / u32::from(row_count).max(1),
             ],
             wrapped: Vec::new(),
+            continues: false,
             search: None,
             copy: None,
         };
@@ -824,6 +827,9 @@ impl Renderer {
                 row.selection()?
                     .map(|s| (usize::from(s.start_x), usize::from(s.end_x))),
             );
+            if y == 0 {
+                frame.continues = row.raw_row()?.is_wrap_continuation()?;
+            }
             let id = row.id()?;
             let cacheable = !id.is_none();
             if cacheable {

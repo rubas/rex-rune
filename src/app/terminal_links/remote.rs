@@ -21,8 +21,19 @@ pub const COPY_WARNING: &str = "Rex Rune copies the file to this computer and de
 
 /// The tooltip of a path.
 pub fn remote_help(key: &str, file: &RemotePath, host: &str) -> String {
-    let path = &file.names()[0];
-    format!("{key}+click to open {path} from {host}")
+    // A click opens the first of these that is there. For any other file Rex Rune asks.
+    let mut names = file.names().iter();
+    let first = names.next().expect("a path");
+    let others: Vec<&str> = names
+        .take_while(|name| Media::of_name(name).is_some())
+        .map(String::as_str)
+        .collect();
+    let paths = match others.split_last() {
+        None => first.clone(),
+        Some((last, [])) => format!("{first} or {last}"),
+        Some((last, rest)) => format!("{first}, {} or {last}", rest.join(", ")),
+    };
+    format!("{key}+click to open {paths} from {host}")
 }
 
 pub struct RemoteFiles {
