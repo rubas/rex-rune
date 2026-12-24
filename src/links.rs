@@ -197,12 +197,15 @@ impl Frame {
 /// Match a whole token. In particular, never extract /path from another URI.
 fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
     // Paired quotes delimit a literal path from / or ~/, including any spaces.
-    if let Some((i, quote)) = text[..byte].rmatch_indices(['\'', '"', '`']).next()
-        && short::anchored(&text[i + 1..])
-    {
+    // One of the other quotes can be in it, as in "/tmp/Sam's old/report.html".
+    for (i, quote) in text[..byte].rmatch_indices(['\'', '"', '`']) {
         let start = i + 1;
-        let end = start + text[start..].find(quote)?;
-        return (byte < end && end - start <= recent_paths::PATH_MAX).then_some(start..end);
+        if short::anchored(&text[start..]) {
+            let end = start + text[start..].find(quote)?;
+            if byte < end {
+                return (end - start <= recent_paths::PATH_MAX).then_some(start..end);
+            }
+        }
     }
     let start = text[..byte]
         .rmatch_indices(stops)
@@ -212,7 +215,10 @@ fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
     let end = text[byte..].find(stops).map_or(text.len(), |i| byte + i);
     // A picture or a link in Markdown, such as `![](/tmp/shot.png)`.
     let start = match text[start..end].find("](") {
-        Some(i) if !short::anchored(&text[start..]) && !text[start..end].contains("://") => {
+        Some(i)
+            if (text[..start].ends_with('[') || !short::anchored(&text[start..]))
+                && !text[start..end].contains("://") =>
+        {
             start + i + 2
         }
         _ => start + short::in_call(&text[start..end]).unwrap_or(0),
@@ -221,11 +227,7 @@ fn token_range(text: &str, byte: usize) -> Option<Range<usize>> {
         return None;
     }
     let token = &text[start..end];
-    if token.starts_with('/') {
-        if token.len() > recent_paths::PATH_MAX {
-            return None;
-        }
-    } else if token
+    if token
         .get(..5)
         .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
     {
@@ -323,11 +325,13 @@ impl AppUri {
         if raw.len() > recent_paths::PATH_MAX
             || !raw.bytes().all(|b| b.is_ascii_graphic())
             || raw.contains('\\')
-            || decode(raw, false)?.chars().any(recent_paths::refused)
         {
             return None;
         }
         let (scheme, rest) = raw.split_once("://")?;
+        if decode(raw, false)?.chars().any(recent_paths::refused) {
+            return None;
+        }
         let url = url::Url::parse(raw).ok()?;
         let authority = rest.split(['/', '?', '#']).next()?;
         if SCHEMES.contains(&url.scheme())

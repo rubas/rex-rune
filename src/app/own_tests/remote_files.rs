@@ -680,6 +680,49 @@ fn a_short_path_shows_where_it_leads_and_opens_that() {
     assert!(shows(&b, "Ctrl+click to open the page /home/u/report.html"));
 }
 
+#[test]
+fn a_tooltip_names_each_picture_that_a_click_can_open() {
+    if !PORTAL_SUPPORTED {
+        return;
+    }
+    let mut b = bench(b"  /srv/a-folder-with-a-long-nam/shot.png");
+    let shows = |b: &Bench, help: &str| {
+        let elements = b.rt.elements();
+        elements.iter().any(|e| e.help.as_deref() == Some(help))
+    };
+    let first = "/srv/a-folder-with-a-long-nam/shot.png";
+    b.hover(0., 6.);
+    assert!(shows(&b, &format!("Ctrl+click to open {first} from epyc")));
+    // The program prints the next row while he points at the first.
+    let prints = |b: &mut Bench, next: &str| {
+        let mut terminal = ghostty_vt::Terminal::new(ghostty_vt::TerminalOptions {
+            cols: 40,
+            rows: 4,
+            max_scrollback: 0,
+        })
+        .unwrap();
+        terminal.vt_write(format!("  {first}\r\n  {next}").as_bytes());
+        let mut frame = rex_rune::terminal::Renderer::new()
+            .unwrap()
+            .frame(&terminal)
+            .unwrap();
+        b.rt.update(|s, _| {
+            let key = s.term_key("block:a");
+            let term = s.terminals.get_mut(&key).unwrap();
+            frame.stream_epoch = term.frame.as_ref().unwrap().stream_epoch;
+            term.frame = Some(std::sync::Arc::new(frame));
+            term.look_again(true);
+        });
+        settle(&mut b.rt);
+    };
+    prints(&mut b, "then.png");
+    let both = format!("Ctrl+click to open {first}then.png or {first} from epyc");
+    assert!(shows(&b, &both));
+    prints(&mut b, "then.html");
+    let page = format!("Ctrl+click to open the page {first}then.html");
+    assert!(shows(&b, &page));
+}
+
 fn rex_target(b: &Bench) -> Target {
     let options = rex_rune::links::LinkOptions {
         remote: true,

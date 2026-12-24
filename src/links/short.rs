@@ -67,22 +67,26 @@ pub(super) fn in_call(token: &str) -> Option<usize> {
 }
 
 /// Whether the cells from `start` to `end` meet the edge of the pane where the text can go on in
-/// another row. A name there can be the rest of a longer path, or miss its own end.
+/// another row, also one that isn't shown. A name there can be the rest of a longer path, or miss
+/// its own end.
 pub(super) fn at_break(frame: &Frame, start: usize, end: usize) -> bool {
     let cols = frame.cols as usize;
     let words = |cell: &Cell| cell.text.chars().next().is_some_and(|c| !stops(c));
     let (row, last) = (start / cols, end / cols);
     // The terminal's own breaks are known, so a name goes on over them.
     let wrapped = |r: usize| frame.wrapped.get(r).copied().unwrap_or(false);
-    let before =
-        row > 0 && !wrapped(row - 1) && remote::indent(frame, row) == Some(start % cols) && {
+    let before = (start == 0 && frame.continues)
+        || row > 0 && !wrapped(row - 1) && remote::indent(frame, row) == Some(start % cols) && {
             let mut above = frame.cells[row - 1].iter().rev();
             above.find(|cell| !cell.spacer_tail).is_some_and(words)
         };
     // What follows the name up to the edge can be part of it, such as the dot of `a.test.`.
     let mut rest = frame.cells[last][end % cols + 1..].iter();
-    let after = !wrapped(last)
-        && rest.all(|cell| cell.spacer_tail || words(cell))
-        && remote::indent(frame, last + 1).is_some_and(|c| words(&frame.cells[last + 1][c]));
+    let after = rest.all(|cell| cell.spacer_tail || words(cell))
+        && if wrapped(last) {
+            last + 1 == frame.cells.len()
+        } else {
+            remote::indent(frame, last + 1).is_some_and(|c| words(&frame.cells[last + 1][c]))
+        };
     before || after
 }

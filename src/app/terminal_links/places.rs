@@ -35,9 +35,14 @@ impl Term {
         let Some((index, previous)) = self.link.take() else {
             return;
         };
+        let file = matches!(
+            previous.target,
+            Target::LocalPath(_) | Target::RemotePath(_)
+        );
         let options = LinkOptions {
             files: live && matches!(previous.target, Target::LocalPath(_)),
-            pages: live && matches!(previous.target, Target::Page(_)),
+            // The end of a page's name can have come after the rest of it.
+            pages: live && PAGES && (file || matches!(previous.target, Target::Page(_))),
             apps: live && matches!(previous.target, Target::App(_)),
             remote: live && matches!(previous.target, Target::RemotePath(_)),
         };
