@@ -138,6 +138,14 @@ fn the_file_of_a_tool_call_is_found() {
         path("Copy(1).png", 0, 6).as_deref(),
         Some("/home/u/work/site/Copy(1).png")
     );
+    for text in [
+        "Read(docs/a_1.html, lines 1-50)",
+        "Bash(docs/a_1.html --all)",
+    ] {
+        let whole = "/home/u/work/site/docs/a_1.html";
+        assert_eq!(path(text, 0, 14).as_deref(), Some(whole), "{text}");
+    }
+    assert_eq!(path("open(docs/a.html, 1)", 0, 8), None);
     for text in ["Fetch(demo://host/a.html)", "f(docs/a.html)"] {
         assert_eq!(path(text, 0, 7), None, "{text}");
     }
@@ -177,7 +185,19 @@ fn part_of_a_broken_path_is_no_short_one() {
     let rule = "─".repeat(40);
     assert!(path(&format!("{rule}\r\n docs/a.html"), 1, 4).is_some());
     assert!(path("Made it:\r\ndocs/a.html", 1, 4).is_some());
-    // A path that the terminal wrapped is whole.
+    // A path is whole where the terminal wrapped, also when it ends or starts there.
+    let ends = "Saved my new reports at docs/report.html for you.";
+    assert!(
+        path(ends, 0, 30)
+            .unwrap()
+            .ends_with("site/docs/report.html")
+    );
+    let starts = "I have saved the report for you at (((((docs/report.html)))))";
+    assert!(
+        path(starts, 1, 4)
+            .unwrap()
+            .ends_with("site/docs/report.html")
+    );
     let wrapped = format!("See {}/report.html", "folder/".repeat(6));
     assert!(
         path(&wrapped.replace("//", "/"), 1, 2)

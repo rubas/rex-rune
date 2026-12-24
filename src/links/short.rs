@@ -39,6 +39,7 @@ fn relative(raw: &str, cwd: &str) -> Option<String> {
     // long path down to `.../a.html`.
     if !name.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | '_'))
         || name.starts_with("...")
+        || name.matches('(').count() > name.matches(')').count()
         || name.contains([':', '=', ',', '*', '$', '{', '|', ';'])
     {
         return None;
@@ -59,7 +60,8 @@ pub(super) fn in_call(token: &str) -> Option<usize> {
     let (tool, rest) = token.split_once('(')?;
     let named = tool.starts_with(|c: char| c.is_ascii_uppercase())
         && tool.bytes().all(|b| b.is_ascii_alphabetic());
-    let whole = rest.trim_end_matches(['.', ',', ':', ';']).ends_with(')');
+    // The call goes on after a space in `Read(docs/a.html, lines 1-50)`.
+    let whole = !rest.contains(')') || rest.trim_end_matches(['.', ',', ':', ';']).ends_with(')');
     (named && whole && !rest.contains("://")).then_some(tool.len() + 1)
 }
 
@@ -69,13 +71,17 @@ pub(super) fn at_break(frame: &Frame, start: usize, end: usize) -> bool {
     let cols = frame.cols as usize;
     let words = |cell: &Cell| cell.text.chars().next().is_some_and(|c| !stops(c));
     let (row, last) = (start / cols, end / cols);
-    let before = row > 0 && remote::indent(frame, row) == Some(start % cols) && {
-        let mut above = frame.cells[row - 1].iter().rev();
-        above.find(|cell| !cell.spacer_tail).is_some_and(words)
-    };
+    // The terminal's own breaks are known, so a name goes on over them.
+    let wrapped = |r: usize| frame.wrapped.get(r).copied().unwrap_or(false);
+    let before =
+        row > 0 && !wrapped(row - 1) && remote::indent(frame, row) == Some(start % cols) && {
+            let mut above = frame.cells[row - 1].iter().rev();
+            above.find(|cell| !cell.spacer_tail).is_some_and(words)
+        };
     // What follows the name up to the edge can be part of it, such as the dot of `a.test.`.
     let mut rest = frame.cells[last][end % cols + 1..].iter();
-    let after = rest.all(|cell| cell.spacer_tail || words(cell))
+    let after = !wrapped(last)
+        && rest.all(|cell| cell.spacer_tail || words(cell))
         && remote::indent(frame, last + 1).is_some_and(|c| words(&frame.cells[last + 1][c]));
     before || after
 }

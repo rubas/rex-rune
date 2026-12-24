@@ -180,7 +180,7 @@ pub(super) fn broken(
         return None;
     }
     // A short name is not put together from rows: any two words could make one.
-    let path = |raw: &str| short::resolve(raw, place).filter(|_| short::anchored(raw));
+    let path = |raw: &str| short::anchored(raw).then(|| short::resolve(raw, place))?;
     let whole = path(&text[found.clone()])?;
     let range =
         offsets.partition_point(|&o| o < found.start)..offsets.partition_point(|&o| o < found.end);
