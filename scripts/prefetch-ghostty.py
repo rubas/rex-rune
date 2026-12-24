@@ -42,6 +42,8 @@ import tarfile
 import time
 import urllib.request
 
+import zig_packages
+
 ROOT = Path(__file__).resolve().parent.parent
 LOCK_FIELDS = ('commit', 'version', 'url', 'sha256', 'root')
 DOWNLOAD_TIMEOUT = 300
@@ -332,6 +334,7 @@ def main(argv=None):
         version = subprocess.run([zig, 'version'], check=True, stdout=subprocess.PIPE,
                                  text=True).stdout.strip()
         command = zig_command(zig, args.fetch, options)
+        zig_packages.seed(tarball, zig_cache)
         print(f'zig {version}: {" ".join(command)} with ZIG_GLOBAL_CACHE_DIR={zig_cache}',
               flush=True)
         fetch_packages(command, source, zig_cache, args.attempts, args.retry_delay)
