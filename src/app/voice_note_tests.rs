@@ -535,6 +535,30 @@ fn voice_note_handoff() {
     }
 }
 
+/// The launcher of `agy` waits for it, so Rex names the shell that runs the launcher.
+#[test]
+fn an_agent_behind_its_launcher_takes_a_voice_note() {
+    if !crate::app::platform::voice::SUPPORTED {
+        return;
+    }
+    let (mut rt, rx) = agent((1024., 700.), "ffmpeg");
+    let programs = &mut rt.state.hosts[0].model.programs;
+    programs.insert("block:a".into(), "bash".into());
+    let record = |owner| StatusRecord {
+        app: Some("antigravity".into()),
+        owner: Some(owner),
+        ..Default::default()
+    };
+    // What an agent that ended left behind says nothing about the shell.
+    for (owner, takes) in [(131, false), (132, true)] {
+        set_activity(&mut rt.state, "block:a", &[("", record(owner))]);
+        ctrl_shift(&mut rt, 'm');
+        assert_eq!(rt.state.voice.recording(), takes);
+    }
+    ctrl_shift(&mut rt, 'm');
+    assert_eq!(uploads(&rx), 1);
+}
+
 #[test]
 fn the_bar_covers_the_prompt_and_stays_there() {
     if !crate::app::platform::voice::SUPPORTED {

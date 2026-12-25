@@ -4,6 +4,7 @@
 //! The recordings stay in memory until their answer has arrived or their agent has started.
 use super::{
     input,
+    integrations::agent_in,
     overlay::look,
     platform::voice,
     question_card::Asked,
@@ -208,7 +209,7 @@ impl Workspace {
         if !model.protocol.api_revision_at_least(35) {
             return None;
         }
-        listens(model.programs.get(block)?, &model.facts(block).model?)
+        listens(agent_in(model, block)?, &model.facts(block).model?)
     }
 
     /// What an agent is told about a recording: `listen` with its tool where it takes sound, or his

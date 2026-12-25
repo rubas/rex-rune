@@ -1,7 +1,7 @@
 //! A recording for the agent whose terminal was on screen when it began. It goes there from wherever
 //! he presses the shortcut again. What can't be sent stays until he sends it to another agent.
 use super::{
-    integrations::AGENTS,
+    integrations::agent_in,
     platform::voice,
     voice_level::{self, Level},
     workspace::{HostId, NoticeTone, Workspace},
@@ -90,10 +90,9 @@ impl Workspace {
     fn takes_voice_note(&self, host: HostId, block: &str) -> Option<(usize, u64)> {
         let index = self.host_index(host)?;
         let model = &self.hosts[index].model;
-        let program = model.programs.get(block)?;
         let takes = model.connected
             && model.protocol.api_revision_at_least(35)
-            && AGENTS.iter().any(|(id, _)| id == program)
+            && agent_in(model, block).is_some()
             && self.takes_recordings(host, block)
             && !model.activity.get(block).is_some_and(|records| {
                 statuses(records)
