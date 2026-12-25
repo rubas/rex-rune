@@ -280,6 +280,26 @@ fn dispatch_over(
     }
 }
 
+/// The row of Find a terminal that a key goes to by its number.
+fn found_number(s: &Workspace, ev: &KeyEvent) -> Option<usize> {
+    let panel = s
+        .panel
+        .as_ref()
+        .filter(|p| matches!(p.kind, PanelKind::Terminals))?;
+    let m = ev.mods;
+    // Shift types the digits of some layouts.
+    let number = match &ev.key {
+        Key::Command(c) if ctrl(ev) && !m.alt => c.to_digit(10).map(|n| n as usize),
+        Key::Text(t)
+            if !(m.ctrl || m.cmd || m.logo || m.alt) && panel.inputs[0].text.is_empty() =>
+        {
+            t.parse().ok()
+        }
+        _ => None,
+    };
+    number.filter(|n| (1..=9).contains(n))
+}
+
 /// Keys a list popup (switcher, Commands, host step, pane menu) takes, from its field or root.
 pub fn list_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if global_key(s, ev, tx) {
@@ -392,6 +412,12 @@ pub fn list_key(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 .is_some_and(|p| matches!(p.kind, PanelKind::Pane | PanelKind::Layer)) =>
         {
             s.close_panel(tx)
+        }
+        _ if let Some(number) = found_number(s, ev) => {
+            consume_key(s, ev, tx);
+            if !tx.key_repeat() {
+                s.go_to_found(number, tx);
+            }
         }
         // A host filter row toggles on plain Space, like a checkbox, and keeps the list open.
         _ if space(ev, tx) => {

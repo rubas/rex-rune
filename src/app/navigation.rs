@@ -41,6 +41,9 @@ pub struct Pending {
 
 #[derive(Default)]
 pub struct History {
+    /// Every visit once, the newest last. Going back and setting off again drops the visits
+    /// ahead from `entries`, but they were still seen.
+    seen: Vec<Visit>,
     entries: Vec<Visit>,
     cursor: usize,
     pub pending: Option<Pending>,
@@ -53,7 +56,7 @@ pub struct History {
 }
 impl History {
     pub fn recent(&self) -> impl Iterator<Item = &Visit> {
-        self.entries.iter().rev()
+        self.seen.iter().rev()
     }
 
     fn observe(&mut self, visit: Visit) {
@@ -65,6 +68,13 @@ impl History {
             return;
         }
         self.pending = None;
+        if self.seen.last() != Some(&visit) {
+            self.seen.retain(|v| *v != visit);
+            self.seen.push(visit.clone());
+            if self.seen.len() > 128 {
+                self.seen.remove(0);
+            }
+        }
         if self.entries.get(self.cursor) == Some(&visit) {
             return;
         }
@@ -93,6 +103,7 @@ impl History {
     }
 
     fn retain(&mut self, valid: impl Fn(&Visit) -> bool) {
+        self.seen.retain(&valid);
         let old = self.cursor;
         let old_origin = self.origin();
         let mut kept = Vec::new();

@@ -32,6 +32,10 @@ pub const OPEN_ROW: f32 = 2. * PAD + TITLE + DETAIL;
 const EDGE: f32 = 12.;
 const RADIUS: f32 = 6.;
 const JUMPS: usize = 9;
+/// Find a terminal starts with this many of the terminals last on screen. The numbers after
+/// them go to the first rows of the sections.
+const RECENT: usize = 5;
+const RECENT_GROUP: &str = "Recent";
 const MARK: f32 = 18.;
 const MARK_GAP: f32 = 5.;
 const TITLE_INSET: f32 = MARK + MARK_GAP;
@@ -916,26 +920,56 @@ impl Workspace {
         }
 
         // Ctrl K, Enter goes back, even across machines with the same tab ids.
-        let current = match &self.navigation.pending {
-            Some(p) if !self.slots.in_workspace() => p.from.clone(),
-            _ => self.row_on_screen(),
-        };
-        let index = |row: &Row| {
-            entries.iter().position(|e| {
-                matches!(&e.action, Intent::ActivityTab(t) if t.host == row.host
-                && t.session == row.session && t.window.as_ref() == Some(&row.window))
-            })
-        };
-        self.navigation
-            .recent()
-            .filter_map(Row::aimed)
-            .filter(|row| Some(row) != current.as_ref())
-            .find_map(|row| index(&row))
-            .or_else(|| current.as_ref().and_then(index))
+        if entries.first().is_some_and(|e| e.group == RECENT_GROUP) {
+            return Some(0);
+        }
+        let current = self.row_in_front()?;
+        entries.iter().position(|e| current.opened_by(e))
     }
 
-    /// The find field's rows, drawn as Activity rows: a terminal matches by its title, its
-    /// machine or its program's message. Under them, the lines its search found in what the
+    /// The terminal the person looks at, also while a navigation takes the screen elsewhere.
+    fn row_in_front(&self) -> Option<Row> {
+        match &self.navigation.pending {
+            Some(p) if !self.slots.in_workspace() => p.from.clone(),
+            _ => self.row_on_screen(),
+        }
+    }
+
+    /// Find a terminal numbers its first rows. A number alone goes to its row while the field
+    /// is empty, and with Ctrl or Command also during a search, which can hold digits.
+    pub(super) fn go_to_found(&mut self, number: usize, tx: &mut Tx) {
+        let action = self
+            .entries()
+            .into_iter()
+            .nth(number - 1)
+            .filter(|entry| entry.enabled)
+            .map(|entry| entry.action);
+        if let Some(action) = action {
+            self.perform(action, tx);
+        }
+    }
+
+    /// The key that goes to the finder's row `index`. Later rows keep its room, so their ages
+    /// stay in one column.
+    pub(super) fn found_key(&self, index: usize, lit: bool) -> El {
+        let searching = self
+            .panel
+            .as_ref()
+            .is_some_and(|p| !p.inputs[0].text.is_empty());
+        let (width, modifier) = match (searching, rex_rune::keymap::command_key()) {
+            (false, _) => (18., ""),
+            (true, false) => (28., "⌃"),
+            (true, true) => (28., "⌘"),
+        };
+        row().w(width).children(
+            (index < JUMPS)
+                .then(|| super::keycaps::keycap(&format!("{modifier}{}", index + 1), lit).w_full()),
+        )
+    }
+
+    /// The find field's rows, drawn as Activity rows: the terminals last on screen, then the
+    /// rest under the list's sections. A terminal matches by its title, its machine or its
+    /// program's message. Under them, the lines its search found in what the
     /// terminals show ([`text_entries`](Workspace::text_entries)).
     pub fn terminal_entries(&self, query: &str) -> Vec<Entry> {
         let now = Instant::now();
@@ -944,7 +978,7 @@ impl Workspace {
             .into_iter()
             .flat_map(|(section, rows)| rows.into_iter().map(move |listed| (section, listed)))
             .collect();
-        let rows = listed
+        let mut rows: Vec<_> = listed
             .iter()
             .filter_map(|(section, Listed { host, terminal: t })| {
                 let (section, host) = (*section, *host);
@@ -978,7 +1012,22 @@ impl Workspace {
                 Some((entry, key))
             })
             .collect();
-        let mut entries = matching::rank_in_groups(rows);
+        let current = self.row_in_front();
+        let mut recent: Vec<_> = self
+            .navigation
+            .recent()
+            .filter_map(Row::aimed)
+            .filter(|seen| Some(seen) != current.as_ref())
+            .filter_map(|seen| {
+                let at = rows.iter().position(|(entry, _)| seen.opened_by(entry))?;
+                let (mut entry, key) = rows.remove(at);
+                entry.group = RECENT_GROUP.into();
+                Some((entry, key))
+            })
+            .take(RECENT)
+            .collect();
+        recent.append(&mut rows);
+        let mut entries = matching::rank_in_groups(recent);
         if self.panel.as_ref().is_none_or(|p| p.text_reads.is_none()) {
             return entries;
         }
@@ -1011,6 +1060,12 @@ pub struct Row {
 }
 
 impl Row {
+    /// Whether the finder's `entry` opens this terminal.
+    fn opened_by(&self, entry: &Entry) -> bool {
+        matches!(&entry.action, Intent::ActivityTab(t) if t.host == self.host
+            && t.session == self.session && t.window.as_ref() == Some(&self.window))
+    }
+
     /// The terminal `visit` takes the screen to, when it names one.
     pub(super) fn aimed(visit: &Visit) -> Option<Self> {
         Some(Row {

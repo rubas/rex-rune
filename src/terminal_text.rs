@@ -22,7 +22,7 @@ pub const MAX_BYTES: usize = 512 * 1024;
 const BEFORE: usize = 12;
 /// About how many cells of its line the narrowest row shows, next to the widest name. A line
 /// whose match ends within them isn't cut.
-const FIT: usize = 32;
+const FIT: usize = 27;
 /// How much a hit keeps from its match on, more than the widest row shows.
 const AFTER: usize = 160;
 
@@ -219,7 +219,7 @@ mod tests {
         let fits = "built /guide/deploy-117.html";
         assert_eq!(found(fits, "deploy").unwrap().0, fits);
         // The line ends soon after its match: the row fills with what comes before it.
-        let ends = "2025-06-01 12:00:03 GET /api/upstream timeout";
+        let ends = "2025-06-01 12:00:03 POST /api/upstream timeout";
         let line = found(ends, "timeout").unwrap().0;
         assert_eq!(line.chars().count(), FIT);
         assert!(line.starts_with('…') && line.ends_with("upstream timeout"));
@@ -229,13 +229,13 @@ mod tests {
         // Wide characters take two cells: 26 of them don't fit.
         let wide = format!("{}needle", "日".repeat(20));
         let line = found(&wide, "needle").unwrap().0;
-        assert_eq!(line, format!("…{}needle", "日".repeat(12)));
+        assert_eq!(line, format!("…{}needle", "日".repeat(10)));
         // A wide match keeps less before it, so it shows whole.
         let needle = "接続タイムアウト待機中";
         let line = found(&format!("{}{needle}", "日".repeat(30)), needle)
             .unwrap()
             .0;
-        assert_eq!(line, format!("…{}{needle}", "日".repeat(4)));
+        assert_eq!(line, format!("…{}{needle}", "日".repeat(2)));
         // A cut doesn't split an emoji sequence.
         let emoji = format!(
             "{}👩\u{200D}💻 checks: timeout on every retry",
@@ -244,7 +244,7 @@ mod tests {
         let line = found(&emoji, "timeout").unwrap().0;
         assert_eq!(line, "…checks: timeout on every retry");
         // Accented letters take one cell, so this line fits.
-        let accents = "WARN café café café café needle";
+        let accents = "WARN café café café needle";
         assert_eq!(found(accents, "needle").unwrap().0, accents);
     }
 
