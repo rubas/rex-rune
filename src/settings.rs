@@ -44,6 +44,10 @@ pub struct Host {
     /// Whether a prompt-capable app may show this host's Lua questions.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub prompts: bool,
+    /// Connect to this `ssh://` host only when asked, so a hardware key is never prompted by
+    /// a background retry (#506). Local to this client; [`Host::pauses_retries`] reads it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pause_retries: bool,
     /// Folded in the sidebar. Kept in `state.json`; read here from an older file only.
     #[serde(default, skip_serializing)]
     pub collapsed: bool,
@@ -64,6 +68,14 @@ pub struct Host {
     /// hard drive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+}
+
+impl Host {
+    /// Whether this host waits for Retry instead of reconnecting on its own. Only `ssh://`
+    /// hosts can: the choice is kept, and does nothing, while the endpoint is another kind.
+    pub fn pauses_retries(&self) -> bool {
+        self.pause_retries && crate::ssh::is_endpoint(&self.endpoint)
+    }
 }
 
 /// A tab this client keeps quiet: no activity word or progress bar on it and no desktop
@@ -645,6 +657,7 @@ impl Default for Settings {
                 endpoint: crate::transport::local_endpoint(),
                 remote_control: false,
                 prompts: true,
+                pause_retries: false,
                 collapsed: false,
                 shell: None,
                 session_directory: None,
@@ -2250,6 +2263,63 @@ mod tests {
     }
 
     #[test]
+    fn paused_retries_default_to_off_and_only_apply_to_ssh_hosts() {
+        let original = serde_json::json!({
+            "label": "touch", "endpoint": "ssh://me@touch.example"
+        });
+        let mut host: Host = serde_json::from_value(original.clone()).unwrap();
+        assert!(!host.pause_retries && !host.pauses_retries());
+        assert_eq!(serde_json::to_value(&host).unwrap(), original);
+
+        host.pause_retries = true;
+        let saved = serde_json::to_value(&host).unwrap();
+        assert_eq!(saved["pause_retries"], true);
+        let mut host: Host = serde_json::from_value(saved).unwrap();
+        assert!(host.pauses_retries());
+        for endpoint in ["https://touch.example", "unix:///run/rex.sock"] {
+            host.endpoint = endpoint.into();
+            assert!(!host.pauses_retries(), "{endpoint}");
+        }
+    }
+
+    #[test]
+    fn a_merged_save_keeps_paused_retries_beside_fields_from_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "hosts": [
+                    {"label": "one", "endpoint": E1, "from_a_newer_version": {"kept": 1}},
+                    {"label": "touch", "endpoint": "ssh://me@touch.example", "newer": [2]},
+                ],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut this = Settings::load(&path).unwrap();
+        let mut other = Settings::load(&path).unwrap();
+        this.hosts[1].pause_retries = true;
+        this.save_merged(&path).unwrap();
+        // Another window that never saw the choice renames the host.
+        other.hosts[1].label = "renamed".into();
+        other.save_merged(&path).unwrap();
+
+        let hosts = on_disk(&path)["hosts"].clone();
+        assert_eq!(hosts[0]["from_a_newer_version"], json!({"kept": 1}));
+        assert!(hosts[0].get("pause_retries").is_none());
+        assert_eq!(hosts[1]["newer"], json!([2]));
+        assert_eq!(hosts[1]["label"], "renamed");
+        assert_eq!(hosts[1]["pause_retries"], true);
+
+        let mut resumed = Settings::load(&path).unwrap();
+        assert!(resumed.hosts[1].pauses_retries());
+        resumed.hosts[1].pause_retries = false;
+        resumed.save_merged(&path).unwrap();
+        assert!(on_disk(&path)["hosts"][1].get("pause_retries").is_none());
+    }
+
+    #[test]
     fn updates_check_defaults_to_true_and_round_trips() {
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(old.updates.check);
@@ -2974,6 +3044,7 @@ mod tests {
             endpoint: endpoint.into(),
             remote_control,
             prompts: true,
+            pause_retries: false,
             collapsed: false,
             shell: None,
             session_directory: None,
@@ -3613,6 +3684,7 @@ mod tests {
             prompts: true,
             session_directory: None,
             icon: None,
+            pause_retries: false,
             shared: None,
         });
         initial.save(&path).unwrap();

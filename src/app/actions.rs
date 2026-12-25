@@ -1,7 +1,7 @@
 //! Named workspace actions and actions offered to other Rex clients.
 //! The registry structure follows Andrea Zito (nivox), commit 8037d78.
 use super::{panel::Intent, splits::SplitWay, workspace::Workspace};
-use rex_rune::connection::Command;
+use rex_rune::connection::{Command, HostCommand};
 use rune::Tx;
 use serde_json::{Value, json};
 
@@ -1126,6 +1126,9 @@ fn run_quietly(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool
             }
         }
         Handler::Paste => s.paste_clipboard(tx),
+        Handler::Reconnect if s.model().awaits_retry() => {
+            s.send(s.active, HostCommand::Reconnect);
+        }
         Handler::Reconnect => {
             if let Some(term) = s.input_terminal_mut() {
                 term.send(Command::Reconnect);

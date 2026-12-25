@@ -33,6 +33,9 @@ mod merged_keymap_tests;
 mod navigation_tests;
 #[path = "pairing_tests.rs"]
 mod pairing_tests;
+#[cfg(unix)]
+#[path = "pause_retries_tests.rs"]
+mod pause_retries_tests;
 #[path = "perform_tests.rs"]
 mod perform_tests;
 #[path = "ports_tests.rs"]

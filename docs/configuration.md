@@ -65,7 +65,9 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
 - saved hosts (label, endpoint, optional default shell and their other choices, an optional
   `session_directory` that new sessions on the host start their first terminal in, and an
   optional `icon` for the list by state: `laptop`, `monitor`, `server` or `cloud`,
-  a hard drive otherwise);
+  a hard drive otherwise). `pause_retries` is `true` on an `ssh://` host that connects only
+  when you press Retry, for hardware keys that need a touch, and is omitted otherwise; see
+  [Pause automatic retries](hosts.md#pause-automatic-retries);
 - tab position (`vertical_tabs`, with `tabs_by_state` for By state; a client that predates
   By state reads that as Sidebar), the sections By state folds (`needs_you_folded`,
   `ready_folded`) or opens (`running_open`, `watching_open`), pane density (`pane_density`: `"compact"` or

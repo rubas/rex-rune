@@ -43,6 +43,7 @@ fn forward_host(dir: &std::path::Path) -> HostConnection {
         ssh,
         Some(dir.join("agent")),
         dir.join("sockets"),
+        AutoRetry::On,
     )
 }
 
@@ -57,6 +58,7 @@ async fn managed_forwards_are_bounded_stop_on_session_close_and_ignore_switches(
     });
     let startup = Startup {
         kind: rexrs::ClientKind::App,
+        auto_retry: AutoRetry::On,
         label: "fixture".into(),
         preferred: None,
         create: None,
@@ -113,6 +115,11 @@ async fn start_forward(host: &HostConnection, port: u16) {
         host.model.lock().unwrap().ssh_problem == Some(crate::ssh::Problem::AuthFailed)
     })
     .await;
+    offer_port(host, port);
+}
+
+/// Reports a listening port in the selected session and forwards it.
+pub(super) fn offer_port(host: &HostConnection, port: u16) {
     let report = crate::ports::PortSnapshot::parse(&json!({
         "ports":[{"port":port, "address":"0.0.0.0", "protocol":"tcp"}]
     }));
@@ -219,6 +226,7 @@ async fn managed_forward_can_change_ports_before_first_active_listener() {
         target: crate::ssh::Target::parse("ssh://fixture").unwrap().unwrap(),
         program,
         agent,
+        paused: watch::channel(false).1,
         remote,
     };
     let report = |state| match state {
@@ -347,16 +355,18 @@ async fn managed_forward_rejects_early_exit_retries_bind_and_reaps_on_host_exit(
     }
 }
 
-fn spawn_with_fake_ssh(
+pub(super) fn spawn_with_fake_ssh(
     endpoint: &str,
     ssh_program: PathBuf,
     ssh_auth_sock: Option<PathBuf>,
     tunnel_dir: PathBuf,
+    auto_retry: AutoRetry,
 ) -> HostConnection {
     HostConnection::spawn_internal(
         endpoint.into(),
         Startup {
             kind: rexrs::ClientKind::App,
+            auto_retry,
             label: "test".into(),
             preferred: None,
             create: None,
@@ -374,7 +384,9 @@ fn spawn_with_fake_ssh(
 }
 
 #[allow(clippy::result_large_err)] // tungstenite's callback fixes the error type.
-async fn accept_unix(listener: &UnixListener) -> WebSocketStream<tokio::net::UnixStream> {
+pub(super) async fn accept_unix(
+    listener: &UnixListener,
+) -> WebSocketStream<tokio::net::UnixStream> {
     // Tunnel::open probes readiness with a raw connect-and-drop before WebSocket connects.
     loop {
         let (stream, _) = listener.accept().await.unwrap();
@@ -394,7 +406,7 @@ async fn accept_unix(listener: &UnixListener) -> WebSocketStream<tokio::net::Uni
     }
 }
 
-async fn wait_for(timeout: Duration, predicate: impl Fn() -> bool) {
+pub(super) async fn wait_for(timeout: Duration, predicate: impl Fn() -> bool) {
     tokio::time::timeout(timeout, async {
         while !predicate() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -495,6 +507,7 @@ printf 'sock /run/rex/server.sock\n'
         fake_ssh.clone(),
         Some(bad_sock.clone()),
         tunnel_dir.clone(),
+        AutoRetry::On,
     );
     wait_for(Duration::from_secs(5), || {
         host.model.lock().unwrap().ssh_problem == Some(crate::ssh::Problem::AuthFailed)
@@ -608,6 +621,7 @@ async fn ssh_agent_wake_ignores_key_problems_no_server_and_non_ssh_hosts() {
             fake_ssh,
             None,
             dir.path().join(format!("tunnels-{name}")),
+            AutoRetry::On,
         );
         wait_for(Duration::from_secs(5), || {
             host.model.lock().unwrap().ssh_problem.as_ref() == Some(&expected_problem)
@@ -687,7 +701,13 @@ case "$last" in
 esac
 "#,
     );
-    let host = spawn_with_fake_ssh("ssh://gateway", ssh, None, dir.path().join("tunnels"));
+    let host = spawn_with_fake_ssh(
+        "ssh://gateway",
+        ssh,
+        None,
+        dir.path().join("tunnels"),
+        AutoRetry::On,
+    );
     // Accept the control socket but never answer the client's hello.
     let mut ws = tokio::time::timeout(Duration::from_secs(5), accept_unix(&listener))
         .await
