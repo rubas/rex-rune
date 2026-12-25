@@ -1133,6 +1133,100 @@ fn children_stay_under_the_caller_and_a_question_brings_up_the_family() {
     }
 }
 
+/// The sidebar, Next waiting agent and Answer Stack go through the questions in one order, and
+/// a question keeps its line whether its text is there or not.
+#[test]
+fn a_question_of_a_child_keeps_its_place_and_its_room() {
+    let (mut ws, _rx) = drawn_terminals();
+    let child = "s-1-0";
+    let row = format!("terminal:1:s:{}", window_id("s", 1));
+    report(&mut ws, 1, "other-1-0", status(ProgramState::Working, None));
+    report(&mut ws, 1, child, fact("opener", "other-1-0", 7));
+    report(&mut ws, 1, "s-0-0", fact("opener", "other-1-0", 7));
+    report(&mut ws, 1, "s-0-0", status(ProgramState::Working, None));
+    report(&mut ws, 1, child, status(ProgramState::Blocked, None));
+    let now = Instant::now();
+    let asked = ws.waiting_panes(now).into_iter();
+    let asked: Vec<_> = asked.map(|w| (w.place.host, w.place.window)).collect();
+    let shown = ws.shown_rows(now).into_iter();
+    let mut shown: Vec<_> = shown.map(|r| (r.host, r.window)).collect();
+    shown.retain(|tab| asked.contains(tab));
+    assert!(asked.len() > 1);
+    assert_eq!(asked, shown);
+    let parent = ws.tab_target(1, "other", &window_id("other", 1)).unwrap();
+    ws.toggle_pin_in_rail(&parent);
+    let mut rt = runtime_at(ws, (1024., 1000.));
+    settle(&mut rt);
+    let dot = |rt: &Runtime<Workspace>, session: &str| {
+        has(
+            rt,
+            &format!("terminal-attention:1:{}", window_id(session, 1)),
+        )
+    };
+    assert!(dot(&rt, "s") && !dot(&rt, "other"), "only the child asks");
+    let height = super::pane_verb_tests::rect(&rt, &row)[3];
+    rt.update(|s, _| {
+        let records = s.hosts[1].model.activity.get_mut(child).unwrap();
+        records.get_mut("").unwrap().msg = Some("Which layout do you want?".into());
+    });
+    settle(&mut rt);
+    assert_eq!(super::pane_verb_tests::rect(&rt, &row)[3], height);
+}
+
+/// A child on screen never looks like a task of its own, also while its section is folded.
+#[test]
+fn a_child_on_screen_stays_under_its_parent_in_a_folded_section() {
+    let (mut ws, _rx) = drawn_terminals();
+    ws.settings.running_open = false;
+    report(&mut ws, 1, "other-1-0", status(ProgramState::Working, None));
+    for block in ["s-1-0", "s-0-0"] {
+        report(&mut ws, 1, block, fact("opener", "other-1-0", 7));
+        report(&mut ws, 1, block, status(ProgramState::Working, None));
+    }
+    let rows = |s: &Workspace| -> Vec<String> {
+        let rows = s.shown_rows(Instant::now()).into_iter();
+        rows.filter(|r| r.host == s.hosts[1].id)
+            .map(|r| r.window)
+            .collect()
+    };
+    let (parent, child) = (window_id("other", 1), window_id("s", 1));
+    assert!(!rows(&ws).contains(&parent));
+    ws.active = 1;
+    let m = &mut ws.hosts[1].model;
+    m.selected = Some("s".into());
+    m.local_tabs.clear();
+    m.views.get_mut("s").unwrap().active_window_id = Some(child.clone());
+    let shown = rows(&ws);
+    let at = shown.iter().position(|w| *w == parent).unwrap();
+    assert_eq!(shown[at..], [parent, child]);
+}
+
+/// Opening and folding Running at the foot scrolls nothing. Too long for the foot, it stays
+/// under the pointer.
+#[test]
+fn running_opens_at_the_foot_without_scrolling_the_rest() {
+    let top = |rt: &Runtime<Workspace>, section: &str| {
+        super::pane_verb_tests::rect(rt, &format!("terminal-section-header:{section}"))[1]
+    };
+    for (height, fits) in [(480., true), (420., false)] {
+        let (mut ws, _rx) = drawn_terminals();
+        ws.settings.running_open = false;
+        let mut rt = runtime_at(ws, (1024., height));
+        settle(&mut rt);
+        scroll_list(&mut rt, -60.);
+        let before = ["ready", "running"].map(|k| top(&rt, k));
+        for open in [true, false] {
+            click(&mut rt, "terminal-section-header:running");
+            settle(&mut rt);
+            settle(&mut rt);
+            if fits {
+                assert_eq!(top(&rt, "ready"), before[0], "open: {open}");
+            }
+            assert_eq!(top(&rt, "running") < before[1], fits && open);
+        }
+    }
+}
+
 #[test]
 fn a_chevron_folds_helpers_in_every_section() {
     let (mut ws, _rx, _base) = by_state();
@@ -3161,19 +3255,12 @@ fn subtasks_draw() {
     let Some(mut camera) = super::pane_verb_tests::Camera::new() else {
         return;
     };
-    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
-    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
     for (height, name) in [(1000., "subtasks"), (640., "subtasks-low")] {
-        draw_subtasks(&mut camera, &fonts, height, name);
+        draw_subtasks(&mut camera, height, name);
     }
 }
 
-fn draw_subtasks(
-    camera: &mut super::pane_verb_tests::Camera,
-    fonts: &crate::app::fonts::Fonts,
-    height: f32,
-    shot: &str,
-) {
+fn draw_subtasks(camera: &mut super::pane_verb_tests::Camera, height: f32, shot: &str) {
     let (mut ws, _rx) = drawn_terminals();
     let size = (1024., height);
     ws.viewport = [size.0, size.1];
@@ -3192,13 +3279,7 @@ fn draw_subtasks(
         report(&mut ws, 1, block, fact("opener", "other-1-0", 7));
         report(&mut ws, 1, block, status(state, None));
     }
-    let mut rt = Runtime::with_text(
-        ws,
-        crate::app::view,
-        size,
-        Env::new(true, 2.),
-        rune::text::TextSystem::new(fonts.files, fonts.families),
-    );
+    let mut rt = super::pane_verb_tests::studio(ws, size, Env::new(true, 2.), true);
     settle(&mut rt);
     camera.snap(&mut rt, &format!("{shot}-work"));
     rt.update(|s, _| {
@@ -3209,9 +3290,7 @@ fn draw_subtasks(
     settle(&mut rt);
     camera.snap(&mut rt, &format!("{shot}-ask"));
     click_delegates(&mut rt, &format!("1:{}", window_id("other", 1)));
-    settle(&mut rt);
     camera.snap(&mut rt, &format!("{shot}-open"));
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 /// What a host's connection delivers, in its order: a tab gone from its session (closed by

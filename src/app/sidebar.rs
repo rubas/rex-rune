@@ -22,6 +22,7 @@ use rex_rune::{
 use rune::{Cursor, Cx, Edge, El, PointerButton, ScrollSpec, Transition, Tx, col, el, row, text};
 
 mod by_state;
+pub(super) use by_state::Ends;
 
 const HOST_ROW: f32 = 28.;
 const SESSION_ROW: f32 = 32.;
