@@ -360,22 +360,17 @@ pub(super) fn strip(s: &Workspace, level: &Level, time: El) -> El {
 const HIGH: f32 = 56.;
 /// Under the bar, and beside it where a pane is narrow.
 const GAP: f32 = 6.;
-/// Wide enough to notice, and for a name beside the words about silence.
+/// The mark, the wave and the time.
+const SHORT: f32 = 320.;
+/// For the words about a recording that failed.
 const WIDE: f32 = 640.;
-/// The words about silence need so much. In a narrower pane the bar stands over its neighbour too.
+/// The words about silence need so much, on two lines. In a narrower pane the bar stands over its neighbour too.
 const NARROW: f32 = 340.;
-/// The least of the wave, of one that moves enough to see, and of a name that says something.
-const WAVE: f32 = 80.;
-const FEW: f32 = 40.;
-const NAME: f32 = 48.;
-/// The mark and the space around it, then between the parts.
-const LEAD: f32 = START + 18. + 8.;
-const APART: f32 = 14.;
-/// Before the mark, and around the buttons.
-const START: f32 = 16.;
-const EDGE: f32 = 11.;
-/// A line of the wave or the words above the rest.
-const LINE: f32 = 32.;
+const MARK: f32 = 18.;
+/// Between the parts, and at the round ends.
+const APART: f32 = 12.;
+const START: f32 = 18.;
+const END: f32 = 22.;
 
 fn words() -> TextStyle {
     TextStyle::new(14., 620.).lh(20.)
@@ -385,42 +380,14 @@ fn wide(text: &str, style: TextStyle) -> f32 {
     rune::text::measure(text, &[], style, None).0.ceil()
 }
 
-/// One of the two buttons, as wide as its words need. The keys that do the same are not on it.
-fn button(
-    key: &'static str,
-    label: &'static str,
-    press: impl Fn(&mut Workspace, &mut Tx) + 'static,
-) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .h(HIGH - 2. * EDGE)
-        .w(button_width(label))
-        .center()
-        .radius(8.)
-        .continuous_corners()
-        .fill(rgb(mix(ink(), popover(), 0.08)))
-        .hover_fill(rgb(mix(ink(), popover(), 0.14)))
-        .press_fill(rgb(mix(ink(), popover(), 0.2)))
-        .cursor(Cursor::Pointer)
-        .preserve_focus_on_press(true)
-        .on_press(press)
-        .child(text(label).font(medium(13.).lh(16.)).color(rgb(ink())))
-}
-
-fn button_width(label: &str) -> f32 {
-    wide(label, medium(13.)) + 26.
-}
-
-fn frame(key: &'static str, width: f32, height: f32) -> El {
-    glass(rune::col().key(key).w(width).h(height), 16., false)
+fn frame(key: &'static str, [width, height]: [f32; 2], radius: f32) -> El {
+    glass(rune::col().key(key).w(width).h(height), radius, false)
         // What is behind it is text, which would show through.
         .fill(rgb(popover()))
         .transition(pop_in())
         .cursor(Cursor::Default)
         .preserve_focus_on_press(true)
-        // A click that misses a button isn't for the terminal behind.
+        // A click on it isn't for the terminal behind.
         .on_press(|_: &mut Workspace| {})
 }
 
@@ -433,33 +400,28 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
     let (level, tab) = s.recorded_for()?;
     let hears = level.hears(Instant::now());
     let silent = hears == Hears::Nothing;
+    let on = if silent { on_warning() } else { ink() };
     let time = clock(level.length());
     let figures = TextStyle::new(15., 620.).lh(20.);
     // As wide with any digits.
     let long = wide(&time.replace(|c: char| c.is_ascii_digit(), "0"), figures);
-    let buttons = button_width("Send") + 6. + button_width("Cancel") + EDGE;
-    let rest = most - LEAD - APART - long - APART - buttons;
     let said = said(hears);
-    let needs = match said {
-        None => rest.clamp(FEW, WAVE),
-        Some(said) if hears.is_fine() => wide(said, medium(14.)) + APART + FEW,
-        Some(said) => wide(said, words()),
+    let width = match said {
+        Some(said) if !hears.is_fine() => {
+            (START + MARK + APART + wide(said, words()) + APART + long + END).max(SHORT)
+        }
+        _ => SHORT,
     };
-    // The wave and the words get a line of their own before there is too little of them.
-    let above = needs > rest;
-    let room = if above { rest } else { rest - needs - APART };
-    let on = if silent { on_warning() } else { ink() };
-    let alert = if silent { on } else { chip_ink(warning()) };
-    let name = (room >= NAME).then(|| {
-        let title = format!("Recording for {tab}");
-        text(tab)
-            .key("voice-tab")
-            .label(title.clone())
-            .font(medium(13.).lh(20.))
-            .color(rgb(on))
-            .max_w(room.min(220.))
-            .truncate()
-            .help_when_truncated(title)
+    let size = [width.min(most), HIGH];
+    let mark = if hears.is_fine() {
+        dot()
+    } else {
+        let alert = if silent { on } else { chip_ink(warning()) };
+        glyph(&dialogs::ALERT, MARK, rgb(alert))
+    };
+    let wave = hears.is_fine().then(|| {
+        let wave = meter(s, level).key("voice-wave").h(40.);
+        wave.grow(1.).min_w(0.)
     });
     let said = said.map(|said| {
         if hears.is_fine() {
@@ -469,86 +431,43 @@ fn bar(s: &Workspace, most: f32) -> Option<(El, [f32; 2])> {
             .key("voice-silent")
             .role("status")
             .font(words())
-            .color(rgb(alert))
+            .color(rgb(on))
+            .wrap()
+            .grow(1.)
+            .shrink()
     });
-    let wave = hears.is_fine().then(|| {
-        let height = if above { 24. } else { 40. };
-        let wave = meter(s, level).key("voice-wave").h(height);
-        wave.grow(1.).min_w(0.)
-    });
-    let heard = row()
-        .key("voice-heard")
-        .grow(1.)
-        .min_w(0.)
-        .gap(APART)
-        .center_y()
-        .children(wave)
-        .children(said);
-    let mark = || {
-        let mark = if hears.is_fine() {
-            dot()
-        } else {
-            glyph(&dialogs::ALERT, 18., rgb(alert))
-        };
-        // Both stand in the same place, so the name does.
-        row().key("voice-mark").w(18.).center().child(mark)
-    };
-    let line = || row().w_full().pl(START).pr(EDGE).center_y();
     let time = text(time)
         .key("voice-time")
         .font(figures)
         .font_features([look::TABULAR])
         .color(rgb(on));
-    let height = HIGH + if above { LINE } else { 0. };
-    let mut bar = frame("voice-bar", most, height).label("Recording");
+    let mut bar = frame("voice-bar", size, HIGH / 2.).label(format!("Recording for {tab}"));
     if silent {
         bar = bar.fill(rgb(warning())).border(1., rgb(warning()));
     }
-    let (over, beside) = if above {
-        (Some(heard.mr(8.)), el().grow(1.))
-    } else {
-        (None, heard)
-    };
-    let bar = bar
-        .children(over.map(|heard| {
-            line()
-                .key("voice-over")
-                .h(LINE)
-                .pt(8.)
-                .gap(8.)
-                .child(mark())
-                .child(heard)
-        }))
-        .child(
-            line()
-                .key("voice-row")
-                .h(HIGH)
-                .child(
-                    if above {
-                        row().key("voice-mark").w(18.)
-                    } else {
-                        mark()
-                    }
-                    .mr(8.),
-                )
-                .children(name.map(|name| name.mr(APART)))
-                .child(beside)
-                .child(time.mx(APART))
-                .child(button("voice-send", "Send", |s, _| {
-                    s.finish_voice_note();
-                }))
-                .child(button("voice-cancel", "Cancel", |s, _| s.cancel_voice_note()).ml(6.)),
-        );
-    Some((bar, [most, height]))
+    let bar = bar.child(
+        row()
+            .w_full()
+            .h(HIGH)
+            .pl(START)
+            .pr(END)
+            .gap(APART)
+            .center_y()
+            .child(row().key("voice-mark").w(MARK).center().child(mark))
+            .children(wave)
+            .children(said)
+            .child(time),
+    );
+    Some((bar, size))
 }
 
 /// Says until he closes it or records again that nothing was recorded.
 fn lost_bar(words: &str, most: f32) -> (El, [f32; 2]) {
     let font = medium(13.).lh(18.);
-    let around = LEAD + 8. + 28. + 4.;
+    let around = 12. + MARK + 8. + 8. + 28. + 4.;
     let (wide, high) = rune::text::measure(words, &[], font, Some(most - around));
     let size = [(wide.ceil() + around).min(most), (high + 18.).max(HIGH)];
-    let bar = frame("voice-lost", size[0], size[1])
+    let bar = frame("voice-lost", size, 16.)
         .role("status")
         .fill(rgb(mix(danger(), popover(), 0.16)))
         .border(1., rgb(danger()))
@@ -561,7 +480,7 @@ fn lost_bar(words: &str, most: f32) -> (El, [f32; 2]) {
                 .center_y()
                 .child(
                     row()
-                        .w(18.)
+                        .w(MARK)
                         .center()
                         .child(dialogs::notice_icon(NoticeTone::Error)),
                 )

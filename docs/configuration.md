@@ -517,7 +517,13 @@ machine’s background session. **Move back** brings it out again.
 **Highlight in the sidebar** in the rename form marks the tab’s row. **Find a terminal**
 (`session.switch`, Ctrl K or Cmd K) matches a terminal's
 name, machine or message, and from two characters on also the lines its terminal
-shows.
+shows. At the top of the list, Recent holds up to five terminals you last looked
+at, newest first, without the one on screen or duplicates below. It starts empty
+on each launch and keeps matching recent terminals on top while you search. The
+first nine rows are numbered, so while the search field is empty, press 1 to 9 to
+open that terminal or Enter for the one you saw last. Ctrl 1 to 9 or Cmd 1 to 9
+opens a numbered row at any time, including during a search when digits go into
+the field.
 
 In **By state** or **Focus**, right-click a ready tab and choose **1h**,
 **2h**, **4h**, **8h** or **Tomorrow 09:00** (local time). For a day, a
@@ -1009,7 +1015,7 @@ You can set `recorder` to the name or path of a program that Rex Rune starts in 
 
 Press Ctrl Shift M in an agent's terminal to record a voice note. Recording continues when you switch tabs, windows or apps. Press Ctrl Shift M again in any Rex Rune tab to stop and send the note to the original agent. Esc only cancels in the original tab. If we can't send the note, we keep it until you send it to another agent or close the notice.
 
-While you record, a bar covers the line you type in and shows the tab name, a live microphone wave, the time and buttons to send or cancel. If we can't find the agent's prompt, the bar sits at the bottom of the pane. It stays at the bottom of the window when you switch tabs. The wave moves smoothly and adjusts to how loud you speak. After 6 seconds with no sound at the start or no level updates, the bar turns amber and says "We can’t hear you. Check your microphone." If recording fails, we show a notice that stays until you close it or record again. Answer Stack and Open project show the same live microphone level beside the field.
+While you record, a small pill sits on the line you type in and shows a red dot, a live microphone wave and the time. If we can't find the agent's prompt, the pill sits at the bottom of the pane. It stays at the bottom of the window when you switch tabs. The wave moves smoothly and adjusts to how loud you speak. After 6 seconds with no sound at the start or no level updates, the pill turns amber and says "We can’t hear you. Check your microphone." If recording fails, we show a notice that stays until you close it or record again. Answer Stack and Open project show the same live microphone level beside the field.
 
 In **Open project** on Linux, press Space in the empty task field to
 record. Press Space again or Enter to stop. Esc discards the recording.

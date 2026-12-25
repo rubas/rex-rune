@@ -2257,6 +2257,134 @@ fn terminal_jump_returns_to_the_last_other_tab_across_hosts() {
     assert_eq!(chosen(&ws), (ws.hosts[1].id, Some(window_id("s", 0))));
 }
 
+/// The person looks at these tabs, one after the other.
+fn look_at(ws: &mut Workspace, tabs: &[(usize, &str, usize)]) {
+    for (host, session, window) in tabs {
+        ws.active = *host;
+        let model = &mut ws.hosts[*host].model;
+        model.selected = Some((*session).into());
+        model.views.get_mut(*session).unwrap().active_window_id = Some(window_id(session, *window));
+        ws.observe_navigation();
+    }
+}
+
+#[test]
+fn the_find_field_starts_with_the_terminals_seen_last_and_numbers_go_to_them() {
+    let (ws, _rx, _) = by_state();
+    let mut rt = runtime(ws);
+    rt.update(|s, _| {
+        look_at(
+            s,
+            &[
+                (0, "s", 0),
+                (0, "other", 0),
+                (1, "s", 1),
+                (0, "third", 1),
+                (0, "other", 0),
+                (0, "other", 1),
+            ],
+        );
+        s.find_terminals();
+    });
+    settle(&mut rt);
+    let found = |ws: &Workspace| -> Vec<(String, usize, Option<String>)> {
+        ws.entries()
+            .into_iter()
+            .map(|e| match e.action {
+                Intent::ActivityTab(t) => (e.group, ws.host_index(t.host).unwrap(), t.window),
+                _ => panic!("a terminal"),
+            })
+            .collect()
+    };
+    let recent =
+        |host, session, window| ("Recent".to_owned(), host, Some(window_id(session, window)));
+    // Each once, the newest first, without the one on screen, which stays in its section.
+    let rows = found(&rt.state);
+    assert_eq!(
+        rows[..4],
+        [
+            recent(0, "other", 0),
+            recent(0, "third", 1),
+            recent(1, "s", 1),
+            recent(0, "s", 0),
+        ]
+    );
+    assert!(rows[4..].iter().all(|(group, ..)| group != "Recent"));
+    let places: std::collections::HashSet<_> = rows
+        .iter()
+        .map(|(_, host, window)| (host, window))
+        .collect();
+    assert_eq!(places.len(), rows.len(), "no terminal is listed twice");
+    assert!(places.contains(&(&0, &Some(window_id("other", 1)))));
+    // Enter goes back, as before.
+    assert_eq!(rt.state.highlighted_row(&rt.state.entries()), Some(0));
+
+    let went_to = |rt: &Runtime<Workspace>| {
+        assert!(rt.state.panel.is_none(), "the list closed");
+        rt.state
+            .navigation
+            .pending
+            .as_ref()
+            .map(|p| p.visit.window.clone())
+    };
+    let press = |rt: &mut Runtime<Workspace>, digit: char, ctrl: bool| {
+        rt.key(KeyEvent {
+            key: if ctrl {
+                Key::Command(digit)
+            } else {
+                Key::Text(digit.into())
+            },
+            mods: Mods {
+                ctrl,
+                ..Mods::default()
+            },
+        });
+        settle(rt);
+    };
+    press(&mut rt, '2', false);
+    assert_eq!(went_to(&rt), Some(Some(window_id("third", 1))));
+
+    // During a search a digit is text, and Ctrl goes to the row with that number.
+    rt.update(|s, _| {
+        s.navigation.cancel();
+        s.find_terminals();
+    });
+    settle(&mut rt);
+    rt.ime(rune::Ime::Commit("s".into()));
+    settle(&mut rt);
+    press(&mut rt, '1', false);
+    assert!(rt.state.panel.is_some());
+    rt.update(|s, _| {
+        s.panel.as_mut().unwrap().inputs[0].text = "s".into();
+        s.query_changed();
+    });
+    settle(&mut rt);
+    let (_, _, third) = found(&rt.state)[2].clone();
+    press(&mut rt, '3', true);
+    assert_eq!(went_to(&rt), Some(third));
+}
+
+#[test]
+fn a_terminal_left_with_back_is_still_seen() {
+    let (mut ws, _rx, _) = by_state();
+    look_at(&mut ws, &[(0, "s", 0), (0, "s", 1), (0, "other", 0)]);
+    let mut tx = rune::Tx::default();
+    ws.navigate_history(-1, &mut tx);
+    let id = ws.navigation.pending.as_ref().unwrap().id;
+    ws.hosts[0].model.navigation_result = Some((id, true));
+    look_at(&mut ws, &[(0, "s", 1), (0, "third", 0)]);
+    let seen: Vec<_> = ws.navigation.recent().map(|v| v.window.clone()).collect();
+    assert_eq!(
+        seen,
+        [
+            Some(window_id("third", 0)),
+            Some(window_id("s", 1)),
+            Some(window_id("other", 0)),
+            Some(window_id("s", 0)),
+        ]
+    );
+}
+
 #[test]
 fn terminal_jump_never_retargets_a_held_key_or_types_during_the_jump() {
     use crate::app::input;
@@ -2998,8 +3126,21 @@ fn terminal_list_draw() {
     settle(&mut rt);
     camera.snap(&mut rt, "terminal-menu");
     rt.update(|s, tx| s.close_panel(tx));
-    // Its find field, with every terminal under the same sections.
-    rt.update(|s, _| s.switch_or_find());
+    // Its find field: the terminals seen last, then the others under the same sections.
+    rt.update(|s, _| {
+        look_at(
+            s,
+            &[
+                (0, "third", 0),
+                (1, "other", 1),
+                (0, "other", 0),
+                (1, "s", 1),
+                (0, "third", 1),
+                (0, "s", 0),
+            ],
+        );
+        s.switch_or_find();
+    });
     settle(&mut rt);
     camera.snap(&mut rt, "terminal-finder");
     rt.ime(rune::Ime::Commit("logs".into()));

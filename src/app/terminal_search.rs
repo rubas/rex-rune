@@ -452,11 +452,17 @@ pub fn text_row(
             rune::el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
         })
         .cursor(Cursor::Pointer)
-        .on_hover(move |s: &mut Workspace| {
+        .on_pointer_move_local(move |s: &mut Workspace, p, tx| {
             // As the finder's other rows: the pointer selects this row by its identity, so
             // Enter runs it and a host wake follows it.
-            if !s.rearrange.holding() {
+            if !p.pressing
+                && !p.touch()
+                && !s.rearrange.holding()
+                && s.panel.as_ref().is_some_and(|p| p.selected != index)
+            {
                 s.select_row(index);
+            } else {
+                tx.live_only();
             }
         })
         .on_press(on_press)

@@ -371,10 +371,12 @@ pub fn list_row(
         el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
     });
     let fonts = r.surface == "fonts";
-    if r.enabled && (fonts || r.surface == "activity") {
+    if r.enabled && (fonts || matches!(r.surface, "activity" | "terminals")) {
         use super::panel::PanelKind;
+        let hover_select = r.hover_select;
         // Regrouping Activity or resizing the font picker can scroll another row
-        // under a parked pointer. Only a free move takes the keyboard selection.
+        // under a parked pointer, and the finder opens under one. Only a free move takes the
+        // keyboard selection.
         e = e
             .cursor(Cursor::Pointer)
             .on_pointer_move_local(move |s: &mut Workspace, p, tx| {
@@ -385,12 +387,17 @@ pub fn list_row(
                     && let Some(panel) = &mut s.panel
                     && matches!(
                         (fonts, &panel.kind),
-                        (true, PanelKind::Fonts(_)) | (false, PanelKind::Activity)
+                        (true, PanelKind::Fonts(_))
+                            | (false, PanelKind::Activity | PanelKind::Terminals)
                     )
                     && panel.selected != index
                 {
-                    panel.selected = index;
-                    panel.row = None;
+                    if let Some(select) = hover_select {
+                        select(s, index);
+                    } else {
+                        panel.selected = index;
+                        panel.row = None;
+                    }
                 } else {
                     tx.live_only();
                 }
