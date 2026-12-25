@@ -31,7 +31,7 @@ struct TerminalView: View {
         return VStack(spacing: 0) {
             // The open tasks take the place of the title, so another one is a tap away.
             if width == .compact { Switcher(workspace: workspace) }
-            if !outer, !terminal, let page = question?.page {
+            if width == .regular, !terminal, let page = question?.page {
                 FilePage(workspace: workspace, file: RemoteFile(item: item, path: page))
                     .clipShape(.rect(cornerRadius: 12))
                     .padding(8)
@@ -217,6 +217,8 @@ struct Composer: View {
     let lines: Int
     @Binding var recording: Bool
     @FocusState.Binding var replying: Bool
+    /// What the agent asked when he began to talk.
+    @State private var asked: Question?
 
     var body: some View {
         let text = Binding(get: { workspace.drafts[item.id] ?? "" },
@@ -247,7 +249,8 @@ struct Composer: View {
                 if speaks {
                     VoiceNote(workspace: workspace, ready: ready, recording: $recording) { voice in
                         attached.wrappedValue.voice = voice
-                        workspace.reply(to: item)
+                        if workspace.question(of: item) == asked { workspace.reply(to: item) }
+                        else { workspace.error = Workspace.changed }
                     }
                     .id(item.id)
                 }
@@ -255,9 +258,10 @@ struct Composer: View {
                     Button("Send", systemImage: "arrow.up.circle.fill") { workspace.reply(to: item) }
                         .labelStyle(.iconOnly).font(.title)
                         .frame(minWidth: 44, minHeight: 44)
-                        .disabled(!ready || (empty && attached.wrappedValue.isEmpty))
+                        .disabled(!ready || attached.wrappedValue.loading > 0 || (empty && attached.wrappedValue.isEmpty))
                 }
             }
+            .onChange(of: recording) { if recording { asked = workspace.question(of: item) } }
             .padding(.leading, item.agent && !recording ? 4 : 8)
             .padding(.trailing, 8)
             .padding(.vertical, 6)

@@ -20,7 +20,7 @@ nonisolated struct Entry: Decodable, Sendable {
     var watching: Bool?
     var since: String?
     var agent, voice: Bool?
-    var rested: String?
+    var works: Bool?
 }
 
 /// What an agent waits for, as the desktop's Answer Stack shows it.
@@ -105,7 +105,7 @@ nonisolated struct Request: Encodable, Sendable {
     var files: Files?
     var cols, rows, lines: Int?
     var question: Question?
-    var path: String?
+    var path, folder: String?
     var file: UUID?
 
     var line: Data? {

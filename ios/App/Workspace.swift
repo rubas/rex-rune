@@ -18,8 +18,8 @@ struct Terminal: Identifiable, Hashable {
     /// Whether an agent reads what he sends, and whether it can take a voice note.
     var agent = false
     var voice = false
-    /// When the agent's last turn ended.
-    var rested: String?
+    /// Whether the agent works, also while its question is open.
+    var works = false
 
     nonisolated enum State: String, Codable {
         case waiting, ready, running
@@ -69,8 +69,9 @@ final class Workspace {
     /// Whether the selected task has the whole screen of the folded phone.
     var full = false { didSet { if full != oldValue { show() } } }
     var wide = false { didSet { if wide != oldValue { show() } } }
-    /// The questions he answered here, with the end of the turn that asked.
-    private var answered: [Asked: String?] = [:]
+    static let changed = "The question changed, so we didn’t send your answer."
+    /// The questions he answered here, and whether the agent had long enough to take the answer.
+    private var answered: [Asked: Bool] = [:]
     private var api: [UUID: Int] = [:]
     @ObservationIgnored private var reads: [UUID: CheckedContinuation<Data?, Never>] = [:]
     var expanded: Set<String> = []
@@ -239,7 +240,7 @@ final class Workspace {
                          topic: entry.topic, state: entry.state, parent: entry.parent.map(identity),
                          question: entry.question, watching: entry.watching == true,
                          since: entry.since.flatMap { try? Date($0, strategy: .iso8601) },
-                         agent: entry.agent == true, voice: entry.voice == true, rested: entry.rested)
+                         agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true)
             }
             terminals = terminals.filter { $0.server != server.id } + list
             if openStartedTask() { return }
@@ -275,7 +276,7 @@ final class Workspace {
             pending[server.id] = nil
             let id = identity(block)
             if !accepted {
-                error = changed ? "The question changed, so we didn’t send your answer."
+                error = changed ? Self.changed
                     : "Check the terminal before sending again."
             } else {
                 if let text = request.text, drafts[id] == text { drafts[id] = nil }
@@ -368,7 +369,8 @@ final class Workspace {
 
     /// Whether the open terminal has the phone's width, so nothing lies beyond its edge.
     var fitted: Bool {
-        guard fits, let grid, let cols = frame?.cols else { return false }
+        guard fits, let grid, let cols = frame?.cols,
+              isSample || selected?.server.map(current) == true else { return false }
         return cols <= grid.cols
     }
 
@@ -385,16 +387,19 @@ final class Workspace {
 
     func question(of item: Terminal) -> Question? {
         guard let question = item.question else { return nil }
-        // The agent took his answer for something else if it still asks after another turn.
-        guard let turn = answered[Asked(id: item.id, question: question)] else { return question }
-        return item.rested == nil || item.rested == turn ? nil : question
+        // It took his answer for something else if it still asks and doesn't work.
+        guard let late = answered[Asked(id: item.id, question: question)] else { return question }
+        return late && !item.works ? question : nil
+    }
+
+    func doubt(_ question: Question, of id: Terminal.ID) {
+        answered[Asked(id: id, question: question)] = true
     }
 
     /// Everything that waits for an answer, in the order of the list.
     var asking: [Terminal] {
-        Group.allCases.filter { $0 != .snoozed }.flatMap { families(in: $0) }
-            .flatMap { [$0.root] + $0.children }
-            .filter { question(of: $0) != nil }
+        families(in: .waiting).flatMap { [$0.root] + $0.children }
+            .filter { waits($0) && question(of: $0) != nil }
     }
 
     func next(after item: Terminal) -> Terminal? {
@@ -418,7 +423,8 @@ final class Workspace {
     func reply(to item: Terminal, with choice: String? = nil) {
         let text = choice ?? drafts[item.id] ?? ""
         let files = choice == nil ? attached[item.id]?.files : nil
-        guard reaches(item), !text.isEmpty || files != nil else { return }
+        guard reaches(item), !text.isEmpty || files != nil,
+              choice != nil || attached[item.id]?.loading ?? 0 == 0 else { return }
         guard text.utf8.count <= 16 * 1024 else {
             error = "Shorten the reply to 16 KB or less."
             return
@@ -444,9 +450,12 @@ final class Workspace {
 
     /// Goes on to the next question, as Answer Stack does.
     private func finish(_ question: Question, of id: Terminal.ID) {
-        let item = terminals.first { $0.id == id }
-        let following = item.flatMap { next(after: $0) }
-        answered[Asked(id: id, question: question)] = .some(item?.rested)
+        let following = terminals.first { $0.id == id }.flatMap { next(after: $0) }
+        answered[Asked(id: id, question: question)] = false
+        Task {
+            try? await Task.sleep(for: .seconds(10))
+            doubt(question, of: id)
+        }
         guard selection == id else { return }
         if let following { selection = following.id } else if !wide && !full { selection = nil }
     }
@@ -459,7 +468,7 @@ final class Workspace {
         return near + terminals.filter { item in item.id == selection && !near.contains { $0.id == item.id } }
     }
 
-    func read(_ path: String, of item: Terminal) async -> Data? {
+    func read(_ path: String, in folder: String?, of item: Terminal) async -> Data? {
         #if DEBUG && targetEnvironment(simulator)
         if isSample { return Self.samplePage }
         #endif
@@ -467,7 +476,7 @@ final class Workspace {
         let id = UUID()
         return await withCheckedContinuation { reply in
             reads[id] = reply
-            link.send(Request(op: .read, path: path, file: id))
+            link.send(Request(op: .read, path: path, folder: folder, file: id))
             Task {
                 try? await Task.sleep(for: .seconds(30))
                 reads.removeValue(forKey: id)?.resume(returning: nil)
@@ -505,7 +514,7 @@ final class Workspace {
     }
 
     func waits(_ item: Terminal) -> Bool {
-        item.state == .waiting && (item.question == nil || question(of: item) != nil)
+        item.state == .waiting && snoozes[item.id] == nil && (item.question == nil || question(of: item) != nil)
     }
 
     private func group(for family: Family) -> Group {

@@ -138,14 +138,14 @@ def test_agent(binary):
             assert task["voice"] and task["state"] == "waiting" and "." not in task["since"], task
 
             # He answers from the list, with no terminal open.
-            asked = {k: question[k] for k in ("record", "stamp", "text")}
-            send(op="answer", id=block, question=dict(asked, text="Another?"), text="1. Ship it")
-            refused = receive(lambda m: "accepted" in m)
-            assert not refused["accepted"] and refused["changed"], refused
-            send(op="answer", id=block, question=asked, text="1. Ship it")
+            for other in (dict(text="Another?"), dict(choices=["Wait", "Ship it"])):
+                send(op="answer", id=block, question=dict(question, **other), text="1. Ship it")
+                refused = receive(lambda m: "accepted" in m)
+                assert not refused["accepted"] and refused["changed"], refused
+            send(op="answer", id=block, question=question, text="1. Ship it")
             assert receive(lambda m: "accepted" in m)["accepted"]
             later = asks("And tell them?")["question"]
-            send(op="answer", id=block, question=asked, text="2. Wait")
+            send(op="answer", id=block, question=question, text="2. Wait")
             assert receive(lambda m: "accepted" in m)["changed"], "never the next question"
 
             # The open terminal has the phone's width.
@@ -163,6 +163,10 @@ def test_agent(binary):
             assert base64.b64decode(receive(lambda m: m.get("file") == "one")["bytes"]) == b"Remember"
             send(op="read", path="/no/such.txt", file="two")
             assert receive(lambda m: m.get("file") == "two")["bytes"] is None
+            (home / "a/out.txt").symlink_to(home / "notes.txt")
+            for path, inside in [("a/long-name.txt", True), ("a/out.txt", False)]:
+                send(op="read", path=str(home / path), folder=str(home / "a"), file=path)
+                assert (receive(lambda m: m.get("file") == path)["bytes"] is not None) == inside, path
 
             send(op="send", target=target, text="broken")
             broken = receive(lambda m: "name.txt). More" in "".join(
@@ -173,7 +177,7 @@ def test_agent(binary):
 
             files = dict(audio=base64.b64encode(b"\0\0\0\x18ftypM4A").decode(),
                          photos=[base64.b64encode(b"\xff\xd8\xff").decode()])
-            send(op="answer", id=block, question={k: later.get(k) for k in asked}, text="Look", files=files)
+            send(op="answer", id=block, question=later, text="Look", files=files)
             assert receive(lambda m: m.get("accepted"))
             told = receive(lambda m: "Read it." in str(m.get("rows")))
             assert "got <Look>" in str(told["rows"]) and "Photo 1: " in str(told["rows"])
@@ -187,6 +191,28 @@ def test_agent(binary):
             send(op="show", id=block, cols=50, rows=20)
             receive(lambda m: m.get("cols") == 50)
         assert size() == before, "also when the phone goes away"
+
+        # At any moment, also before the first picture in the new size, and with nobody reading.
+        def knows(message):
+            return any(t["id"] == block for t in message.get("tasks", []))
+
+        for wait in (0, .003, .01, .03, .1, .3):
+            with Bridge(binary, env) as bridge:
+                bridge.receive(knows)
+                bridge.send(op="show", id=block)
+                bridge.receive(lambda m: m.get("target", {}).get("id") == block)
+                bridge.send(op="show", id=block, cols=50, rows=20)
+                time.sleep(wait)
+            assert size() == before, wait
+        bridge = Bridge(binary, env)
+        bridge.receive(knows)
+        bridge.send(op="show", id=block, cols=50, rows=20)
+        bridge.receive(lambda m: m.get("cols") == 50)
+        bridge.process.stdout.close()
+        bridge.send(op="read", path="/no/such.txt", file="gone")
+        assert bridge.process.wait(timeout=5) != 0
+        bridge.process.stdin.close()
+        assert size() == before, "nobody reads"
 
 
 def test(binary):
@@ -222,6 +248,14 @@ def test(binary):
                 assert receive(lambda m: "accepted" in m)["accepted"], key
             send(op="scroll", target=target, lines=-60)
             receive(lambda m: "3799" not in str(m.get("rows", "3799")))
+            # A program with a screen of its own that ignores the mouse gets arrow keys.
+            send(op="send", target=target, text=r"printf '\033[?1049h'; cat")
+            assert receive(lambda m: "accepted" in m)["accepted"]
+            receive(lambda m: "rows" in m and "3799" not in str(m["rows"]))
+            send(op="scroll", target=target, lines=-2)
+            receive(lambda m: "^[[A^[[A" in str(m.get("rows")))
+            send(op="key", target=target, key="ctrl+c")
+            assert receive(lambda m: "accepted" in m)["accepted"]
             send(op="show", id=tasks[0]["id"])
             send(op="key", target=target, key="enter")
             assert receive(lambda m: "accepted" in m)["accepted"] is False

@@ -129,6 +129,7 @@ final class TaskDraft {
               catalog.agents.contains(plan.harness), starting == nil, !plan.unconfirmed,
               !tooLong, !unreadable else { return false }
         if attached.voice != nil && !speaks { return false }
+        if !attached.isEmpty && !takesFiles || attached.loading > 0 { return false }
         return !attached.isEmpty || !plan.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     /// Whether the chosen harness can take a voice note.
@@ -166,7 +167,7 @@ final class TaskDraft {
 
     func compose(from item: Terminal?) {
         guard starting == nil else { return }
-        if let item, let server = item.server, plan.task.isEmpty {
+        if let item, let server = item.server, plan.task.isEmpty, attached.isEmpty, !plan.unconfirmed {
             plan.host = server
             plan.project = item.repository
             context = item.repository == nil ? item : nil

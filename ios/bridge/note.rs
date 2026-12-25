@@ -3,7 +3,7 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rex_rune::connection::{activity::BlockedKind, agents::Ear};
-use std::path::Path;
+use std::{path::Path, sync::LazyLock};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,7 +14,7 @@ pub struct Files {
 }
 
 /// `voice.json` beside the settings of the desktop app: what any agent that can't listen gets told.
-fn told() -> Option<String> {
+static TOLD: LazyLock<Option<String>> = LazyLock::new(|| {
     #[derive(Deserialize)]
     struct Config {
         note: String,
@@ -22,7 +22,7 @@ fn told() -> Option<String> {
     let path = rex_rune::platform::dirs::config().join("voice.json");
     let config: Config = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     Some(config.note)
-}
+});
 
 /// What an agent does with a recording, if it can do anything with one.
 pub fn instruction(program: &str, model: &str) -> Option<String> {
@@ -31,7 +31,7 @@ pub fn instruction(program: &str, model: &str) -> Option<String> {
             "Listen to my voice note with {}. Follow it directly without transcribing.",
             ear.tool("audio/mp4")
         )),
-        None => told(),
+        None => TOLD.clone(),
     }
 }
 
@@ -67,9 +67,11 @@ pub fn with_files(
     files: Option<Files>,
     instruction: Option<String>,
 ) -> Result<String> {
-    let home = std::env::home_dir().context("no home directory")?;
     let text = match files {
-        Some(files) => files.join(&home.join(".cache/tasks/rex-phone"), &text, instruction)?,
+        Some(files) => {
+            let home = std::env::home_dir().context("no home directory")?;
+            files.join(&home.join(".cache/tasks/rex-phone"), &text, instruction)?
+        }
         None => text,
     };
     ensure!(!text.trim().is_empty(), "empty input");

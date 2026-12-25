@@ -51,7 +51,7 @@ struct VoiceNote: View {
                     pressed = nil
                     // A tap keeps recording. Holding sends on release, away from the button cancels.
                     let held = Date.now.timeIntervalSince(press.at) > 0.4
-                    if held && abs(drag.translation.width) > 80 { cancel() }
+                    if held && hypot(drag.translation.width, drag.translation.height) > 80 { cancel() }
                     else if recording && (held || !press.began) { finish() }
                 })
                 .accessibilityElement()

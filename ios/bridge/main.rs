@@ -72,6 +72,8 @@ enum Request {
     Read {
         path: String,
         file: String,
+        /// Where a file of a page has to be.
+        folder: Option<String>,
     },
     Key {
         target: Target,
@@ -93,11 +95,16 @@ struct Asked {
     record: String,
     stamp: Option<String>,
     text: String,
+    choices: Vec<String>,
 }
 
 impl Asked {
     fn is(&self, open: &Question) -> bool {
         (&self.record, &self.stamp, &self.text) == (&open.record, &open.stamp, &open.text)
+            && self
+                .choices
+                .iter()
+                .eq(open.choices.iter().map(|c| &c.label))
     }
 }
 
@@ -114,9 +121,8 @@ struct Entry {
     parent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     question: Option<Wait>,
-    /// When the agent's last turn ended. A question that it still asks then is open again.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    rested: Option<String>,
+    /// Whether it works, also while a question of it is open.
+    works: bool,
     /// It only waits for something outside.
     watching: bool,
     /// When its state was reported.
@@ -254,10 +260,10 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                     state,
                     parent: facts.opener,
                     question: records.and_then(questions::question).map(Wait::from),
-                    rested: records
-                        .and_then(|records| records.get(""))
-                        .filter(|r| r.state == ProgramState::Done)
-                        .and_then(|r| r.stamp.clone()),
+                    works: records
+                        .into_iter()
+                        .flat_map(statuses)
+                        .any(|r| r.state == ProgramState::Working),
                     watching,
                     since: record
                         .and_then(|r| r.stamp.as_deref())
@@ -391,12 +397,26 @@ fn main() -> Result<()> {
             overrides: Default::default(),
         },
     )))?;
+    let mut fit = Fit::default();
+    let served = serve(&host, &endpoint, &runtime, &mut fit);
+    fit.leave(&host)?;
+    shut_down_hosts();
+    wait_for_hosts(Duration::from_secs(2));
+    served
+}
+
+/// Until the phone hangs up, or can't be written to anymore.
+fn serve(
+    host: &HostConnection,
+    endpoint: &str,
+    runtime: &tokio::runtime::Runtime,
+    fit: &mut Fit,
+) -> Result<()> {
     let (tx, rx) = flume::bounded(1);
     std::thread::spawn(move || {
         let _ = read_requests(tx);
     });
     let mut showing: Option<String> = None;
-    let mut fit = Fit::default();
     let mut displayed: Option<(Target, Arc<Frame>)> = None;
     let mut entries = Vec::new();
     let mut connected = None;
@@ -467,9 +487,9 @@ fn main() -> Result<()> {
                 .context("worker stopped")?;
             overlay = wanted;
         }
-        let live = current.and_then(|e| frame(&host, &e.id));
+        let live = current.and_then(|e| frame(host, &e.id));
         if let (Some(entry), Some((_, frame))) = (current, &live) {
-            fit.apply(&host, entry, (frame.cols, frame.rows))?;
+            fit.apply(host, entry, (frame.cols, frame.rows))?;
         }
         // The program draws again for the new width. The old picture would only flash by.
         let wait = live
@@ -514,7 +534,7 @@ fn main() -> Result<()> {
         let (target, parts) = match req {
             Request::Projects { epoch } => {
                 if project_epoch == Some(epoch) {
-                    projects.list(&host, epoch)?;
+                    projects.list(host, epoch)?;
                 } else {
                     emit(json!({"catalog":epoch}))?;
                 }
@@ -522,7 +542,7 @@ fn main() -> Result<()> {
             }
             Request::Start { epoch, launch } => {
                 if project_epoch == Some(epoch) {
-                    projects.start(&host, epoch, launch)?;
+                    projects.start(host, epoch, launch)?;
                 } else {
                     emit(json!({"start":launch.id,"result":"rejected"}))?;
                 }
@@ -534,7 +554,7 @@ fn main() -> Result<()> {
                     .and_then(|i| entries.iter().find(|e| &e.id == i));
                 let size = cols.zip(rows);
                 if size.is_none() || next.map(|e| &e.id) != current.map(|e| &e.id) {
-                    fit.restore(&host, current)?;
+                    fit.restore(host)?;
                 }
                 fit.want(size.filter(|_| next.is_some()));
                 showing = next.map(|e| e.id.clone());
@@ -551,12 +571,12 @@ fn main() -> Result<()> {
                 {
                     let page = i32::from(frame.rows);
                     let lines = lines.or(older.map(|older| if older { -page } else { page }));
-                    screen::scroll(&host, &target.id, frame, lines.unwrap_or(0))?;
+                    screen::scroll(host, &target.id, frame, lines.unwrap_or(0))?;
                 }
                 continue;
             }
-            Request::Read { path, file } => {
-                emit(json!({"file":file,"bytes":screen::read(&path)}))?;
+            Request::Read { path, file, folder } => {
+                emit(json!({"file":file,"bytes":screen::read(&path, folder.as_deref())}))?;
                 continue;
             }
             Request::Answer {
@@ -567,9 +587,9 @@ fn main() -> Result<()> {
             } => {
                 let sent = match (
                     entries.iter().find(|e| e.id == id),
-                    note::message(&host, &id, text, files),
+                    note::message(host, &id, text, files),
                 ) {
-                    (Some(entry), Ok(text)) => answer(&host, entry, &question, text),
+                    (Some(entry), Ok(text)) => answer(host, entry, &question, text),
                     (None, _) => Sent::No(Refused::Closed),
                     (_, Err(_)) => Sent::No(Refused::Disconnected),
                 };
@@ -582,7 +602,7 @@ fn main() -> Result<()> {
                 text,
                 files,
             } => {
-                let Ok(text) = note::message(&host, &target.id, text, files) else {
+                let Ok(text) = note::message(host, &target.id, text, files) else {
                     emit(json!({"accepted":false,"id":target.id}))?;
                     continue;
                 };
@@ -615,7 +635,7 @@ fn main() -> Result<()> {
                 matches!(
                     tokio::time::timeout(
                         Duration::from_secs(8),
-                        send(&endpoint, &host, entry, &target, parts)
+                        send(endpoint, host, entry, &target, parts)
                     )
                     .await,
                     Ok(Ok(()))
@@ -624,12 +644,6 @@ fn main() -> Result<()> {
         });
         emit(json!({"accepted":accepted,"id":target.id}))?;
     }
-    let current = showing
-        .as_ref()
-        .and_then(|id| entries.iter().find(|e| &e.id == id));
-    fit.leave(&host, current)?;
-    shut_down_hosts();
-    wait_for_hosts(Duration::from_secs(2));
     Ok(())
 }
 

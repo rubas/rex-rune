@@ -63,12 +63,16 @@ struct WorkspaceTests {
         #expect(workspace.selection == ids[2])
         #expect(workspace.asking.map(\.id) == [ids[0], ids[2]])
         #expect(workspace.families(in: .running).map(\.root.id) == [ids[1]], "until the agent says that it goes on")
+        workspace.doubt(try #require(workspace.terminals[1].question), of: ids[1])
         var still = asking("b")
-        for (rested, open) in [(String?.none, false), ("2", true)] {
-            still.rested = rested
+        for works in [true, false] {
+            still.works = works
             workspace.handle(.inventory(online: true, tasks: [asking("a"), still, asking("c")]), from: host)
-            #expect(workspace.asking.contains { $0.id == ids[1] } == open, "the agent still asks after its next turn")
+            #expect(workspace.asking.contains { $0.id == ids[1] } != works, "it asks on and doesn't work")
         }
+        workspace.snoozes[ids[1]] = .distantFuture
+        #expect(!workspace.asking.contains { $0.id == ids[1] })
+        workspace.snoozes = [:]
         // The same words asked again are a new question.
         workspace.handle(.inventory(online: true, tasks: [asking("a"), asking("b", stamp: "2"), asking("c")]), from: host)
         #expect(workspace.asking.map(\.id) == ids)

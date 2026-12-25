@@ -27,8 +27,13 @@ struct Attachments: Equatable {
     /// Stays here until it has arrived, so that nothing he said is lost.
     var voice: Voice?
 
-    var isEmpty: Bool { photos.isEmpty && voice == nil }
-    var files: Files? { isEmpty ? nil : Files(audio: voice?.audio, photos: photos.map(\.data)) }
+    /// How many photos are still on their way from the library. Nothing goes out without them.
+    var loading = 0
+
+    var isEmpty: Bool { photos.isEmpty && voice == nil && loading == 0 }
+    var files: Files? {
+        photos.isEmpty && voice == nil ? nil : Files(audio: voice?.audio, photos: photos.map(\.data))
+    }
 
     static func photo(from data: Data) async -> Photo? {
         guard let small = await shrink(data), let image = UIImage(data: small) else { return nil }
@@ -71,24 +76,29 @@ struct AttachButton: View {
         .photosPicker(isPresented: $choosing, selection: $chosen,
                       maxSelectionCount: max(1, Attachments.most - attached.photos.count), matching: .images)
         .fullScreenCover(isPresented: $shooting) {
-            Camera { data in Task { await add(data) } }.ignoresSafeArea()
+            Camera { data in
+                attached.loading += 1
+                Task { await add(data) }
+            }.ignoresSafeArea()
         }
         .onChange(of: chosen) { _, items in
             guard !items.isEmpty else { return }
             chosen = []
+            attached.loading += items.count
             Task {
-                for item in items {
-                    if let data = try? await item.loadTransferable(type: Data.self) { await add(data) }
-                }
+                for item in items { await add(try? await item.loadTransferable(type: Data.self)) }
             }
         }
     }
 }
 
 extension AttachButton {
-    private func add(_ data: Data) async {
-        guard let photo = await Attachments.photo(from: data), attached.photos.count < Attachments.most else { return }
-        attached.photos.append(photo)
+    private func add(_ data: Data?) async {
+        let photo = if let data { await Attachments.photo(from: data) } else { Attachments.Photo?.none }
+        // The draft can be gone meanwhile, with what it had.
+        guard attached.loading > 0 else { return }
+        attached.loading -= 1
+        if let photo, attached.photos.count < Attachments.most { attached.photos.append(photo) }
     }
 }
 
@@ -106,6 +116,7 @@ struct AttachmentStrip: View {
                             .clipShape(.rect(cornerRadius: 10))
                     }
                 }
+                if attached.loading > 0 { ProgressView().frame(width: 56, height: 56) }
                 if let voice = attached.voice {
                     removable("Remove voice note") { attached.voice = nil } content: {
                         Label(Duration.seconds(voice.length).formatted(.time(pattern: .minuteSecond)), systemImage: "waveform")

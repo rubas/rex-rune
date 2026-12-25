@@ -195,23 +195,32 @@ pub fn scroll(host: &HostConnection, id: &str, frame: &Frame, lines: i32) -> Res
         pane.commands.try_send(Command::Scroll(lines as isize))?;
         return Ok(());
     }
-    let key = if lines < 0 { "arrow_up" } else { "arrow_down" };
+    let key = |action: &str| {
+        let key = if lines < 0 { "arrow_up" } else { "arrow_down" };
+        Command::Key(json!({"action": action, "key": key, "text": "", "mods": "",
+            "consumed_mods": "", "unshifted_codepoint": 0, "composing": false}))
+    };
     for _ in 0..lines.unsigned_abs().min(frame.rows.into()) {
-        pane.commands.try_send(if frame.mouse_tracking {
-            Command::Wheel(json!({"x": frame.cols / 2, "y": frame.rows / 2,
-                "delta_x": 0, "delta_y": lines.signum()}))
+        if frame.mouse_tracking {
+            pane.commands.try_send(Command::Wheel(
+                json!({"x": frame.cols / 2, "y": frame.rows / 2,
+                "delta_x": 0, "delta_y": lines.signum()}),
+            ))?;
         } else {
-            Command::SendKey(
-                json!({"action": "press", "key": key, "text": "", "mods": "",
-                "consumed_mods": "", "unshifted_codepoint": 0, "composing": false}),
-            )
-        })?;
+            pane.commands.try_send(key("press"))?;
+            pane.commands.try_send(key("release"))?;
+        }
     }
     Ok(())
 }
 
-pub fn read(path: &str) -> Option<String> {
+/// A page gets only the files of its folder, also through a symbolic link.
+pub fn read(path: &str, folder: Option<&str>) -> Option<String> {
     let read = || -> Result<Vec<u8>> {
+        if let Some(folder) = folder {
+            let inside = std::fs::canonicalize(path)?.starts_with(std::fs::canonicalize(folder)?);
+            anyhow::ensure!(inside, "not in its folder");
+        }
         // A pipe would never end.
         anyhow::ensure!(std::fs::metadata(path)?.is_file(), "not a file");
         let mut bytes = vec![];

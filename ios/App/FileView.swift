@@ -88,20 +88,25 @@ struct FilePage: View {
                     guard let url = request.url else { return reply.finish(throwing: URLError(.badURL)) }
                     let path = url.path(percentEncoded: false)
                     let folder = file.path.prefix(through: file.path.lastIndex(of: "/") ?? file.path.startIndex)
+                    let own = path == file.path
                     guard path.hasPrefix(folder), !path.contains("/../"),
-                          let bytes = await workspace.read(path, of: file.item) else {
-                        if path == file.path { missed() }
+                          let bytes = await workspace.read(path, in: own ? nil : String(folder), of: file.item) else {
+                        if own { missed() }
                         return reply.finish(throwing: URLError(.fileDoesNotExist))
                     }
                     let type = UTType(filenameExtension: url.pathExtension)
                     let known = type?.preferredMIMEType.flatMap { type?.conforms(to: .sourceCode) == true ? nil : $0 }
-                    let asset = path != file.path || type?.conforms(to: .html) == true
+                    let asset = !own || type?.conforms(to: .html) == true
                     let mime = asset ? type?.preferredMIMEType ?? "application/octet-stream" : known ?? "text/plain"
                     let headers = ["Content-Type": mime.hasPrefix("text/") ? mime + "; charset=utf-8" : mime,
                                    "Content-Length": String(bytes.count),
                                    // Its scripts can't read the other files of the folder, as on the desktop.
+                                   // A page within the page stays apart, or the page would read it there.
                                    "Content-Security-Policy": "default-src rex-file: data: blob: 'unsafe-inline' 'unsafe-eval'; "
-                                       + "connect-src 'none'; form-action 'none'"]
+                                       + "connect-src 'none'; form-action 'none'; "
+                                       + "sandbox allow-scripts allow-forms allow-modals allow-popups"
+                                       + (own ? " allow-same-origin" : ""),
+                                   "Access-Control-Allow-Origin": "*"]
                     guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                                          headerFields: headers) else { return reply.finish() }
                     reply.yield(.response(response))
