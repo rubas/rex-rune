@@ -106,14 +106,6 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         + SECTION_GAP * sections.len().saturating_sub(1) as f32;
     let extra = (room - height).max(0.);
     let overflow = room > 0. && height > room + 0.5;
-    let pinned = |section, available: f32| {
-        sections
-            .iter()
-            .find(|d| d.section == section)
-            .map(|d| d.height + SECTION_GAP)
-            .filter(|h| overflow && available - h >= OPEN_ROW + BACK + FADE)
-            .unwrap_or_default()
-    };
     let top = if sections.first().is_some_and(|d| d.section == Group::Pinned) {
         Group::Pinned
     } else {
@@ -122,7 +114,13 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     // The first part keeps its gap whether or not it stays put, so that a fold that ends the
     // overflow moves nothing.
     let leads = sections.len() > 1 && sections[0].section == top;
-    let above = pinned(top, room);
+    let clear = |taken: f32| overflow && room - taken >= OPEN_ROW + BACK + FADE;
+    let above = sections
+        .iter()
+        .find(|d| d.section == top)
+        .map(|d| d.height + SECTION_GAP)
+        .filter(|h| clear(*h))
+        .unwrap_or_default();
     // From the end: Snoozed whenever it fits, and those above it up to half of the room, so a
     // long open Running scrolls with the rest.
     let mut below = 0.;
@@ -130,11 +128,7 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     for (i, d) in sections.iter().enumerate().rev() {
         let snoozed = d.section == Group::Activity(Section::Snoozed);
         let height = below + d.height + SECTION_GAP;
-        if !at_foot(d.section)
-            || !overflow
-            || room - above - height < OPEN_ROW + BACK + FADE
-            || !snoozed && height > room / 2.
-        {
+        if !at_foot(d.section) || !clear(above + height) || !snoozed && height > room / 2. {
             break;
         }
         below = height;

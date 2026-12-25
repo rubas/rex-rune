@@ -15,16 +15,22 @@ to see the first nine jump keys there. Press a digit while holding the key to sw
 | Watching | Agents whose turn is over and that only wait for something outside, such as a chat message, and running tabs moved there by hand. Also starts folded to a line with its count. |
 
 The newest change comes first within each section. Shells without a timestamp stay in server
-order. Muting activity keeps a tab in Ready. An empty section disappears.
-Select a heading to fold it. The tab on screen stays visible. In a short window the whole list can scroll.
+order. Muting activity keeps a tab in Ready. An empty section disappears. Select a heading
+to fold it. The tab on screen stays visible. When the list is too long for the window,
+Running, Watching and Snoozed stay in sight at the bottom if they fit. Running and Watching
+stay put only while those bottom sections are no taller than half the list. Otherwise they
+scroll with the rest.
 
 A chevron beside a tab opens or folds its helpers. The opener is a pane ID on the same
-machine. The parent's activity sets its place. Expand it to see the errors of its helpers.
-A helper that asks you a question, for an approval or for a sign-in gets a row of its own in
-Needs you with its parent's name beside it, and goes back once it has your answer. When the
-parent tab closes, each helper appears as a tab of its own under Needs you, Ready or
-Running, depending on its state. Select the cross
-on a helper to close its tab. Middle click, double click and the tab menu also work here.
+machine. Helpers always stay under their parent. The parent's activity sets their place
+unless a helper waits for you. When a helper asks you a question, for an approval or for a
+sign-in, the parent and all its helpers move to Needs you. The waiting helper shows right
+under the parent with an amber dot and the first line of its question, even while the others
+are folded. Once you answer, the parent goes back to its own section with its helpers. An
+error in a helper doesn't move anything, because its parent's agent gets it. Expand the
+parent to see helper errors. When the parent tab closes, each helper becomes a tab of its
+own in the section for its state. Select the cross on a helper to close its tab. Middle
+click, double click and the tab menu also work here.
 
 ## What programs tell it
 

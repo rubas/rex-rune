@@ -509,6 +509,17 @@ connected machine under **Pinned**, **Needs you**, **Ready**, **Running**,
 a new result until you open that tab. Empty sections disappear. **Running** and
 **Watching** start folded to one line each with a count. Rex remembers if you
 open them. The current tab stays visible.
+
+**Tools** sits right after **Ready**, with **Running**, **Watching** and
+**Snoozed** at the bottom. When the list is too long for the window, those
+bottom sections stay in sight if they fit. Running and Watching stay put only
+while the bottom sections are no taller than half the list. Otherwise they
+scroll with the rest. A tab's helpers always stay under it. When one waits for
+you, the tab and all its helpers move to **Needs you**. The waiting helper
+shows right under the tab with an amber dot and the first line of its
+question, even while the others are folded. Once you answer, the tab goes back
+to its own section with its helpers.
+
 A brief gap between jobs keeps a terminal in Running for two seconds.
 The icon on the right identifies the machine. Hover for its name. In Running,
 the list hides a program's leading dot spinner so the title stays still.
