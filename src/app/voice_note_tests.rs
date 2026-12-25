@@ -205,7 +205,7 @@ fn nothing_cancels_a_note_that_he_sent() {
     let (mut rt, _rx) = agent((1024., 700.), "slow");
     ctrl_shift(&mut rt, 'm');
     rt.frame(1.);
-    click(&mut rt, "voice-send");
+    ctrl_shift(&mut rt, 'm');
     rt.frame(0.);
     rt.frame(1.);
     assert!(!has(&rt, "voice-bar"));
@@ -255,19 +255,15 @@ fn a_narrow_bar_shows_the_mark_and_the_wave() {
     if !crate::app::platform::voice::SUPPORTED {
         return;
     }
-    for (width, bar) in [(352., 340.), (400., 388.), (480., 468.)] {
+    for width in [320., 352., 480.] {
         let (mut rt, _rx) = agent((width, 480.), "ffmpeg");
         ctrl_shift(&mut rt, 'm');
         rt.frame(1.);
         let [x, _, w, _] = rect(&rt, "voice-bar");
-        assert_eq!(w, bar);
-        assert!(has(&rt, "voice-mark"));
+        assert!(x >= 6. && x + w <= width - 6., "{x} {w}");
+        assert!(has(&rt, "voice-mark") && has(&rt, "voice-time"));
         let wave = rect(&rt, "voice-wave");
-        assert!(wave[2] >= 40. && wave[0] + wave[2] < x + w, "{wave:?}");
-        for button in ["voice-send", "voice-cancel"] {
-            let [bx, _, bw, _] = rect(&rt, button);
-            assert!(bx > x && bx + bw < x + w);
-        }
+        assert!(wave[2] >= 120. && wave[0] + wave[2] < x + w, "{wave:?}");
     }
 }
 
@@ -346,7 +342,7 @@ fn voice_note_handoff() {
     ctrl_shift(&mut rt, 'm');
     assert!(rt.state.voice.recording());
     rt.state.navigation.selecting_pane = true;
-    // Without a prompt its bar stays at the bottom of the pane, and Cancel in it works like Esc.
+    // Without a prompt its bar stays at the bottom of the pane.
     let pane = rect(&rt, "pane:block:a");
     rt.frame(0.);
     rt.frame(1.);
@@ -369,13 +365,13 @@ fn voice_note_handoff() {
     let reached = beside.map(|at| under(&rt, at));
     let on_bar = under(&rt, [middle, y + h / 2.]);
     rt.state.navigation.selecting_pane = false;
-    click(&mut rt, "voice-cancel");
+    press(&mut rt, Key::Escape);
     assert!(!rt.state.voice.recording());
     rt.frame(0.);
     rt.frame(1.);
     assert_eq!(beside.map(|at| under(&rt, at)), reached);
     assert_ne!(under(&rt, [middle, y + h / 2.]), on_bar);
-    assert!(!has(&rt, "voice-send"));
+    assert!(!has(&rt, "voice-bar"));
 
     rt.state.local_keymap =
         crate::app::actions::resolve(&rex_rune::keymap::Overrides::parse(&serde_json::json!([
