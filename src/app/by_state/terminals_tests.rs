@@ -2256,7 +2256,7 @@ fn look_at(ws: &mut Workspace, tabs: &[(usize, &str, usize)]) {
 
 #[test]
 fn the_find_field_starts_with_the_terminals_seen_last_and_numbers_go_to_them() {
-    let (ws, rx, _) = by_state();
+    let (ws, _rx, _) = by_state();
     let mut rt = runtime(ws);
     rt.update(|s, _| {
         look_at(
@@ -2348,8 +2348,6 @@ fn the_find_field_starts_with_the_terminals_seen_last_and_numbers_go_to_them() {
     let (_, _, third) = found(&rt.state)[2].clone();
     press(&mut rt, '3', true);
     assert_eq!(went_to(&rt), Some(third));
-    drop(rx);
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]

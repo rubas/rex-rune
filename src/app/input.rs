@@ -287,17 +287,17 @@ fn found_number(s: &Workspace, ev: &KeyEvent) -> Option<usize> {
         .as_ref()
         .filter(|p| matches!(p.kind, PanelKind::Terminals))?;
     let m = ev.mods;
+    // Shift types the digits of some layouts.
     let number = match &ev.key {
-        Key::Command(c) if ctrl(ev) && !m.shift && !m.alt => c.to_string(),
-        // Shift types the digits of some layouts.
+        Key::Command(c) if ctrl(ev) && !m.alt => c.to_digit(10).map(|n| n as usize),
         Key::Text(t)
             if !(m.ctrl || m.cmd || m.logo || m.alt) && panel.inputs[0].text.is_empty() =>
         {
-            t.clone()
+            t.parse().ok()
         }
-        _ => return None,
+        _ => None,
     };
-    number.parse().ok().filter(|n| (1..=9).contains(n))
+    number.filter(|n| (1..=9).contains(n))
 }
 
 /// Keys a list popup (switcher, Commands, host step, pane menu) takes, from its field or root.

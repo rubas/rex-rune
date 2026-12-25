@@ -35,6 +35,7 @@ const JUMPS: usize = 9;
 /// Find a terminal starts with this many of the terminals last on screen. The numbers after
 /// them go to the first rows of the sections.
 const RECENT: usize = 5;
+const RECENT_GROUP: &str = "Recent";
 const MARK: f32 = 18.;
 const MARK_GAP: f32 = 5.;
 const TITLE_INSET: f32 = MARK + MARK_GAP;
@@ -919,19 +920,11 @@ impl Workspace {
         }
 
         // Ctrl K, Enter goes back, even across machines with the same tab ids.
-        let current = self.row_in_front();
-        let index = |row: &Row| {
-            entries.iter().position(|e| {
-                matches!(&e.action, Intent::ActivityTab(t) if t.host == row.host
-                && t.session == row.session && t.window.as_ref() == Some(&row.window))
-            })
-        };
-        self.navigation
-            .recent()
-            .filter_map(Row::aimed)
-            .filter(|row| Some(row) != current.as_ref())
-            .find_map(|row| index(&row))
-            .or_else(|| current.as_ref().and_then(index))
+        if entries.first().is_some_and(|e| e.group == RECENT_GROUP) {
+            return Some(0);
+        }
+        let current = self.row_in_front()?;
+        entries.iter().position(|e| current.opened_by(e))
     }
 
     /// The terminal the person looks at, also while a navigation takes the screen elsewhere.
@@ -985,59 +978,56 @@ impl Workspace {
             .into_iter()
             .flat_map(|(section, rows)| rows.into_iter().map(move |listed| (section, listed)))
             .collect();
-        let row = |group: &str, Listed { host, terminal: t }: &Listed| {
-            let host = *host;
-            let place = said(&self.settings.hosts[host].label, t);
-            let (word, tone, age) = match &t.wake {
-                Some(wake) => (wake.clone(), muted(), None),
-                None => {
-                    let (word, tone) = t.word.clone().unzip();
-                    (word.unwrap_or_default(), tone.unwrap_or_else(muted), t.age)
-                }
-            };
-            let id = self.hosts[host].id;
-            let mut entry = Entry::new(
-                t.name.clone(),
-                word,
-                group,
-                Intent::ActivityTab(NoteTarget {
-                    host: id,
-                    session: t.session.clone(),
-                    window: Some(t.window.clone()),
-                }),
-            );
-            let key = matching::label_or_fields(query, &mut entry, &place)?;
-            entry.id = Some(format!("terminal:{}:{}", id.0, t.window).into());
-            entry.activity = Some(Presentation {
-                icon: t.program.icon(),
-                place,
-                tone,
-                elapsed: age.map(|age| elapsed(age, t.state.timed(), now)),
-            });
-            Some((entry, key))
-        };
+        let mut rows: Vec<_> = listed
+            .iter()
+            .filter_map(|(section, Listed { host, terminal: t })| {
+                let (section, host) = (*section, *host);
+                let place = said(&self.settings.hosts[host].label, t);
+                let (word, tone, age) = match &t.wake {
+                    Some(wake) => (wake.clone(), muted(), None),
+                    None => {
+                        let (word, tone) = t.word.clone().unzip();
+                        (word.unwrap_or_default(), tone.unwrap_or_else(muted), t.age)
+                    }
+                };
+                let id = self.hosts[host].id;
+                let mut entry = Entry::new(
+                    t.name.clone(),
+                    word,
+                    section.label(),
+                    Intent::ActivityTab(NoteTarget {
+                        host: id,
+                        session: t.session.clone(),
+                        window: Some(t.window.clone()),
+                    }),
+                );
+                let key = matching::label_or_fields(query, &mut entry, &place)?;
+                entry.id = Some(format!("terminal:{}:{}", id.0, t.window).into());
+                entry.activity = Some(Presentation {
+                    icon: t.program.icon(),
+                    place,
+                    tone,
+                    elapsed: age.map(|age| elapsed(age, t.state.timed(), now)),
+                });
+                Some((entry, key))
+            })
+            .collect();
         let current = self.row_in_front();
-        let mut rows: Vec<_> = self
+        let mut recent: Vec<_> = self
             .navigation
             .recent()
             .filter_map(Row::aimed)
             .filter(|seen| Some(seen) != current.as_ref())
             .filter_map(|seen| {
-                let (_, l) = listed.iter().find(|(_, l)| {
-                    self.hosts[l.host].id == seen.host && l.terminal.window == seen.window
-                })?;
-                row("Recent", l)
+                let at = rows.iter().position(|(entry, _)| seen.opened_by(entry))?;
+                let (mut entry, key) = rows.remove(at);
+                entry.group = RECENT_GROUP.into();
+                Some((entry, key))
             })
             .take(RECENT)
             .collect();
-        let recent: HashSet<_> = rows.iter().map(|(entry, _)| entry.id.clone()).collect();
-        rows.extend(
-            listed
-                .iter()
-                .filter_map(|(section, l)| row(section.label(), l))
-                .filter(|(entry, _)| !recent.contains(&entry.id)),
-        );
-        let mut entries = matching::rank_in_groups(rows);
+        recent.append(&mut rows);
+        let mut entries = matching::rank_in_groups(recent);
         if self.panel.as_ref().is_none_or(|p| p.text_reads.is_none()) {
             return entries;
         }
@@ -1070,6 +1060,12 @@ pub struct Row {
 }
 
 impl Row {
+    /// Whether the finder's `entry` opens this terminal.
+    fn opened_by(&self, entry: &Entry) -> bool {
+        matches!(&entry.action, Intent::ActivityTab(t) if t.host == self.host
+            && t.session == self.session && t.window.as_ref() == Some(&self.window))
+    }
+
     /// The terminal `visit` takes the screen to, when it names one.
     pub(super) fn aimed(visit: &Visit) -> Option<Self> {
         Some(Row {
