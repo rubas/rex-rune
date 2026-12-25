@@ -1,7 +1,6 @@
 //! A recording for the agent whose terminal was on screen when it began. It goes there from wherever
 //! he presses the shortcut again. What can't be sent stays until he sends it to another agent.
 use super::{
-    integrations::agent_in,
     platform::voice,
     voice_level::{self, Level},
     workspace::{HostId, NoticeTone, Workspace},
@@ -10,6 +9,7 @@ use rex_rune::{
     connection::{
         HostCommand,
         activity::{BlockedKind, statuses},
+        agents::agent_in,
     },
     upload::File,
 };

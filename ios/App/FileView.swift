@@ -1,0 +1,114 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import WebKit
+
+struct RemoteFile: Identifiable, Hashable {
+    let item: Terminal
+    let path: String
+    var id: String { item.id + path }
+    var name: String { path.split(separator: "/").last.map(String.init) ?? path }
+}
+
+/// A page, a picture or a text that an agent names, read from the agent's own machine.
+struct FileView: View {
+    let workspace: Workspace
+    let file: RemoteFile
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            FilePage(workspace: workspace, file: file)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle(file.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", systemImage: "xmark") { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
+struct FilePage: View {
+    let workspace: Workspace
+    let file: RemoteFile
+    @State private var page: WebPage?
+    @State private var missing = false
+
+    var body: some View {
+        SwiftUI.Group {
+            if missing {
+                ContentUnavailableView("We couldn’t open this file", systemImage: "doc.questionmark",
+                                       description: Text(file.path))
+            } else if let page {
+                WebView(page)
+            } else {
+                ProgressView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: file) {
+            missing = false
+            var configuration = WebPage.Configuration()
+            configuration.websiteDataStore = .nonPersistent()
+            configuration.urlSchemeHandlers[URLScheme("rex-file")!] = Files(workspace: workspace, file: file) {
+                missing = true
+            }
+            let page = WebPage(configuration: configuration, navigationDecider: Links())
+            self.page = page
+            var address = URLComponents()
+            address.scheme = "rex-file"
+            address.host = "file"
+            address.path = file.path
+            page.load(address.url)
+        }
+    }
+
+    /// A page stays in its folder. A tap on a web link opens it in Safari.
+    private struct Links: WebPage.NavigationDeciding {
+        func decidePolicy(for action: WebPage.NavigationAction,
+                          preferences: inout WebPage.NavigationPreferences) async -> WKNavigationActionPolicy {
+            guard let url = action.request.url, url.scheme != "rex-file", url.scheme != "about" else { return .allow }
+            if action.navigationType == .linkActivated, ["https", "http", "mailto"].contains(url.scheme) {
+                await UIApplication.shared.open(url)
+            }
+            return .cancel
+        }
+    }
+
+    private struct Files: URLSchemeHandler {
+        let workspace: Workspace
+        let file: RemoteFile
+        let missed: () -> Void
+
+        func reply(for request: URLRequest) -> AsyncThrowingStream<URLSchemeTaskResult, any Error> {
+            AsyncThrowingStream { reply in
+                Task {
+                    guard let url = request.url else { return reply.finish(throwing: URLError(.badURL)) }
+                    let path = url.path(percentEncoded: false)
+                    let folder = file.path.prefix(through: file.path.lastIndex(of: "/") ?? file.path.startIndex)
+                    guard path.hasPrefix(folder), !path.contains("/../"),
+                          let bytes = await workspace.read(path, of: file.item) else {
+                        if path == file.path { missed() }
+                        return reply.finish(throwing: URLError(.fileDoesNotExist))
+                    }
+                    let type = UTType(filenameExtension: url.pathExtension)
+                    let known = type?.preferredMIMEType.flatMap { type?.conforms(to: .sourceCode) == true ? nil : $0 }
+                    let asset = path != file.path || type?.conforms(to: .html) == true
+                    let mime = asset ? type?.preferredMIMEType ?? "application/octet-stream" : known ?? "text/plain"
+                    let headers = ["Content-Type": mime.hasPrefix("text/") ? mime + "; charset=utf-8" : mime,
+                                   "Content-Length": String(bytes.count),
+                                   // Its scripts can't read the other files of the folder, as on the desktop.
+                                   "Content-Security-Policy": "default-src rex-file: data: blob: 'unsafe-inline' 'unsafe-eval'; "
+                                       + "connect-src 'none'; form-action 'none'"]
+                    guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                                         headerFields: headers) else { return reply.finish() }
+                    reply.yield(.response(response))
+                    reply.yield(.data(bytes))
+                    reply.finish()
+                }
+            }
+        }
+    }
+}

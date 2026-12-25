@@ -5,9 +5,9 @@ struct NewTask: View {
     @Bindable var draft: TaskDraft
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var servers = false
+    @State private var recording = false
     @FocusState private var entering: Bool
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         NavigationStack {
@@ -17,9 +17,26 @@ struct NewTask: View {
                         if !typeSize.isAccessibilitySize { project }
                         task
                         if typeSize.isAccessibilitySize { project }
+                        if !draft.attached.isEmpty, !recording {
+                            AttachmentStrip(attached: $draft.attached).padding(.horizontal, -12)
+                        }
                         status.font(.subheadline)
-                        Divider()
-                        controls
+                        Rectangle().fill(Color.hairline).frame(height: 1)
+                        HStack(alignment: .bottom, spacing: 4) {
+                            if !recording {
+                                controls
+                                Spacer(minLength: 0)
+                                if draft.takesFiles { AttachButton(attached: $draft.attached) }
+                            }
+                            if recording || (draft.speaks && draft.attached.voice == nil) {
+                                VoiceNote(workspace: workspace, ready: true, recording: $recording) { voice in
+                                    draft.attached.voice = voice
+                                    // He let go of the button, as for a reply. Without a project it waits for one.
+                                    if draft.ready { workspace.startTask() }
+                                }
+                            }
+                        }
+                        .disabled(draft.plan.unconfirmed)
                     }
                     .frame(minHeight: space.size.height)
                 }
@@ -29,6 +46,7 @@ struct NewTask: View {
             .disabled(draft.starting != nil || draft.unreadable)
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
+            .background(Color.canvas.ignoresSafeArea())
             .navigationDestination(isPresented: $draft.choosingProject) { ProjectList(draft: draft) }
             .navigationTitle("New Task")
             .navigationBarTitleDisplayMode(.inline)
@@ -40,8 +58,7 @@ struct NewTask: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start") { workspace.startTask() }
                         .buttonStyle(.borderedProminent)
-                        .tint(Color(rgb: 0x00736c))
-                        .disabled(!draft.ready)
+                        .disabled(!draft.ready || recording)
                 }
             }
             .onAppear {
@@ -51,7 +68,7 @@ struct NewTask: View {
         }
         .interactiveDismissDisabled(draft.starting != nil)
         .sheet(isPresented: $servers) { Servers(workspace: workspace) }
-        .tint(scheme == .dark ? .teal : Color(rgb: 0x00736c))
+        .tint(Color.action)
         .onChange(of: draft.plan.host) { workspace.loadProjects() }
         .task(id: draft.plan) {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
@@ -75,7 +92,7 @@ struct NewTask: View {
                 Image(systemName: "chevron.down").font(.caption.bold())
             }
             .font(.headline)
-            .foregroundStyle(.primary)
+            .foregroundStyle(Color.strong)
             .frame(minHeight: 44)
         }
         .disabled(draft.catalog == nil || draft.plan.unconfirmed)
@@ -83,7 +100,7 @@ struct NewTask: View {
 
     private var task: some View {
         TextField("Task", text: $draft.plan.task,
-                  prompt: Text("What should we work on?").foregroundStyle(Color.primary.opacity(0.65)),
+                  prompt: Text("What should we work on?").foregroundStyle(Color.quiet),
                   axis: .vertical)
             .font(.title3)
             .lineLimit(1...(typeSize.isAccessibilitySize ? 3 : 6))
@@ -118,7 +135,7 @@ struct NewTask: View {
         }
         .disabled(draft.plan.unconfirmed)
         .font(.subheadline.weight(.medium))
-        .foregroundStyle(.primary)
+        .foregroundStyle(Color.strong)
     }
 
     @ViewBuilder private var status: some View {
@@ -140,7 +157,10 @@ struct NewTask: View {
                 .frame(minHeight: 44)
             }
         } else if draft.tooLong {
-            Text("Shorten the task to fit the 128 KB message limit.")
+            Text(draft.attached.photos.isEmpty ? "Shorten the task to fit the 128 KB message limit."
+                 : "That’s too large to send. Remove a photo.")
+        } else if draft.attached.voice != nil && draft.catalog != nil && !draft.speaks {
+            Text("\(draft.plan.harness.title) can’t take a voice note on this server. Choose another harness.")
         } else if let notice = draft.notice {
             Text(notice)
             Button("Reload projects") { workspace.loadProjects() }
@@ -223,7 +243,7 @@ struct NewTask: View {
 
     private func option(_ value: String, symbol: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: symbol).foregroundStyle(Color.primary.opacity(0.65))
+            Image(systemName: symbol).foregroundStyle(Color.quiet)
             Text(value)
         }
         .frame(minHeight: 44)
@@ -260,6 +280,8 @@ private struct ProjectList: View {
                 rows(all.filter { !recent.contains($0) && (query.isEmpty || $0.localizedStandardContains(query)) })
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color.canvas.ignoresSafeArea())
         .navigationTitle("Project")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Find a project")
@@ -274,12 +296,14 @@ private struct ProjectList: View {
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     ProjectGlyph(project: project, style: .body)
-                    Text(project).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                    Text(project).foregroundStyle(Color.strong).multilineTextAlignment(.leading)
                     Spacer()
                     if project == draft.plan.project { Image(systemName: "checkmark") }
                 }
                 .frame(minHeight: 44)
             }
+            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+            .listRowBackground(Color.dock)
         }
     }
 }

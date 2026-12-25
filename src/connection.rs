@@ -20,6 +20,7 @@ use std::{
 
 mod active_tab;
 pub mod activity;
+pub mod agents;
 pub mod auto_close;
 mod batch;
 pub mod blocks;

@@ -52,3 +52,10 @@ pub fn row_name(own: Option<String>, titled: bool, facts: &Facts, session: &str)
         (None, None) => "Terminal".to_owned(),
     }
 }
+
+/// A program's title without the spinner that it turns in front of it while it works.
+pub fn without_spinner(title: &str) -> Option<&str> {
+    title
+        .strip_prefix(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])
+        .and_then(|s| s.strip_prefix(' '))
+}

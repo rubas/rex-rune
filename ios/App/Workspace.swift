@@ -12,6 +12,14 @@ struct Terminal: Identifiable, Hashable {
     let topic: String
     let state: State
     let parent: String?
+    var question: Question?
+    var watching = false
+    var since: Date?
+    /// Whether an agent reads what he sends, and whether it can take a voice note.
+    var agent = false
+    var voice = false
+    /// When the agent's last turn ended.
+    var rested: String?
 
     nonisolated enum State: String, Codable {
         case waiting, ready, running
@@ -19,10 +27,11 @@ struct Terminal: Identifiable, Hashable {
 }
 
 enum Group: String, CaseIterable {
-    case pinned = "Pinned"
     case waiting = "Needs you"
+    case pinned = "Pinned"
     case ready = "Ready"
     case running = "Running"
+    case watching = "Watching"
     case snoozed = "Snoozed"
 }
 
@@ -42,9 +51,31 @@ final class Workspace {
     }
     var pins: Set<String> = [] { didSet { if !isSample { defaults.set(Array(pins), forKey: "pins") } } }
     var snoozes: [String: Date] = [:] { didSet { if !isSample { defaults.set(snoozes, forKey: "snoozes") } } }
-    var compact: Set<Group> = [.pinned]
+    // The desktop keeps what works or only waits to one line each.
+    var folded: Set<Group> = [.running, .watching, .snoozed] {
+        didSet { if !isSample { defaults.set(folded.map(\.rawValue), forKey: "folded") } }
+    }
+    /// The size of the open terminal while it takes the phone's width.
+    private(set) var grid: Grid?
+    var fits = true {
+        didSet {
+            defaults.set(!fits, forKey: "desktopWidth")
+            show()
+        }
+    }
+    var file: RemoteFile?
+    var showsServers = false
+    private var shown: Terminal.ID?
+    /// Whether the selected task has the whole screen of the folded phone.
+    var full = false { didSet { if full != oldValue { show() } } }
+    var wide = false { didSet { if wide != oldValue { show() } } }
+    /// The questions he answered here, with the end of the turn that asked.
+    private var answered: [Asked: String?] = [:]
+    private var api: [UUID: Int] = [:]
+    @ObservationIgnored private var reads: [UUID: CheckedContinuation<Data?, Never>] = [:]
     var expanded: Set<String> = []
     var drafts: [String: String] = [:]
+    var attached: [String: Attachments] = [:]
     var query = ""
     var frame: Snapshot?
     var status: [UUID: Status] = [:]
@@ -68,6 +99,10 @@ final class Workspace {
         composer = TaskDraft(directory: draftDirectory)
         self.defaults = defaults
         self.pins = Set(defaults.stringArray(forKey: "pins") ?? [])
+        if let saved = defaults.stringArray(forKey: "folded") {
+            folded = Set(saved.compactMap(Group.init))
+        }
+        fits = !defaults.bool(forKey: "desktopWidth")
         self.snoozes = defaults.dictionary(forKey: "snoozes") as? [String: Date] ?? [:]
         if let data = defaults.data(forKey: "servers") {
             servers = (try? JSONDecoder().decode([Server].self, from: data)) ?? []
@@ -101,6 +136,7 @@ final class Workspace {
         pins = pins.filter { !$0.hasPrefix(prefix) }
         snoozes = snoozes.filter { !$0.key.hasPrefix(prefix) }
         drafts = drafts.filter { !$0.key.hasPrefix(prefix) }
+        attached = attached.filter { !$0.key.hasPrefix(prefix) }
         expanded = expanded.filter { !$0.hasPrefix(prefix) }
         terminals.removeAll { $0.server == server.id }
         defaults.set(try? JSONEncoder().encode(servers), forKey: "servers")
@@ -120,6 +156,9 @@ final class Workspace {
         frame = nil
         if !pending.isEmpty { error = "Check the terminal before sending again." }
         pending.removeAll()
+        api.removeAll()
+        reads.values.forEach { $0.resume(returning: nil) }
+        reads.removeAll()
     }
 
     private func forgetRemovedHost() {
@@ -137,8 +176,9 @@ final class Workspace {
     }
 
     func connect() {
+        guard !isSample else { return }
         disconnect()
-        guard !isSample, !servers.isEmpty else { return }
+        guard !servers.isEmpty else { return }
         let key: NIOSSHPrivateKey
         do { key = try Identity.load() } catch {
             self.error = Identity.message(for: error)
@@ -175,8 +215,13 @@ final class Workspace {
 
     func handle(_ event: Event, from server: Server) {
         func identity(_ block: String) -> String { server.id.uuidString + "/" + block }
+        // A question that came or went covers or uncovers the terminal.
+        defer { if toShow?.id != shown { show() } }
         switch event {
-        case .inventory(let online, let tasks, let complete, let epoch):
+        case .file(let id, let bytes):
+            reads.removeValue(forKey: id)?.resume(returning: bytes)
+        case .inventory(let online, let tasks, let complete, let epoch, let version):
+            api[server.id] = version
             let selectedServerChanged = composer.capability(online ? epoch : nil, for: server.id)
             guard online else {
                 status[server.id] = .offline
@@ -191,7 +236,10 @@ final class Workspace {
                 Terminal(id: identity(entry.id), server: server.id, block: entry.id,
                          session: entry.session, window: entry.window, repository: entry.repository,
                          host: server.address, project: entry.project, title: entry.title,
-                         topic: entry.topic, state: entry.state, parent: entry.parent.map(identity))
+                         topic: entry.topic, state: entry.state, parent: entry.parent.map(identity),
+                         question: entry.question, watching: entry.watching == true,
+                         since: entry.since.flatMap { try? Date($0, strategy: .iso8601) },
+                         agent: entry.agent == true, voice: entry.voice == true, rested: entry.rested)
             }
             terminals = terminals.filter { $0.server != server.id } + list
             if openStartedTask() { return }
@@ -222,13 +270,17 @@ final class Workspace {
             }
         case .paused:
             if selected?.server == server.id { frame = nil }
-        case .result(let block, let accepted):
-            guard let request = pending[server.id], request.target?.id == block else { return }
+        case .result(let block, let accepted, let changed):
+            guard let request = pending[server.id], (request.target?.id ?? request.id) == block else { return }
             pending[server.id] = nil
+            let id = identity(block)
             if !accepted {
-                error = "Check the terminal before sending again."
-            } else if let text = request.text, drafts[identity(block)] == text {
-                drafts[identity(block)] = nil
+                error = changed ? "The question changed, so we didn’t send your answer."
+                    : "Check the terminal before sending again."
+            } else {
+                if let text = request.text, drafts[id] == text { drafts[id] = nil }
+                if let files = request.files, attached[id]?.files == files { attached[id] = nil }
+                if let question = request.question { finish(question, of: id) }
             }
         }
     }
@@ -279,18 +331,154 @@ final class Workspace {
         }
     }
 
+    /// The task whose terminal is on the screen. A question covers it on the folded phone.
+    private var toShow: Terminal? {
+        selected.flatMap { wide || full || question(of: $0) == nil ? $0 : nil }
+    }
+
     private func show() {
         #if DEBUG && targetEnvironment(simulator)
         if isSample {
-            frame = selection == "export" ? Self.calendar : nil
+            shown = toShow?.id
+            frame = selection.flatMap { sampleFrame($0) }
             return
         }
         #endif
         frame = nil
+        let shown = toShow
+        self.shown = shown?.id
         for (id, link) in links {
-            let block = selected?.server == id ? selected?.block : nil
-            link.send(.init(op: .show, id: block))
+            var request = Request(op: .show, id: shown?.server == id ? shown?.block : nil)
+            if request.id != nil, let grid, fits, current(id) {
+                request.cols = grid.cols
+                request.rows = grid.rows
+            }
+            link.send(request)
         }
+    }
+
+    /// Bridges from before the phone's own width refuse a request with fields they don't know.
+    private func current(_ server: UUID) -> Bool { api[server, default: 1] >= 2 }
+
+    func fit(_ next: Grid) {
+        guard next != grid else { return }
+        grid = next
+        if fits { show() }
+    }
+
+    /// Whether the open terminal has the phone's width, so nothing lies beyond its edge.
+    var fitted: Bool {
+        guard fits, let grid, let cols = frame?.cols else { return false }
+        return cols <= grid.cols
+    }
+
+    func scroll(_ item: Terminal, lines: Int) {
+        guard let server = item.server, let link = links[server], let target = frame?.target,
+              selected?.id == item.id, target.id == item.block, current(server) else { return }
+        link.send(Request(op: .scroll, target: target, lines: lines))
+    }
+
+    private struct Asked: Hashable {
+        let id: Terminal.ID
+        let question: Question
+    }
+
+    func question(of item: Terminal) -> Question? {
+        guard let question = item.question else { return nil }
+        // The agent took his answer for something else if it still asks after another turn.
+        guard let turn = answered[Asked(id: item.id, question: question)] else { return question }
+        return item.rested == nil || item.rested == turn ? nil : question
+    }
+
+    /// Everything that waits for an answer, in the order of the list.
+    var asking: [Terminal] {
+        Group.allCases.filter { $0 != .snoozed }.flatMap { families(in: $0) }
+            .flatMap { [$0.root] + $0.children }
+            .filter { question(of: $0) != nil }
+    }
+
+    func next(after item: Terminal) -> Terminal? {
+        let list = asking
+        let start = list.firstIndex { $0.id == item.id }.map { $0 + 1 } ?? 0
+        return (list[start...] + list[..<start]).first { $0.id != item.id }
+    }
+
+    /// Whether a reply could go out now. An answer to a question needs no open terminal.
+    func reaches(_ item: Terminal) -> Bool {
+        if isSample { return true }
+        guard let server = item.server, status[server] == .online, pending[server] == nil else { return false }
+        return question(of: item) != nil || (selected?.id == item.id && frame?.target.id == item.block)
+    }
+
+    func choose(_ index: Int, of question: Question, for item: Terminal) {
+        reply(to: item, with: "\(index + 1). \(question.choices[index])")
+    }
+
+    /// Sends one of the choices, or what he typed with its photos and voice note.
+    func reply(to item: Terminal, with choice: String? = nil) {
+        let text = choice ?? drafts[item.id] ?? ""
+        let files = choice == nil ? attached[item.id]?.files : nil
+        guard reaches(item), !text.isEmpty || files != nil else { return }
+        guard text.utf8.count <= 16 * 1024 else {
+            error = "Shorten the reply to 16 KB or less."
+            return
+        }
+        let question = question(of: item)
+        #if DEBUG && targetEnvironment(simulator)
+        if isSample {
+            if choice == nil { drafts[item.id] = nil; attached[item.id] = nil }
+            if let question { finish(question, of: item.id) }
+            return
+        }
+        #endif
+        guard let server = item.server, let link = links[server] else { return }
+        let request = Request(op: question == nil ? .send : .answer, target: question == nil ? frame?.target : nil,
+                              id: question == nil ? nil : item.block, text: text, files: files, question: question)
+        guard let line = request.line else {
+            error = "Your reply is too large, so we didn’t send it. Everything is still here. Remove a photo."
+            return
+        }
+        pending[server] = request
+        link.sendLine(line)
+    }
+
+    /// Goes on to the next question, as Answer Stack does.
+    private func finish(_ question: Question, of id: Terminal.ID) {
+        let item = terminals.first { $0.id == id }
+        let following = item.flatMap { next(after: $0) }
+        answered[Asked(id: id, question: question)] = .some(item?.rested)
+        guard selection == id else { return }
+        if let following { selection = following.id } else if !wide && !full { selection = nil }
+    }
+
+    /// The tasks one tap away from an open terminal.
+    var switcher: [Terminal] {
+        let near = [Group.waiting, .pinned, .ready].flatMap { families(in: $0) }.flatMap { family in
+            [family.root] + family.children.filter { question(of: $0) != nil }
+        }
+        return near + terminals.filter { item in item.id == selection && !near.contains { $0.id == item.id } }
+    }
+
+    func read(_ path: String, of item: Terminal) async -> Data? {
+        #if DEBUG && targetEnvironment(simulator)
+        if isSample { return Self.samplePage }
+        #endif
+        guard let server = item.server, let link = links[server], current(server) else { return nil }
+        let id = UUID()
+        return await withCheckedContinuation { reply in
+            reads[id] = reply
+            link.send(Request(op: .read, path: path, file: id))
+            Task {
+                try? await Task.sleep(for: .seconds(30))
+                reads.removeValue(forKey: id)?.resume(returning: nil)
+            }
+        }
+    }
+
+    func open(_ address: URL, from item: Terminal) -> OpenURLAction.Result {
+        guard address.isFileURL else { return .systemAction }
+        file = RemoteFile(item: item, path: address.path(percentEncoded: false))
+        return .handled
     }
 
     func scroll(_ item: Terminal, older: Bool) {
@@ -299,70 +487,66 @@ final class Workspace {
         link.send(Request(op: .scroll, target: target, older: older))
     }
 
-    func sendVoice(_ audio: Data, to item: Terminal, target: Target, agent: UInt64) {
-        guard let server = item.server, let link = links[server], pending[server] == nil,
-              selected?.id == item.id, frame?.target == target, target.id == item.block,
-              frame?.voice == agent else {
-            error = "The terminal changed. We couldn't send your recording."
-            return
-        }
-        let request = Request(op: .voice, target: target, audio: audio, agent: agent)
-        guard let line = request.line else {
-            error = "This recording is too large to send."
-            return
-        }
-        pending[server] = request
-        link.sendLine(line)
-    }
-
-    func send(_ item: Terminal, key: TerminalKey? = nil) {
+    func send(_ key: TerminalKey, to item: Terminal) {
         guard let server = item.server, let link = links[server], let target = frame?.target,
               selected?.id == item.id, target.id == item.block, pending[server] == nil else { return }
-        let text = drafts[item.id] ?? ""
-        guard key != nil || !text.isEmpty else { return }
-        guard key != nil || text.utf8.count <= 16 * 1024 else {
-            error = "Shorten the reply to 16 KB or less."
-            return
-        }
-        let request = Request(op: key == nil ? .send : .key, target: target,
-                              text: key == nil ? text : nil, key: key)
+        let request = Request(op: .key, target: target, key: key)
         pending[server] = request
         link.send(request)
     }
 
     var selected: Terminal? { terminals.first { $0.id == selection } }
 
-    func group(for item: Terminal) -> Group {
-        if snoozes[item.id] != nil { return .snoozed }
-        if pins.contains(item.id) { return .pinned }
-        switch item.state {
+    /// A task with the subtasks that its agent opened. They stay together, as on the desktop.
+    struct Family: Identifiable {
+        let root: Terminal
+        let children: [Terminal]
+        var id: Terminal.ID { root.id }
+    }
+
+    func waits(_ item: Terminal) -> Bool {
+        item.state == .waiting && (item.question == nil || question(of: item) != nil)
+    }
+
+    private func group(for family: Family) -> Group {
+        let all = [family.root] + family.children
+        if snoozes[family.root.id] != nil { return .snoozed }
+        // On a phone a pin never hides that something waits.
+        if all.contains(where: waits) { return .waiting }
+        if all.contains(where: { pins.contains($0.id) }) { return .pinned }
+        switch family.root.state {
+        // He answered, and the agent hasn't said yet that it goes on.
+        case .waiting: return .running
         case .ready: return .ready
-        case .waiting: return .waiting
-        case .running: return .running
+        case .running: return family.root.watching ? .watching : .running
         }
     }
 
-    func children(of item: Terminal) -> [Terminal] {
-        terminals.filter { $0.parent == item.id && nests($0, under: item) }
+    private var families: [Family] {
+        let ids = Set(terminals.map(\.id))
+        let parents = Dictionary(terminals.map { ($0.id, $0.parent) }, uniquingKeysWith: { a, _ in a })
+        func root(of item: Terminal) -> Terminal.ID {
+            var id = item.id, seen: Set = [item.id]
+            while let parent = parents[id] ?? nil, ids.contains(parent), seen.insert(parent).inserted { id = parent }
+            return id
+        }
+        let members = Dictionary(grouping: terminals) { root(of: $0) }
+        return terminals.compactMap { item in
+            guard let family = members[item.id] else { return nil }
+            let children = family.filter { $0.id != item.id }
+            // What asks comes right below its task.
+            return Family(root: item, children: children.filter(waits)
+                          + children.filter { !waits($0) })
+        }
     }
 
-    // Only fold one level. A child that needs an answer always gets its own row.
-    private func nests(_ child: Terminal, under parent: Terminal) -> Bool {
-        parent.parent == nil && snoozes[parent.id] == nil && child.state != .waiting &&
-            !pins.contains(child.id) && snoozes[child.id] == nil
+    func families(in group: Group) -> [Family] {
+        families.filter { self.group(for: $0) == group }
     }
 
-    func rows(in group: Group) -> [Terminal] {
+    var found: [Terminal] {
         terminals.filter { item in
-            guard self.group(for: item) == group else { return false }
-            if !query.isEmpty {
-                return [item.title, item.topic, item.project, item.host]
-                    .contains { $0.localizedStandardContains(query) }
-            }
-            if let parent = item.parent {
-                return !terminals.contains { $0.id == parent && nests(item, under: $0) }
-            }
-            return true
+            [item.title, item.topic, item.project, item.host].contains { $0.localizedStandardContains(query) }
         }
     }
 }

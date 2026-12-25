@@ -23,6 +23,8 @@ nonisolated struct Catalog: Decodable, Sendable {
     let agents: [Harness]
     let codexEffort: Bool
     var withoutProject = false
+    /// The harnesses whose model can take a voice note.
+    var voice: [Harness]?
 
     var choices: [String] {
         withoutProject ? ["No project"] + projects : projects
@@ -35,6 +37,7 @@ nonisolated struct Launch: Encodable, Sendable {
     let agent: Harness
     let effort: Effort?
     let task: String
+    var files: Files?
 }
 
 nonisolated struct LaunchResult: Decodable, Sendable {
@@ -85,6 +88,8 @@ final class TaskDraft {
     }
     private var epochs: [UUID: UInt64] = [:]
     var listings: [UUID: Listing] = [:]
+    /// Stays in memory, unlike the text.
+    var attached = Attachments() { didSet { tooLong = false } }
     var context: Terminal?
     private(set) var notice: String?
     private(set) var savingFailed = false
@@ -123,8 +128,13 @@ final class TaskDraft {
         guard let project = plan.project, let catalog, catalog.choices.contains(project),
               catalog.agents.contains(plan.harness), starting == nil, !plan.unconfirmed,
               !tooLong, !unreadable else { return false }
-        return !plan.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if attached.voice != nil && !speaks { return false }
+        return !attached.isEmpty || !plan.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+    /// Whether the chosen harness can take a voice note.
+    var speaks: Bool { catalog?.voice?.contains(plan.harness) == true }
+    /// Bridges from before voice notes take no files.
+    var takesFiles: Bool { catalog?.voice != nil }
 
     func save() {
         guard let file, !unreadable, saved != plan || savingFailed else { return }
@@ -149,6 +159,7 @@ final class TaskDraft {
         if plan.host == host {
             starting = nil
             plan = TaskPlan(recents: plan.recents)
+            attached = Attachments()
         }
         save()
     }
@@ -208,7 +219,8 @@ final class TaskDraft {
         guard ready, server == plan.host, let epoch = epochs[server], let catalog,
               let project = plan.project else { return nil }
         let effort = plan.harness == .codex && catalog.codexEffort ? plan.effort : nil
-        let launch = Launch(id: UUID(), project: project, agent: plan.harness, effort: effort, task: plan.task)
+        let launch = Launch(id: UUID(), project: project, agent: plan.harness, effort: effort, task: plan.task,
+                            files: attached.files)
         let request = Request(op: .start, epoch: epoch, launch: launch)
         guard let line = request.line else {
             tooLong = true
@@ -246,6 +258,7 @@ final class TaskDraft {
             plan.recents = Array(([recent] + plan.recents.filter { $0 != recent }).prefix(10))
             plan.unconfirmed = false
             plan.task = ""
+            attached = Attachments()
             presented = false
             save()
             return true

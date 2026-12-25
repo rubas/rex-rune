@@ -4,7 +4,6 @@
 //! The recordings stay in memory until their answer has arrived or their agent has started.
 use super::{
     input,
-    integrations::agent_in,
     overlay::look,
     platform::voice,
     question_card::Asked,
@@ -13,7 +12,14 @@ use super::{
     voice_note,
     workspace::{HostId, Workspace},
 };
-use rex_rune::{connection::projects::Target, settings::PageComment, upload::File};
+use rex_rune::{
+    connection::{
+        agents::{Ear, agent_in},
+        projects::Target,
+    },
+    settings::PageComment,
+    upload::File,
+};
 use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, row, text};
 use serde::Deserialize;
 use std::{path::Path, sync::Arc, time::Duration};
@@ -190,26 +196,13 @@ fn joined(typed: &str, said: &str, by: &str) -> String {
     parts.collect::<Vec<_>>().join(by)
 }
 
-/// What an agent opens a recording with, where its model takes sound: Astra in Codex, and
-/// Gemini in Antigravity. The model goes by its short name or its full one.
-pub(super) fn listens(program: &str, model: &str) -> Option<&'static str> {
-    let is = |names: &[&str]| model.split('-').any(|part| names.contains(&part));
-    match program {
-        "codex" if is(&["astra"]) => {
-            Some("functions.exec audio() (audio/mpeg, base64 without whitespace)")
-        }
-        "agy" if is(&["neon", "helium"]) => Some("read_file, which gives you the sound as media"),
-        _ => None,
-    }
-}
-
 impl Workspace {
-    pub(super) fn hears(&self, host: HostId, block: &str) -> Option<&'static str> {
+    pub(super) fn hears(&self, host: HostId, block: &str) -> Option<Ear> {
         let model = &self.hosts[self.host_index(host)?].model;
         if !model.protocol.api_revision_at_least(35) {
             return None;
         }
-        listens(agent_in(model, block)?, &model.facts(block).model?)
+        Ear::of(agent_in(model, block)?, &model.facts(block).model?)
     }
 
     /// What an agent is told about a recording: `listen` with its tool where it takes sound, or his
@@ -218,9 +211,10 @@ impl Workspace {
         self.told(self.hears(host, block), listen)
     }
 
-    pub(super) fn told(&self, tool: Option<&str>, listen: &str) -> Option<String> {
-        match tool {
-            Some(tool) => Some(listen.replace("{tool}", tool)),
+    /// The recorder writes MP3.
+    pub(super) fn told(&self, ear: Option<Ear>, listen: &str) -> Option<String> {
+        match ear {
+            Some(ear) => Some(listen.replace("{tool}", &ear.tool("audio/mpeg"))),
             None => self.spoken.config.as_ref().map(|c| c.note.clone()),
         }
     }
