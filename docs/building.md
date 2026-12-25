@@ -128,8 +128,8 @@ open "target/release/Rex Rune.app" --args --new work
   say), put a 0.17 `zig` first on `PATH` or point `ZIG` at it.
 - **The local server** is found at `~/Library/Application Support/rex/server.sock`,
   where the Rex app's server listens. `REX_SERVER` or `--endpoint` names another.
-- **Settings and state** (`workspace.json`, `shortcuts.json`, `update.json`,
-  `downloads.json`) are in `~/Library/Application Support/rex-rune`, not under
+- **Settings and state** (`workspace.json`, `shortcuts.json`, `state.json`,
+  `update.json`, `downloads.json`) are in `~/Library/Application Support/rex-rune`, not under
   `~/.config` and `~/.local/state`. SSH tunnel sockets are in your own temporary
   folder (`getconf DARWIN_USER_TEMP_DIR`), under `rex-rune-<uid>`.
 - **Fonts** come from the system's own list (Core Text), so the font picker and

@@ -169,6 +169,8 @@ mod usage_events_tests;
 mod wheel_commit_tests;
 #[path = "window_controls_tests.rs"]
 mod window_controls_tests;
+#[path = "window_state_tests.rs"]
+mod window_state_tests;
 #[path = "wiring_tests.rs"]
 mod wiring_tests;
 #[path = "working_word_tests.rs"]
@@ -482,7 +484,7 @@ fn the_window_size_is_saved_once_a_resize_settles_but_not_when_maximized_or_full
         ws.save_window_size().is_some(),
         "waits for a drag to settle"
     );
-    assert!(!ws.settings_path.exists());
+    assert!(!ws.state_path.exists());
     ws.resized = Some(Instant::now() - Duration::from_secs(2));
     // A new resize starts the settle delay again.
     ws.window_resized([1100.4, 749.6], false, false);
@@ -507,7 +509,7 @@ fn the_window_size_is_saved_once_a_resize_settles_but_not_when_maximized_or_full
     assert!(ws.in_full_screen());
     ws.window_resized([1000., 700.], false, false);
     assert!(!ws.in_full_screen() && ws.resized.is_some());
-    std::fs::remove_file(&ws.settings_path).unwrap();
+    assert!(!ws.settings_path.exists(), "a size is not a preference");
 }
 
 #[test]
@@ -516,6 +518,7 @@ fn a_failed_window_size_save_rebuilds_to_show_the_notice() {
     let parent = ws.settings_path.clone();
     std::fs::write(&parent, "not a directory").unwrap();
     ws.settings_path = parent.join("workspace.json");
+    ws.state_path = Settings::state_path_for(&ws.settings_path);
     let mut tx = rune::Tx::default();
     super::poll(&mut ws, 0., &mut tx);
     assert!(!super::poll(&mut ws, 0., &mut tx));
@@ -552,7 +555,6 @@ fn window_layout_remembers_window_points_not_interface_zoom() {
         relaunch(&rt.state).settings.window_size,
         Some([1200., 800.])
     );
-    std::fs::remove_file(&rt.state.settings_path).unwrap();
 }
 
 #[test]
@@ -1900,7 +1902,7 @@ fn scaled_pointer_hits_and_sidebar_drag_use_window_deltas_once() {
         (rt.state.sidebar.width() - before - 20.).abs() < 1.,
         "30 window points = 20 layout points at 150%"
     );
-    std::fs::remove_file(&rt.state.settings_path).unwrap();
+    assert!(!rt.state.settings_path.exists() && rt.state.state_path.exists());
 }
 
 #[test]

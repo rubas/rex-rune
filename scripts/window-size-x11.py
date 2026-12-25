@@ -49,7 +49,7 @@ def geometry(window):
 
 
 def saved():
-    return json.loads(config.read_text()).get("window_size")
+    return json.loads(state.read_text()).get("window_size") if state.exists() else None
 
 
 def launch(*args):
@@ -72,8 +72,10 @@ desk = None
 try:
     print("Private window-size artifacts:", work, flush=True)
     config = work / "workspace.json"
+    state = work / "state.json"  # the window state beside a --config file
     config.write_text(json.dumps({"hosts": [{"label": "Offline test", "endpoint": "unix://" + str(work / "absent.sock")}],
                                   "ui_scale": 1.5}))
+    preferences = config.read_bytes()
     # Pin WM bindings instead of depending on the machine's Openbox defaults.
     wm_config = work / "config/openbox/rc.xml"
     wm_config.parent.mkdir()
@@ -90,9 +92,9 @@ try:
     desk.x("windowsize", window, 1100, 750)
     wait(lambda: geometry(window) == [1100, 750], "resize not applied")
     wait(lambda: saved() == [1100, 750], "window points not saved at 1.5x interface zoom")
-    stamp = config.stat().st_mtime_ns
+    stamp = state.stat().st_mtime_ns
     time.sleep(1.3)
-    assert config.stat().st_mtime_ns == stamp, "idle frames rewrote preferences"
+    assert state.stat().st_mtime_ns == stamp, "idle frames rewrote the window state"
     desk.capture(window, "normal")
     desk.x("key", "alt+F10")
     wait(lambda: "_NET_WM_STATE_MAXIMIZED_VERT" in subprocess.check_output(
@@ -111,6 +113,7 @@ try:
     app, window = launch("--window-size", "320x200")
     wait(lambda: geometry(window) == [640, 480], "minimum size not enforced")
     close(app, window)
+    assert config.read_bytes() == preferences, "using the window rewrote the preferences"
     print("PASS default, resize, idle save, zoom, maximize, relaunch, CLI override and minimum", flush=True)
 finally:
     if desk:

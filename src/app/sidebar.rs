@@ -171,7 +171,7 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
                 .on_press(move |s: &mut Workspace, tx: &mut Tx| {
                     s.clear_focus_history_walk();
                     s.settings.hosts[index].collapsed = !s.settings.hosts[index].collapsed;
-                    s.save();
+                    s.save_state();
                     tx.blur();
                 })
                 .child(glyph(
@@ -1280,13 +1280,13 @@ pub fn sidebar_edge(s: &Workspace) -> El {
         tx.instant();
         if d.phase == rune::Phase::Up {
             s.sidebar_drag_start = None;
-            s.save();
+            s.save_state();
         }
     })
     .on_double_press(|s: &mut Workspace| {
         s.sidebar.reset_width();
         s.layout_sidebar();
-        s.save();
+        s.save_state();
     })
 }
 

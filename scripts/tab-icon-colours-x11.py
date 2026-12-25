@@ -124,7 +124,7 @@ try:
         for _ in range(current, index):
             desk.key("Down")
         desk.key("Return")
-        wait(lambda: json.loads(config.read_text())["interface"]["tab_icon_color"] == mode,
+        wait(lambda: json.loads(config.read_text()).get("interface", {}).get("tab_icon_color") == mode,
              f"{mode} did not save")
         desk.capture(window, f"settings-{mode}")
         desk.key("Escape", "Escape")
@@ -145,7 +145,7 @@ try:
     time.sleep(2.8)
     click(835, 405)
     desk.key("Up", "Return")  # Never -> Active tab
-    wait(lambda: json.loads(config.read_text())["interface"]["tab_icon_color"] == "active_tab", "active_tab did not save")
+    wait(lambda: json.loads(config.read_text()).get("interface", {}).get("tab_icon_color") == "active_tab", "active_tab did not save")
     desk.key("Escape", "Escape")
     app.terminate()
     app.wait(timeout=5)

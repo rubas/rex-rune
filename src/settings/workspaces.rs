@@ -513,7 +513,7 @@ fn clean_layout_value(
 
 /// The file's `workspaces` after a merge, held to what `load` keeps, keeping keys this
 /// version does not know (including unknown nested layout fields and newer-schema layouts
-/// this version cannot parse); omitted when empty, and `last_workspace` with it when stale.
+/// this version cannot parse); omitted when empty.
 pub fn normalize_disk(disk: &mut Map<String, Value>, endpoints: &HashSet<&str>) {
     if let Some(list) = disk.get_mut("workspaces") {
         let items = match list.take() {
@@ -576,17 +576,6 @@ pub fn normalize_disk(disk: &mut Map<String, Value>, endpoints: &HashSet<&str>) 
         } else {
             *list = Value::Array(kept);
         }
-    }
-    let known = |id: &str| {
-        disk.get("workspaces")
-            .and_then(Value::as_array)
-            .is_some_and(|list| list.iter().any(|ws| ws["id"].as_str() == Some(id)))
-    };
-    if disk
-        .get("last_workspace")
-        .is_some_and(|last| !last.as_str().is_some_and(known))
-    {
-        disk.remove("last_workspace");
     }
 }
 
@@ -806,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn disk_normalization_keeps_unknown_keys_and_drops_a_stale_last() {
+    fn disk_normalization_keeps_unknown_keys() {
         let endpoints: HashSet<&str> = ["a"].into();
         let mut disk: Map<String, Value> = serde_json::from_value(json!({
             "workspaces": [
@@ -818,8 +807,7 @@ mod tests {
                  "layout":{"kind":"grid_v2","cells":[1,2,3]}},
                 {"id":"w","name":"again"},
                 "nonsense"
-            ],
-            "last_workspace": "gone"
+            ]
         }))
         .unwrap();
         normalize_disk(&mut disk, &endpoints);
@@ -850,12 +838,9 @@ mod tests {
                 "first":{"endpoint":"a","session":"s","glow":true},
                 "second":{"endpoint":"b","session":"t","tag":"keep"}})
         );
-        disk.insert("last_workspace".into(), json!("w"));
-        normalize_disk(&mut disk, &endpoints);
-        assert_eq!(disk["last_workspace"], "w");
         disk.insert("workspaces".into(), json!({}));
         normalize_disk(&mut disk, &endpoints);
-        assert!(disk.get("workspaces").is_none() && disk.get("last_workspace").is_none());
+        assert!(disk.get("workspaces").is_none());
 
         // A malformed entry missing required `name` must not reserve an ID or displace a
         // later valid workspace sharing that ID.
