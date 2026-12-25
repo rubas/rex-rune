@@ -1550,6 +1550,244 @@ fn primary_drag_and_shift_over_mouse_program_never_paste() {
     );
 }
 
+/// A pane whose program tracks the mouse, with each of the two switches as given.
+fn tracked_pane(output: &[u8], primary: bool, shift_paste: bool) -> Pane {
+    Pane::new(output, |s| {
+        s.settings.terminal.primary_selection = primary;
+        s.settings.terminal.shift_middle_click_paste = shift_paste;
+    })
+}
+
+fn hold_shift(pane: &mut Pane, shift: bool) {
+    pane.rt.physical_input(rune::PhysicalInput::Modifiers(Mods {
+        shift,
+        ..Default::default()
+    }));
+}
+
+#[test]
+fn shift_middle_click_pastes_primary_once_over_a_mouse_program() {
+    for mode in ["1000", "1002", "1003"] {
+        let output = format!("\x1b[?{mode}h\x1b[?1006hmenu");
+        let mut pane = tracked_pane(output.as_bytes(), true, true);
+        hold_shift(&mut pane, true);
+        let (x, y) = pane.at(2.5);
+        pane.rt.button_down(x, y, rune::PointerButton::Middle);
+        pane.rt.frame(1. / 60.);
+        assert!(
+            other_commands(&pane.sent).is_empty(),
+            "{mode}: nothing on the press"
+        );
+        // A hand's tremor is still a click.
+        pane.rt.pointer_move(x + 1., y);
+        pane.rt.button_up(x + 1., y, rune::PointerButton::Middle);
+        pane.rt.frame(1. / 60.);
+        assert_eq!(
+            other_commands(&pane.sent),
+            ["block:a paste primary sentinel"],
+            "{mode}: one paste and no mouse report"
+        );
+        assert_eq!(pane.clipboard(), "sentinel");
+        assert!(pane.rt.state.last_terminal_input.is_some());
+
+        // Without Shift the program still gets the button, and nothing is pasted.
+        hold_shift(&mut pane, false);
+        pane.middle_click(2.);
+        let sent = other_commands(&pane.sent);
+        for action in ["press", "release"] {
+            let report = format!("block:a mouse \"{action}\"");
+            assert_eq!(
+                sent.iter().filter(|c| **c == report).count(),
+                1,
+                "{mode}: {sent:?}"
+            );
+        }
+        assert!(
+            !sent.iter().any(|c| c.contains("paste")),
+            "{mode}: {sent:?}"
+        );
+        std::fs::remove_file(&pane.rt.state.settings_path).ok();
+    }
+}
+
+#[test]
+fn shift_middle_click_over_a_mouse_program_needs_both_switches() {
+    for (primary, shift_paste) in [(true, false), (false, true), (false, false)] {
+        let mut pane = tracked_pane(b"\x1b[?1000h\x1b[?1006hmenu", primary, shift_paste);
+        hold_shift(&mut pane, true);
+        pane.middle_click(2.);
+        assert!(
+            other_commands(&pane.sent).is_empty(),
+            "primary {primary}, shift paste {shift_paste}"
+        );
+        hold_shift(&mut pane, false);
+        pane.middle_click(2.);
+        let sent = other_commands(&pane.sent);
+        assert!(
+            sent.iter().any(|c| c == "block:a mouse \"press\"")
+                && !sent.iter().any(|c| c.contains("paste")),
+            "primary {primary}, shift paste {shift_paste}: {sent:?}"
+        );
+        std::fs::remove_file(&pane.rt.state.settings_path).ok();
+    }
+}
+
+#[test]
+fn a_shift_middle_drag_or_lost_focus_over_a_mouse_program_never_pastes() {
+    let mut pane = tracked_pane(b"\x1b[?1002h\x1b[?1006hmenu", true, true);
+    hold_shift(&mut pane, true);
+    let (a, b) = (pane.at(1.), pane.at(10.));
+    pane.rt.button_down(a.0, a.1, rune::PointerButton::Middle);
+    pane.rt.pointer_move(b.0, b.1);
+    pane.rt.pointer_move(a.0, a.1);
+    pane.rt.button_up(a.0, a.1, rune::PointerButton::Middle);
+    pane.rt.frame(1. / 60.);
+    assert!(
+        other_commands(&pane.sent).is_empty(),
+        "dragging back is not a click"
+    );
+
+    std::fs::remove_file(&pane.rt.state.settings_path).ok();
+
+    // Rune ends a held gesture itself, with a cancelled release, on Escape and on a window
+    // that loses the focus. Neither is a click, and the button's own release is not one either.
+    for escape in [true, false] {
+        let mut pane = tracked_pane(b"\x1b[?1002h\x1b[?1006hmenu", true, true);
+        hold_shift(&mut pane, true);
+        pane.rt.button_down(a.0, a.1, rune::PointerButton::Middle);
+        pane.rt.frame(1. / 60.);
+        assert!(primary_press(&pane), "escape {escape}: the press is held");
+        if escape {
+            pane.rt.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            });
+        } else {
+            pane.rt.window_focus(false);
+        }
+        pane.rt.frame(1. / 60.);
+        assert!(!primary_press(&pane), "escape {escape}: the press is over");
+        pane.rt.button_up(a.0, a.1, rune::PointerButton::Middle);
+        pane.rt.frame(1. / 60.);
+        let sent = other_commands(&pane.sent);
+        assert!(
+            !sent
+                .iter()
+                .any(|c| c.contains("paste") || c.contains("mouse")),
+            "escape {escape}: {sent:?}"
+        );
+        std::fs::remove_file(&pane.rt.state.settings_path).ok();
+    }
+}
+
+/// Whether the pane still holds a middle press that may paste.
+fn primary_press(pane: &Pane) -> bool {
+    let key = pane.rt.state.term_key("block:a");
+    pane.rt.state.terminals[&key].primary_press.is_some()
+}
+
+#[test]
+fn releasing_shift_before_the_button_reports_no_motion_to_a_mouse_program() {
+    // Mode 1003 hears every motion: the click stays this client's until the button is up.
+    for dragged in [false, true] {
+        let mut pane = tracked_pane(b"\x1b[?1003h\x1b[?1006hmenu", true, true);
+        hold_shift(&mut pane, true);
+        // Two points apart, on each side of the edge between two cells.
+        let (edge, y) = pane.at(3.);
+        pane.rt
+            .button_down(edge - 1., y, rune::PointerButton::Middle);
+        pane.rt.frame(1. / 60.);
+        hold_shift(&mut pane, false);
+        if dragged {
+            let far = pane.at(12.5);
+            pane.rt.pointer_move(far.0, far.1);
+            pane.rt.frame(1. / 60.);
+        }
+        pane.rt.pointer_move(edge + 1., y);
+        pane.rt.frame(1. / 60.);
+        pane.rt.button_up(edge + 1., y, rune::PointerButton::Middle);
+        pane.rt.frame(1. / 60.);
+        let expected: &[&str] = if dragged {
+            &[]
+        } else {
+            &["block:a paste primary sentinel"]
+        };
+        assert_eq!(other_commands(&pane.sent), expected, "dragged {dragged}");
+
+        // The program hears the pointer again once the button is up.
+        let next = pane.at(6.5);
+        pane.rt.pointer_move(next.0, next.1);
+        pane.rt.frame(1. / 60.);
+        assert_eq!(other_commands(&pane.sent), ["block:a mouse \"motion\""]);
+        std::fs::remove_file(&pane.rt.state.settings_path).ok();
+    }
+}
+
+#[test]
+fn a_shift_middle_paste_needs_its_setting_still_on_at_the_release() {
+    let mut pane = tracked_pane(b"\x1b[?1000h\x1b[?1006hmenu", true, true);
+    hold_shift(&mut pane, true);
+    let (x, y) = pane.at(2.5);
+    pane.rt.button_down(x, y, rune::PointerButton::Middle);
+    pane.rt.frame(1. / 60.);
+    pane.rt
+        .update(|s, _| s.settings.terminal.shift_middle_click_paste = false);
+    pane.rt.button_up(x, y, rune::PointerButton::Middle);
+    pane.rt.frame(1. / 60.);
+    assert!(other_commands(&pane.sent).is_empty());
+    std::fs::remove_file(&pane.rt.state.settings_path).ok();
+}
+
+#[test]
+fn shift_middle_click_paste_is_offered_with_primary_selection_and_saved_only_when_on() {
+    const SWITCH: &str = "shift-middle-click-paste";
+    let mut rt = terminal_settings(|_| {});
+    let disk = |rt: &Runtime<Workspace>| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap()
+    };
+    assert!(!has(&rt, SWITCH), "not offered without Primary selection");
+    flip(&mut rt, "primary-selection");
+    reveal(&mut rt, SWITCH);
+    let (above, below) = (rect(&rt, "primary-selection"), rect(&rt, SWITCH));
+    assert!(above[1] < below[1], "under Primary selection");
+    assert!(!rt.state.settings.terminal.shift_middle_click_paste);
+    assert!(
+        disk(&rt)["terminal"]
+            .get("shift_middle_click_paste")
+            .is_none()
+    );
+
+    flip(&mut rt, SWITCH);
+    assert_eq!(disk(&rt)["terminal"]["shift_middle_click_paste"], true);
+    // Its search hit now lands on its own row.
+    rt.update(|s, tx| {
+        s.settings_nav.search.text = "shift+middle-click".into();
+        s.settings_search_changed();
+        s.open_settings_hit(0, tx);
+    });
+    settle(&mut rt);
+    let (control, page) = (rect(&rt, SWITCH), rect(&rt, "settings-scroll:terminal"));
+    assert!(control[1] >= page[1] && control[1] + control[3] <= page[1] + page[3]);
+
+    // Turning Primary selection off keeps the choice for when it is on again.
+    flip(&mut rt, "primary-selection");
+    assert!(!has(&rt, SWITCH));
+    assert!(!rt.state.shift_middle_click_paste());
+    flip(&mut rt, "primary-selection");
+    assert!(rt.state.shift_middle_click_paste());
+
+    flip(&mut rt, SWITCH);
+    assert!(
+        disk(&rt)["terminal"]
+            .get("shift_middle_click_paste")
+            .is_none()
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
 #[test]
 fn terminal_controls_are_indexed_and_reachable_at_minimum_size() {
     for size in [(1024., 700.), (640., 480.)] {
@@ -1575,6 +1813,12 @@ fn terminal_controls_are_indexed_and_reachable_at_minimum_size() {
             (
                 "primary selection",
                 "Primary selection",
+                "primary-selection",
+            ),
+            // Off with Primary selection, so its hit lands on the switch that offers it.
+            (
+                "shift+middle-click",
+                "Shift+middle-click paste",
                 "primary-selection",
             ),
             ("selection foreground", "Foreground", "selection-foreground"),

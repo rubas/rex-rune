@@ -50,8 +50,6 @@
 - **New tabs and sessions.** Rex Rune no longer sends "Shell" to the server for each new tab, so other Rex clients show the folder or program instead of keeping "Shell" as a name you chose. In Rex Rune, an unnamed tab's rename field now starts empty while the tab still shows the program's title or "Shell" until there is one. Tabs made before the update keep the name "Shell" in other clients.
 - **Saved list order.** If your hosts, pinned tabs or workspaces get a new item and the list is reordered before settings are saved, the new item now stays where you put it. Before, it could land beside the wrong neighbour.
 
-- **Faster tab switches and divider drags on discrete GPUs ([#494](https://github.com/shuv1337/rex-rune/issues/494)).** On a discrete GPU, working out which parts of the window had changed took longer than drawing it, so Rex Rune now draws whole frames there, as `RUNE_WHOLE_FRAMES=1` did. Integrated GPUs and software rendering are unchanged. Thanks to [@ilyaZar](https://github.com/ilyaZar) for the profiling and the fix.
-
 ## 0.23.1 - 2026-12-20
 
 Rex Rune 0.23.1 adds terminal scroll speed and 3-line mouse-wheel steps, background blur on Linux, Activity filters in By state and Keep tabs in toolbar, Antigravity in Integrations, and automatic closing of disposable `--exec` sessions. It also makes the first switch to a remote session faster without a Reconnecting strip, stops repeated terminal reports from keeping the UI thread busy, fixes compact pane outlines and large Kitty image flicker, closes right-click menus before the find bar on Escape, builds on musl and Alpine, and updates locked dependencies for security.

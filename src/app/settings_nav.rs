@@ -681,6 +681,11 @@ impl Workspace {
             && self.settings.terminal.new_tab_cwd != rex_rune::settings::terminal::NewTabCwd::Custom
         {
             "New tab working directory".to_owned()
+        } else if hit.page == Page::Section(SettingsSection::Terminal)
+            && hit.label == super::terminal_page::SHIFT_MIDDLE_CLICK
+            && !self.settings.terminal.primary_selection
+        {
+            super::terminal_page::PRIMARY_SELECTION.to_owned()
         } else {
             hit.label
         };

@@ -99,6 +99,12 @@ it on a middle click, never during a drag or over a mouse-reporting program. Bot
 copy options default off. X11 clipboard acceptance is verified; Wayland PRIMARY
 depends on compositor support and is not yet validated.
 
+With **Primary selection** on, **Shift+middle-click paste** (also off by default)
+lets Shift+middle-click paste PRIMARY into a program that tracks the mouse. It
+pastes once, on release, and not after a drag. The program gets no mouse event
+from that click and the clipboard is left alone. A middle click without Shift
+still goes to the program.
+
 ## Clipboard (OSC 52)
 
 A program in a terminal copies to your desktop clipboard by writing an OSC 52

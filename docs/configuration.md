@@ -842,7 +842,11 @@ or in Commands (`pane.full_width`) lifts the limit for that pane until the app c
 
 **Copy on
 selection** and **Primary selection** work as described in [Terminal, search,
-selection and clipboard](terminal.md#selection-and-local-history); both default off. Selection
+selection and clipboard](terminal.md#selection-and-local-history); both default off.
+**Shift+middle-click paste** (`terminal.shift_middle_click_paste`, off by default and
+saved only when on) appears under Primary selection while that is on, and lets
+Shift+middle-click paste the primary selection into a program that tracks the
+mouse. Turning Primary selection off disables it but keeps the choice. Selection
 foreground/background each offer Theme, Cell foreground and Cell background; equal
 cell-derived colours use the cell's other colour for legibility. Rounded corners
 are opt-in, preserving existing square selections. **Show key sequence hints**

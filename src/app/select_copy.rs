@@ -18,6 +18,12 @@ impl Workspace {
         selection::AVAILABLE && self.settings.terminal.primary_selection
     }
 
+    /// Whether Shift+middle-click pastes the primary selection over a program that tracks the
+    /// mouse, which otherwise gets nothing from it.
+    pub fn shift_middle_click_paste(&self) -> bool {
+        self.primary_selection() && self.settings.terminal.shift_middle_click_paste
+    }
+
     /// A pane's worker has a new frame. With it may come the text of a selection the
     /// pointer just finished.
     pub fn terminal_woke(&mut self, key: &(HostId, String), tx: &mut Tx) {
@@ -69,18 +75,20 @@ impl Workspace {
         }
     }
 
-    /// A middle-click on `block` that no program asked for: paste the primary selection
-    /// there, if the setting is on. The read answers later and reaches the pane only if it
-    /// is still a pane of the session on screen and no dialog has opened since.
-    pub fn paste_primary(&mut self, block: &str) {
+    /// A middle-click on `block` that goes to no program: paste the primary selection there,
+    /// if the setting is on. A program that tracks the mouse is pasted into only when
+    /// `over_tracking`. The read answers later and reaches the pane only if it is still a
+    /// pane of the session on screen and no dialog has opened since.
+    pub fn paste_primary(&mut self, block: &str, over_tracking: bool) {
         if !self.primary_selection() || self.in_copy_mode() || self.input_waits_for_pane() {
             return;
         }
         let asked = self.term_key(block);
+        let shift_pastes = over_tracking && self.shift_middle_click_paste();
         let Some(term) = self
             .terminals
             .get(&asked)
-            .filter(|t| t.status().live && !t.tracking())
+            .filter(|t| t.status().live && (shift_pastes || !t.tracking()))
         else {
             return;
         };
@@ -110,9 +118,10 @@ impl Workspace {
             {
                 return;
             }
+            let shift_pastes = over_tracking && s.shift_middle_click_paste();
             if let Some(term) = s.terminals.get_mut(&asked)
                 && term.status().live
-                && !term.tracking()
+                && (shift_pastes || !term.tracking())
                 && term.try_send(Command::Paste(text))
             {
                 s.typed_into_terminal();

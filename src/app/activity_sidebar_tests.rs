@@ -983,7 +983,7 @@ fn split_wait_keeps_merged_title_row_and_local_echo_while_gating_primary_paste_a
             .any(|n| n.text.contains("Waiting for pane focus"))
     );
     rt.state.notices.clear();
-    rt.update(|s, _| s.paste_primary("front"));
+    rt.update(|s, _| s.paste_primary("front", false));
     if crate::app::platform::selection::AVAILABLE {
         assert!(
             rt.state

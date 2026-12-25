@@ -19,6 +19,9 @@ use rex_rune::settings::terminal::{
 };
 use rune::{El, KeyEvent, TextEdit, TextStyle, Tx, col, row, text};
 
+pub(super) const PRIMARY_SELECTION: &str = "Primary selection";
+pub(super) const SHIFT_MIDDLE_CLICK: &str = "Shift+middle-click paste";
+
 /// What the previews draw in: the colours panes draw in now, and the terminal's default
 /// text, cursor and a few of its palette's colours.
 pub(super) struct Inks {
@@ -295,6 +298,43 @@ fn scrolling(s: &Workspace) -> El {
     )
 }
 
+/// The primary selection's switches, where the desktop has one: the paste over programs that
+/// track the mouse is offered while Primary selection is on.
+fn primary_selection(config: &TerminalConfig) -> Vec<El> {
+    use super::platform::selection::AVAILABLE;
+    if !AVAILABLE {
+        return Vec::new();
+    }
+    let mut rows = vec![setting(
+        PRIMARY_SELECTION,
+        "Selecting also sets the primary selection, and a middle-click pastes it.",
+        toggle(
+            "primary-selection",
+            PRIMARY_SELECTION,
+            config.primary_selection,
+            |c| &mut c.primary_selection,
+        ),
+    )];
+    if config.primary_selection {
+        rows.push(setting(
+            SHIFT_MIDDLE_CLICK,
+            "Shift+middle-click pastes even in a program that tracks the mouse.",
+            toggle(
+                "shift-middle-click-paste",
+                SHIFT_MIDDLE_CLICK,
+                config.shift_middle_click_paste,
+                |c| &mut c.shift_middle_click_paste,
+            ),
+        ));
+    } else {
+        super::settings_nav::index_row(
+            SHIFT_MIDDLE_CLICK,
+            "Available when Primary selection is on.",
+        );
+    }
+    rows
+}
+
 fn selection(s: &Workspace, inks: &Inks) -> El {
     let config = &s.settings.terminal;
     let mut sample = inks.sample(vec![vec![
@@ -334,19 +374,7 @@ fn selection(s: &Workspace, inks: &Inks) -> El {
                     ),
                 ]
                 .into_iter()
-                // A desktop without a primary selection is not offered the setting.
-                .chain(super::platform::selection::AVAILABLE.then(|| {
-                    setting(
-                        "Primary selection",
-                        "Selecting also sets the primary selection, and a middle-click pastes it.",
-                        toggle(
-                            "primary-selection",
-                            "Primary selection",
-                            config.primary_selection,
-                            |c| &mut c.primary_selection,
-                        ),
-                    )
-                }))
+                .chain(primary_selection(config))
                 .chain([
                     select_row(
                         "selection-foreground",
