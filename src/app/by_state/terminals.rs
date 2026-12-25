@@ -142,9 +142,9 @@ pub(super) fn short_elapsed(age: Age, now: Instant) -> String {
 pub enum Section {
     NeedsYou,
     Ready,
-    Running,
     /// Tabs with only file browsers, viewers and plugin panes, where no program runs.
     Tools,
+    Running,
     /// Agents that only wait for something outside, such as a message ([`Left::Watching`]), and
     /// the running tabs that the person set aside ([`Workspace::tab_watched`]).
     Watching,
@@ -155,8 +155,8 @@ impl Section {
     pub const ALL: [Self; 6] = [
         Self::NeedsYou,
         Self::Ready,
-        Self::Running,
         Self::Tools,
+        Self::Running,
         Self::Watching,
         Self::Snoozed,
     ];
@@ -266,9 +266,9 @@ impl Terminal {
         self.shown && matches!(self.state, State::NeedsYou(_))
     }
 
-    /// Another agent opened it, and it asks the person nothing, so it stays with that agent.
+    /// Another agent opened it, so it stays with that agent.
     fn helper(&self) -> bool {
-        self.facts.opener.is_some() && !self.waiting()
+        self.facts.opener.is_some()
     }
 }
 
@@ -279,42 +279,50 @@ pub struct Listed {
     pub terminal: Terminal,
 }
 
-/// Each family belongs to its root's section, but a child that waits for the person keeps a
-/// row of its own in Needs you. Parents and children each sort newest first, with equal ages
-/// and unknown ones in the server's order.
-pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
-    // Resolve families before splitting the list. A child never promotes the parent. Its
-    // error takes no alert row, as the parent's agent gets it.
-    if terminals.iter().any(|l| l.terminal.helper()) {
-        for (i, root) in super::terminal_rows::roots(&terminals)
-            .into_iter()
-            .enumerate()
-        {
-            let parent = &terminals[root].terminal;
-            terminals[i].terminal.section = if parent.helper() {
-                Section::Ready
-            } else {
-                parent.section
-            };
+/// Each family stays together in its root's section, or in Needs you while any of it waits for
+/// the person. Families sort newest first, by their latest question or else by their root, with
+/// equal ages and unknown ones in the server's order. A child that waits comes right after the
+/// root, then the others, newest first.
+pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
+    let age = |t: &Terminal| t.age.map_or(Duration::MAX, |a| a.elapsed(now));
+    // Resolve families before splitting the list. Only a question brings up the parent. An
+    // error doesn't, as the parent's agent gets it.
+    let roots = super::terminal_rows::roots(&terminals);
+    let mut asked = vec![None; terminals.len()];
+    for (l, &root) in terminals.iter().zip(&roots) {
+        if l.terminal.waiting() {
+            let age = age(&l.terminal);
+            asked[root] = Some(asked[root].map_or(age, |other| age.min(other)));
         }
     }
+    let families: Vec<_> = (terminals.iter().zip(&asked))
+        .map(|(l, &asked)| {
+            let section = if asked.is_some() {
+                Section::NeedsYou
+            } else if l.terminal.helper() {
+                Section::Ready
+            } else {
+                l.terminal.section
+            };
+            // A short-lived viewer must not move its caller up the list.
+            let place = (l.terminal.helper(), asked.unwrap_or(age(&l.terminal)));
+            (section, place)
+        })
+        .collect();
     let mut sections = Section::ALL.map(|section| (section, Vec::new()));
-    for listed in terminals {
+    for (i, (mut l, root)) in terminals.into_iter().zip(roots).enumerate() {
+        let (section, family) = families[root];
+        l.terminal.section = section;
+        let own = (i != root, !l.terminal.waiting(), age(&l.terminal));
         // ALL is in declaration order.
-        sections[listed.terminal.section as usize].1.push(listed);
+        sections[section as usize].1.push(((family, root, own), l));
     }
     sections
         .into_iter()
         .filter(|(_, rows)| !rows.is_empty())
         .map(|(section, mut rows)| {
-            // A short-lived viewer must not move its caller up the list.
-            rows.sort_by_key(|l| {
-                (
-                    l.terminal.helper(),
-                    l.terminal.age.map_or(Duration::MAX, |a| a.elapsed(now)),
-                )
-            });
-            (section, rows)
+            rows.sort_by_key(|(place, _)| *place);
+            (section, rows.into_iter().map(|(_, l)| l).collect())
         })
         .collect()
 }

@@ -1,5 +1,5 @@
-//! Child tabs stay with the agent that opened them, also when they fail. One that waits for
-//! the person has a row of its own.
+//! Child tabs stay with the agent that opened them, whatever they do. One that waits for the
+//! person shows there also while the others are folded.
 use super::terminals::{Listed, Terminal};
 use std::collections::HashMap;
 
@@ -40,7 +40,7 @@ pub fn arrange(
             helpers,
         });
         for child in members {
-            if expanded || on_screen(&rows[child]) {
+            if expanded || rows[child].terminal.waiting() || on_screen(&rows[child]) {
                 entries.push(Entry {
                     index: child,
                     delegate: true,
@@ -52,23 +52,14 @@ pub fn arrange(
     entries
 }
 
-/// The row that each row stands under: the root of its family, or the first one on the way
-/// there that waits for the person, which has a row of its own.
+/// The row that each row stands under: the root of its family.
 pub(super) fn roots(rows: &[Listed]) -> Vec<usize> {
-    follow(rows, |l| (l.host, &l.terminal), Terminal::waiting)
+    family_roots(rows, |l| (l.host, &l.terminal))
 }
 
+/// Follow opener links within a host. A missing opener ends the chain. In a cycle every member
+/// uses the first row in the cycle as its root.
 pub(super) fn family_roots<T>(rows: &[T], row: impl Fn(&T) -> (usize, &Terminal)) -> Vec<usize> {
-    follow(rows, row, |_| false)
-}
-
-/// Follow opener links within a host. A missing opener ends the chain, and so does a row
-/// that `ends` it. In a cycle every member uses the first row in the cycle as its root.
-fn follow<T>(
-    rows: &[T],
-    row: impl Fn(&T) -> (usize, &Terminal),
-    ends: impl Fn(&Terminal) -> bool,
-) -> Vec<usize> {
     let by_block: HashMap<(usize, &str), usize> = rows
         .iter()
         .enumerate()
@@ -80,7 +71,6 @@ fn follow<T>(
     let agent = |i: usize| {
         let (host, terminal) = row(&rows[i]);
         (terminal.facts.opener.as_deref())
-            .filter(|_| !ends(terminal))
             .and_then(|b| by_block.get(&(host, b)).copied())
             .filter(|&a| a != i)
     };

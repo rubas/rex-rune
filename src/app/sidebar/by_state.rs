@@ -1,10 +1,14 @@
 //! The sidebar that lists terminals by state.
 use super::*;
-use crate::app::{terminal_list::Group, terminals::Section};
+use crate::app::{
+    terminal_list::{Group, OPEN_ROW, SECTION_GAP, at_foot},
+    terminals::Section,
+};
 use rune::{GrowthSpec, ScrollPos};
 
 /// The height of the Back to button with the space around it.
 const BACK: f32 = 42.;
+const FADE: f32 = 16.;
 
 /// Rebuild only when the selected row crosses an edge of the visible strip.
 /// Center inside that strip so neither sticky section can cover the target.
@@ -80,11 +84,63 @@ pub(super) fn return_to_task(
     )
 }
 
-/// Leave Snoozed at the foot. On overflow keep the two ends in sight
-/// only while a whole row of the other sections stays clear between them.
+/// What stays put at the two ends of the list, and only while a whole row of the other
+/// sections stays clear between them.
+pub(in crate::app) struct Ends {
+    top: Group,
+    above: f32,
+    below: f32,
+    /// The first section that stays put at the foot.
+    pub foot_from: usize,
+    overflow: bool,
+    /// The room that the sections leave, above the foot.
+    extra: f32,
+}
+
+impl Ends {
+    pub fn of(sections: &[(Group, f32)], room: f32) -> Self {
+        let height = sections.iter().map(|(_, h)| h).sum::<f32>()
+            + SECTION_GAP * sections.len().saturating_sub(1) as f32;
+        let overflow = room > 0. && height > room + 0.5;
+        let top = if sections.first().is_some_and(|(g, _)| *g == Group::Pinned) {
+            Group::Pinned
+        } else {
+            Group::Activity(Section::NeedsYou)
+        };
+        let clear = |taken: f32| overflow && room - taken >= OPEN_ROW + BACK + FADE;
+        let above = sections
+            .iter()
+            .find(|(g, _)| *g == top)
+            .map(|(_, h)| h + SECTION_GAP)
+            .filter(|h| clear(*h))
+            .unwrap_or_default();
+        // From the end: Snoozed whenever it fits, and those above it up to half of the room, so
+        // a long open Running scrolls with the rest.
+        let mut below = 0.;
+        let mut foot_from = sections.len();
+        for (i, (section, h)) in sections.iter().enumerate().rev() {
+            let snoozed = *section == Group::Activity(Section::Snoozed);
+            let height = below + h + SECTION_GAP;
+            if !at_foot(*section) || !clear(above + height) || !snoozed && height > room / 2. {
+                break;
+            }
+            below = height;
+            foot_from = i;
+        }
+        Self {
+            top,
+            above,
+            below,
+            foot_from,
+            overflow,
+            extra: (room - height).max(0.),
+        }
+    }
+}
+
+/// Leave Running, Watching and Snoozed at the foot.
 pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
-    use crate::app::terminal_list::{OPEN_ROW, SECTION_GAP, key, list};
-    const FADE: f32 = 16.;
+    use crate::app::terminal_list::{key, list};
     const SOLID: f32 = 4.;
     const CLEAR: f32 = 10.;
     const FOLD: rune::Spring = rune::Spring::new(0.18, 0.);
@@ -94,43 +150,28 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let room = cx
         .layout_size("sidebar-body")
         .map_or(0., |[_, height]| height);
-    let height = sections.iter().map(|d| d.height).sum::<f32>()
-        + SECTION_GAP * sections.len().saturating_sub(1) as f32;
-    let extra = (room - height).max(0.);
-    let overflow = room > 0. && height > room + 0.5;
-    let pinned = |section, available: f32| {
-        sections
-            .iter()
-            .find(|d| d.section == section)
-            .map(|d| d.height + SECTION_GAP)
-            .filter(|h| overflow && available - h >= OPEN_ROW + BACK + FADE)
-            .unwrap_or_default()
-    };
-    let top = if sections.first().is_some_and(|d| d.section == Group::Pinned) {
-        Group::Pinned
-    } else {
-        Group::Activity(Section::NeedsYou)
-    };
+    let heights: Vec<_> = sections.iter().map(|d| (d.section, d.height)).collect();
+    let Ends {
+        top,
+        above,
+        below,
+        foot_from,
+        overflow,
+        extra,
+    } = Ends::of(&heights, room);
     // The first part keeps its gap whether or not it stays put, so that a fold that ends the
     // overflow moves nothing.
     let leads = sections.len() > 1 && sections[0].section == top;
-    let above = pinned(top, room);
-    let below = pinned(Group::Activity(Section::Snoozed), room - above);
     let mut content = col()
         .key("sidebar-content")
         .growth(GrowthSpec::default())
         .instant_entrances();
     let mut back = None;
-    // Watching and Snoozed stand together at the foot.
-    let foot_starts = sections.iter().position(|d| {
-        matches!(
-            d.section,
-            Group::Activity(Section::Watching | Section::Snoozed)
-        )
-    });
+    let foot_starts = sections.iter().position(|d| at_foot(d.section));
+    let mut under = below;
     for (i, d) in sections.into_iter().enumerate() {
         let head = above > 0. && d.section == top;
-        let foot = below > 0. && d.section == Group::Activity(Section::Snoozed);
+        let foot = i >= foot_from;
         if overflow
             && !head
             && !foot
@@ -164,7 +205,11 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .inert(),
             );
         } else if foot {
-            slot = slot.sticky_bottom(0.).pt(SECTION_GAP).mt(FADE);
+            under -= d.height + SECTION_GAP;
+            slot = slot.sticky_bottom(under).pt(SECTION_GAP);
+            if i == foot_from {
+                slot = slot.mt(FADE);
+            }
         } else {
             let mut gap = if i == 0 || (i == 1 && leads) {
                 0.

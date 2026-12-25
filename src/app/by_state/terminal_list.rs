@@ -7,6 +7,7 @@ use super::{
     overlay::look,
     panel::{Entry, Intent, PanelKind},
     project_icons, projects,
+    sidebar::Ends,
     tabs::{TabAction, target_ring},
     terminal_rows::{self, Helpers, arrange},
     terminals::{Listed, Section, State, Terminal},
@@ -40,6 +41,9 @@ const MARK: f32 = 18.;
 const MARK_GAP: f32 = 5.;
 const TITLE_INSET: f32 = MARK + MARK_GAP;
 const HELPER_INSET: f32 = TITLE_INSET + 20.;
+/// What a child's question adds to its row. The line tucks up to the name as in the other rows.
+const ASKED: f32 = 16.;
+const TUCK: f32 = 4.;
 pub(super) const INSET: f32 = 5.;
 
 /// What the window keeps for the list.
@@ -155,6 +159,8 @@ struct TaskLayout<'a> {
     topic: Option<&'a str>,
     height: f32,
     delegate: bool,
+    /// A child that waits for the person, with its question under its name.
+    asks: bool,
     pinned: bool,
     now: Instant,
     selected: bool,
@@ -169,7 +175,12 @@ impl<'a> TaskLayout<'a> {
         now: Instant,
         selected: bool,
     ) -> Self {
-        let topic = if !open || delegate || t.wake.is_some() {
+        let asks = delegate && t.waiting();
+        let topic = if asks {
+            // The word holds the line until the question comes.
+            let word = t.word.as_ref().map(|(word, _)| word.as_ref());
+            t.description().or(word)
+        } else if !open || delegate || t.wake.is_some() {
             None
         } else {
             t.description().or_else(|| {
@@ -183,11 +194,12 @@ impl<'a> TaskLayout<'a> {
         Self {
             topic,
             height: if delegate {
-                ROW
+                ROW + if asks { ASKED } else { 0. }
             } else {
                 row_height(section, open)
             },
             delegate,
+            asks,
             pinned: section == Group::Pinned,
             now,
             selected,
@@ -288,6 +300,8 @@ struct Arranged {
     pub entries: Vec<terminal_rows::Entry>,
     /// How many tabs Running and Watching hold while they are folded to one line.
     pub count: Option<usize>,
+    /// Its height with every task in sight.
+    pub unfolded: f32,
 }
 
 pub struct Drawn {
@@ -373,19 +387,30 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
         }
     }
     let mut numbers = 1..=JUMPS;
-    s.arrange(listed)
-        .into_iter()
+    let arranged = s.arrange(listed);
+    // The sections that stay put need their height.
+    let section_key = |section| format!("terminal-section:{}", key(section));
+    let heights: Vec<_> = (arranged.iter())
         .map(|a| {
+            let height = cx.layout_with(&section_key(a.section), |[_, _, _, h]| h);
+            (a.section, height.unwrap_or_default())
+        })
+        .collect();
+    let room = cx.layout_size("sidebar-body").map_or(0., |[_, h]| h);
+    arranged
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| {
             let open = unfolded(s, a.section);
-            // The sections that stay put need their height.
-            let section_key = format!("terminal-section:{}", key(a.section));
-            let height = cx
-                .layout_with(&section_key, |[_, _, _, h]| h)
-                .unwrap_or_default();
+            let stays = at_foot(a.section) && {
+                let mut then = heights.clone();
+                then[i].1 = if open { ROW } else { a.unfolded };
+                Ends::of(&then, room).foot_from <= i
+            };
             let mut body = col()
-                .key(section_key)
+                .key(section_key(a.section))
                 .instant_changes()
-                .child(group_header(a.section, open, a.count));
+                .child(group_header(a.section, open, a.count, stays));
             let mut current = None;
             for (i, entry) in a.entries.iter().enumerate() {
                 let listed = &a.rows[entry.index];
@@ -423,11 +448,19 @@ pub fn list(s: &Workspace, now: Instant, cx: &rune::Cx<Workspace>) -> Vec<Drawn>
             Drawn {
                 section: a.section,
                 el: body,
-                height,
+                height: heights[i].1,
                 current,
             }
         })
         .collect()
+}
+
+/// What needs nobody stands together at the foot.
+pub fn at_foot(section: Group) -> bool {
+    matches!(
+        section,
+        Group::Activity(Section::Running | Section::Watching | Section::Snoozed)
+    )
 }
 
 fn compactable(section: Group) -> bool {
@@ -450,7 +483,9 @@ fn unfolded(s: &Workspace, section: Group) -> bool {
     }
 }
 
-fn group_header(section: Group, open: bool, count: Option<usize>) -> El {
+/// `stays` says that it stays put at the foot by itself once pressed. Holding it there too would
+/// scroll the other sections.
+fn group_header(section: Group, open: bool, count: Option<usize>, stays: bool) -> El {
     let l = list_inks();
     let rest = match section {
         Group::Activity(Section::NeedsYou) => l.amber,
@@ -494,7 +529,9 @@ fn group_header(section: Group, open: bool, count: Option<usize>) -> El {
             }
             s.relist();
             tx.blur();
-            tx.keep_on_screen(id.clone());
+            if !stays {
+                tx.keep_on_screen(id.clone());
+            }
         })
         .child(text(label).font(medium(11.5).lh(17.)).color(rgb(rest)))
         .child(el().h(1.).grow(1.).fill(rgb(l.line)).inert())
@@ -539,7 +576,7 @@ fn terminal_row(
     let l = list_inks();
     let machine = &s.settings.hosts[host].label;
     let selected = layout.selected;
-    let quiet = (layout.delegate || t.section == Section::Snoozed) && !selected;
+    let quiet = (layout.delegate && !layout.asks || t.section == Section::Snoozed) && !selected;
     let (title, meta, lit) = if t.highlighted {
         (l.highlighted.ink, l.highlighted.grey, l.highlighted.ink)
     } else if quiet {
@@ -682,7 +719,9 @@ fn terminal_row(
                 .group_color(rgb(lit)),
         );
     }
-    if layout.pinned && t.section == Section::NeedsYou {
+    // The section can be the family's, for a question of a child.
+    let needs_you = !layout.delegate && Section::of(t, false) == Section::NeedsYou;
+    if layout.asks || layout.pinned && needs_you {
         line = line.child(
             el().key(format!("terminal-attention:{id}"))
                 .size(6., 6.)
@@ -701,20 +740,6 @@ fn terminal_row(
         );
     }
     line = line.child(el().grow(1.));
-    if let Some(origin) = parent.filter(|_| !layout.delegate) {
-        line = line.child(
-            text(origin.to_owned())
-                .key(format!("terminal-origin:{id}"))
-                .font(ui(11.).lh(16.))
-                .ml(8.)
-                .max_w(super::sidebar::width(s) * 0.30)
-                .min_w(0.)
-                .shrink()
-                .truncate()
-                .color(rgb(meta))
-                .group_color(rgb(lit)),
-        );
-    }
     if !show_project && hint.is_some() {
         line = line.child(icon(hint.as_deref()))
     }
@@ -802,14 +827,19 @@ fn terminal_row(
         };
         let copy = topic.replace(['\n', '\r', '\t'], " ");
         card = card.child(
-            col().w_full().h(DETAIL).pl(TITLE_INSET).child(
-                text(copy)
-                    .key(format!("terminal-topic:{id}"))
-                    .font(ui(11.5).lh(15.))
-                    .color(rgb(meta))
-                    .wrap_anywhere()
-                    .max_lines(2),
-            ),
+            col()
+                .w_full()
+                .h(if layout.asks { 15. } else { DETAIL })
+                .mt(if layout.asks { -TUCK } else { 0. })
+                .pl(if layout.asks { 0. } else { TITLE_INSET })
+                .child(
+                    text(copy)
+                        .key(format!("terminal-topic:{id}"))
+                        .font(ui(11.5).lh(15.))
+                        .color(rgb(meta))
+                        .wrap_anywhere()
+                        .max_lines(if layout.asks { 1 } else { 2 }),
+                ),
         );
     } else if let Some(wake) = &t.wake {
         card = card.child(
@@ -837,7 +867,11 @@ fn terminal_row(
                     Some(guide),
                     Some(0.),
                     None,
-                    Some(if more_children { 0. } else { ROW / 2. }),
+                    Some(if more_children {
+                        0.
+                    } else {
+                        layout.height - ROW / 2.
+                    }),
                 )
                 .w(1.)
                 .fill(rgb(l.guide))
@@ -1121,17 +1155,6 @@ impl Workspace {
         }
     }
 
-    /// Running and Snoozed hide inactive rows. The other sections compact them.
-    fn row_shown(&self, section: Group, listed: &Listed) -> bool {
-        compactable(section)
-            || unfolded(self, section)
-            || self.lights(
-                listed.host,
-                &listed.terminal.session,
-                &listed.terminal.window,
-            )
-    }
-
     /// `row`'s tab in another session of its host, where a move took it.
     fn moved_to(&self, row: &Row) -> Option<Row> {
         let model = &self.hosts[self.host_index(row.host)?].model;
@@ -1177,7 +1200,6 @@ impl Workspace {
             .filter(|(section, _)| awake(section))
             .flat_map(|(_, rows)| rows)
             .collect();
-        // A child that waits for the person is in another section than its family.
         let roots = terminal_rows::family_roots(&rows, |l| (l.host, &l.terminal));
         let mut order = vec![None; rows.len()];
         for (l, &root) in rows.iter().zip(&roots) {
@@ -1221,11 +1243,7 @@ impl Workspace {
                     let tabs = rows.iter().filter(|l| l.terminal.facts.opener.is_none());
                     tabs.count()
                 });
-                let rows: Vec<Listed> = rows
-                    .into_iter()
-                    .filter(|l| self.row_shown(section, l))
-                    .collect();
-                let entries = arrange(
+                let mut entries = arrange(
                     &rows,
                     |l| self.lights(l.host, &l.terminal.session, &l.terminal.window),
                     |l| {
@@ -1234,11 +1252,31 @@ impl Workspace {
                             .contains(&(self.hosts[l.host].id, l.terminal.window.clone()))
                     },
                 );
+                let height = |e: &terminal_rows::Entry| if e.delegate { ROW } else { OPEN_ROW };
+                let unfolded_height = ROW + entries.iter().map(height).sum::<f32>();
+                if !compactable(section) && !unfolded(self, section) {
+                    // Only the tabs on screen stay, each under its parent.
+                    let mut parent = None;
+                    let shown = entries.into_iter().flat_map(|mut e| {
+                        let t = &rows[e.index].terminal;
+                        let lit = self.lights(rows[e.index].host, &t.session, &t.window);
+                        e.helpers = Helpers::None;
+                        let above = if e.delegate {
+                            parent.take_if(|_| lit)
+                        } else {
+                            parent = (!lit).then(|| e.clone());
+                            None
+                        };
+                        [above, lit.then_some(e)].into_iter().flatten()
+                    });
+                    entries = shown.collect();
+                }
                 Arranged {
                     section,
                     rows,
                     entries,
                     count,
+                    unfolded: unfolded_height,
                 }
             })
             .collect()
