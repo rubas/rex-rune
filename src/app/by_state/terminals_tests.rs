@@ -3056,7 +3056,7 @@ fn draw_subtasks(
         crate::app::view,
         size,
         Env::new(true, 2.),
-        rune::text::TextSystem::new(fonts.files, fonts.families.clone()),
+        rune::text::TextSystem::new(fonts.files, fonts.families),
     );
     settle(&mut rt);
     camera.snap(&mut rt, &format!("{shot}-work"));
