@@ -57,7 +57,8 @@ pub fn message(
             files.is_none() || agent_in(&m, id).is_some(),
             "a shell can't take files"
         );
-        voice(&m, id)
+        let speaks = files.as_ref().is_some_and(|f| f.audio.is_some());
+        speaks.then(|| voice(&m, id)).flatten()
     };
     with_files(text, files, instruction)
 }

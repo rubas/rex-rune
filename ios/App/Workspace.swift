@@ -454,7 +454,8 @@ final class Workspace {
         answered[Asked(id: id, question: question)] = false
         Task {
             try? await Task.sleep(for: .seconds(10))
-            doubt(question, of: id)
+            // The sample has no agent that takes the answer.
+            if !isSample { doubt(question, of: id) }
         }
         guard selection == id else { return }
         if let following { selection = following.id } else if !wide && !full { selection = nil }
@@ -463,7 +464,7 @@ final class Workspace {
     /// The tasks one tap away from an open terminal.
     var switcher: [Terminal] {
         let near = [Group.waiting, .pinned, .ready].flatMap { families(in: $0) }.flatMap { family in
-            [family.root] + family.children.filter { question(of: $0) != nil }
+            [family.root] + family.children.filter(waits)
         }
         return near + terminals.filter { item in item.id == selection && !near.contains { $0.id == item.id } }
     }

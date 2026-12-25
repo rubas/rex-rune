@@ -8,13 +8,13 @@ type Size = (u16, u16);
 
 /// How long a program may take to draw for the new size before the phone shows it anyway.
 const DRAWS: Duration = Duration::from_millis(700);
+/// How long its size may take to arrive. Any other size after that is from someone else.
+const LANDS: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Fit {
     wanted: Option<Size>,
     given: Option<Given>,
-    /// While its new size is on the way.
-    until: Option<Instant>,
     /// How many claims the server has to answer.
     claims: usize,
 }
@@ -25,6 +25,14 @@ struct Given {
     block: String,
     size: Size,
     before: Size,
+    since: Instant,
+    arrived: bool,
+}
+
+impl Given {
+    fn is_ours(&self, now: Size) -> bool {
+        now == self.size || !self.arrived && self.since.elapsed() < LANDS
+    }
 }
 
 impl Fit {
@@ -32,18 +40,13 @@ impl Fit {
         self.wanted = size.map(|(cols, rows)| (cols.clamp(20, 500), rows.clamp(5, 300)));
     }
 
-    fn lands(&self) -> bool {
-        self.until.is_some_and(|until| Instant::now() < until)
-    }
-
     /// Once for each time that the phone asks. A desktop that takes the terminal back keeps it.
     pub fn apply(&mut self, host: &HostConnection, entry: &Entry, now: Size) -> Result<()> {
         let Some(size) = self.wanted.take() else {
             return Ok(());
         };
-        // Any other size is from someone else, so that is the one to give back.
-        let lands = self.lands();
-        let ours = self.given.take().filter(|g| lands || g.size == now);
+        // A size from someone else is the one to give back.
+        let ours = self.given.take().filter(|g| g.is_ours(now));
         if size == now && ours.as_ref().is_none_or(|g| g.size == size) {
             self.given = ours;
             return Ok(());
@@ -53,8 +56,9 @@ impl Fit {
             block: entry.id.clone(),
             size,
             before: ours.map_or(now, |g| g.before),
+            since: Instant::now(),
+            arrived: false,
         };
-        self.until = Some(Instant::now() + DRAWS);
         self.claim(host, &given, OwnMode::Take)?;
         resize(host, &given, size)?;
         self.given = Some(given);
@@ -63,26 +67,20 @@ impl Fit {
 
     /// How much longer to wait for the first picture in the new size.
     pub fn wait(&mut self, now: Size) -> Option<Duration> {
-        let left = self
-            .until
-            .filter(|_| self.given.as_ref().is_some_and(|g| g.size != now))
-            .and_then(|until| until.checked_duration_since(Instant::now()));
-        if left.is_none() {
-            self.until = None;
-        }
-        left
+        let given = self.given.as_mut()?;
+        given.arrived |= given.size == now;
+        let left = DRAWS.checked_sub(given.since.elapsed());
+        left.filter(|_| !given.arrived)
     }
 
     /// Gives the terminal its own size back, unless someone else gave it another one meanwhile.
     /// Then the next client in line has it, such as the desktop.
     pub fn restore(&mut self, host: &HostConnection) -> Result<()> {
-        let lands = self.lands();
-        self.until = None;
         self.wanted = None;
         let Some(given) = self.given.take() else {
             return Ok(());
         };
-        if frame(host, &given.block).is_some_and(|(_, f)| lands || (f.cols, f.rows) == given.size) {
+        if frame(host, &given.block).is_some_and(|(_, f)| given.is_ours((f.cols, f.rows))) {
             resize(host, &given, given.before)?;
         }
         self.claim(host, &given, OwnMode::Give)
