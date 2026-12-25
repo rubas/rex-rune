@@ -174,8 +174,9 @@ pub(crate) mod shm {
         }
     }
 
+    /// An unnamed memory file that holds `bytes`, for a `wl_shm_pool`.
     #[allow(unsafe_code)]
-    fn create_shm_fd(bytes: &[u8]) -> Option<OwnedFd> {
+    pub(crate) fn create_shm_fd(bytes: &[u8]) -> Option<OwnedFd> {
         let len = i32::try_from(bytes.len()).ok()?;
         if len <= 0 {
             return None;

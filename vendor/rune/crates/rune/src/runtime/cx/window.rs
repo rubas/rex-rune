@@ -664,6 +664,14 @@ impl<S> Cx<S> {
     /// window between native and Rune-drawn frames (`Titlebar::own_frame` is ignored here).
     #[inline(always)]
     pub fn set_titlebar(&mut self, titlebar: crate::Titlebar) { self.core.set_titlebar(titlebar); }
+    /// The radius, in window points and whatever [`Self::zoom`] is, the view rounds its window's
+    /// corners at, and whether they are continuous ([`El::continuous`](crate::El::continuous)).
+    /// It draws nothing: it is the outline the shadow of
+    /// [`WindowOptions::wayland_csd_shadow`](crate::WindowOptions::wayland_csd_shadow) is cast
+    /// from. Set it on every run of the view; without it the window is square. Read back in tests
+    /// with [`Runtime::window_corner_radius`](crate::Runtime::window_corner_radius).
+    #[inline(always)]
+    pub fn set_window_corner_radius(&mut self, radius: f32, continuous: bool) { self.core.set_window_corner_radius(radius, continuous); }
     /// The user's accent colour for this window's appearance: System Settings › Appearance on
     /// macOS, Settings › Personalization › Colors on Windows (`AccentDark1` light, `AccentLight2`
     /// dark via WinRT `UISettings::GetColorValue`), XDG Settings portal `accent-color` on Linux,

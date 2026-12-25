@@ -196,12 +196,18 @@ impl RuntimeCore {
     /// Notes the titlebar a view set. A run without a window draws it at once; a window's shell
     /// resizes its frame and moves the traffic lights (`take_titlebar_changed`).
     pub(in crate::runtime) fn set_titlebar(&mut self, set: crate::titlebar::TitlebarSet) {
-        if set == self.host.titlebar.set { return; }
-        self.host.titlebar.set = set;
+        let before = std::mem::replace(&mut self.host.titlebar.set, set);
+        // The corners change nothing the frame or the caption buttons read.
+        if (crate::titlebar::TitlebarSet { corners: before.corners, ..set }) == before { return; }
         self.host.titlebar.set_changed = true;
         if let Some((chrome, titlebar)) = self.host.titlebar.headless {
             self.headless_chrome(chrome, Some(titlebar), false);
         }
+    }
+
+    /// `Cx::set_window_corner_radius`, as the last view set it.
+    pub(crate) fn window_corner_radius(&self) -> (f32, bool) {
+        self.host.titlebar.set.corners
     }
 
     /// Whether the titlebar the view set changed since the shell last asked.

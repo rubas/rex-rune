@@ -513,13 +513,22 @@ fn assert_tab_in_view(rt: &Runtime<Workspace>, tab: &str, note: &str) {
     );
 }
 
-/// Whether the window element clips its content to the rounded shape.
+/// Whether the window element clips its content to the rounded shape. The outline Rune casts
+/// a client-side shadow from (#490) has that shape too, whatever state the window is in.
 fn rounded(rt: &Runtime<Workspace>) -> bool {
-    rt.elements()
+    let clips = rt
+        .elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some("window"))
         .unwrap()
-        .clips
+        .clips;
+    let outline = if clips {
+        (crate::app::platform::chrome::WINDOW_RADIUS, true)
+    } else {
+        (0., false)
+    };
+    assert_eq!(rt.window_corner_radius(), outline);
+    clips
 }
 
 #[test]

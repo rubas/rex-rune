@@ -450,14 +450,36 @@ without default features.
   window ends its Wayland drags (`wayland_drop_closed`) before its native window goes.
   Tests: `src/window/host/lifecycle/close_tests.rs`,
   `src/window/app_events_tests.rs` and `src/window/handler_tests.rs`.
+- **A client-side window shadow on Wayland (#490):** Rune's own-frame and borderless
+  windows have no shadow on a compositor that leaves decorations to its clients (Mutter,
+  which has no `zxdg_decoration_manager_v1`); only winit's `sctk-adwaita` frame, which Rex
+  leaves out, brings one. `WindowOptions::wayland_csd_shadow(bool)` (off by default, kept in
+  `WindowOptionsExtra`) draws one in four synchronized `wl_subsurface`s below the window and
+  wholly outside it (`src/platform/wayland/csd_shadow.rs` and `csd_shadow/`): `policy.rs` is
+  the state machine, `raster.rs` paints the shadow with the CPU painter's own shader
+  arithmetic (`src/render/cpu_boot/window_shadow.rs`, so it needs `cpu-boot`), and `wire.rs`
+  sends it. `src/window/host/csd_shadow.rs` syncs it before each present
+  (`host/render/submit.rs`, `linux/cpu_frame.rs`), so it changes with the window's own
+  commit, and at a turn's end (`host/any_host/turn.rs`), when only the shadow changed, asks
+  for a frame, or commits the surface itself for a window the CPU draws. While the
+  compositor holds every shadow buffer both try again a frame later. The gate is the registry, not `Cx::decoration_mode()`, which reads
+  `Client` for every borderless window; `RUNE_WAYLAND_CSD_SHADOW=0|1` overrides it.
+  `Cx::set_window_corner_radius(radius, continuous)` gives the outline, carried in
+  `TitlebarSet` and read back with `Runtime::window_corner_radius()`. The globals and
+  `Dispatch` impls are in `src/platform/layer_shell/globals/`, the shadow is dropped before
+  the window in `src/window/surface/win.rs`, and `icon::shm::create_shm_fd` became
+  `pub(crate)`. Tests: `csd_shadow` (policy, pixels at 1x, 1.25x, 1.5x and 2x, and requests
+  against a compositor in the test process). Remove the patch once Rune draws a shadow for a
+  borderless or own-frame Wayland window itself and lets the app give its corner radius.
 
-To run the tests for these two patches, copy `src/` over an upstream checkout at
+To run the tests for these patches, copy `src/` over an upstream checkout at
 `b6370e54` and run, from it, `cargo test --profile test-quick -p rune --lib
 --no-default-features` with the features Rex names in its `Cargo.toml`, filtered to
 `a11y::unix`, `window::host::create::surface`, `window::gpu_surface`,
 `window::app_events`, `window::state::life`, `window::quit_cleanup`,
 `window::host::lifecycle::close`, `window::handler`, `window::event_loop`,
-`window::host::gpu_loss`, `window::host::park_gpu` and `quit::`.
+`window::host::gpu_loss`, `window::host::park_gpu`, `quit::`, `csd_shadow` and
+`window::titlebar`.
 
 ## Retired patches
 

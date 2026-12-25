@@ -203,6 +203,8 @@ impl Drop for Win {
         // Detach and tear down hosted X11 child windows or Wayland subsurfaces strictly before
         // `window` (and its parent `wl_surface` or X11 host window) drops.
         self.native.native_views.detach_all();
+        #[cfg(feature = "cpu-boot")]
+        drop(self.native.wayland_shadow.take());
     }
 }
 

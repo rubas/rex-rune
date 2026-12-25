@@ -58,6 +58,8 @@ mod scroll;
 pub mod record;
 #[cfg(feature = "cpu-boot")]
 mod shade;
+#[cfg(all(feature = "cpu-boot", unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+pub(crate) mod window_shadow;
 #[cfg(feature = "cpu-boot")]
 pub(crate) mod subtree;
 #[cfg(all(

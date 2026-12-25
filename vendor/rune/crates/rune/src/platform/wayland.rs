@@ -1,6 +1,8 @@
 pub(crate) mod activation;
 pub(crate) mod appmenu;
 pub(crate) mod backdrop;
+#[cfg(all(feature = "cpu-boot", unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+pub(crate) mod csd_shadow;
 pub(crate) mod drag_source;
 pub(crate) mod drop;
 pub(crate) mod flash;

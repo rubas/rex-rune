@@ -395,6 +395,9 @@ impl RuntimeCore {
         /// Whether the host currently confirms full screen (`Cx::is_full_screen`).
         #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
         pub(crate) fn is_full_screen -> bool => full_screen;
+        /// Whether the host currently confirms a maximized window (`Cx::is_maximized`).
+        #[cfg_attr(not(all(feature = "cpu-boot", unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))), allow(dead_code))]
+        pub(crate) fn is_maximized -> bool => maximized;
         /// What [`Cx::window_backdrop`] currently reports.
         #[cfg_attr(not(all(target_os = "windows", feature = "windows-system-material")), allow(dead_code))]
         pub(crate) fn window_backdrop -> crate::WindowBackdrop => window_backdrop;
