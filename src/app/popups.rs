@@ -920,6 +920,11 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             }
             r
         };
+        let r = if terminals {
+            r.child(s.found_key(i, selected == Some(i)))
+        } else {
+            r
+        };
         if entry.footer {
             footer = footer.child(r);
         } else {

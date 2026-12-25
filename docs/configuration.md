@@ -517,7 +517,13 @@ machine’s background session. **Move back** brings it out again.
 **Highlight in the sidebar** in the rename form marks the tab’s row. **Find a terminal**
 (`session.switch`, Ctrl K or Cmd K) matches a terminal's
 name, machine or message, and from two characters on also the lines its terminal
-shows.
+shows. At the top of the list, Recent holds up to five terminals you last looked
+at, newest first, without the one on screen or duplicates below. It starts empty
+on each launch and keeps matching recent terminals on top while you search. The
+first nine rows are numbered, so while the search field is empty, press 1 to 9 to
+open that terminal or Enter for the one you saw last. Ctrl 1 to 9 or Cmd 1 to 9
+opens a numbered row at any time, including during a search when digits go into
+the field.
 
 In **By state** or **Focus**, right-click a ready tab and choose **1h**,
 **2h**, **4h**, **8h** or **Tomorrow 09:00** (local time). For a day, a

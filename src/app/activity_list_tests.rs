@@ -114,8 +114,11 @@ fn polled_activity_and_finder_reveal_the_whole_row_above_the_fade() {
                     .unwrap_or_else(|| panic!("missing {text} on {view:?}"))
             };
             let state = word("Needs approval");
+            // The finder's numbers have a column of their own.
+            let number = if view.is_none() { 18. + 8. } else { 0. };
             assert!(
-                (first.rect[0] + first.rect[2] - state.rect[0] - state.rect[2] - 9.).abs() < 1.,
+                (first.rect[0] + first.rect[2] - state.rect[0] - state.rect[2] - 9. - number).abs()
+                    < 1.,
                 "a chevron column displaced the word in {view:?}"
             );
             let p = &rt.state.chrome.palette;

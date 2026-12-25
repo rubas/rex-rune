@@ -32,6 +32,9 @@ pub const OPEN_ROW: f32 = 2. * PAD + TITLE + DETAIL;
 const EDGE: f32 = 12.;
 const RADIUS: f32 = 6.;
 const JUMPS: usize = 9;
+/// Find a terminal starts with this many of the terminals last on screen. The numbers after
+/// them go to the first rows of the sections.
+const RECENT: usize = 5;
 const MARK: f32 = 18.;
 const MARK_GAP: f32 = 5.;
 const TITLE_INSET: f32 = MARK + MARK_GAP;
@@ -916,10 +919,7 @@ impl Workspace {
         }
 
         // Ctrl K, Enter goes back, even across machines with the same tab ids.
-        let current = match &self.navigation.pending {
-            Some(p) if !self.slots.in_workspace() => p.from.clone(),
-            _ => self.row_on_screen(),
-        };
+        let current = self.row_in_front();
         let index = |row: &Row| {
             entries.iter().position(|e| {
                 matches!(&e.action, Intent::ActivityTab(t) if t.host == row.host
@@ -934,8 +934,49 @@ impl Workspace {
             .or_else(|| current.as_ref().and_then(index))
     }
 
-    /// The find field's rows, drawn as Activity rows: a terminal matches by its title, its
-    /// machine or its program's message. Under them, the lines its search found in what the
+    /// The terminal the person looks at, also while a navigation takes the screen elsewhere.
+    fn row_in_front(&self) -> Option<Row> {
+        match &self.navigation.pending {
+            Some(p) if !self.slots.in_workspace() => p.from.clone(),
+            _ => self.row_on_screen(),
+        }
+    }
+
+    /// Find a terminal numbers its first rows. A number alone goes to its row while the field
+    /// is empty, and with Ctrl or Command also during a search, which can hold digits.
+    pub(super) fn go_to_found(&mut self, number: usize, tx: &mut Tx) {
+        let action = self
+            .entries()
+            .into_iter()
+            .nth(number - 1)
+            .filter(|entry| entry.enabled)
+            .map(|entry| entry.action);
+        if let Some(action) = action {
+            self.perform(action, tx);
+        }
+    }
+
+    /// The key that goes to the finder's row `index`. Later rows keep its room, so their ages
+    /// stay in one column.
+    pub(super) fn found_key(&self, index: usize, lit: bool) -> El {
+        let searching = self
+            .panel
+            .as_ref()
+            .is_some_and(|p| !p.inputs[0].text.is_empty());
+        let (width, modifier) = match (searching, rex_rune::keymap::command_key()) {
+            (false, _) => (18., ""),
+            (true, false) => (28., "⌃"),
+            (true, true) => (28., "⌘"),
+        };
+        row().w(width).children(
+            (index < JUMPS)
+                .then(|| super::keycaps::keycap(&format!("{modifier}{}", index + 1), lit).w_full()),
+        )
+    }
+
+    /// The find field's rows, drawn as Activity rows: the terminals last on screen, then the
+    /// rest under the list's sections. A terminal matches by its title, its machine or its
+    /// program's message. Under them, the lines its search found in what the
     /// terminals show ([`text_entries`](Workspace::text_entries)).
     pub fn terminal_entries(&self, query: &str) -> Vec<Entry> {
         let now = Instant::now();
@@ -944,40 +985,58 @@ impl Workspace {
             .into_iter()
             .flat_map(|(section, rows)| rows.into_iter().map(move |listed| (section, listed)))
             .collect();
-        let rows = listed
-            .iter()
-            .filter_map(|(section, Listed { host, terminal: t })| {
-                let (section, host) = (*section, *host);
-                let place = said(&self.settings.hosts[host].label, t);
-                let (word, tone, age) = match &t.wake {
-                    Some(wake) => (wake.clone(), muted(), None),
-                    None => {
-                        let (word, tone) = t.word.clone().unzip();
-                        (word.unwrap_or_default(), tone.unwrap_or_else(muted), t.age)
-                    }
-                };
-                let id = self.hosts[host].id;
-                let mut entry = Entry::new(
-                    t.name.clone(),
-                    word,
-                    section.label(),
-                    Intent::ActivityTab(NoteTarget {
-                        host: id,
-                        session: t.session.clone(),
-                        window: Some(t.window.clone()),
-                    }),
-                );
-                let key = matching::label_or_fields(query, &mut entry, &place)?;
-                entry.id = Some(format!("terminal:{}:{}", id.0, t.window).into());
-                entry.activity = Some(Presentation {
-                    icon: t.program.icon(),
-                    place,
-                    tone,
-                    elapsed: age.map(|age| elapsed(age, t.state.timed(), now)),
-                });
-                Some((entry, key))
+        let row = |group: &str, Listed { host, terminal: t }: &Listed| {
+            let host = *host;
+            let place = said(&self.settings.hosts[host].label, t);
+            let (word, tone, age) = match &t.wake {
+                Some(wake) => (wake.clone(), muted(), None),
+                None => {
+                    let (word, tone) = t.word.clone().unzip();
+                    (word.unwrap_or_default(), tone.unwrap_or_else(muted), t.age)
+                }
+            };
+            let id = self.hosts[host].id;
+            let mut entry = Entry::new(
+                t.name.clone(),
+                word,
+                group,
+                Intent::ActivityTab(NoteTarget {
+                    host: id,
+                    session: t.session.clone(),
+                    window: Some(t.window.clone()),
+                }),
+            );
+            let key = matching::label_or_fields(query, &mut entry, &place)?;
+            entry.id = Some(format!("terminal:{}:{}", id.0, t.window).into());
+            entry.activity = Some(Presentation {
+                icon: t.program.icon(),
+                place,
+                tone,
+                elapsed: age.map(|age| elapsed(age, t.state.timed(), now)),
+            });
+            Some((entry, key))
+        };
+        let current = self.row_in_front();
+        let mut rows: Vec<_> = self
+            .navigation
+            .recent()
+            .filter_map(Row::aimed)
+            .filter(|seen| Some(seen) != current.as_ref())
+            .filter_map(|seen| {
+                let (_, l) = listed.iter().find(|(_, l)| {
+                    self.hosts[l.host].id == seen.host && l.terminal.window == seen.window
+                })?;
+                row("Recent", l)
             })
+            .take(RECENT)
             .collect();
+        let recent: HashSet<_> = rows.iter().map(|(entry, _)| entry.id.clone()).collect();
+        rows.extend(
+            listed
+                .iter()
+                .filter_map(|(section, l)| row(section.label(), l))
+                .filter(|(entry, _)| !recent.contains(&entry.id)),
+        );
         let mut entries = matching::rank_in_groups(rows);
         if self.panel.as_ref().is_none_or(|p| p.text_reads.is_none()) {
             return entries;
