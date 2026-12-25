@@ -1,6 +1,8 @@
 #[path = "own_tests/connection.rs"]
 mod own;
 use super::*;
+#[path = "clipboard_reply_tests.rs"]
+mod clipboard_reply_tests;
 #[path = "cwd_tests.rs"]
 mod cwd_tests;
 #[path = "directory_tests.rs"]

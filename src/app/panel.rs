@@ -562,6 +562,8 @@ pub enum PanelKind {
     RemoveHost(usize),
     /// Confirm a local file or app link a terminal printed, against the pane that printed it.
     OpenLink(super::terminal_links::PendingLink),
+    /// Ask before answering a live OSC 52 clipboard read query from the focused owned pane.
+    ClipboardRead(super::clipboard_read::PendingClipboardRead),
     Confirm {
         method: String,
         payload: Value,
@@ -742,6 +744,7 @@ impl Panel {
             | PanelKind::Choice(_)
             | PanelKind::Discover
             | PanelKind::OpenLink(_)
+            | PanelKind::ClipboardRead(_)
             | PanelKind::RemoveHost(_)
             | PanelKind::Confirm { .. }
             | PanelKind::StartSsh { .. }

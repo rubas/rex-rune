@@ -539,6 +539,7 @@ pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
     let body = match &panel.kind {
         PanelKind::Form(f) => form(s, f),
         PanelKind::OpenLink(link) => confirm_link(&panel.title, &link.target, viewport[1]),
+        PanelKind::ClipboardRead(pending) => super::clipboard_read::dialog_body(s, pending),
         PanelKind::Confirm {
             method,
             description,

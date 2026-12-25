@@ -35,9 +35,7 @@ impl Workspace {
             return;
         }
         self.exit_copy_mode();
-        if let Some(term) = self.terminals.get(key)
-            && term.connection.commands.focus().is_ok()
-        {
+        if self.focus_terminal(key) {
             self.pane_choice_sent();
         }
     }
