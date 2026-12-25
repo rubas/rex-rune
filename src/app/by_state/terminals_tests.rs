@@ -1145,16 +1145,21 @@ fn a_question_of_a_child_keeps_its_place_and_its_room() {
     report(&mut ws, 1, "s-0-0", fact("opener", "other-1-0", 7));
     report(&mut ws, 1, "s-0-0", status(ProgramState::Working, None));
     report(&mut ws, 1, child, status(ProgramState::Blocked, None));
-    let now = Instant::now();
-    let asked = ws.waiting_panes(now).into_iter();
-    let asked: Vec<_> = asked.map(|w| (w.place.host, w.place.window)).collect();
-    let shown = ws.shown_rows(now).into_iter();
-    let mut shown: Vec<_> = shown.map(|r| (r.host, r.window)).collect();
-    shown.retain(|tab| asked.contains(tab));
-    assert!(asked.len() > 1);
-    assert_eq!(asked, shown);
     let parent = ws.tab_target(1, "other", &window_id("other", 1)).unwrap();
-    ws.toggle_pin_in_rail(&parent);
+    let later = ws.tab_target(0, "third", &window_id("third", 0)).unwrap();
+    for pin in [None, Some(&later), Some(&parent)] {
+        if let Some(tab) = pin {
+            ws.toggle_pin_in_rail(tab);
+        }
+        let now = Instant::now();
+        let asked = ws.waiting_panes(now).into_iter();
+        let asked: Vec<_> = asked.map(|w| (w.place.host, w.place.window)).collect();
+        let shown = ws.shown_rows(now).into_iter();
+        let mut shown: Vec<_> = shown.map(|r| (r.host, r.window)).collect();
+        shown.retain(|tab| asked.contains(tab));
+        assert!(asked.len() > 1);
+        assert_eq!(asked, shown);
+    }
     let mut rt = runtime_at(ws, (1024., 1000.));
     settle(&mut rt);
     let dot = |rt: &Runtime<Workspace>, session: &str| {

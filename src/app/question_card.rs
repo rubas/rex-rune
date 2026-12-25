@@ -130,7 +130,7 @@ impl Workspace {
                 world.reading.push(host.id);
             }
         }
-        for (_, rows) in self.terminals_by_state(now) {
+        for (_, rows) in self.sidebar_sections(now) {
             for row in rows.iter().filter(|row| row.terminal.waiting()) {
                 let tab = &row.terminal;
                 let (asked, mut others) = self.asked_in(row.host, &tab.session, &tab.window);
