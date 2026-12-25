@@ -16,6 +16,22 @@ nonisolated struct Entry: Decodable, Sendable {
     let state: Terminal.State
     let parent: String?
     var session, window, repository: String?
+    var question: Question?
+    var watching: Bool?
+    var since: String?
+    var agent, voice: Bool?
+    var works: Bool?
+}
+
+/// What an agent waits for, as the desktop's Answer Stack shows it.
+nonisolated struct Question: Codable, Hashable, Sendable {
+    let record, text: String
+    var stamp, why, page: String?
+    var choices: [String] = []
+}
+
+nonisolated struct Grid: Equatable, Sendable {
+    let cols, rows: Int
 }
 
 nonisolated struct Target: Codable, Sendable, Equatable {
@@ -27,6 +43,7 @@ nonisolated struct Run: Decodable, Sendable {
     let text: String
     let fg, bg: UInt32
     let bold: Bool
+    var link: String?
 }
 
 nonisolated struct Snapshot: Decodable, Sendable {
@@ -35,25 +52,29 @@ nonisolated struct Snapshot: Decodable, Sendable {
     let bg: UInt32
     var cursor: [Int]?
     var cols: Int?
-    var voice: UInt64?
 }
 
 nonisolated enum Event: Decodable, Sendable {
-    case inventory(online: Bool, tasks: [Entry], complete: Bool = true, projects: UInt64? = nil)
+    case inventory(online: Bool, tasks: [Entry], complete: Bool = true, projects: UInt64? = nil, api: Int = 1)
+    case file(id: UUID, bytes: Data?)
     case projects(UInt64, Catalog?)
     case started(LaunchResult)
     case frame(Snapshot)
     case paused
-    case result(id: String, accepted: Bool)
+    case result(id: String, accepted: Bool, changed: Bool = false)
 
-    private enum Keys: CodingKey { case online, complete, tasks, paused, accepted, id, projects, catalog, data, start }
+    private enum Keys: CodingKey { case online, complete, tasks, paused, accepted, id, projects, catalog, data, start, api, file, bytes, changed }
     init(from decoder: any Decoder) throws {
         let data = try decoder.container(keyedBy: Keys.self)
         if data.contains(.tasks) {
             self = .inventory(online: try data.decode(Bool.self, forKey: .online),
                               tasks: try data.decode([Entry].self, forKey: .tasks),
                               complete: try data.decode(Bool.self, forKey: .complete),
-                              projects: try data.decodeIfPresent(UInt64.self, forKey: .projects))
+                              projects: try data.decodeIfPresent(UInt64.self, forKey: .projects),
+                              api: try data.decodeIfPresent(Int.self, forKey: .api) ?? 1)
+        } else if data.contains(.file) {
+            self = .file(id: try data.decode(UUID.self, forKey: .file),
+                         bytes: try data.decodeIfPresent(Data.self, forKey: .bytes))
         } else if data.contains(.catalog) {
             self = .projects(try data.decode(UInt64.self, forKey: .catalog),
                              try data.decodeIfPresent(Catalog.self, forKey: .data))
@@ -61,7 +82,8 @@ nonisolated enum Event: Decodable, Sendable {
             self = .started(try LaunchResult(from: decoder))
         } else if data.contains(.accepted) {
             self = .result(id: try data.decode(String.self, forKey: .id),
-                           accepted: try data.decode(Bool.self, forKey: .accepted))
+                           accepted: try data.decode(Bool.self, forKey: .accepted),
+                           changed: try data.decodeIfPresent(Bool.self, forKey: .changed) ?? false)
         } else if data.contains(.paused) {
             self = .paused
         } else {
@@ -71,7 +93,7 @@ nonisolated enum Event: Decodable, Sendable {
 }
 
 nonisolated struct Request: Encodable, Sendable {
-    enum Operation: String, Encodable { case show, scroll, send, voice, key, projects, start }
+    enum Operation: String, Encodable { case show, scroll, send, key, projects, start, answer, read }
     var op: Operation
     var target: Target?
     var id: String?
@@ -80,11 +102,15 @@ nonisolated struct Request: Encodable, Sendable {
     var older: Bool?
     var epoch: UInt64?
     var launch: Launch?
-    var audio: Data?
-    var agent: UInt64?
+    var files: Files?
+    var cols, rows, lines: Int?
+    var question: Question?
+    var path, folder: String?
+    var file: UUID?
 
     var line: Data? {
-        guard var data = try? JSONEncoder().encode(self), data.count < (op == .voice ? 8192 : 128) * 1024 else { return nil }
+        let large = files != nil || launch?.files != nil
+        guard var data = try? JSONEncoder().encode(self), data.count < (large ? 8192 : 128) * 1024 else { return nil }
         data.append(10)
         return data
     }

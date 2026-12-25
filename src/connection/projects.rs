@@ -20,6 +20,16 @@ pub enum Agent {
     Agy,
 }
 
+impl Agent {
+    pub fn program(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Agy => "agy",
+        }
+    }
+}
+
 /// A level of effort as the server names it. The catalog lists them from low to high.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Effort {

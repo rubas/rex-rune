@@ -1,8 +1,20 @@
 # Rex Rune for iPhone and iPad
 
-Open a task to give its terminal the whole screen. On iPhone Duo, unfold and
-tap the sidebar button to bring up the task list. Your selection, draft and
-connection stay in place when you fold the phone again.
+The app stays dark in both light and dark appearance. When iPhone Duo is
+folded, the task list sits above a dock that shows the selected task's
+question or the end of its terminal, with a reply field. Tap Terminal in the
+dock to go full screen, where tasks that need you, pinned tasks and ready ones
+are tabs along the top. When the phone is unfolded, the list stays beside the
+terminal. Your selection, draft and connection survive folding.
+
+Tasks that need an answer come first in the list, followed by pinned and ready
+ones. On the desktop, pinned tasks come first. Running, watching and snoozed
+tasks sit at the bottom as counters that open with a tap.
+
+A question shows its choices. Tap a choice to send it and bring up the next
+question. Tap Skip to leave the current one for later. If the agent replaced
+the question in the meantime, the app sends nothing and says so. Page opens
+the web page an agent made for its question.
 
 ## Set up the server
 
@@ -59,41 +71,68 @@ device, remove its own authorized key on every server after verifying its identi
 
 ## Start a task
 
-Touch and hold the app icon and choose New Task. In Tasks you can also tap
-the plus or touch and hold a task to use its server and project. An unfinished
+Touch and hold the app icon and choose New Task. In Tasks you can also tap the
+plus or touch and hold a task to use its server and project. An unfinished
 draft keeps its original choices. Choose your server, project and harness.
 Codex shows effort when the server supports it.
 
-Tap Start to open the new terminal. If the phone loses the confirmation,
-check Tasks before trying again. Starting a task can use your agent account.
-It requires an updated bridge and the server’s `project_agent` action.
-Older bridges still work for existing terminals.
+New Task also takes photos and a voice note, with or without text. The
+microphone appears when the chosen harness can take a recording. If a project
+is chosen, releasing the microphone starts the task.
+
+Tap Start to open the new terminal. If the phone loses the confirmation, check
+Tasks before trying again. Starting a task can use your agent account. It
+requires an updated bridge and the server's `project_agent` action. Older
+bridges still work for existing terminals.
 
 New Task saves one draft on the device, protected while locked and excluded
-from backup. It clears the text when the server confirms the start or you
+from backup. That draft holds only the text and choices, not photos or
+recordings. New Task clears the text when the server confirms the start or you
 remove the chosen server.
 
 ## Using the terminal
 
-Send pastes the reply and presses Enter. On the Duo outer display,
-the reply field spans the screen. Tap an arrow or Enter on the right.
-When the keyboard opens, the arrows move into the menu with Page up,
-Page down and task actions. A longer draft moves Enter there too.
-On other displays, the keyboard menu also offers Escape, Tab, Backspace and Ctrl+C.
-Scroll the grid in either direction.
+Send pastes the reply and presses Enter. On the Duo outer display, the reply
+field spans the screen. Tap an arrow or Enter on the right. When the keyboard
+opens, the arrows move into the menu with Page up, Page down and task actions.
+A longer draft moves Enter there too. While a question is open, the arrows and
+Enter are in the menu. On other displays, the keyboard menu also offers
+Escape, Tab, Backspace and Ctrl+C.
 
-When an Astra task offers a microphone, tap it to record. Tap Send to send the
-audio or Cancel to discard it. Switching tasks cancels recording. The host
-saves the M4A in `~/.cache/tasks/rex-voice` and sends its path to the agent.
-Rex does not transcribe it. Older bridges still accept typed replies.
+Tap the plus beside the reply field to add up to four photos from the library
+or the camera. The app shrinks them to 2048 pixels. Hold the microphone to
+talk and release to send. Slide away to cancel. A tap records hands-free until
+the next tap. Switching tasks cancels recording. An unsent reply keeps its
+text, photos and recording.
 
-The server owns the grid size and colors.
-The phone shows text, bold and cursor color. Images,
-mouse reporting and a raw keystroke mode are outside this version.
+Codex with Astra and Antigravity with Gemini listen to the recording
+themselves. For other agents, the bridge reads `note` from `voice.json` in Rex
+Rune's settings folder on the server, the same file the desktop uses for
+[voice notes](../docs/configuration.md#voice-notes). Without it, no microphone
+appears for them. The bridge saves recordings and photos in
+`~/.cache/tasks/rex-phone` on the server and sends their paths. Rex does not
+transcribe.
 
-Pin and snooze are local to this app. Terminal replies stay in memory. Going into the
-background disconnects SSH. After a lost confirmation, check the terminal
-before resending. The app never retries input or creates a session on attach.
+While the phone shows a terminal, that terminal uses the phone's width and
+height on the server so no line is cut off. A desktop viewing the same
+terminal sees that size too. The terminal returns to its previous size when
+you leave the task, close the app or lose the connection, unless someone else
+resized it in the meantime. Turn off Fit to screen in the menu to stop
+resizing and scroll in both directions.
+
+Pinch to change the text size. Drag to scroll, including inside programs that
+scroll themselves. Web links open in Safari. Paths to files on the server open
+in the app if the file exists and is at most 5 MB.
+
+The server owns the colors. The phone shows text, bold and cursor color.
+Images, mouse reporting and a raw keystroke mode are outside this version.
+Older bridges still work for text replies. They show no questions, photos,
+recordings or links and do not resize the terminal.
+
+Pin and snooze are local to this app. Terminal replies stay in memory. Going
+into the background disconnects SSH. After a lost confirmation, check the
+terminal before resending. The app never retries input or creates a session on
+attach.
 
 ## Check the build
 

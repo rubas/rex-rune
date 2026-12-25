@@ -1,5 +1,8 @@
 //! A catalog is good only for its connection epoch and one explicit launch.
-use super::emit;
+use super::{
+    emit,
+    note::{self, Files},
+};
 use anyhow::Result;
 use rex_rune::connection::{
     HostCommand, HostConnection,
@@ -15,7 +18,15 @@ pub struct Launch {
     project: String,
     agent: Agent,
     effort: Option<String>,
+    #[serde(default)]
     task: String,
+    files: Option<Files>,
+}
+
+/// What the default model of an agent does with a voice note.
+fn instruction(catalog: &Catalog, agent: Agent) -> Option<String> {
+    let model = catalog.model(agent, &Pick::default());
+    note::instruction(agent.program(), model.map_or("", |m| &m.id))
 }
 
 /// The app offers the efforts for Codex alone, on its default model.
@@ -33,9 +44,8 @@ impl Launch {
         let effort_offered = self.agent == Agent::Codex && codex_effort(catalog);
         (catalog.offers(&target)
             && catalog.agents.contains(&self.agent)
-            && self.effort.is_some() == effort_offered
-            && !self.task.trim().is_empty())
-        .then_some(target)
+            && self.effort.is_some() == effort_offered)
+            .then_some(target)
     }
 }
 
@@ -71,11 +81,17 @@ impl Projects {
     }
 
     pub fn start(&mut self, host: &HostConnection, epoch: u64, launch: Launch) -> Result<()> {
-        let target = match self {
-            Self::Ready(catalog) => launch.target(catalog),
+        let accepted = match self {
+            Self::Ready(catalog) => launch.target(catalog).and_then(|target| {
+                let told = instruction(catalog, launch.agent);
+                Some((
+                    target,
+                    note::with_files(launch.task, launch.files, told).ok()?,
+                ))
+            }),
             _ => None,
         };
-        let Some(target) = target else {
+        let Some((target, task)) = accepted else {
             return emit(json!({"start":launch.id,"result":"rejected"}));
         };
         let (send, receive) = flume::bounded(1);
@@ -87,7 +103,7 @@ impl Projects {
                 agent: launch.agent,
                 model: None,
                 effort: launch.effort,
-                task: launch.task,
+                task,
                 reply: send,
             }),
         })?;
@@ -104,7 +120,14 @@ impl Projects {
                     return Ok(());
                 };
                 if let Some(catalog) = result {
+                    let voice: Vec<Agent> = catalog
+                        .agents
+                        .iter()
+                        .copied()
+                        .filter(|agent| instruction(&catalog, *agent).is_some())
+                        .collect();
                     emit(json!({"catalog":epoch,"data":{
+                        "voice":voice,
                         "projects":catalog.projects, "agents":catalog.agents,
                         "withoutProject":catalog.without_project, "codexEffort":codex_effort(&catalog)
                     }}))?;

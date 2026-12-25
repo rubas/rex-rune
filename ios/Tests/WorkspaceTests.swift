@@ -17,10 +17,11 @@ struct WorkspaceTests {
     @Test func voiceAndKeyRequests() throws {
         let target = Target(id: "block", host: 3, stream: 2)
         let audio = Data(repeating: 0xff, count: 240_610)
-        let line = try #require(Request(op: .voice, target: target, audio: audio, agent: 12).line)
+        let line = try #require(Request(op: .send, target: target, files: Files(audio: audio)).line)
         let object = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
-        #expect(object["agent"] as? Int == 12)
-        #expect(object["audio"] as? String == audio.base64EncodedString())
+        let files = try #require(object["files"] as? [String: Any])
+        #expect(files["audio"] as? String == audio.base64EncodedString())
+        #expect(object.keys.sorted() == ["files", "op", "target"], "an older bridge refuses what it doesn't know")
         #expect(line.last == 10)
         #expect(TerminalKey.navigation.map(\.rawValue) == ["arrow_left", "arrow_up", "arrow_down", "arrow_right", "enter"])
     }
@@ -34,12 +35,67 @@ struct WorkspaceTests {
         workspace.handle(.inventory(online: true, tasks: [parent, child, waiting]), from: host)
         let item = workspace.terminals[0]
         workspace.pins.insert(item.id)
-        #expect(workspace.rows(in: .pinned) == [item])
-        #expect(workspace.children(of: item) == [workspace.terminals[1]])
-        #expect(workspace.rows(in: .waiting) == [workspace.terminals[2]])
+        // What waits comes before a pin, and right below its task.
+        let family = workspace.families(in: .waiting)
+        #expect(family.map(\.root) == [item])
+        #expect(family.first?.children == [workspace.terminals[2], workspace.terminals[1]])
+        #expect(workspace.families(in: .pinned).isEmpty)
         workspace.snoozes[item.id] = .distantFuture
-        #expect(workspace.rows(in: .snoozed) == [item])
-        #expect(workspace.rows(in: .ready) == [workspace.terminals[1]])
+        #expect(workspace.families(in: .snoozed).map(\.root) == [item])
+        #expect(workspace.families(in: .waiting).isEmpty)
+    }
+
+    private func asking(_ id: String, stamp: String = "1") -> Entry {
+        Entry(id: id, project: "P", title: id, topic: "", state: .waiting, parent: nil,
+              question: Question(record: "ask", text: "Ship it?", stamp: stamp, choices: ["Yes", "No"]))
+    }
+
+    @Test func anAnswerBringsUpTheNextQuestion() throws {
+        let workspace = makeWorkspace()
+        let host = server()
+        workspace.handle(.inventory(online: true, tasks: ["a", "b", "c"].map { asking($0) }), from: host)
+        let ids = workspace.asking.map(\.id)
+        #expect(ids.count == 3)
+        workspace.selection = ids[1]
+        workspace.pending[host.id] = Request(op: .answer, id: "b", text: "1. Yes",
+                                             question: workspace.terminals[1].question)
+        workspace.handle(.result(id: "b", accepted: true), from: host)
+        #expect(workspace.selection == ids[2])
+        #expect(workspace.asking.map(\.id) == [ids[0], ids[2]])
+        #expect(workspace.families(in: .running).map(\.root.id) == [ids[1]], "until the agent says that it goes on")
+        workspace.doubt(try #require(workspace.terminals[1].question), of: ids[1])
+        var still = asking("b")
+        for works in [true, false] {
+            still.works = works
+            workspace.handle(.inventory(online: true, tasks: [asking("a"), still, asking("c")]), from: host)
+            #expect(workspace.asking.contains { $0.id == ids[1] } != works, "it asks on and doesn't work")
+        }
+        workspace.snoozes[ids[1]] = .distantFuture
+        #expect(!workspace.asking.contains { $0.id == ids[1] })
+        workspace.snoozes = [:]
+        // The same words asked again are a new question.
+        workspace.handle(.inventory(online: true, tasks: [asking("a"), asking("b", stamp: "2"), asking("c")]), from: host)
+        #expect(workspace.asking.map(\.id) == ids)
+    }
+
+    @Test func aRefusedReplyKeepsEverythingHeWantedToSend() {
+        let workspace = makeWorkspace()
+        let host = server()
+        workspace.handle(.inventory(online: true, tasks: [asking("a")]), from: host)
+        let item = workspace.terminals[0]
+        let attached = Attachments(voice: .init(audio: Data([1, 2]), length: 3))
+        workspace.selection = item.id
+        for accepted in [false, true] {
+            workspace.drafts[item.id] = "Look"
+            workspace.attached[item.id] = attached
+            workspace.pending[host.id] = Request(op: .answer, id: "a", text: "Look", files: attached.files,
+                                                 question: item.question)
+            workspace.handle(.result(id: "a", accepted: accepted, changed: !accepted), from: host)
+            #expect((workspace.drafts[item.id] == nil) == accepted)
+            #expect((workspace.attached[item.id] == nil) == accepted)
+            #expect((workspace.error == nil) == accepted)
+            workspace.error = nil
+        }
     }
 
     @Test func removeOfflineServer() {

@@ -20,6 +20,7 @@ use std::{
 
 mod active_tab;
 pub mod activity;
+pub mod agents;
 pub mod auto_close;
 mod batch;
 pub mod blocks;
@@ -1319,15 +1320,8 @@ impl HumanClose {
 pub enum OwnMode {
     Take,
     Request,
-}
-
-impl OwnMode {
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Take => "take",
-            Self::Request => "request",
-        }
-    }
+    /// Leaves them to the next client in line.
+    Give,
 }
 
 /// Which tab a configured server action targets.
@@ -6154,12 +6148,19 @@ async fn handle_command(
                 return Ok(CommandEffect::Full);
             }
             let epoch = shared.model.lock().expect("host model").connection_epoch;
-            let result = request(
-                control,
-                "session.own_block",
-                json!({"session_id":session,"block_ids":blocks,"mode":mode.wire()}),
-            )
-            .await;
+            let mut claim = json!({"session_id":session,"block_ids":blocks});
+            let method = match mode {
+                OwnMode::Give => "session.disown_block",
+                OwnMode::Take | OwnMode::Request => {
+                    claim["mode"] = json!(if mode == OwnMode::Take {
+                        "take"
+                    } else {
+                        "request"
+                    });
+                    "session.own_block"
+                }
+            };
+            let result = request(control, method, claim).await;
             match result {
                 Ok(result) => {
                     shared.update(|m| {

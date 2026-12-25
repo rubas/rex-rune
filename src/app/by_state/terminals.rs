@@ -18,7 +18,7 @@ pub(super) use rex_rune::connection::titles::stands_in;
 use rex_rune::connection::{
     HostModel,
     activity::{BlockedKind, Facts, Left, ProgramState, TerminalProgress, time::Age},
-    titles::row_name,
+    titles::{row_name, without_spinner},
 };
 use std::{
     borrow::Cow,
@@ -325,12 +325,6 @@ pub fn by_state(terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Liste
             (section, rows.into_iter().map(|(_, l)| l).collect())
         })
         .collect()
-}
-
-fn without_spinner(title: &str) -> Option<&str> {
-    title
-        .strip_prefix(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])
-        .and_then(|s| s.strip_prefix(' '))
 }
 
 fn pane_topic<'a>(title: &'a str, facts: &Facts, folder: Option<&str>) -> Option<&'a str> {

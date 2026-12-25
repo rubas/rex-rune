@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if CommandLine.arguments.contains("-sample") {
             let workspace = Workspace()
             workspace.loadSample()
+            if let id = UserDefaults.standard.string(forKey: "open") { workspace.selection = id }
+            workspace.full = UserDefaults.standard.bool(forKey: "full")
             return workspace
         }
         #endif
@@ -56,71 +58,37 @@ final class TaskScene: NSObject, UIWindowSceneDelegate {
 }
 
 struct RootView: View {
-    @State private var servers = false
     @State private var columns: NavigationSplitViewVisibility = .all
     @Environment(\.horizontalSizeClass) private var width
-    @Environment(\.colorScheme) private var scheme
     @Bindable var workspace: Workspace
 
     var body: some View {
         @Bindable var draft = workspace.composer
-        NavigationSplitView(columnVisibility: $columns) {
-            Sidebar(workspace: workspace, split: width == .regular)
-                .overlay {
-                    if workspace.terminals.isEmpty {
-                        if workspace.servers.isEmpty {
-                            ContentUnavailableView {
-                                Label("Connect to Rex", systemImage: "terminal")
-                            } actions: {
-                                Button("Add server") { servers = true }
-                            }
-                        } else if workspace.status.values.contains(.connecting) {
-                            ProgressView("Connecting")
-                        } else {
-                            ContentUnavailableView {
-                                if workspace.status.values.contains(.offline) {
-                                    Label("Connection unavailable", systemImage: "wifi.slash")
-                                } else {
-                                    Label("No tasks", systemImage: "terminal")
-                                }
-                            } description: {
-                                if workspace.status.values.contains(.offline) {
-                                    Text("Check the network, server key and access for this device.")
-                                }
-                            } actions: {
-                                Button("Check servers") { servers = true }
-                            }
-                        }
+        SwiftUI.Group {
+            if width == .regular {
+                NavigationSplitView(columnVisibility: $columns) {
+                    tasks(Sidebar(workspace: workspace, split: true))
+                        // Leaves the terminal nearly 70 columns on the unfolded iPhone Duo.
+                        .navigationSplitViewColumnWidth(290)
+                } detail: {
+                    if let item = workspace.selected {
+                        TerminalView(workspace: workspace, item: item)
+                    } else {
+                        ContentUnavailableView("Choose a task", systemImage: "terminal")
+                            .background(Color.canvas.ignoresSafeArea())
                     }
                 }
-                .toolbar {
-                    Button("New Task", systemImage: "plus") { workspace.compose() }
-                    if !workspace.isSample {
-                        Button("Servers", systemImage: "server.rack") { servers = true }
-                    }
-                }
-                .navigationTitle("Tasks")
-                .navigationBarTitleDisplayMode(.inline)
-        } detail: {
-            if let item = workspace.selected {
-                TerminalView(workspace: workspace, item: item,
-                             showingTasks: width == .regular && columns != .detailOnly)
+                .navigationSplitViewStyle(.balanced)
             } else {
-                ContentUnavailableView("Choose a task", systemImage: "terminal")
+                NavigationStack { tasks(Home(workspace: workspace)) }
             }
         }
-        .navigationSplitViewStyle(.prominentDetail)
-        .onChange(of: workspace.selection) { _, selection in
-            columns = selection == nil ? .all : .detailOnly
-        }
-        .onChange(of: width) {
-            columns = workspace.selection == nil ? .all : .detailOnly
-        }
-        .sheet(isPresented: Binding(get: { !servers && draft.presented },
+        .onChange(of: width, initial: true) { _, width in workspace.wide = width == .regular }
+        .sheet(isPresented: Binding(get: { !workspace.showsServers && draft.presented },
                                     set: { draft.presented = $0 })) {
             NewTask(workspace: workspace, draft: draft)
         }
-        .sheet(isPresented: $servers) {
+        .sheet(isPresented: $workspace.showsServers) {
             // Present over the server editor so its unsaved fields stay alive.
             Servers(workspace: workspace)
                 .sheet(isPresented: $draft.presented) { NewTask(workspace: workspace, draft: draft) }
@@ -131,11 +99,52 @@ struct RootView: View {
         } message: {
             Text(workspace.error ?? "")
         }
-        .tint(scheme == .light && workspace.selection != nil ? Color(rgb: 0x00736c) : .teal)
+        .tint(.action)
+        .preferredColorScheme(.dark)
         .task(id: workspace.snoozes.values.min()) {
             guard let next = workspace.snoozes.values.min() else { return }
             do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow))) } catch { return }
             workspace.snoozes = workspace.snoozes.filter { $0.value > .now }
         }
+    }
+
+    private func tasks(_ list: some View) -> some View {
+        list
+            .overlay {
+                if workspace.terminals.isEmpty {
+                    if workspace.servers.isEmpty {
+                        ContentUnavailableView {
+                            Label("Connect to Rex", systemImage: "terminal")
+                        } actions: {
+                            Button("Add server") { workspace.showsServers = true }
+                        }
+                    } else if workspace.status.values.contains(.connecting) {
+                        ProgressView("Connecting")
+                    } else {
+                        ContentUnavailableView {
+                            if workspace.status.values.contains(.offline) {
+                                Label("Connection unavailable", systemImage: "wifi.slash")
+                            } else {
+                                Label("No tasks", systemImage: "terminal")
+                            }
+                        } description: {
+                            if workspace.status.values.contains(.offline) {
+                                Text("Check the network, server key and access for this device.")
+                            }
+                        } actions: {
+                            Button("Check servers") { workspace.showsServers = true }
+                        }
+                    }
+                }
+            }
+            .toolbar {
+                Button("New Task", systemImage: "plus") { workspace.compose() }
+                // Folded, the glass of a third button would cover the dock.
+                if width == .regular {
+                    Button("Servers", systemImage: "server.rack") { workspace.showsServers = true }
+                }
+            }
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
     }
 }

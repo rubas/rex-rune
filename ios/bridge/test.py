@@ -1,8 +1,10 @@
 """Exercise the mobile bridge against a private server and disposable shells."""
+import base64
 import contextlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,22 +51,174 @@ def fixture(projects=False):
         yield dict(env, REX_SERVER=endpoint), api
 
 
+class Bridge:
+    def __init__(self, binary, env):
+        self.process = subprocess.Popen([binary], env=env, text=True, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE)
+        self.epoch = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.stdin.close()
+        self.process.wait(timeout=5)
+        assert self.process.returncode == 0
+
+    def send(self, **request):
+        print(json.dumps(request), file=self.process.stdin, flush=True)
+
+    def receive(self, predicate):
+        for line in self.process.stdout:
+            message = json.loads(line)
+            if "tasks" in message:
+                self.epoch = message.get("projects")
+            if predicate(message):
+                return message
+        raise AssertionError("Premature EOF")
+
+
+# It asks, takes a line at a time and says what it got.
+AGENT = r"""
+report() { printf '\033]7501;%s\033\\' "$1"; }
+text() { printf %s "$1" | base64 -w0; }
+ask() {
+    report "state=idle:id=ask/1:title=$(text 'Ship it')"
+    report "state=idle:id=ask/2:title=$(text 'Wait')"
+    report "state=idle:id=ask/why:msg=$(text 'CI is green.')"
+    report "state=blocked:kind=question:id=ask:msg=$(text "$1")"
+}
+ask 'Ship now?'
+while read -r line; do
+    case $line in
+        size) stty size ;;
+        links) printf '%s\n' "See https://example.com/a and $HOME/notes.txt or /no/such.txt" ;;
+        broken) printf '%s\n' "In ($HOME/a" '  /long-' '  name.txt). More' ;;
+        *) printf 'got <%s>\n' "$line" ;;
+    esac
+    [ "$line" != '1. Ship it' ] || ask 'And tell them?'
+done
+"""
+
+
+def test_agent(binary):
+    with fixture() as (env, api):
+        home = Path(env["HOME"])
+        shutil.copy("/bin/bash", home / "claude")
+        (home / "agent").write_text(AGENT)
+        (home / "notes.txt").write_text("Remember")
+        (home / "a").mkdir()
+        (home / "a/long-name.txt").write_text("Broken")
+        settings = home / "CONFIG_HOME/rex-rune"
+        settings.mkdir()
+        (settings / "voice.json").write_text(json.dumps({"note": "Read it."}))
+        created = api("session.create", label="Agent", initial_windows=[{"layout": {"block": {
+            "flavor": "com.superlogical.terminal.shell",
+            "options": {"command": [str(home / "claude"), str(home / "agent")], "cwd": str(home)}}}}])
+        block = api("session.view", session_id=created["session_id"])["windows"][0]["focused_block_id"]
+
+        def size():
+            found = api("com.superlogical.terminal.size", session_id=created["session_id"], block_id=block, args={})
+            return found["columns"], found["rows"]
+
+        before = size()
+        with Bridge(binary, env) as bridge:
+            send, receive = bridge.send, bridge.receive
+
+            def asks(text):
+                def entry(message):
+                    return next((t for t in message.get("tasks", [])
+                                 if t["id"] == block and (t.get("question") or {}).get("text") == text
+                                 and t["agent"]), None)
+                return entry(receive(entry))
+
+            task = asks("Ship now?")
+            question = task["question"]
+            assert question["choices"] == ["Ship it", "Wait"] and question["why"] == "CI is green.", question
+            assert task["voice"] and task["state"] == "waiting" and "." not in task["since"], task
+
+            # He answers from the list, with no terminal open.
+            for other in (dict(text="Another?"), dict(choices=["Wait", "Ship it"])):
+                send(op="answer", id=block, question=dict(question, **other), text="1. Ship it")
+                refused = receive(lambda m: "accepted" in m)
+                assert not refused["accepted"] and refused["changed"], refused
+            send(op="answer", id=block, question=question, text="1. Ship it")
+            assert receive(lambda m: "accepted" in m)["accepted"]
+            later = asks("And tell them?")["question"]
+            send(op="answer", id=block, question=question, text="2. Wait")
+            assert receive(lambda m: "accepted" in m)["changed"], "never the next question"
+
+            # The open terminal has the phone's width.
+            send(op="show", id=block, cols=50, rows=20)
+            frame = receive(lambda m: "rows" in m)
+            assert frame["cols"] == 50 and size() == (50, 20), "no picture in the old size"
+            assert "2. Wait" not in str(frame["rows"])
+            target = frame["target"]
+            send(op="send", target=target, text="links")
+            linked = receive(lambda m: "/no/such.txt" in "".join(
+                run["text"] for row in m.get("rows", []) for run in row).replace("\n", ""))
+            links = {run["link"] for row in linked["rows"] for run in row if "link" in run}
+            assert links == {"https://example.com/a", str(home / "notes.txt")}, links
+            send(op="read", path=str(home / "notes.txt"), file="one")
+            assert base64.b64decode(receive(lambda m: m.get("file") == "one")["bytes"]) == b"Remember"
+            send(op="read", path="/no/such.txt", file="two")
+            assert receive(lambda m: m.get("file") == "two")["bytes"] is None
+            (home / "a/out.txt").symlink_to(home / "notes.txt")
+            for path, inside in [("a/long-name.txt", True), ("a/out.txt", False)]:
+                send(op="read", path=str(home / path), folder=str(home / "a"), file=path)
+                assert (receive(lambda m: m.get("file") == path)["bytes"] is not None) == inside, path
+
+            send(op="send", target=target, text="broken")
+            broken = receive(lambda m: "name.txt). More" in "".join(
+                run["text"] for row in m.get("rows", []) for run in row))
+            parts = [run["text"] for row in broken["rows"] for run in row
+                     if run.get("link") == str(home / "a/long-name.txt")]
+            assert parts[-2:] == ["/long-", "name.txt"], parts
+
+            files = dict(audio=base64.b64encode(b"\0\0\0\x18ftypM4A").decode(),
+                         photos=[base64.b64encode(b"\xff\xd8\xff").decode()])
+            send(op="answer", id=block, question=later, text="Look", files=files)
+            assert receive(lambda m: m.get("accepted"))
+            told = receive(lambda m: "Read it." in str(m.get("rows")))
+            assert "got <Look>" in str(told["rows"]) and "Photo 1: " in str(told["rows"])
+            assert len(list((home / ".cache/tasks/rex-phone").iterdir())) == 2
+
+            send(op="show", id=None)
+            deadline = time.monotonic() + 5
+            while size() != before:
+                assert time.monotonic() < deadline, "the terminal gets its own size back"
+                time.sleep(.02)
+            send(op="show", id=block, cols=50, rows=20)
+            receive(lambda m: m.get("cols") == 50)
+        assert size() == before, "also when the phone goes away"
+
+        # At any moment, also before the first picture in the new size, and with nobody reading.
+        def knows(message):
+            return any(t["id"] == block for t in message.get("tasks", []))
+
+        for wait in (0, .003, .01, .03, .1, .3):
+            with Bridge(binary, env) as bridge:
+                bridge.receive(knows)
+                bridge.send(op="show", id=block)
+                bridge.receive(lambda m: m.get("target", {}).get("id") == block)
+                bridge.send(op="show", id=block, cols=50, rows=20)
+                time.sleep(wait)
+            assert size() == before, wait
+        bridge = Bridge(binary, env)
+        bridge.receive(knows)
+        bridge.send(op="show", id=block, cols=50, rows=20)
+        bridge.receive(lambda m: m.get("cols") == 50)
+        bridge.process.stdout.close()
+        bridge.send(op="read", path="/no/such.txt", file="gone")
+        assert bridge.process.wait(timeout=5) != 0
+        bridge.process.stdin.close()
+        assert size() == before, "nobody reads"
+
+
 def test(binary):
     with fixture(True) as (env, api):
-        with subprocess.Popen([binary], env=env, text=True, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE) as bridge:
-            def send(**request):
-                print(json.dumps(request), file=bridge.stdin, flush=True)
-            epoch = None
-            def receive(predicate):
-                nonlocal epoch
-                for line in bridge.stdout:
-                    message = json.loads(line)
-                    if "tasks" in message:
-                        epoch = message.get("projects")
-                    if predicate(message):
-                        return message
-                raise AssertionError("Premature EOF")
+        with Bridge(binary, env) as bridge:
+            send, receive = bridge.send, bridge.receive
             initial = receive(lambda m: "online" in m)
             assert initial["online"], "show connecting until Rex responds"
             clients = [c["info"] for c in api("client.list")["clients"]
@@ -78,7 +232,7 @@ def test(binary):
             pane = tasks[1]["id"]
             send(op="show", id=pane)
             target = receive(lambda m: m.get("target", {}).get("id") == pane)["target"]
-            send(op="voice", target=target, audio="AAAAAGZ0eXBNOEE=", agent=1)
+            send(op="send", target=target, files=dict(audio="AAAAAGZ0eXBNOEE="))
             assert not receive(lambda m: "accepted" in m)["accepted"], "a shell cannot take voice notes"
             send(op="send", target=dict(target, stream=target["stream"] + 1), text="exit")
             assert receive(lambda m: "accepted" in m)["accepted"] is False
@@ -92,14 +246,25 @@ def test(binary):
             for key in ("arrow_up", "arrow_down", "arrow_left", "arrow_right", "escape", "ctrl+c"):
                 send(op="key", target=target, key=key)
                 assert receive(lambda m: "accepted" in m)["accepted"], key
+            send(op="scroll", target=target, lines=-60)
+            receive(lambda m: "3799" not in str(m.get("rows", "3799")))
+            # A program with a screen of its own that ignores the mouse gets arrow keys.
+            send(op="send", target=target, text=r"printf '\033[?1049h'; cat")
+            assert receive(lambda m: "accepted" in m)["accepted"]
+            receive(lambda m: "rows" in m and "3799" not in str(m["rows"]))
+            send(op="scroll", target=target, lines=-2)
+            receive(lambda m: "^[[A^[[A" in str(m.get("rows")))
+            send(op="key", target=target, key="ctrl+c")
+            assert receive(lambda m: "accepted" in m)["accepted"]
             send(op="show", id=tasks[0]["id"])
             send(op="key", target=target, key="enter")
             assert receive(lambda m: "accepted" in m)["accepted"] is False
             receive(lambda m: m.get("target", {}).get("id") == tasks[0]["id"])
             assert len(api("session.list")["sessions"]) == 2
             # A phone that never asks for the catalog sees only v1 events.
-            if epoch is None:
-                epoch = receive(lambda m: m.get("projects") is not None)["projects"]
+            if bridge.epoch is None:
+                receive(lambda m: m.get("projects") is not None)
+            epoch = bridge.epoch
 
             def catalog():
                 send(op="projects", epoch=epoch)
@@ -126,11 +291,9 @@ def test(binary):
             lost = receive(lambda m: "start" in m)
             assert lost == {"start": "two", "result": "unknown"}, lost
             assert len(api("session.list")["sessions"]) == 4
-            bridge.stdin.close()
-            bridge.wait(timeout=5)
-            assert bridge.returncode == 0
-            print("Passed")
 
 
 if __name__ == "__main__":
     test(sys.argv[1])
+    test_agent(sys.argv[1])
+    print("Passed")

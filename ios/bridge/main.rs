@@ -1,15 +1,22 @@
 //! SSH forced command. One local connection for discovery and Ghostty frames.
-//! No shell, listener, URL from the phone, implicit session creation, focus change or terminal resize.
+//! No shell, listener, URL from the phone, implicit session creation or focus change. Only the
+//! terminal that the phone shows takes its size, and gets its own back.
+mod fit;
+mod note;
 mod projects;
-mod voice;
+mod screen;
 use anyhow::{Context, Result, ensure};
+use fit::Fit;
+use note::Files;
 use projects::{Launch, Projects};
 use rex_rune::{
     connection::{
-        Command, HostCommand, HostConnection, HostModel, OverlayWindows, VisibleWindow,
-        activity::{ProgramState, TERMINAL, statuses},
+        HostCommand, HostConnection, HostModel, OverlayWindows, VisibleWindow,
+        activity::{Left, ProgramState, TERMINAL, statuses},
+        agents::agent_in,
+        questions::{self, Answer, Question, Refused, Sent},
         shut_down_hosts,
-        titles::{default_title, row_name, stands_in},
+        titles::{default_title, row_name, stands_in, without_spinner},
         wait_for_hosts,
     },
     terminal::Frame,
@@ -40,19 +47,33 @@ enum Request {
     },
     Show {
         id: Option<String>,
+        cols: Option<u16>,
+        rows: Option<u16>,
     },
     Scroll {
         target: Target,
-        older: bool,
+        older: Option<bool>,
+        lines: Option<i32>,
     },
     Send {
         target: Target,
+        #[serde(default)]
         text: String,
+        files: Option<Files>,
     },
-    Voice {
-        target: Target,
-        audio: String,
-        agent: u64,
+    /// Needs no open terminal.
+    Answer {
+        id: String,
+        question: Asked,
+        #[serde(default)]
+        text: String,
+        files: Option<Files>,
+    },
+    Read {
+        path: String,
+        file: String,
+        /// Where a file of a page has to be.
+        folder: Option<String>,
     },
     Key {
         target: Target,
@@ -68,6 +89,25 @@ struct Target {
     stream: u64,
 }
 
+/// The question on the phone, so that an answer never reaches a later one.
+#[derive(Deserialize)]
+struct Asked {
+    record: String,
+    stamp: Option<String>,
+    text: String,
+    choices: Vec<String>,
+}
+
+impl Asked {
+    fn is(&self, open: &Question) -> bool {
+        (&self.record, &self.stamp, &self.text) == (&open.record, &open.stamp, &open.text)
+            && self
+                .choices
+                .iter()
+                .eq(open.choices.iter().map(|c| &c.label))
+    }
+}
+
 #[derive(Serialize, PartialEq)]
 struct Entry {
     id: String,
@@ -79,6 +119,49 @@ struct Entry {
     topic: String,
     state: &'static str,
     parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    question: Option<Wait>,
+    /// Whether it works, also while a question of it is open.
+    works: bool,
+    /// It only waits for something outside.
+    watching: bool,
+    /// When its state was reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<String>,
+    /// An agent reads what he sends, not a shell.
+    agent: bool,
+    /// The agent can take a voice note.
+    voice: bool,
+}
+
+#[derive(Serialize, PartialEq)]
+struct Wait {
+    record: String,
+    stamp: Option<String>,
+    text: String,
+    why: Option<String>,
+    page: Option<String>,
+    choices: Vec<String>,
+}
+
+impl From<Question> for Wait {
+    fn from(question: Question) -> Self {
+        Self {
+            record: question.record,
+            stamp: question.stamp,
+            text: question.text,
+            why: question.why,
+            page: question.page,
+            choices: question.choices.into_iter().map(|c| c.label).collect(),
+        }
+    }
+}
+
+/// Without the fraction, which not every date parser takes.
+fn whole_seconds(stamp: &str) -> Option<String> {
+    let (seconds, rest) = stamp.split_at_checked(19)?;
+    let zone = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    Some(format!("{seconds}{zone}"))
 }
 
 fn visible_terminals(window: &Window) -> impl Iterator<Item = &String> {
@@ -103,7 +186,8 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                 let facts = m.facts(id);
                 let titled = default_title(w);
                 let own = if titled {
-                    m.title(id).map(str::to_owned)
+                    m.title(id)
+                        .map(|t| without_spinner(t).unwrap_or(t).to_owned())
                 } else {
                     w.label.clone()
                 };
@@ -133,18 +217,21 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("Terminal")
                     .to_owned();
-                let record = m
-                    .activity
-                    .get(id)
+                let records = m.activity.get(id);
+                let record = records
                     .into_iter()
                     .flat_map(statuses)
                     .max_by_key(|r| r.state);
-                let state = match record.map(|r| r.state).unwrap_or_default() {
-                    ProgramState::Blocked | ProgramState::Error => "waiting",
-                    ProgramState::Working => "running",
-                    // The app has no Watching: what an agent left running still runs.
-                    _ if facts.rest.is_some_and(|rest| !rest.finished) => "running",
-                    ProgramState::Done | ProgramState::Idle => "ready",
+                // A result stays under Ready, as the phone can't tell whether he saw it.
+                let left = facts.rest.filter(|rest| !rest.finished);
+                let (state, watching) = match record.map(|r| r.state).unwrap_or_default() {
+                    ProgramState::Blocked | ProgramState::Error => ("waiting", false),
+                    ProgramState::Working => ("running", false),
+                    _ => match left.and_then(|rest| rest.left) {
+                        Some(Left::Working) => ("running", false),
+                        Some(Left::Watching) => ("running", true),
+                        None => ("ready", false),
+                    },
                 };
                 let topic = [
                     record.and_then(|r| r.msg.as_deref()),
@@ -172,56 +259,22 @@ fn inventory(m: &HostModel) -> Vec<Entry> {
                     topic,
                     state,
                     parent: facts.opener,
+                    question: records.and_then(questions::question).map(Wait::from),
+                    works: records
+                        .into_iter()
+                        .flat_map(statuses)
+                        .any(|r| r.state == ProgramState::Working),
+                    watching,
+                    since: record
+                        .and_then(|r| r.stamp.as_deref())
+                        .and_then(whole_seconds),
+                    agent: agent_in(m, id).is_some(),
+                    voice: note::voice(m, id).is_some(),
                 });
             }
         }
     }
     entries
-}
-
-#[derive(Serialize)]
-struct Run {
-    text: String,
-    fg: u32,
-    bg: u32,
-    bold: bool,
-}
-
-fn rows(frame: &Frame) -> Vec<Vec<Run>> {
-    frame
-        .cells
-        .iter()
-        .enumerate()
-        .map(|(y, cells)| {
-            let mut line: Vec<Run> = Vec::new();
-            for (x, c) in cells.iter().enumerate() {
-                if c.spacer_tail {
-                    continue;
-                }
-                let (fg, bg) = if frame.cursor == Some((x as u16, y as u16)) {
-                    (c.bg, frame.cursor_color)
-                } else {
-                    (c.fg, c.bg)
-                };
-                if !line
-                    .last()
-                    .is_some_and(|r| (r.fg, r.bg, r.bold) == (fg, bg, c.style.bold))
-                {
-                    line.push(Run {
-                        text: String::new(),
-                        fg,
-                        bg,
-                        bold: c.style.bold,
-                    });
-                }
-                line.last_mut()
-                    .unwrap()
-                    .text
-                    .push_str(if c.text.is_empty() { " " } else { &c.text });
-            }
-            line
-        })
-        .collect()
 }
 
 fn emit(value: impl Serialize) -> Result<()> {
@@ -258,7 +311,6 @@ async fn send(
     entry: &Entry,
     target: &Target,
     parts: Vec<Part>,
-    voice_agent: Option<u64>,
 ) -> Result<()> {
     let socket = transport::socket(endpoint, "/api/control", "rex.control.v1").await?;
     let mut client = transport::discovery_from_socket(socket, "Rex Rune iOS").await?;
@@ -278,14 +330,39 @@ async fn send(
         frame(host, &entry.id).is_some_and(|(live, _)| &live == target),
         "stale pane"
     );
-    if let Some(pid) = voice_agent {
-        ensure!(voice::agent(host, &entry.id) == Some(pid), "agent changed");
-    }
     let reply = client
         .call(Input::new(parts).on(&entry.session, &entry.id))
         .await?;
     ensure!(reply.bytes_written > 0, "no input queued");
     Ok(())
+}
+
+/// Types the answer once, while the pane still asks this question.
+fn answer(host: &HostConnection, entry: &Entry, asked: &Asked, text: String) -> Sent {
+    let open = {
+        let m = host.model.lock().expect("host");
+        m.activity.get(&entry.id).and_then(questions::question)
+    };
+    let Some(question) = open.filter(|open| asked.is(open)) else {
+        return Sent::No(Refused::Closed);
+    };
+    let (reply, sent) = flume::bounded(1);
+    let request = questions::Request::Answer(Answer {
+        session: entry.session.clone(),
+        block: entry.id.clone(),
+        question,
+        text,
+        reply,
+    });
+    if host
+        .commands
+        .try_send(HostCommand::Question(Box::new(request)))
+        .is_err()
+    {
+        return Sent::No(Refused::Disconnected);
+    }
+    sent.recv_timeout(Duration::from_secs(10))
+        .unwrap_or(Sent::Unknown)
 }
 
 fn read_requests(out: flume::Sender<Request>) -> Result<()> {
@@ -320,12 +397,26 @@ fn main() -> Result<()> {
             overrides: Default::default(),
         },
     )))?;
+    let mut fit = Fit::default();
+    let served = serve(&host, &endpoint, &runtime, &mut fit);
+    fit.leave(&host)?;
+    shut_down_hosts();
+    wait_for_hosts(Duration::from_secs(2));
+    served
+}
+
+/// Until the phone hangs up, or can't be written to anymore.
+fn serve(
+    host: &HostConnection,
+    endpoint: &str,
+    runtime: &tokio::runtime::Runtime,
+    fit: &mut Fit,
+) -> Result<()> {
     let (tx, rx) = flume::bounded(1);
     std::thread::spawn(move || {
         let _ = read_requests(tx);
     });
     let mut showing: Option<String> = None;
-    let mut displayed_agent = None;
     let mut displayed: Option<(Target, Arc<Frame>)> = None;
     let mut entries = Vec::new();
     let mut connected = None;
@@ -357,7 +448,7 @@ fn main() -> Result<()> {
                     || epoch != project_epoch)
             {
                 emit(
-                    json!({"online":online, "complete":complete, "tasks":tasks,"projects":epoch}),
+                    json!({"api":2, "online":online, "complete":complete, "tasks":tasks,"projects":epoch}),
                 )?;
                 entries = tasks;
                 connected = Some((online, complete));
@@ -396,19 +487,31 @@ fn main() -> Result<()> {
                 .context("worker stopped")?;
             overlay = wanted;
         }
-        let live = current.and_then(|e| frame(&host, &e.id));
-        let agent = current.and_then(|e| voice::agent(&host, &e.id));
-        match (&displayed, &live) {
-            (Some((old, f)), Some((new, g)))
-                if old == new && agent == displayed_agent && Arc::ptr_eq(f, g) => {}
-            (_, Some((target, frame))) => emit(
-                json!({"target":target,"voice":agent,"rows":rows(frame),"bg":frame.bg,"cursor": frame.cursor_at, "cols": frame.cols}),
-            )?,
-            (Some(_), None) => emit(json!({"paused":true}))?,
-            (None, None) => {}
+        let live = current.and_then(|e| frame(host, &e.id));
+        if let (Some(entry), Some((_, frame))) = (current, &live) {
+            fit.apply(host, entry, (frame.cols, frame.rows))?;
         }
-        displayed = live;
-        displayed_agent = agent;
+        // The program draws again for the new width. The old picture would only flash by.
+        let wait = live
+            .as_ref()
+            .and_then(|(_, frame)| fit.wait((frame.cols, frame.rows)));
+        if wait.is_none() {
+            match (&displayed, &live) {
+                (Some((old, f)), Some((new, g))) if old == new && Arc::ptr_eq(f, g) => {}
+                (_, Some((target, frame))) => {
+                    let place = {
+                        let m = host.model.lock().expect("host");
+                        m.places.get(&target.id).cloned().unwrap_or_default()
+                    };
+                    emit(
+                        json!({"target":target,"rows":screen::rows(frame, &place),"bg":frame.bg,"cursor": frame.cursor_at, "cols": frame.cols}),
+                    )?;
+                }
+                (Some(_), None) => emit(json!({"paused":true}))?,
+                (None, None) => {}
+            }
+            displayed = live;
+        }
         enum Event {
             Host,
             Pane,
@@ -417,19 +520,21 @@ fn main() -> Result<()> {
         let select = flume::Selector::new()
             .recv(&rx, Event::Message)
             .recv(&host.wake, |_| Event::Host);
-        let event = if let Some(ch) = &pane {
-            select.recv(ch, |_| Event::Pane).wait()
-        } else {
-            select.wait()
+        let select = match &pane {
+            Some(ch) => select.recv(ch, |_| Event::Pane),
+            None => select,
+        };
+        let event = match wait {
+            Some(wait) => select.wait_timeout(wait).unwrap_or(Event::Pane),
+            None => select.wait(),
         };
         refresh = matches!(event, Event::Host);
         let Event::Message(req) = event else { continue };
         let Ok(req) = req else { break };
-        let mut voice_agent = None;
         let (target, parts) = match req {
             Request::Projects { epoch } => {
                 if project_epoch == Some(epoch) {
-                    projects.list(&host, epoch)?;
+                    projects.list(host, epoch)?;
                 } else {
                     emit(json!({"catalog":epoch}))?;
                 }
@@ -437,57 +542,74 @@ fn main() -> Result<()> {
             }
             Request::Start { epoch, launch } => {
                 if project_epoch == Some(epoch) {
-                    projects.start(&host, epoch, launch)?;
+                    projects.start(host, epoch, launch)?;
                 } else {
                     emit(json!({"start":launch.id,"result":"rejected"}))?;
                 }
                 continue;
             }
-            Request::Show { id } => {
-                let target = id
+            Request::Show { id, cols, rows } => {
+                let next = id
                     .as_ref()
                     .and_then(|i| entries.iter().find(|e| &e.id == i));
-                showing = target.map(|e| e.id.clone());
+                let size = cols.zip(rows);
+                if size.is_none() || next.map(|e| &e.id) != current.map(|e| &e.id) {
+                    fit.restore(host)?;
+                }
+                fit.want(size.filter(|_| next.is_some()));
+                showing = next.map(|e| e.id.clone());
                 displayed = None;
                 continue;
             }
-            Request::Scroll { target, older } => {
-                if let Some((live, screen)) = &displayed
+            Request::Scroll {
+                target,
+                older,
+                lines,
+            } => {
+                if let Some((live, frame)) = &displayed
                     && *live == target
-                    && let Some(connection) =
-                        host.model.lock().expect("host").terminals.get(&target.id)
                 {
-                    let lines = screen.cells.len() as isize;
-                    connection.commands.try_send(Command::Scroll(if older {
-                        -lines
-                    } else {
-                        lines
-                    }))?;
+                    let page = i32::from(frame.rows);
+                    let lines = lines.or(older.map(|older| if older { -page } else { page }));
+                    screen::scroll(host, &target.id, frame, lines.unwrap_or(0))?;
                 }
                 continue;
             }
-            Request::Send { target, text } => {
-                ensure!(!text.is_empty(), "empty input");
+            Request::Read { path, file, folder } => {
+                emit(json!({"file":file,"bytes":screen::read(&path, folder.as_deref())}))?;
+                continue;
+            }
+            Request::Answer {
+                id,
+                question,
+                text,
+                files,
+            } => {
+                let sent = match (
+                    entries.iter().find(|e| e.id == id),
+                    note::message(host, &id, text, files),
+                ) {
+                    (Some(entry), Ok(text)) => answer(host, entry, &question, text),
+                    (None, _) => Sent::No(Refused::Closed),
+                    (_, Err(_)) => Sent::No(Refused::Disconnected),
+                };
+                emit(json!({"accepted":sent == Sent::Yes,"id":id,
+                    "changed":sent == Sent::No(Refused::Closed)}))?;
+                continue;
+            }
+            Request::Send {
+                target,
+                text,
+                files,
+            } => {
+                let Ok(text) = note::message(host, &target.id, text, files) else {
+                    emit(json!({"accepted":false,"id":target.id}))?;
+                    continue;
+                };
                 (
                     target,
                     vec![Part::new().paste(text), Part::new().key("enter")],
                 )
-            }
-            Request::Voice {
-                target,
-                audio,
-                agent,
-            } => {
-                if displayed.as_ref().is_some_and(|(live, _)| *live == target)
-                    && displayed_agent == Some(agent)
-                    && let Ok(parts) = voice::message(&audio)
-                {
-                    voice_agent = Some(agent);
-                    (target, parts)
-                } else {
-                    emit(json!({"accepted":false,"id":target.id}))?;
-                    continue;
-                }
             }
             Request::Key { target, key } => {
                 ensure!(
@@ -513,7 +635,7 @@ fn main() -> Result<()> {
                 matches!(
                     tokio::time::timeout(
                         Duration::from_secs(8),
-                        send(&endpoint, &host, entry, &target, parts, voice_agent)
+                        send(endpoint, host, entry, &target, parts)
                     )
                     .await,
                     Ok(Ok(()))
@@ -522,8 +644,6 @@ fn main() -> Result<()> {
         });
         emit(json!({"accepted":accepted,"id":target.id}))?;
     }
-    shut_down_hosts();
-    wait_for_hosts(Duration::from_secs(2));
     Ok(())
 }
 

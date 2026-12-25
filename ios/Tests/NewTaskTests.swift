@@ -95,10 +95,11 @@ struct NewTaskTests {
         draft.hosts = [.init(id: host, name: "studio")]
         draft.compose(from: nil)
         let old = Data(#"{"online":true,"complete":true,"tasks":[]}"#.utf8)
-        guard case let .inventory(_, _, _, epoch) = try JSONDecoder().decode(Event.self, from: old) else {
+        guard case let .inventory(_, _, _, epoch, api) = try JSONDecoder().decode(Event.self, from: old) else {
             Issue.record("Missing inventory")
             return
         }
+        #expect(api == 1)
         draft.capability(epoch, for: host)
         #expect(draft.read(host) == nil)
         draft.capability(1, for: host)
@@ -119,6 +120,29 @@ struct NewTaskTests {
         #expect(request.launch.agent == agent)
         #expect(request.launch.effort == (agent == .codex ? .xhigh : nil))
         #expect(draft.start(on: host) == nil)
+    }
+
+    @Test func aVoiceNoteIsATaskWhereTheHarnessTakesIt() throws {
+        let draft = composer()
+        draft.plan.task = ""
+        #expect(!draft.ready)
+        draft.attached.voice = .init(audio: Data([1]), length: 2)
+        #expect(!draft.ready, "an older bridge takes none")
+        var catalog = catalog
+        catalog.voice = [.codex]
+        draft.listings[host] = .ready(catalog)
+        #expect(draft.ready)
+        draft.plan.harness = .claude
+        #expect(!draft.ready)
+        draft.plan.harness = .codex
+        let launch = try #require(draft.start(on: host)?.launch)
+        #expect(launch.files?.audio == Data([1]))
+        _ = draft.finish(.init(start: launch.id, result: .rejected), from: host)
+        #expect(!draft.attached.isEmpty, "he can try again")
+        draft.listings[host] = .ready(catalog)
+        let again = try #require(draft.start(on: host)?.launch)
+        #expect(draft.finish(.init(start: again.id, result: .opened, session: "s", window: "w"), from: host))
+        #expect(draft.attached.isEmpty)
     }
 
     @Test func protectionAndRelaunch() throws {

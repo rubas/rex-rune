@@ -2,6 +2,7 @@
 //! a terminal that runs, so the recordings go to the server first, and the task names their files.
 use super::*;
 use crate::app::spoken::{self, About};
+use rex_rune::connection::agents::Ear;
 
 /// What the agent reads: his words, then the files, and what to do with them. His words come
 /// first, as they name the tab, and a path in front would look like a command to some agents.
@@ -39,13 +40,8 @@ impl Workspace {
             ));
         }
         let model = b.model(self, b.agent);
-        let program = match b.agent {
-            Agent::Codex => "codex",
-            Agent::Claude => "claude",
-            Agent::Agy => "agy",
-        };
-        let tool = spoken::listens(program, model.map_or("", |m| &m.id));
-        self.told(tool, spoken::LISTEN).ok_or_else(|| {
+        let ear = Ear::of(b.agent.program(), model.map_or("", |m| &m.id));
+        self.told(ear, spoken::LISTEN).ok_or_else(|| {
             let name = model.map_or(choices::agent_name(b.agent), |m| &m.name);
             format!("{name} can’t listen to voice notes. Choose another model.")
         })
