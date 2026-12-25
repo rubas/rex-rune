@@ -22,6 +22,7 @@ use rex_rune::connection::{
 };
 use std::{
     borrow::Cow,
+    collections::HashSet,
     time::{Duration, Instant},
 };
 
@@ -142,9 +143,9 @@ pub(super) fn short_elapsed(age: Age, now: Instant) -> String {
 pub enum Section {
     NeedsYou,
     Ready,
-    Running,
     /// Tabs with only file browsers, viewers and plugin panes, where no program runs.
     Tools,
+    Running,
     /// Agents that only wait for something outside, such as a message ([`Left::Watching`]), and
     /// the running tabs that the person set aside ([`Workspace::tab_watched`]).
     Watching,
@@ -155,8 +156,8 @@ impl Section {
     pub const ALL: [Self; 6] = [
         Self::NeedsYou,
         Self::Ready,
-        Self::Running,
         Self::Tools,
+        Self::Running,
         Self::Watching,
         Self::Snoozed,
     ];
@@ -266,9 +267,9 @@ impl Terminal {
         self.shown && matches!(self.state, State::NeedsYou(_))
     }
 
-    /// Another agent opened it, and it asks the person nothing, so it stays with that agent.
+    /// Another agent opened it, so it stays with that agent.
     fn helper(&self) -> bool {
-        self.facts.opener.is_some() && !self.waiting()
+        self.facts.opener.is_some()
     }
 }
 
@@ -279,19 +280,23 @@ pub struct Listed {
     pub terminal: Terminal,
 }
 
-/// Each family belongs to its root's section, but a child that waits for the person keeps a
-/// row of its own in Needs you. Parents and children each sort newest first, with equal ages
-/// and unknown ones in the server's order.
+/// Each family stays together in its root's section, or in Needs you while any of it waits for
+/// the person. Parents and children each sort newest first, with equal ages and unknown ones in
+/// the server's order.
 pub fn by_state(mut terminals: Vec<Listed>, now: Instant) -> Vec<(Section, Vec<Listed>)> {
-    // Resolve families before splitting the list. A child never promotes the parent. Its
-    // error takes no alert row, as the parent's agent gets it.
+    // Resolve families before splitting the list. Only a question brings up the parent. An
+    // error doesn't, as the parent's agent gets it.
     if terminals.iter().any(|l| l.terminal.helper()) {
-        for (i, root) in super::terminal_rows::roots(&terminals)
-            .into_iter()
-            .enumerate()
-        {
+        let roots = super::terminal_rows::roots(&terminals);
+        let asking: HashSet<usize> = (roots.iter().zip(&terminals))
+            .filter(|(_, l)| l.terminal.waiting())
+            .map(|(&root, _)| root)
+            .collect();
+        for (i, root) in roots.into_iter().enumerate() {
             let parent = &terminals[root].terminal;
-            terminals[i].terminal.section = if parent.helper() {
+            terminals[i].terminal.section = if asking.contains(&root) {
+                Section::NeedsYou
+            } else if parent.helper() {
                 Section::Ready
             } else {
                 parent.section

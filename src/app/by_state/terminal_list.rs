@@ -36,6 +36,9 @@ const MARK: f32 = 18.;
 const MARK_GAP: f32 = 5.;
 const TITLE_INSET: f32 = MARK + MARK_GAP;
 const HELPER_INSET: f32 = TITLE_INSET + 20.;
+/// What a child's question adds to its row. The line tucks up to the name as in the other rows.
+const ASKED: f32 = 16.;
+const TUCK: f32 = 4.;
 pub(super) const INSET: f32 = 5.;
 
 /// What the window keeps for the list.
@@ -151,6 +154,8 @@ struct TaskLayout<'a> {
     topic: Option<&'a str>,
     height: f32,
     delegate: bool,
+    /// A child that waits for the person, with its question under its name.
+    asks: bool,
     pinned: bool,
     now: Instant,
     selected: bool,
@@ -165,7 +170,10 @@ impl<'a> TaskLayout<'a> {
         now: Instant,
         selected: bool,
     ) -> Self {
-        let topic = if !open || delegate || t.wake.is_some() {
+        let asks = delegate && t.waiting();
+        let topic = if asks {
+            t.description()
+        } else if !open || delegate || t.wake.is_some() {
             None
         } else {
             t.description().or_else(|| {
@@ -179,11 +187,12 @@ impl<'a> TaskLayout<'a> {
         Self {
             topic,
             height: if delegate {
-                ROW
+                ROW + if topic.is_some() { ASKED } else { 0. }
             } else {
                 row_height(section, open)
             },
             delegate,
+            asks,
             pinned: section == Group::Pinned,
             now,
             selected,
@@ -535,7 +544,7 @@ fn terminal_row(
     let l = list_inks();
     let machine = &s.settings.hosts[host].label;
     let selected = layout.selected;
-    let quiet = (layout.delegate || t.section == Section::Snoozed) && !selected;
+    let quiet = (layout.delegate && !layout.asks || t.section == Section::Snoozed) && !selected;
     let (title, meta, lit) = if t.highlighted {
         (l.highlighted.ink, l.highlighted.grey, l.highlighted.ink)
     } else if quiet {
@@ -678,7 +687,7 @@ fn terminal_row(
                 .group_color(rgb(lit)),
         );
     }
-    if layout.pinned && t.section == Section::NeedsYou {
+    if layout.asks || layout.pinned && !layout.delegate && t.section == Section::NeedsYou {
         line = line.child(
             el().key(format!("terminal-attention:{id}"))
                 .size(6., 6.)
@@ -697,20 +706,6 @@ fn terminal_row(
         );
     }
     line = line.child(el().grow(1.));
-    if let Some(origin) = parent.filter(|_| !layout.delegate) {
-        line = line.child(
-            text(origin.to_owned())
-                .key(format!("terminal-origin:{id}"))
-                .font(ui(11.).lh(16.))
-                .ml(8.)
-                .max_w(super::sidebar::width(s) * 0.30)
-                .min_w(0.)
-                .shrink()
-                .truncate()
-                .color(rgb(meta))
-                .group_color(rgb(lit)),
-        );
-    }
     if !show_project && hint.is_some() {
         line = line.child(icon(hint.as_deref()))
     }
@@ -798,14 +793,19 @@ fn terminal_row(
         };
         let copy = topic.replace(['\n', '\r', '\t'], " ");
         card = card.child(
-            col().w_full().h(DETAIL).pl(TITLE_INSET).child(
-                text(copy)
-                    .key(format!("terminal-topic:{id}"))
-                    .font(ui(11.5).lh(15.))
-                    .color(rgb(meta))
-                    .wrap_anywhere()
-                    .max_lines(2),
-            ),
+            col()
+                .w_full()
+                .h(if layout.asks { 15. } else { DETAIL })
+                .mt(if layout.asks { -TUCK } else { 0. })
+                .pl(if layout.asks { 0. } else { TITLE_INSET })
+                .child(
+                    text(copy)
+                        .key(format!("terminal-topic:{id}"))
+                        .font(ui(11.5).lh(15.))
+                        .color(rgb(meta))
+                        .wrap_anywhere()
+                        .max_lines(if layout.asks { 1 } else { 2 }),
+                ),
         );
     } else if let Some(wake) = &t.wake {
         card = card.child(
@@ -833,7 +833,11 @@ fn terminal_row(
                     Some(guide),
                     Some(0.),
                     None,
-                    Some(if more_children { 0. } else { ROW / 2. }),
+                    Some(if more_children {
+                        0.
+                    } else {
+                        layout.height - ROW / 2.
+                    }),
                 )
                 .w(1.)
                 .fill(rgb(l.guide))

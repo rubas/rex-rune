@@ -500,7 +500,7 @@ fn helpers_follow_the_snoozed_parent_and_have_no_timer_of_their_own() {
 }
 
 #[test]
-fn a_helpers_new_question_wakes_the_family_without_changing_its_normal_group() {
+fn a_helpers_new_question_wakes_the_family_and_brings_it_up() {
     let (mut ws, _) = drawn_terminals();
     report(&mut ws, 1, "s-1-0", fact("opener", "other-1-0", 7));
     let parent = ws.tab_target(1, "other", &window_id("other", 1)).unwrap();
@@ -514,11 +514,11 @@ fn a_helpers_new_question_wakes_the_family_without_changing_its_normal_group() {
     );
     assert!(ws.snooze(1, &parent.window).is_none());
     let sections = ws.terminals_by_state(Instant::now());
-    let (_, ready) = sections
+    let (_, asking) = sections
         .iter()
-        .find(|(section, _)| *section == Section::Ready)
+        .find(|(section, _)| *section == Section::NeedsYou)
         .unwrap();
-    assert!(ready.iter().any(|t| t.terminal.window == parent.window));
+    assert!(asking.iter().any(|t| t.terminal.window == parent.window));
     // An unanswered question shouldn't let a timer appear to take, only to
     // disappear again on the next host update.
     assert_eq!(ws.snooze_option(&parent).2, Some("A helper needs you"));

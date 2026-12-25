@@ -80,7 +80,15 @@ pub(super) fn return_to_task(
     )
 }
 
-/// Leave Snoozed at the foot. On overflow keep the two ends in sight
+/// What needs nobody stands together at the foot.
+fn at_foot(section: Group) -> bool {
+    matches!(
+        section,
+        Group::Activity(Section::Running | Section::Watching | Section::Snoozed)
+    )
+}
+
+/// Leave Running, Watching and Snoozed at the foot. On overflow keep the two ends in sight
 /// only while a whole row of the other sections stays clear between them.
 pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     use crate::app::terminal_list::{OPEN_ROW, SECTION_GAP, key, list};
@@ -115,22 +123,33 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     // overflow moves nothing.
     let leads = sections.len() > 1 && sections[0].section == top;
     let above = pinned(top, room);
-    let below = pinned(Group::Activity(Section::Snoozed), room - above);
+    // From the end: Snoozed whenever it fits, and those above it up to half of the room, so a
+    // long open Running scrolls with the rest.
+    let mut below = 0.;
+    let mut foot_from = sections.len();
+    for (i, d) in sections.iter().enumerate().rev() {
+        let snoozed = d.section == Group::Activity(Section::Snoozed);
+        let height = below + d.height + SECTION_GAP;
+        if !at_foot(d.section)
+            || !overflow
+            || room - above - height < OPEN_ROW + BACK + FADE
+            || !snoozed && height > room / 2.
+        {
+            break;
+        }
+        below = height;
+        foot_from = i;
+    }
     let mut content = col()
         .key("sidebar-content")
         .growth(GrowthSpec::default())
         .instant_entrances();
     let mut back = None;
-    // Watching and Snoozed stand together at the foot.
-    let foot_starts = sections.iter().position(|d| {
-        matches!(
-            d.section,
-            Group::Activity(Section::Watching | Section::Snoozed)
-        )
-    });
+    let foot_starts = sections.iter().position(|d| at_foot(d.section));
+    let mut under = below;
     for (i, d) in sections.into_iter().enumerate() {
         let head = above > 0. && d.section == top;
-        let foot = below > 0. && d.section == Group::Activity(Section::Snoozed);
+        let foot = i >= foot_from;
         if overflow
             && !head
             && !foot
@@ -164,7 +183,11 @@ pub(super) fn panel(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                     .inert(),
             );
         } else if foot {
-            slot = slot.sticky_bottom(0.).pt(SECTION_GAP).mt(FADE);
+            under -= d.height + SECTION_GAP;
+            slot = slot.sticky_bottom(under).pt(SECTION_GAP);
+            if i == foot_from {
+                slot = slot.mt(FADE);
+            }
         } else {
             let mut gap = if i == 0 || (i == 1 && leads) {
                 0.

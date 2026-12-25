@@ -970,7 +970,7 @@ fn the_grid_groups_by_attention_and_keeps_the_selected_tab_visible() {
 }
 
 #[test]
-fn children_stay_under_the_caller_also_with_an_error_and_a_question_takes_its_own_row() {
+fn children_stay_under_the_caller_and_a_question_brings_up_the_family() {
     let (mut ws, _rx) = drawn_terminals();
     let mut camera = super::pane_verb_tests::Camera::new();
     let child = "s-1-0";
@@ -1011,8 +1011,8 @@ fn children_stay_under_the_caller_also_with_an_error_and_a_question_takes_its_ow
     settle(&mut rt);
     assert!(has(&rt, &format!("terminal-helpers:{parent}")));
     assert!(!has(&rt, &child_row));
-    // A child that asks has a row of its own, whether its parent asks, works or rests, and
-    // goes back under it once it has its answer.
+    // A child that asks shows under its parent and brings it to Needs you, whether that one
+    // asks, works or rests. Both go back once it has its answer.
     let asks = |s: &Workspace| {
         s.terminals_by_state(Instant::now())
             .iter()
@@ -1040,7 +1040,19 @@ fn children_stay_under_the_caller_also_with_an_error_and_a_question_takes_its_ow
             c.snap(&mut rt, &format!("asking-child-{parent_state:?}"));
         }
         assert!(has(&rt, &child_row) && asks(&rt.state), "{parent_state:?}");
-        assert!(!has(&rt, &format!("terminal-helpers:{parent}")));
+        assert!(has(&rt, &format!("terminal-helpers:{parent}")));
+        let shown = rt.state.shown_rows(Instant::now());
+        let at = |session: &str| {
+            let window = window_id(session, 1);
+            shown
+                .iter()
+                .position(|r| r.host == rt.state.hosts[1].id && r.window == window)
+        };
+        assert_eq!(
+            at("s"),
+            at("other").map(|i| i + 1),
+            "right under its parent"
+        );
         assert_ne!(chip(&rt.state), quiet);
         rt.update(|s, _| report(s, 1, child, status(ProgramState::Working, None)));
         settle(&mut rt);
@@ -1076,7 +1088,7 @@ fn children_stay_under_the_caller_also_with_an_error_and_a_question_takes_its_ow
     let tab = ws.tab_target(1, "s", &window_id("s", 1)).unwrap();
     ws.set_tab_muted(&tab, true);
     assert!(!asks(&ws));
-    // A tab that it opened stays under it while it asks. Only the pinned child keeps its
+    // Its parent and a tab that it opened come along while it asks. A pinned child keeps its
     // whole family in Pinned, also then.
     let (mut ws, _, _) = by_state();
     let place = |s: &Workspace, session: &str, i: usize| {
@@ -1093,9 +1105,10 @@ fn children_stay_under_the_caller_also_with_an_error_and_a_question_takes_its_ow
     let running = Group::Activity(Section::Running);
     assert!(place(&ws, "s", 0) == running);
     report(&mut ws, 1, child, status(ProgramState::Blocked, None));
-    assert!(place(&ws, "other", 1) == running);
     let asking = Group::Activity(Section::NeedsYou);
-    assert!(place(&ws, "s", 1) == asking && place(&ws, "s", 0) == asking);
+    for (session, i) in [("s", 0), ("s", 1), ("other", 1)] {
+        assert!(place(&ws, session, i) == asking, "{session} {i}");
+    }
     ws.toggle_pin_in_rail(&tab);
     for (session, i) in [("s", 0), ("s", 1), ("other", 1)] {
         assert!(place(&ws, session, i) == Group::Pinned, "{session} {i}");
@@ -1226,7 +1239,7 @@ fn a_chevron_folds_helpers_in_every_section() {
         .rows;
     let at = rows.iter().position(|r| *r == row("other", 1)).unwrap();
     assert_eq!(rows[at + 1], row("s", 1));
-    // A child that asks has a row of its own, which names its parent.
+    // A child that asks shows under its parent while the others are folded.
     rt.update(|ws, _| report(ws, 0, "third-0-0", fact("opener", "other-0-1", 7)));
     settle(&mut rt);
     assert_eq!(
@@ -1236,14 +1249,14 @@ fn a_chevron_folds_helpers_in_every_section() {
     let child = format!("0:{}", window_id("third", 0));
     let parent = format!("0:{}", window_id("other", 0));
     assert!(has(&rt, &format!("terminal-name:{child}")));
-    assert!(has(&rt, &format!("terminal-origin:{child}")));
-    // With an error it stays under the parent in Needs you.
+    assert!(has(&rt, &format!("terminal-topic:{child}")), "its question");
+    // With an error it folds away under the parent in Needs you.
     rt.update(|ws, _| report(ws, 0, "third-0-0", status(ProgramState::Error, None)));
     settle(&mut rt);
     assert!(!has(&rt, &format!("terminal-name:{child}")));
     click_delegates(&mut rt, &parent);
     assert!(has(&rt, &format!("terminal-name:{child}")));
-    assert!(!has(&rt, &format!("terminal-origin:{child}")));
+    assert!(!has(&rt, &format!("terminal-topic:{child}")));
     let close = format!("terminal-close:{child}");
     assert!(
         !has(&rt, &close),
@@ -1268,7 +1281,6 @@ fn a_chevron_folds_helpers_in_every_section() {
     // A sibling pane can supply an opener without creating a child tab.
     rt.update(|ws, _| report(ws, 0, "other-0-1", fact("opener", "other-0-0", 7)));
     settle(&mut rt);
-    assert!(!has(&rt, &format!("terminal-origin:{parent}")));
     assert!(has(&rt, &format!("terminal-helpers:{parent}")));
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
@@ -1743,7 +1755,9 @@ fn going_to_another_host_never_shows_the_tab_it_showed_last() {
         rt.pointer_up(r[0] + r[2] / 2., r[1] + r[3] / 2.);
     };
     for end in ["times out", "is refused", "answers", "answers the second"] {
-        let (ws, rx) = delegate_shown_last();
+        let (mut ws, rx) = delegate_shown_last();
+        // Its line leaves host 0's terminal in sight above it.
+        ws.settings.running_open = false;
         let mut rt = runtime_at(ws, (1024., 600.));
         settle(&mut rt);
         scroll_list(&mut rt, -20.);
@@ -1751,7 +1765,7 @@ fn going_to_another_host_never_shows_the_tab_it_showed_last() {
             rect(&rt, "sidebar-content")[1] < rect(&rt, "sidebar-list")[1],
             "scrolled"
         );
-        assert_eq!(keys(&rt, "cover").len(), 1, "Needs you pinned");
+        assert_eq!(keys(&rt, "cover").len(), 2, "Needs you and Running pinned");
         let before = boxes(&rt);
         assert!(!has(&rt, &stale));
         assert_eq!(lit(&rt), [origin.as_str()]);
@@ -2996,6 +3010,66 @@ fn terminal_list_draw() {
     rt.update(|s, _| s.set_tab_position(TabPosition::Sidebar));
     settle(&mut rt);
     camera.snap(&mut rt, "terminal-list-sidebar");
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+/// A task whose subtasks work, are done and ask, at 1024x1000 and twice the scale. Run
+/// individually with REX_TEST_SNAP_DIR.
+#[test]
+fn subtasks_draw() {
+    let Some(mut camera) = super::pane_verb_tests::Camera::new() else {
+        return;
+    };
+    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    for (height, name) in [(1000., "subtasks"), (640., "subtasks-low")] {
+        draw_subtasks(&mut camera, &fonts, height, name);
+    }
+}
+
+fn draw_subtasks(
+    camera: &mut super::pane_verb_tests::Camera,
+    fonts: &crate::app::fonts::Fonts,
+    height: f32,
+    shot: &str,
+) {
+    let (mut ws, _rx) = drawn_terminals();
+    let size = (1024., height);
+    ws.viewport = [size.0, size.1];
+    ws.settings.sidebar_width = 271.;
+    let tab = ws.tab_target(0, "other", &window_id("other", 1)).unwrap();
+    ws.snooze_tab(&tab, crate::app::snooze::When::Hours(2));
+    report(&mut ws, 1, "other-1-0", title("Launch: main"));
+    report(&mut ws, 1, "other-1-0", status(ProgramState::Working, None));
+    for (block, name, state) in [
+        ("s-1-0", "Launch: meetings", ProgramState::Working),
+        ("s-0-0", "Launch: jobs", ProgramState::Working),
+        ("third-0-0", "Launch: search", ProgramState::Done),
+        ("other-0-1", "Launch: uploads", ProgramState::Done),
+    ] {
+        report(&mut ws, 1, block, title(name));
+        report(&mut ws, 1, block, fact("opener", "other-1-0", 7));
+        report(&mut ws, 1, block, status(state, None));
+    }
+    let mut rt = Runtime::with_text(
+        ws,
+        crate::app::view,
+        size,
+        Env::new(true, 2.),
+        rune::text::TextSystem::new(fonts.files, fonts.families.clone()),
+    );
+    settle(&mut rt);
+    camera.snap(&mut rt, &format!("{shot}-work"));
+    rt.update(|s, _| {
+        report(s, 1, "s-1-0", status(ProgramState::Blocked, None));
+        let records = s.hosts[1].model.activity.get_mut("s-1-0").unwrap();
+        records.get_mut("").unwrap().msg = Some("Which calendar should I connect first?".into());
+    });
+    settle(&mut rt);
+    camera.snap(&mut rt, &format!("{shot}-ask"));
+    click_delegates(&mut rt, &format!("1:{}", window_id("other", 1)));
+    settle(&mut rt);
+    camera.snap(&mut rt, &format!("{shot}-open"));
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
