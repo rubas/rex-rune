@@ -32,17 +32,18 @@ pub enum ToolbarBehavior {
     Always,
 }
 
-/// Local app artwork. Missing and unknown choices use Shell.
+/// Local app artwork. Missing and unknown choices use Rex, the icon of the official app.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppIcon {
     Bright,
     Twilight,
     Vibe,
+    Shell,
     Spookie,
     #[default]
     #[serde(other)]
-    Shell,
+    Rex,
 }
 
 impl AppIcon {
@@ -938,12 +939,12 @@ mod tests {
         for value in [
             json!({}),
             json!({"interface": {}}),
-            json!({"interface": {"app_icon": "shell"}}),
+            json!({"interface": {"app_icon": "rex"}}),
             json!({"interface": {"app_icon": "future_icon"}}),
             json!({"interface": {"app_icon": "Bright"}}),
         ] {
             let settings: Settings = serde_json::from_value(value).unwrap();
-            assert_eq!(settings.interface.app_icon, AppIcon::Shell);
+            assert_eq!(settings.interface.app_icon, AppIcon::Rex);
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workspace.json");
@@ -951,8 +952,9 @@ mod tests {
             (AppIcon::Bright, Some("bright")),
             (AppIcon::Twilight, Some("twilight")),
             (AppIcon::Vibe, Some("vibe")),
+            (AppIcon::Shell, Some("shell")),
             (AppIcon::Spookie, Some("spookie")),
-            (AppIcon::Shell, None),
+            (AppIcon::Rex, None),
         ] {
             let mut settings = Settings::default();
             settings.interface.app_icon = choice;
@@ -966,7 +968,7 @@ mod tests {
             );
         }
         // Merged saves preserve another window's app_icon when untouched, and clear the key
-        // when returning to Shell.
+        // when returning to Rex.
         let mut a = Settings::load(&path).unwrap();
         let mut b = Settings::load(&path).unwrap();
         a.interface.app_icon = AppIcon::Twilight;
@@ -976,7 +978,7 @@ mod tests {
         let merged = Settings::load(&path).unwrap();
         assert_eq!(merged.interface.app_icon, AppIcon::Twilight);
         assert!(merged.interface.tab_numbers);
-        a.interface.app_icon = AppIcon::Shell;
+        a.interface.app_icon = AppIcon::Rex;
         a.save_merged(&path).unwrap();
         let disk: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

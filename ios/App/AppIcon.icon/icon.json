@@ -1,0 +1,242 @@
+{
+  "fill-specializations": [
+    {
+      "value": "system-light"
+    },
+    {
+      "appearance": "dark",
+      "value": "system-dark"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Face",
+      "blend-mode-specializations": [
+        {
+          "appearance": "tinted",
+          "value": "hard-light"
+        }
+      ],
+      "blur-material": 0.5,
+      "layers": [
+        {
+          "name": "Eye",
+          "image-name": "Eye.svg",
+          "glass": false,
+          "fill": {
+            "linear-gradient": [
+              "display-p3:0.13200,0.00300,0.39800,1.00000",
+              "display-p3:0.10600,0.00400,0.32000,0.70000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0,
+                "y": 0
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 1
+              }
+            }
+          },
+          "position": {
+            "scale": 2.1,
+            "translation-in-points": [
+              -93,
+              52
+            ]
+          }
+        },
+        {
+          "name": "Mouth",
+          "image-name": "Mouth.svg",
+          "glass": false,
+          "fill": {
+            "linear-gradient": [
+              "display-p3:0.22800,0.09800,0.37600,1.00000",
+              "display-p3:0.45700,0.21500,0.56300,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.5,
+                "y": 0
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 1
+              }
+            }
+          },
+          "position-specializations": [
+            {
+              "value": {
+                "scale": 2.1,
+                "translation-in-points": [
+                  63,
+                  215.7
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "scale": 2.1,
+                "translation-in-points": [
+                  60,
+                  215.7
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "scale": 2.1,
+                "translation-in-points": [
+                  61,
+                  215.7
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "opacity-specializations": [
+        {
+          "value": 0.9
+        },
+        {
+          "appearance": "dark",
+          "value": 1
+        },
+        {
+          "appearance": "tinted",
+          "value": 1
+        }
+      ],
+      "refractivity": {
+        "enabled": true,
+        "strength": -0.2571,
+        "depth": 0.4745
+      },
+      "shadow": {
+        "kind": "none",
+        "opacity": 1
+      },
+      "specular": "inside",
+      "translucency": {
+        "enabled": true,
+        "value": 0.4
+      }
+    },
+    {
+      "name": "Rexie",
+      "blur-material": 0.2,
+      "layers": [
+        {
+          "name": "Rexie",
+          "image-name": "Rexie.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:1.00000,1.00000,1.00000,1.00000",
+                  "srgb:1.00000,1.00000,1.00000,0.30000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.901,
+                    "y": 0
+                  },
+                  "stop": {
+                    "x": 0.117,
+                    "y": 0.964
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": "none"
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "linear-gradient": [
+                  "gray:1.00000,0.20000",
+                  "gray:0.95000,0.90000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.098,
+                    "y": 1.02
+                  },
+                  "stop": {
+                    "x": 0.919,
+                    "y": 0
+                  }
+                }
+              }
+            }
+          ],
+          "position": {
+            "scale": 2.1,
+            "translation-in-points": [
+              9.5,
+              0
+            ]
+          }
+        }
+      ],
+      "refractivity": {
+        "enabled": true,
+        "strength": 0.4225,
+        "depth": 0.0562
+      },
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 1
+      },
+      "specular": "outside",
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Gradient",
+      "layers": [
+        {
+          "name": "Gradient",
+          "image-name": "Gradient.png",
+          "glass": false
+        }
+      ],
+      "opacity-specializations": [
+        {
+          "value": 1
+        },
+        {
+          "appearance": "dark",
+          "value": 0
+        },
+        {
+          "appearance": "tinted",
+          "value": 0
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
