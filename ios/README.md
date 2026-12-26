@@ -153,5 +153,8 @@ xcodebuild -scheme RexRune -destination "platform=iOS Simulator,id=$UDID" test
 
 Open a task, enter a draft and switch between the two Duo displays. Check that
 the sidebar selection, draft and terminal contents survive. Repeat with the
-keyboard hidden. The app icon uses the desktop code symbol. Refresh it with
-`rsvg-convert AppIcon.svg > App/Assets.xcassets/AppIcon.appiconset/AppIcon.png`.
+keyboard hidden.
+
+Rex Rune uses the icon of the official Rex app. `App/AppIcon.icon` holds its
+layers and opens in Icon Composer. See
+[where they come from](../resources/icons/README.md).

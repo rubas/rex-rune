@@ -30,6 +30,7 @@
 
 ### Changed
 
+- Rex Rune now uses the official Rex app icon on desktop, iPhone and iPad, without the BETA badge. If you never picked an icon on desktop, you now see Rex instead of Shell. Choose Shell under App icon in Settings → Interface to switch back.
 - Open project no longer lists running agents. Use the sidebar or Find a terminal to open them.
 - In By state, helpers always stay under their tab, so a waiting helper brings its tab to Needs you and shows right underneath. Running now sits at the bottom above Watching and Snoozed, with Tools right after Ready. When the list is too long for the window, those bottom sections stay in sight if they fit.
 - Rows in By state and Focus keep their height. Each has room for its title and two lines of text, so the list no longer moves when an agent's text changes. In Focus, a long title now ends in an ellipsis, and the age and machine are at the end of the title line. Hover over a row to read its whole title and the machine's name.

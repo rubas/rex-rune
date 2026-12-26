@@ -14,7 +14,8 @@ use rune::{
 };
 
 #[rustfmt::skip]
-pub(super) static ICONS: [(AppIcon, Icon); 5] = [
+pub(super) static ICONS: [(AppIcon, Icon); 6] = [
+    (AppIcon::Rex, Icon::svg("Rex", include_str!("../../resources/icons/rex.svg"))),
     (AppIcon::Bright, Icon::svg("Bright", include_str!("../../resources/icons/rex-bright.svg"))),
     (AppIcon::Twilight, Icon::svg("Twilight", include_str!("../../resources/icons/rex-twilight.svg"))),
     (AppIcon::Vibe, Icon::svg("Vibe", include_str!("../../resources/icons/rex-vibe.svg"))),

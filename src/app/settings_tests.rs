@@ -1277,19 +1277,22 @@ fn working_in_tabs_sits_under_activity_and_needs_it() {
 }
 
 #[test]
-fn app_icon_picker_offers_five_icons_and_defaults_to_shell() {
+fn app_icon_picker_offers_six_icons_and_defaults_to_rex() {
     use rex_rune::settings::interface::AppIcon;
     let mut rt = settings_at(SettingsSection::Interface, 1., (1024., 700.));
     rt.update(|_, tx| tx.scroll_center("app-icons"));
     settle(&mut rt);
-    assert_eq!(rt.state.settings.interface.app_icon, AppIcon::Shell);
+    assert_eq!(rt.state.settings.interface.app_icon, AppIcon::Rex);
     let tiles: Vec<_> = rt
         .elements()
         .into_iter()
         .filter(|e| !e.exiting)
         .filter_map(|e| e.key?.strip_prefix("app-icon-").map(str::to_owned))
         .collect();
-    assert_eq!(tiles, ["Bright", "Twilight", "Vibe", "Shell", "Spookie"]);
+    assert_eq!(
+        tiles,
+        ["Rex", "Bright", "Twilight", "Vibe", "Shell", "Spookie"]
+    );
     let saved = |rt: &Runtime<Workspace>| -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap()
     };
@@ -1299,13 +1302,15 @@ fn app_icon_picker_offers_five_icons_and_defaults_to_shell() {
         relaunch(&rt.state).settings.interface.app_icon,
         AppIcon::Vibe
     );
-    press(&mut rt, Key::Right);
-    assert!(focused(&rt).unwrap().contains("app-icon-Shell"));
+    for _ in 0..3 {
+        press(&mut rt, Key::Left);
+    }
+    assert!(focused(&rt).unwrap().contains("app-icon-Rex"));
     press(&mut rt, Key::Enter);
     assert!(saved(&rt)["interface"].get("app_icon").is_none());
     assert_eq!(
         relaunch(&rt.state).settings.interface.app_icon,
-        AppIcon::Shell
+        AppIcon::Rex
     );
 
     // Search Settings highlights the App icon card behind its tiles, and keeps tile focus
@@ -1339,15 +1344,15 @@ fn app_icon_picker_wraps_and_keeps_keyboard_navigation_at_minimum_size() {
     let mut rt = settings_at(SettingsSection::Interface, 1., (640., 480.));
     rt.update(|_, tx| tx.scroll_center("app-icons"));
     settle(&mut rt);
-    let first = rect(&rt, "app-icon-Bright");
-    let second = rect(&rt, "app-icon-Shell");
+    let first = rect(&rt, "app-icon-Rex");
+    let second = rect(&rt, "app-icon-Vibe");
     assert!(
         close(first[0], second[0]) && first[1] + first[3] <= second[1],
         "{first:?} {second:?}"
     );
-    click(&mut rt, "app-icon-Vibe");
+    click(&mut rt, "app-icon-Twilight");
     press(&mut rt, Key::Right);
-    assert!(focused(&rt).unwrap().contains("app-icon-Shell"));
+    assert!(focused(&rt).unwrap().contains("app-icon-Vibe"));
 }
 
 #[test]
@@ -1361,7 +1366,7 @@ fn app_icon_stays_on_default_if_saving_fails() {
     click(&mut rt, "app-icon-Bright");
     assert_eq!(
         rt.state.settings.interface.app_icon,
-        rex_rune::settings::interface::AppIcon::Shell
+        rex_rune::settings::interface::AppIcon::Rex
     );
 }
 
