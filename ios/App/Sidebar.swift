@@ -75,7 +75,7 @@ struct Sidebar: View {
             let folded = workspace.folded.contains(group)
             // What he just answered stays in its place, but no longer counts.
             let count = group != .waiting ? families.count
-                : families.count { ([$0.root] + $0.children).contains(where: workspace.waits) }
+                : families.count { workspace.waits($0.root) || $0.children.contains(where: workspace.waits) }
             header(group, folded: folded, count: count)
             if !folded {
                 ForEach(families) { family in
@@ -197,7 +197,7 @@ private struct TaskRow: View {
     var body: some View {
         let question = workspace.question(of: item)
         let selected = workspace.selection == item.id
-        let answered = workspace.held == item.id && !workspace.waits(item) && item.state != .ready
+        let answered = workspace.stays(item) && !workspace.waits(item)
         HStack(spacing: 10) {
             if nested {
                 Color.clear.frame(width: 26, height: 1)

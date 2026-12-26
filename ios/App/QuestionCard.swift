@@ -88,10 +88,10 @@ struct QuestionSteps: View {
     let item: Terminal
 
     var body: some View {
-        if let previous = workspace.question(-1, from: item), let next = workspace.question(1, from: item) {
+        if let near = workspace.questions(around: item) {
             HStack(spacing: 0) {
-                step("Previous question", "chevron.left", to: previous)
-                step("Next question", "chevron.right", to: next)
+                step("Previous question", "chevron.left", to: near.previous)
+                step("Next question", "chevron.right", to: near.next)
             }
             .background(Color.raised, in: .rect(cornerRadius: 14))
         }

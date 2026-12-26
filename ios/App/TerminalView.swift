@@ -242,7 +242,8 @@ struct Composer: View {
                         .frame(minHeight: 44)
                         .background(Color.raised, in: .rect(cornerRadius: 14))
                         .id(item.id)
-                    if !replying { QuestionSteps(workspace: workspace, item: item) }
+                    // A photo brings a second button on the right, which would move them.
+                    if !replying, attached.wrappedValue.isEmpty { QuestionSteps(workspace: workspace, item: item) }
                 }
                 if speaks {
                     VoiceNote(workspace: workspace, ready: ready, recording: $recording) { voice in
@@ -263,10 +264,8 @@ struct Composer: View {
             .padding(.leading, item.agent && !recording ? 4 : 8)
             .padding(.trailing, 8)
             .padding(.vertical, 6)
-            // The keyboard would cover the terminal that takes his answer.
-            .onChange(of: workspace.question(of: item)) { _, question in
-                if question == nil, workspace.held == item.id { replying = false }
-            }
+            // He sees who takes his answer, or what the agent asks now, before he sends more.
+            .onChange(of: workspace.question(of: item)) { replying = false }
         }
     }
 }

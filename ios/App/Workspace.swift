@@ -245,7 +245,11 @@ final class Workspace {
                          since: entry.since.flatMap { try? Date($0, strategy: .iso8601) },
                          agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true)
             }
-            terminals = terminals.filter { $0.server != server.id } + list
+            // Each server keeps its place, or the list would change its order with every update.
+            let later = servers.drop { $0.id != server.id }.dropFirst().map(\.id)
+            terminals.removeAll { $0.server == server.id }
+            terminals.insert(contentsOf: list, at: terminals.firstIndex { $0.server.map(later.contains) == true }
+                             ?? terminals.endIndex)
             if openStartedTask() { return }
             guard let previous, previous.server == server.id else { return }
             if selected == nil {
@@ -400,18 +404,19 @@ final class Workspace {
     }
 
     /// Everything that waits for an answer, in the order of the list.
-    var asking: [Terminal] { asking(around: nil) }
-
-    private func asking(around id: Terminal.ID?) -> [Terminal] {
-        families(in: .waiting).flatMap { [$0.root] + $0.children }
-            .filter { $0.id == id || (waits($0) && question(of: $0) != nil) }
+    var asking: [Terminal] {
+        families(in: .waiting).flatMap { [$0.root] + $0.children }.filter { waits($0) && $0.question != nil }
     }
 
-    /// The question some steps before or after a task. The last one leads back to the first.
-    func question(_ steps: Int, from item: Terminal) -> Terminal? {
-        let list = asking(around: item.id)
-        guard list.count > 1, let index = list.firstIndex(where: { $0.id == item.id }) else { return nil }
-        return list[(index + steps + list.count) % list.count]
+    /// The questions before and after a task, round from the last to the first.
+    func questions(around item: Terminal) -> (previous: Terminal, next: Terminal)? {
+        let list = families(in: .waiting).flatMap { [$0.root] + $0.children }
+        let start = list.firstIndex { $0.id == item.id } ?? list.endIndex
+        let others = (list[start...] + list[..<start]).filter {
+            $0.id != item.id && waits($0) && $0.question != nil
+        }
+        guard let next = others.first, let previous = others.last else { return nil }
+        return (previous, next)
     }
 
     /// Whether a reply could go out now. An answer to a question needs no open terminal.
@@ -522,7 +527,7 @@ final class Workspace {
         item.state == .waiting && snoozes[item.id] == nil && (item.question == nil || question(of: item) != nil)
     }
 
-    func stays(_ item: Terminal) -> Bool { waits(item) || item.id == held }
+    func stays(_ item: Terminal) -> Bool { waits(item) || (item.id == held && snoozes[item.id] == nil) }
 
     private func group(for family: Family) -> Group {
         let all = [family.root] + family.children
