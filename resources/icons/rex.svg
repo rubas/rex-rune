@@ -1,5 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 1024 1024">
   <title>Rex</title>
+  <!-- No clip paths: Qt SVG, which draws KDE's launcher icons, ignores them. -->
   <defs>
     <radialGradient id="tile" gradientUnits="userSpaceOnUse" cx="1058" cy="-119.7" r="1566.1">
       <stop offset="0" stop-color="#fcff10"/>
@@ -16,7 +17,8 @@
       <stop offset="0.9" stop-color="#6ebeff"/>
       <stop offset="1" stop-color="#00eaff"/>
     </radialGradient>
-    <linearGradient id="body" gradientUnits="userSpaceOnUse" x1="899" y1="32" x2="161" y2="957">
+    <radialGradient id="tile-head" xlink:href="#tile" gradientUnits="userSpaceOnUse" cx="1058" cy="-119.7" r="1566.1" gradientTransform="scale(.4761905) translate(-51 -32)"/>
+    <linearGradient id="body" gradientUnits="userSpaceOnUse" x1="403.8" y1="0" x2="52.4" y2="440.5">
       <stop offset=".1" stop-color="#fff"/>
       <stop offset=".25" stop-color="#fff" stop-opacity=".9"/>
       <stop offset=".65" stop-color="#fff" stop-opacity=".47"/>
@@ -37,21 +39,17 @@
       <stop offset="1" stop-color="#fff" stop-opacity=".45"/>
     </linearGradient>
     <filter id="soft" color-interpolation-filters="sRGB" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="9"/></filter>
+    <path id="shape" d="M 512,0 C 728.32,0 836.48,0 911.36,50.94 C 935.68,67.46 956.54,88.32 973.06,112.64 C 1024,187.52 1024,295.68 1024,512 C 1024,728.32 1024,836.48 973.06,911.36 C 956.54,935.68 935.68,956.54 911.36,973.06 C 836.48,1024 728.32,1024 512,1024 C 295.68,1024 187.52,1024 112.64,973.06 C 88.32,956.54 67.46,935.68 50.94,911.36 C 0,836.48 0,728.32 0,512 C 0,295.68 0,187.52 50.94,112.64 C 67.46,88.32 88.32,67.46 112.64,50.94 C 187.52,0 295.68,0 512,0 Z"/>
     <path id="rexie" d="M165.101 20.2002C177.761 14.2037 199.028 31.8974 209.052 46.3272C212.343 45.6689 215.67 45.0764 219.027 44.5469C320.017 28.6171 411.702 77.9447 423.811 154.721C434.486 222.423 379.712 288.85 297.368 314.531L297.372 314.563C275.207 320.528 237.141 326.793 201.935 328.174C198.618 328.304 197.923 332.549 201.113 333.465C223.959 340.024 261.108 347.29 294.569 345.421C294.584 345.52 294.599 345.62 294.615 345.72C284.024 387.427 246.975 421.603 204.141 428.36C151.731 436.627 102.096 406.429 83.6742 358.599C62.9143 351.82 48.1818 342.991 47.2582 331.216C45.4843 308.6 73.807 312.042 70.3871 290.349C66.6684 266.772 26.1737 276.574 24.0307 249.365C22.1324 225.195 58.6755 229.318 56.9906 202.226C55.6276 180.35 16.8464 172.786 23.5863 149.633C30.6064 125.526 68.0205 142.323 80.7924 124.231C93.4271 106.325 65.7286 83.5368 80.9487 67.5352C97.8405 49.7837 123.326 80.9928 142.656 70.3506C162.098 59.6442 146.041 29.2355 165.101 20.2002Z"/>
-    <clipPath id="head"><use href="#rexie" transform="translate(51 32) scale(2.1)"/></clipPath>
-    <clipPath id="shape"><path transform="scale(12.8)" d="M 40,0 C 56.9,0 65.35,0 71.2,3.98 C 73.1,5.27 74.73,6.9 76.02,8.8 C 80,14.65 80,23.1 80,40 C 80,56.9 80,65.35 76.02,71.2 C 74.73,73.1 73.1,74.73 71.2,76.02 C 65.35,80 56.9,80 40,80 C 23.1,80 14.65,80 8.8,76.02 C 6.9,74.73 5.27,73.1 3.98,71.2 C 0,65.35 0,56.9 0,40 C 0,23.1 0,14.65 3.98,8.8 C 5.27,6.9 6.9,5.27 8.8,3.98 C 14.65,0 23.1,0 40,0 Z"/></clipPath>
   </defs>
-  <g clip-path="url(#shape)">
-    <path d="M0,0H1024V1024H0Z" fill="url(#tile)"/>
-    <use href="#rexie" transform="translate(51 46) scale(2.1)" fill="#5a1a78" opacity=".22" filter="url(#soft)"/>
-    <use href="#rexie" transform="translate(51 32) scale(2.1)" fill="none" stroke="#8a1b70" stroke-opacity=".3" stroke-width="3"/>
-    <g clip-path="url(#head)">
-      <path d="M0,0H1024V1024H0Z" fill="url(#tile)"/>
-      <path d="M0,0H1024V1024H0Z" fill="url(#body)"/>
-      <use href="#rexie" transform="translate(51 32) scale(2.1)" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="3"/>
-    </g>
-    <path transform="translate(470 692) scale(2.1)" d="M99.3167 0.0205078L99.3236 0.0605469C95.4207 9.98036 94.8769 20.5272 96.5638 31.209C96.4174 31.7853 96.2651 32.3602 96.1087 32.9336C62.6151 34.7188 25.5838 27.4607 2.78644 20.916C0.694482 20.3154 -0.221895 18.5367 0.0452306 16.8574C0.309086 15.2001 1.7047 13.748 3.84504 13.6641C39.1544 12.2788 77.3428 5.96805 99.3802 0C99.359 0.00660953 99.3379 0.0139037 99.3167 0.0205078Z" fill="url(#mouth)" opacity=".9"/>
-    <path transform="translate(357 484) scale(2.1)" d="M21.2442 0.495227C35.848 -2.73647 51.3128 10.188 55.7818 29.3549C60.2485 48.5226 52.0268 66.6824 37.4229 69.9146C22.8191 73.1441 7.36007 60.2212 2.89235 41.0538C-1.57236 21.8878 6.64169 3.72764 21.2442 0.495227Z" fill="url(#eye)" opacity=".9"/>
-    <path transform="scale(12.8)" d="M 40,0 C 56.9,0 65.35,0 71.2,3.98 C 73.1,5.27 74.73,6.9 76.02,8.8 C 80,14.65 80,23.1 80,40 C 80,56.9 80,65.35 76.02,71.2 C 74.73,73.1 73.1,74.73 71.2,76.02 C 65.35,80 56.9,80 40,80 C 23.1,80 14.65,80 8.8,76.02 C 6.9,74.73 5.27,73.1 3.98,71.2 C 0,65.35 0,56.9 0,40 C 0,23.1 0,14.65 3.98,8.8 C 5.27,6.9 6.9,5.27 8.8,3.98 C 14.65,0 23.1,0 40,0 Z" fill="none" stroke="url(#edge)" stroke-width="1"/>
+  <use xlink:href="#shape" fill="url(#tile)"/>
+  <use xlink:href="#rexie" transform="translate(51 46) scale(2.1)" fill="#5a1a78" opacity=".22" filter="url(#soft)"/>
+  <g transform="translate(51 32) scale(2.1)">
+    <use xlink:href="#rexie" fill="none" stroke="#8a1b70" stroke-opacity=".3" stroke-width="3"/>
+    <use xlink:href="#rexie" fill="url(#tile-head)"/>
+    <use xlink:href="#rexie" fill="url(#body)" stroke="#fff" stroke-opacity=".4" stroke-width="1"/>
   </g>
+  <path transform="translate(470 692) scale(2.1)" d="M99.3167 0.0205078L99.3236 0.0605469C95.4207 9.98036 94.8769 20.5272 96.5638 31.209C96.4174 31.7853 96.2651 32.3602 96.1087 32.9336C62.6151 34.7188 25.5838 27.4607 2.78644 20.916C0.694482 20.3154 -0.221895 18.5367 0.0452306 16.8574C0.309086 15.2001 1.7047 13.748 3.84504 13.6641C39.1544 12.2788 77.3428 5.96805 99.3802 0C99.359 0.00660953 99.3379 0.0139037 99.3167 0.0205078Z" fill="url(#mouth)" opacity=".9"/>
+  <path transform="translate(357 484) scale(2.1)" d="M21.2442 0.495227C35.848 -2.73647 51.3128 10.188 55.7818 29.3549C60.2485 48.5226 52.0268 66.6824 37.4229 69.9146C22.8191 73.1441 7.36007 60.2212 2.89235 41.0538C-1.57236 21.8878 6.64169 3.72764 21.2442 0.495227Z" fill="url(#eye)" opacity=".9"/>
+  <use xlink:href="#shape" transform="translate(3.5 3.5) scale(.9932)" fill="none" stroke="url(#edge)" stroke-width="7"/>
 </svg>

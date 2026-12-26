@@ -42,7 +42,7 @@ Source ICNS SHA-256: `a0407a1799bb96c9bb74b731f284f24215fcd4a9eb57cda872a4d064cc
 
 | SVG | SHA-256 |
 | --- | --- |
-| `rex.svg` | `898bd017f5181c0e57d424f01085e13ee2fc7e0f87e6afd4e3436a8728bf8da8` |
+| `rex.svg` | `8d68dfc27ef142641aabccaa9635955b0f60594daf2c3cb9802692974c01e11b` |
 | `rex-bright.svg` | `75c4168959d5eba1c1bd336b30c34a5c9423c33ebb0d987c85b56d0bf2aef5b8` |
 | `rex-shell.svg` | `c2e4288802dbac0b3ae773f929fbaf1a568d86af59784f450a4d624ed737dd7c` |
 | `rex-spookie.svg` | `d12f1d0b461f8dad303da53328dbe2af065651599cf9a37762aa24985cadf6c8` |
