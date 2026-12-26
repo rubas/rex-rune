@@ -712,6 +712,13 @@ pub struct Model {
     pub opening: bool,
     /// When the pane worker started opening its first stream, for [`OPENING_GRACE`].
     pub opening_since: Option<Instant>,
+    /// Made by Rex's own terminal. A plugin's block that draws one never gets the clipboard or
+    /// local echo.
+    pub terminal_creator: bool,
+    /// The block is starting or down: nothing is sent, and an open stream is kept until it is back.
+    pub unavailable: bool,
+    /// Told when `unavailable` clears, so a pane without a stream connects at once.
+    pub available_again: Arc<tokio::sync::Notify>,
     /// The server closed this terminal's stream permanently (WebSocket close code 4000).
     pub closed_on_server: bool,
     /// A data ticket fetched for this pane before it started, and when it expires.
@@ -1093,8 +1100,8 @@ impl HostModel {
         })
     }
 
-    /// Whether Rex applies this client's theme to `block` at once: this client owns it, or
-    /// nobody does.
+    /// Whether Rex applies this client's theme to `block` at once: it takes calls, and this
+    /// client owns it or nobody does.
     fn themable(&self, session: &str, block: &str) -> bool {
         self.views.get(session).is_some_and(|view| {
             view.windows
@@ -1102,7 +1109,9 @@ impl HostModel {
                 .flat_map(|w| &w.layers)
                 .flat_map(|l| &l.blocks)
                 .find(|b| b.block_id.as_deref() == Some(block))
-                .is_some_and(|b| b.owner.as_deref().is_none_or(|o| o == self.client_id))
+                .is_some_and(|b| {
+                    blocks::takes_calls(b) && b.owner.as_deref().is_none_or(|o| o == self.client_id)
+                })
         })
     }
 
@@ -1806,6 +1815,8 @@ struct ControlState {
     fetch_stale: HashSet<String>,
     /// Last attempted declaration per block, including inconclusive replies.
     themed: HashMap<String, SetTheme>,
+    /// Blocks that are back. Their size is sent again, since the program behind them may be new.
+    recovered: HashSet<String>,
     theme_set_supported: Option<bool>,
     // This pool is scoped to the terminal data ref and subprotocol; other sources
     // are filtered out before insertion. It lives only as long as this control socket.
@@ -1902,6 +1913,7 @@ impl ControlState {
         self.status_failed.remove(block);
         self.report_seqs.remove(block);
         self.themed.remove(block);
+        self.recovered.remove(block);
         self.tickets.retain(|(_, b), _| b != block);
         self.ports_seq.remove(block);
         self.ports_reads.cancel_block(block);
@@ -2570,6 +2582,7 @@ fn replace_view(
             for block in blocks::recovered(old, &view) {
                 state.forget_names(block);
                 state.themed.remove(block);
+                state.recovered.insert(block.into());
             }
             for block in gone {
                 // A window transferred to another session takes its blocks along: they
@@ -2618,8 +2631,13 @@ fn apply_view_to_model(m: &mut HostModel, id: &str, view: session::ViewResponse)
         .flat_map(|l| &l.blocks)
     {
         if let Some(connection) = block.block_id.as_ref().and_then(|id| m.terminals.get(id)) {
-            connection.model.lock().expect("terminal model").owner =
-                block.owner.as_deref() == Some(&m.client_id);
+            let mut pane = connection.model.lock().expect("terminal model");
+            pane.owner = block.owner.as_deref() == Some(&m.client_id);
+            let unavailable = !blocks::takes_calls(block);
+            if pane.unavailable && !unavailable {
+                pane.available_again.notify_one();
+            }
+            pane.unavailable = unavailable;
         }
     }
     m.views.insert(id.into(), view);
@@ -2810,7 +2828,7 @@ fn reconcile(
                         .iter()
                         .flat_map(|w| &w.layers)
                         .flat_map(|l| &l.blocks)
-                        .any(|b| b.block_id.as_ref() == Some(id) && blocks::draws_terminal(b))
+                        .any(|b| b.block_id.as_ref() == Some(id) && blocks::keeps_terminal(b))
                 })
         })
         .map(|(id, _)| id.clone())
@@ -2836,7 +2854,7 @@ fn reconcile(
                 let Some(id) = &block.block_id else {
                     continue;
                 };
-                if !blocks::draws_terminal(block) {
+                if !blocks::keeps_terminal(block) {
                     continue;
                 }
                 if !crate::layout::block_visible(window, layer, id)
@@ -2879,12 +2897,17 @@ fn reconcile(
             }
             None => {}
         }
+        // Nothing to connect to until the block is back. The pane says why meanwhile.
+        if !blocks::takes_calls(block) {
+            continue;
+        }
         let seeded = model.early_sizes.get(&id).copied();
         let state = Arc::new(Mutex::new(Model {
             rtt: model.rtt.clone(),
             status: "Restoring terminal…".into(),
             session: session_id.to_owned(),
             block: id.clone(),
+            terminal_creator: blocks::is_terminal(block),
             owner: block.owner.as_deref() == Some(&model.client_id),
             control_connected: model.connected,
             control_epoch: model.connection_epoch,
@@ -3952,7 +3975,8 @@ async fn run_host(
                 }
             }
             reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
-            replay_sizes(&mut control, shared, &mut workers).await?;
+            replay_sizes(&mut control, shared, &mut workers, None).await?;
+            state.recovered.clear();
             reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
             declare_themes(&mut control, shared, &mut state, &workers, theme.as_ref(), &mut deferred_events).await?;
             query_activity(&mut control, shared, &mut state, &mut deferred_events).await?;
@@ -3987,6 +4011,10 @@ async fn run_host(
                     auto_close.start(&mut control, shared).await?;
                 }
                 if metadata_due && !exclusive && inputs.in_flight() == 0 {
+                    if !state.recovered.is_empty() {
+                        let recovered = std::mem::take(&mut state.recovered);
+                        replay_sizes(&mut control, shared, &mut workers, Some(&recovered)).await?;
+                    }
                     declare_themes(&mut control, shared, &mut state, &workers, theme.as_ref(), &mut deferred_events).await?;
                     query_activity(&mut control, shared, &mut state, &mut deferred_events).await?;
                     metadata_due = false;
@@ -5698,6 +5726,7 @@ fn has_opening_panes(
     window.layers.iter().any(|layer| {
         layer.blocks.iter().any(|b| {
             blocks::draws_terminal(b)
+                && blocks::takes_calls(b)
                 && b.block_id.as_deref().is_some_and(|id| {
                     crate::layout::block_visible(window, layer, id) && !workers.contains_key(id)
                 })
@@ -5788,7 +5817,8 @@ async fn bring_up(
                 if layer.kind != "tiled" {
                     sole_tiled_unzoomed = false;
                 }
-                if blocks::draws_terminal(b) && !workers.contains_key(id) {
+                if blocks::draws_terminal(b) && blocks::takes_calls(b) && !workers.contains_key(id)
+                {
                     let ours = b.owner.as_deref().is_none_or(|o| o == m.client_id);
                     blocks.push(id.clone());
                     already_ours.push(ours);
@@ -6440,7 +6470,7 @@ async fn handle_command(
                             .iter()
                             .flat_map(|w| &w.layers)
                             .flat_map(|l| &l.blocks)
-                            .any(blocks::draws_terminal)
+                            .any(|b| blocks::draws_terminal(b) && blocks::takes_calls(b))
                     })
                 };
                 if terminal {
@@ -6754,6 +6784,11 @@ async fn handle_command(
                 }
                 return Ok(CommandEffect::Full);
             }
+            // The pane asks again once the block is back.
+            if shared.model.lock().expect("host model").holds_calls(&block) {
+                let _ = reply.send(Err("Block is unavailable".into()));
+                return Ok(CommandEffect::None);
+            }
             shared.update(|m| m.protocol.data_connect_requests += 1);
             let result = request(control, "data.connect", json!({"session_id":session,"block_id":block,"data_ref_id":"terminal","subprotocol":wire::PROTOCOL})).await;
             let _ = reply.send(result.as_ref().map_err(|e| format!("{e:#}")).and_then(|v| {
@@ -6782,6 +6817,24 @@ async fn handle_command(
                 }
                 command => (command, None),
             };
+            // Reconnect would drop a stream that may still be good. The last size is kept for
+            // when the block is back.
+            if shared.model.lock().expect("host model").holds_calls(&block) {
+                match command {
+                    Command::Resize(cols, rows, w, h) => {
+                        worker.size = Some((cols, rows, w, h));
+                        return Ok(CommandEffect::None);
+                    }
+                    Command::Selection(_)
+                    | Command::CopyMode(_)
+                    | Command::Scroll(_)
+                    | Command::Search(_)
+                    | Command::SearchStep(_)
+                    | Command::PromptStep(_)
+                    | Command::CursorStyle(_) => {}
+                    _ => return Ok(CommandEffect::None),
+                }
+            }
             match command {
                 Command::Selection(input) => {
                     let _ = worker.commands.send(DataCommand::Selection(input));
@@ -6866,7 +6919,9 @@ async fn handle_command(
                                     return false;
                                 }
                                 let pane = connection.model.lock().expect("terminal model");
-                                pane.connected
+                                pane.terminal_creator
+                                    && pane.connected
+                                    && !pane.unavailable
                                     && pane.control_connected
                                     && pane.control_epoch == auth.control_epoch
                                     && pane.stream_epoch == auth.stream_epoch
@@ -7060,23 +7115,26 @@ fn new_block_theme<'a>(shared: &Shared, theme: Option<&'a SetTheme>) -> Option<&
 /// Send each pane's last size again after reconnecting, only where this client still owns the
 /// block, as a pane only resizes while it is the owner. A block that closed or changed owner
 /// while disconnected is refused by the server: its size is forgotten and the rest go on. Only
-/// a transport failure ends the connection.
+/// a transport failure ends the connection. A block that is down keeps its size for when it is
+/// back, and `only` names the blocks that just came back.
 async fn replay_sizes(
     control: &mut Client,
     shared: &Shared,
     workers: &mut HashMap<String, PaneWorker>,
+    only: Option<&HashSet<String>>,
 ) -> Result<()> {
     for (block, worker) in workers.iter_mut() {
+        if only.is_some_and(|only| !only.contains(block)) {
+            continue;
+        }
         let Some((cols, rows, w, h)) = worker.size else {
             continue;
         };
-        if !shared
-            .model
-            .lock()
-            .expect("host model")
-            .owns(&worker.session, block)
         {
-            continue;
+            let m = shared.model.lock().expect("host model");
+            if !m.owns(&worker.session, block) || m.holds_calls(block) {
+                continue;
+            }
         }
         match resize(control, shared, &worker.session, block, cols, rows, w, h).await {
             Ok(()) => {}
@@ -7139,7 +7197,10 @@ async fn run_data(
     commands: flume::Receiver<DataCommand>,
     shared: PaneShared,
 ) {
-    let rtt = shared.model.lock().expect("terminal model").rtt.clone();
+    let (rtt, terminal_creator, available_again) = {
+        let m = shared.model.lock().expect("terminal model");
+        (m.rtt.clone(), m.terminal_creator, m.available_again.clone())
+    };
     let mut welcome: Option<wire::Welcome> = None;
     let mut stream: Option<TerminalStream> = None;
     let mut selection = None;
@@ -7247,7 +7308,8 @@ async fn run_data(
                                 break;
                             }
                         }
-                        if let Some(query) = stream.take_osc52_query()
+                        // A plugin's query is taken and dropped here, whatever the setting says.
+                        if let Some(query) = stream.take_osc52_query().filter(|_| terminal_creator)
                             && visible
                         {
                             let live = shared.model.lock().expect("terminal model").connected;
@@ -7523,7 +7585,19 @@ async fn run_data(
                     return;
                 }
                 shared.failed(format!("Reconnecting · {error:#}"));
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                // A block that is down gets no attempts, and one that is back gets the next at
+                // once. The view that says so clears the flag before it wakes this pane.
+                let down = || shared.model.lock().expect("terminal model").unavailable;
+                if down() {
+                    while down() {
+                        available_again.notified().await;
+                    }
+                } else {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        _ = available_again.notified() => {}
+                    }
+                }
             }
         }
     }

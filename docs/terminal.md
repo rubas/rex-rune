@@ -134,6 +134,7 @@ and on a private Wayland compositor, and through a private `ssh://` login).
     session on the active host while the Rex window has keyboard focus and no
     dialog, Answer Stack, Quick Preview, page, question, copy mode, find bar,
     shortcut recorder or pointer drag is active.
+    Only Rex's own terminals can ask, never a pane that a plugin draws.
     Ineligible panes and global **Deny** drop the query silently with zero
     clipboard reads and zero PTY writes.
   - Under **Ask**, a modal dialog attributes the saved host and sanitized pane

@@ -367,7 +367,9 @@ impl Workspace {
         }
         let (control_epoch, stream_epoch, restore_generation) = {
             let model = term.connection.model.lock().expect("terminal model");
-            if !model.connected
+            // Only Rex's own terminals may ask for the clipboard, a plugin never.
+            if !model.terminal_creator
+                || !model.connected
                 || !model.control_connected
                 || model.closed_on_server
                 || !model.owner

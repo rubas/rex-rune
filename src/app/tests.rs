@@ -16,6 +16,8 @@ mod alternate_scroll_tests;
 mod answer_stack_tests;
 #[path = "bindings_integration_tests.rs"]
 mod bindings_integration_tests;
+#[path = "block_ui_tests.rs"]
+mod block_ui_tests;
 #[path = "blur_tests.rs"]
 mod blur_tests;
 #[path = "clipboard_read_tests.rs"]

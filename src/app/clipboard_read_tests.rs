@@ -157,6 +157,7 @@ impl Rig {
                 frame: Some(Arc::new(frame)),
                 session: "s1".into(),
                 block: block.into(),
+                terminal_creator: true,
                 connected: true,
                 control_connected: true,
                 control_epoch: 7,
@@ -1109,5 +1110,20 @@ fn in_flight_clipboard_reply_token_is_revoked_on_deny_blur_and_context_change() 
             auth.authorized.load(Ordering::Acquire),
             "passive add_host_as(show = false) must keep active pane's valid reply token authorized"
         );
+    }
+}
+
+#[test]
+fn a_plugin_block_is_refused_the_clipboard_even_when_reads_are_allowed() {
+    for policy in [ClipboardReadAccess::Allow, ClipboardReadAccess::Ask] {
+        let mut rig = Rig::new(policy);
+        let key = rig.key("block:a");
+        rig.rt.update(|s, _| {
+            let mut model = s.terminals[&key].connection.model.lock().unwrap();
+            model.terminal_creator = false;
+        });
+        rig.emit_query("block:a", Osc52Selector::Clipboard, Osc52Terminator::St);
+        assert!(!rig.rt.state.is_clipboard_read_open(), "{policy:?}");
+        assert!(rig.take_replies().is_empty(), "{policy:?}");
     }
 }

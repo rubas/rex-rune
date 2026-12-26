@@ -58,6 +58,11 @@ impl Workspace {
                 let block = self.hosts[target.host].model.block(&target.block);
                 !block.is_some_and(rex_rune::connection::blocks::is_foreign)
             }
+            // A block that is starting or down comes back by itself.
+            PaneAction::Reconnect => {
+                let block = self.hosts[target.host].model.block(&target.block);
+                block.is_none_or(rex_rune::connection::blocks::takes_calls)
+            }
             _ => true,
         }
     }

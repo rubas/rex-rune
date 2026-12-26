@@ -25,6 +25,18 @@ pub fn draws_terminal(block: &session::LayerBlock) -> bool {
     }
 }
 
+/// Whether `block` can be asked for anything now. Rex holds a call to a block that is starting and
+/// refuses one to a block that is down. The host's worker waits for the answer to several of them
+/// and takes a slow one for a dead connection, so a slow start would cost every pane of the host.
+pub fn takes_calls(block: &session::LayerBlock) -> bool {
+    block.availability.is_none()
+}
+
+/// Whether its pane keeps a terminal. A block that is down may list no UI until it is back.
+pub(super) fn keeps_terminal(block: &session::LayerBlock) -> bool {
+    draws_terminal(block) || (!takes_calls(block) && block.ui.is_empty())
+}
+
 /// Whether Rex's terminal made this block, so a program with a status, a process and a folder
 /// runs in it.
 pub fn is_terminal(block: &session::LayerBlock) -> bool {
@@ -44,13 +56,13 @@ pub fn all(view: &session::ViewResponse) -> impl Iterator<Item = &session::Layer
 
 /// The panes of a view that show a terminal, whoever made them.
 pub(super) fn drawn(view: &session::ViewResponse) -> impl Iterator<Item = String> + '_ {
-    let blocks = all(view).filter(|b| draws_terminal(b));
+    let blocks = all(view).filter(|b| keeps_terminal(b));
     blocks.filter_map(|b| b.block_id.clone())
 }
 
-/// Those of them that Rex's terminal didn't make.
+/// Those of them that Rex's terminal didn't make and that answer now.
 pub(super) fn others(view: &session::ViewResponse) -> impl Iterator<Item = String> + '_ {
-    let blocks = all(view).filter(|b| is_tool(b));
+    let blocks = all(view).filter(|b| is_tool(b) && takes_calls(b));
     blocks.filter_map(|b| b.block_id.clone())
 }
 
@@ -60,8 +72,8 @@ pub(super) fn recovered<'a>(
     old: &'a session::ViewResponse,
     new: &'a session::ViewResponse,
 ) -> impl Iterator<Item = &'a str> {
-    let down: Vec<_> = all(old).filter(|b| b.availability.is_some()).collect();
-    let up = all(new).filter(|b| b.availability.is_none());
+    let down: Vec<_> = all(old).filter(|b| !takes_calls(b)).collect();
+    let up = all(new).filter(|b| takes_calls(b));
     up.filter_map(|b| b.block_id.as_deref())
         .filter(move |id| down.iter().any(|b| b.block_id.as_deref() == Some(id)))
 }
@@ -76,7 +88,7 @@ pub(super) fn method_of(creator: Option<&str>, method: &'static str) -> Cow<'sta
 
 /// Whether Rex's file browser, its viewer or a plugin draws this pane: no program runs in it.
 pub fn is_tool(block: &session::LayerBlock) -> bool {
-    draws_terminal(block) && is_foreign(block)
+    keeps_terminal(block) && is_foreign(block)
 }
 
 /// Start the block of `layout` in `dir`, under the option its flavor takes for that. A plugin's
@@ -132,6 +144,11 @@ impl HostModel {
     pub fn block(&self, block: &str) -> Option<&session::LayerBlock> {
         let blocks = &mut self.views.values().flat_map(all);
         blocks.find(|b| b.block_id.as_deref() == Some(block))
+    }
+
+    /// Whether `block` is starting or down.
+    pub(super) fn holds_calls(&self, block: &str) -> bool {
+        self.block(block).is_some_and(|block| !takes_calls(block))
     }
 
     fn creator_of(&self, block: &str) -> Option<&str> {

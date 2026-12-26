@@ -406,6 +406,22 @@ fn strip_in(s: &Workspace, cx: SlotCtx<'_>, block: &str, width: f32, m: &Metrics
     if !status.shows_strip() {
         return None;
     }
+    let tone = rgb(palette().warning_on_chip);
+    // Rex brings the block back by itself. Retry would drop a stream that may still be good.
+    let availability = cx.model.block(block).and_then(|b| b.availability.as_ref());
+    if status.control
+        && let Some(a) = availability
+    {
+        // The pane itself says why a block is down.
+        return (a.state == "starting").then(|| {
+            row().key("strip").center_y().child(
+                text("Starting · input paused")
+                    .font(medium(11.5))
+                    .color(tone)
+                    .truncate(),
+            )
+        });
+    }
     let hidden = t.hidden_rows(m.cell);
     let mut reason = if cx.model.awaits_retry() {
         "Automatic retries paused · input paused"
@@ -426,7 +442,6 @@ fn strip_in(s: &Workspace, cx: SlotCtx<'_>, block: &str, width: f32, m: &Metrics
     } else {
         format!("{reason} · {}", status.status)
     };
-    let tone = rgb(palette().warning_on_chip);
     let retry = row()
         .key(format!("strip-action:{block}"))
         .role("button")

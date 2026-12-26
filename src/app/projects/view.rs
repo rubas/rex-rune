@@ -20,7 +20,7 @@ pub fn server_buttons(s: &Workspace) -> El {
             // Nobody asked to connect yet: no failure words or colour.
             (config.label.clone(), list_inks().sec)
         } else if host.model.awaits_retry() {
-            // He chose that it waits, so nothing is wrong.
+            // Waiting for Retry is what the person chose, so nothing is wrong.
             (format!("{} paused", config.label), list_inks().sec)
         } else {
             (format!("{} offline", config.label), danger())
