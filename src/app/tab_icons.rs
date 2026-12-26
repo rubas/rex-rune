@@ -3,11 +3,11 @@ use super::{
     activity::PaneProgram,
     program_icons::{ProgramIcon, shell},
     theme::*,
-    widgets::program_glyph_hovering,
+    widgets::{program_glyph_hovering, program_tile},
     workspace::Workspace,
 };
 use rex_rune::settings::interface::{InterfaceConfig, TabIconColor};
-use rune::{El, col, el, row, text};
+use rune::{El, el, row, text};
 
 pub struct TabIcon {
     pub icon: &'static ProgramIcon,
@@ -46,17 +46,16 @@ pub fn leading_width(count: usize) -> f32 {
 
 /// Append directly to the existing 8pt-gap row: one keeps the original toolbar tree
 /// and geometry, and zero has no spacer. Preview and both tab surfaces share this, and a
-/// pane header too, which passes its own fading as `fade`: it multiplies the glyph's
-/// resting colour and nothing else.
+/// pane header restores its glyph on hover.
 pub fn append(
     parent: El,
     key: &str,
     icons: &[TabIcon],
     active: bool,
-    mode: TabIconColor,
+    interface: &InterfaceConfig,
     fade: f32,
 ) -> El {
-    each(parent, key, icons, active, mode, fade, false)
+    each(parent, key, icons, active, interface, fade, false)
 }
 
 /// As [`append`], and each glyph returns to its own resting colour while a hover group around
@@ -66,10 +65,18 @@ pub fn append_restoring(
     key: &str,
     icons: &[TabIcon],
     active: bool,
-    mode: TabIconColor,
-    fade: f32,
+    interface: &InterfaceConfig,
+    faded: bool,
 ) -> El {
-    each(parent, key, icons, active, mode, fade, true)
+    each(
+        parent,
+        key,
+        icons,
+        active,
+        interface,
+        if faded { 0.85 } else { 1. },
+        true,
+    )
 }
 
 fn each(
@@ -77,17 +84,40 @@ fn each(
     key: &str,
     icons: &[TabIcon],
     active: bool,
-    mode: TabIconColor,
+    interface: &InterfaceConfig,
     fade: f32,
     restore: bool,
 ) -> El {
+    let mode = interface.tab_icon_color;
     for (index, icon) in icons.iter().enumerate() {
-        let rest = if in_color(mode, active, index == 0) {
-            glyph_tint(icon.icon.tint, palette().dark)
-        } else if active {
-            ink()
+        let colored = in_color(mode, active, index == 0);
+        let graphic = if colored && interface.tab_icon_tiles {
+            let mut tile = program_tile(icon.icon, 17.);
+            if restore && fade < 1. {
+                tile = tile.group_opacity(fade, 1.);
+            } else if fade < 1. {
+                tile = tile.opacity(fade);
+            }
+            el().size(15., 15.).center().child(tile)
         } else {
-            muted()
+            let rest = if colored {
+                glyph_tint(icon.icon.tint, palette().dark)
+            } else if active {
+                ink()
+            } else {
+                muted()
+            };
+            let tone = if restore && fade < 1. {
+                if colored {
+                    let softened = rex_rune::color::over(rest, card(), fade);
+                    rgb(rex_rune::color::readable(softened, popover(), ink(), 3.1))
+                } else {
+                    rgb(palette().header_muted_faded)
+                }
+            } else {
+                rgb(rest).alpha(fade)
+            };
+            program_glyph_hovering(icon.icon, 15., tone, restore.then(|| rgb(rest)))
         };
         let mut cell = el()
             .key(if index == 0 {
@@ -95,12 +125,7 @@ fn each(
             } else {
                 format!("{key}:{index}")
             })
-            .child(program_glyph_hovering(
-                icon.icon,
-                15.,
-                rgb(rest).alpha(fade),
-                restore.then(|| rgb(rest)),
-            ));
+            .child(graphic);
         if let Some(program) = &icon.program {
             cell = cell.help(program.clone());
         }
@@ -160,13 +185,7 @@ pub fn preview(s: &Workspace) -> El {
         script: None,
     });
     let icons = icons_of(&programs, s.settings.interface.tab_icon_count);
-    let mut samples = col()
-        .key("tab-icons-preview")
-        .role("img")
-        .label("Active and inactive sample tabs with the chosen icon count and colour")
-        .padding(12.)
-        .gap(4.)
-        .inert();
+    let mut samples = row().w_full().gap(8.);
     for (active, key, label) in [
         (true, "tab-icons-preview-icon", "Active sample"),
         (false, "tab-icons-preview-inactive", "Inactive sample"),
@@ -174,7 +193,10 @@ pub fn preview(s: &Workspace) -> El {
         let pill = append(
             row()
                 .h(28.)
-                .px(14.)
+                .px(8.)
+                .w(0.)
+                .grow(1.)
+                .min_w(0.)
                 .gap(8.)
                 .center_y()
                 .radius(8.)
@@ -183,15 +205,30 @@ pub fn preview(s: &Workspace) -> El {
             key,
             &icons,
             active,
-            s.settings.interface.tab_icon_color,
+            &s.settings.interface,
             1.,
         )
-        .child(text(label).font(medium(12.5)).color(rgb(if active {
-            ink()
-        } else {
-            muted()
-        })));
+        .child(
+            text(label)
+                .font(medium(12.5))
+                .color(rgb(if active {
+                    ink()
+                } else {
+                    palette().muted_on_track
+                }))
+                .shrink()
+                .min_w(0.)
+                .truncate()
+                .help_when_truncated(label),
+        );
         samples = samples.child(pill);
     }
-    samples
+    super::settings_kit::preview_well(
+        "tab-icons-preview",
+        "Active and inactive sample tabs with the chosen icon count and colour",
+        ground(),
+        28.,
+        samples,
+    )
+    .inert()
 }

@@ -1,8 +1,13 @@
 //! The Settings shell and the building blocks its pages share (`settings_kit`).
+#[path = "own_tests/settings.rs"]
+mod own;
 use super::pane_verb_tests::Camera;
 use super::*;
 use crate::app::panel::SettingsSection;
-use rex_rune::settings::{NoticePosition, interface::CloseConfirm};
+use rex_rune::settings::{
+    NoticePosition, TabPosition,
+    interface::{AnimationStyle, CloseConfirm},
+};
 
 /// Settings open on `section`, in a window large enough for the whole dialog, at rest.
 fn settings_at(section: SettingsSection, scale: f32, size: (f32, f32)) -> Runtime<Workspace> {
@@ -56,7 +61,7 @@ fn settings_is_816_wide_and_shrinks_with_a_small_window() {
         let (width, height) = (size.0 / scale, size.1 / scale);
         assert!(
             close(dialog[2], (width * 0.92).min(816.) * scale)
-                && close(dialog[3], (height - 52. - 24.) * scale),
+                && close(dialog[3], (height - 24.) * scale - toolbar[3]),
             "{dialog:?} at {scale}"
         );
         assert!(
@@ -65,6 +70,92 @@ fn settings_is_816_wide_and_shrinks_with_a_small_window() {
         );
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
+}
+
+#[test]
+fn interface_defaults_and_terminal_padding_fit_both_page_widths() {
+    for size in [(640., 480.), (1280., 800.)] {
+        let mut rt = settings_at(SettingsSection::Interface, 1., size);
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.key.as_deref() == Some("zoom-reset") && e.disabled && !e.focusable)
+        );
+        let density = rect(&rt, "pane-density");
+        let label = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("Pane density"))
+            .unwrap();
+        let words = &elements[label.parent.unwrap()];
+        assert!(words.rect[2] >= 160., "{:?}", words.rect);
+        assert_eq!(density[1] >= words.rect[1] + words.rect[3], size.0 == 640.);
+        assert!((168. ..=224.).contains(&density[2]), "{density:?}");
+        let labels: Vec<_> = elements
+            .iter()
+            .filter(|e| e.path.contains("pane-density") && e.role == "radio")
+            .filter_map(|e| e.label.as_deref())
+            .collect();
+        assert_eq!(labels, ["Comfortable", "Compact"]);
+        let active = rect(&rt, "tab-icons-preview-icon");
+        let inactive = rect(&rt, "tab-icons-preview-inactive");
+        assert!(close(active[1], inactive[1]) && active[0] + active[2] < inactive[0]);
+
+        rt.update(|s, _| s.open_section(SettingsSection::Terminal));
+        settle(&mut rt);
+        let x = rect(&rt, "pane-padding-larger");
+        let y = rect(&rt, "pane-padding-y-larger");
+        if size.0 == 640. {
+            assert!(close(x[0], y[0]) && x[1] + x[3] < y[1], "{x:?} {y:?}");
+        } else {
+            assert!(close(x[1], y[1]) && x[0] + x[2] < y[0], "{x:?} {y:?}");
+        }
+    }
+}
+
+#[test]
+fn terminal_with_the_standard_linux_metrics_reaches_cursor_in_the_first_view() {
+    let mut ws = workspace();
+    ws.settings.font_size = 11.;
+    ws.fonts.terminal = Some("IBM Plex Mono");
+    ws.perform(Intent::Settings, &mut rune::Tx::default());
+    ws.open_section(SettingsSection::Terminal);
+    let mut rt = runtime_at(ws, (1280., 800.));
+    settle(&mut rt);
+    let view = rect(&rt, "settings-scroll:terminal");
+    let headings: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "heading" && e.path.contains("settings-scroll:terminal"))
+        .map(|e| (e.text, e.rect))
+        .collect();
+    let cursor = headings
+        .iter()
+        .find(|(label, _)| label.as_deref() == Some("Cursor"))
+        .unwrap()
+        .1;
+    assert!(
+        cursor[1] + cursor[3] <= view[1] + view[3] + 0.5,
+        "{headings:?} in {view:?}"
+    );
+}
+
+#[test]
+fn hosts_header_and_first_hosts_permissions_are_above_the_fold() {
+    let rt = settings_at(SettingsSection::Hosts, 1., (1280., 800.));
+    let add = rect(&rt, "settings-add-host");
+    let host = rect(&rt, "host-row:0");
+    let control = rect(&rt, "remote-control:0");
+    let prompts = rect(&rt, "host-prompts:0");
+    let view = rect(
+        &rt,
+        &format!("settings-scroll:{}", SettingsSection::Hosts.key()),
+    );
+    assert!(add[1] >= view[1] && add[1] + add[3] < host[1]);
+    assert!(host[1] < control[1] && control[1] < prompts[1]);
+    assert!(prompts[1] + prompts[3] <= view[1] + view[3]);
+    assert!(!rt.state.settings.hosts[0].remote_control);
+    assert!(rt.state.settings.hosts[0].prompts);
 }
 
 /// Every element of `role` under the element at `index`.
@@ -336,6 +427,48 @@ fn scroll_to_close_setting(rt: &mut Runtime<Workspace>) {
 }
 
 #[test]
+fn rounded_window_corners_are_searchable_and_save_locally() {
+    let mut rt = settings_at(SettingsSection::Interface, 1., (640., 480.));
+    let key = "rounded-window-corners";
+    assert!(!rt.state.settings.interface.rounded_window_corners);
+    if !crate::app::platform::chrome::ROUND_WINDOW {
+        assert!(!has(&rt, key));
+        return;
+    }
+    let requests = capture_host(&mut rt.state, 0);
+    rt.update(|s, _| {
+        s.settings_nav.search.text = "window corners".into();
+        s.settings_search_changed();
+    });
+    let hit = rt
+        .state
+        .settings_nav
+        .hits()
+        .iter()
+        .position(|h| h.label == "Rounded window corners")
+        .unwrap();
+    rt.update(|s, tx| s.open_settings_hit(hit, tx));
+    settle(&mut rt);
+    let saved = |rt: &Runtime<Workspace>| {
+        relaunch(&rt.state)
+            .settings
+            .interface
+            .rounded_window_corners
+    };
+    click(&mut rt, key);
+    settle(&mut rt);
+    assert!(saved(&rt));
+    rt.update(|_, tx| tx.focus(key, true));
+    settle(&mut rt);
+    press(&mut rt, Key::Text(" ".into()));
+    assert!(!saved(&rt));
+    let disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap();
+    assert!(disk["interface"].get("rounded_window_corners").is_none());
+    assert!(requests.is_empty());
+}
+
+#[test]
 fn closing_preference_is_searchable_and_saves_each_choice_locally() {
     let mut rt = settings_at(SettingsSection::Interface, 1., (640., 480.));
     let requests = capture_host(&mut rt.state, 0);
@@ -351,7 +484,11 @@ fn closing_preference_is_searchable_and_saves_each_choice_locally() {
         s.settings_search_changed();
     });
     scroll_to_close_setting(&mut rt);
-    for (index, saved) in [(1, CloseConfirm::Never), (0, CloseConfirm::Always)] {
+    for (index, saved) in [
+        (2, CloseConfirm::Never),
+        (1, CloseConfirm::IfProgram),
+        (0, CloseConfirm::Always),
+    ] {
         click(&mut rt, "close-confirm");
         settle(&mut rt);
         click(&mut rt, &format!("entry:{index}"));
@@ -366,6 +503,92 @@ fn closing_preference_is_searchable_and_saves_each_choice_locally() {
             saved
         );
     }
+    assert!(requests.is_empty() && rt.state.claimed.is_empty());
+}
+
+#[test]
+fn the_undo_close_time_limit_is_searchable_and_saved_only_when_not_a_minute() {
+    use rex_rune::settings::interface::UndoClose;
+    let mut rt = settings_at(SettingsSection::Interface, 1., (640., 480.));
+    let requests = capture_host(&mut rt.state, 0);
+    assert_eq!(rt.state.settings.interface.undo_close, UndoClose::Minute);
+    rt.update(|s, _| {
+        s.settings_nav.search.text = "undo close".into();
+        s.settings_search_changed();
+    });
+    let hit = rt
+        .state
+        .settings_nav
+        .hits()
+        .iter()
+        .position(|h| h.label == "Undo Close time limit" && h.page == SettingsSection::Interface)
+        .expect("found by name");
+    rt.update(|s, tx| s.open_settings_hit(hit, tx));
+    settle(&mut rt);
+    let texts = |rt: &Runtime<Workspace>| -> Vec<String> {
+        rt.elements().into_iter().filter_map(|e| e.text).collect()
+    };
+    for (index, limit, written) in [
+        (0, UndoClose::Off, Some("off")),
+        (1, UndoClose::Seconds30, Some("30s")),
+        (3, UndoClose::Minutes2, Some("2m")),
+        (4, UndoClose::Minutes5, Some("5m")),
+        (2, UndoClose::Minute, None),
+    ] {
+        click(&mut rt, "undo-close");
+        settle(&mut rt);
+        click(&mut rt, &format!("entry:{index}"));
+        settle(&mut rt);
+        assert!(matches!(kind(&rt), Some(PanelKind::Settings)));
+        assert_eq!(rt.state.settings.interface.undo_close, limit);
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap();
+        assert_eq!(
+            disk["interface"].get("undo_close").and_then(|v| v.as_str()),
+            written
+        );
+        assert_eq!(relaunch(&rt.state).settings.interface.undo_close, limit);
+        let helper = if limit == UndoClose::Off {
+            "Closed programs end right away."
+        } else {
+            "Closed programs keep running until the time is up."
+        };
+        assert!(texts(&rt).iter().any(|t| t == helper), "{limit:?}");
+    }
+    // The limit's footnote names what each server does, and says a close that skipped its
+    // question keeps its hold.
+    let footnote = |rt: &Runtime<Workspace>| {
+        texts(rt)
+            .into_iter()
+            .find(|t| t.starts_with("Undo close in Commands reopens"))
+            .unwrap()
+    };
+    let skipped = "held for 10 minutes, whatever this limit";
+    assert!(footnote(&rt).contains(skipped));
+    assert!(footnote(&rt).contains("Rex Server API 33 or later (Rex 1.0.2-preview.1 or newer)"));
+    assert!(footnote(&rt).contains(
+        "Rex servers on API 20 to 32 hold a close for 1 minute unless this is Off, and earlier \
+         servers cannot undo a close."
+    ));
+    // With If a program is running chosen, its own footnote says the ten minutes, once.
+    rt.update(|s, _| s.settings.interface.close_confirm = CloseConfirm::IfProgram);
+    settle(&mut rt);
+    assert!(!footnote(&rt).contains(skipped));
+    assert_eq!(
+        texts(&rt)
+            .iter()
+            .filter(|t| t.contains("10 minutes"))
+            .count(),
+        1
+    );
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains("whatever the Undo Close time limit"))
+    );
+    // A value from a newer version reads as the minute every server gave before.
+    let newer: Settings = serde_json::from_str(r#"{"interface": {"undo_close": "1h"}}"#).unwrap();
+    assert_eq!(newer.interface.undo_close, UndoClose::Minute);
     assert!(requests.is_empty() && rt.state.claimed.is_empty());
 }
 
@@ -413,20 +636,78 @@ fn close_confirmation_settings_draw() {
         .filter(|e| e.path.contains("menu-surface"))
         .filter_map(|e| e.text.map(|text| (text, e.text_cut)))
         .collect();
-    for label in ["Always", "Never", "Closes without undo are permanent."] {
+    for label in [
+        "Always",
+        "If a program is running",
+        "Best effort. Undo close can bring it back.",
+        "Never",
+        "Closes without undo are permanent.",
+    ] {
         assert!(
             options.iter().any(|(t, cut)| t == label && !cut),
             "{options:?}"
         );
     }
     camera.snap(&mut rt, &format!("close-confirm-popup-{suffix}"));
-    click(&mut rt, "entry:1");
+    for (entry, words, name) in [
+        (2, "Closes without undo are permanent.", "never"),
+        (
+            1,
+            "Unless every pane that closes is an idle shell.",
+            "if-program",
+        ),
+    ] {
+        if !rt
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("menu-surface"))
+        {
+            click(&mut rt, "close-confirm");
+            settle(&mut rt);
+        }
+        click(&mut rt, &format!("entry:{entry}"));
+        settle(&mut rt);
+        scroll_to_close_setting(&mut rt);
+        assert!(matches!(kind(&rt), Some(PanelKind::Settings)));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(words) && !e.text_cut),
+            "{name}"
+        );
+        camera.snap(&mut rt, &format!("close-confirm-row-{name}-{suffix}"));
+    }
+    // The best-effort footnote shows only with its choice, whole and wrapped.
+    let footnote = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.starts_with("If a program is running is a best-effort"))
+        })
+        .expect("the footnote");
+    assert!(!footnote.text_cut);
+}
+
+#[test]
+fn the_best_effort_footnote_follows_its_choice() {
+    let mut rt = settings_at(SettingsSection::Interface, 1., (1024., 700.));
+    let footnote = |rt: &Runtime<Workspace>| {
+        rt.elements().iter().any(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Undo close in Commands brings such a close back"))
+        })
+    };
+    scroll_to_close_setting(&mut rt);
+    assert!(!footnote(&rt));
+    rt.update(|s, _| s.settings.interface.close_confirm = CloseConfirm::IfProgram);
     settle(&mut rt);
-    assert!(matches!(kind(&rt), Some(PanelKind::Settings)));
-    assert!(rt.elements().iter().any(|e| {
-        e.text.as_deref() == Some("Closes without undo are permanent.") && !e.text_cut
-    }));
-    camera.snap(&mut rt, &format!("close-confirm-row-never-{suffix}"));
+    assert!(footnote(&rt));
+    rt.update(|s, _| s.settings.interface.close_confirm = CloseConfirm::Never);
+    settle(&mut rt);
+    assert!(!footnote(&rt));
 }
 
 #[test]
@@ -464,6 +745,346 @@ fn a_choice_without_settings_behind_it_closes_and_ignores_a_stale_index() {
 }
 
 #[test]
+fn animation_style_is_searchable_keyboard_accessible_and_persistent() {
+    let mut rt = settings_at(SettingsSection::Interface, 1., (640., 480.));
+    rt.update(|s, _| {
+        s.settings_nav.search.text = "natural".into();
+        s.settings_search_changed();
+    });
+    let hit = rt
+        .state
+        .settings_nav
+        .hits()
+        .iter()
+        .position(|h| h.label == "Animation style")
+        .unwrap();
+    rt.update(|s, tx| s.open_settings_hit(hit, tx));
+    rt.update(|_, tx| tx.scroll_center("animation-style"));
+    settle(&mut rt);
+    let [x, y, w, h] = rect(&rt, "animation-style");
+    assert!(x > 0. && x + w <= 640. && y > 0. && y + h <= 480.);
+    let saved = |rt: &Runtime<Workspace>| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap()
+    };
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    settle(&mut rt);
+    assert_eq!(saved(&rt)["interface"]["animation"], "natural");
+    assert_eq!(
+        relaunch(&rt.state).settings.interface.animation,
+        AnimationStyle::Natural
+    );
+    assert!(!rt.reduced_motion());
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Text(" ".into()));
+    settle(&mut rt);
+    assert_eq!(saved(&rt)["interface"]["animation"], "off");
+    assert_eq!(
+        relaunch(&rt.state).settings.interface.animation,
+        AnimationStyle::Off
+    );
+    assert!(rt.reduced_motion());
+    assert!(!rt.state.cursor_blink.reduced_motion.get());
+    rt.pointer_down(x + w / 6., y + h / 2.);
+    rt.pointer_up(x + w / 6., y + h / 2.);
+    settle(&mut rt);
+    assert!(saved(&rt)["interface"].get("animation").is_none());
+    assert_eq!(
+        relaunch(&rt.state).settings.interface.animation,
+        AnimationStyle::Snappy
+    );
+    assert!(!rt.reduced_motion());
+    assert!(matches!(kind(&rt), Some(PanelKind::Settings)));
+}
+
+#[test]
+fn animation_tab_selection_moves_only_the_highlight_on_host_update() {
+    let travel = |sidebar, pinned, style, reduced| {
+        let (mut ws, _host) = tabbed_workspace("single");
+        ws.settings.interface.animation = style;
+        ws.settings.vertical_tabs = sidebar;
+        ws.sidebar.set_open(sidebar);
+        if pinned {
+            ws.settings.experimental.multi_server_workspaces = true;
+            ws.settings.pinned_tabs.push(rex_rune::settings::PinnedTab {
+                endpoint: ws.settings.hosts[0].endpoint.clone(),
+                session: "s".into(),
+                window: "single".into(),
+                label: "server".into(),
+            });
+        }
+        let (mut rt, handle) = server_runtime(ws, "block:b");
+        rt.set_system_reduced_motion(reduced);
+        settle(&mut rt);
+        let (key, axis) = if sidebar {
+            ("sidebar-current", 1)
+        } else {
+            ("tab-pill", 0)
+        };
+        let start = rect(&rt, key)[axis];
+        let shared = rt.state.hosts[0].connection.model.clone();
+        shared
+            .lock()
+            .unwrap()
+            .views
+            .get_mut("s")
+            .unwrap()
+            .active_window_id = Some("split".into());
+        handle.update(|s, tx| s.sync_host(s.hosts[0].id, tx));
+        rt.frame(1. / 60.);
+        assert!(!has(&rt, "pane:block:a"));
+        let grid = rect(&rt, "grid:block:b");
+        for _ in 0..5 {
+            rt.frame(1. / 60.);
+        }
+        let mid = rect(&rt, key)[axis];
+        settle(&mut rt);
+        assert_eq!(rect(&rt, "grid:block:b"), grid);
+        let end = rect(&rt, key)[axis];
+        assert!(end > start);
+        (mid - start) / (end - start)
+    };
+    for (sidebar, pinned) in [(true, false), (false, false), (false, true)] {
+        let natural = travel(sidebar, pinned, AnimationStyle::Natural, false);
+        let snappy = travel(sidebar, pinned, AnimationStyle::Snappy, false);
+        assert!(
+            0. < natural && natural < snappy && snappy < 1.,
+            "{sidebar} {pinned} {natural} {snappy}"
+        );
+        assert_eq!(travel(sidebar, pinned, AnimationStyle::Off, false), 1.);
+        assert_eq!(travel(sidebar, pinned, AnimationStyle::Natural, true), 1.);
+    }
+}
+
+#[test]
+fn animation_zoom_moves_the_whole_pane_and_reverses_without_resizing_the_grid() {
+    let zoom_distance = |style, reduced| {
+        let (mut ws, host) = tabbed_workspace("split");
+        ws.settings.interface.animation = style;
+        ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].focused_block_id =
+            Some("block:c".into());
+        let key = ws.term_key("block:c");
+        let (mut rt, handle) = server_runtime(ws, "block:c");
+        let shared = rt.state.hosts[0].connection.model.clone();
+        rt.set_system_reduced_motion(reduced);
+        settle(&mut rt);
+        assert_eq!(rt.state.cursor_blink.reduced_motion.get(), reduced);
+        let instant = reduced || style == AnimationStyle::Off;
+        assert_eq!(rt.reduced_motion(), instant);
+        let original = rect(&rt, "pane:block:c");
+        let inset = rect(&rt, "grid:block:c")[0] - original[0];
+        let right = original[0] + original[2];
+        let actions = rect(&rt, "pane-actions:block:c");
+        let mut distance = 0.;
+        for zoom in [true, false] {
+            shared.lock().unwrap().views.get_mut("s").unwrap().windows[1].zoomed_block_id =
+                zoom.then(|| "block:c".into());
+            handle.update(|s, tx| s.sync_host(s.hosts[0].id, tx));
+            rt.frame(1. / 60.);
+            // Deliver the layout callback for this server update.
+            rt.frame(1. / 60.);
+            let target = rt.state.terminals[&key].rect;
+            let mut last = rect(&rt, "pane:block:c")[0];
+            // Reverse mid-flight. Only the presentation moves, even on the way back.
+            for _ in 0..if zoom { 5 } else { 60 } {
+                let pane = rect(&rt, "pane:block:c");
+                let header = rect(&rt, "pane-header:block:c");
+                let grid = rect(&rt, "grid:block:c");
+                assert!(close(pane[0], header[0]) && close(pane[2], header[2]));
+                assert!(close(pane[0] + pane[2], right));
+                assert!(close(rect(&rt, "pane-actions:block:c")[0], actions[0]));
+                assert!(close(grid[0], pane[0] + inset));
+                assert_eq!(rt.state.terminals[&key].rect, target);
+                assert!(close(grid[2], target[2]), "{grid:?} {target:?}");
+                if instant {
+                    assert!(close(grid[0], target[0]));
+                }
+                assert!(if zoom {
+                    pane[0] <= last
+                } else {
+                    pane[0] >= last
+                });
+                last = pane[0];
+                rt.frame(1. / 60.);
+            }
+            if zoom {
+                distance = original[0] - last;
+                assert!(target[2] > original[2]);
+                click(&mut rt, "pane-zoomed:block:c");
+                let sent = requests(&host);
+                let mut zooms = sent.iter().filter(|r| r.0 == "session.zoom_block");
+                assert_eq!(zooms.next().unwrap().2["block_id"], "block:c");
+                assert!(zooms.next().is_none());
+                assert_eq!(focused(&rt), None);
+            } else {
+                assert_eq!(rect(&rt, "pane:block:c"), original);
+            }
+        }
+        distance
+    };
+    let snappy = zoom_distance(AnimationStyle::Snappy, false);
+    let natural = zoom_distance(AnimationStyle::Natural, false);
+    let off = zoom_distance(AnimationStyle::Off, false);
+    assert!(0. < natural && natural < snappy && snappy < off);
+    assert_eq!(off, zoom_distance(AnimationStyle::Natural, true));
+}
+
+#[test]
+fn animation_restoring_either_side_keeps_the_moving_edge_visible() {
+    let restore = |block: &str| {
+        let (mut ws, _host) = tabbed_workspace("split");
+        ws.settings.interface.animation = AnimationStyle::Natural;
+        let window = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows[1];
+        window.focused_block_id = Some(block.into());
+        window.zoomed_block_id = Some(block.into());
+        let (mut rt, handle) = server_runtime(ws, block);
+        let shared = rt.state.hosts[0].connection.model.clone();
+        settle(&mut rt);
+        shared.lock().unwrap().views.get_mut("s").unwrap().windows[1].zoomed_block_id = None;
+        handle.update(|s, tx| s.sync_host(s.hosts[0].id, tx));
+        let key = format!("pane:{block}");
+        let mut widths = Vec::new();
+        for _ in 0..12 {
+            rt.frame(1. / 60.);
+            let [x, y, w, h] = rect(&rt, &key);
+            widths.push(w);
+            // Probe just inside the moving edge, away from the split handle.
+            let px = if block == "block:b" {
+                x + w - 10.
+            } else {
+                x + 10.
+            };
+            let py = y + h / 2.;
+            let drawn = rt.element_at_in(&key, px, py).unwrap();
+            assert_eq!(rt.element_at_in("panes", px, py).unwrap(), drawn);
+        }
+        widths
+    };
+    let left = restore("block:b");
+    let right = restore("block:c");
+    assert!(left[0] > left[11]);
+    assert!(left.iter().zip(right).all(|(a, b)| close(*a, b)));
+}
+
+#[test]
+fn animation_sidebar_moves_the_rail_both_panes_and_divider_together() {
+    let (mut ws, _host) = tabbed_workspace("split");
+    ws.settings.interface.animation = AnimationStyle::Natural;
+    let (mut rt, _) = server_runtime(ws, "block:c");
+    settle(&mut rt);
+    let original = rect(&rt, "pane:block:c");
+    let left = rect(&rt, "pane:block:b")[0];
+    let inset = rect(&rt, "grid:block:c")[0] - original[0];
+    let mut last = original[0];
+    for open in [true, false] {
+        rt.update(|s, tx| {
+            s.toggle_sidebar();
+            tx.animated();
+        });
+        for i in 0..60 {
+            rt.frame(1. / 60.);
+            let a = rect(&rt, "pane:block:b");
+            let b = rect(&rt, "pane:block:c");
+            let divider = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("divider:")))
+                .unwrap()
+                .rect;
+            assert!(close(
+                divider[0] + divider[2] / 2.,
+                (a[0] + a[2] + b[0]) / 2.
+            ));
+            assert!(close(b[0] + inset, rect(&rt, "grid:block:c")[0]));
+            assert!(close(a[2], b[2]));
+            if open {
+                let rail = rect(&rt, "sidebar");
+                let edge = rect(&rt, "sidebar-edge");
+                assert!(close(edge[0] + edge[2] / 2., rail[0] + rail[2]));
+                assert!(close(a[0], left + rail[0] + rail[2]));
+                if i == 4 {
+                    assert!(rail[0] < 0. && rail[0] > -rail[2]);
+                }
+            }
+            assert!(if open { b[0] >= last } else { b[0] <= last });
+            last = b[0];
+        }
+    }
+    assert_eq!(rect(&rt, "pane:block:c"), original);
+}
+
+#[test]
+fn animation_swap_and_reattachment_place_the_grid_immediately() {
+    let (ws, _host) = tabbed_workspace("split");
+    let (mut rt, handle) = server_runtime(ws, "block:b");
+    let shared = rt.state.hosts[0].connection.model.clone();
+    settle(&mut rt);
+    for reconnect in [false, true] {
+        let start = rect(&rt, "grid:block:b");
+        {
+            let mut model = shared.lock().unwrap();
+            if reconnect {
+                model.connection_epoch += 1;
+            }
+            let window = &mut model.views.get_mut("s").unwrap().windows[1];
+            let split = window.layers[0]
+                .layout
+                .as_mut()
+                .unwrap()
+                .split
+                .as_mut()
+                .unwrap();
+            std::mem::swap(&mut split.before, &mut split.after);
+        }
+        handle.update(|s, tx| s.sync_host(s.hosts[0].id, tx));
+        rt.frame(1. / 60.);
+        let grid = rect(&rt, "grid:block:b");
+        assert!((start[0] - grid[0]).abs() > 100.);
+        let card = rect(&rt, "pane:block:b");
+        settle(&mut rt);
+        assert_eq!(grid, rect(&rt, "grid:block:b"));
+        assert_eq!(card, rect(&rt, "pane:block:b"));
+    }
+}
+
+#[test]
+fn by_state_is_searchable_and_opens_the_rail_even_at_minimum_width() {
+    for size in [(640., 480.), (1024., 700.)] {
+        let mut rt = settings_at(SettingsSection::Interface, 1., size);
+        rt.update(|s, _| {
+            s.settings_nav.search.text = "by state".into();
+            s.settings_search_changed();
+        });
+        let hit = rt
+            .state
+            .settings_nav
+            .hits()
+            .iter()
+            .position(|h| h.label == "Tab position")
+            .unwrap();
+        rt.update(|s, tx| s.open_settings_hit(hit, tx));
+        rt.update(|_, tx| tx.scroll_center("tab-position"));
+        settle(&mut rt);
+        let [x, y, w, h] = rect(&rt, "tab-position");
+        assert!(x > 0. && x + w <= size.0 && y > 0. && y + h <= size.1);
+        let density = rect(&rt, "pane-density");
+        assert!(close(x + w, density[0] + density[2]));
+        let segment = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.role == "radio" && e.label.as_deref() == Some("By state"))
+            .unwrap()
+            .rect;
+        assert!(close(segment[0] + segment[2], x + w) && segment[2] >= 110.);
+        rt.pointer_down(segment[0] + 10., y + 12.);
+        rt.pointer_up(segment[0] + 10., y + 12.);
+        settle(&mut rt);
+        assert!(rt.state.by_state());
+        assert!(relaunch(&rt.state).by_state());
+    }
+}
+
+#[test]
 fn disclosure_rows_and_segments_work_from_the_keyboard() {
     let mut rt = settings_at(SettingsSection::Terminal, 1., (1440., 1000.));
     press(&mut rt, Key::Tab); // Close
@@ -495,9 +1116,11 @@ fn disclosure_rows_and_segments_work_from_the_keyboard() {
     settle(&mut rt);
     let density = rect(&rt, "pane-density");
     let tabs = rect(&rt, "tab-position");
+    // Every segment is one width and the controls end on one edge, so Tab position's last two
+    // segments sit over Pane density's two.
     assert!(
-        close(density[0], tabs[0]) && close(density[2], tabs[2]),
-        "segmented controls share both edges: {density:?} {tabs:?}"
+        close(density[0] + density[2], tabs[0] + tabs[2]) && close(density[2] / 2., tabs[2] / 3.),
+        "segmented controls share their right edge and segment width: {density:?} {tabs:?}"
     );
     assert!(!rt.state.settings.vertical_tabs);
     // Panes includes two fading switches; the following group may now be below the fold.
@@ -518,6 +1141,20 @@ fn disclosure_rows_and_segments_work_from_the_keyboard() {
     assert!(
         !rt.state.settings.vertical_tabs,
         "Left then Space picks Top"
+    );
+    let by_state = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "radio" && e.label.as_deref() == Some("By state"))
+        .expect("the By state segment")
+        .rect;
+    rt.pointer_down(by_state[0] + 4., by_state[1] + 4.);
+    rt.pointer_up(by_state[0] + 4., by_state[1] + 4.);
+    settle(&mut rt);
+    assert_eq!(rt.state.settings.tab_position(), TabPosition::ByState);
+    assert!(
+        rt.state.sidebar.is_open(),
+        "By state opens the sidebar it lists in"
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
@@ -610,4 +1247,178 @@ fn the_acceptance_scripts_settings_click_lands_on_remote_hosts() {
         "({x}, {y}) is well inside Remote Hosts at {row:?}"
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn working_in_tabs_sits_under_activity_and_needs_it() {
+    let mut rt = settings_at(SettingsSection::Notifications, 1., (1440., 1000.));
+    assert!(has(&rt, "notify-tabs") && has(&rt, "notify-working-tabs"));
+    assert!(!rt.state.settings.notifications.show_working_in_tabs);
+    assert!(
+        rect(&rt, "notify-working-tabs")[1] > rect(&rt, "notify-tabs")[1],
+        "directly under Activity in tabs"
+    );
+    click(&mut rt, "notify-working-tabs");
+    assert!(rt.state.settings.notifications.show_working_in_tabs);
+    assert!(
+        rt.state.settings.notifications.show_in_tabs,
+        "the parent switch is unchanged"
+    );
+
+    // With Activity in tabs off, the dependent switch is disabled and keeps its choice.
+    click(&mut rt, "notify-tabs");
+    assert!(!rt.state.settings.notifications.show_in_tabs);
+    click(&mut rt, "notify-working-tabs");
+    assert!(
+        rt.state.settings.notifications.show_working_in_tabs,
+        "a disabled switch does nothing"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn app_icon_picker_offers_six_icons_and_defaults_to_rex() {
+    use rex_rune::settings::interface::AppIcon;
+    let mut rt = settings_at(SettingsSection::Interface, 1., (1024., 700.));
+    rt.update(|_, tx| tx.scroll_center("app-icons"));
+    settle(&mut rt);
+    assert_eq!(rt.state.settings.interface.app_icon, AppIcon::Rex);
+    let tiles: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key?.strip_prefix("app-icon-").map(str::to_owned))
+        .collect();
+    assert_eq!(
+        tiles,
+        ["Rex", "Bright", "Twilight", "Vibe", "Shell", "Spookie"]
+    );
+    let saved = |rt: &Runtime<Workspace>| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap()
+    };
+    click(&mut rt, "app-icon-Vibe");
+    assert_eq!(saved(&rt)["interface"]["app_icon"], "vibe");
+    assert_eq!(
+        relaunch(&rt.state).settings.interface.app_icon,
+        AppIcon::Vibe
+    );
+    for _ in 0..3 {
+        press(&mut rt, Key::Left);
+    }
+    assert!(focused(&rt).unwrap().contains("app-icon-Rex"));
+    press(&mut rt, Key::Enter);
+    assert!(saved(&rt)["interface"].get("app_icon").is_none());
+    assert_eq!(
+        relaunch(&rt.state).settings.interface.app_icon,
+        AppIcon::Rex
+    );
+
+    // Search Settings highlights the App icon card behind its tiles, and keeps tile focus
+    // when the search mark expires.
+    click(&mut rt, "settings-search");
+    for c in "spookie".chars() {
+        press(&mut rt, Key::Text(c.to_string()));
+    }
+    press(&mut rt, Key::Enter);
+    settle(&mut rt);
+    let found = rect(&rt, "settings-found");
+    let group = rect(&rt, "app-icons");
+    assert!(
+        found[0] >= group[0] - 0.5 && found[1] >= group[1] - 0.5,
+        "{found:?} in {group:?}"
+    );
+    click(&mut rt, "app-icon-Spookie");
+    assert_eq!(rt.state.settings.interface.app_icon, AppIcon::Spookie);
+    let active_focus = focused(&rt).unwrap();
+    assert!(active_focus.contains("app-icon-Spookie"));
+    rt.update(|s, tx| {
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        s.poll_settings(later, tx);
+    });
+    settle(&mut rt);
+    assert_eq!(focused(&rt).as_deref(), Some(active_focus.as_str()));
+}
+
+#[test]
+fn app_icon_picker_wraps_and_keeps_keyboard_navigation_at_minimum_size() {
+    let mut rt = settings_at(SettingsSection::Interface, 1., (640., 480.));
+    rt.update(|_, tx| tx.scroll_center("app-icons"));
+    settle(&mut rt);
+    let first = rect(&rt, "app-icon-Rex");
+    let second = rect(&rt, "app-icon-Vibe");
+    assert!(
+        close(first[0], second[0]) && first[1] + first[3] <= second[1],
+        "{first:?} {second:?}"
+    );
+    click(&mut rt, "app-icon-Twilight");
+    press(&mut rt, Key::Right);
+    assert!(focused(&rt).unwrap().contains("app-icon-Vibe"));
+}
+
+#[test]
+fn app_icon_stays_on_default_if_saving_fails() {
+    let mut rt = settings_at(SettingsSection::Interface, 1., (1024., 700.));
+    rt.update(|s, tx| {
+        std::fs::create_dir(&s.settings_path).unwrap();
+        tx.scroll_center("app-icons");
+    });
+    settle(&mut rt);
+    click(&mut rt, "app-icon-Bright");
+    assert_eq!(
+        rt.state.settings.interface.app_icon,
+        rex_rune::settings::interface::AppIcon::Rex
+    );
+}
+
+#[test]
+fn keep_tabs_in_toolbar_is_searchable_from_top_and_saved_only_when_on() {
+    use rex_rune::settings::TabPosition;
+    for (scale, size) in [
+        (1., (640., 480.)),
+        (1., (1024., 700.)),
+        (1.3, (1280., 800.)),
+    ] {
+        let mut rt = settings_at(SettingsSection::Interface, scale, size);
+        let switch = "keep-tabs-in-toolbar";
+        assert_eq!(rt.state.settings.tab_position(), TabPosition::Top);
+        assert!(!rt.state.settings.interface.keep_tabs_in_toolbar);
+
+        // Searchable even while Tab position is Top.
+        rt.update(|s, _| {
+            s.settings_nav.search.text = "keep tabs in toolbar".into();
+            s.settings_search_changed();
+        });
+        let hit = rt
+            .state
+            .settings_nav
+            .hits()
+            .iter()
+            .position(|h| h.label == "Keep tabs in toolbar")
+            .unwrap();
+        rt.update(|s, tx| s.open_settings_hit(hit, tx));
+        settle(&mut rt);
+        let [x, y, w, h] = rect(&rt, switch);
+        assert!(x > 0. && x + w <= size.0 && y > 0. && y + h <= size.1);
+
+        click(&mut rt, switch);
+        settle(&mut rt);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap();
+        assert_eq!(saved["interface"]["keep_tabs_in_toolbar"], true);
+        assert!(relaunch(&rt.state).settings.interface.keep_tabs_in_toolbar);
+
+        for position in [TabPosition::Sidebar, TabPosition::ByState, TabPosition::Top] {
+            rt.update(|s, _| s.set_tab_position(position));
+            settle(&mut rt);
+            assert!(rt.state.settings.interface.keep_tabs_in_toolbar);
+        }
+
+        click(&mut rt, switch);
+        settle(&mut rt);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap();
+        assert!(saved["interface"].get("keep_tabs_in_toolbar").is_none());
+        assert!(!relaunch(&rt.state).settings.interface.keep_tabs_in_toolbar);
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
 }

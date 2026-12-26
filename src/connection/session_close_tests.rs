@@ -1,4 +1,6 @@
 //! Empty-session close checks on the production worker with a mock Rex control socket.
+#[path = "own_tests/session_close.rs"]
+mod own;
 use super::*;
 use session_close::Blocks;
 
@@ -98,6 +100,7 @@ async fn checks_are_detached_deduplicated_and_supported_at_revision_zero() {
                     kind: HumanClose::Session,
                     payload: json!({"session_id": SESSION}),
                     epoch: Some(epoch(&host)),
+                    undo_for_secs: None,
                 })
                 .unwrap();
             let close = next(&mut ws).await;
@@ -189,6 +192,7 @@ async fn stale_checks_and_verified_closes_do_not_cross_a_reconnect() {
             kind: HumanClose::Session,
             payload: json!({"session_id": SESSION}),
             epoch: Some(old),
+            undo_for_secs: None,
         })
         .unwrap();
     send_fence(&host);

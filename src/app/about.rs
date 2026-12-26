@@ -222,9 +222,11 @@ pub fn debug_info(s: &Workspace) -> String {
         s.chrome.active_theme(&s.settings).name,
         (s.settings.ui_scale * 100.).round()
     ));
-    let (family, fallbacks) = s.options.fonts(&s.settings);
+    // What terminals are asked to draw in now: a font chosen in Settings ends this
+    // launch's `--font`, and a change to the fallback list its `--font-fallback`.
+    let (family, fallbacks) = (&s.fonts.requested, s.fallbacks_in_use());
     info.push_str(&format!(
-        "Terminal font: {family} {} px, {}\n",
+        "Terminal font: {family} {} pt, {}\n",
         s.settings.font_size,
         match fallbacks.len() {
             0 => "no fallbacks".to_owned(),
@@ -262,7 +264,7 @@ fn header(s: &Workspace) -> El {
     let line = |words: String| {
         text(words)
             .font(ui(12.))
-            .color(rgb(muted()))
+            .color(rgb(muted_on_card_inset()))
             .align(Align::Center)
             .selectable(true)
     };
@@ -293,7 +295,7 @@ fn header(s: &Workspace) -> El {
         .w_full()
         .items_center()
         .pt(4.)
-        .gap(12.)
+        .gap(10.)
         .child(app_logo(s, 64.).key("about-icon"))
         .child(
             col()
@@ -327,7 +329,7 @@ fn header(s: &Workspace) -> El {
         .child(
             text("For bug reports. Neither copy has host names, addresses or credentials.")
                 .font(ui(11.5))
-                .color(rgb(muted()))
+                .color(rgb(muted_on_card_inset()))
                 .align(Align::Center)
                 .wrap(),
         )
@@ -371,6 +373,12 @@ pub fn section(s: &Workspace) -> El {
     }
     // Finish the metadata section before building Project rows so Settings search
     // associates each row with the section it is actually drawn under.
+    build.push(settings_kit::fact_inline_keyed(
+        "Settings file",
+        s.settings_path.display().to_string(),
+        None,
+        "about-settings-path",
+    ));
     let build = settings_kit::section("", [card(build)]);
     let links = [
         (
@@ -415,14 +423,8 @@ pub fn section(s: &Workspace) -> El {
         header(s),
         build,
         settings_kit::section("Project", [card(links)]),
-        settings_kit::section(
-            "Settings file",
-            [
-                settings_kit::mono_footnote(s.settings_path.display().to_string())
-                    .key("about-settings-path"),
-            ],
-        ),
     ])
+    .gap(16.)
 }
 
 #[cfg(test)]
@@ -503,6 +505,8 @@ mod tests {
             prompts: true,
             collapsed: false,
             shell: None,
+            session_directory: None,
+            icon: None,
             shared: None,
         };
         let mut host = HostModel {

@@ -8,52 +8,82 @@ mod activity_chip_capture_tests;
 mod activity_chip_tests;
 #[path = "activity_list_tests.rs"]
 mod activity_list_tests;
+#[path = "activity_sidebar_tests.rs"]
+mod activity_sidebar_tests;
 #[path = "alternate_scroll_tests.rs"]
 mod alternate_scroll_tests;
 #[path = "bindings_integration_tests.rs"]
 mod bindings_integration_tests;
+#[path = "blur_tests.rs"]
+mod blur_tests;
+#[path = "close_if_program_tests.rs"]
+mod close_if_program_tests;
 #[path = "command_tests.rs"]
 mod command_tests;
 #[path = "compatibility_tests.rs"]
 mod compatibility_tests;
 #[path = "copy_mode_tests.rs"]
 mod copy_mode_tests;
+#[path = "cursor_blink_tests.rs"]
+mod cursor_blink_tests;
 #[path = "directory_tests.rs"]
 mod directory_tests;
+#[path = "hot_path_bench_tests.rs"]
+mod hot_path_bench_tests;
 #[path = "ports_tests.rs"]
 mod ports_tests;
 #[path = "program_resume_tests.rs"]
 mod program_resume_tests;
 // These fixtures exercise Unix process identity and the POSIX download store.
+#[path = "own_tests/answer_stack.rs"]
+mod answer_stack_tests;
 #[cfg(unix)]
 #[path = "downloads_tests.rs"]
 mod downloads_tests;
 #[path = "find_tests.rs"]
 mod find_tests;
+#[path = "first_run_tests.rs"]
+mod first_run_tests;
 #[path = "floating_tests.rs"]
 mod floating_tests;
 #[path = "focus_history_tests.rs"]
 mod focus_history_tests;
 #[path = "font_settings_tests.rs"]
 mod font_settings_tests;
+#[path = "font_weight_tests.rs"]
+mod font_weight_tests;
 #[path = "header_fading_tests.rs"]
 mod header_fading_tests;
+#[path = "home_tests.rs"]
+mod home_tests;
+#[path = "host_filter_tests.rs"]
+mod host_filter_tests;
 #[path = "ime_tests.rs"]
 mod ime_tests;
 #[path = "independent_tab_tests.rs"]
 mod independent_tab_tests;
 #[path = "key_mode_tests.rs"]
 mod key_mode_tests;
+#[path = "launch_tests.rs"]
+mod launch_tests;
 #[path = "menu_tests.rs"]
 mod menu_tests;
+#[path = "mock_rex_tests.rs"]
+mod mock_rex_tests;
 #[path = "navigation_tests.rs"]
 mod navigation_tests;
 #[path = "nerd_symbols_tests.rs"]
 mod nerd_symbols_tests;
 #[path = "notification_tests.rs"]
 mod notification_tests;
+#[path = "notify_coord_tests.rs"]
+mod notify_coord_tests;
+#[path = "opacity_tests.rs"]
+mod opacity_tests;
 #[path = "pane_ergonomics_tests.rs"]
 mod pane_ergonomics_tests;
+#[path = "pane_focus_tests.rs"]
+mod pane_focus_tests;
 #[path = "pane_header_icon_tests.rs"]
 mod pane_header_icon_tests;
 #[path = "pane_header_tests.rs"]
@@ -66,16 +96,22 @@ mod polish_tests;
 mod program_icon_tests;
 #[path = "prompt_tests.rs"]
 mod prompt_tests;
+#[path = "own_tests/question_card.rs"]
+mod question_card_tests;
 #[path = "recorder_tests.rs"]
 mod recorder_tests;
 #[path = "remote_session_tests.rs"]
 mod remote_session_tests;
 #[path = "remote_tests.rs"]
 mod remote_tests;
+#[path = "remote_typing_tests.rs"]
+mod remote_typing_tests;
 #[path = "server_page_tests.rs"]
 mod server_page_tests;
 #[path = "session_close_tests.rs"]
 mod session_close_tests;
+#[path = "session_link_tests.rs"]
+mod session_link_tests;
 #[path = "session_word_tests.rs"]
 mod session_word_tests;
 #[path = "settings_nav_tests.rs"]
@@ -84,10 +120,19 @@ mod settings_nav_tests;
 mod settings_tests;
 #[path = "shared_hosts_tests.rs"]
 mod shared_hosts_tests;
+#[path = "shortcut_cache_tests.rs"]
+mod shortcut_cache_tests;
 #[path = "shortcuts_page_tests.rs"]
 mod shortcuts_page_tests;
+#[path = "sidebar_tests.rs"]
+mod sidebar_tests;
+#[path = "slots_tests.rs"]
+mod slots_tests;
 #[path = "sound_tests.rs"]
 mod sound_tests;
+#[cfg(target_os = "linux")]
+#[path = "own_tests/spoken.rs"]
+mod spoken_tests;
 #[path = "ssh_agent_tests.rs"]
 mod ssh_agent_tests;
 #[path = "tab_fill_tests.rs"]
@@ -100,24 +145,36 @@ mod tab_icon_tests;
 mod tab_number_tests;
 #[path = "tab_tests.rs"]
 mod tab_tests;
+#[path = "term_image_tests.rs"]
+mod term_image_tests;
 #[path = "terminal_settings_tests.rs"]
 mod terminal_settings_tests;
-#[path = "terminals_tests.rs"]
+#[path = "by_state/terminals_tests.rs"]
 mod terminals_tests;
 #[path = "title_row_tests.rs"]
 mod title_row_tests;
 #[path = "titles_tests.rs"]
 mod titles_tests;
+#[path = "toolbar_buttons_tests.rs"]
+mod toolbar_buttons_tests;
 #[path = "toolbar_reveal_tests.rs"]
 mod toolbar_reveal_tests;
 #[path = "updates_tests.rs"]
 mod updates_tests;
+#[path = "own_tests/usage_events.rs"]
+mod usage_events_tests;
+#[path = "wheel_commit_tests.rs"]
+mod wheel_commit_tests;
 #[path = "window_controls_tests.rs"]
 mod window_controls_tests;
 #[path = "wiring_tests.rs"]
 mod wiring_tests;
+#[path = "working_word_tests.rs"]
+mod working_word_tests;
 #[path = "workspace_fixes_tests.rs"]
 mod workspace_fixes_tests;
+#[path = "workspaces_tests.rs"]
+mod workspaces_tests;
 use super::{
     panel::{Form, Intent, PanelKind, SessionAction},
     placeholder, view,
@@ -125,7 +182,7 @@ use super::{
 };
 use clap::Parser;
 use rex_rune::{
-    connection::{HostCommand, HostConnection, Options},
+    connection::{HostCommand, HostConnection, NewSession, Options},
     settings::{Host, Settings, TerminalThemeChoice},
     terminal_theme::ThemeDirs,
 };
@@ -136,11 +193,27 @@ mod appearance_tests;
 #[path = "drag_tests.rs"]
 mod drag_tests;
 
+// Ours.
+#[path = "focus_rail_tests.rs"]
+mod focus_rail_tests;
+#[path = "overlay_tests.rs"]
+mod overlay_tests;
+#[path = "own_tests/reading_width.rs"]
+mod reading_width_tests;
+#[path = "voice_note_tests.rs"]
+mod voice_note_tests;
+
 fn workspace() -> Workspace {
     workspace_hosts(1)
 }
 
 fn workspace_hosts(count: usize) -> Workspace {
+    let mut ws = workspace_before_focus(count);
+    ws.window_focused = true;
+    ws
+}
+
+fn workspace_before_focus(count: usize) -> Workspace {
     let endpoint = "unix:///nonexistent/rex-test.sock";
     let options = Options::parse_from(["rex-rune", "--endpoint", endpoint]);
     let settings = Settings {
@@ -156,6 +229,8 @@ fn workspace_hosts(count: usize) -> Workspace {
                 prompts: true,
                 collapsed: false,
                 shell: None,
+                session_directory: None,
+                icon: None,
                 shared: None,
             })
             .collect(),
@@ -188,7 +263,9 @@ fn relaunch(ws: &Workspace) -> Workspace {
     ]);
     let settings = Settings::load(&ws.settings_path).unwrap();
     let handle = rune::App::new(AppSpec::new("Rex", (1024., 700.), placeholder, view)).handle();
-    Workspace::new(options, settings, ws.settings_path.clone(), handle, None)
+    let mut again = Workspace::new(options, settings, ws.settings_path.clone(), handle, None);
+    again.window_focused = true;
+    again
 }
 
 #[test]
@@ -223,8 +300,8 @@ fn offline_launch(
     use super::workspace::{HostId, HostState};
     let handle = rune::App::new(AppSpec::new("Rex", (1024., 700.), placeholder, view)).handle();
     let mut startup = Vec::new();
-    let ws = Workspace::new_with_connector(
-        Options::parse_from(args),
+    let mut ws = Workspace::new_with_connector(
+        Options::try_from_arguments(args, false).unwrap(),
         settings,
         path,
         handle,
@@ -233,7 +310,10 @@ fn offline_launch(
         |ws, index, explicit| {
             startup.push(ws.startup_session(index, explicit));
             ws.hosts.push(HostState {
+                pane_results: Default::default(),
                 id: HostId(index as u64),
+                projects: None,
+                worker_selected: None,
                 connection: HostConnection {
                     model: Default::default(),
                     commands: flume::unbounded().0,
@@ -247,6 +327,7 @@ fn offline_launch(
             });
         },
     );
+    ws.window_focused = true;
     (ws, startup)
 }
 
@@ -267,6 +348,7 @@ fn launch_after_removing_local_host_uses_the_saved_ssh_host_unless_overridden() 
         label: "Remote".into(),
         endpoint: remote.into(),
         shell: Some("fish".into()),
+        session_directory: Some("/home/user/Work".into()),
         ..settings.hosts[0].clone()
     });
     settings.sessions.insert(remote.into(), "previous".into());
@@ -285,7 +367,13 @@ fn launch_after_removing_local_host_uses_the_saved_ssh_host_unless_overridden() 
             &["rex-rune", "--new", "foo"][..],
             StartupSession {
                 preferred: None,
-                create: Some(("foo".into(), Some("fish".into()))),
+                create: Some(NewSession {
+                    label: Some("foo".into()),
+                    tab_label: Some(rex_rune::connection::DEFAULT_TAB_LABEL.into()),
+                    shell: Some("fish".into()),
+                    cwd: Some("/home/user/Work".into()),
+                    ..Default::default()
+                }),
             },
         ),
     ] {
@@ -342,7 +430,11 @@ fn rex_server_overrides_the_saved_host_and_endpoint_flag_overrides_rex_server() 
             selecting("previous"),
             StartupSession {
                 preferred: None,
-                create: Some(("foo".into(), None)),
+                create: Some(NewSession {
+                    label: Some("foo".into()),
+                    tab_label: Some(rex_rune::connection::DEFAULT_TAB_LABEL.into()),
+                    ..Default::default()
+                }),
             },
         ]
     );
@@ -524,11 +616,14 @@ fn click(rt: &mut Runtime<Workspace>, key: &str) {
     }
 }
 
-/// Every session a host was asked to create, as (label, shell).
-fn creates(rx: &flume::Receiver<HostCommand>) -> Vec<(Option<String>, Option<String>)> {
+/// Every session a host was asked to create, as (label, how it starts).
+/// The sessions created: each one's label, shell and starting folder.
+fn creates(
+    rx: &flume::Receiver<HostCommand>,
+) -> Vec<(Option<String>, Option<String>, Option<String>)> {
     rx.try_iter()
         .filter_map(|c| match c {
-            HostCommand::CreateSession { label, shell } => Some((label, shell)),
+            HostCommand::CreateSession { label, shell, cwd } => Some((label, shell, cwd)),
             _ => None,
         })
         .collect()
@@ -541,7 +636,7 @@ fn has(rt: &Runtime<Workspace>, key: &str) -> bool {
 }
 
 #[test]
-fn host_plus_creates_on_its_own_host_at_once_with_its_shell() {
+fn host_plus_creates_on_its_own_host_at_once_with_its_shell_and_directory() {
     let mut ws = workspace_hosts(3);
     ws.sidebar.toggle();
     let active = capture_host(&mut ws, 0);
@@ -554,14 +649,18 @@ fn host_plus_creates_on_its_own_host_at_once_with_its_shell() {
     ws.hosts[1].model.sessions = vec![session("b")];
     ws.hosts[2].model.sessions = vec![session("away")];
     ws.settings.hosts[1].shell = Some("zsh".into());
+    ws.settings.hosts[1].session_directory = Some("/home/me/Work".into());
     ws.settings.hosts[1].collapsed = true;
     let mut rt = runtime(ws);
     assert!(has(&rt, "host-new-session:0") && has(&rt, "host-new-session:1"));
     assert!(!has(&rt, "host-new-session:2"), "offline hosts have no +");
-    assert!(has(&rt, "host-new-session-slot:2"), "but keep its slot");
+    assert!(has(&rt, "retry-host:2"), "Retry owns the offline slot");
 
     click(&mut rt, "host-new-session:1");
-    assert_eq!(creates(&other), [(None, Some("zsh".to_owned()))]);
+    assert_eq!(
+        creates(&other),
+        [(None, Some("zsh".into()), Some("/home/me/Work".into()))]
+    );
     assert!(
         creates(&active).is_empty(),
         "nothing goes to the active host"
@@ -679,6 +778,10 @@ fn the_empty_host_row_collapses_with_its_host() {
     ws.hosts[1].model.connected = true;
     let mut rt = runtime(ws);
     assert!(has(&rt, "new-session-on:1"));
+    assert!(
+        !has(&rt, "host-new-session:1"),
+        "one create target while expanded"
+    );
     click(&mut rt, "host-disclosure:1");
     // Let the leaving row finish its exit.
     for _ in 0..90 {
@@ -686,7 +789,7 @@ fn the_empty_host_row_collapses_with_its_host() {
     }
     assert!(rt.state.settings.hosts[1].collapsed);
     assert!(!has(&rt, "new-session-on:1"), "collapsing hides the row");
-    assert!(has(&rt, "host-new-session:1"), "the header + stays");
+    assert!(has(&rt, "host-new-session:1"), "the header + takes over");
     click(&mut rt, "host-disclosure:1");
     assert!(has(&rt, "new-session-on:1"), "expanding brings it back");
     std::fs::remove_file(&rt.state.settings_path).ok();
@@ -701,7 +804,7 @@ fn empty_host_row_creates_in_one_step() {
     let mut rt = runtime(ws);
     assert!(!has(&rt, "new-session-on:0"), "offline hosts keep retry");
     click(&mut rt, "new-session-on:1");
-    assert_eq!(creates(&other), [(None, None)]);
+    assert_eq!(creates(&other), [(None, None, None)]);
     assert_eq!(rt.state.active, 1);
     assert!(rt.state.panel.is_none());
     assert_eq!(focused(&rt), None);
@@ -724,7 +827,7 @@ fn only_a_switcher_query_names_the_new_session() {
     assert_eq!(footer[0].detail, "", "no shortcut hint for a named create");
     assert_eq!(footer[1].label, "Create \"api\" on another host…");
     ws.perform(footer[0].action.clone(), &mut tx);
-    assert_eq!(creates(&active), [(Some("api".to_owned()), None)]);
+    assert_eq!(creates(&active), [(Some("api".to_owned()), None, None)]);
     assert!(ws.panel.is_none());
 
     // Another host via the chooser keeps the name and says so.
@@ -734,7 +837,7 @@ fn only_a_switcher_query_names_the_new_session() {
     assert_eq!(ws.panel.as_ref().unwrap().title, "Create \"api\" on…");
     let host = ws.entries().remove(1);
     ws.perform(host.action, &mut tx);
-    assert_eq!(creates(&other), [(Some("api".to_owned()), None)]);
+    assert_eq!(creates(&other), [(Some("api".to_owned()), None, None)]);
 
     // Commands' query is a search, never a name.
     ws.picker(false);
@@ -746,7 +849,7 @@ fn only_a_switcher_query_names_the_new_session() {
         .expect("Commands create");
     assert_eq!(entry.label, "New session on test-1");
     ws.perform(entry.action, &mut tx);
-    assert_eq!(creates(&other), [(None, None)]);
+    assert_eq!(creates(&other), [(None, None, None)]);
     assert!(creates(&active).is_empty());
     std::fs::remove_file(&ws.settings_path).ok();
 }
@@ -780,7 +883,7 @@ fn every_connected_host_offers_a_new_session_in_the_switcher() {
         .find(|e| matches!(e.action, Intent::CreateOn(1, _)))
         .unwrap();
     ws.perform(row.action, &mut tx);
-    assert_eq!(creates(&other), [(None, None)]);
+    assert_eq!(creates(&other), [(None, None, None)]);
 
     // A typed name carries into both the row and the header button.
     ws.picker(true);
@@ -870,6 +973,9 @@ fn tabs_and_splits_start_the_right_hosts_shell() {
     ws.term_theme = Some(rex_rune::terminal_theme::TerminalTheme::midnight());
     let target = super::panel::PaneTarget {
         host: 1,
+        host_id: ws.hosts[1].id,
+        epoch: ws.hosts[1].model.connection_epoch,
+        window: Some("w".into()),
         session: "b".into(),
         block: "block:1".into(),
         label: "shell".into(),
@@ -909,7 +1015,10 @@ fn tabs_and_splits_start_the_right_hosts_shell() {
 
 /// Host 0 connected on session "s" with a one-pane tab "single" and a split tab "split".
 fn tabbed_workspace(active: &str) -> (Workspace, flume::Receiver<HostCommand>) {
-    let mut ws = workspace();
+    with_tabs(workspace(), active)
+}
+
+fn with_tabs(mut ws: Workspace, active: &str) -> (Workspace, flume::Receiver<HostCommand>) {
     let rx = capture_host(&mut ws, 0);
     let model = &mut ws.hosts[0].model;
     model.connected = true;
@@ -1001,14 +1110,36 @@ fn compact_separators_are_straight_full_length_lines_in_both_directions() {
                 .into_iter()
                 .find(|e| e.key.as_deref() == Some("divider-line"))
                 .unwrap();
+            let (offset, thickness) = if dragging { (4., 2.) } else { (5., 1.) };
             assert_eq!(
                 line.rect,
                 if vertical {
-                    [5., 0., 1., 100.]
+                    [offset, 0., thickness, 100.]
                 } else {
-                    [0., 5., 100., 1.]
+                    [0., offset, 100., thickness]
                 }
             );
+            assert!(
+                rt.presented_pose("divider-line")
+                    .unwrap()
+                    .shadows()
+                    .is_empty()
+            );
+            if !dragging {
+                let hover = |rt: &Runtime<(bool, bool)>| {
+                    rt.elements()
+                        .into_iter()
+                        .find(|e| e.key.as_deref() == Some("divider-hover"))
+                        .unwrap()
+                };
+                assert_eq!(hover(&rt).opacity, 0.);
+                rt.pointer_move(5., 5.);
+                for _ in 0..30 {
+                    rt.frame(1. / 60.);
+                }
+                assert_eq!(hover(&rt).opacity, 1.);
+                assert_eq!(hover(&rt).rect[if vertical { 2 } else { 3 }], 2.);
+            }
         }
     }
 }
@@ -1029,6 +1160,10 @@ fn pane_density_switch_saves_and_keeps_split_geometry_and_reconnect_controls() {
     ws.perform(Intent::Settings, &mut rune::Tx::default());
     let mut rt = runtime(ws);
     assert!(has(&rt, "pane-density"));
+    rt.update(|_, tx| tx.scroll_center("pane-density"));
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
     for (label, density) in [
         ("Compact", PaneDensity::Compact),
         ("Comfortable", PaneDensity::Comfortable),
@@ -1143,8 +1278,7 @@ fn a_tabs_menu_and_middle_click_act_on_that_tab() {
     assert_eq!(panel.tab.as_ref().map(|t| t.window.as_str()), Some("split"));
     assert_eq!(panel.title, "dev");
     let labels: Vec<String> = rt.state.entries().into_iter().map(|e| e.label).collect();
-    assert_eq!(labels.first().map(String::as_str), Some("Rename tab…"));
-    assert_eq!(labels.last().map(String::as_str), Some("Close tab…"));
+    assert_eq!(labels, ["Rename…", "Close…"]);
     assert!(has(&rt, "menu-surface"));
     press(&mut rt, Key::Escape);
     assert!(rt.state.panel.is_none());
@@ -1546,6 +1680,7 @@ fn session_menu_acts_on_its_row_not_the_current_session() {
             ("Rename session…".to_owned(), true),
             ("Move up".to_owned(), true),
             ("Move down".to_owned(), true),
+            ("Copy session link".to_owned(), true),
             ("Close session…".to_owned(), true),
         ]
     );
@@ -1641,6 +1776,7 @@ fn session_menu_on_an_edge_row_and_an_offline_host() {
             ("Rename session…".to_owned(), false),
             ("Move up".to_owned(), false),
             ("Move down".to_owned(), false),
+            ("Copy session link".to_owned(), true),
             ("Retry connection".to_owned(), true),
             ("Edit host…".to_owned(), true),
             ("Close session…".to_owned(), false),
@@ -1788,8 +1924,49 @@ fn zoom_in_a_query_keeps_text_and_small_windows_keep_their_layout_floor() {
     std::fs::remove_file(&rt.state.settings_path).unwrap();
 }
 
+/// A live grid and a window event queue for testing server-driven layout updates.
+fn server_runtime(
+    mut ws: Workspace,
+    block: &str,
+) -> (Runtime<Workspace>, rune::AppHandle<Workspace>) {
+    let (sender, _terminal) = flume::unbounded();
+    pane_verb_tests::framed_terminal(&mut ws, block, &sender, b"shell");
+    let key = ws.term_key(block);
+    ws.hosts[0]
+        .model
+        .terminals
+        .insert(key.1.clone(), ws.terminals[&key].connection.clone());
+    let shared = ws.hosts[0].connection.model.clone();
+    *shared.lock().unwrap() = ws.hosts[0].model.clone();
+    // Window runtimes require a cause for animation. A bare Runtime doesn't.
+    let size = (1024., 700.);
+    let app = rune::App::new(AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: super::fonts::TEST_FAMILIES,
+        on_key: Some(super::input::on_window_key),
+        poll: Some(super::poll),
+        ..AppSpec::new("Rex", size, placeholder, view)
+    })
+    .with_state(ws);
+    let handle = app.handle();
+    let rt = app.headless_runtime(size, Env::new(true, 1.));
+    (rt, handle)
+}
+
 fn runtime_at(ws: Workspace, size: (f32, f32)) -> Runtime<Workspace> {
     headless(ws, size, None)
+}
+
+fn assert_popup_shadow(rt: &Runtime<Workspace>, frame: &str, content: &str) {
+    let elements = rt.elements();
+    let get = |key| {
+        elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap()
+    };
+    assert!(!get(frame).clips && get(content).clips);
+    assert!(!rt.presented_pose(frame).unwrap().shadows().is_empty());
 }
 
 /// [`runtime`] with the app's poll hook, which a headless runtime otherwise lacks: every frame
@@ -1818,6 +1995,20 @@ fn headless(
     rt
 }
 
+fn assert_settings_under(rt: &Runtime<Workspace>) {
+    let elements = rt.elements();
+    let frame = elements
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("settings-frame"))
+        .expect("Settings remains mounted underneath");
+    assert!(frame.inert && frame.visible[3] > 0.);
+    assert!(
+        !elements
+            .iter()
+            .any(|e| e.focused && e.path.starts_with(&frame.path))
+    );
+}
+
 fn focused(rt: &Runtime<Workspace>) -> Option<String> {
     rt.elements()
         .into_iter()
@@ -1833,6 +2024,43 @@ fn press(rt: &mut Runtime<Workspace>, key: Key) {
     for _ in 0..3 {
         rt.frame(1. / 60.);
     }
+}
+
+#[test]
+fn keyboard_close_keeps_the_safe_answer_and_never_types_into_the_terminal() {
+    let (mut ws, host) = tabbed_workspace("split");
+    let (sender, pty) = flume::unbounded();
+    live_terminal(&mut ws, "block:b", &sender);
+    let mut rt = runtime_at(ws, (640., 480.));
+    for answer in [Key::Escape, Key::Enter, Key::Tab] {
+        rt.key(KeyEvent {
+            key: Key::Text("W".into()),
+            mods: Mods {
+                ctrl: true,
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(1. / 60.);
+        assert!(
+            focused(&rt).is_some_and(|p| p.ends_with("cancel-close")),
+            "first frame"
+        );
+        press(&mut rt, answer.clone());
+        if answer == Key::Tab {
+            assert!(focused(&rt).is_some_and(|p| p.ends_with("confirm-close")));
+            press(&mut rt, Key::Escape);
+        }
+        assert!(rt.state.panel.is_none());
+        assert!(requests(&host).is_empty());
+        assert!(sent_keys(&pty).is_empty());
+    }
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        sent_keys(&pty).len(),
+        1,
+        "the terminal receives Enter after dismissal"
+    );
 }
 
 #[test]
@@ -1856,6 +2084,54 @@ fn close_confirmation_opens_on_keep_running_and_return_keeps_it_running() {
         "Return pressed Keep running and closed the dialog"
     );
     assert!(rt.state.notices.is_empty(), "no request failed");
+}
+
+/// A pane and a tab named after a long task make a title wider than the dialog. It takes a
+/// second line inside the dialog rather than running past the right edge on one.
+/// Run individually with REX_TEST_SNAP_DIR to also draw the long title at 640×480.
+#[test]
+fn a_long_dialog_title_wraps_inside_the_dialog() {
+    use pane_verb_tests::{Camera, studio};
+
+    let mut camera = Camera::new();
+    let _families = camera
+        .as_ref()
+        .map(|_| rune::text::with_families("Inter", "IBM Plex Mono"));
+    let mut title_height = |title: &str, capture: bool| {
+        let mut ws = workspace();
+        ws.viewport = [640., 480.];
+        ws.panel = Some(super::panel::Panel::new(
+            PanelKind::Confirm {
+                method: "block.close".into(),
+                payload: serde_json::json!({}),
+                description: "Ends the program in this pane.".into(),
+            },
+            title,
+            &[],
+        ));
+        let mut rt = studio(ws, (640., 480.), Env::new(true, 1.), camera.is_some());
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+        }
+        if capture && let Some(camera) = &mut camera {
+            camera.snap(&mut rt, "long-close-dialog-title");
+        }
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some(title))
+            .expect("the title")
+            .rect[3]
+    };
+
+    let one_line = title_height("Close Terminal in dev?", false);
+    let long = title_height(
+        "Close T3 pair Tailscale port 443 conflict in T3 pair Tailscale port 443 conflict?",
+        true,
+    );
+    assert!(
+        long > one_line * 1.5,
+        "a title wider than the dialog takes a second line: {long} against one line's {one_line}"
+    );
 }
 
 /// The steps of #106: Tab from Keep running to Close, then Return.
@@ -2156,7 +2432,7 @@ fn forms_focus_their_first_field_and_settings_start_on_its_section_list() {
         super::panel::SettingsSection::Terminal
     );
     let font = rt.state.settings.font_size;
-    // Back joins the tab order once the section visit has created history; Font style
+    // Back joins the tab order once the section visit has created history; Font weight
     // is the additional stop between the family picker and size controls.
     for _ in 0..6 {
         press(&mut rt, Key::Tab);
@@ -2383,6 +2659,8 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
         rt.state.panel.as_ref().map(|p| &p.kind),
         Some(PanelKind::Themes)
     ));
+    assert_eq!(rt.state.theme_swatches["Rex Test Mocha"][0], 0x1e1e2e);
+    assert_eq!(rt.state.theme_swatches["Paper"][0], 0xf2eede);
     let rows = |ws: &Workspace| {
         ws.entries()
             .into_iter()
@@ -3200,7 +3478,7 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
     // The skill these agents share is explained once for the group, not on each row.
     let shared = element_text(&rt, "agents-shared").join(" | ");
     assert!(
-        shared.starts_with("Codex, OpenCode, Pi and OMP share one skill"),
+        shared.starts_with("Codex, OpenCode, Pi, Antigravity and OMP share one skill"),
         "{shared}"
     );
     assert!(
@@ -3229,9 +3507,11 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
         .filter_map(|e| e.text)
         .collect::<Vec<_>>()
         .join("\n");
+    assert_settings_under(&rt);
     // The shared skill names every agent it affects, not only the one asked for.
     assert!(
-        lines.contains("Create skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, OMP"),
+        element_text(&rt, "agent-step:0").join(" ")
+            == "Create skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, Antigravity, OMP",
         "{lines}"
     );
     assert!(
@@ -3246,6 +3526,240 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
         rt.state.panel.as_ref().map(|p| &p.kind),
         Some(PanelKind::Settings)
     ));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn antigravity_lists_as_antigravity_and_installs_with_agy() {
+    use super::integrations::AgentChange;
+    let home = omp_home("antigravity");
+    let mut rt = integrations_open(Ok(SKILL_STATUS.into()), omp_at(&home));
+    let row = element_text(&rt, "agent:agy").join(" | ");
+    assert_eq!(row, "Antigravity | Not installed | Install…");
+    click(&mut rt, "agent-setup:agy");
+    let change = AgentChange::Setup {
+        agents: vec!["agy".into()],
+        force: false,
+    };
+    let preview = rt.state.integrations.ran.last().unwrap().clone();
+    assert_eq!(preview, change.args(false, true));
+    assert!(preview.contains(&"--agent=agy".to_owned()), "{preview:?}");
+    rt.state.show_agent_preview(
+        change.clone(),
+        Ok(r#"{"steps": [
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.agents/skills/rex", "change": "created"},
+                {"harnesses": ["agy"], "kind": "hook",
+                 "path": "/home/user/.gemini/config/hooks.json", "change": "created"},
+                {"harnesses": ["agy"], "kind": "hook", "change": "skipped",
+                 "reason": "Antigravity CLI has no UserPromptSubmit hook event"}]}"#
+            .into()),
+    );
+    let ws = rt.state;
+    assert_eq!(
+        ws.panel.as_ref().unwrap().title,
+        "Set up Rex for Antigravity?"
+    );
+    let mut rt = runtime_at(ws, (1280., 900.));
+    let lines = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        element_text(&rt, "agent-step:0").join(" "),
+        "Create skill /home/user/.agents/skills/rex · Antigravity, Codex, OpenCode, Pi, OMP"
+    );
+    assert_eq!(
+        element_text(&rt, "agent-step:1").join(" "),
+        "Create hook /home/user/.gemini/config/hooks.json · Antigravity"
+    );
+    assert!(!lines.contains("no UserPromptSubmit hook event"), "{lines}");
+    click(&mut rt, "agents-apply");
+    assert_eq!(
+        rt.state.integrations.ran.last().unwrap(),
+        &change.args(false, false)
+    );
+}
+
+#[test]
+fn removing_antigravity_labels_legacy_copies_alone_and_says_no_shared_skill_changes() {
+    use super::integrations::AgentChange;
+    let home = omp_home("remove-antigravity");
+    let mut rt = integrations_open(Ok(SKILL_STATUS.into()), omp_at(&home));
+    let change = AgentChange::Remove {
+        agents: vec!["agy".into()],
+    };
+    rt.state.show_agent_preview(
+        change,
+        Ok(r#"{
+            "dry_run": true,
+            "action": "remove",
+            "scope": "user",
+            "steps": [
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.agents/skills/rex", "change": "absent"},
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.gemini/config/skills/rex", "change": "removed"},
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.gemini/antigravity-cli/skills/rex", "change": "absent"},
+                {"harnesses": ["agy"], "kind": "hook",
+                 "path": "/home/user/.gemini/config/hooks.json", "change": "absent"},
+                {"harnesses": ["agy"], "kind": "hook", "change": "skipped",
+                 "reason": "Antigravity CLI has no UserPromptSubmit hook event"}]}"#
+            .into()),
+    );
+    let ws = rt.state;
+    assert_eq!(
+        ws.panel.as_ref().unwrap().title,
+        "Remove Rex from Antigravity?"
+    );
+    let rt = runtime_at(ws, (1280., 900.));
+    let lines = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        element_text(&rt, "agent-step:0").join(" "),
+        "Remove skill /home/user/.gemini/config/skills/rex · Antigravity"
+    );
+    assert!(element_text(&rt, "agent-step:1").is_empty());
+    assert!(!lines.contains("shared skill changes"), "{lines}");
+}
+
+#[test]
+fn an_older_rex_without_agy_still_lists_the_other_agents() {
+    use super::integrations::{AgentStatus, setup_all};
+    let mut status: serde_json::Value = serde_json::from_str(SKILL_STATUS).unwrap();
+    status["harnesses"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|h| h["id"] != "agy");
+    let home = omp_home("older-rex");
+    let rt = integrations_open(Ok(status.to_string()), omp_at(&home));
+    assert!(element_text(&rt, "agent:agy").is_empty());
+    for (id, row) in [
+        ("claude", "Claude Code | Not installed | Install…"),
+        ("codex", "Codex | Not installed | Install…"),
+        ("opencode", "OpenCode | Not installed | Install…"),
+        ("pi", "Pi | Not installed | Install…"),
+        ("omp", "OMP | Not installed | Install…"),
+    ] {
+        assert_eq!(
+            element_text(&rt, &format!("agent:{id}")).join(" | "),
+            row,
+            "{id}"
+        );
+    }
+    let texts = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>();
+    assert!(
+        !texts.iter().any(|t| t.contains("Antigravity")),
+        "{texts:?}"
+    );
+    let AgentStatus::Ready(harnesses) = &rt.state.integrations.status else {
+        panic!("status not read");
+    };
+    let change = setup_all(harnesses).unwrap();
+    let args = change.args(false, true);
+    let named: Vec<_> = args
+        .iter()
+        .filter(|a| a.starts_with("--agent="))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "--agent=claude",
+            "--agent=codex",
+            "--agent=opencode",
+            "--agent=pi"
+        ],
+        "{args:?}"
+    );
+}
+
+#[test]
+#[ignore = "run individually with REX_TEST_SNAP_DIR"]
+fn integrations_settings_draw() {
+    use pane_verb_tests::{Camera, studio};
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let mut camera = Camera::new().expect("REX_TEST_SNAP_DIR");
+    let home = omp_home("draw");
+    let size = if std::env::var_os("REX_380_MINIMUM").is_some() {
+        (640., 480.)
+    } else {
+        (1024., 700.)
+    };
+    let suffix = if size.0 == 640. {
+        "minimum"
+    } else {
+        "standard"
+    };
+    let mut ws = workspace();
+    ws.integrations.omp = omp_at(&home);
+    ws.perform(Intent::Settings, &mut rune::Tx::default());
+    ws.open_section(super::panel::SettingsSection::Integrations);
+    ws.apply_agent_status(Ok(SKILL_STATUS.into()));
+    let mut rt = studio(ws, size, Env::new(true, 1.), true);
+    for _ in 0..90 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(
+        element_text(&rt, "agent:agy").join(" | "),
+        "Antigravity | Not installed | Install…"
+    );
+    camera.snap(&mut rt, &format!("integrations-{suffix}"));
+}
+
+#[test]
+fn cancelling_an_agent_preview_returns_to_the_button_after_the_dry_run() {
+    use super::integrations::AgentChange;
+    let home = omp_home("preview-return");
+    let mut rt = integrations_open(Ok(SKILL_STATUS.into()), omp_at(&home));
+    let trigger = "agent-setup:codex";
+    rt.update(|_, tx| tx.focus(trigger, true));
+    click(&mut rt, trigger);
+    let scroll = rt.state.settings_nav.offset().get();
+    rt.update(|s, _| {
+        s.show_agent_preview(
+            AgentChange::Setup {
+                agents: vec!["codex".into()],
+                force: false,
+            },
+            Ok(SKILL_SETUP_CODEX.into()),
+        )
+    });
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert_settings_under(&rt);
+    press(&mut rt, Key::Escape);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(rt.state.settings_nav.offset().get(), scroll);
+    assert!(
+        focused(&rt).is_some_and(|p| p.ends_with(trigger)),
+        "{:?}",
+        focused(&rt)
+    );
+    assert_eq!(
+        rt.state
+            .integrations
+            .ran
+            .iter()
+            .filter(|args| args.iter().any(|arg| arg == "--dry-run"))
+            .count(),
+        1
+    );
+    std::fs::remove_dir_all(home).ok();
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -3332,7 +3846,8 @@ fn removing_omp_previews_that_pi_loses_the_skill_too() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        lines.contains("Remove skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, OMP"),
+        element_text(&rt, "agent-step:0").join(" ")
+            == "Remove skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, Antigravity, OMP",
         "{lines}"
     );
     assert!(
@@ -3538,6 +4053,64 @@ fn terminal_copies_reach_the_clipboard_once_and_only_in_the_foreground() {
             Some("later copy")
         );
         std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+}
+
+#[test]
+fn a_window_already_focused_at_creation_hears_the_gain_before_its_first_frame() {
+    let mut rt = super::fonts::test_runtime(
+        workspace_before_focus(1),
+        view,
+        (1024., 700.),
+        Env::new(true, 1.),
+    );
+    rt.window_focus(true);
+    rt.frame(1. / 60.);
+    assert!(rt.state.window_focused);
+}
+
+#[test]
+fn a_background_launch_waits_for_focus_to_claim_copy_and_outline() {
+    use rex_rune::connection::clipboard::ClipboardCopy;
+    let (mut ws, rx) = with_tabs(workspace_before_focus(1), "split");
+    ws.settings.pane_density = rex_rune::settings::PaneDensity::Compact;
+    ws.settings.interface.highlight_active_pane = Some(true);
+    ws.hosts[0].model.visible = true;
+    *ws.hosts[0].connection.model.lock().unwrap() = ws.hosts[0].model.clone();
+    let mut rt = runtime(ws);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    for event in [None, Some(true), Some(false)] {
+        if let Some(focused) = event {
+            rt.window_focus(focused);
+            rt.frame(1. / 60.);
+        }
+        clipboard.set_text("other app");
+        rt.update(|s, tx| {
+            // After blur, even a newly visible pane would be eligible for a claim.
+            if event == Some(false) {
+                s.claimed.clear();
+            }
+            s.hosts[0].connection.model.lock().unwrap().clipboard = Some(ClipboardCopy {
+                session: "s".into(),
+                block: "block:b".into(),
+                text: "terminal".into(),
+            });
+            s.sync(0, tx);
+        });
+        rt.frame(1. / 60.);
+        let focused = event == Some(true);
+        assert_eq!(has(&rt, "pane-outline:block:b"), focused, "{event:?}");
+        assert_eq!(
+            clipboard.text().as_deref().map(String::as_str),
+            Some(if focused { "terminal" } else { "other app" }),
+            "{event:?}"
+        );
+        let claims = rx
+            .try_iter()
+            .filter(|c| matches!(c, HostCommand::Claim { .. }))
+            .count();
+        assert_eq!(claims, usize::from(focused), "{event:?}");
     }
 }
 
@@ -3828,7 +4401,12 @@ fn modified_terminal_keys_reach_the_pty_and_reserved_combinations_stay_local() {
 #[test]
 fn a_clipboard_paste_reaches_only_the_pane_that_asked_while_it_stays_focused() {
     use rex_rune::connection::Command;
-    for (move_focus, expected) in [(false, Some("pasted")), (true, None)] {
+    for (change, expected) in [
+        ("none", Some("pasted")),
+        ("focus", None),
+        ("replace", None),
+        ("reconnect", None),
+    ] {
         let (mut ws, _rx) = tabbed_workspace("split");
         let (sender, sent) = flume::unbounded();
         for block in ["block:b", "block:c"] {
@@ -3849,12 +4427,15 @@ fn a_clipboard_paste_reaches_only_the_pane_that_asked_while_it_stays_focused() {
         rt.update(move |s, tx| {
             super::input::on_key(s, &paste, tx);
         });
-        if move_focus {
-            rt.update(|s, _| {
+        rt.update(|s, _| match change {
+            "replace" => live_terminal(s, "block:b", &sender),
+            "reconnect" => s.hosts[0].model.connection_epoch += 1,
+            "focus" => {
                 let view = s.hosts[0].model.views.get_mut("s").unwrap();
                 view.windows[1].focused_block_id = Some("block:c".into());
-            });
-        }
+            }
+            _ => {}
+        });
         for _ in 0..3 {
             rt.frame(1. / 60.);
         }
@@ -3875,8 +4456,9 @@ fn a_clipboard_paste_reaches_only_the_pane_that_asked_while_it_stays_focused() {
                 .map(|text| ("block:b".to_owned(), text.to_owned()))
                 .into_iter()
                 .collect::<Vec<_>>(),
-            "focus moved: {move_focus}"
+            "change: {change}"
         );
+        assert_eq!(rt.state.last_terminal_input.is_some(), expected.is_some());
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
 }
@@ -4351,7 +4933,7 @@ fn files_dropped_on_a_pane_upload_there_and_focus_it() {
     let path = std::path::PathBuf::from("/tmp/a b.png");
     rt.drag_files(vec![path.clone()], Some(at));
     rt.frame(1. / 60.);
-    assert_eq!(rt.state.drop_hover.as_deref(), Some("block:c"));
+    assert_eq!(rt.state.drop_hover, Some(rt.state.term_key("block:c")));
     rt.drop_files(vec![path], Some(at));
     rt.frame(1. / 60.);
     assert_eq!(rt.state.drop_hover, None);
@@ -4362,6 +4944,7 @@ fn files_dropped_on_a_pane_upload_there_and_focus_it() {
                 session,
                 block,
                 files,
+                ..
             } => Some((session, block, files[0].name.clone(), files.len())),
             _ => None,
         })
@@ -4375,6 +4958,10 @@ fn files_dropped_on_a_pane_upload_there_and_focus_it() {
             .any(|c| matches!(c, HostCommand::Request { method, payload }
             if method == "session.focus_block" && payload["block_id"] == "block:c")),
         "the pane a file is dropped on takes focus"
+    );
+    assert!(
+        rt.state.last_terminal_input.is_none(),
+        "Rex types the paths, not this window"
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
@@ -4740,6 +5327,29 @@ fn ssh_install_unrecognized_prompt_has_only_stop_and_copy() {
 }
 
 #[test]
+fn disconnected_host_recovery_names_the_host_and_opens_the_existing_controls() {
+    for (key, edit) in [("empty-edit-host", true), ("empty-switch-host", false)] {
+        let mut ws = workspace_hosts(2);
+        ws.settings.hosts[0].label = "Build host".into();
+        let rx = capture_host(&mut ws, 0);
+        let mut rt = runtime_at(ws, (640., 480.));
+        assert_eq!(element_text(&rt, "empty-title"), ["Build host unavailable"]);
+        click(&mut rt, key);
+        let panel = &rt.state.panel.as_ref().expect("recovery surface").kind;
+        if edit {
+            assert!(matches!(
+                panel,
+                PanelKind::Form(super::panel::Form::EditHost(0))
+            ));
+        } else {
+            assert!(matches!(panel, PanelKind::SwitchHost));
+        }
+        press(&mut rt, Key::Escape);
+        assert!(rx.try_iter().next().is_none());
+    }
+}
+
+#[test]
 fn ssh_start_is_explicit_one_shot_and_defaults_to_not_now() {
     if rex_rune::platform::local::require_ssh().is_err() {
         return;
@@ -4748,7 +5358,11 @@ fn ssh_start_is_explicit_one_shot_and_defaults_to_not_now() {
     ws.settings.hosts[0].endpoint = "ssh://work-alias".into();
     ws.hosts[0].model.ssh_problem = Some(ssh_facts("Linux", 1000, true));
     let commands = capture_host(&mut ws, 0);
-    let mut rt = runtime(ws);
+    let mut rt = runtime_at(ws, (640., 480.));
+    // Let the empty pane settle at the minimum window size before clicking.
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
     assert!(has(&rt, "offer-ssh-start"));
     assert!(rt.state.ssh_setup.ran.is_empty());
     click(&mut rt, "offer-ssh-start");
@@ -4756,6 +5370,18 @@ fn ssh_start_is_explicit_one_shot_and_defaults_to_not_now() {
         rt.state.panel.as_ref().unwrap().kind,
         PanelKind::StartSsh { .. }
     ));
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
+    let details = pane_verb_tests::rect(&rt, "ssh-start-details");
+    assert!(pane_verb_tests::rect(&rt, "ssh-start-thumb")[3] > 0.);
+    for key in ["copy-ssh-start", "copy-ssh-version", "copy-ssh-server"] {
+        let button = pane_verb_tests::rect(&rt, key);
+        assert!(
+            button[1] >= details[1] && button[1] + button[3] <= details[1] + details[3],
+            "{key}: {button:?} in {details:?}"
+        );
+    }
     let copy = element_text(&rt, "dialog").join("\n");
     assert!(
         copy.contains("loginctl enable-linger")
@@ -5031,6 +5657,12 @@ fn ssh_setup_does_not_offer_for_auth_errors_custom_sockets_or_stale_hosts() {
 #[test]
 fn discovered_listeners_are_reviewed_before_connecting() {
     let mut ws = workspace();
+    ws.open_panel(PanelKind::Discover, "Add host", &[("Search", "", "")]);
+    ws.apply_scan(0, Ok(vec![]));
+    assert_eq!(
+        ws.discovery_empty_message(),
+        "No other machines found on your tailnet."
+    );
     ws.apply_scan(0, Ok(tailnet()));
     ws.apply_probe(
         0,
@@ -5052,6 +5684,12 @@ fn discovered_listeners_are_reviewed_before_connecting() {
             .contains("not reachability or permission checks")
     );
     let before = ws.settings.hosts.len();
+    let mut rt = runtime_at(ws, (640., 480.));
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(pane_verb_tests::rect(&rt, "machine-listeners:2")[3], 18.);
+    let mut ws = rt.state;
     ws.add_machine(2, &mut rune::Tx::default());
     assert_eq!(ws.settings.hosts.len(), before);
     let panel = ws.panel.as_ref().unwrap();
@@ -5428,6 +6066,7 @@ fn escape_walks_back_from_a_machine_form_to_the_list_and_settings() {
     );
     ws.perform(Intent::MachineForm(3), &mut tx);
     let mut rt = runtime(ws);
+    assert_settings_under(&rt);
     assert!(matches!(
         rt.state.panel.as_ref().unwrap().kind,
         PanelKind::Form(Form::AddSsh(3))
@@ -5437,6 +6076,7 @@ fn escape_walks_back_from_a_machine_form_to_the_list_and_settings() {
         matches!(rt.state.panel.as_ref().unwrap().kind, PanelKind::Discover),
         "Escape on the form returns to the list"
     );
+    assert_settings_under(&rt);
     press(&mut rt, Key::Escape);
     assert!(
         matches!(rt.state.panel.as_ref().unwrap().kind, PanelKind::Settings),
@@ -5738,6 +6378,8 @@ fn update_notice_toast_opens_whats_new_dismisses_for_version_and_resurfaces_on_n
         "toast carries pacman channel command: {toast_texts:?}"
     );
 
+    assert_eq!(&pane_verb_tests::rect(&rt, "rex-update")[2..], &[14., 14.]);
+    assert_eq!(pane_verb_tests::rect(&rt, "toast-update")[2], 340.);
     click(&mut rt, "toast-update-whats-new");
     assert_eq!(
         std::mem::take(&mut rt.state.opened_links),

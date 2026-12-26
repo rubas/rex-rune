@@ -32,6 +32,8 @@ pub struct Request {
     pub path: String,
     /// The folder to save into; it must be a real folder, not a symbolic link.
     pub directory: PathBuf,
+    /// See [`Transfer::temporary`].
+    pub temporary: bool,
     pub config: Config,
 }
 
@@ -49,6 +51,7 @@ impl Request {
             block: block.into(),
             path: path.into(),
             directory: directory.into(),
+            temporary: false,
             config: Config::default(),
         }
     }
@@ -85,14 +88,16 @@ pub(super) fn refuse(shared: &Shared, request: Request, failure: Failure) {
 }
 
 fn new_transfer(request: &Request, epoch: u64) -> Transfer {
-    Transfer::new(
+    let mut transfer = Transfer::new(
         request.id,
         request.session.clone(),
         request.block.clone(),
         request.path.clone(),
         request.directory.clone(),
         epoch,
-    )
+    );
+    transfer.temporary = request.temporary;
+    transfer
 }
 
 impl Downloads {
@@ -266,7 +271,7 @@ impl Task {
             // No answer could make it fit: don't ask, and free Rex's reservation.
             Admission::Refuse(failure) => {
                 update(&shared, id, Event::Failed(failure));
-                stream::release(&endpoint, &ticket).await;
+                stream::release(&shared.dial, &endpoint, &ticket).await;
                 return;
             }
         };
@@ -289,7 +294,7 @@ impl Task {
                     Ok(Signal::Confirm) => {}
                     Ok(Signal::Cancel) => {
                         update(&shared, id, Event::Cancelled);
-                        stream::release(&endpoint, &ticket).await;
+                        stream::release(&shared.dial, &endpoint, &ticket).await;
                         return;
                     }
                     // Rex has revoked the ticket with the connection that issued it.
@@ -297,7 +302,7 @@ impl Task {
                 },
                 _ = tokio::time::sleep_until(deadline) => {
                     update(&shared, id, Event::Failed(Failure::ConfirmationExpired));
-                    stream::release(&endpoint, &ticket).await;
+                    stream::release(&shared.dial, &endpoint, &ticket).await;
                     return;
                 }
             }
@@ -309,7 +314,7 @@ impl Task {
                         .recheck(question.reason, hint, space.free().ok())
             {
                 update(&shared, id, Event::Failed(failure));
-                stream::release(&endpoint, &ticket).await;
+                stream::release(&shared.dial, &endpoint, &ticket).await;
                 return;
             }
             update(&shared, id, Event::Confirmed);
@@ -330,6 +335,7 @@ impl Task {
             }
         };
         let job = Job {
+            dial: &shared.dial,
             endpoint: &endpoint,
             ticket: &ticket,
             hint,

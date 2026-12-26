@@ -4,10 +4,9 @@
 Starts its own Rex server, session D-Bus, headless sway, fcitx5 (an input method, without
 which sway never gives a client text input focus) and tools/vptr's virtual keyboard, then
 opens the client with WAYLAND_DEBUG=client and reads the `zwp_text_input_v3` requests it
-sends. Each state must be enabled, given its content type and committed on one text input:
-the prompt purpose 13 (terminal) with no hints, the find field 0 (normal), and the prompt 13
-again after Escape. This checks the protocol the client
-speaks, not Plasma Keyboard itself.
+sends. One text input stays enabled while the client commits each content type: the prompt
+purpose 13 (terminal) with no hints, the find field 0 (normal), and the prompt 13 again after
+Escape. This checks the protocol the client speaks, not Plasma Keyboard itself.
 
 Requires rex, sway, fcitx5, dbus-daemon, xkbcli, a built client and a built vptr.
 Environment:
@@ -42,21 +41,18 @@ def wait(predicate, message, seconds=10):
 
 
 def committed(requests, start, expected):
-    """The index just past the first commit, at or after `start`, of a text input that was
-    enabled and then given `expected` as its content type, with no disable in between; None
-    when the client has not committed that state."""
+    """The index after a commit and its enabled object, if `expected` was set since `start`."""
     state = {}
-    for index in range(start, len(requests)):
-        obj, request, args = requests[index]
-        enabled, purpose = state.get(obj, (False, None))
+    for index, (obj, request, args) in enumerate(requests):
+        enabled, purpose, purpose_at = state.get(obj, (False, None, -1))
         if request == "enable":
-            state[obj] = (True, None)
+            state[obj] = (True, None, -1)
         elif request == "disable":
-            state[obj] = (False, None)
+            state[obj] = (False, None, -1)
         elif request == "set_content_type" and enabled:
-            state[obj] = (True, args)
-        elif request == "commit" and enabled and purpose == expected:
-            return index + 1
+            state[obj] = (True, args, index)
+        elif request == "commit" and enabled and purpose_at >= start and purpose == expected:
+            return index + 1, obj
     return None
 
 
@@ -137,24 +133,30 @@ def run(work):
             "PATH": f"{stub}{os.pathsep}{env['PATH']}", "WAYLAND_DEBUG": "client",
             "REX_RUNE_NO_UPDATE_CHECK": "1"})
 
-        cursor = 0
+        cursor, input_object = 0, None
 
         def requests():
             return REQUEST.findall(trace.read_text(errors="replace"))
 
         def expect(purpose, what, seconds=10):
-            # Each state must be enabled, typed and committed on one text input after the last.
-            nonlocal cursor
+            nonlocal cursor, input_object
             found = []
 
             def reached():
                 found[:] = [committed(requests(), cursor, purpose)]
                 return found[0] is not None
 
-            wait(reached, lambda: f"{what}: no enable, set_content_type({purpose}) and commit; "
+            wait(reached, lambda: f"{what}: no enabled text input committed content type {purpose}; "
                  f"requests since the last state: {requests()[cursor:][-8:]}", seconds)
-            cursor = found[0]
-            print(f"{what}: enable, set_content_type({purpose}), commit")
+            end, obj = found[0]
+            if input_object is not None:
+                assert obj == input_object, f"{what}: switched text input objects"
+                assert not any(
+                    target == obj and request in ("enable", "disable")
+                    for target, request, _ in requests()[cursor:end]
+                ), f"{what}: toggled idle text input"
+            cursor, input_object = end, obj
+            print(f"{what}: enabled text input committed content type {purpose}")
 
         expect(TERMINAL, "prompt", 20)
         keys(f"kdown {LEFTCTRL}", f"kdown {LEFTSHIFT}", "mods 5", f"kdown {KEY_F}", f"kup {KEY_F}",

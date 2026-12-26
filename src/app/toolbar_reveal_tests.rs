@@ -7,11 +7,11 @@ use crate::app::{
 };
 use rex_rune::settings::{
     PaneDensity,
-    interface::{InterfaceConfig, ToolbarBehavior},
+    interface::{AnimationStyle, InterfaceConfig, ToolbarBehavior},
 };
 use serde_json::Value;
 
-const TOOLBAR: f32 = 52.;
+const TOOLBAR: f32 = 40.;
 const MARGIN: f32 = 10.;
 
 fn settle(rt: &mut Runtime<Workspace>) {
@@ -173,11 +173,12 @@ fn hidden_controls_leave_no_hits_and_downloads_stay_usable() {
 /// Real fonts and actual viewport-sized images. Run this test alone with REX_TEST_SNAP_DIR.
 #[test]
 fn toolbar_draws_at_normal_minimum_and_zoomed_sizes() {
+    use super::pane_verb_tests::{Camera, CaptureContent};
+
     let Some(dir) = std::env::var_os("REX_TEST_SNAP_DIR") else {
         return;
     };
     let dir = std::path::PathBuf::from(dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let gpu = rune::render::Gpu::headless();
     for (name, scale, size) in [
         ("normal", 1., (1024., 700.)),
@@ -244,27 +245,13 @@ fn toolbar_draws_at_normal_minimum_and_zoomed_sizes() {
                 assert!(dialog[1] >= 0. && dialog[1] + dialog[3] <= size.1 + 0.5);
                 assert!(has(&rt, "close-settings"));
             }
-            let (w, h) = ((size.0 * 2.) as u32, (size.1 * 2.) as u32);
-            painter.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
-            painter.prepare(
-                &gpu.device,
-                &gpu.queue,
-                &mut rt.text.atlas,
-                &rt.instances,
-                (w, h),
-            );
-            let target = rune::render::Offscreen::new(&gpu.device, w, h);
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            painter.draw(&mut encoder, &target.view, rt.clear_color());
-            target.copy(&mut encoder);
-            gpu.queue.submit([encoder.finish()]);
-            rune::render::write_png(
+            Camera::capture(
+                &gpu,
+                &mut painter,
+                &mut rt,
                 &dir.join(format!("m27-{name}-{capture}.png")),
-                w,
-                h,
-                &target.read(&gpu.device),
-            )
-            .unwrap();
+                CaptureContent::Drawn,
+            );
         }
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
@@ -282,19 +269,14 @@ fn always_keeps_the_toolbar_in_its_row_above_the_panes() {
 
 #[test]
 fn a_lone_panes_header_stays_clear_of_the_top_edge_when_the_toolbar_has_no_row() {
-    const BUTTONS: [&str; 4] = [
-        "pane-split-right",
-        "pane-split-down",
-        "pane-zoom",
-        "pane-close",
-    ];
+    use super::pane_header_tests::BUTTONS;
     for toolbar in [ToolbarBehavior::OnHover, ToolbarBehavior::Hidden] {
         let (mut rt, _host, sent) = drawn("single", toolbar);
         // The default: a lone pane has its header, and here it is the top of the window.
         assert_eq!(rect(&rt, "pane:block:a"), [0., 0., 1024., 700.]);
         assert_eq!(
             rect(&rt, "pane-header:block:a"),
-            [0., toolbar_reveal::EDGE, 1024., 30.],
+            [0., toolbar_reveal::EDGE, 1024., 28.],
             "{toolbar:?}: under the edge that brings the toolbar out"
         );
         for name in BUTTONS {
@@ -372,7 +354,7 @@ fn a_lone_panes_floating_header_stays_clear_of_the_top_edge_too() {
             let case = format!("{header:?} {toolbar:?}");
             assert_eq!(
                 rect(&rt, "pane-header:block:a"),
-                [0., toolbar_reveal::EDGE, 1024., 30.],
+                [0., toolbar_reveal::EDGE, 1024., 28.],
                 "{case}: floats under the edge that brings the toolbar out"
             );
             assert_eq!(
@@ -384,7 +366,7 @@ fn a_lone_panes_floating_header_stays_clear_of_the_top_edge_too() {
             // shows above the row.
             assert_eq!(
                 rect(&rt, "pane-header-float"),
-                [0., 0., 1024., toolbar_reveal::EDGE + 30.],
+                [0., 0., 1024., toolbar_reveal::EDGE + 28.],
                 "{case}"
             );
             // Resting on its Close keeps the header, brings no toolbar out over it, and a
@@ -444,6 +426,8 @@ fn a_lone_panes_floating_header_stays_clear_of_the_top_edge_too() {
         }
         // The right pane's Close is the one under Close app. Its very top row is below
         // the edge, so resting there brings no toolbar out over it.
+        let [x, y, ..] = rect(&rt, "pane-header:block:c");
+        rest_at(&mut rt, x + 16., y + 14.);
         let close = rect(&rt, "pane-close:block:c");
         assert!(close[1] >= toolbar_reveal::EDGE, "{header:?}: {close:?}");
         let (x, y) = (close[0] + 12., close[1] + 1.);
@@ -465,13 +449,13 @@ fn a_lone_panes_floating_header_stays_clear_of_the_top_edge_too() {
         );
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
-    // Comfortable cards keep their own margin from the window's edge and get no more.
+    // The 6 pt margin leaves 2 pt of the toolbar reveal edge to clear.
     let (mut rt, _host, _sent) = drawn("split", ToolbarBehavior::OnHover);
     settle(&mut rt);
     let card = rect(&rt, "pane:block:b");
-    assert!(card[1] >= toolbar_reveal::EDGE, "{card:?}");
-    assert_eq!(rect(&rt, "pane-header:block:b")[1], card[1]);
-    assert!(!has(&rt, "pane-header-clear"));
+    assert_eq!(card[1], 6.);
+    assert_eq!(rect(&rt, "pane-header:block:b")[1], toolbar_reveal::EDGE);
+    assert_eq!(rect(&rt, "pane-header-clear")[3], 2.);
     std::fs::remove_file(&rt.state.settings_path).ok();
     // With the toolbar in its own row the floating header is at the pane's top, as before.
     let (mut rt, _host, _sent) = drawn("single", ToolbarBehavior::Always);
@@ -507,8 +491,8 @@ fn hidden_gives_the_toolbars_row_to_the_panes() {
     let mut rt = runtime(ws);
     settle(&mut rt);
     let (left, right) = (rect(&rt, "pane:block:b"), rect(&rt, "pane:block:c"));
-    assert_eq!((left[1], right[1]), (MARGIN, MARGIN));
-    assert_eq!(left[1] + left[3], 700. - MARGIN, "and from its bottom edge");
+    assert_eq!((left[1], right[1]), (6., 6.));
+    assert_eq!(left[1] + left[3], 700. - 6., "and from its bottom edge");
     assert_eq!(rect(&rt, "sidebar")[1], 0.);
     let first = rt
         .elements()
@@ -530,6 +514,31 @@ fn hidden_gives_the_toolbars_row_to_the_panes() {
     settle(&mut rt);
     assert_eq!(rect(&rt, "pane:block:b")[1], 0.);
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn animation_toolbar_respects_reduced_motion_and_leaves_the_grid_still() {
+    let reveal = |style, reduced| {
+        let (mut rt, _host, _sent) = drawn("single", ToolbarBehavior::OnHover);
+        rt.update(|s, _| s.settings.interface.animation = style);
+        rt.set_system_reduced_motion(reduced);
+        let grid = rect(&rt, "grid:block:a");
+        rt.pointer_move(300., 4.);
+        for _ in 0..9 {
+            rt.frame(1. / 60.);
+            assert_eq!(rect(&rt, "grid:block:a"), grid);
+        }
+        let y = rect(&rt, "toolbar-float")[1];
+        settle(&mut rt);
+        assert_eq!(rect(&rt, "toolbar-float")[1], 0.);
+        assert_eq!(rect(&rt, "grid:block:a"), grid);
+        y
+    };
+    let snappy = reveal(AnimationStyle::Snappy, false);
+    let natural = reveal(AnimationStyle::Natural, false);
+    assert!(natural < snappy && snappy < 0., "{natural} {snappy}");
+    assert_eq!(reveal(AnimationStyle::Off, false), 0.);
+    assert_eq!(reveal(AnimationStyle::Natural, true), 0.);
 }
 
 #[test]
@@ -791,7 +800,7 @@ fn a_waiting_key_sequence_still_shows_with_no_toolbar_to_hold_it() {
     assert_eq!(rt.state.bindings.sequence.depth, 1);
     assert!(!has(&rt, "toolbar"));
     let chip = rect(&rt, "pending-sequence-float");
-    assert_eq!((chip[0], chip[1]), (MARGIN, 8.));
+    assert_eq!((chip[0], chip[1]), (8., 8.));
     assert!(has(&rt, "pending-sequence"));
     press(&mut rt, Key::Escape);
     settle(&mut rt);
@@ -854,6 +863,10 @@ fn notices_keep_to_the_corner_whether_or_not_the_toolbar_is_there() {
     ] {
         let (mut rt, _host, _sent) = drawn("single", toolbar);
         rt.update(|s, _| s.inform("Copied"));
+        settle(&mut rt);
+        let header = rect(&rt, "pane-header:block:a");
+        assert_eq!(rect(&rt, "toasts")[1], top.max(header[1] + header[3] + 6.));
+        rt.update(|s, _| s.settings.pane_header = rex_rune::settings::PaneHeader::Hidden);
         settle(&mut rt);
         assert_eq!(rect(&rt, "toasts")[1], top, "{toolbar:?}");
         if toolbar == ToolbarBehavior::Hidden {

@@ -8,6 +8,9 @@ use super::{HostModel, activity::program_name};
 use serde_json::Value;
 use std::borrow::Cow;
 
+mod row_name;
+pub use row_name::*;
+
 /// Where a terminal's foreground program is, and which process is the terminal's own shell,
 /// as a `process_changed` payload or a `process` reply has them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -113,17 +116,26 @@ pub fn directory(cwd: &str, home: Option<&str>) -> String {
 impl HostModel {
     /// Record where `block`'s foreground program is. A home directory the server gave once
     /// stays known: it is the terminal's, and events from older servers leave it out.
-    pub(super) fn set_place(&mut self, block: &str, place: Place) {
-        let known = self.places.entry(block.to_owned()).or_default();
-        let home = place.home.or(known.home.take());
-        *known = Place { home, ..place };
+    pub(super) fn set_place(&mut self, block: &str, place: Place) -> bool {
+        let home = place
+            .home
+            .or_else(|| self.places.get(block).and_then(|known| known.home.clone()));
+        let next = Place { home, ..place };
+        if next == Place::default() {
+            return self.places.remove(block).is_some();
+        }
+        if self.places.get(block) == Some(&next) {
+            return false;
+        }
+        self.places.insert(block.to_owned(), next);
+        true
     }
 
     /// Whether the block's title was set by the terminal's own shell, not by a program
     /// running in it. An owner the server couldn't name counts as a program, and so does a
     /// shell started inside the terminal's: a script and a nested shell look alike here, and
     /// a script's title is its own.
-    fn shell_titled(&self, block: &str) -> bool {
+    pub fn shell_titled(&self, block: &str) -> bool {
         let owner = self.titles.get(block).and_then(|(_, owner)| *owner);
         let shell = self.places.get(block).and_then(|place| place.shell);
         owner.is_some() && owner == shell
@@ -151,6 +163,9 @@ impl HostModel {
     /// shell set, or no title at all, gives way to the program and its directory; a title a
     /// program set for itself still shows. Until the server names a program the title stays.
     pub fn shown_title(&self, block: &str, generated: bool) -> Option<Cow<'_, str>> {
+        if let Some(title) = self.tool_title(block) {
+            return Some(title);
+        }
         let title = self.title(block).map(Cow::Borrowed);
         if !generated || (title.is_some() && !self.shell_titled(block)) {
             return title;

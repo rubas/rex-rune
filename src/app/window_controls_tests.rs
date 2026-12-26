@@ -97,8 +97,8 @@ fn close_alone_at_the_right_is_the_default_and_gnomes() {
     ];
     assert_eq!(drawn(&rt), ["close-app"]);
     // What Rex drew before it read a layout: Close takes the corner, 46 pt of the bar.
-    assert_eq!(before[4], [WIDTH - 46., 0., 46., 52.]);
-    assert_eq!(before[0][0], 10., "the toolbar keeps its left margin");
+    assert_eq!(before[4], [WIDTH - 44., 0., 44., 40.]);
+    assert_eq!(before[0][0], 8., "the toolbar keeps its left margin");
     assert_eq!(
         bands(&rt),
         [
@@ -132,23 +132,23 @@ fn a_layout_at_the_right_draws_its_buttons_in_the_desktops_order() {
         rect(&rt, "maximize-app"),
         rect(&rt, "close-app"),
     );
-    assert_eq!(close, [WIDTH - 46., 0., 46., 52.], "Close keeps the corner");
-    assert_eq!(maximize, [close[0] - 36., 0., 36., 52.]);
-    assert_eq!(minimize, [maximize[0] - 36., 0., 36., 52.]);
+    assert_eq!(close, [WIDTH - 44., 0., 44., 40.], "Close keeps the corner");
+    assert_eq!(maximize, [close[0] - 36., 0., 36., 40.]);
+    assert_eq!(minimize, [maximize[0] - 36., 0., 36., 40.]);
     let (settings, divider) = (rect(&rt, "settings"), rect(&rt, "toolbar-divider"));
     assert!(
         settings[0] + settings[2] <= divider[0] && divider[0] + divider[2] <= minimize[0],
         "a divider sets them off from the toolbar's own: {settings:?} {divider:?} {minimize:?}"
     );
     assert!(!has(&rt, "toolbar-divider-left"), "none at the left end");
-    assert_eq!(rect(&rt, "toggle-sidebar")[0], 10.);
+    assert_eq!(rect(&rt, "toggle-sidebar")[0], 8.);
     assert_in_order(&rt, &[&OWN[..], &WINDOW[..]].concat(), WIDTH);
 
     lay_out(&mut rt, ":close,maximize,minimize");
     assert_eq!(drawn(&rt), ["close-app", "maximize-app", "minimize-app"]);
     assert_eq!(
         rect(&rt, "minimize-app"),
-        [WIDTH - 46., 0., 46., 52.],
+        [WIDTH - 44., 0., 44., 40.],
         "the last one named takes the corner"
     );
     assert_eq!(bands(&rt).len(), 7);
@@ -164,9 +164,9 @@ fn a_layout_at_the_left_puts_them_before_the_sidebar_toggle() {
         rect(&rt, "minimize-app"),
         rect(&rt, "maximize-app"),
     );
-    assert_eq!(close, [0., 0., 46., 52.], "the first takes the left corner");
-    assert_eq!(minimize, [46., 0., 36., 52.]);
-    assert_eq!(maximize, [82., 0., 36., 52.]);
+    assert_eq!(close, [0., 0., 44., 40.], "the first takes the left corner");
+    assert_eq!(minimize, [44., 0., 36., 40.]);
+    assert_eq!(maximize, [80., 0., 36., 40.]);
     let (divider, toggle) = (
         rect(&rt, "toolbar-divider-left"),
         rect(&rt, "toggle-sidebar"),
@@ -178,7 +178,7 @@ fn a_layout_at_the_left_puts_them_before_the_sidebar_toggle() {
     assert!(!has(&rt, "toolbar-divider"), "none at the right end");
     let settings = rect(&rt, "settings");
     assert!(
-        (WIDTH - (settings[0] + settings[2]) - 10.).abs() < 0.5,
+        (WIDTH - (settings[0] + settings[2]) - 8.).abs() < 0.5,
         "nothing follows Settings but the margin: {settings:?}"
     );
     assert_in_order(
@@ -223,9 +223,9 @@ fn a_layout_at_the_left_puts_them_before_the_sidebar_toggle() {
 fn a_layout_split_across_both_ends_draws_each_where_it_is_named() {
     let rt = window("close:minimize,maximize", (WIDTH, 700.));
     assert_eq!(drawn(&rt), ["close-app", "minimize-app", "maximize-app"]);
-    assert_eq!(rect(&rt, "close-app"), [0., 0., 46., 52.]);
-    assert_eq!(rect(&rt, "maximize-app"), [WIDTH - 46., 0., 46., 52.]);
-    assert_eq!(rect(&rt, "minimize-app"), [WIDTH - 82., 0., 36., 52.]);
+    assert_eq!(rect(&rt, "close-app"), [0., 0., 44., 40.]);
+    assert_eq!(rect(&rt, "maximize-app"), [WIDTH - 44., 0., 44., 40.]);
+    assert_eq!(rect(&rt, "minimize-app"), [WIDTH - 80., 0., 36., 40.]);
     // Each end has its own divider, under its own key.
     for key in ["toolbar-divider-left", "toolbar-divider"] {
         let drawn = rt
@@ -239,9 +239,9 @@ fn a_layout_split_across_both_ends_draws_each_where_it_is_named() {
         rect(&rt, "toolbar-divider-left"),
         rect(&rt, "toolbar-divider"),
     );
-    assert!(46. <= left[0] && left[0] + left[2] <= rect(&rt, "toggle-sidebar")[0]);
+    assert!(44. <= left[0] && left[0] + left[2] <= rect(&rt, "toggle-sidebar")[0]);
     let settings = rect(&rt, "settings");
-    assert!(settings[0] + settings[2] <= right[0] && right[0] + right[2] <= WIDTH - 82.);
+    assert!(settings[0] + settings[2] <= right[0] && right[0] + right[2] <= WIDTH - 80.);
     assert_in_order(
         &rt,
         &[
@@ -273,7 +273,7 @@ fn a_button_the_layout_leaves_out_is_not_drawn() {
     assert_eq!(drawn(&rt), ["close-app"]);
     lay_out(&mut rt, "minimize:");
     assert_eq!(drawn(&rt), ["minimize-app"]);
-    assert_eq!(rect(&rt, "minimize-app"), [0., 0., 46., 52.]);
+    assert_eq!(rect(&rt, "minimize-app"), [0., 0., 44., 40.]);
     // A layout that names none draws none, and the toolbar keeps both margins.
     for layout in ["appmenu:", ":", ""] {
         lay_out(&mut rt, layout);
@@ -283,8 +283,8 @@ fn a_button_the_layout_leaves_out_is_not_drawn() {
             "{layout:?}: nothing to set off"
         );
         let (toggle, settings) = (rect(&rt, "toggle-sidebar"), rect(&rt, "settings"));
-        assert_eq!(toggle[0], 10., "{layout:?}");
-        assert!((WIDTH - (settings[0] + settings[2]) - 10.).abs() < 0.5);
+        assert_eq!(toggle[0], 8., "{layout:?}");
+        assert!((WIDTH - (settings[0] + settings[2]) - 8.).abs() < 0.5);
         assert_eq!(
             bands(&rt).len(),
             8,
@@ -308,7 +308,7 @@ fn a_button_the_window_system_rules_out_is_left_out() {
     rt.set_window_manager_state(actions(Some(false), Some(false)));
     settle(&mut rt);
     assert_eq!(drawn(&rt), ["close-app"]);
-    assert_eq!(rect(&rt, "close-app"), [WIDTH - 46., 0., 46., 52.]);
+    assert_eq!(rect(&rt, "close-app"), [WIDTH - 44., 0., 44., 40.]);
     rt.set_window_manager_state(actions(Some(false), Some(true)));
     settle(&mut rt);
     assert_eq!(drawn(&rt), ["maximize-app", "close-app"]);
@@ -321,11 +321,11 @@ fn a_button_the_window_system_rules_out_is_left_out() {
     rt.set_window_manager_state(actions(Some(false), Some(true)));
     settle(&mut rt);
     assert_eq!(drawn(&rt), ["close-app"]);
-    assert_eq!(rect(&rt, "close-app"), [0., 0., 46., 52.]);
+    assert_eq!(rect(&rt, "close-app"), [0., 0., 44., 40.]);
     // With every left button ruled out the toolbar is as it is with none.
     lay_out(&mut rt, "minimize:close");
     assert_eq!(drawn(&rt), ["close-app"]);
-    assert_eq!(rect(&rt, "toggle-sidebar")[0], 10.);
+    assert_eq!(rect(&rt, "toggle-sidebar")[0], 8.);
     assert!(bands(&rt).contains(&"NorthWest".to_owned()));
 }
 
@@ -351,7 +351,7 @@ fn a_press_asks_the_window_and_maximize_names_what_it_will_do() {
         bands(&rt).is_empty(),
         "a maximized window has no resize bands"
     );
-    assert_eq!(rect(&rt, "close-app"), [WIDTH - 46., 0., 46., 52.]);
+    assert_eq!(rect(&rt, "close-app"), [WIDTH - 44., 0., 44., 40.]);
     click(&mut rt, "close-app");
     assert_eq!(rt.state.window_presses.last(), Some(&Button::Close));
     assert!(rt.shell_request.take().is_some(), "Close closes the window");
@@ -409,8 +409,8 @@ fn the_buttons_fit_the_smallest_window_and_a_zoomed_one() {
 fn reserve(layout: &str) -> f32 {
     match layout {
         "appmenu:minimize,maximize,close" => 72.,
-        "close,minimize,maximize:" => (118. + 7. + 8. - 10.) - (13. + 46. - 10.),
-        "close:minimize,maximize" => (46. + 7. + 8. - 10.) + 36.,
+        "close,minimize,maximize:" => (116. + 7. + 6. - 8.) - (13. + 44. - 8.),
+        "close:minimize,maximize" => (44. + 7. + 6. - 8.) + 36.,
         _ => panic!("no reserve noted for {layout}"),
     }
 }
@@ -424,7 +424,7 @@ fn a_window_the_system_frames_draws_none_whatever_the_layout() {
     assert!(drawn(&rt).is_empty());
     assert!(!has(&rt, "toolbar-divider") && !has(&rt, "toolbar-divider-left"));
     assert!(bands(&rt).is_empty());
-    assert_eq!(rect(&rt, "toggle-sidebar")[0], 10.);
+    assert_eq!(rect(&rt, "toggle-sidebar")[0], 8.);
     // The title row of a unified window is the system's, with its traffic lights.
     rt.update(|s, _| {
         s.own_frame = true;
@@ -456,8 +456,8 @@ fn a_toolbar_that_floats_or_hides_takes_its_buttons_and_their_corners_with_it() 
     rt.update(|s, _| s.toggle_toolbar());
     settle(&mut rt);
     assert_eq!(drawn(&rt), ["close-app", "minimize-app", "maximize-app"]);
-    assert_eq!(rect(&rt, "close-app"), [0., 0., 46., 52.]);
-    assert_eq!(rect(&rt, "maximize-app"), [WIDTH - 46., 0., 46., 52.]);
+    assert_eq!(rect(&rt, "close-app"), [0., 0., 44., 40.]);
+    assert_eq!(rect(&rt, "maximize-app"), [WIDTH - 44., 0., 44., 40.]);
     assert_eq!(
         bands(&rt).len(),
         6,
@@ -511,6 +511,205 @@ fn assert_tab_in_view(rt: &Runtime<Workspace>, tab: &str, note: &str) {
         shown >= pill[2].min(strip[2]) - 0.5,
         "{note}: {shown} pt of the pill shows: {pill:?} in {strip:?}"
     );
+}
+
+/// Whether the window element clips its content to the rounded shape.
+fn rounded(rt: &Runtime<Workspace>) -> bool {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("window"))
+        .unwrap()
+        .clips
+}
+
+#[test]
+fn rounded_window_corners_follow_the_frame_and_keep_resize_targets() {
+    if !crate::app::platform::chrome::ROUND_WINDOW {
+        return;
+    }
+    let (w, h) = (640., 480.);
+    let mut rt = window("appmenu:minimize,maximize,close", (w, h));
+    // What the pointer reaches: the corner and edge resize bands, the corner's window
+    // button, the toolbar's drag space and the panes.
+    let drag = rect(&rt, "title-drag");
+    let probes = [
+        (1., 1.),
+        (w - 2., 1.),
+        (w - 4., 4.),
+        (1., h - 2.),
+        (w - 2., h - 2.),
+        (4., h - 4.),
+        (w / 2., 2.),
+        (w / 2., h - 2.),
+        (2., h / 2.),
+        (w - 2., h / 2.),
+        (drag[0] + drag[2] / 2., drag[1] + drag[3] / 2.),
+        (w / 2., h / 2.),
+    ];
+    let reached = |rt: &Runtime<Workspace>| {
+        probes.map(|(x, y)| rt.element_at_with(x, y, rune::Pick::new().interactive(true)))
+    };
+    let placed = |rt: &Runtime<Workspace>| {
+        let mut keys = vec!["title-drag", "toolbar", "body"];
+        keys.extend(WINDOW);
+        let mut rects: Vec<_> = keys.into_iter().map(|key| rect(rt, key)).collect();
+        rects.extend(bands(rt).iter().map(|b| rect(rt, &format!("resize:{b}"))));
+        rects
+    };
+    let (targets, reach, places) = (bands(&rt), reached(&rt), placed(&rt));
+    assert_eq!(
+        reach[..5]
+            .iter()
+            .flatten()
+            .filter_map(|p| p.key())
+            .collect::<Vec<_>>(),
+        [
+            "resize:NorthWest",
+            "close-app",
+            "close-app",
+            "resize:SouthWest",
+            "resize:SouthEast"
+        ],
+        "corners resize, except the one that is its button's"
+    );
+    assert!(!rounded(&rt));
+
+    rt.update(|s, _| s.settings.interface.rounded_window_corners = true);
+    settle(&mut rt);
+    assert!(rounded(&rt));
+    assert_eq!(bands(&rt), targets);
+    assert_eq!(drawn(&rt), WINDOW);
+    assert_eq!(placed(&rt), places, "nothing moves or changes size");
+    assert_eq!(reached(&rt), reach, "every target is where it was");
+    // The corner's button still takes a press inside the curve.
+    rt.pointer_down(w - 4., 4.);
+    rt.pointer_up(w - 4., 4.);
+    settle(&mut rt);
+    assert_eq!(rt.state.window_presses, [Button::Close]);
+    assert!(rt.shell_request.take().is_some(), "Close closes the window");
+
+    // Maximized, full screen and tiled windows are square.
+    rt.set_maximized(true);
+    settle(&mut rt);
+    assert!(!rounded(&rt));
+    rt.set_maximized(false);
+    rt.set_full_screen(true);
+    settle(&mut rt);
+    assert!(!rounded(&rt));
+    rt.set_full_screen(false);
+    for edges in [
+        rune::TiledEdges::new(false, false, false, true),
+        rune::TiledEdges::new(true, false, false, false),
+        rune::TiledEdges::ALL,
+    ] {
+        rt.set_window_manager_state(WindowManagerState::default().with_tiled_edges(Some(edges)));
+        settle(&mut rt);
+        assert!(!rounded(&rt), "{edges:?}");
+    }
+    rt.set_window_manager_state(
+        WindowManagerState::default().with_tiled_edges(Some(rune::TiledEdges::NONE)),
+    );
+    settle(&mut rt);
+    assert!(rounded(&rt), "a desktop that reports no tiled edge");
+    rt.set_window_manager_state(WindowManagerState::default());
+    settle(&mut rt);
+    assert!(rounded(&rt));
+
+    // A desktop that cannot show what is behind the corners (X11 without a compositing
+    // manager) keeps the window square and whole: the ground is painted edge to edge.
+    let ground = |rt: &Runtime<Workspace>| {
+        let root = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("root"))
+            .unwrap();
+        root.fill.a
+    };
+    assert_eq!(ground(&rt), 0., "a rounded window paints its ground once");
+    rt.update(|s, _| s.window_composited = false);
+    settle(&mut rt);
+    assert!(!rounded(&rt));
+    assert_eq!(ground(&rt), 1.);
+    assert_eq!(placed(&rt), places);
+    // The system's own frame leaves the window's shape to the system.
+    rt.update(|s, _| {
+        s.window_composited = true;
+        s.own_frame = false;
+    });
+    settle(&mut rt);
+    assert!(!rounded(&rt));
+}
+
+#[test]
+#[ignore = "run individually with REX_TEST_SNAP_DIR"]
+fn rounded_window_corners_draw() {
+    if !crate::app::platform::chrome::ROUND_WINDOW {
+        return;
+    }
+    let mut camera = Camera::new().expect("REX_TEST_SNAP_DIR");
+    let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let (mut ws, _host) = tabbed_workspace("split");
+    ws.window_buttons = ButtonLayout::parse("appmenu:minimize,maximize,close");
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(
+        &mut ws,
+        "block:b",
+        &sender,
+        b"$ cargo test\r\n3 passed, 0 failed\r\n\r\n$ ",
+    );
+    framed_terminal(
+        &mut ws,
+        "block:c",
+        &sender,
+        b"$ cargo run\r\n\r\nListening on localhost:8080",
+    );
+    let mut rt = Runtime::with_text(
+        ws,
+        view,
+        (960., 640.),
+        Env::new(true, 1.),
+        rune::text::TextSystem::new(fonts.files, fonts.families),
+    );
+    settle(&mut rt);
+    let square = camera.snap(&mut rt, "square");
+    // Headless Rune has no native surface to reconfigure.
+    rt.set_transparent(true);
+    rt.update(|s, _| s.settings.interface.rounded_window_corners = true);
+    settle(&mut rt);
+    let rounded = camera.snap(&mut rt, "rounded");
+    for (i, pixel) in rounded.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (i % 960, i / 960);
+        assert_eq!(square[4 * i + 3], 255);
+        if (x == 0 || x == 959) && (y == 0 || y == 639) {
+            assert_eq!(pixel[3], 0);
+        } else if (19..941).contains(&x) || (19..621).contains(&y) {
+            // The continuous curve eases into each edge over about 1.53 radii.
+            assert_eq!(pixel[3], 255, "{x}, {y}");
+        }
+    }
+    // At 1x, sample both ends of each horizontal edge. Allow rounding
+    // differences across GPUs, but catch a circular clip or a second fill.
+    for y in [0_usize, 639] {
+        for right in [false, true] {
+            let alpha = |offset: usize| {
+                let x = if right { 959 - offset } else { offset };
+                rounded[4 * (y * 960 + x) + 3]
+            };
+            // The 12 pt curve's edge row: clear for 7 pixels, then easing in.
+            assert_eq!(alpha(6), 0);
+            assert!((55..=125).contains(&alpha(8)));
+            assert!(alpha(8) < alpha(9) && alpha(9) < alpha(10));
+            assert!((215..=250).contains(&alpha(12)));
+        }
+    }
+    rt.update(|s, tx| {
+        s.perform(Intent::Settings, tx);
+        s.open_section(crate::app::panel::SettingsSection::Interface);
+    });
+    settle(&mut rt);
+    let settings = camera.snap(&mut rt, "rounded-settings");
+    assert_eq!(settings[3], 0);
 }
 
 #[test]

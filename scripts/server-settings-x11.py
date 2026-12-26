@@ -11,9 +11,15 @@ What the page says is read from the client's own accessibility tree, on an AT-SP
 on this run's private session bus, never from OCR: a fact is the exact text of the row value
 after its label, so a PID or a version is compared whole, digit for digit. Captures are kept
 beside each read as evidence, with the tree that was read.
+
+The private buses and both Rex servers listen in the run's runtime directory, which moves to a
+short folder of its own under /tmp, removed at the end, when the run's folder is too deep for
+a Unix socket (scripts/private_sockets.py).
 """
 import argparse
+import atexit
 import collections
+import contextlib
 import importlib.util
 import json
 import os
@@ -30,6 +36,8 @@ parser.add_argument("--controls-only", action="store_true", help="run Stop/uptim
 controls_only = parser.parse_args().controls_only
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from private_sockets import exit_on_sigterm, ignore_sigterm, socket_dir
 BINARY = os.environ.get("REX_BIN", str(ROOT / "target/release/rex-rune"))
 evidence = Path.home() / ".cache/agent-ws/rex-m33-controls"
 evidence.mkdir(parents=True, exist_ok=True)
@@ -79,17 +87,31 @@ for index in range(desktop.get_child_count()):
     if app is not None and app.get_process_id() == pid:
         walk(app)
 """
-for name in ("home", "config", "state", "runtime", "cache", "captures"):
+for name in ("home", "config", "state", "cache", "captures"):
     (work / name).mkdir(mode=0o700)
+# The session bus, the AT-SPI bus its launcher starts and the two Rex servers. Closed at exit,
+# after the `finally` below has stopped every process.
+folders = contextlib.ExitStack()
+
+
+def close_folders():
+    ignore_sigterm()
+    folders.close()
+
+
+atexit.register(close_folders)
+exit_on_sigterm()
+runtime = folders.enter_context(socket_dir(
+    work / "runtime", ("bus", "server-0.sock", "server-1.sock", "at-spi/bus_999"), "rex-m33-"))
 for name in list(os.environ):
     # AccessKit and libatspi try AT_SPI_BUS_ADDRESS before the session bus, and NO_AT_BRIDGE
     # turns the bridge off: neither may lead away from this run's private buses.
     if name.startswith(("REX_", "HERDR_")) or name in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
                                                         "AT_SPI_BUS_ADDRESS", "NO_AT_BRIDGE"):
         del os.environ[name]
-endpoints = ["unix://" + str(work / f"server-{i}.sock") for i in range(2)]
+endpoints = ["unix://" + str(runtime / f"server-{i}.sock") for i in range(2)]
 os.environ.update(HOME=str(work / "home"), XDG_CONFIG_HOME=str(work / "config"),
-                  XDG_STATE_HOME=str(work / "state"), XDG_RUNTIME_DIR=str(work / "runtime"),
+                  XDG_STATE_HOME=str(work / "state"), XDG_RUNTIME_DIR=str(runtime),
                   XDG_CACHE_HOME=str(work / "cache"), REX_BIN=BINARY,
                   REX_CAPTURE_OUT=str(work / "captures"), REX_SERVER=endpoints[0], TMPDIR=str(work))
 spec = importlib.util.spec_from_file_location("accept", ROOT / "scripts/rune-acceptance-x11.py")
@@ -102,8 +124,8 @@ def private_endpoint(endpoint):
     if not endpoint.startswith("unix://"):
         raise RuntimeError("only an owned private Unix endpoint is allowed")
     path = Path(endpoint.removeprefix("unix://")).resolve()
-    if not path.is_relative_to(work.resolve()):
-        raise RuntimeError("endpoint must be inside this run's scratch directory")
+    if not path.is_relative_to(runtime.resolve()):
+        raise RuntimeError("endpoint must be inside this run's runtime directory")
 
 
 def api(index, method, **payload):
@@ -179,15 +201,11 @@ def accessibility(enabled):
 def read(name, page=True, want=()):
     """The accessible nodes on screen, with a capture for the record.
 
-    After an animated scroll (a search's jump to its row) the published tree can keep leaving
-    out rows the scroll brought on screen, so each read first has the client publish its whole
-    tree again: accessibility off and back on, which changes nothing the client shows. The tree
-    is then read until it holds every text in `want` and two reads in a row agree. Nothing is
+    A search's jump to its row is an animated scroll, so the tree is read until it holds every
+    text in `want` and two reads in a row agree. The rows the scroll brings on screen reach
+    AT-SPI as it moves (#271), so nothing asks the client to publish its tree again. Nothing is
     matched loosely: the caller still compares what it needs exactly, and a tree that never
     gets there is returned as it is, for the caller's assertion to report."""
-    accessibility(False)
-    time.sleep(.3)
-    accessibility(True)
     nodes = settled(page, want, 10)
     desk.capture(window, name)
     (work / "captures" / f"{name}.a11y.json").write_text(json.dumps(nodes, indent=1))
@@ -199,8 +217,16 @@ def capture(name, page=True, want=()):
     return text(read(name, page, want))
 
 
+def press_named(label, roles):
+    nodes = settled(False, [label], 5)
+    hits = [n["rect"] for n in nodes if n["name"] == label and n["role"] in roles]
+    assert len(hits) == 1, (label, hits)
+    left, top, width, height = hits[0]
+    click(left + width // 2, top + height // 2)
+
+
 def search(label):
-    click(160, 92)
+    press_named("Search Settings", ("entry", "text"))
     desk.key("ctrl+a")
     desk.type(label)
     desk.key("Return")
@@ -220,7 +246,7 @@ try:
     # No standard service directories: desktop portal activation must not inherit the
     # owner's compositor environment, nor start unrelated daemons during this check.
     bus_config = work / "bus.conf"
-    bus_config.write_text('<busconfig><type>session</type><listen>unix:tmpdir=' + str(work) +
+    bus_config.write_text('<busconfig><type>session</type><listen>unix:path=' + str(runtime / "bus") +
         '</listen><auth>EXTERNAL</auth><policy context="default">'
         '<allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/>'
         '</policy></busconfig>')
@@ -246,7 +272,7 @@ try:
         servers.append(subprocess.Popen([
             "rex", "server", "run", "--listen", endpoints[i], "--restore=false", "--config", "/dev/null",
             "--state-dir", str(work / f"rex-state-{i}")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-        wait(lambda: (work / f"server-{i}.sock").exists(), f"private server {i} did not start")
+        wait(lambda: (runtime / f"server-{i}.sock").exists(), f"private server {i} did not start")
         sid = api(i, "session.create", label=["Alpha terminal", "Beta terminal"][i],
                   initial_windows=[{"window_label": "Shell", "layout": accept.SHELL}])["session_id"]
         sessions.append(sid)
@@ -338,7 +364,7 @@ try:
             pair_results.append({"host": label, "dialog_decode": "not exercised: private server reports no available Tailscale HTTPS"})
             print(f"PASS {label}: searchable Pair row; no available server HTTPS report, no Pair button/code. Native decoding NOT exercised.", flush=True)
         desk.key("Escape")  # Search -> section list, not out of Settings.
-        click(180, 182)  # Interface, next group after Server.
+        press_named("Interface", ("page tab",))
         desk.key("alt+Left")
         assert "Server" in capture(f"host-{i}-back", want=["Server"]).splitlines()
         desk.key("alt+Right")
@@ -378,27 +404,28 @@ try:
     view_before_stop = api(1, "session.view", session_id=sessions[1])
 
     def press_button(word, name):
-        # Locate the danger-coloured control inside the fixed 1024x700 page/button
-        # region by its colour, as the person sees it; never guess a word.
-        # Cancellation is the neutral control immediately left of this danger button.
+        # Locate the exact button on the page or in the confirmation, and
+        # check the destructive treatment within its actual bounds.
         from PIL import Image
-        desk.capture(window, name)
+        danger = "Stop server…" if "row" in name else "Stop server"
+        nodes = read(name, page="row" in name, want=[danger, word])
+
+        def bounds(label):
+            hits = [n["rect"] for n in nodes if n["role"] == "button" and n["name"] == label]
+            assert len(hits) == 1, (label, hits)
+            return hits[0]
+
+        x, y, w, h = bounds(danger)
         im = Image.open(work / "captures" / f"{name}.png").convert("RGB")
-        box = (785, 110, 905, 670) if "row" in name else (550, 300, 770, 450)
-        pixels = []
-        for y in range(box[1], box[3]):
-            for x in range(box[0], box[2]):
-                r, g, b = im.getpixel((x, y))
-                if r > 90 and r > g * 1.3 and r > b * 1.1:
-                    pixels.append((x, y))
-        assert pixels, "no destructive control in the expected private-window region"
-        left, right = min(x for x, y in pixels), max(x for x, y in pixels)
-        top, bottom = min(y for x, y in pixels), max(y for x, y in pixels)
-        assert 70 <= right - left <= 120 and 20 <= bottom - top <= 40
-        click(left - 45 if word == "Cancel" else (left + right) // 2, (top + bottom) // 2)
+        assert 0 <= x < x + w <= im.width and 0 <= y < y + h <= im.height
+        assert 70 <= w <= 120 and 20 <= h <= 40
+        assert any(r > 90 and r > g * 1.3 and r > b * 1.1
+                   for r, g, b in im.crop((x, y, x + w, y + h)).getdata()), "missing danger ink"
+        x, y, w, h = bounds(word)
+        click(x + w // 2, y + h // 2)
 
     search("Stop server")
-    press_button("Stop", "controls-stop-row")
+    press_button("Stop server…", "controls-stop-row")
     phrases = ("Beta private", "Every program", "Other clients", "will not start it again")
     words = " ".join(capture("controls-confirm-cancel", page=False, want=phrases).split())
     for phrase in phrases:
@@ -407,12 +434,12 @@ try:
     assert servers[1].poll() is None, "Cancel stopped the server"
     assert api(1, "server.status")["session_count"] == status_before_stop["session_count"]
     assert api(1, "session.view", session_id=sessions[1]) == view_before_stop
-    press_button("Stop", "controls-stop-row-again")
+    press_button("Stop server…", "controls-stop-row-again")
     desk.key("Escape")
     assert servers[1].poll() is None, "Escape stopped the server"
     assert api(1, "session.view", session_id=sessions[1]) == view_before_stop
-    press_button("Stop", "controls-stop-row-final")
-    press_button("server", "controls-confirm-stop")  # the destructive button, right of Cancel
+    press_button("Stop server…", "controls-stop-row-final")
+    press_button("Stop server", "controls-confirm-stop")
     wait(lambda: servers[1].poll() is not None, "confirmed private server did not exit")
     # Observe beyond the maximum reconnect interval. Ordinary reconnect must not start Rex.
     time.sleep(10)
@@ -436,13 +463,16 @@ try:
     time.sleep(.5)
     desk.key("ctrl+comma")
     search("Server")
-    nodes = read("minimum-disconnected", want=["Connection"])
-    assert fact(nodes, "Connection").startswith("disconnected"), nodes
-    # The Server controls section is still there, with its Stop row, and has no running time.
+    nodes = read("minimum-disconnected", want=["Beta private", "disconnected"])
+    assert fact(nodes, "Beta private") == "disconnected", nodes
+    # Stop search still reaches the host summary. Offline it explains the
+    # missing action, and offers neither Stop nor a running time.
     search("Stop server")
-    nodes = read("controls-no-uptime", want=["Server controls", "Stop server"])
+    explanation = "Available while this host is connected over its Unix socket or SSH."
+    nodes = read("controls-no-uptime", want=["Beta private", explanation])
     names = [node["name"] for node in nodes]
-    assert "Server controls" in names and any(name.startswith("Stop server") for name in names), names
+    assert "Beta private" in names and explanation in names, names
+    assert not any(n["role"] == "button" and n["name"].startswith("Stop server") for n in nodes)
     assert "Running for" not in names, names
     search("Server")
     words = capture("minimum-disconnected-final", want=["Disconnected:", "last reported"])
@@ -458,6 +488,7 @@ try:
         "native_clipboard": "not used", "pty_input_hex": [data.hex() for data in received]}, indent=2))
     print("PASS 640x480 current host and disconnected last-reported facts; both PTYs empty; no native clipboard", flush=True)
 finally:
+    ignore_sigterm()
     (work / "stop").touch()
     if desk:
         desk.close()

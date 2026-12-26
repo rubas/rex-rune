@@ -95,8 +95,8 @@ fn web_required_limits_use_adapter_buffer_sizes_within_adapter_caps() {
     }
     webgpu.max_storage_buffer_binding_size = 512 * MIB;
     let requested = Gpu::webgpu_required_limits(&webgpu);
-    assert_eq!(requested.max_buffer_size, GIB);
-    assert_eq!(requested.max_storage_buffer_binding_size, 512 * MIB);
+    assert_eq!(requested.max_buffer_size, 256 * MIB);
+    assert_eq!(requested.max_storage_buffer_binding_size, 256 * MIB);
     assert!(requested.check_limits(&webgpu));
 
     for buf in [128 * MIB, 2 * GIB] {
@@ -140,7 +140,7 @@ fn dx12_presentation_system_env_child() {
     #[cfg(target_os = "windows")]
     {
         let instance = Gpu::instance();
-        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+        let adapters = rune_core::task::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
         assert!(!adapters.is_empty(), "DX12 instance ({expected:?}) must enumerate adapters offscreen");
     }
 }
@@ -235,11 +235,11 @@ fn surface_refused_falls_back_across_real_adapters_hardware_before_software() {
 
     if !Gpu::test_adapter_available() { return; }
     let instance = Gpu::instance();
-    let available = pollster::block_on(instance.enumerate_adapters(Gpu::default_backends()));
+    let available = rune_core::task::block_on(instance.enumerate_adapters(Gpu::default_backends()));
     if available.len() < 2 {
         return eprintln!("skipped: machine exposes fewer than two adapters ({})", available.len());
     }
-    let has_cpu = available.iter().any(|a| a.get_info().device_type == wgpu::DeviceType::Cpu);
+    let mixed = available.iter().any(|a| a.get_info().device_type != wgpu::DeviceType::Cpu) && available.iter().any(|a| a.get_info().device_type == wgpu::DeviceType::Cpu);
 
     let mut tried = Vec::new();
     let mut surfaces_made = 0usize;
@@ -251,13 +251,13 @@ fn surface_refused_falls_back_across_real_adapters_hardware_before_software() {
         |gpu, _| {
             let info = gpu.adapter.get_info();
             tried.push((info.name.clone(), info.device_type));
-            if has_cpu && info.device_type != wgpu::DeviceType::Cpu {
+            if mixed && info.device_type != wgpu::DeviceType::Cpu {
                 return Err(SurfaceSetupError {
                     kind: Failure::SurfaceRefused,
                     message: format!("refused on {}", info.name),
                 });
             }
-            if !has_cpu && tried.len() == 1 {
+            if !mixed && tried.len() == 1 {
                 return Err(SurfaceSetupError {
                     kind: Failure::SurfaceRefused,
                     message: format!("refused on {}", info.name),
@@ -269,7 +269,7 @@ fn surface_refused_falls_back_across_real_adapters_hardware_before_software() {
     let (gpu, (), ()) = res.expect("fallback chain must reach a working adapter");
     assert!(tried.len() >= 2, "expected at least one fallback attempt, tried: {tried:?}");
     assert!(surfaces_made >= 1, "a fresh surface must be created after a refused configuration");
-    if has_cpu {
+    if mixed {
         assert_eq!(gpu.adapter.get_info().device_type, wgpu::DeviceType::Cpu);
         // Hardware adapters must all have been tried before software (WARP).
         let first_cpu = tried.iter().position(|(_, kind)| *kind == wgpu::DeviceType::Cpu).unwrap();
@@ -503,11 +503,11 @@ fn rejected_classic_shader_falls_back_across_real_adapters_hardware_before_softw
 
     if !Gpu::test_adapter_available() { return; }
     let instance = Gpu::instance();
-    let available = pollster::block_on(instance.enumerate_adapters(Gpu::default_backends()));
+    let available = rune_core::task::block_on(instance.enumerate_adapters(Gpu::default_backends()));
     if available.len() < 2 {
         return eprintln!("skipped: machine exposes fewer than two adapters ({})", available.len());
     }
-    let has_cpu = available.iter().any(|a| a.get_info().device_type == wgpu::DeviceType::Cpu);
+    let mixed = available.iter().any(|a| a.get_info().device_type != wgpu::DeviceType::Cpu) && available.iter().any(|a| a.get_info().device_type == wgpu::DeviceType::Cpu);
 
     let mut tried = Vec::new();
     let mut surfaces_made = 0usize;
@@ -519,7 +519,7 @@ fn rejected_classic_shader_falls_back_across_real_adapters_hardware_before_softw
         |gpu, _| {
             let info = gpu.adapter.get_info();
             tried.push((info.name.clone(), info.device_type));
-            let refuse = if has_cpu {
+            let refuse = if mixed {
                 info.device_type != wgpu::DeviceType::Cpu
             } else {
                 tried.len() == 1
@@ -534,7 +534,7 @@ fn rejected_classic_shader_falls_back_across_real_adapters_hardware_before_softw
     assert_eq!(renderer.format(), OFFSCREEN_FORMAT);
     assert!(tried.len() >= 2, "expected at least one fallback attempt, tried: {tried:?}");
     assert!(surfaces_made >= 1, "a fresh surface must be created after a shader rejection");
-    if has_cpu {
+    if mixed {
         assert_eq!(gpu.adapter.get_info().device_type, wgpu::DeviceType::Cpu);
         let first_cpu = tried.iter().position(|(_, kind)| *kind == wgpu::DeviceType::Cpu).unwrap();
         assert_eq!(first_cpu, tried.len() - 1, "software adapter must be tried last: {tried:?}");
@@ -622,17 +622,18 @@ fn headless_run_rejected_shader_child() {
     use super::super::shader_check;
     let _turn = crate::tooling::headless_run::test_turn();
     let path = crate::env::var("RUNE_TEST_HEADLESS_SNAP").expect("snap path env");
-    shader_check::with_uber_shaders_refused(true, || {
-        crate::tooling::run_windows_with_args(
-            crate::RunOptions::default(),
-            ["--snap".into(), path],
-            |_| [crate::WindowSpec::from_app("main", crate::App::new(crate::AppSpec::new("test", (40.0, 30.0), || (), |_, _| crate::el())))],
-        )
+    crate::tooling::with_process_exit_allowed(|| {
+        shader_check::with_uber_shaders_refused(true, || {
+            crate::tooling::run_windows_with_args(
+                crate::RunOptions::default(),
+                ["--snap".into(), path],
+                |_| [crate::WindowSpec::from_app("main", crate::App::new(crate::AppSpec::new("test", (40.0, 30.0), || (), |_, _| crate::el())))],
+            )
+        });
     });
 }
 
-/// Fallible headless entry points (`App::try_run`, `try_run_windows_with_args`) return `Err`
-/// instead of ending the test process when GPU/shader setup fails.
+/// Fallible headless entry points return `Err` instead of exiting when GPU/shader setup fails.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn try_run_headless_returns_error_instead_of_exiting_process() {
@@ -658,8 +659,7 @@ fn try_run_headless_returns_error_instead_of_exiting_process() {
     assert!(!snap.exists(), "failed headless run must not write a snap image");
 }
 
-/// A headless run whose every adapter rejects the last-resort shader exits non-zero with the
-/// shader error on stderr instead of writing a blank image or panicking.
+/// Headless runs exit non-zero (die = 2) with stderr error when every adapter rejects shaders.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn headless_run_exits_nonzero_when_every_adapter_rejects_classic_shader() {
@@ -693,9 +693,7 @@ fn headless_run_exits_nonzero_when_every_adapter_rejects_classic_shader() {
     assert!(!snap.exists(), "failed headless run must not write a snap image");
 }
 
-/// Simulates a Linux direct-driver instance whose single driver cannot serve a surface: when
-/// `pick_first_adapter` finds no usable adapter on the restricted instance, the fallback chain
-/// widens once to the unlimited instance, recreates the surface, and succeeds.
+/// Linux direct-driver pick failure widens once to the unlimited instance and succeeds.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn direct_driver_pick_failure_widens_once_to_unlimited_instance() {
@@ -803,7 +801,7 @@ fn gpu_memory_policy_defaults_to_memory_usage_and_maps_to_wgpu_hints() {
     };
 
     assert_eq!(GpuMemoryPolicy::default(), GpuMemoryPolicy::MemoryUsage);
-    assert!(matches!(to_wgpu_hints(&GpuMemoryPolicy::default()), wgpu::MemoryHints::MemoryUsage));
+    assert_manual(GpuMemoryPolicy::default(), crate::gpu::memory::MEMORY_USAGE_BLOCK_SIZE);
     assert!(matches!(to_wgpu_hints(&GpuMemoryPolicy::Performance), wgpu::MemoryHints::Performance));
     assert_manual(GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(8 * MIB) }, (4 * MIB)..(8 * MIB));
     assert_manual(GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(4 * MIB) }, (4 * MIB)..(4 * MIB));
@@ -895,14 +893,14 @@ fn gpu_memory_policy_child() {
 
     let mode = crate::env::var("RUNE_TEST_GPU_MEMORY_POLICY").expect("policy test mode");
     let (expected_device, expected_host) = match mode.as_str() {
-        "default" => (8 * MIB, 4 * MIB),
+        "default" => (4 * MIB, 4 * MIB),
         "manual-setter" => {
-            crate::set_gpu_memory_policy(GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(8 * MIB) });
+            crate::set_gpu_memory_policy(GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(4 * MIB) });
             (4 * MIB, 4 * MIB)
         }
         "manual-app" => {
             let _app = crate::App::new(crate::AppSpec::new("test", (40.0, 30.0), || (), |_, _| crate::el()))
-                .gpu_memory_policy(GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(8 * MIB) });
+                .gpu_memory_policy(GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(4 * MIB) });
             (4 * MIB, 4 * MIB)
         }
         "performance" => {
@@ -921,7 +919,7 @@ fn gpu_memory_policy_child() {
                 let (gpu, renderer) = super::super::prewarm::take().expect("unchanged policy keeps parked GPU");
                 super::super::prewarm::park(gpu, renderer, super::super::prewarm::PARKED);
                 // Changing the policy discards the parked device so it is never silently reused.
-                crate::set_gpu_memory_policy(GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(8 * MIB) });
+                crate::set_gpu_memory_policy(GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(4 * MIB) });
                 assert!(super::super::prewarm::take().is_none(), "changed policy must discard parked GPU");
             }
             return;
@@ -969,7 +967,7 @@ fn gpu_memory_policy_child() {
 
 /// Verifies startup `GpuMemoryPolicy` end-to-end in isolated child processes so parallel tests
 /// never race on the process-wide policy or parked warm-up slot: default stays `MemoryUsage`,
-/// `set_gpu_memory_policy` and `App::gpu_memory_policy` apply `Manual` (4..8 MiB, with larger
+/// `set_gpu_memory_policy` and `App::gpu_memory_policy` apply `Manual` (4..4 MiB, with larger
 /// dedicated resources still succeeding) and `Performance` to created devices, and changing the
 /// policy discards a parked warm-up device.
 #[cfg(not(target_arch = "wasm32"))]

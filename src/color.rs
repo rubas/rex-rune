@@ -2,6 +2,9 @@
 //! OKLab transforms adapted from Reeper. Alpha compositing uses encoded sRGB,
 //! matching the window renderer's `srgb_blend(true)` setting.
 
+mod contrast_steps;
+pub use contrast_steps::*;
+
 /// Decode one sRGB gamma channel (`0.0..=1.0`) to linear light.
 pub fn srgb_decode(c: f32) -> f32 {
     if c <= 0.040_45 {
@@ -66,7 +69,7 @@ pub fn is_light(color: u32) -> bool {
     luminance(color) > srgb_decode(0.5)
 }
 /// Packed sRGB to OKLab.
-pub(crate) fn oklab(color: u32) -> [f32; 3] {
+pub fn oklab(color: u32) -> [f32; 3] {
     let [r, g, b] = channels(color).map(srgb_decode);
     linear_to_oklab(r, g, b)
 }
@@ -94,6 +97,28 @@ pub fn readable(ink: u32, bg: u32, toward: u32, floor: f32) -> u32 {
         .find(|&c| contrast(c, bg) >= floor)
         .unwrap_or(toward)
 }
+/// Keep a status colour's hue. Mixing amber toward blue-grey text can turn
+/// it nearly grey. Change OKLab lightness and reduce chroma only to fit sRGB.
+pub fn readable_tone(tone: u32, surfaces: &[u32], dark: bool, floor: f32) -> u32 {
+    let [l, a, b] = oklab(tone);
+    let end = if dark { 1. } else { 0. };
+    let mut chroma = 32;
+    for step in 0..=32 {
+        let lightness = l + (end - l) * (step as f32 / 32.);
+        let color = loop {
+            let scale = chroma as f32 / 32.;
+            let rgb = oklab_to_linear([lightness, a * scale, b * scale]);
+            if chroma == 0 || rgb.iter().all(|c| (-0.00001..=1.00001).contains(c)) {
+                break pack(rgb.map(srgb_encode));
+            }
+            chroma -= 1;
+        };
+        if surfaces.iter().all(|&bg| contrast(color, bg) >= floor) {
+            return color;
+        }
+    }
+    if dark { 0xffffff } else { 0 }
+}
 pub fn soften(ink: u32, surfaces: &[u32], t: f32, floor: f32) -> u32 {
     let Some(&bg) = surfaces.first() else {
         return ink;
@@ -104,6 +129,77 @@ pub fn soften(ink: u32, surfaces: &[u32], t: f32, floor: f32) -> u32 {
         .find(|&c| surfaces.iter().all(|&s| contrast(c, s) >= floor))
         .unwrap_or(ink)
 }
+/// Sky, teal, amber, rose, violet, cyan, sage and coral, as lifted tones for dark surfaces
+/// and deepened ones for light surfaces.
+const HOST_DOTS: [(u32, u32); 8] = [
+    (0x7cc4ff, 0x0369a1),
+    (0x5eead4, 0x0f766e),
+    (0xfbbf24, 0xb45309),
+    (0xfb7185, 0xbe123c),
+    (0xa78bfa, 0x6d28d9),
+    (0x67e8f9, 0x0e7490),
+    (0x9ccc9c, 0x4d7c4d),
+    (0xff9e7a, 0xc2410c),
+];
+
+/// FNV-1a, fixed here so a host keeps its colour across releases, platforms and host lists.
+fn host_hue(endpoint: &str) -> usize {
+    let hash = endpoint
+        .trim()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    (hash % HOST_DOTS.len() as u64) as usize
+}
+
+/// Keep the endpoint's own hue when free. Earlier saved hosts have first choice.
+pub fn host_glyph_index<'a>(endpoint: &str, hosts: impl Iterator<Item = &'a str>) -> usize {
+    let mut used = [false; HOST_DOTS.len()];
+    for host in hosts.take(used.len()) {
+        let first = host_hue(host);
+        let index = (first..first + used.len())
+            .map(|i| i % used.len())
+            .find(|&i| !used[i])
+            .expect("one free hue per host");
+        if host == endpoint {
+            return index;
+        }
+        used[index] = true;
+    }
+    host_hue(endpoint)
+}
+
+/// Eight tones against a particular chrome surface. Bring the strongest colours back
+/// toward the surface in OKLab as well as lifting the ones that would disappear.
+pub fn host_glyph_colors(surface: u32, dark: bool) -> [u32; 8] {
+    HOST_DOTS.map(|(light, deep)| {
+        let base = if dark { light } else { deep };
+        let legible = readable(base, surface, on(surface), 5.5);
+        soften(legible, &[surface], 1., 5.5)
+    })
+}
+
+/// A saved host's identifying dot, at least 3:1 against `surface`.
+pub fn host_dot(endpoint: &str, surface: u32, dark: bool) -> u32 {
+    host_dot_on(endpoint, &[surface], dark)
+}
+
+/// A saved host's identifying dot, at least 3:1 against every one of `surfaces`: a control's
+/// resting and hovered fills, say, so the dot holds its contrast as the pointer arrives.
+pub fn host_dot_on(endpoint: &str, surfaces: &[u32], dark: bool) -> u32 {
+    let (lifted, deep) = HOST_DOTS[host_hue(endpoint)];
+    let (base, toward) = if dark {
+        (lifted, 0xffffff)
+    } else {
+        (deep, 0x000000)
+    };
+    (0..=32)
+        .map(|i| blend(base, toward, i as f32 / 32.))
+        .find(|&c| surfaces.iter().all(|&s| contrast(c, s) >= 3.0))
+        .unwrap_or(toward)
+}
+
 /// Straight-alpha foreground over opaque background, rounded to display bytes.
 pub fn over(fg: u32, bg: u32, alpha: f32) -> u32 {
     let (fg, bg, t) = (channels(fg), channels(bg), alpha.clamp(0., 1.));
@@ -133,5 +229,40 @@ mod tests {
         assert!(contrast(text, 0xffffff) >= 4.5);
         let quiet = soften(0xffffff, &[0, 0x333333], 0.8, 4.5);
         assert!(quiet != 0xffffff && contrast(quiet, 0x333333) >= 4.5);
+    }
+    #[test]
+    fn host_dots_are_stable_spread_and_legible() {
+        let endpoint = "ssh://kyle@shuvdev";
+        assert_eq!(host_hue(endpoint), host_hue("  ssh://kyle@shuvdev\n"));
+        assert_eq!(host_dot(endpoint, 0x001528, true), 0xff9e7a);
+        assert_eq!(host_hue(""), 5);
+        let hues: std::collections::HashSet<_> = (0..64)
+            .map(|i| host_hue(&format!("ssh://host-{i}")))
+            .collect();
+        assert_eq!(hues.len(), HOST_DOTS.len());
+        for (dark, surface) in [
+            (true, 0),
+            (true, 0x3a3a3a),
+            (false, 0xffffff),
+            (false, 0xc8c8c8),
+        ] {
+            for i in 0..HOST_DOTS.len() {
+                let endpoint = (0..)
+                    .map(|n| format!("unix:///run/{n}"))
+                    .find(|e| host_hue(e) == i)
+                    .unwrap();
+                assert!(contrast(host_dot(&endpoint, surface, dark), surface) >= 3.0);
+            }
+        }
+        // A single surface picks what `readable` would; several satisfy every one of them.
+        assert_eq!(
+            host_dot(endpoint, 0x303446, true),
+            readable(0xff9e7a, 0x303446, 0xffffff, 3.0)
+        );
+        let surfaces = [0x303446, 0x4c4f68, 0x5b5f7a];
+        for i in 0..64 {
+            let dot = host_dot_on(&format!("ssh://host-{i}"), &surfaces, true);
+            assert!(surfaces.iter().all(|&s| contrast(dot, s) >= 3.0));
+        }
     }
 }

@@ -34,7 +34,9 @@ impl Workspace {
         else {
             return;
         };
-        if key.0 != self.hosts[self.active].id || yank.text.is_empty() {
+        let overlay_host =
+            self.panel.is_none() && self.overlay_target().is_some_and(|t| t.host == key.0);
+        if (!overlay_host && key.0 != self.hosts[self.active].id) || yank.text.is_empty() {
             return;
         }
         if self.primary_selection() {
@@ -51,7 +53,12 @@ impl Workspace {
         else {
             return;
         };
-        if !self.window_focused || self.panel.is_some() || key.0 != self.hosts[self.active].id {
+        let overlay_host =
+            self.panel.is_none() && self.overlay_target().is_some_and(|t| t.host == key.0);
+        if !self.window_focused
+            || self.panel.is_some()
+            || (!overlay_host && key.0 != self.hosts[self.active].id)
+        {
             return;
         }
         if self.primary_selection() {
@@ -66,17 +73,19 @@ impl Workspace {
     /// there, if the setting is on. The read answers later and reaches the pane only if it
     /// is still a pane of the session on screen and no dialog has opened since.
     pub fn paste_primary(&mut self, block: &str) {
-        if !self.primary_selection() || self.in_copy_mode() {
+        if !self.primary_selection() || self.in_copy_mode() || self.input_waits_for_pane() {
             return;
         }
         let asked = self.term_key(block);
-        if !self
+        let Some(term) = self
             .terminals
             .get(&asked)
-            .is_some_and(|t| t.status().live && !t.tracking())
-        {
+            .filter(|t| t.status().live && !t.tracking())
+        else {
             return;
-        }
+        };
+        let original = std::sync::Arc::downgrade(&term.connection.model);
+        let epoch = self.model().connection_epoch;
         let session = self.model().selected.clone();
         let arrived = move |s: &mut Workspace, text: Result<String, String>| {
             let text = match text {
@@ -84,12 +93,18 @@ impl Workspace {
                 Err(error) => return s.primary_unavailable(error),
             };
             let still = s.hosts[s.active].id == asked.0
+                && s.model().connection_epoch == epoch
                 && s.model().selected == session
+                && s.terminals.get(&asked).is_some_and(|term| {
+                    original.ptr_eq(&std::sync::Arc::downgrade(&term.connection.model))
+                        && term.status().live
+                })
                 && s.target(&asked.1).is_some_and(|t| s.target_exists(&t));
             if !still
                 || !s.window_focused
                 || s.panel.is_some()
                 || s.in_copy_mode()
+                || s.awaiting_pane()
                 || !s.primary_selection()
                 || text.is_empty()
             {
@@ -98,8 +113,9 @@ impl Workspace {
             if let Some(term) = s.terminals.get_mut(&asked)
                 && term.status().live
                 && !term.tracking()
+                && term.try_send(Command::Paste(text))
             {
-                term.send(Command::Paste(text));
+                s.typed_into_terminal();
             }
         };
         #[cfg(test)]

@@ -21,7 +21,7 @@ Each step is marked **[Agent]** (an agent can do it alone) or **[User]** (only t
 
 | When | What | Why only the owner |
 | --- | --- | --- |
-| Every release | One click: approve the `release` environment for the tag's run. | It is the control that guards the signing keys. |
+| Every release (when a required reviewer is configured) | One click: approve the `release` environment for the tag's run. | Guards the signing keys when enabled (currently no required reviewer is configured). |
 | Once (after PR U2) | Add two DNS records for `pkg.shuv.dev`. | DNS ownership. |
 | Once (after PR U2) | Run one script on the offline machine and hand over three files. | The OpenPGP primary key never touches an online machine. |
 | Once per machine, optional | `sudo` to move a machine from the user install to the pacman package. | Root on the owner's machines. |
@@ -60,7 +60,7 @@ Built today. Steps 1 to 5 can run any time; step 6 starts the clock.
 4. **[Agent] Check that run's output.** Download the packages and the throwaway-signed metadata into one `dist/` and verify with the throwaway public keys that the artifact carries:
 
    ```sh
-   for name in linux-x86_64 linux-aarch64 test-release-metadata; do
+   for name in linux-x86_64 linux-aarch64 appimage-x86_64 appimage-aarch64 test-release-metadata; do
      gh run download "$run" --repo shuv1337/rex-rune --name "$name" --dir dist
    done
    python3 scripts/sign-release.py --tag vX.Y.Z --verify-only --dist dist --keys-dir dist
@@ -78,9 +78,9 @@ Built today. Steps 1 to 5 can run any time; step 6 starts the clock.
    git tag -a vX.Y.Z -m 'Rex Rune X.Y.Z' && git push origin vX.Y.Z
    ```
 
-7. **CI builds and attests.** Both architectures are rebuilt and tested, the `attest` job records provenance for the packages, and `publish` stops at the `release` environment.
-8. **[Agent] Post the pre-approval summary to the queue:** the tag and its commit; that the commit is on `master` (`git merge-base --is-ancestor vX.Y.Z origin/master`); what changed in the pipeline since the last release (`git diff vPREV..vX.Y.Z --stat -- .github scripts packaging`); the build and attestation results; the run's URL.
-9. **[User] Approve.** Open the run, choose **Review deployments**, tick `release`, **Approve and deploy**. A pending approval lapses after 30 days.
+7. **CI builds and attests.** Both architectures are rebuilt and tested, the `attest` job records provenance for the packages, and `publish` enters the `release` environment (proceeding automatically while no required reviewer is configured, or pausing for approval if one is added).
+8. **[Agent] Post the pre-approval summary to the queue** (only while a required reviewer is configured; today `publish` does not wait for it)**:** the tag and its commit; that the commit is on `master` (`git merge-base --is-ancestor vX.Y.Z origin/master`); what changed in the pipeline since the last release (`git diff vPREV..vX.Y.Z --stat -- .github scripts packaging`); the build and attestation results; the run's URL.
+9. **[User] Approve** (only while a required reviewer is configured)**.** Open the run, choose **Review deployments**, tick `release`, **Approve and deploy**. A pending approval lapses after 30 days.
 10. **CI signs and publishes.** In `publish`, in this order:
     - writes `SHA256SUMS` and `latest.json`, and saves both as `unsigned-release-metadata`;
     - signs both with the CI minisign key;
@@ -94,6 +94,9 @@ Built today. Steps 1 to 5 can run any time; step 6 starts the clock.
     | 0.5.0 | 8: two tarballs, two `.deb`s, `SHA256SUMS`, `latest.json`, and a `.minisig` for each of those two |
     | (after PR U1) | 10: plus `install.sh` and `install.sh.minisig` |
     | (after PR U2) | 14: plus two `.pkg.tar.zst` and their `.sig` files |
+    | 0.8.0 | 16: plus two bridge tarballs for the 0.7.x updater |
+    | After 0.20.1 | 18: plus two `.rpm`s |
+    | After 0.21.0 | 20: plus two `.AppImage`s |
 
 11. **[Agent] Verify the published release.**
 
@@ -107,12 +110,14 @@ Built today. Steps 1 to 5 can run any time; step 6 starts the clock.
     cd "$work"
     python3 scripts/sign-release.py --tag "$tag" --verify-only
     (cd dist && sha256sum -c SHA256SUMS)
-    for file in dist/*.tar.gz dist/*.deb; do gh attestation verify "$file" --repo "$repo"; done
+    for file in dist/*.tar.gz dist/*.deb dist/*.rpm dist/*.AppImage dist/*.pkg.tar.zst dist/install.sh; do
+      gh attestation verify "$file" --repo "$repo"
+    done
     curl -fsSL "https://github.com/$repo/releases/latest/download/latest.json" |
       python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'
     ```
 
-    Expect: not a draft, not a prerelease, immutable, the asset count above, every check passing, and the last line printing the new version.
+    Expect: not a draft, not a prerelease, immutable, the asset count above, every check passing, and the last line printing the new version. For releases after v0.20.1, check the `rpm-evidence-*` artifacts for both RPM architectures and the Fedora and openSUSE install and uninstall results.
 12. **[Agent] Check each channel that exists:** section 3 step 3 (after PR U1), section 5 step 2 (after PR U2), section 6 step 2 (after PR U5), section 7 (after PR U4).
 13. **[Agent] Report** the result in a results view. No routine notification.
 
@@ -160,10 +165,10 @@ The same command upgrades. `… | sh -s -- --uninstall` removes the install and 
 
 ## 4. The package site and key custody (U2)
 
-The site is **https://pkg.shuv.dev**, with pacman under `arch/$arch` and room for
-APT later. It uses **rex-rune's Pages**, not a second repository: there was no
-existing Pages site to conflict with, and the release job can deploy without a
-cross-repository token. There is no AUR publication.
+The site is **https://pkg.shuv.dev**, with pacman under `arch/$arch` and
+[the signed RPM repository](releases.md#signed-rpm-repository) under
+`rpm/$basearch` after the first RPM release. Both use **rex-rune's Pages**,
+so the release job can deploy without a cross-repository token. There is no AUR publication.
 
 Configured by the agent on 2026-11-10 (PST):
 
@@ -172,8 +177,10 @@ Configured by the agent on 2026-11-10 (PST):
 - Account-level Pages domain verification TXT:
   `_github-pages-challenge-shuv1337.pkg.shuv.dev`. **Keep this record.**
 - `github-pages` permits `master` (bootstrap) and `v*` tags; administrator bypass
-  is off. The signing `release` environment still permits **only v* tags**,
-  requires shuv1337's review, and disallows administrator bypass.
+  is off. The signing `release` environment was configured on 2026-11-10 to permit
+  **only v* tags**, require shuv1337's review, and disallow administrator bypass;
+  currently it keeps only `v*` tags and no administrator bypass, with no
+  required reviewer configured.
 - Public certificate: `packaging/keys/rex-linux-archive-key.asc`, also on the site.
   Primary: **4BC4B85F4AF37FA0D834B0B52B192F3817340BAB**.
   Signing subkey: **55B8D5A1BB0A48B766F0323FB588FF9861CADE75**.
@@ -315,17 +322,20 @@ A later `mise run install` creates a source install and shadows the package agai
    The runner signs both databases. **No private key enters a container.**
 4. `pages` deploys the completed artifact. No old site/database state is reused.
    If publication succeeds but the site build fails, do not edit the release;
-   rerun the repository workflow on a release tag containing this implementation:
+   rerun the repository workflow on a trusted tag containing both builders.
+   A tag predating the RPM repository can remove it from Pages. Exclusions
+   apply to both package managers.
 
    ```sh
-   gh workflow run repo.yml --repo shuv1337/rex-rune --ref v0.5.3
+   tag=vX.Y.Z  # Replace with the trusted tag containing both builders.
+   gh workflow run repo.yml --repo shuv1337/rex-rune --ref "$tag"
    # Withdraw a version, without modifying an immutable release:
-   gh workflow run repo.yml --repo shuv1337/rex-rune --ref v0.5.3 -f exclude=0.5.3
+   gh workflow run repo.yml --repo shuv1337/rex-rune --ref "$tag" -f exclude=0.5.3
    ```
 
    A withdrawal requires at least one other eligible version; otherwise the
-   rebuild fails and retains the last deployed site. The required reviewer
-   approves the signing environment. Never replay an old site artifact after
+   rebuild fails and retains the last deployed site. If a required reviewer is
+   configured, they approve the signing environment. Never replay an old site artifact after
    a withdrawal; rebuild from the releases with the exclusion instead.
 5. CI's `Arch repository tests` workflow (also required by Binary release)
    uses throwaway keys and two fixture versions in an x86_64 Arch container:
@@ -418,9 +428,10 @@ Roll forward. Nobody is ever moved down a version automatically.
    ```
 
    The first command is the one that matters; the latest pointer stays editable under immutable releases. If GitHub refuses the second on an immutable release, carry on. Do not delete assets and do not move the tag.
-2. **[Agent] Rebuild the package site without it** (after PR U2): `gh workflow run repo.yml --repo "$repo" --ref "$good" -f exclude="${bad#v}"`. **[User]** approves.
+2. **[Agent] Rebuild the package site without it** using the [rebuild instructions](#publishing-and-rebuilding) and `-f exclude="${bad#v}"`. Choose a trusted tag with both repository builders even if the previous good package predates RPM support.
 3. **What each channel does now:**
    - The notice and the install script see the good version as latest. Installs already on the bad one are offered nothing and are not downgraded. The script says how to go back by hand (`--version`).
+   - dnf and zypper stop offering the withdrawn version on refresh. An installed package stays in place until the user explicitly replaces it.
    - pacman and APT stop offering the bad version. Someone who has it can go back with `sudo pacman -U https://pkg.shuv.dev/arch/$(uname -m)/rex-rune-bin-<good>-1-$(uname -m).pkg.tar.zst` or `sudo apt install rex-rune=<good>`.
    - The tarball self-updater never downgrades. It automatically rolls back failed installation transactions, not completed releases. To deliberately return to an older release, run the verified install script with `--version X.Y.Z`; no **Roll back** button or `--rollback` CLI is shipped.
 4. **[Agent] Prepare the fixed patch release** through section 2. **[User]** approves it. Publishing it marks it latest again.
@@ -482,6 +493,7 @@ A leaked key alone signs nothing useful: the attacker also has to control what g
 - The subkey expires three years after it was made (this one on 2029-11-09 PST). From about 2.5 years in, the release job fails when under 180 days remain, so rotation happens early.
 - **[User]**, offline: add a new signing subkey with the primary key and export the certificate and the new subkey, with the same script as in section 4.
 - **[Agent]:** commit the new certificate, replace the two secrets, and sign the repositories with **both** subkeys during the overlap; drop the old subkey from the secret before it has 180 days left, since the expiry check covers every subkey in CI. Rebuild the site (section 5, step 5).
+- RPM 4 packages carry one signature. The builder selects the last available signing subkey in the certificate. Before switching subkeys, recheck package and metadata verification on both RPM clients. Tell dnf and zypper users to [remove the old key, re-import the updated certificate and refresh metadata](releases.md#refresh-the-rpm-certificate-after-a-signing-subkey-change).
 - **What users must do:** pacman users run the `pacman-key --add` command again; the primary key they signed locally has not changed. APT users get the new certificate with a normal package upgrade, because the `.deb` carries `rex-rune.sources`.
 
 ### The OpenPGP subkey leaks (after PR U2)
@@ -526,8 +538,8 @@ All **[Agent]**, read-only, about ten minutes. Report only what is wrong.
    gh run list --repo "$repo" --workflow release.yml --status waiting
    ```
 
-   Expect: no administrator bypass; reviewer `shuv1337`; only `v*` tags; the secret names from section 9 and no others; both tag rulesets active; nothing waiting.
-4. **Recent release runs:** each tag run was approved by the owner, and none ran from a ref other than a `v*` tag.
+   Expect: no administrator bypass; no required reviewer configured (or reviewer `shuv1337` if re-added); only `v*` tags; the secret names from section 9 and no others; both tag rulesets active; nothing waiting.
+4. **Recent release runs:** each tag run was approved by the owner while a required reviewer was configured, and none ran from a ref other than a `v*` tag.
 5. **The install script** (after PR U1): section 3, steps 3 and 4.
 6. **The site** (after PR U2):
 

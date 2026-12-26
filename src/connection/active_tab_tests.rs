@@ -54,7 +54,8 @@ fn the_selected_session_pins_the_servers_tab_once() {
         m.local_tabs[S],
         LocalTab {
             window_id: "t2".into(),
-            index: 1
+            index: 1,
+            choice_seq: 0,
         }
     );
     // Without an active tab the first one is pinned.
@@ -62,6 +63,25 @@ fn the_selected_session_pins_the_servers_tab_once() {
     m.selected = Some(S.into());
     apply(&mut m, S, view(1, None, &["t1", "t2"]));
     assert_eq!(m.local_tabs[S].window_id, "t1");
+}
+
+#[test]
+fn reusing_focus_requires_a_pinned_tab_that_is_still_listed() {
+    let mut m = model(&[S]);
+    apply(&mut m, S, view(1, Some("t1"), &["t1"]));
+    assert!(m.is_active_window(S, "t1"), "the server fallback");
+    assert!(m.synced_tab_view(S, "t1").is_none());
+    m.selected = Some(S.into());
+    m.settle_tabs();
+    assert_eq!(m.synced_tab_view(S, "t1").unwrap().revision, 1);
+    m.background_views.insert(S.into());
+    assert!(m.synced_tab_view(S, "t1").is_none());
+    m.background_views.clear();
+    m.views.insert(S.into(), view(2, Some("t1"), &["t2"]));
+    assert!(
+        m.synced_tab_view(S, "t1").is_none(),
+        "a stale id cannot prove focus"
+    );
 }
 
 #[test]
@@ -149,7 +169,9 @@ fn stale_views_and_reconnects_keep_the_tab() {
     m.selected = Some(S.into());
     apply(&mut m, S, view(5, Some("t1"), &["t1", "t2"]));
     assert!(m.choose_tab(S, "t2"));
+    assert_eq!(m.active_tab_choice_seq(S), Some(1));
     assert!(!m.choose_tab(S, "gone"), "only a listed tab can be chosen");
+    assert_eq!(m.active_tab_choice_seq(S), Some(1));
     // An older revision is ignored, whatever it says.
     apply(&mut m, S, view(4, Some("t1"), &["t1"]));
     assert_eq!(tab(&m), Some("t2"));
@@ -164,6 +186,22 @@ fn stale_views_and_reconnects_keep_the_tab() {
     m.views.clear();
     apply(&mut m, S, view(1, Some("t1"), &["t1"]));
     assert_eq!(tab(&m), Some("t1"));
+}
+
+#[test]
+fn close_recovery_leaves_choice_seq_unchanged_while_choose_tab_bumps_it() {
+    let mut m = model(&[S]);
+    m.selected = Some(S.into());
+    apply(&mut m, S, view(1, Some("t1"), &["t1", "t2", "t3"]));
+    assert_eq!(m.active_tab_choice_seq(S), Some(0));
+    // Another client closes t1; settle_tabs falls back to t2 without bumping choice_seq.
+    apply(&mut m, S, view(2, Some("t2"), &["t2", "t3"]));
+    assert_eq!(tab(&m), Some("t2"));
+    assert_eq!(m.active_tab_choice_seq(S), Some(0));
+    // Explicit choice by this client bumps choice_seq.
+    assert!(m.choose_tab(S, "t3"));
+    assert_eq!(tab(&m), Some("t3"));
+    assert_eq!(m.active_tab_choice_seq(S), Some(1));
 }
 
 #[test]

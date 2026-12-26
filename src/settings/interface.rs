@@ -1,6 +1,26 @@
 //! Local chrome preferences; defaults preserve the original toolbar and pane decoration.
 use serde::{Deserialize, Serialize};
 
+mod sidebar_mode;
+pub use sidebar_mode::SidebarMode;
+
+/// How the local interface moves. Keep today's timing for older or unknown settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationStyle {
+    Natural,
+    Off,
+    #[default]
+    #[serde(other)]
+    Snappy,
+}
+
+impl AnimationStyle {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Unknown future modes safely keep the toolbar visible.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -10,6 +30,26 @@ pub enum ToolbarBehavior {
     #[default]
     #[serde(other)]
     Always,
+}
+
+/// Local app artwork. Missing and unknown choices use Rex, the icon of the official app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppIcon {
+    Bright,
+    Twilight,
+    Vibe,
+    Shell,
+    Spookie,
+    #[default]
+    #[serde(other)]
+    Rex,
+}
+
+impl AppIcon {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Which existing program glyphs use colour; unknown future values stay monochrome.
@@ -29,19 +69,147 @@ pub enum TabIconColor {
 #[serde(rename_all = "snake_case")]
 pub enum CloseConfirm {
     Never,
+    /// Close without asking only when every pane that would end shows its idle shell, held
+    /// longer for Undo close; best effort (`connection::quiet_close`).
+    IfProgram,
     /// Keep the existing confirmation, including the verified-empty session exception.
     #[default]
     #[serde(other)]
     Always,
 }
 
+/// How long Rex holds a closed pane, tab or session, its programs still running, for Undo
+/// close. Off ends them at once. A value this version doesn't know reads as one minute, the
+/// hold every server gave before the limit could be chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UndoClose {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "30s")]
+    Seconds30,
+    #[serde(rename = "2m")]
+    Minutes2,
+    #[serde(rename = "5m")]
+    Minutes5,
+    #[default]
+    #[serde(rename = "1m", other)]
+    Minute,
+}
+
+impl UndoClose {
+    /// In the order the control lists them.
+    pub const ALL: [UndoClose; 5] = [
+        UndoClose::Off,
+        UndoClose::Seconds30,
+        UndoClose::Minute,
+        UndoClose::Minutes2,
+        UndoClose::Minutes5,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            UndoClose::Off => "Off",
+            UndoClose::Seconds30 => "30 seconds",
+            UndoClose::Minute => "1 minute",
+            UndoClose::Minutes2 => "2 minutes",
+            UndoClose::Minutes5 => "5 minutes",
+        }
+    }
+    /// The hold in seconds; 0 is none.
+    pub fn secs(self) -> u32 {
+        match self {
+            UndoClose::Off => 0,
+            UndoClose::Seconds30 => 30,
+            UndoClose::Minute => 60,
+            UndoClose::Minutes2 => 120,
+            UndoClose::Minutes5 => 300,
+        }
+    }
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Default window and terminal background opacity (`1.0` = opaque).
+pub const DEFAULT_BACKGROUND_OPACITY: f32 = 1.0;
+
+/// The largest Background blur percentage, the official macOS client's range.
+pub const MAX_BACKGROUND_BLUR: u16 = 200;
+/// What turning Background blur on writes where the desktop sets the strength.
+pub const BACKGROUND_BLUR_ON: u16 = 100;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InterfaceConfig {
+    #[serde(skip_serializing_if = "AppIcon::is_default")]
+    pub app_icon: AppIcon,
     pub toolbar: ToolbarBehavior,
+    #[serde(skip_serializing_if = "AnimationStyle::is_default")]
+    pub animation: AnimationStyle,
+    /// Round the corners of a floating window where Rex draws its own frame (Linux).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rounded_window_corners: bool,
+    /// Omit app buttons from the toolbar while keeping tabs and status.
+    #[serde(
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_bool"
+    )]
+    pub hide_toolbar_buttons: bool,
+    /// Focus Rail vs classic host tree in the docked sidebar.
+    #[serde(skip_serializing_if = "SidebarMode::is_default")]
+    pub sidebar_mode: SidebarMode,
+    /// Window and terminal background opacity (`0.0..=1.0`, default `1.0` = opaque).
+    #[serde(
+        default = "default_background_opacity",
+        skip_serializing_if = "is_opaque",
+        deserialize_with = "deserialize_background_opacity"
+    )]
+    pub background_opacity: f32,
+    /// Apply `background_opacity` to terminal cells with explicit background colours too.
+    #[serde(
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_bool"
+    )]
+    pub background_opacity_cells: bool,
+    /// Blur what is behind a translucent window, in whole percent (`0..=200`, default 0 = off).
+    /// On Linux the desktop sets the strength, so any value above 0 means on.
+    #[serde(
+        skip_serializing_if = "is_unblurred",
+        deserialize_with = "deserialize_background_blur"
+    )]
+    pub background_blur: u16,
     /// When closing a tab, pane or session asks first.
     #[serde(skip_serializing_if = "CloseConfirm::is_default")]
     pub close_confirm: CloseConfirm,
+    /// The Undo Close time limit.
+    #[serde(skip_serializing_if = "UndoClose::is_default")]
+    pub undo_close: UndoClose,
+    /// Keep the current session's toolbar tabs visible when Tab position is Sidebar or By state.
+    #[serde(
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_bool"
+    )]
+    pub keep_tabs_in_toolbar: bool,
+    /// Switch the By state sidebar from All Tabs to Activity (one row per reporting pane).
+    #[serde(
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_bool"
+    )]
+    pub sidebar_activity: bool,
+    /// Grouping of the By state sidebar's Activity view, independent of the Activity popup.
+    #[serde(skip_serializing_if = "super::ActivityView::is_priority")]
+    pub activity_grouping: super::ActivityView,
+    /// Uncheck Show Idle Tabs in By state's All Tabs view.
+    #[serde(
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_bool"
+    )]
+    pub hide_idle_tabs: bool,
+    /// Uncheck Show Idle Tabs in By state's Activity view.
+    #[serde(
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_bool"
+    )]
+    pub hide_idle_activity: bool,
     /// Share spare toolbar tab-track width; sidebar rows keep their existing layout.
     pub tabs_fill_available_space: bool,
     /// Prefix each tab with its position, the number `client.tab.goto` takes.
@@ -50,6 +218,13 @@ pub struct InterfaceConfig {
     /// Maximum distinct cached program glyphs per tab (0–5); one preserves legacy behavior.
     pub tab_icon_count: u8,
     pub tab_icon_color: TabIconColor,
+    /// Draw coloured tab and pane-header icons using each program's full-colour tile instead of
+    /// a tinted monochrome glyph.
+    #[serde(
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_bool"
+    )]
+    pub tab_icon_tiles: bool,
     /// None keeps the legacy `pane_padding` on all four sides. With a value here,
     /// `pane_padding` is horizontal only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,6 +235,63 @@ pub struct InterfaceConfig {
     /// Local header name and enabled-button fading only; never terminal content.
     pub fade_inactive_pane_headers: bool,
     pub fade_pane_headers_in_inactive_window: bool,
+    /// Local veil over the terminals of panes without the keyboard; never a terminal's own
+    /// colours or state.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fade_inactive_panes: bool,
+    /// Moving the pointer into another pane of the tab on screen focuses it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub focus_follows_mouse: bool,
+}
+
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
+}
+
+fn default_background_opacity() -> f32 {
+    DEFAULT_BACKGROUND_OPACITY
+}
+
+fn is_opaque(value: &f32) -> bool {
+    normalize_background_opacity(*value) >= DEFAULT_BACKGROUND_OPACITY
+}
+
+fn deserialize_background_opacity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value
+        .as_f64()
+        .map(|v| normalize_background_opacity(v as f32))
+        .unwrap_or(DEFAULT_BACKGROUND_OPACITY))
+}
+
+fn is_unblurred(value: &u16) -> bool {
+    *value == 0
+}
+
+fn deserialize_background_blur<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value
+        .as_f64()
+        .map_or(0, |v| normalize_background_blur(v.round())))
+}
+
+/// Clamp a Background blur percentage into `0..=MAX_BACKGROUND_BLUR`, reading anything that is
+/// not a finite number as 0 (off).
+pub fn normalize_background_blur(percent: f64) -> u16 {
+    if percent.is_finite() {
+        percent.clamp(0., f64::from(MAX_BACKGROUND_BLUR)) as u16
+    } else {
+        0
+    }
+}
+
+/// Clamp `opacity` into `[0.0, 1.0]`, replacing non-finite values with opaque `1.0`.
+pub fn normalize_background_opacity(opacity: f32) -> f32 {
+    if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_BACKGROUND_OPACITY
+    }
 }
 
 impl CloseConfirm {
@@ -71,16 +303,33 @@ impl CloseConfirm {
 impl Default for InterfaceConfig {
     fn default() -> Self {
         Self {
+            app_icon: AppIcon::default(),
             toolbar: ToolbarBehavior::default(),
+            animation: AnimationStyle::default(),
+            rounded_window_corners: false,
+            hide_toolbar_buttons: false,
+            sidebar_mode: SidebarMode::default(),
+            background_opacity: DEFAULT_BACKGROUND_OPACITY,
+            background_opacity_cells: false,
+            background_blur: 0,
             close_confirm: CloseConfirm::default(),
+            undo_close: UndoClose::default(),
+            keep_tabs_in_toolbar: false,
+            sidebar_activity: false,
+            activity_grouping: super::ActivityView::default(),
+            hide_idle_tabs: false,
+            hide_idle_activity: false,
             tabs_fill_available_space: false,
             tab_numbers: false,
             tab_icon_count: 1,
             tab_icon_color: TabIconColor::default(),
+            tab_icon_tiles: false,
             pane_padding_vertical: None,
             highlight_active_pane: None,
             fade_inactive_pane_headers: false,
             fade_pane_headers_in_inactive_window: false,
+            fade_inactive_panes: false,
+            focus_follows_mouse: false,
         }
     }
 }
@@ -89,6 +338,8 @@ impl InterfaceConfig {
     pub const MAX_TAB_ICONS: u8 = 5;
 
     pub(super) fn normalize(&mut self) {
+        self.background_opacity = normalize_background_opacity(self.background_opacity);
+        self.background_blur = self.background_blur.min(MAX_BACKGROUND_BLUR);
         self.tab_icon_count = self.tab_icon_count.min(Self::MAX_TAB_ICONS);
         self.pane_padding_vertical = self
             .pane_padding_vertical
@@ -134,6 +385,57 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn animation_defaults_to_snappy_and_only_saves_overrides() {
+        for value in [
+            json!({}),
+            json!({"animation": "future"}),
+            json!({"animation": "Snappy"}),
+            json!({"animation": "snappy"}),
+        ] {
+            let config: InterfaceConfig = serde_json::from_value(value).unwrap();
+            assert_eq!(config.animation, AnimationStyle::Snappy);
+            assert!(
+                serde_json::to_value(config)
+                    .unwrap()
+                    .get("animation")
+                    .is_none()
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for (style, serialized) in [
+            (AnimationStyle::Natural, Some("natural")),
+            (AnimationStyle::Off, Some("off")),
+            (AnimationStyle::Snappy, None),
+        ] {
+            let mut settings = Settings::default();
+            settings.interface.animation = style;
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().interface, settings.interface);
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                disk["interface"].get("animation").and_then(|v| v.as_str()),
+                serialized
+            );
+        }
+        let mut a = Settings::load(&path).unwrap();
+        let mut b = Settings::load(&path).unwrap();
+        a.interface.animation = AnimationStyle::Natural;
+        a.save_merged(&path).unwrap();
+        b.interface.tab_numbers = true;
+        b.save_merged(&path).unwrap();
+        let merged = Settings::load(&path).unwrap();
+        assert_eq!(merged.interface.animation, AnimationStyle::Natural);
+        assert!(merged.interface.tab_numbers);
+        a.interface.animation = AnimationStyle::Snappy;
+        a.save_merged(&path).unwrap();
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(disk["interface"].get("animation").is_none());
+    }
+
+    #[test]
     fn old_and_unknown_toolbar_settings_keep_the_original_row() {
         for value in [
             json!({}),
@@ -142,6 +444,20 @@ mod tests {
         ] {
             let settings: Settings = serde_json::from_value(value).unwrap();
             assert_eq!(settings.interface.toolbar, ToolbarBehavior::Always);
+        }
+    }
+
+    #[test]
+    fn hide_toolbar_buttons_requires_an_explicit_true() {
+        for (interface, hidden) in [
+            (json!({}), false),
+            (json!({"hide_toolbar_buttons": false}), false),
+            (json!({"hide_toolbar_buttons": "future_mode"}), false),
+            (json!({"hide_toolbar_buttons": true}), true),
+        ] {
+            let settings: Settings =
+                serde_json::from_value(json!({"interface": interface})).unwrap();
+            assert_eq!(settings.interface.hide_toolbar_buttons, hidden);
         }
     }
 
@@ -236,6 +552,48 @@ mod tests {
                 assert_eq!(back.interface, settings.interface);
                 settings.save(&path).unwrap();
                 assert_eq!(Settings::load(&path).unwrap().interface, settings.interface);
+            }
+        }
+    }
+
+    #[test]
+    fn pane_fade_and_focus_follows_mouse_default_off_and_are_written_only_when_on() {
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({"interface": {"fade_inactive_panes": false, "focus_follows_mouse": false}}),
+            json!({"interface": {"fade_inactive_pane_headers": true}}),
+        ] {
+            let settings: Settings = serde_json::from_value(value).unwrap();
+            assert!(!settings.interface.fade_inactive_panes);
+            assert!(!settings.interface.focus_follows_mouse);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for fade in [false, true] {
+            for follow in [false, true] {
+                let mut settings = Settings::default();
+                settings.interface.fade_inactive_panes = fade;
+                settings.interface.focus_follows_mouse = follow;
+                let encoded = serde_json::to_value(&settings).unwrap();
+                let back: Settings = serde_json::from_value(encoded).unwrap();
+                assert_eq!(back.interface, settings.interface);
+                settings.save(&path).unwrap();
+                assert_eq!(Settings::load(&path).unwrap().interface, settings.interface);
+                let disk: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                for (key, on) in [
+                    ("fade_inactive_panes", fade),
+                    ("focus_follows_mouse", follow),
+                ] {
+                    assert_eq!(
+                        disk["interface"].get(key).and_then(|v| v.as_bool()),
+                        on.then_some(true),
+                        "{key} is written only when on"
+                    );
+                }
+                // Neither switch turns the header fading ones on.
+                assert_eq!(disk["interface"]["fade_inactive_pane_headers"], false);
             }
         }
     }
@@ -357,12 +715,46 @@ mod tests {
     }
 
     #[test]
+    fn tab_icon_tiles_defaults_omits_false_and_roundtrips() {
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({"interface": {"tab_icon_tiles": false}}),
+            json!({"interface": {"tab_icon_tiles": "yes"}}),
+            json!({"interface": {"tab_icon_tiles": 1}}),
+        ] {
+            let settings: Settings = serde_json::from_value(value).unwrap();
+            assert!(!settings.interface.tab_icon_tiles);
+        }
+        let default_json = serde_json::to_value(Settings::default()).unwrap();
+        assert!(default_json["interface"].get("tab_icon_tiles").is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rex-tab-tiles.json");
+        for (on, written) in [(true, Some(true)), (false, None)] {
+            let mut settings = Settings::default();
+            settings.interface.tab_icon_tiles = on;
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().interface.tab_icon_tiles, on);
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                disk["interface"]
+                    .get("tab_icon_tiles")
+                    .and_then(|v| v.as_bool()),
+                written
+            );
+        }
+    }
+
+    #[test]
     fn close_confirm_defaults_unknown_partial_and_disk_roundtrip() {
         for value in [
             json!({}),
             json!({"interface": {}}),
             json!({"interface": {"close_confirm": "always"}}),
             json!({"interface": {"close_confirm": "future_mode"}}),
+            json!({"interface": {"close_confirm": "If_Program"}}),
         ] {
             let settings: Settings = serde_json::from_value(value).unwrap();
             assert_eq!(settings.interface.close_confirm, CloseConfirm::Always);
@@ -371,6 +763,7 @@ mod tests {
         let path = dir.path().join("workspace.json");
         for (mode, serialized) in [
             (CloseConfirm::Never, Some("never")),
+            (CloseConfirm::IfProgram, Some("if_program")),
             (CloseConfirm::Always, None),
         ] {
             let mut settings = Settings::default();
@@ -405,6 +798,253 @@ mod tests {
                 serde_json::to_value(&settings).unwrap()["interface"]["toolbar"],
                 word
             );
+        }
+    }
+
+    #[test]
+    fn background_opacity_defaults_bounds_invalid_and_disk_roundtrip() {
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({"interface": {"background_opacity": "invalid"}}),
+            json!({"interface": {"background_opacity": null}}),
+            json!({"interface": {"background_opacity": true}}),
+            json!({"interface": {"background_opacity_cells": "yes"}}),
+        ] {
+            let settings: Settings = serde_json::from_value(value).unwrap();
+            assert_eq!(settings.interface.background_opacity, 1.0);
+            assert!(!settings.interface.background_opacity_cells);
+        }
+
+        // Default opaque values are omitted from workspace.json.
+        let encoded = serde_json::to_value(Settings::default()).unwrap();
+        assert!(encoded["interface"].get("background_opacity").is_none());
+        assert!(
+            encoded["interface"]
+                .get("background_opacity_cells")
+                .is_none()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rex-opacity.json");
+        for (raw, expected, serialized) in [
+            (-0.5_f32, 0.0_f32, true),
+            (0.0, 0.0, true),
+            (0.85, 0.85, true),
+            (1.0, 1.0, false),
+            (1.5, 1.0, false),
+            (f32::NAN, 1.0, false),
+            (f32::INFINITY, 1.0, false),
+        ] {
+            let mut settings = Settings::default();
+            settings.interface.background_opacity = raw;
+            settings.interface.background_opacity_cells = serialized;
+            settings.save(&path).unwrap();
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                disk["interface"].get("background_opacity").is_some(),
+                serialized,
+                "raw={raw}"
+            );
+            assert_eq!(
+                disk["interface"].get("background_opacity_cells").is_some(),
+                serialized,
+                "raw={raw}"
+            );
+            let loaded = Settings::load(&path).unwrap();
+            assert!(
+                (loaded.interface.background_opacity - expected).abs() < 1e-6,
+                "raw={raw}"
+            );
+            assert_eq!(loaded.interface.background_opacity_cells, serialized);
+        }
+    }
+
+    #[test]
+    fn background_blur_defaults_bounds_invalid_disk_roundtrip_and_merge() {
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({"interface": {"background_blur": "on"}}),
+            json!({"interface": {"background_blur": null}}),
+            json!({"interface": {"background_blur": true}}),
+            json!({"interface": {"background_blur": -40}}),
+            json!({"interface": {"background_blur": 0}}),
+        ] {
+            let settings: Settings = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(settings.interface.background_blur, 0, "{value}");
+        }
+        for (raw, read) in [(1, 1), (100, 100), (150, 150), (200, 200), (250, 200)] {
+            let settings: Settings =
+                serde_json::from_value(json!({"interface": {"background_blur": raw}})).unwrap();
+            assert_eq!(settings.interface.background_blur, read, "{raw}");
+        }
+        let settings: Settings =
+            serde_json::from_value(json!({"interface": {"background_blur": 49.6}})).unwrap();
+        assert_eq!(settings.interface.background_blur, 50);
+        assert!(
+            serde_json::to_value(Settings::default()).unwrap()["interface"]
+                .get("background_blur")
+                .is_none()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for (raw, expected) in [
+            (0_u16, None),
+            (100, Some(100)),
+            (150, Some(150)),
+            (900, Some(200)),
+        ] {
+            let mut settings = Settings::default();
+            settings.interface.background_blur = raw;
+            settings.save(&path).unwrap();
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                disk["interface"].get("background_blur").is_some(),
+                raw > 0,
+                "raw={raw}"
+            );
+            let loaded = Settings::load(&path).unwrap();
+            assert_eq!(
+                Some(loaded.interface.background_blur).filter(|v| *v > 0),
+                expected,
+                "raw={raw}"
+            );
+        }
+
+        // A merged save from another window keeps it, and turning it off removes the key.
+        Settings::default().save(&path).unwrap();
+        let mut a = Settings::load(&path).unwrap();
+        let mut b = Settings::load(&path).unwrap();
+        a.interface.background_blur = 150;
+        a.save_merged(&path).unwrap();
+        b.interface.tab_numbers = true;
+        b.save_merged(&path).unwrap();
+        let merged = Settings::load(&path).unwrap();
+        assert_eq!(merged.interface.background_blur, 150);
+        assert!(merged.interface.tab_numbers);
+        a.interface.background_blur = 0;
+        a.save_merged(&path).unwrap();
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(disk["interface"].get("background_blur").is_none());
+        assert_eq!(disk["interface"]["tab_numbers"], true);
+    }
+
+    #[test]
+    fn app_icon_defaults_unknown_partial_and_disk_roundtrip() {
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({"interface": {"app_icon": "rex"}}),
+            json!({"interface": {"app_icon": "future_icon"}}),
+            json!({"interface": {"app_icon": "Bright"}}),
+        ] {
+            let settings: Settings = serde_json::from_value(value).unwrap();
+            assert_eq!(settings.interface.app_icon, AppIcon::Rex);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for (choice, serialized) in [
+            (AppIcon::Bright, Some("bright")),
+            (AppIcon::Twilight, Some("twilight")),
+            (AppIcon::Vibe, Some("vibe")),
+            (AppIcon::Shell, Some("shell")),
+            (AppIcon::Spookie, Some("spookie")),
+            (AppIcon::Rex, None),
+        ] {
+            let mut settings = Settings::default();
+            settings.interface.app_icon = choice;
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().interface, settings.interface);
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                disk["interface"].get("app_icon").and_then(|v| v.as_str()),
+                serialized
+            );
+        }
+        // Merged saves preserve another window's app_icon when untouched, and clear the key
+        // when returning to Rex.
+        let mut a = Settings::load(&path).unwrap();
+        let mut b = Settings::load(&path).unwrap();
+        a.interface.app_icon = AppIcon::Twilight;
+        a.save_merged(&path).unwrap();
+        b.interface.tab_numbers = true;
+        b.save_merged(&path).unwrap();
+        let merged = Settings::load(&path).unwrap();
+        assert_eq!(merged.interface.app_icon, AppIcon::Twilight);
+        assert!(merged.interface.tab_numbers);
+        a.interface.app_icon = AppIcon::Rex;
+        a.save_merged(&path).unwrap();
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(disk["interface"].get("app_icon").is_none());
+    }
+
+    #[test]
+    fn sidebar_activity_and_keep_tabs_in_toolbar_default_off_omit_defaults_and_merge() {
+        use crate::settings::{ActivityView, TabPosition};
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({
+                "interface": {
+                    "keep_tabs_in_toolbar": false,
+                    "sidebar_activity": "yes",
+                    "activity_grouping": "future",
+                    "hide_idle_tabs": 0,
+                    "hide_idle_activity": null
+                }
+            }),
+        ] {
+            let settings: Settings = serde_json::from_value(value).unwrap();
+            assert!(!settings.interface.keep_tabs_in_toolbar);
+            assert!(!settings.interface.sidebar_activity);
+            assert_eq!(settings.interface.activity_grouping, ActivityView::Priority);
+            assert!(!settings.interface.hide_idle_tabs);
+            assert!(!settings.interface.hide_idle_activity);
+            let encoded = serde_json::to_value(&settings).unwrap();
+            for key in [
+                "keep_tabs_in_toolbar",
+                "sidebar_activity",
+                "activity_grouping",
+                "hide_idle_tabs",
+                "hide_idle_activity",
+            ] {
+                assert!(encoded["interface"].get(key).is_none(), "{key}");
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for toolbar_first in [true, false] {
+            Settings::default().save(&path).unwrap();
+            let mut a = Settings::load(&path).unwrap();
+            let mut b = Settings::load(&path).unwrap();
+            a.interface.keep_tabs_in_toolbar = true;
+            a.interface.sidebar_activity = true;
+            a.interface.activity_grouping = ActivityView::Session;
+            a.interface.hide_idle_activity = true;
+            b.set_tab_position(TabPosition::ByState);
+            b.interface.hide_idle_tabs = true;
+            if toolbar_first {
+                a.save_merged(&path).unwrap();
+                b.save_merged(&path).unwrap();
+            } else {
+                b.save_merged(&path).unwrap();
+                a.save_merged(&path).unwrap();
+            }
+            let saved = Settings::load(&path).unwrap();
+            assert!(saved.interface.keep_tabs_in_toolbar);
+            assert!(saved.interface.sidebar_activity);
+            assert_eq!(saved.interface.activity_grouping, ActivityView::Session);
+            assert!(saved.interface.hide_idle_tabs);
+            assert!(saved.interface.hide_idle_activity);
+            assert_eq!(saved.tab_position(), TabPosition::ByState);
         }
     }
 }

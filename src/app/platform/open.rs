@@ -1,5 +1,27 @@
 //! Handing a link, a folder or a file to the desktop: `xdg-open` and the file manager's
-//! D-Bus call on Linux, `open` on macOS.
+//! D-Bus call on Linux, `open` on macOS. Terminal file and app links go through the
+//! desktop portal, on Linux only.
+#[cfg(target_os = "linux")]
+pub mod portal;
+pub const PORTAL_SUPPORTED: bool = cfg!(target_os = "linux");
+
+#[cfg(not(target_os = "linux"))]
+pub mod portal {
+    #[cfg(not(test))]
+    pub fn request(
+        _: rex_rune::links::Target,
+        _: bool,
+        _: std::time::Instant,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("Local file links are unavailable on this platform.")
+    }
+
+    #[cfg(test)]
+    pub fn prepare(_: &std::path::Path, _: bool) -> anyhow::Result<(std::fs::File, bool)> {
+        anyhow::bail!("Local file links are unavailable on this platform.")
+    }
+}
+
 use std::{
     ffi::OsStr,
     path::Path,
@@ -93,6 +115,20 @@ pub fn launch_url(url: &url::Url) -> Result<(), LaunchUrlError> {
 /// could read as an option or an URL.
 pub fn path_command(target: &Path) -> Option<Command> {
     target.is_absolute().then(|| command(target))
+}
+
+/// The type that `xdg-open` picks the app for a file by. None when the desktop has no answer.
+#[cfg_attr(test, allow(dead_code))]
+pub fn file_type(path: &Path) -> Option<String> {
+    let answer = Command::new("timeout")
+        .args(["5", "xdg-mime", "query", "filetype"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let answer = answer.status.success().then_some(answer.stdout)?;
+    Some(String::from_utf8(answer).ok()?.trim().to_owned())
 }
 
 /// Run a prepared opener call and wait for it. A failure is its text.

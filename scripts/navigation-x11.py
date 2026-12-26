@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check global tab shortcuts and mouse history on a private Rex server/Xvfb.
+"""Check Ctrl K, global tab shortcuts and mouse history on a private Rex server/Xvfb.
 
 Requires rex, Xvfb, openbox and xdotool. Set REX_BIN to the client wrapper.
 No daily server, display or configuration is used. Adapted from joegoldin's check.
@@ -48,8 +48,10 @@ def wait(predicate, description, timeout=10):
 
 
 def selected(sid, wid, label):
-    return (api("session.view", session_id=sid)["active_window_id"] == wid
-            and desk.x("getwindowname", window).startswith(label))
+    view = api("session.view", session_id=sid)
+    tab = next(w["label"] for w in view["windows"] if w["window_id"] == wid)
+    return (view["active_window_id"] == wid
+            and desk.x("getwindowname", window).startswith(f"{tab} - {label} · "))
 
 
 server = subprocess.Popen([SERVER, "server", "run", "--listen", os.environ["REX_SERVER"], "--restore=false",
@@ -73,7 +75,8 @@ try:
         api("session.focus_window", session_id=sid, window_id=windows[0])
     desk = accept.Desktop()
     log = (work / "client.log").open("w")
-    app, window = desk.launch(a, work / "workspace.json", log=log)
+    config = accept.pin_layout(work / "workspace.json", tabs_by_state=True, vertical_tabs=True, sidebar_open=True)
+    app, window = desk.launch(a, config, log=log)
     wait(lambda: selected(a, aw[0], al), "initial tab was not selected")
     for key, sid, wid, label in [
         ("ctrl+Tab", a, aw[1], al),
@@ -100,7 +103,11 @@ try:
     desk.type("Forward in history")
     desk.key("Return")
     wait(lambda: selected(b, bw[1], bl), "Commands Forward did not use the same history")
-    print("PASS global Ctrl+Tab, reverse wrap, mouse Back/Forward and named Commands across sessions", flush=True)
+    for sid, wid, label in [(a, aw[0], al), (b, bw[1], bl)]:
+        desk.key("ctrl+k")
+        desk.key("Return")
+        wait(lambda: selected(sid, wid, label), f"Ctrl K and Enter did not return to {label}/{wid}")
+    print("PASS Ctrl K and Enter, global Ctrl+Tab, reverse wrap, mouse Back/Forward and named Commands across sessions", flush=True)
 except Exception:
     if desk and 'window' in locals():
         desk.capture(window, "failure")

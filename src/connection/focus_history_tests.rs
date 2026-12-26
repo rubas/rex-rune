@@ -721,6 +721,7 @@ async fn focus_history_expired_during_exclusive_action_never_sends_rpc() {
         .send(HostCommand::Action {
             generation: 1,
             request: Box::new(rexrs::api::client::Action::new("test.hold")),
+            window: ActionWindow::Session,
         })
         .unwrap();
     tokio::time::timeout(Duration::from_secs(8), action_started)

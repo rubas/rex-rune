@@ -7,6 +7,9 @@ use rexrs::api::client::{Binding, Diagnostic, InspectResponseAction, KeymapDefau
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod chain;
+mod ours;
+
 /// `cmd` in Rex means the logo/Super key, not Rune's platform shortcut modifier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Modifiers {
@@ -399,6 +402,8 @@ pub fn defaults() -> KeymapDefault {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DefaultPlatform {
+    /// Shared Control shortcuts without platform-specific bindings.
+    Control,
     Linux,
     Windows,
     Macos,
@@ -519,6 +524,7 @@ pub fn defaults_for(platform: DefaultPlatform) -> KeymapDefault {
     for (keys, lines) in [("shift+pageup", -20), ("shift+pagedown", 20)] {
         bindings.push(Binding::new([keys], "pane.scroll").args(json!({"lines": lines})));
     }
+    ours::extend(&mut bindings, platform, primary, canonical);
     // The layer's name is its source in every report and file: it stays what it was when
     // the client was for Linux alone.
     KeymapDefault::new("linux").bindings(bindings)
@@ -641,12 +647,53 @@ impl From<Binding> for ResolvedBinding {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Allocates [`Resolved::id`]. Starts at one so a zero never names a map.
+static RESOLVED_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_resolved_id() -> u64 {
+    RESOLVED_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A resolved keymap: parsed bindings and the diagnostics that came with them.
+///
+/// Two maps that compare equal are still told apart by [`Resolved::id`], which is
+/// fresh for every construction. A consumer that caches anything derived from
+/// `bindings` keys on that id, so a replacement map always invalidates it.
+#[derive(Debug)]
 pub struct Resolved {
     pub bindings: Vec<ResolvedBinding>,
     pub diagnostics: Vec<Diagnostic>,
+    id: u64,
+}
+impl Clone for Resolved {
+    fn clone(&self) -> Self {
+        Self {
+            bindings: self.bindings.clone(),
+            diagnostics: self.diagnostics.clone(),
+            id: next_resolved_id(),
+        }
+    }
+}
+impl Default for Resolved {
+    fn default() -> Self {
+        Self {
+            bindings: Vec::new(),
+            diagnostics: Vec::new(),
+            id: next_resolved_id(),
+        }
+    }
+}
+impl PartialEq for Resolved {
+    /// Comparison is over the content only: the id names one construction, not the value.
+    fn eq(&self, other: &Self) -> bool {
+        self.bindings == other.bindings && self.diagnostics == other.diagnostics
+    }
 }
 impl Resolved {
+    /// The identity of this resolved keymap, distinct from every other construction.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
     /// Do not normalize server keys here: prefixes must echo them verbatim.
     pub fn from_server(reply: &rexrs::api::client::KeymapResponse, overrides: &Overrides) -> Self {
         Self {
@@ -662,6 +709,7 @@ impl Resolved {
                 .chain(&reply.diagnostics)
                 .cloned()
                 .collect(),
+            id: next_resolved_id(),
         }
     }
 }
@@ -805,6 +853,7 @@ fn resolve_layers(
     Resolved {
         bindings: stack.into_iter().map(|(b, _)| b.into()).collect(),
         diagnostics,
+        id: next_resolved_id(),
     }
 }
 
@@ -917,7 +966,7 @@ mod tests {
         let layer = defaults_on(false);
         assert_eq!(layer.name, "linux");
         assert!(layer.removals.is_empty());
-        assert_eq!(layer.bindings.len(), 39);
+        assert_eq!(layer.bindings.len(), 63);
         // The terminal font size actions have no default: Ctrl Alt + / - / 0 belong to the
         // program in the terminal until the user binds them.
         assert!(
@@ -931,8 +980,14 @@ mod tests {
             assert!(binding.source.is_none() && binding.mode.is_none());
         }
         for (key, action) in [
+            ("ctrl+shift+m", "pane.voice_note"),
+            ("ctrl+alt+b", "client.sidebar.mode"),
             ("ctrl+tab", "client.tab.next_global"),
             ("ctrl+shift+tab", "client.tab.previous_global"),
+            ("ctrl+shift+j", "client.answer_stack.toggle"),
+            ("ctrl+shift+k", "client.answer_stack.prev"),
+            ("ctrl+alt+o", "client.quick_preview.toggle"),
+            ("ctrl+shift+o", "client.project.open"),
             ("ctrl+shift+f", "client.search"),
             ("ctrl+shift+x", "pane.copy_mode"),
             ("ctrl+shift+up", "client.prompt.previous"),
@@ -942,6 +997,9 @@ mod tests {
             ("ctrl+0", "client.zoom.reset"),
             ("ctrl+shift+pageup", "client.tab.move"),
             ("ctrl+shift+pagedown", "client.tab.move"),
+            ("ctrl+alt+p", "client.tab.pin"),
+            ("ctrl+alt+w", "client.slot.tuck"),
+            ("ctrl+alt+shift+left", "client.slot.swap_direction"),
         ] {
             assert!(
                 layer
@@ -974,10 +1032,7 @@ mod tests {
         }
 
         let windows = defaults_for(DefaultPlatform::Windows);
-        assert_eq!(
-            windows.bindings.len(),
-            defaults_on(false).bindings.len() + 1
-        );
+        assert_eq!(windows.bindings.len(), defaults_on(false).bindings.len());
         let removal = Overrides::parse(&json!([{"keys": "ctrl+v", "action": null}]));
         let resolved = resolve(&[windows], &removal, &[]);
         assert!(on(&resolved, &["ctrl+v"]).is_empty());
@@ -1003,14 +1058,15 @@ mod tests {
             actions.dedup();
             actions
         };
-        // Everything Control binds, Select all, which Control leaves to the program, and full
+        // All shared Control bindings plus Select all and full
         // screen, whose Linux key (F11) programs use.
         let mut expected = actions(&control);
+        expected.retain(|(name, _)| name != "pane.voice_note");
         expected.push(("pane.select_all".into(), None));
         expected.push(("client.full_screen.toggle".into(), None));
         expected.sort_by_key(|(action, args)| format!("{action} {args:?}"));
         assert_eq!(actions(&command), expected);
-        assert_eq!(command.bindings.len(), control.bindings.len() + 4);
+        assert_eq!(command.bindings.len(), control.bindings.len() + 3);
         let mut seen = std::collections::HashSet::new();
         for binding in &command.bindings {
             let keys = binding.keys.join(">");
@@ -1053,6 +1109,10 @@ mod tests {
             ("cmd+a", "pane.select_all"),
             ("ctrl+cmd+f", "client.full_screen.toggle"),
             ("ctrl+tab", "client.tab.next_global"),
+            ("shift+cmd+j", "client.answer_stack.toggle"),
+            ("shift+cmd+k", "client.answer_stack.prev"),
+            ("alt+cmd+o", "client.quick_preview.toggle"),
+            ("shift+cmd+o", "client.project.open"),
         ] {
             assert!(bound(keys, action, None), "{keys} {action}");
         }

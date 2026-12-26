@@ -1,6 +1,8 @@
 //! What every action owes the rest of the app, whichever part of it added the action: a row
 //! in Commands (or a stated reason for none), a place and a name on Settings → Shortcuts once
 //! it is bound, a decision about remote callers, and its keys shown from the effective keymap.
+#[path = "own_tests/wiring.rs"]
+mod own;
 use super::*;
 use crate::app::{
     actions::{self, Remote},
@@ -20,8 +22,16 @@ fn sample_args(name: &str) -> Value {
         "pane.move" | "pane.resize" => json!({"direction": "right"}),
         "client.mode.enter" => json!({"name":"resize"}),
         "pane.focus" => json!({"direction": "up"}),
+        crate::app::slots::SWAP_DIRECTION => json!({"direction": "right"}),
+        crate::app::slots::GRID_CAP => json!({"cap": 4}),
         "pane.scroll" => json!({"lines": 3}),
-        "client.tab.goto" => json!({"index": 2}),
+        "client.tab.goto"
+        | "client.terminal.goto"
+        | crate::app::pinned_tabs::GOTO
+        | crate::app::slots::workspaces::GOTO
+        | crate::app::overlay::ANSWER_STACK_JUMP => {
+            json!({"index": 2})
+        }
         "pane.send_key" => json!({"key": "ctrl+c"}),
         _ => Value::Null,
     }
@@ -29,7 +39,7 @@ fn sample_args(name: &str) -> Value {
 
 /// A two-chord sequence no default uses, different for each `index`.
 fn chord(index: usize) -> String {
-    const SECOND: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+    const SECOND: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     format!(
         "ctrl+alt+shift+f{}>{}",
         8 + index / SECOND.len(),
@@ -41,7 +51,9 @@ fn chord(index: usize) -> String {
 /// bound in shortcuts.json to its own sequence.
 fn all_bound() -> Workspace {
     let (mut ws, _host) = tabbed_workspace("split");
-    ws.hosts[0].model.protocol.api_revision = Some(20);
+    ws.settings.experimental.multi_server_workspaces = true;
+    ws.hosts[0].model.protocol.api_revision = Some(22);
+    ws.hosts[0].model.sessions = vec![session("before"), session("s"), session("after")];
     let (sender, _sent) = flume::unbounded();
     super::pane_verb_tests::framed_terminal(&mut ws, "block:b", &sender, b"$ ");
     let bindings: Vec<Value> = actions::SPECS
@@ -400,8 +412,9 @@ fn the_merged_surfaces_draw() {
             .position(|e| e.label == label)
             .unwrap_or_else(|| panic!("no {label}"));
         rt.update(|s, tx| {
-            s.panel.as_mut().unwrap().selected = index;
-            tx.scroll_into_view(format!("entry:{index}"));
+            s.select_row(index);
+            let panel = s.panel.as_ref().unwrap();
+            tx.scroll_into_view(panel.entry_key(index, s.entries()[index].id.as_deref()));
         });
     };
     let done = |rt: Runtime<Workspace>| {
@@ -412,7 +425,7 @@ fn the_merged_surfaces_draw() {
     secondary_click(&mut rt, "tab:split");
     settle(&mut rt);
     camera.snap(&mut rt, "merged-tab-menu");
-    select(&mut rt, "Close tab…");
+    select(&mut rt, "Close…");
     settle(&mut rt);
     camera.snap(&mut rt, "merged-tab-menu-close");
     done(rt);

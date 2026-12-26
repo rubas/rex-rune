@@ -6,9 +6,12 @@
 //! split keeps its size. Resize pane names one border of the focused pane and its next ratio
 //! for `session.resize_pane`, as a divider drag does. Which pane is beside which is read
 //! from the server's layout (`layout::neighbour`, `layout::resized`); nothing is placed here.
-use super::{panel::PaneTarget, workspace::Workspace};
+use super::{
+    panel::PaneTarget,
+    workspace::{Hold, Workspace},
+};
 use rex_rune::{
-    connection::{HostCommand, HumanClose},
+    connection::{HumanClose, quiet_close::Closing},
     layout::{self, Side},
 };
 use serde_json::{Value, json};
@@ -80,9 +83,13 @@ impl Workspace {
         }
         // The panes named now are the ones that close, not ones opened meanwhile.
         let payload = json!({"session_id": target.session, "block_ids": others});
-        if self.skip_close_confirmation() {
+        let closing = Closing::Panes {
+            session: &target.session,
+            blocks: &others,
+        };
+        if let Some(hold) = self.unasked_close(target.host, closing) {
             self.close_panel(tx);
-            self.confirmed_pane_close(&target, &payload);
+            self.confirmed_pane_close(&target, &payload, hold);
             return;
         }
         let (title, which) = match others.len() {
@@ -106,7 +113,12 @@ impl Workspace {
     /// A confirmed Close other panes: one `block.close` a pane, once. A pane that closed
     /// since the question was asked is skipped, and nothing closes when the pane that was
     /// to stay is gone.
-    pub(super) fn confirmed_pane_close(&mut self, target: &PaneTarget, payload: &Value) {
+    pub(super) fn confirmed_pane_close(
+        &mut self,
+        target: &PaneTarget,
+        payload: &Value,
+        hold: Hold,
+    ) {
         if !self.target_exists(target) {
             self.inform("That pane is no longer available.");
             return;
@@ -115,13 +127,11 @@ impl Workspace {
         let named = payload["block_ids"].as_array().into_iter().flatten();
         for id in named.filter_map(Value::as_str) {
             if open.iter().any(|block| block == id) {
-                self.send(
+                self.send_close(
                     target.host,
-                    HostCommand::Close {
-                        kind: HumanClose::Pane,
-                        payload: json!({"session_id": target.session, "block_id": id}),
-                        epoch: None,
-                    },
+                    HumanClose::Pane,
+                    json!({"session_id": target.session, "block_id": id}),
+                    hold,
                 );
             }
         }

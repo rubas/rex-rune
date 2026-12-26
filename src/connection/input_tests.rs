@@ -36,6 +36,72 @@ async fn data_handshake(ws: &mut Ws) {
         .unwrap();
 }
 
+#[tokio::test]
+async fn showing_a_hidden_terminal_publishes_once_without_a_tick() {
+    use crate::terminal::CursorShape;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (host, requests) = flume::unbounded();
+    let (commands, receiver) = flume::unbounded();
+    let (wake, wakes) = flume::bounded(1);
+    let model = Arc::new(Mutex::new(Model::default()));
+    let pane = PaneShared {
+        dial: Default::default(),
+        model: model.clone(),
+        wake,
+        host_wake: title_wake::HostWake::new(flume::bounded(1).0),
+    };
+    let local = tokio::task::LocalSet::new();
+    tokio::time::timeout(
+        WAIT,
+        local.run_until(async {
+            let worker = tokio::task::spawn_local(run_data(
+                endpoint,
+                SESSION.into(),
+                BLOCK.into(),
+                host,
+                receiver,
+                pane,
+            ));
+            let HostCommand::Ticket { reply, .. } = requests.recv_async().await.unwrap() else {
+                panic!("expected data ticket request");
+            };
+            assert!(
+                reply
+                    .send(Ok(TerminalTicket {
+                        token: "AAAAAAAAAAAAAAAAAAAAAA".into(),
+                        bundled: false,
+                    }))
+                    .is_ok()
+            );
+            spawn_data_server(accept(&listener, wire::PROTOCOL).await);
+            while !model.lock().unwrap().connected {
+                wakes.recv_async().await.unwrap();
+            }
+            let before = model.lock().unwrap().revision;
+            // One FIFO batch on this runtime. Stop keeps the queue nonempty, so the normal
+            // tick cannot publish. Only the hidden-to-visible edge should publish the bar.
+            for command in [
+                DataCommand::Visible(false),
+                DataCommand::CursorStyle(CursorShape::Bar),
+                DataCommand::Visible(true),
+                DataCommand::CursorStyle(CursorShape::Underline),
+                DataCommand::Visible(true),
+                DataCommand::Stop,
+            ] {
+                commands.send(command).unwrap();
+            }
+            worker.await.unwrap();
+            let m = model.lock().unwrap();
+            assert_eq!(m.revision, before + 1);
+            assert_eq!(m.frame.as_ref().unwrap().cursor_shape, CursorShape::Bar);
+        }),
+    )
+    .await
+    .unwrap();
+}
+
 fn key_payload(key: &str, text: &str, action: &str) -> Value {
     json!({
         "key": key,
@@ -104,7 +170,7 @@ async fn start_control(listener: &TcpListener) -> Ws {
     control
 }
 
-async fn live_pane() -> (TcpListener, HostConnection, Ws) {
+pub(super) async fn live_pane() -> (TcpListener, HostConnection, Ws) {
     tokio::time::timeout(WAIT, async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = HostConnection::spawn_with_prompts(
@@ -117,6 +183,7 @@ async fn live_pane() -> (TcpListener, HostConnection, Ws) {
             "test".into(),
             None,
             true,
+            transport::DialContext::direct(),
         );
         let control = start_control(&listener).await;
         spawn_data_server(accept(&listener, wire::PROTOCOL).await);
@@ -127,7 +194,7 @@ async fn live_pane() -> (TcpListener, HostConnection, Ws) {
     .unwrap()
 }
 
-async fn next(ws: &mut Ws, method: &str) -> Value {
+pub(super) async fn next(ws: &mut Ws, method: &str) -> Value {
     let req = tokio::time::timeout(WAIT, recv(ws))
         .await
         .expect("request deadline");
@@ -135,7 +202,7 @@ async fn next(ws: &mut Ws, method: &str) -> Value {
     req
 }
 
-fn key(host: &HostConnection, text: &str) {
+pub(super) fn key(host: &HostConnection, text: &str) {
     send_term(
         host,
         BLOCK,
@@ -145,7 +212,7 @@ fn key(host: &HostConnection, text: &str) {
 
 // A directed reply behind earlier commands in the channel proves the worker read them,
 // while the server still holds their predecessors. No wall-clock absence assertions.
-async fn prompt_barrier(host: &HostConnection, ws: &mut Ws, id: &str) {
+pub(super) async fn prompt_barrier(host: &HostConnection, ws: &mut Ws, id: &str) {
     send(ws, json!({"type":"event","seq":3,"payload":{"type":"client_prompt_requested","payload":{
         "call_id":id,"action":"ask","timeout_ms":10000,"prompt":{"kind":"input","title":"Ready?"}
     }}})).await;
@@ -168,12 +235,39 @@ async fn prompt_barrier(host: &HostConnection, ws: &mut Ws, id: &str) {
     reply(ws, &req, 4, json!({})).await;
 }
 
-async fn close(host: HostConnection, ws: &mut Ws) {
+pub(super) async fn close(host: HostConnection, ws: &mut Ws) {
+    use std::io::ErrorKind;
+    use tokio_tungstenite::tungstenite::error::{Error as WsError, ProtocolError};
+
     drop(host);
-    assert!(matches!(
-        tokio::time::timeout(WAIT, ws.next()).await.unwrap(),
-        Some(Ok(Message::Close(_)))
-    ));
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match ws.next().await {
+                // The worker attempts a Close before dropping the socket. Pending
+                // mock replies can still make the peer observe TCP teardown first.
+                None
+                | Some(Ok(Message::Close(_)))
+                | Some(Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => {
+                    break;
+                }
+                Some(Err(WsError::Io(error)))
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionAborted
+                            | ErrorKind::ConnectionReset
+                            | ErrorKind::BrokenPipe
+                            | ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    break;
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                other => panic!("unexpected control WebSocket frame during shutdown: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("control WebSocket did not close after dropping the host");
 }
 
 /// Exercise both sockets: the control server holds Enter while the data server sends stale
@@ -193,6 +287,7 @@ async fn local_echo_enter_reply_and_post_ack_data_allow_typing_again() {
         "test".into(),
         None,
         true,
+        transport::DialContext::direct(),
     );
     host.model.lock().unwrap().rtt.enable(true);
     let mut control = start_control(&listener).await;
@@ -492,7 +587,7 @@ async fn perform_received_time_is_fresh_while_input_is_outstanding() {
 }
 
 #[tokio::test]
-async fn visibility_bypasses_a_full_pipeline_in_both_command_queues() {
+async fn visibility_at_the_fifo_head_bypasses_a_full_pipeline() {
     let (_listener, host, mut ws) = live_pane().await;
     // Queue the whole burst before dispatch so motion coalescing must peek the
     // following visibility command into the deferred FIFO as it fills slot 64.
@@ -525,13 +620,17 @@ async fn visibility_bypasses_a_full_pipeline_in_both_command_queues() {
     until(&host, |m| !m.visible).await;
     // This visibility command comes from the channel, behind the two queued keys.
     host.commands.send(HostCommand::Visibility(true)).unwrap();
-    until(&host, |m| m.visible).await;
     prompt_barrier(&host, &mut ws, "still full").await;
+    assert!(
+        !host.model.lock().unwrap().visible,
+        "visibility must stay behind the blocked front"
+    );
     for text in ["first queued", "second queued"] {
         reply(&mut ws, &held.pop().unwrap(), 6, json!({})).await;
         let req = next(&mut ws, "client.key").await;
         assert_eq!(req["payload"]["key"]["text"], text);
     }
+    until(&host, |m| m.visible).await;
     close(host, &mut ws).await;
 }
 
@@ -596,6 +695,7 @@ async fn dependent_operations_wait_behind_held_keys() {
                 kind: HumanClose::Session,
                 payload: json!({"session_id":SESSION}),
                 epoch: None,
+                undo_for_secs: None,
             },
             "client.undo_close" => HostCommand::UndoClose { epoch },
             "focus_history.reverse" => HostCommand::ReverseFocusHistory {
@@ -608,8 +708,12 @@ async fn dependent_operations_wait_behind_held_keys() {
             "session.view" => HostCommand::Select(SESSION.into()),
             "session.focus_window" => HostCommand::Navigate {
                 id: 1,
+                epoch: None,
                 session: SESSION.into(),
                 window: Some("w1".into()),
+                claim: false,
+                focus_generation: None,
+                size: None,
                 deadline,
             },
             name => HostCommand::Terminal {
@@ -626,6 +730,11 @@ async fn dependent_operations_wait_behind_held_keys() {
         prompt_barrier(&host, &mut ws, method).await;
         reply(&mut ws, &held, 5, json!({})).await;
         let req = next(&mut ws, method).await;
+        if method == "session.focus_window" {
+            // Sent along with the focus, so it's out by now.
+            let view = next(&mut ws, "session.attach").await;
+            send(&mut ws, json!({"type":"response","id":view["id"],"error":{"code":"bad_request","message":"test complete"}})).await;
+        }
         send(&mut ws, json!({"type":"response","id":req["id"],"error":{"code":"bad_request","message":"test complete"}})).await;
         close(host, &mut ws).await;
     }

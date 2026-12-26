@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Rex Server API 0..=37 down-negotiation against a private disposable Rex server.
+"""Verify Rex Server API 0..=64 down-negotiation against a private disposable Rex server.
 
 Never touches the user's live Rex server, default socket, settings, or sessions.
 All server state, sockets, and logs live in an isolated temporary directory and are
@@ -104,8 +104,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", help="Path to built api_compat_probe binary")
     parser.add_argument("--rex", default="/usr/bin/rex", help="Path to rex server binary")
-    parser.add_argument("--max-revision", type=int, choices=range(24, 38), default=37,
-                        help="Highest revision to test (31 for 2870, 27 for 2714, 24 for 2670)")
+    parser.add_argument("--max-revision", type=int, choices=range(24, 65), default=37,
+                        help="Highest revision (64 for 1.1.0-preview.2, 41 for preview.3, 37 for preview.1, 31 for 2870, "
+                             "27 for 2714, 24 for 2670)")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent

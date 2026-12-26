@@ -3,39 +3,30 @@
 
 use std::sync::{Arc, Weak};
 
-use winit::event::{ElementState, KeyEvent, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::ModifiersState;
 
 use super::Host;
 use super::create::set_window_alpha;
-use crate::window::DriverBridge;
-use crate::app::{Activation, WindowRequest};
-use crate::render::loss_latch::{GpuFailureKind, GpuLossPolicy};
 use crate::render::SurfaceSetupError;
-use crate::window::chrome;
+use crate::render::loss_latch::{GpuFailureKind, GpuLossPolicy};
+use crate::window::DriverBridge;
 use crate::window::file_drop::FileDrop;
-use crate::window::keys::map_key_event;
-use crate::window::state::MinimizeEvent;
 use crate::window::surface::{
-    BackoffEvent, SurfaceParams, alpha_pass, configure_surface, drawable_size, is_wide_color_config, max_surface_dim,
+    BackoffEvent, SurfaceParams, alpha_pass, configure_surface, drawable_size, effective_srgb_blend_for_config, max_surface_dim,
 };
 
-/// The wake hook a window registers on its terminal latch: publishes the first failure reason
-/// into `SharedCore::window_error` before waking the event loop, so `AppHandle::window_error()` is
-/// already populated when `AppSpec::poll` runs.
-pub(in crate::window) fn publish_and_wake(
-    shared: Arc<crate::app::SharedCore>,
-    waker: crate::runtime::Waker,
-) -> impl Fn(&str) + Send + Sync + 'static {
-    let shared = Arc::downgrade(&shared);
-    move |reason| {
-        if let Some(shared) = shared.upgrade() {
-            shared.set_window_error(Some(reason.to_owned()));
-        }
-        waker();
-    }
-}
+mod latched;
+mod recovery;
+mod residency;
+
+pub(in crate::window) use latched::{
+    LatchedEvent, LatchedWakeAction, classify_latched_wake_event, classify_latched_window_event,
+    publish_and_wake,
+};
+pub(in crate::window) use recovery::RecoverLossWake;
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+pub(in crate::window) use residency::publish_gpu_snapshots;
+pub(in crate::window) use residency::{clear_gpu_residency_fields, publish_frame_gpu_snapshots_if_enabled};
 
 impl Host {
     #[inline]
@@ -147,7 +138,7 @@ impl Host {
             w.damage.reset();
             w.surface_ok = false;
             #[cfg(target_os = "macos")]
-            { w.native.prime.stop(); w.reset_launch_display(); }
+            { w.native.prime.stop(); w.reset_launch_display(); w.native.slot_wake.detach_surface(w.surface.as_ref()); }
             #[cfg(target_os = "windows")]
             {
                 #[cfg(feature = "windows-system-material")]
@@ -155,6 +146,12 @@ impl Host {
                     let native = &mut w.native;
                     native.materials.on_device_loss(native.mode.handover_mut());
                 }
+                {
+                    let native = &mut w.native;
+                    native.native_views.clear_under_visuals(native.mode.handover());
+                    native.under_alpha.reset();
+                }
+                #[cfg(feature = "media")]
                 w.native.video_layers.release(w.native.mode.handover());
                 w.native.slot.reset();
                 let _ = w.native.poll_pace.step(crate::window::poll_pace::PollPaceEvent::Reset);
@@ -169,7 +166,11 @@ impl Host {
             self.flush_wayland_external_links(None);
         }
         self.reset_frame_presented();
+        self.recover_wake.disconnect();
+        let lost_epoch = self.gpu.as_ref().map(|(_, r)| r.device_key().as_u64());
+        self.clear_gpu_residency(lost_epoch);
         self.gpu = None;
+        self.app.rt_mut().set_render_tier(None);
         #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
         {
             self.parked_gpu = None;
@@ -177,12 +178,14 @@ impl Host {
         self.retire.clear();
         self.app.release_compositor_gpu();
         #[cfg(any(test, target_os = "macos"))]
-        self.app.rt_mut().paint.set_native_materials(false);
+        { self.app.rt_mut().paint.set_native_materials(false); self.app.rt_mut().paint.set_native_dot_cycles(false); }
+        #[cfg(target_os = "macos")]
+        if let Some(w) = &mut self.win { w.native.dot_cycles.detach_all(); }
         #[cfg(any(test, all(target_os = "windows", feature = "windows-system-material")))]
         self.app.rt_mut().paint.set_windows_acrylic_materials(false);
 
         // Cancel active input state (`wind_down` without hiding the window or changing `life`).
-        self.app.rt_mut().keys_lost();
+        self.app.keys_lost();
         self.secure_input.set(false);
         self.ime.clear();
         if let Some(w) = &self.win { w.window.set_ime_allowed(false); }
@@ -191,97 +194,18 @@ impl Host {
         self.app.popup_cancel(&mut self.popup);
         self.app.file_dialog_cancel(&mut self.file_dialog);
         self.app.share_cancel();
+        self.app.user_presence_cancel();
         self.app.frame_capture_cancel(crate::CaptureError::DeviceLost);
         self.cancel_window_after_presented();
         self.app.rt_mut().cancel_pointer();
         self.files = FileDrop::default();
         if let Some(w) = &mut self.win {
             w.apply_pointer_lock_core(self.app.rt_mut(), false);
-            w.apply_cursor_core(self.app.rt(), false);
+            w.reset_cursor_core(self.app.rt());
         }
         self.mods = ModifiersState::empty();
         self.idle = true;
         self.reset_frame_hold();
-    }
-
-    /// Drains updates, runs one `AppSpec::poll` (`poll_hidden`, no view rebuild/layout/draw) when
-    /// woken, and applies non-GPU shell requests (`Tx::set_title`, `close_window`, `quit`,
-    /// `set_color_scheme`, clipboard) while latched—never requesting a redraw or creating a GPU.
-    pub(in crate::window) fn drain_terminal(&mut self, event_loop: &ActiveEventLoop, wake: bool) {
-        let _ = self.clipboard.receive_core(self.app.rt_mut());
-        let _ = self.frame_capture.receive_core(self.app.rt_mut());
-        let _ = self.app.popup_answer(&mut self.popup) | self.file_dialog.answer_core(self.app.rt_mut());
-        let (requests, _, _) = self.app.drain_window(&self.shortcuts, &mut self.menus);
-        if self.app.rt().has_pending_frame_captures() {
-            self.app.frame_capture_cancel(crate::CaptureError::DeviceLost);
-        }
-        if self.app.rt().has_pending_after_presented() || !self.after_presented.is_empty() {
-            self.cancel_window_after_presented();
-        }
-        let _ = self.app.rt_mut().take_hold_frame();
-        self.reset_frame_hold();
-        self.clipboard.flush_core(self.app.rt_mut());
-        if let Some(after) = requests.quit {
-            self.quit_from(event_loop, after);
-            return;
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(visible) = requests.dock {
-            crate::platform::macos::set_dock_icon(visible);
-        }
-        if let Some(scheme) = requests.color_scheme {
-            self.set_app_color_scheme(scheme);
-        }
-        if wake && !event_loop.exiting() {
-            // Run `AppSpec::poll` even while `self.shown_win().is_some()` so the app can read
-            // `AppHandle::window_error()`, update the window title, or quit with zero drawing.
-            let _ = self.app.poll_hidden();
-            self.clipboard.flush_core(self.app.rt_mut());
-        }
-        if let Some(position) = requests.position { self.set_position(event_loop, position); }
-        if let Some(position) = requests.logical_position { self.set_logical_position(event_loop, position); }
-        if let Some(place) = requests.place { self.place(event_loop, place); }
-        if let Some(request) = requests.window {
-            match request {
-                WindowRequest::Close | WindowRequest::Hide => self.window_request(event_loop, request),
-                // Refused permanently once latched.
-                WindowRequest::Show | WindowRequest::Open(_) => {}
-            }
-        }
-        if requests.activation == Some(Activation::Focus) { self.focus(event_loop); }
-        if requests.activation == Some(Activation::Minimize) {
-            self.app.rt_mut().minimize_step(MinimizeEvent::Asked);
-        }
-        self.shell(event_loop);
-        self.idle = true;
-    }
-
-    /// Handles `WindowEvent::KeyboardInput` while latched: never delivers keys to app view
-    /// handlers, while preserving platform close/window-menu shortcuts (`Cmd+W` / `performClose:`
-    /// via `native_menu::take_unhandled`, `Alt+Space` window menu on Windows).
-    pub(in crate::window) fn handle_latched_keyboard(&mut self, event_loop: &ActiveEventLoop, event: &KeyEvent) {
-        if event.state != ElementState::Pressed {
-            return;
-        }
-        let Some(l) = self.win.as_ref() else { return };
-        let logical = map_key_event(event, self.mods);
-        let unhandled = crate::native_menu::take_unhandled(logical.as_ref()).or_else(|| {
-            logical
-                .as_ref()
-                .filter(|ev| ev.is_window_menu_chord() && chrome::has_window_menu(&l.window))
-                .map(|_| crate::runtime::Unhandled::WindowMenu)
-        });
-        match unhandled {
-            Some(crate::runtime::Unhandled::Close) => self.close_requested(event_loop),
-            Some(crate::runtime::Unhandled::Minimize) => self.minimize(),
-            Some(crate::runtime::Unhandled::Menu(run)) => run(),
-            Some(crate::runtime::Unhandled::WindowMenu) => {
-                if let Some(w) = self.shown_win() {
-                    chrome::window_menu(&w.window, crate::runtime::WindowMenu::Keyboard, None);
-                }
-            }
-            None => {}
-        }
     }
 
     /// Same-device surface recreation under `GpuLossPolicy::Terminal` when the GPU device itself
@@ -293,6 +217,18 @@ impl Host {
         self.assert_no_live_frame_texture();
         if self.poll_gpu_loss() {
             return false;
+        }
+        let (minimized, raw_inner) = self.win.as_ref().map_or((false, (0, 0)), |w| {
+            let s = w.window.inner_size();
+            (w.minimized(), (s.width, s.height))
+        });
+        match crate::window::host::create::recovery_gate(self.life.finished(), self.win.is_some(), minimized, raw_inner) {
+            crate::window::host::create::RecoveryGate::Cancelled => return false,
+            crate::window::host::create::RecoveryGate::Suspended => {
+                if let Some(w) = self.win.as_mut() { w.surface_ok = false; w.backoff_step(BackoffEvent::Lapsed); }
+                return false;
+            }
+            crate::window::host::create::RecoveryGate::Proceed => {}
         }
         let (Some(w), Some((gpu, _))) = (self.win.as_mut(), self.gpu.as_ref()) else {
             self.latch_loss_latch(GpuFailureKind::DeviceLost, "the GPU device is gone");
@@ -308,20 +244,54 @@ impl Host {
         w.presented = None;
         w.damage.reset();
         #[cfg(target_os = "windows")]
-        {
+        let lost_topmost = {
+            let invalid = !w.native.mode.is_handover_valid();
+            if invalid {
+                #[cfg(feature = "windows-system-material")]
+                { let native = &mut w.native; native.materials.on_device_loss(native.mode.handover_mut()); }
+                {
+                    let native = &mut w.native;
+                    native.native_views.clear_under_visuals(native.mode.handover());
+                    native.under_alpha.reset();
+                }
+                #[cfg(feature = "media")]
+                { let native = &mut w.native; native.video_layers.release(native.mode.handover()); }
+            }
             w.native.slot.reset();
-        }
+            invalid.then(|| w.native.mode.handover().map(crate::platform::win32::dcomp_handover::Handover::topmost)).flatten()
+        };
+        #[cfg(target_os = "macos")]
+        w.native.slot_wake.detach_surface(w.surface.as_ref());
         drop(w.surface.take());
+        self.frame_presented.reset();
+        let mut discarded_after_presented = Vec::new();
+        self.after_presented.on_surface_replaced(&mut discarded_after_presented);
+        #[cfg(target_os = "macos")]
+        if !self.app.rt().has_pending_present_confirmations()
+            && let Some(log) = w.native.present_log.as_ref()
+        {
+            log.set_after_presented_active(false);
+        }
         #[cfg(target_os = "windows")]
-        let visual = w.native.mode.visual();
+        let visual_res: Result<Option<*mut std::ffi::c_void>, String> = if let Some(topmost) = lost_topmost {
+            drop(w.native.mode.take_handover());
+            crate::platform::win32::hwnd(&window)
+                .ok_or_else(|| "window has no Win32 HWND".to_owned())
+                .and_then(|hwnd| crate::platform::win32::dcomp_handover::Handover::new_with_topmost(hwnd as isize, topmost))
+                .map(|handover| { let v = handover.visual(); w.native.mode.install_rebinding(handover); Some(v) })
+        } else {
+            Ok(w.native.mode.visual())
+        };
         let surface_res = {
             #[cfg(target_os = "windows")]
-            if let Some(visual) = visual {
-                // SAFETY: `w.native.mode` keeps the visual's `Handover` alive with this surface.
-                unsafe { gpu.instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(visual)) }
-                    .map_err(|e| e.to_string())
-            } else {
-                gpu.instance.create_surface(window.clone()).map_err(|e| e.to_string())
+            match visual_res {
+                Ok(Some(visual)) => {
+                    // SAFETY: `w.native.mode` keeps the visual's `Handover` alive with this surface.
+                    unsafe { gpu.instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(visual)) }
+                        .map_err(|e| e.to_string())
+                }
+                Ok(None) => gpu.instance.create_surface(window.clone()).map_err(|e| e.to_string()),
+                Err(err) => Err(err),
             }
             #[cfg(not(target_os = "windows"))]
             gpu.instance.create_surface(window.clone()).map_err(|e| e.to_string())
@@ -333,16 +303,24 @@ impl Host {
                 return false;
             }
         };
+        if !discarded_after_presented.is_empty() {
+            self.deliver_window_after_presented(discarded_after_presented);
+        }
         let raw_size = window.inner_size();
         let prev = self.win.as_ref().map(|w| (w.config.width, w.config.height));
         let srgb_blend = self.app.rt().srgb_blend();
+        let prewarm_shaders = self.prewarm_shaders.clone();
         let params = SurfaceParams {
             srgb_blend,
             frame_callback_paced: self.wayland,
             wide_color: self.wide_color,
+            wide_color_blend: self.wide_color_blend,
+            wide_color_depth: self.wide_color_depth,
             vsync: self.vsync,
-            frame_latency: crate::window::frame_latency(self.frame_latency),
+            present_mode: self.present_mode,
+            frame_latency: crate::window::window_frame_latency(self.frame_latency, &window),
             prewarm_effects: self.prewarm_effects,
+            prewarm_shaders: &prewarm_shaders,
             top_level: true,
         };
         let transparent = self.options.transparent;
@@ -382,18 +360,17 @@ impl Host {
             drop(surface);
             return false;
         }
-        let wide_active = is_wide_color_config(&config);
-        if wide_active {
-            self.app.rt_mut().set_srgb_blend(false);
-            if let Some((_, renderer)) = self.gpu.as_mut() {
-                renderer.set_srgb_blend(false);
-            }
+        let effective_srgb_blend = effective_srgb_blend_for_config(&config, srgb_blend);
+        if effective_srgb_blend != srgb_blend {
+            self.app.rt_mut().set_srgb_blend(effective_srgb_blend);
         }
-        let effective_srgb_blend = if wide_active { false } else { srgb_blend };
+        if let Some((_, renderer)) = self.gpu.as_mut() {
+            renderer.set_srgb_blend(effective_srgb_blend);
+        }
         let target_format = crate::window::blend_target(config.format, effective_srgb_blend);
         let alpha = self.gpu.as_ref().and_then(|(gpu, _)| alpha_pass(gpu, transparent, &config, target_format));
         #[cfg(target_os = "macos")]
-        crate::platform::macos::pin_contents(&surface, self.macos_window.color_space, wide_active, self.resize_anchor);
+        crate::platform::macos::pin_contents(&surface, self.macos_window.color_space, crate::window::wide_color_space_of(&config), self.resize_anchor);
         #[cfg(target_os = "macos")]
         let present = self.win.as_ref()
             .and_then(|w| w.native.present_log.clone())
@@ -401,22 +378,32 @@ impl Host {
         let Some(w) = self.win.as_mut() else { return false };
         w.surface = Some(surface);
         w.config = config;
+        #[cfg(x11)]
+        w.clear_pending_surface_resize();
         w.surface_ok = true;
+        w.bump_swap_generation();
         w.alpha = alpha;
         w.backoff_step(BackoffEvent::Lapsed);
         w.damage.reset();
         #[cfg(target_os = "windows")]
         {
-            let vendor = self.gpu.as_ref().map_or(0, |(gpu, _)| gpu.adapter.get_info().vendor);
-            w.native.video_layers.hold_premultiplied(
-                crate::window::win32::handover::hold_premultiplied(transparent, vendor, w.config.alpha_mode),
-            );
+            #[cfg(feature = "media")]
+            {
+                let vendor = self.gpu.as_ref().map_or(0, |(gpu, _)| gpu.adapter.get_info().vendor);
+                w.native.video_layers.hold_premultiplied(
+                    crate::window::win32::handover::hold_premultiplied(transparent, vendor, w.config.alpha_mode),
+                );
+            }
+            w.native.under_alpha.reset();
             w.native.slot.reset();
             w.native.dxgi_present.reset();
+            if let Some((gpu, _)) = self.gpu.as_ref() {
+                w.configure_compositor_pace(gpu.backend());
+            }
             w.native.mode.rebind();
         }
         #[cfg(target_os = "macos")]
-        { w.native.present = present; w.native.prime.stop(); w.reset_launch_display(); w.note_surface_configured(); }
+        { w.native.present = present; w.native.prime.stop(); w.native.launch_drawables = crate::window::surface::LaunchDrawables::Steady; w.reset_launch_display(); w.reset_present_drain(); w.native.copy_src.reset(); w.native.metal_alpha.reset(); w.note_surface_configured(); }
         self.sync_window_backdrop(true);
         true
     }
@@ -462,55 +449,6 @@ pub(in crate::window) const fn decide_lost_surface(
     }
 }
 
-/// Classification of a `WindowEvent` while a `GpuLossPolicy::Terminal` window is latched and open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::window) enum LatchedEvent {
-    Close,
-    ModifiersChanged(ModifiersState),
-    Keyboard,
-    Drop,
-}
-
-pub(in crate::window) fn classify_latched_window_event(event: &WindowEvent) -> LatchedEvent {
-    match event {
-        WindowEvent::CloseRequested => LatchedEvent::Close,
-        WindowEvent::ModifiersChanged(m) => LatchedEvent::ModifiersChanged(m.state()),
-        WindowEvent::KeyboardInput { is_synthetic: false, .. } => LatchedEvent::Keyboard,
-        _ => LatchedEvent::Drop,
-    }
-}
-
-/// Pure policy decision for a `WakeEvent` while a `GpuLossPolicy::Terminal` window is latched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::window) enum LatchedWakeAction {
-    DrainApp,
-    CloseOrHide,
-    NonGpuShell,
-    Drop,
-}
-
-pub(in crate::window) fn classify_latched_wake_event(event: &crate::window::WakeEvent) -> LatchedWakeAction {
-    use crate::window::WakeEvent;
-    match event {
-        WakeEvent::App(_) => LatchedWakeAction::DrainApp,
-        WakeEvent::Window(_, WindowRequest::Close | WindowRequest::Hide) => LatchedWakeAction::CloseOrHide,
-        WakeEvent::Focus(_)
-        | WakeEvent::Position(_, _)
-        | WakeEvent::LogicalPosition(_, _)
-        | WakeEvent::OuterFrame(_, _, _)
-        | WakeEvent::Zoom(_)
-        | WakeEvent::Place(_, _)
-        | WakeEvent::Level(_, _)
-        | WakeEvent::ExcludeFromCapture(_, _)
-        | WakeEvent::ColorScheme(_, _)
-        | WakeEvent::ResizeAnchor(_, _)
-        | WakeEvent::SizeLimits(_, _)
-        | WakeEvent::AspectRatio(_, _)
-        | WakeEvent::KeepAwake(_, _) => LatchedWakeAction::NonGpuShell,
-        _ => LatchedWakeAction::Drop,
-    }
-}
-
 /// Pure policy decision for a Windows/Linux CPU-first background GPU handover failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code, reason = "the CPU-first handover that reads it is Windows'"))]
@@ -533,18 +471,36 @@ pub(in crate::window) const fn decide_handover_failure(
     }
 }
 
+/// Whether a visible `GpuLossPolicy::Recover` window on Wayland paints at the end of an
+/// event-loop turn (`SurfaceRetries::recovery_paint_due`): after a GPU loss following
+/// `Window::pre_present_notify`, winit may withhold `RedrawRequested` while waiting for a
+/// compositor frame callback that the lost present never commits.
+pub(in crate::window) fn recovery_paint_eligible(
+    wayland: bool,
+    life: crate::window::state::Life,
+    recover: bool,
+    cpu_draws: bool,
+    exiting: impl FnOnce() -> bool,
+    due: impl FnOnce() -> bool,
+    minimized: impl FnOnce() -> bool,
+) -> bool {
+    wayland && life.uncovered() && recover && !cpu_draws && !exiting() && due() && !minimized()
+}
+
 impl Drop for Host {
     fn drop(&mut self) {
+        self.shutdown_retained_present();
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         self.flush_wayland_external_links(None);
         self.notify_window_released();
+        self.recover_wake.disconnect();
         self.terminal_loss.disconnect_wake();
-        self.terminal_loss.prepare_clean_gpu_drop(self.gpu.as_ref().map(|(g, _)| g));
-        // What a give-back left in flight on a device another window or overlay keeps gets one
-        // last poll without waiting, so finished work retires now.
-        if let Some(gpu) = self.retire.take_gpu().filter(|gpu| !gpu.is_lost()) {
+        // Drop the surface, compositor holds, readbacks, and renderers before polling any shared
+        // device still kept alive by another window or overlay so the window's last submission
+        // retires without blocking on the GPU or waiting for another window to submit.
+        self.release_gpu_for_drop(|gpu| {
             rune_gpu::health::poll(&gpu.device, wgpu::PollType::Poll).ok();
-        }
+        });
     }
 }
 

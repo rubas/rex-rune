@@ -94,6 +94,37 @@ impl<S: 'static> AppHandle<S> {
     #[inline]
     pub fn relaunch(&self) { self.shared.core.relaunch(); }
 
+    /// Request an application quit routed through every live window's
+    /// [`App::on_quit_request`](crate::App::on_quit_request) hook with
+    /// [`QuitReason::User`](crate::QuitReason::User).
+    #[inline]
+    pub fn request_quit(&self) { self.shared.core.request_quit(); }
+
+    /// Request an application quit followed by a relaunch, routed through every live window's
+    /// [`App::on_quit_request`](crate::App::on_quit_request) hook with
+    /// [`QuitReason::User`](crate::QuitReason::User).
+    #[inline]
+    pub fn request_relaunch(&self) { self.shared.core.request_relaunch(); }
+
+    /// Request application quit consent for `reason` (for example
+    /// [`QuitReason::Update`](crate::QuitReason::Update)) and invoke `on_decision` once with
+    /// `true` when all live windows allow (keeping windows live until the caller invokes
+    /// [`AppHandle::quit`] or [`Tx::quit`]), or `false` on cancellation, OS session end, or a
+    /// superseding request.
+    pub fn request_quit_then(
+        &self,
+        reason: crate::QuitReason,
+        on_decision: impl FnOnce(bool) + Send + 'static,
+    ) {
+        self.shared.core.request_quit_then(reason, Box::new(on_decision));
+    }
+
+    /// Cancel a pending deferred quit/relaunch/update-handoff request or an approved handoff,
+    /// returning quit consent to idle and firing any pending [`Self::request_quit_then`] callback
+    /// with `false`.
+    #[inline]
+    pub fn cancel_quit(&self) { self.shared.core.cancel_quit(); }
+
     /// macOS: show or hide the app's Dock icon (and app menu) while it runs, switching between
     /// the regular and accessory activation policies. Does nothing elsewhere.
     #[inline]
@@ -125,6 +156,15 @@ impl<S: 'static> AppHandle<S> {
     #[inline]
     pub fn is_visible(&self) -> bool { self.shared.core.is_visible() }
 
+    /// Whether the window is currently minimized.
+    ///
+    /// Returns `Some(true)` when the window is shown and minimized, `Some(false)` when it is shown
+    /// and not minimized, and `None` before the window is created, while hidden or closed, or on
+    /// backends that cannot reliably report minimized state (Wayland, web, mobile, and headless).
+    /// Safe to call from any thread.
+    #[inline]
+    pub fn is_minimized(&self) -> Option<bool> { self.shared.core.is_minimized() }
+
     /// Why the window couldn't be created last time (no display, no GPU adapter or device),
     /// until a later creation succeeds. Needs `keep_running` or `windowless` to stay alive.
     #[inline]
@@ -140,6 +180,27 @@ impl<S: 'static> AppHandle<S> {
         let handle = super::IslandHandle::new(island.canvas_id());
         self.shared.push_web_island(island, handle.clone());
         handle
+    }
+
+    /// Samples this app's primary web canvas memory footprint on demand (GPU resources,
+    /// configured canvas surface, per-island CPU runtime estimate, sharing flags, and app-wide
+    /// shared resources reported once).
+    ///
+    /// Returns `None` on native targets, before the primary web canvas starts, or after it closes
+    /// or unmounts. Costs nothing on frames where it is not called. If called re-entrantly while a
+    /// frame is actively drawing, falls back to the last published snapshot (if any).
+    pub fn memory(&self) -> Option<super::IslandMemory> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.shared.core.is_closed() {
+                return None;
+            }
+            crate::platform::web::sample_primary_memory(self.shared.core.id())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            None
+        }
     }
 
     /// Change the state from this thread: `f` runs on the UI thread, in call order, even while no
@@ -158,6 +219,23 @@ impl<S: 'static> AppHandle<S> {
     /// next change.
     pub fn update_if(&self, f: impl FnOnce(&mut S, &mut Tx) -> bool + Send + 'static) {
         self.shared.push_update(Box::new(f));
+    }
+
+    /// Captures the running app's current laid-out frame as a static `[data-rune-static]` HTML
+    /// and CSS first-frame snapshot on the UI thread without mutating layout, scroll, or
+    /// animations.
+    ///
+    /// Call [`Tx::live_only`](crate::Tx::live_only) inside `f` when persisting the snapshot
+    /// without changing view state so no extra view rebuild is triggered.
+    pub fn snapshot_static_html(
+        &self,
+        opts: crate::StaticHtmlOptions,
+        f: impl FnOnce(&mut S, Result<crate::StaticHtmlSnapshot, crate::StaticHtmlError>, &mut Tx) + Send + 'static,
+    ) {
+        self.update_if(move |_, tx| {
+            tx.snapshot_static_html(opts, f);
+            false
+        });
     }
 
     /// Requests a Wayland `ext_session_lock_v1` screen lock on this app's display session.
@@ -220,11 +298,28 @@ impl<S: 'static> AppHandle<S> {
     pub fn open_shared_window(&self, spec: crate::SharedWindowSpec<S>) -> crate::WindowHandle {
         let handle = crate::WindowHandle::new(&spec.key);
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = self.shared.push_shared_window(spec, handle.clone());
+        if !self.shared.push_shared_window(spec, handle.clone()) {
+            handle.mark_closed(Some("parent window is closed".into()));
         }
         #[cfg(target_arch = "wasm32")]
         let _ = spec;
         handle
+    }
+
+    /// Opts in to non-consuming desktop-wide pointer motion and mouse button observation while
+    /// this app is running.
+    ///
+    /// Returns [`DesktopPointerError::NotRunning`](crate::DesktopPointerError::NotRunning) if this
+    /// app has not started yet or has already closed. See
+    /// [`observe_desktop_pointer`](crate::observe_desktop_pointer) for coordinate, threading, and
+    /// platform details.
+    pub fn observe_desktop_pointer(
+        &self,
+        on_event: impl FnMut(crate::DesktopPointerEvent) + Send + 'static,
+    ) -> Result<crate::DesktopPointerSubscription, crate::DesktopPointerError> {
+        if !self.shared.core.is_running() {
+            return Err(crate::DesktopPointerError::NotRunning);
+        }
+        crate::desktop_pointer::observe_desktop_pointer(on_event)
     }
 }

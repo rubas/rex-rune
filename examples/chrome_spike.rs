@@ -27,7 +27,7 @@ fn button(key: &'static str, label: String, f: impl Fn(&mut Spike, &mut Tx) + 's
         .radius(4.0)
         .fill(c("#182938"))
         .hover(c("#253c50"))
-        .on_press_tx(f)
+        .on_press(f)
         .on_layout(move |_: &mut Spike, r| {
             eprintln!("spike: rect {key} {} {} {} {}", r[0], r[1], r[2], r[3])
         })
@@ -240,9 +240,6 @@ fn main() {
         ..Default::default()
     })
     .args(Vec::new())
-    .window_options(rune::WindowOptions {
-        borderless: true,
-        ..Default::default()
-    })
+    .window_options(rune::WindowOptions::default().borderless(true))
     .run();
 }

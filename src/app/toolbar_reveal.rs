@@ -9,7 +9,7 @@
 //! moves the panes under it: no terminal is resized.
 use super::{theme::*, workspace::Workspace};
 use rex_rune::settings::interface::ToolbarBehavior;
-use rune::{Edge, El, PointerEvent, SpringPair, Transition, Tx, el};
+use rune::{Edge, El, PointerEvent, Transition, Tx, el};
 use std::time::Duration;
 
 /// Floats the toolbar where it has no row, until it is run again.
@@ -71,7 +71,7 @@ pub fn can_reveal(s: &Workspace) -> bool {
     s.settings.interface.toolbar != ToolbarBehavior::Always
 }
 
-/// The toolbar's height: its own 52 pt row, or the shorter title row where it is the
+/// The toolbar's height: its own 40 pt row, or the shorter title row where it is the
 /// window's title bar.
 pub fn bar_height(s: &Workspace) -> f32 {
     if s.unified_title {
@@ -108,9 +108,8 @@ pub fn shown_height(s: &Workspace) -> f32 {
     }
 }
 
-/// The space pane cards and the sidebar keep from the window's top edge: none under the
-/// toolbar's row or the title strip, which is their margin, and the outer margin where they
-/// start at the edge.
+/// The sidebar's top margin. Slots also use this to distinguish a toolbar row
+/// from a bare window edge. Single-server split cards keep their own margin.
 pub fn top_margin(s: &Workspace) -> f32 {
     if placement(s) == Placement::Row || shows_title_strip(s) {
         0.
@@ -149,7 +148,7 @@ pub fn floating(s: &Workspace, toolbar: El) -> El {
         .transition(
             Transition::move_edge(Edge::Top)
                 .combined(Transition::opacity())
-                .springs(SpringPair::new(SNAPPY, SNAPPY)),
+                .springs(chrome_pair()),
         )
         .child(toolbar)
         .child(
@@ -218,11 +217,7 @@ pub fn poll(s: &mut Workspace, clock: f64) -> bool {
 /// This surface exists only while it has visible status; it reserves no terminal space.
 pub fn sequence_float(chip: El) -> El {
     el().key("pending-sequence-float")
-        .pin(Some(MARGIN), Some(GUTTER), None, None)
-        .radius(10.)
-        .continuous_corners()
-        .fill(rgb(popover()))
-        .box_shadow(shadow(0., 4., 16., drop_shadow(0.45)))
-        .transition(Transition::opacity().springs(SpringPair::new(SNAPPY, SNAPPY)))
+        .pin(Some(8.), Some(8.), None, None)
+        .transition(Transition::opacity().springs(chrome_pair()))
         .child(chip)
 }

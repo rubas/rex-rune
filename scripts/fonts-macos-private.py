@@ -104,7 +104,7 @@ class Run:
 
 def config(path, **settings):
     path.write_text(json.dumps({"hosts": [{"label": "fonts", "endpoint": endpoint}], "last_host": endpoint,
-                                "sessions": {endpoint: sid}, "font_size": 14, "updates": {"check": False},
+                                "sessions": {endpoint: sid}, "font_size": 14, "font_size_unit": "pt", "updates": {"check": False},
                                 "notifications": {"system_notifications": False}, **settings}))
     return path
 

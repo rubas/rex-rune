@@ -20,7 +20,7 @@ pub const UNLIT: Key = (Reverse(i32::MIN), usize::MAX, usize::MAX);
 /// The key of a label that starts with the query: before the other matches, in the list's
 /// own order, as a list kept in order already reads best ("noto" lists the Noto families
 /// alphabetically).
-const PREFIX: Key = (Reverse(i32::MAX), 0, 0);
+pub const PREFIX: Key = (Reverse(i32::MAX), 0, 0);
 
 /// `query` in `label`, as a list shows it: the row's sort key and the bytes of `label` to
 /// highlight. Every label matches an empty query, with one key and nothing lit, so the list

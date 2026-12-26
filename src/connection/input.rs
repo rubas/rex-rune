@@ -105,6 +105,9 @@ impl Queue {
                 command,
                 HostCommand::PromptReply { .. }
                     | HostCommand::Visibility(_)
+                    | HostCommand::VisibleWindows(_)
+                    | HostCommand::OverlayWindows(_)
+                    | HostCommand::ClipboardFocus(_)
                     | HostCommand::Prompts(_)
                     | HostCommand::Shutdown
                     | HostCommand::Reconnect
@@ -231,6 +234,7 @@ mod tests {
     fn shared() -> Shared {
         let (wake, _rx) = flume::bounded(1);
         Shared {
+            dial: Default::default(),
             model: Arc::new(Mutex::new(HostModel::default())),
             wake: crate::connection::title_wake::HostWake::new(wake),
         }

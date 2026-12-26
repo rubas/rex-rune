@@ -12,17 +12,20 @@ ownership of source files and deeper internals, see [AGENTS.md](../AGENTS.md).
 - [Zig](https://ziglang.org/) 0.17.x. The `ghostty-vt` crate builds Ghostty's VT
   library from a checksum-pinned source archive with Zig.
 - Linux with Wayland or X11, plus the usual graphics/input libraries: Vulkan,
-  xkbcommon, fontconfig and the Wayland/X11 client libraries. For macOS or
-  Windows source builds, see [macOS](#macos) and [Windows](#windows).
-- A running Rex server that supports an API revision from 0 through 37.
-  Compatibility records cover Linux servers **1.0.2-preview.1 (`e4ea8225`, API 37)**,
+  OpenGL/EGL for Rune's fallback, xkbcommon, fontconfig and the Wayland/X11
+  client libraries. For other platforms, see [macOS](#macos) and
+  [Windows](#windows).
+- A running Rex server that supports an API revision from 0 through 64.
+  Compatibility records cover Linux servers **1.1.0-preview.2 (`be7e4dfe`, API 64)**, **1.1.0-preview.1
+  (`02a71f8d`, API 57)**, **1.0.2-preview.3 (`b74a3a36`, API 41)**,
+  **1.0.2-preview.1 (`e4ea8225`, API 37)**,
   **0.1.0-snapshot.2870 (`e48af6d4`, API 31)**,
   **0.1.0-snapshot.2714 (`165f3ad2`, API 27)**,
   **0.1.0-snapshot.2670 (`b070aae6`, API 24)**,
   **0.1.0-snapshot.2562 (`9e2eef1`, API 21)**,
   **0.1.0-snapshot.2563 (`14f6d7f`, API 21)**,
   **0.0.1794323808-g757adf (API 13)** and **0.1.0-preview.14 (`7e460d0`, API 12)**;
-  see [API 32-37 compatibility](server-api37.md),
+  see [API 42-64 compatibility](server-api64.md), [API 38-41 compatibility](server-api41.md), [API 32-37 compatibility](server-api37.md),
   [API 28-31 compatibility](server-api28.md), [API-27 compatibility](server-api27.md),
   [API-24 compatibility](server-api24.md),
   [API-21 compatibility results](server-api21.md),
@@ -47,6 +50,27 @@ install` once first. Mise does not provide the native Linux libraries listed in
 The repository is also a Nix flake: `nix build .#rex-rune` builds a package with
 the desktop entry and icons, and `nix develop` gives a shell with the toolchain
 and libraries. See [Nix packaging](nix.md).
+
+### musl (Alpine Linux)
+
+Rex Rune builds and runs on musl with the same command and the native libraries
+from [Requirements](#requirements) (on Alpine: `build-base`, `dbus-dev`,
+`fontconfig-dev`, `git`, `libx11-dev`, `libxcb-dev`, `libxcursor-dev`,
+`libxi-dev`, `libxkbcommon-dev`, `libxrandr-dev`, `linux-headers`, `mesa-dev`,
+`pkgconf`, `vulkan-loader-dev`, `wayland-dev` and `zig`). Two things differ from glibc:
+
+- Build with `RUSTFLAGS="-C target-feature=-crt-static"`. Rust links musl
+  programs statically by default, and Rune loads Wayland, xkbcommon and
+  fontconfig at run time, which a static binary cannot do.
+- The pinned `ghostty-vt-sys` build script knows the `x86_64-unknown-linux-musl`
+  and `aarch64-unknown-linux-musl` targets that rustup installs, but not
+  Alpine's own `*-alpine-linux-musl` triples that its packaged Rust builds for.
+  Use rustup's toolchain, or map those two triples to `x86_64-linux-musl` and
+  `aarch64-linux-musl` in that crate's `zig_target` as Alpine's package does.
+  Other architectures have no Zig target there yet.
+
+Alpine's package ([aports!114108](https://gitlab.alpinelinux.org/alpine/aports/-/merge_requests/114108),
+by Alexandru Ungur) is a working example of both.
 
 Known desktop limits: physical Wayland pointer gestures (move, edge resize,
 double-click, window menu), multi-seat Wayland desktops, input methods beyond
@@ -340,10 +364,11 @@ names, so point it at a disposable one.
   reason, then unregisters and deletes the copy. It never answers the system
   permission prompt, and macOS keeps a notification entry for each throwaway id.
   See the [M11 record](parity-2026-11/M11-macos-notifications.md).
-- `font-metrics-x11.py`: private-server/Xvfb font-metrics acceptance: live +20%
-  height/spacing, owned versus unowned resize behavior, real PTY mouse coordinates
-  and synthetic grid captures. Set `REX_BIN` to the release build; never touches
-  the daily server/display/clipboard.
+- `font-metrics-x11.py`: private-server/Xvfb font-metrics acceptance: a terminal
+  font chosen in Settings giving the open pane and its PTY the grid a launch with
+  that family gets (#358), live +20% height/spacing, owned versus unowned resize
+  behavior, real PTY mouse coordinates and synthetic grid captures. Set `REX_BIN`
+  to a debug or release build; never touches the daily server/display/clipboard.
 - `process-cwd-contract.py`: private-server process-directory and
   missing-directory fallback checks without OSC 7; set `REX_BIN` to also check
   keyboard/pane-menu splits and new tabs through the real client on X11. Keeps
@@ -382,7 +407,8 @@ names, so point it at a disposable one.
   headless Wayland display.
 - `wayland-input-purpose-private.py`: the `zwp_text_input_v3` content type a
   terminal advertises (#219) on private headless sway with fcitx5 and `tools/vptr`:
-  terminal at the prompt, normal in the find field, terminal again after Escape.
+  terminal at the prompt, normal in the find field, terminal again after Escape,
+  with no disable or re-enable between those idle focus changes.
 - `readme-gallery.py`: regenerates the README hero and Settings gallery on private
   X11 with real fonts and a fictional workspace. See
   [capture provenance and rerun steps](readme-captures.md).
@@ -398,23 +424,34 @@ names, so point it at a disposable one.
 
 ## Vendored dependencies
 
-Three dependencies are vendored with small, documented patches and wired in
+Five dependencies are vendored with small, documented patches and wired in
 through `[patch]` in [`Cargo.toml`](../Cargo.toml):
 
 - [`vendor/rune/`](../vendor/rune/README.md): just the `rune` crate from
-  `anomalyco/rune` at `bb2342cda0d0faa8460d80d8beca6ba72fbebdee` (MIT).
-  Upstream chooses Mailbox for frame-callback-paced Wayland surfaces. Rex keeps
+  `anomalyco/rune` at `b6370e54e9d383dc86559bfcff6ac5f9dedf7acf` (MIT).
+  Upstream prefers Mailbox for frame-callback-paced Wayland surfaces at the
+  default latency and FIFO when frame latency is explicitly 1. Rex keeps
   its top-level presentation override, `Tx::system_dark`, GSettings bus handling,
   3 pt native titlebar drag threshold and a read-only `Runtime::ime_purpose` for
-  its tests. The other Rune crates and nine
-  upstream registry patches use the same revision.
+  its tests. The other Rune crates and five of the six upstream registry
+  patches use the same revision. `sctk-adwaita` is left out because Rex keeps
+  Rune's `wayland-csd-frame` feature off. Rex uses an external player for
+  activity sounds, so Rune's media features are off and `rune-media` is not
+  linked.
+- [`vendor/rune-accesskit-atspi-common/`](../vendor/rune-accesskit-atspi-common/REX-RUNE.md):
+  Rune's internal AT-SPI adapter crate at the same revision (MIT OR
+  Apache-2.0), plus a re-filter of a scroll view's rows when it scrolls, so
+  rows a scroll brings into view reach AT-SPI (#271).
 - [`vendor/rexrs/`](../vendor/rexrs/REX-RUNE.md): `a10y/rexrs` at `780be3f` (MIT
-  OR Apache-2.0), plus revision-37 generated types, explicit API-revision range
+  OR Apache-2.0), plus revision-64 generated types, explicit API-revision range
   negotiation and preservation of an empty `attach_session_ids`.
 - [`vendor/ghostty-vt/`](../vendor/ghostty-vt/REX-RUNE.md): the crates.io
   `ghostty-vt` 0.8.0 source (Apache-2.0; Ghostty itself is MIT), plus a safe
   wrapper for Ghostty's render-state image iterator, image-aware snapshot
   decoding, a fixed temporary-file medium setting and grayscale PNG normalization.
+- [`vendor/fontique/`](../vendor/fontique/REX-RUNE.md): the crates.io `fontique`
+  0.12.0 (Apache-2.0 OR MIT), whose Linux catalog keeps installed families
+  that fontconfig ranks behind another family.
 
 Each patch is meant to be dropped once the corresponding upstream release has
 equivalent APIs. The [contributor guide](../AGENTS.md#vendored-patches) has the
@@ -422,7 +459,7 @@ rules for keeping them minimal and documented.
 
 ## Release and verification references
 
-- [Publishing a binary release](releases.md) covers the release workflow, eight
+- [Publishing a binary release](releases.md) covers the release workflow, ten
   packages, attestations, signing and recovery.
 - [Self-updates](self-updates.md) covers the in-app updater and pacman helper.
 - [The docs index](README.md#verification-records) lists platform and milestone

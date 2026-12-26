@@ -311,7 +311,9 @@ impl Workspace {
             .enumerate()
             .flat_map(|(index, host)| {
                 let label = self.settings.hosts[index].label.as_str();
-                host.model.downloads.iter().map(move |transfer| Row {
+                let his = |t: &&Transfer| !(t.temporary && t.state.is_final());
+                let rows = host.model.downloads.iter().filter(his);
+                rows.map(move |transfer| Row {
                     host: host.id,
                     label,
                     transfer,
@@ -509,6 +511,7 @@ impl Workspace {
 
     /// Cancel on a running row.
     pub fn cancel_download(&mut self, host: HostId, id: u64) {
+        self.cancel_remote_file(host, id);
         if let Some(index) = self.host_index(host) {
             self.send(index, HostCommand::DownloadCancel(id));
         }
@@ -582,6 +585,9 @@ impl Workspace {
         let transfers = self.hosts[index].model.downloads.clone();
         let owned = self.dialog_transfer().map(|t| t.id);
         for transfer in transfers {
+            if self.follow_remote_file(index, &transfer) {
+                continue;
+            }
             let key = (id, transfer.id);
             if transfer.state.is_final() {
                 if self.downloads.announced.insert(key) {
@@ -695,29 +701,30 @@ impl Workspace {
     }
 
     #[cfg(test)]
-    fn show_in_folder(&mut self, path: PathBuf) {
+    pub(super) fn show_in_folder(&mut self, path: PathBuf) {
         self.downloads.shown.push(path);
     }
 
     #[cfg(not(test))]
     fn show_in_folder(&mut self, path: PathBuf) {
-        self.on_desktop("show", move || super::platform::open::reveal(&path));
+        self.on_desktop("show the file", move || {
+            super::platform::open::reveal(&path)
+        });
     }
 
     /// Run a desktop call off the UI thread; a failure becomes a notice.
     #[cfg(not(test))]
-    fn on_desktop(
+    pub(super) fn on_desktop(
         &mut self,
         what: &'static str,
         f: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) {
         let handle = self.handle.clone();
         let _ = std::thread::Builder::new()
-            .name(format!("rex-{what}-download"))
+            .name("rex-desktop".into())
             .spawn(move || {
                 if let Err(error) = f() {
-                    handle
-                        .update(move |s, _| s.notify(format!("Couldn't {what} the file: {error}")));
+                    handle.update(move |s, _| s.notify(format!("Couldn't {what}: {error}")));
                 }
             });
     }

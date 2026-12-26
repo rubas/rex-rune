@@ -1,66 +1,9 @@
-//! The playground in an app's tests: [`App::headless_runtime`] attaches it, and
-//! [`Runtime::open_playground`] opens a story the way `--playground NAME --variant V` does.
+//! The playground in an app's tests: [`App::headless_runtime`](crate::App::headless_runtime)
+//! attaches it, and [`Runtime::open_playground`] opens a story the way
+//! `--playground NAME --variant V` does.
 
 use super::*;
-use crate::{App, ElementInfo, Env, Runtime};
-
-impl<S: 'static> App<S> {
-    /// A runtime for this app with no window, as a headless render builds it: the state from
-    /// `AppSpec::init` (or [`App::init`]'s closure), `AppSpec::setup` given a thread-safe waker
-    /// routed through the app's [`AppHandle`](crate::AppHandle) queue, the app's fonts, `poll`
-    /// and `on_key`, its [`AppHandle`](crate::AppHandle) update queue drained at the start of
-    /// [`Runtime::frame`], its main-window close/quit hooks ([`App::on_close_request`],
-    /// [`App::on_quit_request`], [`App::on_quit_request_with_reason`], [`App::on_close`],
-    /// [`App::on_quit`]) for [`Runtime::request_close`] / [`Runtime::request_quit`], any startup
-    /// [`App::shared_window`] or [`AppHandle::open_shared_window`](crate::AppHandle::open_shared_window)
-    /// specs materialized for [`Runtime::with_window`] / [`Runtime::shared_window_keys`] /
-    /// [`Runtime::request_close_window`], and its [`App::playground`] attached, closed, if it's
-    /// enabled (by default, in debug builds, so in `cargo test`). Nothing is read from the command
-    /// line. Call [`Runtime::frame`] to build the first frame.
-    pub fn headless_runtime(mut self, size: (f32, f32), env: Env) -> Runtime<S> {
-        let playground = self.playground.take();
-        let (chrome, titlebar, borderless) = (self.chrome, self.titlebar, self.window_options.borderless);
-        let lifecycle = crate::runtime::HeadlessLifecycle {
-            on_close_request: self.on_close_request,
-            on_quit_request: self.on_quit_request,
-            on_close: self.on_close,
-            on_quit: self.on_quit,
-            closed: false,
-            quit_reason: None,
-        };
-        let shared_defaults = crate::runtime::SharedWindowDefaults::from_app(&self);
-        let startup_shared: Vec<_> = std::mem::take(&mut self.windows)
-            .into_iter()
-            .filter_map(|w| w.into_shared_spec::<S>().ok())
-            .collect();
-        crate::credentials::note_headless_runtime();
-        let (spec, state, shared, mut runtime) = self.into_parts(None);
-        runtime.respect_user_font_smoothing = false;
-        let woken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        {
-            let flag = std::sync::Arc::clone(&woken);
-            shared.core.connect(std::sync::Arc::new(move || {
-                flag.store(true, std::sync::atomic::Ordering::Release);
-            }));
-        }
-        let setup_waker = {
-            let core = std::sync::Arc::clone(&shared.core);
-            std::sync::Arc::new(move || core.wake_app())
-        };
-        let mut rt = crate::tooling::runtime_for_configured(&spec, state, size, env, setup_waker, Some(runtime));
-        // Keep Live updates on their own `live_pending()` lane (matching desktop hosts) so they do
-        // not trip `AppHandle::wake`'s `woken` flag.
-        rt.set_live_waker(std::sync::Arc::new(|| {}));
-        rt.set_window_key(Some("main"));
-        if let Some(playground) = playground.filter(Playground::is_enabled) {
-            rt.attach_playground(Live::new(playground, &spec, false));
-        }
-        rt.headless_chrome(chrome, titlebar, borderless);
-        rt.attach_headless_lifecycle(lifecycle);
-        rt.attach_headless_shared_windows(shared, woken, shared_defaults, env, startup_shared);
-        *rt
-    }
-}
+use crate::{ElementInfo, Env, Runtime};
 
 impl<S: 'static> Runtime<S> {
     /// Opens the playground at `story` (its `"Group/Name"` path, its name, or its path's
@@ -105,6 +48,18 @@ impl<S: 'static> Runtime<S> {
     /// state throughout.
     pub fn playground_state<P: 'static>(&self) -> Option<&P> {
         self.hooks.playground.as_ref()?.stage_state()?.downcast_ref()
+    }
+
+    /// The [`Env`] the open playground stage's view is built with (a story's, a scene's, or a
+    /// [`Playground::page`]'s): `self.env` with `system_dark` set from the stage's appearance
+    /// switch (or [`Playground::dark`] before the switch is toggled). `None` when no playground
+    /// is attached or while the playground is closed.
+    ///
+    /// A [`Compositor`](crate::compose::Compositor) drawing over marks on the stage can read
+    /// `f.rt.playground_env().unwrap_or(f.rt.env()).system_dark` so its ink follows the stage's
+    /// appearance instead of only the host window's.
+    pub fn playground_env(&self) -> Option<Env> {
+        self.hooks.playground.as_ref()?.stage_env(&self.state, self.env)
     }
 
     /// The element keyed or pathed `key` on the open story's stage, as of the last frame: its

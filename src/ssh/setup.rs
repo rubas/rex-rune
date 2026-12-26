@@ -250,15 +250,13 @@ mod tests {
 
     #[tokio::test]
     async fn old_missing_and_refusing_rex_never_start_or_retry() {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
         let rex = root.join("rex");
         let ssh = root.join("ssh");
         let log = root.join("attempts");
         let script = |path: &std::path::Path, body: &str| {
-            std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::ssh::fake_tool::write(path, &format!("#!/bin/sh\n{body}\n"));
         };
         script(
             &rex,
@@ -315,7 +313,6 @@ mod tests {
 
     #[tokio::test]
     async fn start_with_propagates_ssh_auth_sock_to_ssh_and_rex() {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
         let rex = root.join("rex");
@@ -323,8 +320,7 @@ mod tests {
         let ssh_env = root.join("ssh.env");
         let rex_env = root.join("rex.env");
         let script = |path: &std::path::Path, body: &str| {
-            std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::ssh::fake_tool::write(path, &format!("#!/bin/sh\n{body}\n"));
         };
         let status_json = serde_json::to_string(&rexrs::api::server::StatusResponse {
             listeners: vec![rexrs::api::server::Listener {

@@ -525,6 +525,8 @@ pub struct Transfer {
     pub name: Option<String>,
     /// The connection epoch (`HostModel::connection_epoch`) it was started on.
     pub epoch: u64,
+    /// A copy to open, which goes again. It is no download of the person's.
+    pub temporary: bool,
     pub state: State,
 }
 
@@ -546,6 +548,7 @@ impl Transfer {
             resolved: None,
             name: None,
             epoch,
+            temporary: false,
             state: State::Requested,
         }
     }
@@ -633,12 +636,15 @@ impl Transfer {
 pub const KEEP_FINISHED: usize = 50;
 
 /// Adds a transfer to a list, dropping the oldest finished ones past [`KEEP_FINISHED`].
+/// Temporary copies count on their own, so they never drop a download.
 pub fn push(list: &mut Vec<Transfer>, transfer: Transfer) {
+    let temporary = transfer.temporary;
+    let ended = |t: &Transfer| t.state.is_final() && t.temporary == temporary;
     list.push(transfer);
-    let finished = list.iter().filter(|t| t.state.is_final()).count();
+    let finished = list.iter().filter(|t| ended(t)).count();
     let mut drop = finished.saturating_sub(KEEP_FINISHED);
     list.retain(|t| {
-        if drop > 0 && t.state.is_final() {
+        if drop > 0 && ended(t) {
             drop -= 1;
             false
         } else {

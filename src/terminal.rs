@@ -2,9 +2,9 @@ use crate::wire::SnapshotBuffer;
 use anyhow::{Result, ensure};
 use ghostty_vt::{
     RenderState, Terminal,
-    render::{CellIterator, CursorVisualStyle, RowIterator},
+    render::{CellIterator, CursorVisualStyle, Dirty, RowIterator},
     style::{RgbColor, StyleColor},
-    terminal::{Mode, Point, PointCoordinate},
+    terminal::{ClipboardWritePolicy, Mode, Point, PointCoordinate},
 };
 use serde_json::Value;
 use std::{
@@ -26,6 +26,14 @@ pub enum Part {
     Metadata(Value),
 }
 
+/// One piece of a fed stream, borrowed from the input where it was contiguous.
+pub enum Chunk<'a> {
+    /// Terminal output.
+    Output(&'a [u8]),
+    /// One Rex APC's metadata.
+    Metadata(Value),
+}
+
 /// Retains partial escape prefixes across frames and reconnects. Only a Rex
 /// APC with this channel's nonce is interpreted as transport metadata.
 pub struct ApcParser {
@@ -33,46 +41,155 @@ pub struct ApcParser {
     pending: Vec<u8>,
 }
 impl ApcParser {
+    /// A Rex APC, terminator included, never exceeds this, as in Ghostty's own parser.
+    const LIMIT: usize = 1024 * 1024;
+
     pub fn new(nonce: u64) -> Self {
         Self {
             prefix: format!("\x1b_rex1;{nonce};").into_bytes(),
             pending: Vec::new(),
         }
     }
+    /// The protocol parts of `bytes`, in order; see [`ApcParser::feed_with`].
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<Part>> {
         let mut parts = Vec::new();
-        let mut output = Vec::new();
-        for &byte in bytes {
-            self.pending.push(byte);
-            loop {
-                if self.pending.starts_with(&self.prefix) {
-                    ensure!(self.pending.len() <= 1024 * 1024, "Rex APC exceeds 1 MiB");
-                    if self.pending.ends_with(b"\x1b\\") {
-                        if !output.is_empty() {
-                            parts.push(Part::Output(std::mem::take(&mut output)));
-                        }
-                        let json = &self.pending[self.prefix.len()..self.pending.len() - 2];
-                        parts.push(Part::Metadata(serde_json::from_slice(json)?));
-                        self.pending.clear();
+        self.feed_with(bytes, |chunk| {
+            match chunk {
+                Chunk::Output(output) => {
+                    if !output.is_empty() {
+                        parts.push(Part::Output(output.to_vec()));
                     }
-                    break;
                 }
-                if self.prefix.starts_with(&self.pending) {
-                    break;
-                }
-                output.push(self.pending.remove(0));
+                Chunk::Metadata(metadata) => parts.push(Part::Metadata(metadata)),
             }
-        }
-        if !output.is_empty() {
-            parts.push(Part::Output(output));
-        }
+            Ok(())
+        })?;
         Ok(parts)
     }
+    /// Feeds `bytes`, handing each piece to `on_chunk` in order: plain terminal
+    /// output as a contiguous slice of the input, and each Rex APC's metadata. A
+    /// chunk with no escape prefix and no partial APC is one output slice, so the
+    /// ordinary path copies and allocates nothing.
+    ///
+    /// One callback rather than two: output and metadata both act on the same
+    /// terminal, which two closures would each have to borrow mutably.
+    pub fn feed_with(
+        &mut self,
+        bytes: &[u8],
+        mut on_chunk: impl FnMut(Chunk<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let mut bytes = bytes;
+        // An APC that started in an earlier chunk continues here.
+        if self.pending.starts_with(&self.prefix) {
+            let body = self.pending.len();
+            match terminator(bytes, 0, self.pending.ends_with(b"\x1b")) {
+                Some(end) => {
+                    ensure!(body + end <= Self::LIMIT, "Rex APC exceeds 1 MiB");
+                    self.pending.extend_from_slice(&bytes[..end]);
+                    let json = &self.pending[self.prefix.len()..self.pending.len() - 2];
+                    let value = serde_json::from_slice(json)?;
+                    self.pending.clear();
+                    on_chunk(Chunk::Metadata(value))?;
+                    bytes = &bytes[end..];
+                }
+                None => {
+                    ensure!(body + bytes.len() <= Self::LIMIT, "Rex APC exceeds 1 MiB");
+                    self.pending.extend_from_slice(bytes);
+                    return Ok(());
+                }
+            }
+        } else if !self.pending.is_empty() {
+            // A partial prefix from an earlier chunk. Its tail is at most one
+            // prefix short, so one join settles it.
+            let mut joined = std::mem::take(&mut self.pending);
+            joined.extend_from_slice(bytes);
+            return self.scan(&joined, &mut on_chunk);
+        }
+        self.scan(bytes, &mut on_chunk)
+    }
+    /// [`ApcParser::feed_with`] with no escape in flight.
+    fn scan(
+        &mut self,
+        bytes: &[u8],
+        on_chunk: &mut impl FnMut(Chunk<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let mut out_from = 0;
+        let mut i = 0;
+        while i < bytes.len() {
+            let Some(offset) = bytes[i..].iter().position(|&byte| byte == 0x1b) else {
+                break;
+            };
+            let at = i + offset;
+            let tail = &bytes[at..];
+            if tail.len() < self.prefix.len() {
+                // A short tail may still become this channel's prefix.
+                if self.prefix.starts_with(tail) {
+                    if out_from < at {
+                        on_chunk(Chunk::Output(&bytes[out_from..at]))?;
+                    }
+                    self.pending.extend_from_slice(tail);
+                    return Ok(());
+                }
+                i = at + 1;
+                continue;
+            }
+            if tail[..self.prefix.len()] != self.prefix[..] {
+                // Someone else's escape (`\x1b_G…`, CSI, OSC): it stays output.
+                i = at + 1;
+                continue;
+            }
+            if out_from < at {
+                on_chunk(Chunk::Output(&bytes[out_from..at]))?;
+            }
+            let body = at + self.prefix.len();
+            match terminator(bytes, body, false) {
+                Some(end) => {
+                    if end - at > Self::LIMIT {
+                        anyhow::bail!("Rex APC exceeds 1 MiB");
+                    }
+                    let json = &bytes[body..end - 2];
+                    let value = serde_json::from_slice(json)?;
+                    on_chunk(Chunk::Metadata(value))?;
+                    i = end;
+                    out_from = end;
+                }
+                None => {
+                    ensure!(
+                        self.pending.len() + tail.len() <= Self::LIMIT,
+                        "Rex APC exceeds 1 MiB"
+                    );
+                    self.pending.extend_from_slice(tail);
+                    return Ok(());
+                }
+            }
+        }
+        if out_from < bytes.len() {
+            on_chunk(Chunk::Output(&bytes[out_from..]))?;
+        }
+        Ok(())
+    }
+}
+
+/// The index just past the first `\x1b\\` at or after `from`. `split` says the
+/// previous chunk ended on `\x1b`, so a leading `\\` completes the terminator.
+fn terminator(bytes: &[u8], from: usize, split: bool) -> Option<usize> {
+    if split && bytes.first() == Some(&b'\\') {
+        return Some(1);
+    }
+    let rest = bytes.get(from..)?;
+    rest.windows(2)
+        .position(|pair| pair == b"\x1b\\")
+        .map(|index| from + index + 2)
 }
 
 /// How long a program may hold rendering with synchronized output (mode 2026) before the
 /// terminal is drawn anyway, as in Ghostty.
 pub const RENDER_HOLD_LIMIT: Duration = Duration::from_secs(1);
+
+/// How long a Kitty image sent in chunks may hold rendering before the terminal is drawn
+/// without it. Long enough for a large frame to arrive, short enough that a program that
+/// stops mid-image does not freeze its pane.
+pub const IMAGE_HOLD_LIMIT: Duration = Duration::from_millis(250);
 
 pub struct TerminalStream {
     pub terminal: Option<Terminal>,
@@ -82,8 +199,16 @@ pub struct TerminalStream {
     pub snapshot_count: usize,
     pub exit_code: Option<i64>,
     graphics_ready: bool,
-    /// When the running program began its current synchronized update.
-    held_since: Option<Instant>,
+    /// When the current continuous hold (mode 2026, chunked image, or alternating between
+    /// them) began. Cleared only once nothing is trying to hold or once [`RENDER_HOLD_LIMIT`]
+    /// forces a draw, so overlapping holds never starve draws past [`RENDER_HOLD_LIMIT`].
+    hold_since: Option<Instant>,
+    /// A Kitty image arriving in chunks, during which Ghostty has no image to draw.
+    image_load: graphics::ChunkedLoad,
+    /// Generation and start time of the current chunked image hold.
+    image_hold: Option<(u64, Instant)>,
+    /// Generation of a chunked image hold that already hit a limit, so it is not restarted.
+    image_expired_gen: Option<u64>,
     /// The cursor this client draws until the program asks for a shape of its own.
     cursor_style: CursorShape,
 }
@@ -97,7 +222,10 @@ impl TerminalStream {
             snapshot_count: 0,
             exit_code: None,
             graphics_ready: false,
-            held_since: None,
+            hold_since: None,
+            image_load: graphics::ChunkedLoad::default(),
+            image_hold: None,
+            image_expired_gen: None,
             cursor_style: CursorShape::Block,
         }
     }
@@ -115,20 +243,67 @@ impl TerminalStream {
     /// The program is in the middle of a synchronized update (mode 2026), so drawing now
     /// would show it half done: a full-screen program redrawing after a resize would flash
     /// blank. A hold past [`RENDER_HOLD_LIMIT`] is ended here, as a program may never end it.
+    ///
+    /// A Kitty image arriving in chunks holds rendering too, for at most
+    /// [`IMAGE_HOLD_LIMIT`] per transmission: Ghostty drops the image it replaces when the
+    /// first chunk arrives, so drawing before the last chunk finishes would flash the pane
+    /// without it. All uninterrupted holds share one continuous [`RENDER_HOLD_LIMIT`] cap so
+    /// alternating mode 2026 and chunked images can never starve draws.
     pub fn render_held(&mut self, now: Instant) -> Result<bool> {
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(false);
         };
-        if !terminal.mode(Mode::SYNC_OUTPUT)? {
-            self.held_since = None;
+        let sync_open = terminal.mode(Mode::SYNC_OUTPUT)?;
+        let image_gen = self.image_load.open().then(|| self.image_load.generation());
+
+        let image_wants_hold = match image_gen {
+            Some(generation) => {
+                if self.image_expired_gen == Some(generation) {
+                    false
+                } else {
+                    let since = match self.image_hold {
+                        Some((held_gen, since)) if held_gen == generation => since,
+                        _ => {
+                            self.image_expired_gen = None;
+                            self.image_hold = Some((generation, now));
+                            now
+                        }
+                    };
+                    if now.duration_since(since) < IMAGE_HOLD_LIMIT {
+                        true
+                    } else {
+                        self.image_hold = None;
+                        self.image_expired_gen = Some(generation);
+                        false
+                    }
+                }
+            }
+            None => {
+                self.image_hold = None;
+                self.image_expired_gen = None;
+                false
+            }
+        };
+
+        let wants_hold = sync_open || image_wants_hold;
+        if !wants_hold {
+            self.hold_since = None;
             return Ok(false);
         }
-        let since = *self.held_since.get_or_insert(now);
+
+        let since = *self.hold_since.get_or_insert(now);
         if now.duration_since(since) < RENDER_HOLD_LIMIT {
             return Ok(true);
         }
-        terminal.set_mode(Mode::SYNC_OUTPUT, false)?;
-        self.held_since = None;
+
+        if sync_open {
+            terminal.set_mode(Mode::SYNC_OUTPUT, false)?;
+        }
+        if let Some(generation) = image_gen {
+            self.image_hold = None;
+            self.image_expired_gen = Some(generation);
+        }
+        self.hold_since = None;
         Ok(false)
     }
     pub fn feed(&mut self, bytes: &[u8]) -> Result<()> {
@@ -142,11 +317,20 @@ impl TerminalStream {
             let Some((mut terminal, rest)) = self.snapshot.push(bytes)? else {
                 return Ok(());
             };
+            // Rex owns the PTY and clipboard events. This decoder only mirrors its output.
+            terminal.set_clipboard_write_policy(ClipboardWritePolicy::Deny);
+            terminal.set_size_reports(false);
+            drop(terminal.events());
             graphics::configure(&mut terminal)?;
             // A restored terminal has the server's default cursor, a block.
             if self.cursor_style != CursorShape::Block {
                 set_default_cursor(&mut terminal, self.cursor_style)?;
             }
+            read_steady_requests(&mut terminal)?;
+            self.hold_since = None;
+            self.image_load.reset();
+            self.image_hold = None;
+            self.image_expired_gen = None;
             self.terminal = Some(terminal);
             self.snapshot_count += 1;
             tail = rest;
@@ -155,10 +339,25 @@ impl TerminalStream {
             bytes
         };
         let terminal = self.terminal.as_mut().expect("snapshot installed terminal");
-        for part in self.parser.feed(bytes)? {
-            match part {
-                Part::Output(bytes) => terminal.vt_write(&bytes),
-                Part::Metadata(value) => match value["type"].as_str() {
+        let image_load = &mut self.image_load;
+        let parser = &mut self.parser;
+        let exit_code = &mut self.exit_code;
+        parser.feed_with(bytes, |chunk| {
+            let value = match chunk {
+                Chunk::Output(output) => {
+                    image_load.feed(output);
+                    // The VT parser retains partial sequences across writes. Limit the
+                    // bytes per drain so even one large feed cannot build a large queue.
+                    for bytes in output.chunks(4096) {
+                        terminal.vt_write(bytes);
+                        drop(terminal.events());
+                    }
+                    return Ok(());
+                }
+                Chunk::Metadata(value) => value,
+            };
+            {
+                match value["type"].as_str() {
                     Some("resize") => {
                         let cols = value["cols"]
                             .as_u64()
@@ -170,12 +369,14 @@ impl TerminalStream {
                             .filter(|v| (1..=65535).contains(v))
                             .ok_or_else(|| anyhow::anyhow!("invalid resize rows"))?
                             as u16;
-                        terminal.resize(
+                        let resized = terminal.resize(
                             cols,
                             rows,
                             value["cell_width_px"].as_u64().unwrap_or(0) as u32,
                             value["cell_height_px"].as_u64().unwrap_or(0) as u32,
-                        )?;
+                        );
+                        drop(terminal.events());
+                        resized?;
                     }
                     Some("theme") => {
                         terminal.set_default_fg_color(parse_color(value["foreground"].as_str()))?;
@@ -196,12 +397,21 @@ impl TerminalStream {
                             terminal.set_default_color_palette(Some(palette))?;
                         }
                     }
-                    Some("child_exited") => self.exit_code = value["exit_code"].as_i64(),
+                    Some("child_exited") => *exit_code = value["exit_code"].as_i64(),
                     _ => {}
-                },
+                }
             }
-        }
+            Ok(())
+        })?;
         Ok(())
+    }
+
+    /// Whether the program is inside a synchronized update (mode 2026) now.
+    pub fn sync_output(&self) -> Result<bool> {
+        match self.terminal.as_ref() {
+            Some(terminal) => Ok(terminal.mode(Mode::SYNC_OUTPUT)?),
+            None => Ok(false),
+        }
     }
     pub fn text(&self) -> Result<String> {
         let terminal = self
@@ -248,6 +458,17 @@ pub fn set_default_cursor(terminal: &mut Terminal, shape: CursorShape) -> Result
     Ok(())
 }
 
+/// Make this client's copy of a terminal tell a program's request for a steady cursor from
+/// no request at all. Ghostty's cursor does not blink by default, so mode 12 alone reads the
+/// same either way; with blinking as the copy's default, mode 12 is off only after a steady
+/// DECSCUSR shape (2, 4 or 6), which a snapshot restores too, or a mode 12 reset on the live
+/// stream. [`Frame::cursor_steady`] is that reading. A local choice, like
+/// [`set_default_cursor`]: nothing on the server changes.
+pub fn read_steady_requests(terminal: &mut Terminal) -> Result<()> {
+    terminal.set_default_cursor_blink(Some(true))?;
+    Ok(())
+}
+
 /// The cursor shape a program asked for with DECSCUSR (or Ghostty's hollow block).
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum CursorShape {
@@ -270,11 +491,25 @@ pub struct Cell {
     /// The cell's OSC 8 hyperlink target.
     pub link: Option<Arc<str>>,
 }
+
+impl Cell {
+    /// Whether a style or link boundary separates this cell from the one before it.
+    pub fn breaks_ligature_after(&self, previous: &Self) -> bool {
+        self.fg != previous.fg
+            || self.bg != previous.bg
+            || self.style != previous.style
+            || self.link != previous.link
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub cols: u16,
     pub rows: u16,
-    pub cells: Vec<Vec<Cell>>,
+    /// Each row's cells, shared with the renderer's row cache so a clean row is never rebuilt.
+    pub cells: Vec<Arc<[Cell]>>,
+    /// One hash per row of the cells that draw it, so a view memoizes a row in O(1).
+    pub row_hashes: Vec<u64>,
     pub fg: u32,
     pub bg: u32,
     /// The program set this pane's default background itself (OSC 11), overriding the server's
@@ -289,6 +524,9 @@ pub struct Frame {
     pub prompt_anchor: bool,
     pub cursor_color: u32,
     pub cursor_shape: CursorShape,
+    /// The program asked for a cursor that does not blink (see [`read_steady_requests`]).
+    /// Whether an unasked cursor blinks is this client's Blink speed setting.
+    pub cursor_steady: bool,
     /// The program asked for mouse reports (DEC 9, 1000, 1002 or 1003).
     pub mouse_tracking: bool,
     /// The terminal is using its alternate screen.
@@ -310,6 +548,8 @@ pub struct Frame {
     pub selection_revision: u64,
     /// Per row: the row soft-wraps into the next one.
     pub wrapped: Vec<bool>,
+    /// The first row goes on from one above, which isn't shown.
+    pub continues: bool,
     /// The user's search of this terminal, while there is one.
     pub search: Option<search::Results>,
     /// Local VT copy-mode cursor and selection state, while copy mode is active.
@@ -421,12 +661,66 @@ impl Frame {
         lines.join("\n")
     }
 }
+/// One cell's contribution to the plain row hash in [`Frame::row_hashes`].
+pub fn cell_hash(cell: &Cell, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    cell.text.hash(h);
+    (
+        cell.fg,
+        cell.bg,
+        cell.explicit_bg,
+        cell.underline_color,
+        cell.spacer_tail,
+    )
+        .hash(h);
+    let s = &cell.style;
+    (
+        s.bold,
+        s.italic,
+        s.faint,
+        s.inverse,
+        s.strikethrough,
+        s.underline,
+        s.overline,
+    )
+        .hash(h);
+}
+
+fn row_hash(cells: &[Cell]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for cell in cells {
+        cell_hash(cell, &mut h);
+    }
+    std::hash::Hasher::finish(&h)
+}
+
+/// What a cached row's resolver saw besides the row itself: any change rebuilds.
+#[derive(Clone, Copy, PartialEq)]
+struct Globals {
+    cols: u16,
+    rows: u16,
+    fg: u32,
+    bg: u32,
+    reverse: bool,
+    palette: [RgbColor; 256],
+}
+
+/// A row built on an earlier frame, reused while the row is clean and the globals hold.
+struct CachedRow {
+    cells: Arc<[Cell]>,
+    hash: u64,
+    wrapped: bool,
+}
+
 pub struct Renderer {
     state: RenderState,
     rows: RowIterator,
     cells: CellIterator,
     images: graphics::Images,
     copy_buffer: Vec<u8>,
+    /// Rows by Ghostty's identity, kept while clean so resolution is skipped.
+    cached: std::collections::HashMap<ghostty_vt::render::RowId, CachedRow>,
+    globals: Option<Globals>,
 }
 impl Renderer {
     pub fn new() -> Result<Self> {
@@ -436,6 +730,8 @@ impl Renderer {
             cells: CellIterator::new()?,
             images: graphics::Images::new()?,
             copy_buffer: Vec::new(),
+            cached: std::collections::HashMap::new(),
+            globals: None,
         })
     }
     pub fn frame(&mut self, terminal: &Terminal) -> Result<Frame> {
@@ -461,10 +757,28 @@ impl Renderer {
         }
         let bg_from_program = !reverse_colors && term_bg.is_some_and(|c| Some(c) != default_bg);
         let cursor_at = snapshot.cursor_viewport()?.map(|p| (p.x, p.y));
+        let cols = snapshot.cols()?;
+        let row_count = snapshot.rows()?;
+        // A full redraw or a change under every row's resolution drops the cache.
+        let dirty = snapshot.dirty()?;
+        let globals = Globals {
+            cols,
+            rows: row_count,
+            fg,
+            bg,
+            reverse: reverse_colors,
+            palette: colors.palette,
+        };
+        let reuse = dirty != Dirty::Full && self.globals == Some(globals);
+        if !reuse {
+            self.cached.clear();
+        }
+        self.globals = Some(globals);
         let mut frame = Frame {
-            cols: snapshot.cols()?,
-            rows: snapshot.rows()?,
+            cols,
+            rows: row_count,
             cells: Vec::new(),
+            row_hashes: Vec::new(),
             selection_rows: Vec::new(),
             selection_text,
             selection_error,
@@ -480,13 +794,13 @@ impl Renderer {
             cursor_at,
             prompt_anchor: false,
             cursor_color: snapshot.cursor_color()?.map(rgb).unwrap_or(fg),
-            // Blinking is ignored: terminal content never animates.
             cursor_shape: match snapshot.cursor_visual_style()? {
                 CursorVisualStyle::Bar => CursorShape::Bar,
                 CursorVisualStyle::Underline => CursorShape::Underline,
                 CursorVisualStyle::BlockHollow => CursorShape::Hollow,
                 _ => CursorShape::Block,
             },
+            cursor_steady: !snapshot.cursor_blinking()?,
             mouse_tracking: terminal.is_mouse_tracking()?,
             alt_screen: terminal.active_screen()? == ghostty_vt::screen::Screen::Alternate,
             alternate_scroll: terminal.mode(Mode::ALT_SCROLL)?,
@@ -496,23 +810,45 @@ impl Renderer {
             stream_epoch: 0,
             images: self.images.frame(terminal, &snapshot)?,
             cell_pixels: [
-                terminal.width_px()? / u32::from(snapshot.cols()?).max(1),
-                terminal.height_px()? / u32::from(snapshot.rows()?).max(1),
+                terminal.width_px()? / u32::from(cols).max(1),
+                terminal.height_px()? / u32::from(row_count).max(1),
             ],
             wrapped: Vec::new(),
+            continues: false,
             search: None,
             copy: None,
         };
         let mut uri = Vec::new();
         let mut rows = self.rows.update(&snapshot)?;
         let mut y = 0;
+        let mut live = std::collections::HashSet::new();
         while let Some(row) = rows.next() {
             frame.selection_rows.push(
                 row.selection()?
                     .map(|s| (usize::from(s.start_x), usize::from(s.end_x))),
             );
+            if y == 0 {
+                frame.continues = row.raw_row()?.is_wrap_continuation()?;
+            }
+            let id = row.id()?;
+            let cacheable = !id.is_none();
+            if cacheable {
+                live.insert(id);
+            }
+            if reuse
+                && cacheable
+                && !row.dirty()?
+                && let Some(cached) = self.cached.get(&id)
+            {
+                frame.cells.push(Arc::clone(&cached.cells));
+                frame.row_hashes.push(cached.hash);
+                frame.wrapped.push(cached.wrapped);
+                y += 1;
+                continue;
+            }
             let raw_row = row.raw_row()?;
-            frame.wrapped.push(raw_row.is_wrapped()?);
+            let wrapped = raw_row.is_wrapped()?;
+            frame.wrapped.push(wrapped);
             let row_links = raw_row.has_hyperlink()?;
             let mut cells = self.cells.update(row)?;
             let mut line: Vec<Cell> = Vec::new();
@@ -558,9 +894,24 @@ impl Renderer {
                     link,
                 });
             }
-            frame.cells.push(line);
+            let cells: Arc<[Cell]> = line.into();
+            let hash = row_hash(&cells);
+            if cacheable {
+                self.cached.insert(
+                    id,
+                    CachedRow {
+                        cells: Arc::clone(&cells),
+                        hash,
+                        wrapped,
+                    },
+                );
+            }
+            frame.cells.push(cells);
+            frame.row_hashes.push(hash);
             y += 1;
         }
+        // Rows that scrolled away are gone from Ghostty's identity set.
+        self.cached.retain(|id, _| live.contains(id));
         snapshot.clean()?;
         Ok(frame)
     }
@@ -911,11 +1262,13 @@ mod tests {
         assert!(!stream.render_held(start).unwrap());
         // A redraw: begin the update and clear, then (later) draw and end it.
         stream.feed(b"\x1b[?2026h\x1b[2J").unwrap();
+        assert!(stream.sync_output().unwrap(), "the program holds rendering");
         assert!(
             stream.render_held(start).unwrap(),
             "the cleared screen stays hidden"
         );
         stream.feed(b"redrawn\x1b[?2026l").unwrap();
+        assert!(!stream.sync_output().unwrap(), "the hold has ended");
         assert!(
             !stream.render_held(start).unwrap(),
             "the finished update draws"
@@ -931,6 +1284,343 @@ mod tests {
         assert!(
             !stream.render_held(late).unwrap(),
             "and is ended, not restarted"
+        );
+    }
+    #[test]
+    fn a_kitty_image_in_chunks_holds_rendering_until_its_last_chunk_or_the_limit() {
+        let terminal = Terminal::new(ghostty_vt::TerminalOptions::default()).unwrap();
+        let mut stream = TerminalStream::new(42);
+        stream
+            .feed(&ghostty_vt::snapshot::encode(&terminal).unwrap())
+            .unwrap();
+        let start = Instant::now();
+        // The first chunk, split across reads inside its escape and its control data.
+        for piece in [
+            &b"text\x1b"[..],
+            b"_Ga=T,f=24,s=2,v=1,i=1,q=2,m",
+            b"=1;AAAA",
+            b"AA\x1b\\",
+        ] {
+            stream.feed(piece).unwrap();
+        }
+        assert!(stream.render_held(start).unwrap(), "the image is half sent");
+        stream.feed(b"\x1b_Gm=0;AA\x1b\\").unwrap();
+        assert!(
+            !stream.render_held(start).unwrap(),
+            "the last chunk draws the new image"
+        );
+
+        // A one-piece image, a delete, and text with escapes hold nothing.
+        stream
+            .feed(b"\x1b_Ga=T,f=24,s=1,v=1,i=1,q=2;AAAA\x1b\\\x1b_Ga=d,d=A,q=2\x1b\\\x1b[1mbold\x1b[0m")
+            .unwrap();
+        assert!(!stream.render_held(start).unwrap());
+
+        // A program that stops mid-image does not freeze its pane.
+        stream
+            .feed(b"\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;AAAA\x1b\\")
+            .unwrap();
+        assert!(stream.render_held(start).unwrap());
+        let late = start + IMAGE_HOLD_LIMIT;
+        assert!(!stream.render_held(late).unwrap(), "the hold has a limit");
+        assert!(!stream.render_held(late).unwrap(), "and is not restarted");
+        stream.feed(b"\x1b_Gm=0;AA\x1b\\").unwrap();
+        assert!(!stream.render_held(late).unwrap());
+    }
+    #[test]
+    fn synchronized_output_and_chunked_images_share_their_limits() {
+        let terminal = Terminal::new(ghostty_vt::TerminalOptions::default()).unwrap();
+        let snapshot = ghostty_vt::snapshot::encode(&terminal).unwrap();
+        let mut stream = TerminalStream::new(42);
+        stream.feed(&snapshot).unwrap();
+        let start = Instant::now();
+
+        // Both active together: the image clock runs during mode 2026 so ending mode 2026
+        // past IMAGE_HOLD_LIMIT does not tack on another 250 ms hold.
+        stream
+            .feed(b"\x1b[?2026h\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;AAAA\x1b\\")
+            .unwrap();
+        assert!(stream.render_held(start).unwrap());
+        let after_image_limit = start + IMAGE_HOLD_LIMIT;
+        assert!(
+            stream.render_held(after_image_limit).unwrap(),
+            "mode 2026 still holds up to RENDER_HOLD_LIMIT"
+        );
+        stream.feed(b"\x1b[?2026l").unwrap();
+        assert!(
+            !stream.render_held(after_image_limit).unwrap(),
+            "expired image hold must not extend after mode 2026 ends"
+        );
+        stream.feed(b"\x1b_Gm=0;AA\x1b\\").unwrap();
+        assert!(!stream.render_held(after_image_limit).unwrap());
+
+        // When mode 2026 hits RENDER_HOLD_LIMIT while an image chunk just opened, the
+        // forced draw also expires that image hold so the next tick does not re-hold.
+        let t0 = after_image_limit + Duration::from_secs(1);
+        stream.feed(b"\x1b[?2026h").unwrap();
+        assert!(stream.render_held(t0).unwrap());
+        let near_limit = t0 + RENDER_HOLD_LIMIT - Duration::from_millis(50);
+        stream
+            .feed(b"\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;AAAA\x1b\\")
+            .unwrap();
+        assert!(stream.render_held(near_limit).unwrap());
+        let at_limit = t0 + RENDER_HOLD_LIMIT;
+        assert!(
+            !stream.render_held(at_limit).unwrap(),
+            "RENDER_HOLD_LIMIT forces a draw"
+        );
+        assert!(
+            !stream
+                .render_held(at_limit + Duration::from_millis(8))
+                .unwrap(),
+            "next tick does not re-hold for the same open image"
+        );
+
+        // Snapshot restore clears open image and hold state.
+        stream.terminal = None;
+        stream.feed(&snapshot).unwrap();
+        assert!(!stream.render_held(at_limit).unwrap());
+    }
+    #[test]
+    fn final_chunk_holds_until_terminator_at_every_split() {
+        let mut terminal = Terminal::new(ghostty_vt::TerminalOptions {
+            cols: 20,
+            rows: 6,
+            ..Default::default()
+        })
+        .unwrap();
+        terminal.resize(20, 6, 8, 16).unwrap();
+        let snapshot = ghostty_vt::snapshot::encode(&terminal).unwrap();
+        let initial = b"\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=1,q=2;/wAA/w==\x1b\\";
+        let first_chunk = b"\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=1,q=2,m=1;/wAA\x1b\\";
+        let final_chunk = b"\x1b_Gm=0;/w==\x1b\\";
+        let start = Instant::now();
+
+        for split in 0..=final_chunk.len() {
+            let mut stream = TerminalStream::new(42);
+            let mut renderer = Renderer::new().unwrap();
+            stream.feed(&snapshot).unwrap();
+            stream.feed(initial).unwrap();
+            assert_eq!(
+                renderer
+                    .frame(stream.terminal.as_ref().unwrap())
+                    .unwrap()
+                    .images
+                    .len(),
+                1
+            );
+            stream.feed(first_chunk).unwrap();
+            stream.feed(&final_chunk[..split]).unwrap();
+            let held = stream.render_held(start).unwrap();
+            let images = renderer
+                .frame(stream.terminal.as_ref().unwrap())
+                .unwrap()
+                .images
+                .len();
+            assert!(
+                !(!held && images == 0),
+                "split {split}/{}: unheld frame had no image",
+                final_chunk.len()
+            );
+            if split < final_chunk.len() {
+                assert!(held, "split {split}: must stay held before ST completes");
+            } else {
+                assert!(!held, "final split must release");
+                assert_eq!(images, 1, "replacement image must be installed on release");
+            }
+            stream.feed(&final_chunk[split..]).unwrap();
+            assert!(!stream.render_held(start).unwrap());
+            assert_eq!(
+                renderer
+                    .frame(stream.terminal.as_ref().unwrap())
+                    .unwrap()
+                    .images
+                    .len(),
+                1
+            );
+        }
+    }
+    #[test]
+    fn alternating_mode_2026_and_chunked_images_cannot_starve_draws() {
+        let terminal = Terminal::new(ghostty_vt::TerminalOptions::default()).unwrap();
+        let mut stream = TerminalStream::new(42);
+        stream
+            .feed(&ghostty_vt::snapshot::encode(&terminal).unwrap())
+            .unwrap();
+        let start = Instant::now();
+        let step = Duration::from_millis(8);
+        let mut now = start;
+        let mut draws = Vec::new();
+
+        // Alternate overlapping 720 ms mode 2026 holds and 240 ms chunked image holds
+        // across 4 seconds (cycle = 920 ms, overlapping by 20 ms at both handoffs so
+        // neither individual limit is hit before the handoff).
+        let mut sync_on = false;
+        let mut image_on = false;
+        let end = start + Duration::from_secs(4);
+        while now <= end {
+            let phase = now.duration_since(start).as_millis() % 920;
+            let want_sync = phase < 720;
+            let want_image = !(20..700).contains(&phase);
+            if want_sync && !sync_on {
+                stream.feed(b"\x1b[?2026h").unwrap();
+            }
+            if want_image && !image_on {
+                stream
+                    .feed(b"\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;AAAA\x1b\\")
+                    .unwrap();
+                image_on = true;
+            }
+            if !want_sync && sync_on {
+                stream.feed(b"\x1b[?2026l").unwrap();
+            }
+            if !want_image && image_on {
+                stream.feed(b"\x1b_Gm=0;AA\x1b\\").unwrap();
+                image_on = false;
+            }
+            if !stream.render_held(now).unwrap() {
+                draws.push(now);
+            }
+            sync_on = stream.sync_output().unwrap();
+            now += step;
+        }
+        assert!(
+            draws.len() >= 3,
+            "overlapping holds must not starve draws across 4 s: {draws:?}"
+        );
+        let max_wait = RENDER_HOLD_LIMIT + step;
+        let mut prev = start;
+        for drawn_at in draws {
+            assert!(
+                drawn_at.duration_since(prev) <= max_wait,
+                "gap between draws exceeded RENDER_HOLD_LIMIT: {:?}",
+                drawn_at.duration_since(prev)
+            );
+            prev = drawn_at;
+        }
+        assert!(
+            end.duration_since(prev) <= max_wait,
+            "tail without a draw exceeded RENDER_HOLD_LIMIT: {:?}",
+            end.duration_since(prev)
+        );
+    }
+    #[test]
+    fn expired_image_hold_does_not_poison_a_new_transmission() {
+        let terminal = Terminal::new(ghostty_vt::TerminalOptions::default()).unwrap();
+        let mut stream = TerminalStream::new(42);
+        stream
+            .feed(&ghostty_vt::snapshot::encode(&terminal).unwrap())
+            .unwrap();
+        let start = Instant::now();
+        stream
+            .feed(b"\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;AAAA\x1b\\")
+            .unwrap();
+        assert!(stream.render_held(start).unwrap());
+        let expired_at = start + IMAGE_HOLD_LIMIT;
+        assert!(!stream.render_held(expired_at).unwrap());
+
+        // Close the expired transmission and immediately start a new one before the next tick.
+        stream
+            .feed(b"\x1b_Gm=0;AA\x1b\\\x1b_Ga=T,f=24,s=2,v=1,i=1,q=2,m=1;BBBB\x1b\\")
+            .unwrap();
+        assert!(
+            stream
+                .render_held(expired_at + Duration::from_millis(8))
+                .unwrap(),
+            "the new transmission must not inherit the expired flag"
+        );
+    }
+    #[test]
+    fn fresh_holds_work_after_render_hold_limit_with_no_idle_tick() {
+        let mut terminal = Terminal::new(ghostty_vt::TerminalOptions {
+            cols: 20,
+            rows: 6,
+            ..Default::default()
+        })
+        .unwrap();
+        terminal.resize(20, 6, 8, 16).unwrap();
+        let snapshot = ghostty_vt::snapshot::encode(&terminal).unwrap();
+        let initial = b"\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=1,q=2;/wAA/w==\x1b\\";
+        let first_chunk = b"\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=1,q=2,m=1;/wAA\x1b\\";
+        let final_chunk = b"\x1b_Gm=0;/w==\x1b\\";
+        let start = Instant::now();
+        let after_limit = start + RENDER_HOLD_LIMIT;
+        let next = after_limit + Duration::from_millis(10);
+
+        // 1. Fresh chunked image replacement right after a mode 2026 timeout.
+        let mut stream = TerminalStream::new(42);
+        let mut renderer = Renderer::new().unwrap();
+        stream.feed(&snapshot).unwrap();
+        stream.feed(initial).unwrap();
+        stream.feed(b"\x1b[?2026h").unwrap();
+        assert!(stream.render_held(start).unwrap());
+        assert!(!stream.render_held(after_limit).unwrap());
+        stream.feed(first_chunk).unwrap();
+        assert!(
+            stream.render_held(next).unwrap(),
+            "fresh chunked replacement must hold without an idle tick"
+        );
+        stream.feed(&final_chunk[..final_chunk.len() - 1]).unwrap();
+        assert!(stream.render_held(next).unwrap());
+        stream.feed(&final_chunk[final_chunk.len() - 1..]).unwrap();
+        assert!(!stream.render_held(next).unwrap());
+        assert_eq!(
+            renderer
+                .frame(stream.terminal.as_ref().unwrap())
+                .unwrap()
+                .images
+                .len(),
+            1
+        );
+
+        // 2. Fresh mode 2026 update right after a mode 2026 timeout.
+        let mut stream = TerminalStream::new(42);
+        stream.feed(&snapshot).unwrap();
+        stream.feed(b"\x1b[?2026h").unwrap();
+        assert!(stream.render_held(start).unwrap());
+        assert!(!stream.render_held(after_limit).unwrap());
+        stream.feed(b"\x1b[?2026h").unwrap();
+        assert!(
+            stream.render_held(next).unwrap(),
+            "fresh mode 2026 update must hold without an idle tick"
+        );
+        stream.feed(b"\x1b[?2026l").unwrap();
+        assert!(!stream.render_held(next).unwrap());
+
+        // 3. Fresh chunked replacement right after a joint mode 2026 + chunked image timeout.
+        let mut stream = TerminalStream::new(42);
+        stream.feed(&snapshot).unwrap();
+        stream.feed(initial).unwrap();
+        stream.feed(b"\x1b[?2026h").unwrap();
+        stream.feed(first_chunk).unwrap();
+        assert!(stream.render_held(start).unwrap());
+        assert!(!stream.render_held(after_limit).unwrap());
+        // Still-open expired transmission must not re-hold.
+        assert!(!stream.render_held(next).unwrap());
+        // Closing and reopening with no idle tick in between holds the fresh transmission.
+        let mut stream = TerminalStream::new(42);
+        let mut renderer = Renderer::new().unwrap();
+        stream.feed(&snapshot).unwrap();
+        stream.feed(initial).unwrap();
+        stream.feed(b"\x1b[?2026h").unwrap();
+        stream.feed(first_chunk).unwrap();
+        assert!(stream.render_held(start).unwrap());
+        assert!(!stream.render_held(after_limit).unwrap());
+        stream.feed(final_chunk).unwrap();
+        stream.feed(first_chunk).unwrap();
+        assert!(
+            stream.render_held(next).unwrap(),
+            "fresh chunked replacement after joint timeout must hold without an idle tick"
+        );
+        stream.feed(final_chunk).unwrap();
+        assert!(!stream.render_held(next).unwrap());
+        assert_eq!(
+            renderer
+                .frame(stream.terminal.as_ref().unwrap())
+                .unwrap()
+                .images
+                .len(),
+            1
         );
     }
     #[test]
@@ -992,6 +1682,60 @@ mod tests {
             assert!(stream.text().unwrap().contains("beforeAFTER"));
             assert_eq!(stream.terminal.as_ref().unwrap().cols().unwrap(), 30);
         }
+    }
+
+    #[test]
+    fn mirror_discards_vt_events_without_changing_the_frame() {
+        let source = Terminal::new(ghostty_vt::TerminalOptions {
+            cols: 20,
+            rows: 3,
+            ..Default::default()
+        })
+        .unwrap();
+        let snapshot = ghostty_vt::snapshot::encode(&source).unwrap();
+        let mut stream = TerminalStream::new(42);
+        stream.feed(&snapshot).unwrap();
+        assert!(!stream.terminal.as_ref().unwrap().has_events());
+
+        let mut output = vec![b'\x07'; 4095];
+        // Put both a UTF-8 scalar and an escape sequence across a write boundary.
+        output.extend_from_slice("界".as_bytes());
+        output.resize(8191, b'\x07');
+        output.extend_from_slice(b"\x1b[31mred\x1b[0m");
+        let reports = b"\x07\x1b]2;title\x07\x1b]7;file:///tmp\x07\x1b]52;c;Y29weQ==\x07\x1b]9;4;1;50\x07\x1b]777;notify;title;body\x07\x1b[6n\x1b[18t";
+        output.extend_from_slice(&reports.repeat(1024));
+        output.extend_from_slice(b"\x1b[?2048h\x1b[?2026h");
+
+        let mut unchunked = SnapshotBuffer::default()
+            .push(&snapshot)
+            .unwrap()
+            .unwrap()
+            .0;
+        unchunked.vt_write(&output);
+        assert!(
+            unchunked.events().count() > 8192,
+            "fixture produces many events"
+        );
+        stream.feed(&output).unwrap();
+        assert!(!stream.terminal.as_ref().unwrap().has_events());
+        assert!(stream.sync_output().unwrap());
+
+        unchunked.resize(30, 4, 8, 16).unwrap();
+        assert!(unchunked.has_events(), "resize produces a size report");
+        stream
+            .feed(
+                b"\x1b_rex1;42;{\"type\":\"resize\",\"cols\":30,\"rows\":4,\"cell_width_px\":8,\"cell_height_px\":16}\x1b\\",
+            )
+            .unwrap();
+        assert!(!stream.sync_output().unwrap());
+        let mirror = stream.terminal.as_ref().unwrap();
+        assert!(!mirror.has_events());
+
+        let expected = Renderer::new().unwrap().frame(&unchunked).unwrap();
+        let actual = Renderer::new().unwrap().frame(mirror).unwrap();
+        assert_eq!(actual.cells, expected.cells);
+        assert_eq!(actual.cursor, expected.cursor);
+        assert_eq!(actual.cell_pixels, expected.cell_pixels);
     }
 
     #[test]
@@ -1150,5 +1894,259 @@ mod tests {
             ),
             (0xffffff, 0x1d2a2b, true)
         );
+    }
+
+    /// Feed `chunks` and collect the output bytes and metadata.
+    fn feed_in_chunks(parser: &mut ApcParser, chunks: &[&[u8]]) -> (Vec<u8>, Vec<Value>) {
+        let mut output = Vec::new();
+        let mut metadata = Vec::new();
+        for chunk in chunks {
+            parser
+                .feed_with(chunk, |piece| {
+                    match piece {
+                        Chunk::Output(bytes) => output.extend_from_slice(bytes),
+                        Chunk::Metadata(value) => metadata.push(value),
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        (output, metadata)
+    }
+
+    #[test]
+    fn feed_with_is_exact_at_every_split_of_every_kind() {
+        let nonce = 4242u64;
+        let rex = format!("\x1b_rex1;{nonce};{{\"type\":\"resize\",\"cols\":30,\"rows\":4}}\x1b\\");
+        let message = format!(
+            "before\x1b]0;title\x07\x1b_Ga=T,f=32,s=2,v=2,i=1;AAAA\x1b\\\
+             \x1b_rex1;1;{{\"type\":\"stale\"}}\x1b\\{rex}after"
+        )
+        .into_bytes();
+        // The output is the whole message with the matching Rex APC taken out.
+        let expected_output = {
+            let mut bytes = message.clone();
+            let at = bytes
+                .windows(rex.len())
+                .position(|window| window == rex.as_bytes())
+                .unwrap();
+            bytes.drain(at..at + rex.len());
+            bytes
+        };
+        for split in 0..=message.len() {
+            let mut parser = ApcParser::new(nonce);
+            let (output, metadata) =
+                feed_in_chunks(&mut parser, &[&message[..split], &message[split..]]);
+            assert_eq!(output, expected_output, "split {split}");
+            assert_eq!(metadata.len(), 1, "split {split}");
+            assert_eq!(metadata[0]["type"], "resize", "split {split}");
+            assert_eq!(metadata[0]["cols"], 30, "split {split}");
+        }
+        let mut parser = ApcParser::new(nonce);
+        assert_eq!(parser.feed(&message[..0]).unwrap(), Vec::<Part>::new());
+        // A byte at a time drives every continuation path.
+        let mut parser = ApcParser::new(nonce);
+        let chunks: Vec<&[u8]> = message.chunks(1).collect();
+        let (output, metadata) = feed_in_chunks(&mut parser, &chunks);
+        assert_eq!(output, expected_output);
+        assert_eq!(metadata.len(), 1);
+    }
+
+    #[test]
+    fn a_rex_apc_split_between_escape_and_backslash_still_ends() {
+        let mut parser = ApcParser::new(9);
+        let (output, metadata) = feed_in_chunks(
+            &mut parser,
+            &[
+                b"abc\x1b_rex1;9;{\"type\":\"child_exited\",\"exit_code\":3}\x1b",
+                b"\\",
+                b"def",
+            ],
+        );
+        assert_eq!(output, b"abcdef");
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0]["exit_code"], 3);
+    }
+
+    #[test]
+    fn the_rex_apc_limit_never_rejects_a_kitty_payload() {
+        // A Kitty APC is another program's output, however large: it stays output.
+        let mut kitty = b"\x1b_Ga=T,f=32,s=2,v=2,i=1;".to_vec();
+        kitty.extend(std::iter::repeat_n(b'A', 2 * 1024 * 1024));
+        kitty.extend_from_slice(b"\x1b\\");
+        let mut parser = ApcParser::new(5);
+        let (output, metadata) = feed_in_chunks(&mut parser, &[&kitty]);
+        assert_eq!(output, kitty);
+        assert!(metadata.is_empty());
+
+        // A Rex APC may be exactly the limit, and one byte more is refused both
+        // completed and uncompleted.
+        let prefix = b"\x1b_rex1;5;";
+        let exact_body = ApcParser::LIMIT - prefix.len() - 2;
+        let json = {
+            let pad = exact_body - b"{\"type\":\"x\",\"pad\":\"\"}".len();
+            let mut json = b"{\"type\":\"x\",\"pad\":\"".to_vec();
+            json.extend(std::iter::repeat_n(b'a', pad));
+            json.extend_from_slice(b"\"}");
+            assert_eq!(json.len(), exact_body);
+            json
+        };
+        let mut apc = prefix.to_vec();
+        apc.extend_from_slice(&json);
+        apc.extend_from_slice(b"\x1b\\");
+        assert_eq!(apc.len(), ApcParser::LIMIT);
+        let mut parser = ApcParser::new(5);
+        let (output, metadata) = feed_in_chunks(&mut parser, &[&apc]);
+        assert!(output.is_empty());
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0]["type"], "x");
+
+        let mut over = apc.clone();
+        over.insert(apc.len() - 2, b'a');
+        assert_eq!(over.len(), ApcParser::LIMIT + 1);
+        let mut parser = ApcParser::new(5);
+        let error = parser.feed(&over).unwrap_err();
+        assert!(error.to_string().contains("1 MiB"), "{error}");
+
+        // Buffering is bounded before the bytes are kept, not after.
+        let mut unterminated = prefix.to_vec();
+        unterminated.extend(std::iter::repeat_n(b'a', ApcParser::LIMIT));
+        let mut parser = ApcParser::new(5);
+        let error = parser.feed(&unterminated).unwrap_err();
+        assert!(error.to_string().contains("1 MiB"), "{error}");
+        // A chunk that fits is kept for the next one.
+        let mut parser = ApcParser::new(5);
+        assert!(parser.feed(&unterminated[..ApcParser::LIMIT]).is_ok());
+    }
+
+    fn readable_terminal(cols: u16, rows: u16) -> Terminal {
+        let mut terminal = Terminal::new(ghostty_vt::TerminalOptions {
+            cols,
+            rows,
+            ..Default::default()
+        })
+        .unwrap();
+        terminal.resize(cols, rows, 8, 16).unwrap();
+        terminal
+    }
+
+    #[test]
+    fn clean_rows_keep_their_cells_and_hashes() {
+        let mut terminal = readable_terminal(8, 3);
+        terminal.vt_write(b"one\r\ntwo\r\nthree");
+        // Park the cursor on the first row: Ghostty marks the row it is on dirty.
+        terminal.vt_write(b"\x1b[1;1H");
+        let mut renderer = Renderer::new().unwrap();
+        let first = renderer.frame(&terminal).unwrap();
+        assert_eq!(first.cells.len(), 3);
+        assert_eq!(first.row_hashes.len(), 3);
+        for (cells, hash) in first.cells.iter().zip(&first.row_hashes) {
+            assert_eq!(*hash, row_hash(cells), "a row's hash covers its cells");
+        }
+        terminal.vt_write(b"\x1b[2;1HX");
+        let second = renderer.frame(&terminal).unwrap();
+        assert!(!Arc::ptr_eq(&first.cells[1], &second.cells[1]));
+        assert!(
+            Arc::ptr_eq(&first.cells[2], &second.cells[2]),
+            "a row with no change and no cursor is the same allocation"
+        );
+        assert_ne!(first.row_hashes[1], second.row_hashes[1]);
+        assert_eq!(first.row_hashes[2], second.row_hashes[2]);
+        assert_eq!(second.cells[1][0].text, "X");
+        assert_eq!(second.row_hashes[1], row_hash(&second.cells[1]));
+        // A frame with nothing new keeps every row.
+        let third = renderer.frame(&terminal).unwrap();
+        for (before, after) in second.cells.iter().zip(&third.cells) {
+            assert!(Arc::ptr_eq(before, after));
+        }
+        assert_eq!(second.row_hashes, third.row_hashes);
+    }
+
+    #[test]
+    fn global_colour_and_mode_changes_rebuild_every_row() {
+        let mut terminal = readable_terminal(8, 3);
+        terminal.vt_write(b"abc\r\ndef");
+        let mut renderer = Renderer::new().unwrap();
+        let base = renderer.frame(&terminal).unwrap();
+        // OSC 11 moves the body colour every row is drawn against.
+        terminal.vt_write(b"\x1b]11;#112233\x1b\\");
+        let after_bg = renderer.frame(&terminal).unwrap();
+        assert_eq!((after_bg.bg, after_bg.bg_from_program), (0x112233, true));
+        assert!(!Arc::ptr_eq(&base.cells[0], &after_bg.cells[0]));
+        // DECSCNM swaps the default foreground and background.
+        terminal.vt_write(b"\x1b[?5h");
+        let reversed = renderer.frame(&terminal).unwrap();
+        assert_eq!(reversed.bg, 0xffffff);
+        assert!(!Arc::ptr_eq(&after_bg.cells[0], &reversed.cells[0]));
+        terminal.vt_write(b"\x1b[?5l");
+        let normal = renderer.frame(&terminal).unwrap();
+        assert!(!Arc::ptr_eq(&reversed.cells[0], &normal.cells[0]));
+        // A palette entry changes what a cell using it draws in.
+        terminal.vt_write(b"\x1b[0m\x1b[31mred");
+        let before_palette = renderer.frame(&terminal).unwrap();
+        assert_eq!(before_palette.cells[1][3].text, "r");
+        let red = before_palette.cells[1][3].fg;
+        terminal.vt_write(b"\x1b]4;1;#00ff00\x1b\\");
+        let after_palette = renderer.frame(&terminal).unwrap();
+        assert_ne!(after_palette.cells[1][3].fg, red, "the palette is applied");
+        assert!(
+            !Arc::ptr_eq(&before_palette.cells[0], &after_palette.cells[0]),
+            "every row carries the old resolved colours"
+        );
+        assert_eq!(after_palette.cells[1][3].fg, 0x00ff00);
+        // A new width re-resolves every row.
+        terminal.resize(10, 3, 8, 16).unwrap();
+        let resized = renderer.frame(&terminal).unwrap();
+        assert_eq!(resized.cols, 10);
+        assert!(!Arc::ptr_eq(&after_palette.cells[0], &resized.cells[0]));
+    }
+
+    #[test]
+    fn a_selection_updates_on_rows_the_cache_kept() {
+        let mut terminal = readable_terminal(6, 4);
+        terminal.vt_write(b"abc\r\ndef\r\nghi\r\njkl");
+        // Park the cursor clear of the row that will be selected.
+        terminal.vt_write(b"\x1b[4;1H");
+        let mut renderer = Renderer::new().unwrap();
+        let before = renderer.frame(&terminal).unwrap();
+        let input = |phase, x, y| selection::Input {
+            generation: 0,
+            revision: 1,
+            phase,
+            at: (x, y),
+            position: (f64::from(x) * 8., f64::from(y) * 16.),
+            geometry: selection::Geometry {
+                columns: 6,
+                cell_width: 8,
+                padding_left: 0,
+                screen_height: 64,
+            },
+        };
+        let mut selection = selection::Controller::new().unwrap();
+        selection
+            .apply(&terminal, input(selection::Phase::Down(1), 0, 0))
+            .unwrap();
+        selection
+            .apply(&terminal, input(selection::Phase::Move, 1, 0))
+            .unwrap();
+        selection
+            .apply(&terminal, input(selection::Phase::Up, 1, 0))
+            .unwrap();
+        // Ghostty declares a selection change a full redraw, so every row is resolved
+        // again; what it resolved is a selected row and unchanged cells.
+        let after = renderer.frame(&terminal).unwrap();
+        assert!(after.selection_rows[0].is_some());
+        assert_eq!(after.selection_rows[3], None);
+        assert_eq!(after.cells[0][0].text, "a");
+        assert_eq!(before.cells[0][0], after.cells[0][0]);
+        assert!(before.selection_rows.iter().all(Option::is_none));
+        assert_eq!(after.row_hashes[0], row_hash(&after.cells[0]));
+        // Rows resolved during a selection are cached like any other.
+        let settled = renderer.frame(&terminal).unwrap();
+        for (before, after) in after.cells.iter().zip(&settled.cells) {
+            assert!(Arc::ptr_eq(before, after));
+        }
+        assert_eq!(after.selection_rows, settled.selection_rows);
+        assert_eq!(after.row_hashes, settled.row_hashes);
     }
 }

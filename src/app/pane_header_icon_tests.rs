@@ -1,17 +1,11 @@
 //! PN02: every pane header draws its own program's glyph before its name, as Rex for macOS
 //! does, under the same count and colour settings as tabs, without moving the terminal.
+use super::pane_header_tests::BUTTONS;
 use super::pane_verb_tests::{Camera, framed_terminal, rect};
 use super::*;
 use crate::app::{activity::PaneProgram, pane_header, tab_icons, theme::*};
 use rex_rune::settings::interface::TabIconColor;
 use rex_rune::settings::{PaneDensity, PaneHeader};
-
-const BUTTONS: [&str; 4] = [
-    "pane-split-right",
-    "pane-split-down",
-    "pane-zoom",
-    "pane-close",
-];
 
 fn settle(rt: &mut Runtime<Workspace>) {
     for _ in 0..90 {
@@ -35,9 +29,34 @@ fn glyph(rt: &Runtime<Workspace>, key: &str) -> rune::ElementInfo {
         .unwrap_or_else(|| panic!("no glyph under {key}"))
 }
 
+#[test]
+fn merged_close_and_split_icons_share_the_same_optical_frame() {
+    let frame = |icon: &rune::Icon| {
+        ["x", "y", "width", "height"].map(|attr| {
+            icon.body
+                .split_once(&format!("{attr}=\""))
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap()
+                .parse::<f32>()
+                .unwrap()
+        })
+    };
+    let [x, y, w, h] = frame(&CLOSE_PANE);
+    for split in [&SPLIT_RIGHT, &SPLIT_DOWN] {
+        let [left, top, width, height] = frame(split);
+        assert_eq!((x, w), (left, width));
+        assert!((y - top).abs() <= 0.5 && (y + h - top - height).abs() <= 0.5);
+    }
+}
+
 /// `nvim` and `git` are distinct glyphs, so a header showing its neighbour's would show.
 fn programmes(ws: &mut Workspace) {
     let model = &mut ws.hosts[0].model;
+    model.protocol.api_revision = Some(rex_rune::layers::MIN_API_REVISION);
+    model.views.get_mut("s").unwrap().windows[1].layers[0].layer_id = Some("tiled".into());
     model.programs.insert("block:b".into(), "nvim".into());
     model.programs.insert("block:c".into(), "git".into());
 }
@@ -55,6 +74,28 @@ fn glyph_cells(rt: &Runtime<Workspace>, header: &str) -> usize {
                     .is_some_and(|key| key.starts_with("pane-icon:"))
         })
         .count()
+}
+
+#[test]
+fn pane_header_actions_follow_the_chrome_theme() {
+    let (mut ws, _host) = tabbed_workspace("split");
+    programmes(&mut ws);
+    let mut rt = runtime(ws);
+    settle(&mut rt);
+    let check = |rt: &Runtime<Workspace>| {
+        for name in BUTTONS {
+            let icon = glyph(rt, &format!("{name}:block:b"));
+            assert_eq!(icon.text_color, Some(rgb(muted())), "{name}");
+            assert_eq!(&icon.rect[2..], &[17., 17.], "{name}");
+            assert_eq!(icon.opacity, 1., "{name}");
+        }
+        muted()
+    };
+    let dark = check(&rt);
+    rt.update(|s, tx| s.set_chrome(rex_rune::settings::ChromeTheme::light_default(), tx));
+    settle(&mut rt);
+    assert_ne!(dark, check(&rt));
+    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]
@@ -101,6 +142,20 @@ fn split_headers_draw_their_own_panes_program_glyph() {
             assert_eq!(drawn, Some(rgb(muted())));
         }
     }
+    rt.update(|s, _| {
+        s.hosts[0].model.progress.insert(
+            "block:b".into(),
+            rex_rune::connection::activity::TerminalProgress::Set(Some(64)),
+        );
+    });
+    settle(&mut rt);
+    let [x, y, w, h] = rect(&rt, "pane-progress:block:b");
+    let header = rect(&rt, "pane-header:block:b");
+    let icon = rect(&rt, "pane-icon:block:b");
+    assert_eq!(h, 2.);
+    assert_eq!(y + h, header[1] + header[3]);
+    assert!(x + w <= rect(&rt, "pane-actions:block:b")[0]);
+    assert!(y - (icon[1] + icon[3]) >= 4.);
     // Use colour for tab icons tints a header only for the pane with the keyboard, as it
     // tints only the first glyph of an active tab.
     rt.update(|s, _| s.settings.interface.tab_icon_color = TabIconColor::ActivePane);
@@ -274,7 +329,7 @@ fn tab_icon_count_governs_the_glyph_and_never_moves_the_grid() {
                 "count {count}: a header shows one glyph, not the tab's count"
             );
             let name = rect(&rt, &format!("pane-name:{block}"));
-            let expected = header[0] + 14. + if shown { 23. } else { 0. };
+            let expected = header[0] + 12. + if shown { 23. } else { 0. };
             assert!(
                 (name[0] - expected).abs() < 0.01,
                 "count {count}: the name starts after the glyph and its 8 pt gap, or at the card's edge: {}",
@@ -333,6 +388,72 @@ fn a_long_pane_name_truncates_between_its_glyph_and_its_buttons() {
 }
 
 #[test]
+fn ninety_one_point_pane_keeps_copy_and_retry_clear_of_close() {
+    use rex_rune::connection::Command;
+    let (mut ws, host) = tabbed_workspace("split");
+    let layer = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].layers[0];
+    layer.layout.as_mut().unwrap().split.as_mut().unwrap().ratio = 0.15;
+    let (sender, sent) = flume::unbounded();
+    framed_terminal(&mut ws, "block:b", &sender, b"prompt");
+    let mut rt = runtime_at(ws, (640., 480.));
+    settle(&mut rt);
+    let pane = rect(&rt, "pane:block:b");
+    let grid = rect(&rt, "grid:block:b");
+    assert!((pane[2] - 91.2).abs() < 0.1);
+    let validate = |rt: &Runtime<Workspace>| {
+        let zoom = rect(rt, "pane-zoom:block:b");
+        let close = rect(rt, "pane-close:block:b");
+        assert!(zoom[0] >= pane[0] && zoom[0] + zoom[2] <= close[0]);
+        assert!(close[0] + close[2] <= pane[0] + pane[2]);
+        assert_eq!(rect(rt, "grid:block:b"), grid);
+        for r in [zoom, close] {
+            assert_eq!((r[2], r[3]), (24., 24.));
+            assert!(r[1] >= pane[1] && r[1] + r[3] <= pane[1] + 28.);
+        }
+        close
+    };
+    let orig = validate(&rt);
+    rt.update(|s, tx| s.enter_copy_mode(tx));
+    settle(&mut rt);
+    assert!(has(&rt, "mode-chip") && !has(&rt, "pane-copy:block:b"));
+    assert_eq!(validate(&rt), orig);
+    rt.update(|s, _| {
+        s.exit_copy_mode();
+        let key = s.term_key("block:b");
+        let t = s.terminals.get_mut(&key).unwrap();
+        t.connection.model.lock().unwrap().connected = false;
+        t.refresh();
+    });
+    settle(&mut rt);
+    assert_eq!(validate(&rt), orig);
+    let button = element(&rt, "strip-action:block:b");
+    assert!(button.accessible_name.unwrap().contains("Retry"));
+    let [x, y, w, h] = button.rect;
+    assert!(x >= pane[0] && x + w <= pane[0] + pane[2]);
+    assert!(y >= pane[1] + 28. && y + h <= pane[1] + pane[3]);
+    rt.update(|s, _| s.open_search());
+    settle(&mut rt);
+    assert!(rect(&rt, "search:block:b")[1] >= y + h);
+    rt.update(|s, tx| s.close_search(&s.term_key("block:b"), tx));
+    settle(&mut rt);
+    sent.drain();
+    click(&mut rt, "strip-action:block:b");
+    assert!(matches!(
+        sent.try_recv(),
+        Ok(HostCommand::Terminal {
+            command: Command::Reconnect,
+            ..
+        })
+    ));
+    assert!(sent.is_empty() && host.is_empty() && rt.state.panel.is_none());
+    click(&mut rt, "pane-close:block:b");
+    assert!(
+        matches!(&rt.state.panel.as_ref().unwrap().kind, PanelKind::Confirm {method,..} if method == "block.close")
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
 fn a_narrow_header_keeps_its_buttons_and_drops_the_glyph() {
     let _families = rune::text::with_families("Inter", "Inter");
     let (mut ws, _host) = tabbed_workspace("split");
@@ -346,6 +467,7 @@ fn a_narrow_header_keeps_its_buttons_and_drops_the_glyph() {
     settle(&mut rt);
     let pane = rect(&rt, "pane:block:b");
     assert!(pane[2] < 120., "{pane:?}");
+    assert!(!has(&rt, "pane-float:block:b"));
     assert!(
         !pane_header::glyph_fits(
             pane[2],
@@ -428,7 +550,7 @@ fn the_longest_activity_words_drop_the_glyph_and_leave_close_where_it_was() {
 fn an_activity_word_drops_the_glyph_before_it_pushes_close_out() {
     use rex_rune::connection::activity::ProgramState;
     let _families = rune::text::with_families("Inter", "Inter");
-    for ratio in [0.25, 0.33] {
+    for ratio in [0.15, 0.25, 0.33] {
         let (mut ws, _host) = tabbed_workspace("split");
         programmes(&mut ws);
         // More than one record decides the pane's program, and the newest is Blocked.
@@ -448,8 +570,13 @@ fn an_activity_word_drops_the_glyph_before_it_pushes_close_out() {
         let pane = rect(&rt, "pane:block:b");
         assert!(
             has(&rt, "pane-word:block:b"),
-            "{ratio}: the whole word is drawn beside the buttons"
+            "{ratio}: the word stays beside the buttons"
         );
+        assert_eq!(has(&rt, "pane-split-right:block:b"), ratio == 0.33);
+        assert!(!has(&rt, "pane-float:block:b"));
+        let word = element(&rt, "pane-word:block:b");
+        assert_eq!(word.text_cut, ratio == 0.15, "{ratio}: {:?}", word.rect);
+        assert!(word.rect[0] + word.rect[2] <= rect(&rt, "pane-actions:block:b")[0]);
         let inside = |rt: &Runtime<Workspace>| {
             let close = rect(rt, "pane-close:block:b");
             close[0] + close[2] <= pane[0] + pane[2]
@@ -472,12 +599,11 @@ fn an_activity_word_drops_the_glyph_before_it_pushes_close_out() {
 }
 
 /// The reconnecting strip's Retry pill cannot shrink, so the glyph gives way for it too. On a
-/// 31% and a 40% pane of a 640×480 split — about 188 pt with two buttons and 244 pt with four,
-/// where Retry just clears the buttons without a glyph — Retry still clears them.
+/// 640×480 split, test two and five buttons and the point where Offline joins Retry.
 #[test]
 fn the_reconnecting_strip_drops_the_glyph_before_retry_meets_the_buttons() {
     let _families = rune::text::with_families("Inter", "Inter");
-    for ratio in [0.31, 0.4] {
+    for ratio in [0.31, 0.39, 0.43] {
         let (mut ws, _host) = tabbed_workspace("split");
         programmes(&mut ws);
         let view = ws.hosts[0].model.views.get_mut("s").unwrap();
@@ -510,6 +636,25 @@ fn the_reconnecting_strip_drops_the_glyph_before_retry_meets_the_buttons() {
             "{ratio}: no room for the glyph beside Retry: {pane:?}"
         );
         assert!(clear(&rt), "{ratio}: Retry ends before the buttons");
+        let button = element(&rt, "strip-action:block:b");
+        assert_eq!((button.rect[3], button.radius), (22., 6.));
+        assert_eq!((button.inset[0], button.inset[2]), (10., 10.));
+        for description in [button.help, button.accessible_name] {
+            assert!(description.unwrap().contains("Reconnecting · input paused"));
+        }
+        let elements = rt.elements();
+        let offline = elements
+            .iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some("Offline"));
+        assert_eq!(offline.is_some(), pane[2] >= 260., "{ratio}");
+        if let Some(status) = offline {
+            let [x, _, width, _] = status.rect;
+            assert!(!status.text_cut && width > 0.);
+            assert!(x >= pane[0] && x + width <= button.rect[0]);
+        }
+        if has(&rt, "strip") {
+            assert!(element(&rt, "strip").border_color.is_none());
+        }
         rt.update(|s, _| s.settings.interface.tab_icon_count = 0);
         settle(&mut rt);
         assert!(
@@ -628,5 +773,130 @@ fn draw(size: (f32, f32), prefix: &str) {
     });
     settle(&mut rt);
     camera.snap(&mut rt, &format!("{prefix}-off"));
+    rt.update(|s, tx| {
+        s.settings.interface.tab_icon_count = 1;
+        s.set_chrome(rex_rune::settings::ChromeTheme::light_default(), tx);
+    });
+    settle(&mut rt);
+    camera.snap(&mut rt, &format!("{prefix}-light"));
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+/// A pane still opening its first stream is blank, not reconnecting: no strip until it fails.
+#[test]
+fn a_pane_opening_its_first_stream_has_no_reconnecting_strip() {
+    let (mut ws, _host) = tabbed_workspace("split");
+    programmes(&mut ws);
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(&mut ws, "block:b", &sender, b"$ prompt");
+    framed_terminal(&mut ws, "block:c", &sender, b"$ prompt");
+    {
+        let mut m = ws.terminals[&ws.term_key("block:b")]
+            .connection
+            .model
+            .lock()
+            .unwrap();
+        m.connected = false;
+        m.opening = true;
+        m.status = "Restoring terminal…".into();
+    }
+    let mut rt = runtime_at(ws, (1200., 800.));
+    settle(&mut rt);
+    assert!(
+        !has(&rt, "strip-action:block:b"),
+        "opening is not reconnecting"
+    );
+    rt.update(|s, _| {
+        let key = s.term_key("block:b");
+        let mut m = s.terminals[&key].connection.model.lock().unwrap();
+        m.opening = false;
+        m.status = "Reconnecting · refused".into();
+    });
+    settle(&mut rt);
+    assert!(
+        has(&rt, "strip-action:block:b"),
+        "a failed first open offers Retry"
+    );
+}
+
+/// A pane still marked opening on a disconnected host is not healthy and still shows the strip.
+#[test]
+fn a_pane_opening_on_a_disconnected_host_still_shows_the_strip() {
+    let (mut ws, _host) = tabbed_workspace("split");
+    programmes(&mut ws);
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(&mut ws, "block:b", &sender, b"$ prompt");
+    framed_terminal(&mut ws, "block:c", &sender, b"$ prompt");
+    {
+        let mut m = ws.terminals[&ws.term_key("block:b")]
+            .connection
+            .model
+            .lock()
+            .unwrap();
+        m.connected = false;
+        m.control_connected = false;
+        m.opening = true;
+        m.opening_since = Some(std::time::Instant::now());
+        m.status = "Restoring terminal…".into();
+    }
+    let mut rt = runtime_at(ws, (1200., 800.));
+    settle(&mut rt);
+    assert!(
+        has(&rt, "strip-action:block:b"),
+        "disconnected host shows strip even while pane is still opening"
+    );
+    assert!(
+        super::super::title_row::has_strip(&rt.state),
+        "title_row::has_strip follows the same rule as panes::strip_in"
+    );
+}
+
+/// Opening grace expires after `OPENING_GRACE` (~2 s) and `title_row::has_strip` agrees with
+/// `panes::strip_in` before and after expiry.
+#[test]
+fn opening_grace_expires_and_title_row_uses_shared_strip_rule() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(&mut ws, "block:a", &sender, b"$ prompt");
+    let now = std::time::Instant::now();
+    {
+        let mut m = ws.terminals[&ws.term_key("block:a")]
+            .connection
+            .model
+            .lock()
+            .unwrap();
+        m.connected = false;
+        m.control_connected = true;
+        m.opening = true;
+        m.opening_since = Some(now);
+        m.status = "Restoring terminal…".into();
+    }
+    let mut rt = runtime_at(ws, (1200., 800.));
+    settle(&mut rt);
+    assert!(!has(&rt, "strip-action:block:a"));
+    assert!(
+        !super::super::title_row::has_strip(&rt.state),
+        "title_row hides strip during healthy first open"
+    );
+    // Simulate a stuck ticket past OPENING_GRACE.
+    rt.update(|s, _| {
+        let key = s.term_key("block:a");
+        s.terminals[&key]
+            .connection
+            .model
+            .lock()
+            .unwrap()
+            .opening_since =
+            Some(now - rex_rune::connection::OPENING_GRACE - std::time::Duration::from_millis(50));
+        assert!(s.terminals.get_mut(&key).unwrap().expire_opening(now));
+    });
+    settle(&mut rt);
+    assert!(
+        has(&rt, "strip-action:block:a"),
+        "stuck opening pane shows strip once grace elapses"
+    );
+    assert!(
+        super::super::title_row::has_strip(&rt.state),
+        "title_row shows strip once opening grace elapses"
+    );
 }

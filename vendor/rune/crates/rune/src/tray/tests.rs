@@ -203,6 +203,86 @@ fn enabled_and_checked_handle_action_check_and_separator() {
 }
 
 #[test]
+fn tray_item_submenu_and_key_equivalent_builders_preserve_backward_compat() {
+    let sc_q: Shortcut = Shortcut::parse_on("mod+q", crate::KeyPlatform::Windows).unwrap();
+    let sc_w: Shortcut = Shortcut::parse_on("mod+w", crate::KeyPlatform::Windows).unwrap();
+
+    // Exhaustive struct-literal construction and destructuring for Action/Check stay intact.
+    let raw_action = TrayItem::Action { id: "a".into(), label: "A".into(), enabled: true };
+    let TrayItem::Action { id, label, enabled } = raw_action else { unreachable!() };
+    assert_eq!((id.as_str(), label.as_str(), enabled), ("a", "A", true));
+
+    let raw_check =
+        TrayItem::Check { id: "c".into(), label: "C".into(), enabled: false, checked: true };
+    let TrayItem::Check { id, label, enabled, checked } = raw_check else { unreachable!() };
+    assert_eq!((id.as_str(), label.as_str(), enabled, checked), ("c", "C", false, true));
+
+    // key_equivalent works on Action and Check and commutes with enabled()/checked().
+    let a1 = TrayItem::action("q", "Quit").key_equivalent(sc_q.clone()).enabled(false);
+    let a2 = TrayItem::action("q", "Quit").enabled(false).key_equivalent(sc_q.clone());
+    assert_eq!(a1, a2);
+    assert_eq!(a1.key_equivalent_shortcut(), Some(&sc_q));
+
+    let c1 = TrayItem::action("m", "Mute").key_equivalent(sc_q.clone()).checked(true);
+    let c2 = TrayItem::check("m", "Mute", true).key_equivalent(sc_q.clone());
+    assert_eq!(c1, c2);
+    assert_eq!(c1.key_equivalent_shortcut(), Some(&sc_q));
+
+    // Re-applying key_equivalent replaces rather than double-wrapping.
+    let replaced = TrayItem::action("q", "Quit").key_equivalent(sc_q.clone()).key_equivalent(sc_w.clone());
+    assert_eq!(replaced, TrayItem::action("q", "Quit").key_equivalent(sc_w.clone()));
+    assert_eq!(replaced.key_equivalent_shortcut(), Some(&sc_w));
+
+    // Separator and Submenu ignore key_equivalent; Submenu honors enabled() and ignores checked().
+    assert_eq!(TrayItem::Separator.key_equivalent(sc_q.clone()), TrayItem::Separator);
+    assert_eq!(TrayItem::Separator.key_equivalent_shortcut(), None);
+
+    let sub = TrayItem::submenu("Recent", [TrayItem::action("doc", "Doc.md")]);
+    assert_eq!(sub.clone().key_equivalent(sc_q.clone()), sub);
+    assert_eq!(sub.clone().checked(true), sub);
+    assert_eq!(sub.key_equivalent_shortcut(), None);
+    assert_eq!(
+        sub.enabled(false),
+        TrayItem::Submenu {
+            label: "Recent".into(),
+            enabled: false,
+            items: vec![TrayItem::action("doc", "Doc.md")],
+        }
+    );
+
+    // Manually nested internal KeyEquivalent keeps the outermost shortcut cleanly.
+    let nested = TrayItem::KeyEquivalent {
+        item: Box::new(TrayItem::KeyEquivalent {
+            item: Box::new(TrayItem::action("q", "Quit")),
+            shortcut: sc_q,
+        }),
+        shortcut: sc_w.clone(),
+    };
+    assert_eq!(nested.key_equivalent_shortcut(), Some(&sc_w));
+    assert_eq!(dbusmenu_shortcut(&sc_w), vec![vec!["Control", "w"]]);
+}
+
+#[test]
+fn win32_menu_label_with_shortcut_escapes_base_and_appends_single_tab() {
+    let _guard = crate::labels::test_lock();
+    crate::set_labels(|_| None);
+
+    assert_eq!(win32_menu_label_with_shortcut("Save & Quit", None), "Save && Quit");
+    let sc = Shortcut::parse_on("mod+shift+s", crate::KeyPlatform::Windows).unwrap();
+    let formatted = win32_menu_label_with_shortcut("Save & 	Quit\0!", Some(&sc));
+    assert_eq!(formatted, format!("Save &&  Quit!\t{}", sc.menu_keycaps().join("+")));
+    assert_eq!(formatted.matches('\t').count(), 1);
+    if !cfg!(target_os = "macos") {
+        assert_eq!(formatted, "Save &&  Quit!\tCtrl+Shift+S");
+        let comma = Shortcut::parse_on("mod+comma", crate::KeyPlatform::Windows).unwrap();
+        assert_eq!(
+            win32_menu_label_with_shortcut("Preferences…", Some(&comma)),
+            "Preferences…\tCtrl+,"
+        );
+    }
+}
+
+#[test]
 fn validate_icon_checks_pixel_count_and_overflow() {
     assert!(validate_icon(&TrayIcon::rgba(2, 2, vec![0; 16])).is_ok());
     assert!(validate_icon(&TrayIcon::rgba(0, 0, Vec::new())).is_ok());
@@ -327,13 +407,12 @@ fn dbusmenu_ids_stay_stable_and_never_switch_kind_across_updates() {
 
     // Inserting an action before the separator must not reuse the separator's id for the new
     // action or the quit action's id for the separator.
-    let rev = menu.update(vec![
+    assert!(menu.update(vec![
         TrayItem::action("show", "Show"),
         TrayItem::action("disconnect", "Disconnect"),
         TrayItem::Separator,
         TrayItem::action("quit", "Quit"),
-    ]);
-    assert_eq!(rev, 2);
+    ]));
     assert_eq!(menu.revision(), 2);
     let updated_ids: Vec<i32> = menu.ids().collect();
     assert_eq!(updated_ids.len(), 4);
@@ -519,7 +598,7 @@ fn scaled_icon_size_preserves_aspect_ratio_and_clamps_to_at_least_one() {
     assert_eq!(scaled_icon_size(32, 32, 0), (0, 0));
 }
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
+#[cfg(feature = "png")]
 fn encode_test_png(width: u32, height: u32, color: ::png::ColorType, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut enc = ::png::Encoder::new(&mut out, width, height);
@@ -531,7 +610,7 @@ fn encode_test_png(width: u32, height: u32, color: ::png::ColorType, data: &[u8]
     out
 }
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
+#[cfg(feature = "png")]
 #[test]
 fn tray_icon_from_png_decodes_rgba_rgb_and_transparent_pixels() {
     let rgba = vec![
@@ -562,7 +641,7 @@ fn tray_icon_from_png_decodes_rgba_rgb_and_transparent_pixels() {
     assert_eq!(rgb_icon.rgba, vec![12, 34, 56, 255, 200, 210, 220, 255]);
 }
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
+#[cfg(feature = "png")]
 #[test]
 fn tray_icon_from_png_resized_downscales_upscales_keeps_aspect_and_avoids_dark_halos() {
     // 64x64: left half opaque white, right half fully transparent black.
@@ -636,7 +715,7 @@ fn tray_icon_from_png_resized_downscales_upscales_keeps_aspect_and_avoids_dark_h
     assert_eq!(clear.rgba, vec![0u8; 8 * 8 * 4]);
 }
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "png"))]
+#[cfg(feature = "png")]
 #[test]
 fn tray_icon_from_png_rejects_invalid_bytes_and_out_of_range_sizes() {
     let valid_png = encode_test_png(4, 4, ::png::ColorType::Rgba, &[255; 4 * 4 * 4]);
@@ -654,6 +733,13 @@ fn tray_icon_from_png_rejects_invalid_bytes_and_out_of_range_sizes() {
         TrayIcon::from_png_resized(&valid_png, MAX_PNG_SIDE + 1),
         Err(TrayError::Backend(_))
     ));
+}
+
+#[cfg(not(feature = "png"))]
+#[test]
+fn tray_icon_from_png_returns_unsupported_without_png_feature() {
+    assert_eq!(TrayIcon::from_png(b"not a png"), Err(TrayError::Unsupported));
+    assert_eq!(TrayIcon::from_png_resized(b"not a png", 32), Err(TrayError::Unsupported));
 }
 
 #[test]

@@ -6,11 +6,11 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
-use jni_sys::{JNIEnv, jlong, jmethodID, jobject, jvalue};
+use jni_sys::{JNI_FALSE, JNI_TRUE, JNIEnv, jboolean, jint, jlong, jmethodID, jobject, jvalue};
 
 use crate::platform::android::bridge::{
-    self, LocalRef, call_void_0, call_void_4_ints, call_void_bool, call_void_bool_bool_int_int,
-    call_void_long, jni_clear_exception, jni_delete_global_ref,
+    self, LocalRef, call_float_0, call_void_0, call_void_4_ints, call_void_bool, call_void_int,
+    call_void_long, jni_clear_exception, jni_delete_global_ref, to_jstring_ref,
 };
 use crate::platform::android::document;
 use crate::platform::android::editor::EditorConfig;
@@ -18,15 +18,17 @@ use crate::platform::android::haptics;
 use crate::platform::android::ime_window::SelectionState;
 use crate::platform::android::machine::{self, Effect, Event, Surface};
 use crate::platform::android::picker::{PickAnswer, PickRequest, PickStep};
+use crate::platform::android::presence::{PresenceRequest, PresenceStep};
+use crate::platform::android::presence_jni;
 use crate::platform::android::selection::{self, Presentation};
 use crate::platform::android::selection_jni;
 use crate::platform::android::stack::BackOutcome;
 use crate::platform::android::surface::AndroidSurface;
 use crate::platform::android::a11y;
 
-use super::jni::deliver_file_pick_from_jni;
+use super::jni::{deliver_file_pick_from_jni, deliver_user_presence_from_jni};
 use super::selection::step_selection;
-use super::{HOST, Host, ViewBridge};
+use super::{HOST, Host, ViewBridge, apply_exclude_from_capture};
 
 #[cfg(feature = "accessibility")]
 pub(crate) unsafe fn schedule_a11y_wake(
@@ -37,22 +39,22 @@ pub(crate) unsafe fn schedule_a11y_wake(
 ) {
     let ms = delay.as_millis().clamp(1, i64::MAX as u128) as jlong;
     let args = [jvalue { j: jlong::from(attempt.0) }, jvalue { j: ms }];
-    if let Some(view) = host.bridge.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        // SAFETY: `env`, `view.obj`, and `schedule_a11y_wake_after` are valid `(JJ)V` JNI handles.
-        unsafe {
-            if let Some(call) = (**env).CallVoidMethodA {
-                call(env, view.obj, view.schedule_a11y_wake_after, args.as_ptr());
-                jni_clear_exception(env);
-            }
+    let guard = host.bridge.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(view) = guard.as_ref() else { return };
+    // SAFETY: `env`, `view.obj`, and `schedule_a11y_wake_after` are valid `(JJ)V` JNI handles.
+    unsafe {
+        if let Some(call) = (**env).CallVoidMethodA {
+            call(env, view.obj, view.schedule_a11y_wake_after, args.as_ptr());
+            jni_clear_exception(env);
         }
     }
 }
 
 unsafe fn cancel_a11y_wake(env: *mut JNIEnv, host: &Host) {
-    if let Some(view) = host.bridge.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        // SAFETY: `env` is the UI thread's valid `JNIEnv*`.
-        unsafe { call_void_0(env, view.obj, view.cancel_a11y_wake) };
-    }
+    let guard = host.bridge.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(view) = guard.as_ref() else { return };
+    // SAFETY: `env` is the UI thread's valid `JNIEnv*`.
+    unsafe { call_void_0(env, view.obj, view.cancel_a11y_wake) };
 }
 
 pub(super) fn post_wake_from_any_thread(view_bridge: &Mutex<Option<ViewBridge>>) {
@@ -124,6 +126,7 @@ impl Drop for AttachGuard<'_> {
             let follow = machine::step(&mut self.host.state, Event::SurfaceDestroyed);
             for next in follow {
                 match next {
+                    Effect::PointerCancel => self.host.stack.cancel_pointer(),
                     Effect::CancelFrame => {
                         #[cfg(feature = "accessibility")]
                         self.host.a11y.reset_throttle();
@@ -155,25 +158,86 @@ pub(super) fn dispatch(
     event: Event,
     pending_window: *mut ndk_sys::ANativeWindow,
 ) -> bool {
+    dispatch_with_target(env, view_obj, event, pending_window, None)
+}
+
+pub(super) fn dispatch_with_target(
+    env: *mut JNIEnv,
+    view_obj: jobject,
+    event: Event,
+    pending_window: *mut ndk_sys::ANativeWindow,
+    frame_target: Option<crate::time::Instant>,
+) -> bool {
     let mut consumed_back = false;
     let mut pending_window = PendingWindowGuard(pending_window);
     // Local refs promoted under the bridge lock: Java code run before these calls (selection UI)
     // can re-enter and tear the view down, deleting its global ref.
-    let mut pending_ime: Option<(LocalRef, jmethodID, Option<EditorConfig>, bool)> = None;
+    let mut pending_ime: Option<(LocalRef, jmethodID, Option<EditorConfig>, Option<[i32; 4]>, bool)> = None;
     let mut pending_selection: Option<(LocalRef, jmethodID, SelectionState)> = None;
+    let mut pending_exclude_from_capture: Option<(LocalRef, jmethodID, bool)> = None;
     let mut pending_translucent: Option<(LocalRef, jmethodID, bool)> = None;
+    let mut pending_pointer_icon: Option<(LocalRef, jmethodID, i32)> = None;
+    let mut pending_back_intercept: Option<(LocalRef, jmethodID, bool)> = None;
     let mut pending_picks: Vec<(Arc<Mutex<Option<ViewBridge>>>, PickRequest)> = Vec::new();
+    let mut pending_presences: Vec<(Arc<Mutex<Option<ViewBridge>>>, PresenceRequest)> = Vec::new();
     let mut shutdown_bridge = ShutdownBridgeGuard { env, bridge: None };
     let mut pending_ui: Option<(Arc<Mutex<Option<ViewBridge>>>, f32, Presentation)> = None;
     #[cfg(feature = "accessibility")]
     let mut queued_a11y_events: Option<accesskit_android::QueuedEvents> = None;
-    let is_suspend = matches!(event, Event::Paused | Event::SurfaceDestroyed | Event::Destroy);
+    #[cfg(feature = "accessibility")]
+    let mut queued_a11y_pane_events: Vec<crate::a11y::android::semantics::PaneEvent> = Vec::new();
+    #[cfg(feature = "media")]
+    if matches!(event, Event::Stopped) {
+        crate::video::android_bridge::pause_all_android_players();
+    }
+    let is_suspend = matches!(
+        event,
+        Event::Paused
+            | Event::Stopped
+            | Event::SurfaceDestroyed
+            | Event::DetachForConfigChange
+            | Event::Destroy
+    );
     let is_resume = matches!(event, Event::Resumed | Event::SurfaceCreated { .. });
+    let refresh_hz = if matches!(event, Event::Resumed | Event::SurfaceCreated { .. } | Event::SurfaceChanged { .. })
+        && !view_obj.is_null()
+    {
+        let method = HOST.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .filter(|host| !host.state.is_inactive() && host.matches_view(env, view_obj))
+                .and_then(|host| {
+                    host.bridge
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .map(|v| v.target_refresh_hz)
+                })
+        });
+        match method {
+            // SAFETY: `env` is the UI thread's valid `JNIEnv*`, `view_obj` is live, and `HOST` is not borrowed.
+            Some(m) if !m.is_null() => unsafe { call_float_0(env, view_obj, m) },
+            _ => None,
+        }
+    } else {
+        None
+    };
 
     HOST.with(|slot| {
         let mut borrow = slot.borrow_mut();
         let Some(host) = borrow.as_mut() else { return };
+        if (matches!(event, Event::TrimMemory(_)) && view_obj.is_null())
+            || (matches!(event, Event::ClockChanged(_)) && view_obj.is_null())
+            || !host.matches_view(env, view_obj)
+        {
+            return;
+        }
+        if let Some(hz) = refresh_hz {
+            host.perf_hint.set_target_hz(hz);
+            host.stack.set_refresh_hz(hz);
+        }
         if is_suspend {
+            host.perf_hint.on_suspend();
             let (apply, _) = step_selection(host, selection::Event::Suspend);
             if let Some(p) = apply {
                 pending_ui = Some((Arc::clone(&host.bridge), host.current_scale(), p));
@@ -195,46 +259,61 @@ pub(super) fn dispatch(
                         guard.host.native_window = incoming;
                     }
                     if !guard.host.native_window.is_null() {
-                        let srgb_blend = guard.host.stack.top_srgb_blend();
-                        let transparent = guard.host.stack.top_transparent();
-                        let res = if let Some(surface) = &mut guard.host.surface {
+                        let (srgb_blend, transparent, present_mode) = (guard.host.stack.top_srgb_blend(), guard.host.stack.top_transparent(), guard.host.stack.top_present_mode());
+                        let (res, gpu_replaced) = if let Some(surface) = &mut guard.host.surface {
+                            let prev_gpu_gen = surface.gpu_generation();
                             // SAFETY: `host.native_window` is live until `detach_surface` / drop.
-                            unsafe {
-                                surface.attach_native_window(
-                                    guard.host.native_window.cast::<c_void>(),
-                                    viewport,
-                                    scale,
-                                    srgb_blend,
-                                    transparent,
-                                )
-                            }
+                            let res = unsafe {
+                                surface.attach_native_window(guard.host.native_window.cast::<c_void>(), viewport, scale, srgb_blend, transparent, present_mode)
+                            };
+                            (res, surface.gpu_generation() != prev_gpu_gen)
                         } else {
                             // SAFETY: `host.native_window` is live until `detach_surface` / drop.
-                            unsafe {
-                                AndroidSurface::from_native_window(
-                                    guard.host.native_window.cast::<c_void>(),
-                                    viewport,
-                                    scale,
-                                    srgb_blend,
-                                    transparent,
-                                )
+                            let res = unsafe {
+                                AndroidSurface::from_native_window(guard.host.native_window.cast::<c_void>(), viewport, scale, srgb_blend, transparent, present_mode)
                             }
                             .map(|(surface, size, applied_scale)| {
                                 guard.host.surface = Some(surface);
                                 (size, applied_scale)
-                            })
+                            });
+                            (res, false)
                         };
                         match res {
                             Ok((size, applied_scale)) => {
+                                if gpu_replaced {
+                                    guard.host.stack.drop_renderers();
+                                }
                                 guard.host.stack.set_viewport(size, applied_scale);
                                 let _ = guard.host.stack.pump();
+                                // SAFETY: `host.native_window` stays live until `release_native_window`,
+                                // which always calls `perf_hint.clear_native_window()` first.
+                                unsafe {
+                                    guard.host.perf_hint.set_native_window(
+                                        guard.host.native_window.cast::<c_void>(),
+                                    );
+                                }
                                 guard.committed = true;
                             }
-                            Err(err) => eprintln!("rune: android surface attach failed: {err}"),
+                            Err(err) => {
+                                if guard.host.surface.as_ref().is_some_and(AndroidSurface::is_gpu_lost) {
+                                    guard.host.surface = None;
+                                    guard.host.stack.drop_renderers();
+                                }
+                                let msg = format!("android surface attach failed: {err}");
+                                eprintln!("rune: {msg}");
+                                rune_core::diagnostic::emit(
+                                    rune_core::diagnostic::DiagnosticSubsystem::Surface,
+                                    rune_core::diagnostic::DiagnosticSeverity::Error,
+                                    rune_core::diagnostic::DiagnosticCode::SurfaceUnavailable,
+                                    None,
+                                    &msg,
+                                );
+                            }
                         }
                     }
                 }
                 Effect::ResizeSurface { viewport, scale } => {
+                    host.perf_hint.on_workload_spike(crate::time::now(), host.present_worker_tid());
                     if let Some(surface) = &mut host.surface {
                         if let Some((size, applied_scale)) = surface.resize(viewport, scale) {
                             host.stack.set_viewport(size, applied_scale);
@@ -254,14 +333,61 @@ pub(super) fn dispatch(
                 }
                 Effect::SetSafeArea(insets) => host.stack.set_safe_area(insets),
                 Effect::SetKeyboardInset(points) => host.stack.set_keyboard_inset(points),
+                Effect::SetDisplayFeatures(features) => host.stack.set_display_features(features),
                 Effect::SetDark(dark) => host.stack.set_dark(dark),
+                Effect::SetAccent(accent) => host.stack.set_accent(accent),
+                Effect::SetReducedTransparency(reduced) => host.stack.set_reduced_transparency(reduced),
+                Effect::SetReducedMotion(reduced) => host.stack.set_reduced_motion(reduced),
+                Effect::SetIncreasedContrast(increased) => host.stack.set_increased_contrast(increased),
+                Effect::SetTextScale(scale) => host.stack.set_text_scale(scale),
+                Effect::SetLanguages(langs) => host.stack.set_languages(langs),
+                Effect::SetNetworkStatus(status) => host.stack.set_network_status(status),
+                Effect::SetHourCycle(cycle) => host.stack.set_hour_cycle(cycle),
+                Effect::SetVisible(visible) => host.stack.set_host_visible(visible),
+                Effect::SetActive(active) => host.stack.set_host_focused(active),
+                Effect::SetTouchControls(touch) => host.stack.set_touch_controls(touch),
                 Effect::SetTouchLongPress(secs) => host.stack.set_touch_long_press(secs),
-                Effect::Touch { id, phase, x, y, time_secs } => {
-                    host.stack.touch(id, phase, x, y, time_secs);
+                Effect::Touch { id, phase, x, y, time_secs, telemetry } => {
+                    host.dispatch_touch_with_perf(id, phase, x, y, time_secs, telemetry);
+                }
+                Effect::PointerHover { x, y, telemetry } => {
+                    host.stack.pointer_hover(x, y, telemetry);
+                }
+                Effect::PointerMove { x, y, telemetry } => {
+                    host.stack.pointer_move(x, y, telemetry);
+                }
+                Effect::PointerButton { x, y, button, pressed, telemetry } => {
+                    if pressed {
+                        host.perf_hint.on_gesture_wake(crate::time::now(), host.present_worker_tid());
+                    }
+                    host.stack.mouse_button(x, y, button, pressed, telemetry);
+                }
+                Effect::PointerCancel => {
+                    host.stack.cancel_pointer();
+                }
+                Effect::PointerLeave => {
+                    host.stack.pointer_leave();
+                }
+                Effect::Wheel(wheel) => {
+                    host.perf_hint.on_gesture_wake(crate::time::now(), host.present_worker_tid());
+                    host.stack.wheel(wheel);
                 }
                 Effect::DispatchBack => {
                     let consumed = host.stack.handle_back() == BackOutcome::Consumed;
                     consumed_back = consumed;
+                    let follow = machine::step(&mut host.state, Event::BackDone { consumed });
+                    for next in follow {
+                        apply_view_schedule(env, &host.bridge, next);
+                    }
+                }
+                Effect::DispatchBackGesture(gesture) => {
+                    let consumed = host.stack.handle_back_gesture(gesture) == BackOutcome::Consumed;
+                    if consumed && matches!(gesture, crate::BackGestureEvent::Started { .. }) {
+                        host.perf_hint.on_gesture_start(crate::time::now(), host.present_worker_tid());
+                    }
+                    if gesture.is_commit() {
+                        consumed_back = consumed;
+                    }
                     let follow = machine::step(&mut host.state, Event::BackDone { consumed });
                     for next in follow {
                         apply_view_schedule(env, &host.bridge, next);
@@ -273,10 +399,16 @@ pub(super) fn dispatch(
                 }
                 Effect::SetIme { editor, restart } => {
                     if editor.is_none() { host.stack.clear_ime_window(); }
-                    if let Some(v) = host.bridge.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                        // SAFETY: `env` is the UI thread's `JNIEnv*` and `v.obj` is live under the lock.
-                        pending_ime = unsafe { LocalRef::promote(env, v.obj) }
-                            .map(|obj| (obj, v.set_ime_state, editor, restart));
+                    let next_ime = {
+                        let guard = host.bridge.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.as_ref().map(|v| {
+                            // SAFETY: `env` is the UI thread's `JNIEnv*` and `v.obj` is live under the lock.
+                            unsafe { LocalRef::promote(env, v.obj) }
+                                .map(|obj| (obj, v.set_ime_state, editor, None, restart))
+                        })
+                    };
+                    if let Some(ime) = next_ime {
+                        pending_ime = ime;
                     }
                 }
                 Effect::CancelFrame => {
@@ -295,23 +427,80 @@ pub(super) fn dispatch(
                     apply_view_schedule(env, &host.bridge, effect);
                 }
                 Effect::DrawFrame => {
+                    let mut pre_draw_changed = false;
                     #[cfg(feature = "accessibility")]
-                    let _ = host.stack.a11y_receive(&mut host.a11y);
-                    let frame_result = host.surface.as_mut().and_then(|surface| {
-                        host.stack.draw_top(surface)
-                    });
-                    if let Some((outcome, pending_haptics, pick_step, (editor, window_sync))) = frame_result {
-                        if !pending_haptics.is_empty()
-                            && let Some(v) = host.bridge.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                    if host.stack.a11y_receive(&mut host.a11y) {
+                        pre_draw_changed = true;
+                    }
+                    // Pump pending opens/shows and WindowHandle requests before drawing so a newly
+                    // visible secure page never presents a frame before FLAG_SECURE and
+                    // SurfaceView.setSecure(true) are applied on the UI thread.
+                    if host.stack.pump() {
+                        pre_draw_changed = true;
+                        host.perf_hint.on_gesture_start(crate::time::now(), host.present_worker_tid());
+                    }
+                    // Fail closed: never draw a secure page while capture exclusion is not yet
+                    // confirmed applied to RuneView (including when the bridge is missing,
+                    // LocalRef::promote fails, or Kotlin setExcludeFromCapture throws).
+                    if host.stack.exclude_from_capture() && !host.exclude_from_capture {
+                        if let Some(sync) = host.take_exclude_from_capture_sync(env) {
+                            pending_exclude_from_capture = Some(sync);
+                            for next in machine::step(&mut host.state, Event::Wake) {
+                                apply_view_schedule(env, &host.bridge, next);
+                            }
+                        } else {
+                            host.state.pending_wake = true;
+                        }
+                        continue;
+                    }
+                    let frame_started = crate::time::now();
+                    let present_tid = host.present_worker_tid();
+                    host.perf_hint.on_frame_start(frame_started, present_tid);
+                    let wants_gpu_timing = super::super::surface::telemetry::should_arm_gpu_timing(
+                        host.perf_hint.supports_work_duration_v2(),
+                        host.stack.top_wants_gpu_timing(),
+                    );
+                    let frame_result = if let Some(surface) = host.surface.as_mut() {
+                        surface.set_wants_gpu_timing(wants_gpu_timing);
+                        let res = host.stack.draw_top(surface, frame_target);
+                        if let Some((ref outcome, ..)) = res
+                            && outcome.drew
                         {
-                            // SAFETY: `env` is the UI thread's `JNIEnv*` and `v` is locked.
-                            unsafe { haptics::flush_jni(env, v.obj, v.perform_haptic, v.api_level, outcome.drew, pending_haptics) };
+                            let draw_wall_ns = frame_started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                            let timing = surface.take_frame_timing_nanos();
+                            host.perf_hint.on_frame_complete(
+                                crate::time::now(),
+                                true,
+                                surface.present_worker_tid(),
+                                draw_wall_ns,
+                                timing.wait_present_ns,
+                                timing.submit_ns,
+                                timing.armed_gpu_seq,
+                                timing.completed_gpu(),
+                            );
+                        }
+                        res
+                    } else {
+                        None
+                    };
+                    if let Some((outcome, pending_haptics, pick_step, presence_step, (editor, window_sync))) = frame_result {
+                        if !pending_haptics.is_empty() {
+                            let play_haptics = outcome.drew
+                                || host.surface.as_ref().is_some_and(AndroidSurface::last_frame_skipped_unchanged);
+                            let guard = host.bridge.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(v) = guard.as_ref() {
+                                // SAFETY: `env` is the UI thread's `JNIEnv*` and `v` is locked.
+                                unsafe { haptics::flush_jni(env, v.obj, v.perform_haptic, v.api_level, play_haptics, pending_haptics) };
+                            }
                         }
                         let mut needs_redraw = outcome.animating;
                         match pick_step {
                             PickStep::None => {}
                             PickStep::Refused => needs_redraw = true,
                             PickStep::Start(req) => pending_picks.push((Arc::clone(&host.bridge), req)),
+                        }
+                        if let PresenceStep::Start(req) = presence_step {
+                            pending_presences.push((Arc::clone(&host.bridge), req));
                         }
                         let now = host.now_secs();
                         let snap = host.stack.selection_snapshot();
@@ -322,9 +511,11 @@ pub(super) fn dispatch(
                         }
                         needs_redraw |= sel_frame;
                         let wake = selection_jni::merge_wake(outcome.wake_after_secs, host.selection.wake_after_secs(now));
+                        let field_bounds_px = editor.bounds_px;
                         let follow = machine::step(
                             &mut host.state,
                             Event::FrameDone {
+                                drew: outcome.drew,
                                 animating: needs_redraw,
                                 wake_after_secs: wake,
                                 editor: editor.config,
@@ -334,10 +525,16 @@ pub(super) fn dispatch(
                         );
                         for next in follow {
                             if let Effect::SetIme { editor, restart } = next {
-                                if let Some(v) = host.bridge.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                                    // SAFETY: `env` is the UI thread's `JNIEnv*` and `v.obj` is live under the lock.
-                                    pending_ime = unsafe { LocalRef::promote(env, v.obj) }
-                                        .map(|obj| (obj, v.set_ime_state, editor, restart));
+                                let next_ime = {
+                                    let guard = host.bridge.lock().unwrap_or_else(|e| e.into_inner());
+                                    guard.as_ref().map(|v| {
+                                        // SAFETY: `env` is the UI thread's `JNIEnv*` and `v.obj` is live under the lock.
+                                        unsafe { LocalRef::promote(env, v.obj) }
+                                            .map(|obj| (obj, v.set_ime_state, editor, field_bounds_px, restart))
+                                    })
+                                };
+                                if let Some(ime) = next_ime {
+                                    pending_ime = ime;
                                 }
                             } else {
                                 apply_view_schedule(env, &host.bridge, next);
@@ -346,11 +543,18 @@ pub(super) fn dispatch(
                         if pending_ime.is_none()
                             && host.state.ime_editor.is_some()
                             && let Some(sel) = window_sync.update_selection
-                            && let Some(v) = host.bridge.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
                         {
-                            // SAFETY: `env` is the UI thread's `JNIEnv*` and `v.obj` is live under the lock.
-                            pending_selection = unsafe { LocalRef::promote(env, v.obj) }
-                                .map(|obj| (obj, v.update_ime_selection, sel));
+                            let next_selection = {
+                                let guard = host.bridge.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.as_ref().map(|v| {
+                                    // SAFETY: `env` is the UI thread's `JNIEnv*` and `v.obj` is live under the lock.
+                                    unsafe { LocalRef::promote(env, v.obj) }
+                                        .map(|obj| (obj, v.update_ime_selection, sel))
+                                })
+                            };
+                            if let Some(selection) = next_selection {
+                                pending_selection = selection;
+                            }
                         }
                         #[cfg(feature = "accessibility")]
                         if let Some(sync) = host.stack.a11y_sync(&mut host.a11y, crate::time::now()) {
@@ -359,6 +563,57 @@ pub(super) fn dispatch(
                                 unsafe { schedule_a11y_wake(env, host, attempt, delay) };
                             }
                             queued_a11y_events = sync.events;
+                            queued_a11y_pane_events = sync.pane_events;
+                        }
+                        if super::inspect::pump_host(env, host) {
+                            for next in machine::step(&mut host.state, Event::Wake) {
+                                apply_view_schedule(env, &host.bridge, next);
+                            }
+                        }
+                    } else {
+                        let inspect_woke = super::inspect::pump_host(env, host);
+                        let ime_editor = host.state.ime_editor;
+                        let follow = machine::step(
+                            &mut host.state,
+                            Event::FrameDone {
+                                drew: false,
+                                animating: pre_draw_changed || inspect_woke,
+                                wake_after_secs: None,
+                                editor: ime_editor,
+                                ime_restart: false,
+                                field_tap: false,
+                            },
+                        );
+                        for next in follow {
+                            apply_view_schedule(env, &host.bridge, next);
+                        }
+                    }
+                }
+                Effect::DetachHost => {
+                    #[cfg(feature = "accessibility")]
+                    host.a11y.reset_throttle();
+                    // SAFETY: `env` is the UI thread's valid `JNIEnv*`.
+                    unsafe { cancel_a11y_wake(env, host) };
+                    apply_view_schedule(env, &host.bridge, Effect::CancelFrame);
+                    if let Some(detached) = host.take_bridge_for_detach(env) {
+                        shutdown_bridge.bridge = Some(detached);
+                    }
+                }
+                Effect::TrimMemory(action) => {
+                    let stale = host.stack.trim_memory_on_surface(host.surface.as_ref(), action);
+                    if stale && host.state.can_draw() {
+                        let follow = machine::step(&mut host.state, Event::Wake);
+                        for next in follow {
+                            apply_view_schedule(env, &host.bridge, next);
+                        }
+                    }
+                }
+                Effect::ClockChanged(kind) => {
+                    host.stack.notify_clock_change(kind);
+                    if host.state.can_draw() {
+                        let follow = machine::step(&mut host.state, Event::Wake);
+                        for next in follow {
+                            apply_view_schedule(env, &host.bridge, next);
                         }
                     }
                 }
@@ -371,14 +626,24 @@ pub(super) fn dispatch(
                 }
             }
         }
-        if !shutdown && is_resume && host.state.resumed && matches!(host.state.surface, Surface::Attached { .. }) {
+        if !shutdown
+            && !host.state.detached
+            && is_resume
+            && host.state.resumed
+            && matches!(host.state.surface, Surface::Attached { .. })
+        {
             let (apply, _) = step_selection(host, selection::Event::Resume);
             if let Some(p) = apply {
                 pending_ui = Some((Arc::clone(&host.bridge), host.current_scale(), p));
             }
         }
-        if !shutdown {
+        if !shutdown && !host.state.detached {
+            if pending_exclude_from_capture.is_none() {
+                pending_exclude_from_capture = host.take_exclude_from_capture_sync(env);
+            }
             pending_translucent = host.take_surface_translucent_sync(env);
+            pending_pointer_icon = host.take_pointer_icon_sync(env);
+            pending_back_intercept = host.take_back_gesture_intercept_sync(env);
         }
         if shutdown {
             shutdown_bridge.bridge = host.take_bridge_for_shutdown(env);
@@ -386,16 +651,38 @@ pub(super) fn dispatch(
         }
     });
 
+    if let Some(sync) = pending_exclude_from_capture {
+        // SAFETY: `env` is the UI thread's `JNIEnv*`, `sync.0` is an owned local ref, and `HOST`
+        // is not borrowed (needed because updating `SurfaceView.setSecure` can synchronously
+        // re-enter).
+        unsafe { apply_exclude_from_capture(env, sync) };
+    }
+
     if let Some((obj, method, translucent)) = pending_translucent {
         // SAFETY: `env` is the UI thread's `JNIEnv*`, `obj` is an owned local ref, and `HOST` is
         // not borrowed (needed because `SurfaceHolder.setFormat` can synchronously re-enter).
         unsafe { call_void_bool(env, obj.obj(), method, translucent) };
+    }
+    if let Some((obj, method, icon_type)) = pending_pointer_icon {
+        // SAFETY: `env` is the UI thread's `JNIEnv*`, `obj` is an owned local ref, and `HOST` is
+        // not borrowed.
+        unsafe { call_void_int(env, obj.obj(), method, icon_type) };
+    }
+    if let Some((obj, method, enabled)) = pending_back_intercept {
+        // SAFETY: `env` is the UI thread's `JNIEnv*`, `obj` is an owned local ref, and `HOST` is
+        // not borrowed (toggling `OnBackInvokedDispatcher` interacts with the Activity window).
+        unsafe { call_void_bool(env, obj.obj(), method, enabled) };
     }
 
     #[cfg(feature = "accessibility")]
     if let Some(events) = queued_a11y_events {
         // SAFETY: `HOST` borrow has ended; raise queued events on the UI thread.
         unsafe { a11y::raise_events(env, view_obj, events) };
+    }
+    #[cfg(feature = "accessibility")]
+    if !queued_a11y_pane_events.is_empty() {
+        // SAFETY: `HOST` borrow has ended; raise queued pane transition events on the UI thread.
+        unsafe { a11y::raise_pane_events(env, view_obj, &queued_a11y_pane_events) };
     }
     #[cfg(not(feature = "accessibility"))]
     let _ = view_obj;
@@ -407,13 +694,44 @@ pub(super) fn dispatch(
 
     // Run `setImeState`, `updateImeSelection`, and SAF pickers after releasing the `HOST`
     // RefCell borrow so synchronous Java callbacks cannot re-enter a borrowed `HOST`.
-    if let Some((obj, method, editor, restart)) = pending_ime {
-        let (enabled, input_type, ime_options) = match editor {
-            Some(cfg) => (true, cfg.input_type, cfg.ime_options),
-            None => (false, 0, 0),
+    if let Some((obj, method, editor, bounds_px, restart)) = pending_ime {
+        let (enabled, input_type, ime_options, autofill_hint, autofill_off, accepts_content) = match editor {
+            Some(cfg) => (
+                true,
+                cfg.input_type,
+                cfg.ime_options,
+                cfg.autofill_hint(),
+                cfg.autofill_off(),
+                cfg.accepts_content,
+            ),
+            None => (false, 0, 0, None, false, false),
+        };
+        let [left, top, right, bottom] = if enabled {
+            bounds_px.unwrap_or([0, 0, 0, 0])
+        } else {
+            [0, 0, 0, 0]
         };
         // SAFETY: `env` is the UI thread's `JNIEnv*` and `obj` is a local ref we own.
-        unsafe { call_void_bool_bool_int_int(env, obj.obj(), method, enabled, restart, input_type, ime_options) };
+        unsafe {
+            let hint_ref = autofill_hint.and_then(|h| to_jstring_ref(env, h));
+            let args = [
+                jvalue { z: if enabled { JNI_TRUE } else { JNI_FALSE } },
+                jvalue { z: if restart { JNI_TRUE } else { JNI_FALSE } },
+                jvalue { i: input_type },
+                jvalue { i: ime_options },
+                jvalue { l: hint_ref.as_ref().map_or(ptr::null_mut(), LocalRef::obj) },
+                jvalue { z: if autofill_off { JNI_TRUE } else { JNI_FALSE } },
+                jvalue { i: left },
+                jvalue { i: top },
+                jvalue { i: right },
+                jvalue { i: bottom },
+                jvalue { z: if accepts_content { JNI_TRUE } else { JNI_FALSE } },
+            ];
+            if let Some(call) = (**env).CallVoidMethodA {
+                call(env, obj.obj(), method, args.as_ptr());
+                jni_clear_exception(env);
+            }
+        }
     } else if let Some((obj, method, sel)) = pending_selection {
         // SAFETY: `env` is the UI thread's `JNIEnv*` and `obj` is a local ref we own.
         unsafe {
@@ -436,5 +754,31 @@ pub(super) fn dispatch(
             deliver_file_pick_from_jni(env, id, PickAnswer::Error(err));
         }
     }
+    for (bridge, req) in pending_presences {
+        let id = req.id;
+        if let Err(err) = presence_jni::start_presence(env, &bridge, &req) {
+            deliver_user_presence_from_jni(env, id, Err(err));
+        }
+    }
     consumed_back
+}
+
+/// JNI entry point forwarding `ConnectivityManager` updates from `RuneView.kt`.
+pub(super) unsafe extern "system" fn native_network_status(
+    env: *mut JNIEnv,
+    this: jobject,
+    online: jboolean,
+    expensive: jboolean,
+    constrained: jboolean,
+    kind_code: jint,
+) {
+    bridge::jni_guard((), || {
+        let status = crate::platform::network::decode_android_status(
+            online != JNI_FALSE,
+            expensive != JNI_FALSE,
+            constrained != JNI_FALSE,
+            kind_code,
+        );
+        _ = dispatch(env, this, Event::NetworkStatusChanged(status), ptr::null_mut());
+    })
 }

@@ -41,9 +41,6 @@ pub const MENU: &str = "shortcut-menu";
 pub const FIELD: &str = "shortcut-recorder";
 /// The most chords a recorded sequence has.
 const LONGEST: usize = 4;
-const FIELD_WIDTH: f32 = 176.;
-/// The field in a window too narrow for that and the row's name.
-const FIELD_LEAST: f32 = 96.;
 const CONTROL: f32 = 26.;
 
 static MORE: Icon = Icon {
@@ -76,6 +73,10 @@ pub struct Recorder {
     refused: Option<&'static str>,
     /// An input method is composing: the keys it takes are not chords.
     composing: bool,
+    /// On a row for this computer's action: the row's keys that run the host's action of
+    /// the same name, and that host's name. Typing one is never "already its shortcut".
+    others: Vec<Vec<Chord>>,
+    owner: String,
 }
 
 /// What saving the typed keys would do to the rest of the keymap.
@@ -83,8 +84,10 @@ pub struct Recorder {
 pub enum Verdict {
     /// Nothing else has the keys.
     Free,
-    /// The row has them already.
+    /// The row has them already, for the same server's action.
     Same,
+    /// The row lists them, but they run the other server's action of the same name.
+    Owned { keys: String },
     /// Another action has them (`exact`), or a sequence that overlaps them: it loses `keys`.
     Taken {
         title: String,
@@ -181,6 +184,12 @@ fn bound_below(
 }
 
 impl Recorder {
+    /// The binding a save would replace, if any.
+    #[cfg(test)]
+    pub fn replacing(&self) -> Option<&Binding> {
+        self.replacing.as_ref()
+    }
+
     /// What saving the keys typed so far would do, given the page's `rows`.
     pub fn verdict(&self, rows: &[Row]) -> Verdict {
         if self.chords.is_empty() {
@@ -188,6 +197,11 @@ impl Recorder {
         }
         if self.unchanged() {
             return Verdict::Same;
+        }
+        if self.others.contains(&self.chords) {
+            return Verdict::Owned {
+                keys: spell(&caps(&self.chords)),
+            };
         }
         let mut candidate = Binding::new(self.chords.iter().map(Chord::spelling), &self.action);
         candidate.args = self.args.clone();
@@ -240,10 +254,17 @@ impl Recorder {
         }
         match verdict {
             Verdict::Free => (
-                "Enter saves; Esc cancels. Another key makes it a sequence.".to_owned(),
+                "Enter saves · Esc cancels · Another key makes a sequence.".to_owned(),
                 false,
             ),
             Verdict::Same => ("Already its shortcut.".to_owned(), false),
+            Verdict::Owned { keys } => (
+                format!(
+                    "{keys} runs {}'s action of the same name. Saving makes it run this computer's.",
+                    self.owner
+                ),
+                true,
+            ),
             Verdict::Taken {
                 title, exact: true, ..
             } => (
@@ -270,6 +291,38 @@ impl Workspace {
             .filter(|_| settings && self.settings_section == SettingsSection::Shortcuts)
     }
 
+    /// Whether `action` is a custom action of this computer's config, layered over the host
+    /// on screen: a key recorded for that name runs it there.
+    fn home_row(&self, action: &str) -> bool {
+        let scope = self.keymap_for(self.active).scope;
+        actions::find(action).is_none()
+            && scope.home.is_some_and(|home| {
+                home.iter()
+                    .any(|a| a.name == action && a.kind.as_deref() == Some("lua"))
+            })
+    }
+
+    /// Whether `binding` runs this computer's custom action for the host on screen.
+    fn runs_home(&self, binding: &Binding) -> bool {
+        let scope = self.keymap_for(self.active).scope;
+        matches!(
+            actions::classify_in(binding, scope),
+            actions::Kind::Home { .. }
+        )
+    }
+
+    /// The keys on `row`, a row for this computer's action, that run the host's action of
+    /// the same name instead, as the keymap is now.
+    fn others(&self, row: &Row) -> Vec<Vec<Chord>> {
+        if !self.home_row(&row.action) {
+            return Vec::new();
+        }
+        (row.shown())
+            .filter(|held| !self.runs_home(&held.binding))
+            .map(|held| held.chords.clone())
+            .collect()
+    }
+
     /// Start recording on the Shortcuts row `row`: over its `index`th shown key, or a first
     /// key for a row that has none.
     pub fn record_shortcut(&mut self, row: &str, index: Option<usize>, tx: &mut Tx) {
@@ -277,9 +330,21 @@ impl Workspace {
         let Some(found) = rows.iter().find(|r| r.id() == row && r.recordable) else {
             return;
         };
-        let replacing = index
-            .and_then(|index| found.shown().nth(index))
-            .map(|held| held.binding.clone());
+        let held = index.and_then(|index| found.shown().nth(index));
+        // A row for this computer's action never replaces the host's key for its action of
+        // the same name: that key is the host's config's to change.
+        let mine = self.home_row(&found.action);
+        if let Some(held) = held.filter(|held| mine && !self.runs_home(&held.binding)) {
+            let host = self.settings.hosts[self.active].label.clone();
+            self.inform(format!(
+                "{} runs {host}'s action. Change it in {host}'s own Rex config.",
+                spell(&caps(&held.chords))
+            ));
+            return;
+        }
+        let replacing = held.map(|held| held.binding.clone());
+        let others = self.others(found);
+        let owner = self.settings.hosts[self.active].label.clone();
         self.bindings.sequence.clear();
         // The row grows for the recorder: all of it stays on the page.
         tx.scroll_into_view(format!("shortcut:{row}"));
@@ -296,6 +361,8 @@ impl Workspace {
             chords: Vec::new(),
             refused: None,
             composing: false,
+            others,
+            owner,
         });
     }
 
@@ -319,7 +386,13 @@ impl Workspace {
         if recorder.unchanged() {
             return;
         }
-        let verdict = recorder.verdict(&self.shortcut_rows());
+        let rows = self.shortcut_rows();
+        // Whose keys are whose, as the keymap is now.
+        let mut recorder = recorder;
+        if let Some(row) = rows.iter().find(|row| row.id() == recorder.row) {
+            recorder.others = self.others(row);
+        }
+        let verdict = recorder.verdict(&rows);
         if let Some(old) = &recorder.replacing {
             self.take_off(old);
         }
@@ -441,7 +514,18 @@ impl Workspace {
             return;
         };
         let identity = match &entry.action {
-            Intent::Command(Run::ServerAction(name)) => Some((name.clone(), Value::Null)),
+            // A key recorded for the host's action would run this computer's of that name.
+            Intent::Command(Run::ServerAction(name)) if self.home_row(name) => {
+                let host = self.settings.hosts[self.active].label.clone();
+                self.inform(format!(
+                    "Not recorded: a key for {} would run this computer's action of the same name. Bind it in {host}'s own Rex config, or rename one of the two.",
+                    entry.label
+                ));
+                return;
+            }
+            Intent::Command(Run::ServerAction(name) | Run::HomeAction(name)) => {
+                Some((name.clone(), Value::Null))
+            }
             Intent::CreateOn(host, None) if *host == self.active => {
                 Some(("session.new".to_owned(), Value::Null))
             }
@@ -462,7 +546,11 @@ impl Workspace {
         match row {
             Some(row) => {
                 let id = row.id();
-                self.record_shortcut(&id, row.shown().next().map(|_| 0), tx);
+                let mine = self.home_row(&row.action);
+                let index = row
+                    .shown()
+                    .position(|held| !mine || self.runs_home(&held.binding));
+                self.record_shortcut(&id, index, tx);
             }
             // An action that needs an argument: its rows, whatever they are bound with.
             None => self.shortcut_filter = TextEdit::new(label),
@@ -533,6 +621,8 @@ impl Workspace {
                         "Reset all recorded shortcuts?",
                         &[],
                     );
+                    self.panel.as_mut().expect("reset confirmation").anchor_to =
+                        Some(MENU.to_owned());
                 }
             }
         }
@@ -563,6 +653,7 @@ impl Workspace {
         for index in 0..self.hosts.len() {
             self.send(index, HostCommand::Keymap(Box::new(declaration.clone())));
         }
+        self.sync_merged();
     }
 }
 
@@ -582,13 +673,7 @@ pub fn key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     // Keep repeats/releases local even if Save or Escape closes the recorder this press.
-    let identity = Input {
-        event,
-        code: tx.physical_key(),
-        base: tx.key_base(),
-        repeat: tx.key_repeat(),
-    }
-    .identity();
+    let identity = Input::from_tx(event, tx).identity();
     s.bindings.consumed.insert(identity, true);
     let Some(recorder) = s.recorder.as_mut() else {
         return false;
@@ -625,10 +710,8 @@ pub fn key(s: &mut Workspace, event: &KeyEvent, tx: &mut Tx) -> bool {
         _ => {}
     }
     let input = Input {
-        event,
-        code: tx.physical_key(),
-        base: tx.key_base(),
         repeat: false,
+        ..Input::from_tx(event, tx)
     };
     recorder.refused = match chord_of(input) {
         None => Some("That key has no name a shortcut can use."),
@@ -673,7 +756,7 @@ fn slot(key: String, label: String, help: &str) -> El {
         .role("button")
         .label(label)
         .help(help.to_owned())
-        .h(CONTROL)
+        .min_h(CONTROL)
         .px(5.)
         .center()
         .radius(8.)
@@ -683,13 +766,13 @@ fn slot(key: String, label: String, help: &str) -> El {
         .hover(tint(0.07))
         .press(tint(0.11))
         .focusable(true)
-        .focus_ring(2., 2., rgb(accent()))
+        .focus_ring(2., 2., rgb(palette().focus_border))
 }
 
 /// Return presses a focused control as Space does: Settings has no default button.
 fn pressable(e: El, action: impl Fn(&mut Workspace, &mut Tx) + Clone + 'static) -> El {
     let on_return = action.clone();
-    e.on_press_tx(action)
+    e.on_press(action)
         .on_key(move |s: &mut Workspace, event: &KeyEvent, tx: &mut Tx| {
             (event.key == Key::Enter)
                 .then(|| on_return(s, tx))
@@ -697,30 +780,75 @@ fn pressable(e: El, action: impl Fn(&mut Workspace, &mut Tx) + Clone + 'static) 
         })
 }
 
+/// Chords stay together, including their modifiers. Use a single line when it
+/// fits and at most two for a four-chord recording.
+pub(super) fn binding_hint(chords: &Chords, narrow: bool) -> El {
+    if chords.len() < 2 {
+        return keycaps(chords, false);
+    }
+    let room = if narrow { 156. } else { 224. };
+    let labels: Vec<_> = chords.iter().map(|keys| keys.join(" ")).collect();
+    let width = |label: &String| rune::text::measure(label, &[], medium(10.5), None).0.ceil() + 8.;
+    let sum = labels.iter().map(width).sum::<f32>() + 12. * (labels.len() - 1) as f32;
+    let per_line = if sum <= room {
+        labels.len()
+    } else {
+        labels.len().div_ceil(2)
+    };
+    let max = (room / per_line as f32 - 12.).floor();
+    let mut lines = col().gap(3.).items_end();
+    for (index, chunk) in labels.chunks(per_line).enumerate() {
+        let mut line = row().gap(3.).center_y();
+        for (i, chord) in chunk.iter().enumerate() {
+            if i > 0 || index > 0 {
+                line = line.child(
+                    text("›")
+                        .w(6.)
+                        .font(medium(11.5))
+                        .color(rgb(muted_on_card_inset())),
+                );
+            }
+            line = line.child(
+                row()
+                    .h(16.)
+                    .px(4.)
+                    .center()
+                    .radius(4.)
+                    .fill(tint(0.07))
+                    .max_w(max)
+                    .child(
+                        text(chord.clone())
+                            .font(medium(10.5))
+                            .color(rgb(ink()))
+                            .truncate_middle()
+                            .shrink()
+                            .min_w(0.)
+                            .help_when_truncated(chord.clone()),
+                    ),
+            );
+        }
+        lines = lines.child(line);
+    }
+    lines
+}
+
 /// One binding of a row, as keycaps on a button that records others in its place.
-pub fn key_button(id: &str, index: usize, title: &str, chords: &Chords) -> El {
+pub fn key_button(id: &str, index: usize, title: &str, chords: &Chords, narrow: bool) -> El {
     let row_id = id.to_owned();
-    pressable(
-        slot(
-            format!("shortcut-key:{id}:{index}"),
-            format!("Change the shortcut for {title}, {}", spell(chords)),
-            &format!("Change shortcut · {}", spell(chords)),
-        )
-        .h(CONTROL + chords.len().saturating_sub(1) as f32 * 21.)
-        .child(
-            col()
-                .gap(4.)
-                .items_end()
-                .children(chords.iter().enumerate().map(|(i, chord)| {
-                    let mut line = row().gap(4.).center_y();
-                    if i > 0 {
-                        line = line.child(text("then").font(ui(10.5)).color(rgb(muted())));
-                    }
-                    line.child(keycaps(std::slice::from_ref(chord), false))
-                })),
-        ),
-        move |s: &mut Workspace, tx: &mut Tx| s.record_shortcut(&row_id, Some(index), tx),
-    )
+    let button = slot(
+        format!("shortcut-key:{id}:{index}"),
+        format!("Change the shortcut for {title}, {}", spell(chords)),
+        &format!("Change shortcut · {}", spell(chords)),
+    );
+    let button = if chords.len() > 1 {
+        button.py(3.)
+    } else {
+        button
+    };
+    let button = button.child(binding_hint(chords, narrow));
+    pressable(button, move |s: &mut Workspace, tx: &mut Tx| {
+        s.record_shortcut(&row_id, Some(index), tx)
+    })
 }
 
 /// The button of a row with no key.
@@ -737,7 +865,7 @@ pub fn record_button(id: &str, title: &str) -> El {
         .child(
             text("Record shortcut")
                 .font(ui(12.))
-                .color(rgb(muted()))
+                .color(rgb(muted_on_card_inset()))
                 .group_color(rgb(ink())),
         ),
         move |s: &mut Workspace, tx: &mut Tx| s.record_shortcut(&row_id, None, tx),
@@ -752,15 +880,19 @@ fn icon_button(
     destructive: bool,
     action: impl Fn(&mut Workspace, &mut Tx) + 'static,
 ) -> El {
-    let tone = if destructive { danger() } else { muted() };
+    let tone = if destructive {
+        danger_on_tint()
+    } else {
+        muted_on_card_inset()
+    };
     row()
         .key(key.to_owned())
         .role("button")
         .label(label.clone())
         .help(label)
-        .size(CONTROL, CONTROL)
+        .size(28., 28.)
         .center()
-        .radius(CONTROL / 2.)
+        .radius(6.)
         .cursor(Cursor::Pointer)
         .hover(if destructive {
             rgb(danger()).alpha(0.16)
@@ -770,87 +902,124 @@ fn icon_button(
         .press(tint(0.12))
         .focusable(false)
         .preserve_focus_on_press(true)
-        .on_press_tx(action)
-        .child(glyph(icon, 15., rgb(tone)))
+        .on_press(action)
+        .child(glyph(icon, 20., rgb(tone)))
 }
 
-/// The recorder, in the row's trailing slot: the field that shows what is typed, Save once
-/// something is, Cancel, and Remove for a binding being replaced.
-pub fn control(recorder: &Recorder) -> El {
+/// The field and Cancel share one 28 pt outline. Its accessible name
+/// and tooltip retain all the keys when the compact readout has to elide the middle.
+pub fn control(recorder: &Recorder, narrow: bool) -> El {
     let typed = caps(&recorder.chords);
     let said = if typed.is_empty() {
         "type the keys".to_owned()
     } else {
         spell(&typed)
     };
-    let field = row()
+    let readout = if typed.is_empty() {
+        text("Type shortcut…")
+            .font(ui(11.5))
+            .color(rgb(muted_on_card_inset()))
+            .truncate()
+    } else {
+        row()
+            .key("shortcut-readout")
+            .center_y()
+            .h(16.)
+            .px(4.)
+            .radius(4.)
+            .fill(tint(0.07))
+            .child(
+                text(
+                    typed
+                        .iter()
+                        .map(|c| c.join(" "))
+                        .collect::<Vec<_>>()
+                        .join(" › "),
+                )
+                .font(medium(10.5))
+                .color(rgb(ink()))
+                .shrink()
+                .min_w(0.)
+                .truncate_middle(),
+            )
+    };
+    row()
         .key(FIELD)
         .label(format!("Shortcut for {}: {said}", recorder.title))
-        .help(said.clone())
-        .w(FIELD_WIDTH)
+        .help(said)
+        .w(if narrow { 144. } else { 208. })
         .shrink()
-        .min_w(FIELD_LEAST)
-        .h(CONTROL + 2.)
-        .px(8.)
+        .min_w(144.)
+        .h(28.)
         .center_y()
         .radius(8.)
         .continuous_corners()
         .fill(tint(0.05))
-        .border(1.5, rgb(accent()))
+        .border(1.5, rgb(palette().focus_border))
         .focusable(true)
         .autofocus()
         .no_focus_ring()
-        .child(if typed.is_empty() {
-            text("Type shortcut…").font(ui(12.)).color(rgb(muted()))
-        } else {
-            // Four chords can exceed even the full-size field. Keep the readout inside
-            // it; the tooltip and accessible name retain the complete sequence.
-            text(said)
-                .key("shortcut-readout")
-                .font(ui(12.))
-                .color(rgb(ink()))
-                .truncate()
-                .min_w(0.)
+        .child(
+            row()
+                .ml(6.)
                 .grow(1.)
-        });
-    // The field takes the place the row's keys had, under the pointer that pressed them;
-    // what can be pressed next is beside it, never under that pointer.
-    let mut control = row()
-        .gap(4.)
+                .shrink()
+                .min_w(0.)
+                .center_y()
+                .child(readout.shrink().min_w(0.)),
+        )
+        .child(icon_button(
+            "shortcut-cancel",
+            &CLOSE,
+            "Cancel recording".to_owned(),
+            false,
+            Workspace::cancel_recording,
+        ))
+}
+
+/// Save shares the second line with the verdict and never takes focus from the field.
+pub fn status_line(recorder: &Recorder, verdict: &Verdict) -> El {
+    let (status, warn) = recorder.status(verdict);
+    row()
+        .w_full()
+        .gap(8.)
         .center_y()
-        .shrink()
-        .min_w(0.)
-        .modal_tx(true, |s: &mut Workspace, tx: &mut Tx| {
-            s.cancel_recording(tx)
-        })
-        .on_key(key);
-    if let Some(old) = recorder.old_keys() {
-        control = control.child(icon_button(
-            "shortcut-remove",
-            &TRASH,
-            format!("Remove {old} from {}", recorder.title),
-            true,
-            |s, tx| s.remove_recording(tx),
-        ));
-    }
-    control = control.child(icon_button(
-        "shortcut-cancel",
-        &CLOSE,
-        "Cancel recording".to_owned(),
-        false,
-        |s, tx| s.cancel_recording(tx),
-    ));
-    if !typed.is_empty() {
-        control = control.child(
-            pill("shortcut-save", "Save", Pill::Primary, CONTROL, |s, tx| {
-                s.save_recording(tx)
-            })
+        // A four-chord binding can be wider than the recorder. Place Remove
+        // under the action name, outside the area that opened the recorder.
+        .children(recorder.old_keys().map(|old| {
+            icon_button(
+                "shortcut-remove",
+                &TRASH,
+                format!("Remove {old} from {}", recorder.title),
+                true,
+                Workspace::remove_recording,
+            )
+        }))
+        .child(
+            text(status)
+                .key("shortcut-recording-status")
+                .font(ui(11.5))
+                .color(rgb(if warn {
+                    warning_on_tint()
+                } else {
+                    muted_on_card_inset()
+                }))
+                .grow(1.)
+                .min_w(0.)
+                .shrink()
+                .wrap(),
+        )
+        .children((!recorder.chords.is_empty()).then(|| {
+            pill(
+                "shortcut-save",
+                "Save",
+                Pill::Primary,
+                22.,
+                Workspace::save_recording,
+            )
             .focusable(false)
             .preserve_focus_on_press(true)
-            .ml(2.),
-        );
-    }
-    control.child(field.ml(4.))
+        }))
 }
 
 /// The Configuration menu's button, beside the filter.
@@ -869,8 +1038,8 @@ pub fn menu_button() -> El {
             .press(tint(0.12))
             .cursor(Cursor::Pointer)
             .focusable(true)
-            .focus_ring(2., 2., rgb(accent()))
-            .child(glyph(&MORE, 16., rgb(muted()))),
+            .focus_ring(2., 2., rgb(palette().focus_border))
+            .child(glyph(&MORE, 16., rgb(muted_on_card_inset()))),
         |s: &mut Workspace, _: &mut Tx| s.open_shortcut_menu(),
     )
 }

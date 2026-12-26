@@ -3,19 +3,23 @@
 //!
 //! Each dialog runs on its own STA thread so the winit event loop never blocks while the modal
 //! dialog is up. Using `IFileDialog` directly lets Rune map `FileDialogOptions::add_to_recent`
-//! to `FOS_DONTADDTORECENT`.
+//! to `FOS_DONTADDTORECENT`, `confirm_label` to `SetOkButtonLabel`, and `name_field_label` to
+//! `SetFileNameLabel`.
 
 #![allow(unsafe_code)]
 
+use std::cell::Cell;
 use std::ffi::{OsString, c_void};
+use std::fmt::Write as _;
 use std::future::Future;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
-use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -26,14 +30,18 @@ use windows::Win32::UI::Shell::{
     FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog,
     IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
-use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumThreadWindows, IsWindowVisible, PostMessageW, WM_CLOSE,
+};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
 use super::filter::{FilterPattern, parse_filter_pattern};
 use super::{
     DialogAnswer, DialogOutcome, FileDialogError, FileDialogKind, FileDialogOptions,
+    SaveFileChoice,
 };
 #[cfg(feature = "native-file-dialog")]
-use super::{FileDialogFilesResult, FileDialogResult};
+use super::{FileDialogFilesResult, FileDialogResult, SaveFileDialogResult};
 
 #[cfg(test)]
 #[path = "windows_tests.rs"]
@@ -51,7 +59,7 @@ pub(super) fn dialog_options(
     if kind == FileDialogKind::Folder {
         flags |= FOS_PICKFOLDERS;
     }
-    if kind == FileDialogKind::Open && multiple {
+    if matches!(kind, FileDialogKind::Open | FileDialogKind::Folder) && multiple {
         flags |= FOS_ALLOWMULTISELECT;
     }
     if options.add_to_recent {
@@ -62,35 +70,64 @@ pub(super) fn dialog_options(
     flags
 }
 
-/// Formats `options.filters` into `(label, spec)` pairs suitable for `COMDLG_FILTERSPEC`.
-/// Empty extension lists and MIME-only patterns (such as `"image/*"`) are skipped so Win32 never
-/// receives bogus `*.image/*` globs; bare extensions become `*.ext`; wildcard entries become
-/// `*.*`; empty labels fall back to the formatted spec.
-pub(super) fn format_filters(options: &FileDialogOptions) -> Vec<(String, String)> {
+/// Formats `options.filters` into `(original_index, label, spec)` tuples suitable for
+/// `COMDLG_FILTERSPEC`, preserving each emitted filter's zero-based index into
+/// `options.filters`. Empty extension lists and MIME-only patterns (such as `"image/*"`) are
+/// skipped so Win32 never receives bogus `*.image/*` globs; bare extensions become `*.ext`;
+/// wildcard entries become `*.*`; empty labels fall back to the formatted spec.
+pub(super) fn format_filters_indexed(
+    options: &FileDialogOptions,
+) -> Vec<(usize, String, String)> {
     options
         .filters
         .iter()
-        .filter_map(|(name, extensions)| {
-            let patterns: Vec<String> = extensions
-                .iter()
-                .filter_map(|ext| match parse_filter_pattern(ext)? {
-                    FilterPattern::Wildcard => Some("*.*".into()),
-                    FilterPattern::Extension(e) => Some(format!("*.{e}")),
-                    FilterPattern::Mime(_) => None,
-                })
-                .collect();
-            if patterns.is_empty() {
+        .enumerate()
+        .filter_map(|(original_index, (name, extensions))| {
+            let mut spec = String::new();
+            for ext in extensions {
+                match parse_filter_pattern(ext) {
+                    Some(FilterPattern::Wildcard) => {
+                        if !spec.is_empty() {
+                            spec.push(';');
+                        }
+                        spec.push_str("*.*");
+                    }
+                    Some(FilterPattern::Extension(e)) => {
+                        if !spec.is_empty() {
+                            spec.push(';');
+                        }
+                        write!(spec, "*.{e}").ok();
+                    }
+                    Some(FilterPattern::Mime(_)) | None => {}
+                }
+            }
+            if spec.is_empty() {
                 return None;
             }
-            let spec = patterns.join(";");
             let label = if name.is_empty() || name.contains('\0') {
                 spec.clone()
             } else {
                 name.clone()
             };
-            Some((label, spec))
+            Some((original_index, label, spec))
         })
         .collect()
+}
+
+/// Formats `options.filters` into `(label, spec)` pairs suitable for `COMDLG_FILTERSPEC`.
+#[cfg(test)]
+pub(super) fn format_filters(options: &FileDialogOptions) -> Vec<(String, String)> {
+    format_filters_indexed(options)
+        .into_iter()
+        .map(|(_, label, spec)| (label, spec))
+        .collect()
+}
+
+/// Maps a 1-based Win32 `IFileDialog::GetFileTypeIndex` value back to the zero-based index in
+/// [`FileDialogOptions::filters`], returning `None` for `0` (unset) or out-of-range values.
+pub(super) fn resolve_filter_index(com_index: u32, original_indices: &[usize]) -> Option<usize> {
+    let zero_based = usize::try_from(com_index.checked_sub(1)?).ok()?;
+    original_indices.get(zero_based).copied()
 }
 
 /// Returns the first concrete (non-wildcard, non-MIME) extension from `options.filters` for
@@ -120,19 +157,120 @@ pub(super) fn format_directory(path: &Path) -> Option<String> {
     Some(raw.replace('/', "\\"))
 }
 
+/// Encodes an optional dialog label as a NUL-terminated UTF-16 buffer for Win32
+/// `IFileDialog::SetOkButtonLabel` and `IFileDialog::SetFileNameLabel`. Returns `None` when
+/// unset, empty/whitespace-only, or containing an interior NUL so Windows keeps its localized
+/// default label.
+pub(super) fn encode_wide_label(label: Option<&str>) -> Option<Vec<u16>> {
+    let text = label.filter(|s| !s.trim().is_empty() && !s.contains('\0'))?;
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    Some(wide)
+}
+
 struct Slot {
     result: Option<DialogOutcome>,
     waker: Option<Waker>,
+    cancelled: bool,
+    worker_alive: bool,
+    /// Win32 thread ID of the STA worker currently running `IFileDialog::Show`, or `0` when idle.
+    thread_id: u32,
 }
 
-/// Future resolved when the background STA dialog thread completes.
+impl Slot {
+    fn new() -> Self {
+        Self {
+            result: None,
+            waker: None,
+            cancelled: false,
+            worker_alive: false,
+            thread_id: 0,
+        }
+    }
+}
+
+thread_local! {
+    /// Set by `close_thread_window_proc` during a synchronous `EnumThreadWindows` walk so we can
+    /// detect whether a visible dialog window received `WM_CLOSE` without any `lParam` pointer cast.
+    static POSTED_CLOSE: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "system" fn close_thread_window_proc(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+    // SAFETY: `hwnd` is a top-level window enumerated on the dedicated STA dialog worker thread.
+    // Filtering with `IsWindowVisible` skips COM's hidden `OleMainThreadWndClass` message window
+    // and targets only the visible `IFileDialog` window(s).
+    if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        POSTED_CLOSE.with(|posted| posted.set(true));
+    }
+    BOOL(1)
+}
+
+/// Posts `WM_CLOSE` to every visible top-level window on Win32 thread `tid`. Returns `true` when
+/// at least one visible dialog window was posted to.
+fn close_visible_thread_dialogs(tid: u32) -> bool {
+    if tid == 0 {
+        return false;
+    }
+    POSTED_CLOSE.with(|posted| posted.set(false));
+    // SAFETY: `close_thread_window_proc` does not dereference `lparam` and returns `BOOL(1)` to
+    // visit all top-level windows on thread `tid`.
+    let _ = unsafe { EnumThreadWindows(tid, Some(close_thread_window_proc), LPARAM(0)) };
+    POSTED_CLOSE.with(Cell::get)
+}
+
+/// Closes any open `IFileDialog` belonging to `slot`. Attempts synchronously first; if the STA
+/// worker is still inside `IFileDialog::Show` window creation (no visible HWND yet), retries
+/// briefly off the UI thread until the dialog closes or completes.
+fn cancel_dialog_slot(slot: &Arc<Mutex<Slot>>) {
+    let (still_pending, worker_alive, tid) = {
+        let mut guard = crate::sync::lock_unpoisoned(slot);
+        guard.cancelled = true;
+        (guard.result.is_none(), guard.worker_alive, guard.thread_id)
+    };
+    if !still_pending {
+        return;
+    }
+    if tid != 0 && close_visible_thread_dialogs(tid) {
+        return;
+    }
+    if !worker_alive {
+        return;
+    }
+    // Worker is either still starting up or creating the COM dialog window; retry off the UI
+    // thread without blocking the event loop.
+    let slot = Arc::clone(slot);
+    let _ = std::thread::Builder::new()
+        .name("rune-file-dialog-cancel".into())
+        .spawn(move || {
+            for _ in 0..200 {
+                let (pending, alive, tid) = {
+                    let guard = crate::sync::lock_unpoisoned(&slot);
+                    (guard.result.is_none(), guard.worker_alive, guard.thread_id)
+                };
+                if !pending || !alive {
+                    return;
+                }
+                if tid != 0 && close_visible_thread_dialogs(tid) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+}
+
+/// Future resolved when the background STA dialog thread completes. Dropping the future while
+/// pending marks the slot cancelled and posts `WM_CLOSE` to the dialog's visible top-level window
+/// on its dedicated STA worker thread so an explicit overlay/window hide never leaves an orphaned
+/// picker on screen.
 pub(super) struct DialogFuture {
     slot: Arc<Mutex<Slot>>,
+    done: bool,
 }
 
 impl DialogFuture {
     fn from_slot(slot: Arc<Mutex<Slot>>) -> Self {
-        Self { slot }
+        Self { slot, done: false }
     }
 }
 
@@ -140,8 +278,10 @@ impl Future for DialogFuture {
     type Output = DialogOutcome;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut guard = crate::sync::lock_unpoisoned(&self.slot);
+        let this = self.get_mut();
+        let mut guard = crate::sync::lock_unpoisoned(&this.slot);
         if let Some(result) = guard.result.take() {
+            this.done = true;
             return Poll::Ready(result);
         }
         guard.waker = Some(cx.waker().clone());
@@ -149,14 +289,33 @@ impl Future for DialogFuture {
     }
 }
 
+impl Drop for DialogFuture {
+    fn drop(&mut self) {
+        if !self.done {
+            cancel_dialog_slot(&self.slot);
+        }
+    }
+}
+
 fn complete_slot(slot: &Mutex<Slot>, outcome: DialogOutcome) {
     let waker = {
         let mut guard = crate::sync::lock_unpoisoned(slot);
+        guard.worker_alive = false;
+        guard.thread_id = 0;
         guard.result = Some(outcome);
         guard.waker.take()
     };
     if let Some(waker) = waker {
         waker.wake();
+    }
+}
+
+#[cfg_attr(not(feature = "native-file-dialog"), allow(dead_code))]
+fn cancelled_answer(kind: FileDialogKind, multiple: bool) -> DialogAnswer {
+    match kind {
+        FileDialogKind::Save => DialogAnswer::Saved(None),
+        FileDialogKind::Open | FileDialogKind::Folder if multiple => DialogAnswer::Many(None),
+        FileDialogKind::Open | FileDialogKind::Folder => DialogAnswer::Single(None),
     }
 }
 
@@ -175,19 +334,34 @@ pub(super) async fn show_files(options: FileDialogOptions) -> FileDialogFilesRes
 }
 
 #[cfg(feature = "native-file-dialog")]
+pub(super) async fn show_folders(options: FileDialogOptions) -> FileDialogFilesResult {
+    show_outcome(FileDialogKind::Folder, true, options, None)
+        .await
+        .map(DialogAnswer::into_many)
+}
+
+#[cfg(feature = "native-file-dialog")]
+pub(super) async fn show_save(options: FileDialogOptions) -> SaveFileDialogResult {
+    show_outcome(FileDialogKind::Save, false, options, None)
+        .await
+        .map(DialogAnswer::into_save_choice)
+}
+
+#[cfg(feature = "native-file-dialog")]
 pub(super) fn show_outcome(
     kind: FileDialogKind,
     multiple: bool,
     options: FileDialogOptions,
     owner: Option<*mut c_void>,
 ) -> DialogFuture {
-    let slot = Arc::new(Mutex::new(Slot { result: None, waker: None }));
+    let slot = Arc::new(Mutex::new(Slot::new()));
+    crate::sync::lock_unpoisoned(&slot).worker_alive = true;
     let worker_slot = Arc::clone(&slot);
     let owner_addr = owner.map_or(0usize, |p| p as usize);
     let spawned = std::thread::Builder::new()
         .name("rune-file-dialog".into())
         .spawn(move || {
-            let outcome = run_dialog(kind, multiple, &options, owner_addr);
+            let outcome = run_dialog(kind, multiple, &options, owner_addr, &worker_slot);
             complete_slot(&worker_slot, outcome);
         });
     if let Err(err) = spawned {
@@ -226,8 +400,33 @@ impl Drop for ComApartment {
 }
 
 #[cfg_attr(not(feature = "native-file-dialog"), allow(dead_code))]
+#[cold]
+#[inline(never)]
 fn com_error(err: windows::core::Error) -> FileDialogError {
     FileDialogError(err.to_string())
+}
+
+/// Clears `slot.thread_id` on scope exit so cancellation never targets a recycled Win32 thread ID.
+#[cfg_attr(not(feature = "native-file-dialog"), allow(dead_code))]
+struct ThreadIdGuard<'a>(&'a Mutex<Slot>);
+
+impl Drop for ThreadIdGuard<'_> {
+    fn drop(&mut self) {
+        crate::sync::lock_unpoisoned(self.0).thread_id = 0;
+    }
+}
+
+#[cfg_attr(not(feature = "native-file-dialog"), allow(dead_code))]
+fn register_dialog_thread(slot: &Mutex<Slot>) -> Option<ThreadIdGuard<'_>> {
+    // SAFETY: `GetCurrentThreadId` has no preconditions.
+    let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    let mut guard = crate::sync::lock_unpoisoned(slot);
+    if guard.cancelled {
+        return None;
+    }
+    guard.thread_id = tid;
+    drop(guard);
+    Some(ThreadIdGuard(slot))
 }
 
 #[cfg_attr(not(feature = "native-file-dialog"), allow(dead_code))]
@@ -236,7 +435,11 @@ fn run_dialog(
     multiple: bool,
     options: &FileDialogOptions,
     owner_addr: usize,
+    slot: &Mutex<Slot>,
 ) -> DialogOutcome {
+    if crate::sync::lock_unpoisoned(slot).cancelled {
+        return Ok(cancelled_answer(kind, multiple));
+    }
     // Declare apartment guard first so it drops last (after all COM objects).
     let _com = ComApartment::init()?;
     let owner = HWND(owner_addr as *mut c_void);
@@ -249,20 +452,19 @@ fn run_dialog(
             };
             let dialog: IFileDialog = open_dialog.cast().map_err(com_error)?;
             // SAFETY: `dialog` is a live COM object created on this STA thread.
-            unsafe { configure_dialog(&dialog, kind, multiple, options)? };
+            let _indices = unsafe { configure_dialog(&dialog, kind, multiple, options)? };
+            let Some(_tid_guard) = register_dialog_thread(slot) else {
+                return Ok(cancelled_answer(kind, multiple));
+            };
             // SAFETY: `owner` is either null or the parent window's HWND.
             match unsafe { dialog.Show(Some(owner)) } {
                 Ok(()) => {}
                 Err(err) if err.code() == ERROR_CANCELLED.to_hresult() => {
-                    return Ok(if kind == FileDialogKind::Open && multiple {
-                        DialogAnswer::Many(None)
-                    } else {
-                        DialogAnswer::Single(None)
-                    });
+                    return Ok(cancelled_answer(kind, multiple));
                 }
                 Err(err) => return Err(com_error(err)),
             }
-            if kind == FileDialogKind::Open && multiple {
+            if multiple {
                 // SAFETY: `open_dialog` completed with `S_OK`.
                 let items = unsafe { open_dialog.GetResults().map_err(com_error)? };
                 // SAFETY: `items` is a live `IShellItemArray` on this STA thread.
@@ -290,12 +492,15 @@ fn run_dialog(
             };
             let dialog: IFileDialog = save_dialog.cast().map_err(com_error)?;
             // SAFETY: `dialog` is a live COM object created on this STA thread.
-            unsafe { configure_dialog(&dialog, kind, false, options)? };
+            let original_indices = unsafe { configure_dialog(&dialog, kind, false, options)? };
+            let Some(_tid_guard) = register_dialog_thread(slot) else {
+                return Ok(cancelled_answer(kind, false));
+            };
             // SAFETY: `owner` is either null or the parent window's HWND.
             match unsafe { dialog.Show(Some(owner)) } {
                 Ok(()) => {}
                 Err(err) if err.code() == ERROR_CANCELLED.to_hresult() => {
-                    return Ok(DialogAnswer::Single(None));
+                    return Ok(DialogAnswer::Saved(None));
                 }
                 Err(err) => return Err(com_error(err)),
             }
@@ -303,7 +508,14 @@ fn run_dialog(
             let item = unsafe { dialog.GetResult().map_err(com_error)? };
             // SAFETY: `item` is a live `IShellItem` on this STA thread.
             let path = unsafe { shell_item_path(&item)? };
-            Ok(DialogAnswer::Single(Some(path)))
+            let filter_index = if original_indices.is_empty() {
+                None
+            } else {
+                // SAFETY: `dialog` completed with `S_OK` after `SetFileTypes` succeeded.
+                unsafe { dialog.GetFileTypeIndex().ok() }
+                    .and_then(|idx| resolve_filter_index(idx, &original_indices))
+            };
+            Ok(DialogAnswer::Saved(Some(SaveFileChoice { path, filter_index })))
         }
     }
 }
@@ -314,7 +526,8 @@ unsafe fn configure_dialog(
     kind: FileDialogKind,
     multiple: bool,
     options: &FileDialogOptions,
-) -> Result<(), FileDialogError> {
+) -> Result<Vec<usize>, FileDialogError> {
+    let mut original_indices = Vec::new();
     // SAFETY: caller guarantees STA COM and a live `IFileDialog`.
     unsafe {
         let base = dialog.GetOptions().map_err(com_error)?;
@@ -323,6 +536,12 @@ unsafe fn configure_dialog(
 
         if !options.title.is_empty() && !options.title.contains('\0') {
             dialog.SetTitle(&HSTRING::from(&options.title)).map_err(com_error)?;
+        }
+        if let Some(ok_label) = encode_wide_label(options.confirm_label.as_deref()) {
+            dialog.SetOkButtonLabel(PCWSTR(ok_label.as_ptr())).map_err(com_error)?;
+        }
+        if let Some(name_label) = encode_wide_label(options.name_field_label.as_deref()) {
+            dialog.SetFileNameLabel(PCWSTR(name_label.as_ptr())).map_err(com_error)?;
         }
 
         if let Some(dir) = options.directory.as_deref().and_then(format_directory)
@@ -340,11 +559,15 @@ unsafe fn configure_dialog(
                 dialog.SetFileName(&HSTRING::from(name)).map_err(com_error)?;
             }
 
-            let formatted = format_filters(options);
+            let formatted = format_filters_indexed(options);
             if !formatted.is_empty() {
+                original_indices.reserve(formatted.len());
                 let wide: Vec<(HSTRING, HSTRING)> = formatted
                     .iter()
-                    .map(|(label, spec)| (HSTRING::from(label), HSTRING::from(spec)))
+                    .map(|(idx, label, spec)| {
+                        original_indices.push(*idx);
+                        (HSTRING::from(label), HSTRING::from(spec))
+                    })
                     .collect();
                 let specs: Vec<COMDLG_FILTERSPEC> = wide
                     .iter()
@@ -364,7 +587,7 @@ unsafe fn configure_dialog(
             }
         }
     }
-    Ok(())
+    Ok(original_indices)
 }
 
 #[cfg_attr(not(feature = "native-file-dialog"), allow(dead_code))]

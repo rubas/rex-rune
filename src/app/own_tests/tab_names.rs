@@ -1,0 +1,169 @@
+//! A tab with an agent goes by its agent, whichever of its panes has the focus.
+use super::*;
+
+/// "other"'s first tab, two panes side by side, with `front` in front.
+const LEFT: &str = "other-0-0";
+const RIGHT: &str = "other-0-1";
+
+fn focus(ws: &mut Workspace, front: &str) {
+    let view = ws.hosts[1].model.views.get_mut("other").unwrap();
+    view.windows[0].focused_block_id = Some(front.into());
+}
+
+fn tab(ws: &Workspace) -> Terminal {
+    find(&ws.terminals(1, Instant::now()), "other", 0).clone()
+}
+
+/// What tells the person which tab this is.
+fn identity(ws: &Workspace) -> [Option<String>; 5] {
+    let t = tab(ws);
+    let window = &ws.hosts[1].model.views["other"].windows[0];
+    [
+        Some(t.name),
+        t.facts.repo,
+        t.program.name,
+        t.folder,
+        Some(crate::app::activity::tab_name(
+            &ws.hosts[1].model,
+            window,
+            false,
+        )),
+    ]
+}
+
+fn agent(ws: &mut Workspace, block: &str, pid: u64, name: &str, repo: &str) {
+    let folder = format!("/home/me/{repo}");
+    report(ws, 1, block, process_as(pid, "codex", &folder));
+    report(ws, 1, block, title(name));
+    report(ws, 1, block, fact("model", "astra", pid));
+    report(ws, 1, block, fact("repo", repo, pid));
+}
+
+fn shell(ws: &mut Workspace, block: &str) {
+    report(ws, 1, block, process_as(9, "zsh", "/home/me/notes"));
+    report(ws, 1, block, title("me@laptop:~/notes"));
+}
+
+fn is(name: &str, repo: &str) -> [Option<String>; 5] {
+    let folder = format!("~/{repo}");
+    [name, repo, "codex", &folder, name].map(|s| Some(s.to_owned()))
+}
+
+#[test]
+fn a_tab_keeps_its_agents_name_project_and_icon_wherever_the_focus_is() {
+    // The agent on either side of a shell, with the reports in either order.
+    for (its, other) in [(LEFT, RIGHT), (RIGHT, LEFT)] {
+        for shell_first in [true, false] {
+            let (mut ws, _rx) = fixture();
+            if shell_first {
+                shell(&mut ws, other);
+            }
+            agent(&mut ws, its, 7, "Fix the parser", "app");
+            if !shell_first {
+                shell(&mut ws, other);
+            }
+            for front in [its, other, its] {
+                focus(&mut ws, front);
+                assert_eq!(identity(&ws), is("Fix the parser", "app"), "{front}");
+                // The tab strip colours its first icon as the pane in front.
+                let model = &ws.hosts[1].model;
+                let window = &model.views["other"].windows[0];
+                let first = crate::app::activity::tab_programs(model, window).swap_remove(0);
+                let program = if front == its { "codex" } else { "zsh" };
+                assert_eq!(first.name.as_deref(), Some(program), "{front}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tab_goes_by_its_focused_pane_before_and_after_its_agent() {
+    let (mut ws, _rx) = fixture();
+    shell(&mut ws, RIGHT);
+    report(&mut ws, 1, LEFT, process_as(7, "vim", "/home/me/app"));
+    report(&mut ws, 1, LEFT, title("notes - VIM"));
+    focus(&mut ws, RIGHT);
+    assert_eq!(tab(&ws).folder.as_deref(), Some("~/notes"));
+    focus(&mut ws, LEFT);
+    assert_eq!(tab(&ws).name, "notes - VIM");
+
+    agent(&mut ws, LEFT, 7, "Fix the parser", "app");
+    focus(&mut ws, RIGHT);
+    assert_eq!(identity(&ws), is("Fix the parser", "app"));
+    // The agent ended: its facts stay behind, but its process left the foreground.
+    report(&mut ws, 1, LEFT, process_as(8, "zsh", "/home/me/app"));
+    let t = tab(&ws);
+    assert_eq!(t.facts.repo, None);
+    assert_eq!(t.folder.as_deref(), Some("~/notes"));
+    assert_eq!(t.program.name.as_deref(), Some("zsh"));
+}
+
+#[test]
+fn between_two_agents_the_focused_one_names_the_tab() {
+    let (mut ws, _rx) = fixture();
+    agent(&mut ws, LEFT, 7, "Fix the parser", "app");
+    agent(&mut ws, RIGHT, 7, "Write the guide", "docs");
+    focus(&mut ws, LEFT);
+    assert_eq!(identity(&ws), is("Fix the parser", "app"));
+    focus(&mut ws, RIGHT);
+    assert_eq!(identity(&ws), is("Write the guide", "docs"));
+}
+
+/// Answer Stack shows one pane of a tab, so its header names the agent in that pane. A name that someone gave the tab stays.
+#[test]
+fn answer_stack_names_the_agent_whose_pane_it_shows() {
+    let (mut ws, _rx) = fixture();
+    agent(&mut ws, LEFT, 7, "Fix the parser", "app");
+    agent(&mut ws, RIGHT, 7, "Write the guide", "docs");
+    focus(&mut ws, LEFT);
+    let asks = || status(ProgramState::Blocked, Some(BlockedKind::Question));
+    report(&mut ws, 1, RIGHT, asks());
+    report(&mut ws, 0, "third-0-0", asks());
+    assert_eq!(tab(&ws).name, "Fix the parser");
+    let mut rt = runtime_at(ws, (1440., 1040.));
+    rt.update(|s, tx| s.open_answer_stack(tx));
+    let other = "third-label";
+    let names = |rt: &mut Runtime<Workspace>| {
+        let mut names = [0, 1].map(|_| {
+            rt.update(|s, tx| s.answer_stack_step(1, tx));
+            rt.frame(1. / 60.);
+            let mut shown = rt.elements().into_iter();
+            let name = shown.find(|e| e.key.as_deref() == Some("answer-stack-name"));
+            name.unwrap().text.unwrap()
+        });
+        names.sort_by_key(|name| name != other);
+        names
+    };
+    assert_eq!(names(&mut rt), [other, "Write the guide"]);
+    rt.update(|s, _| {
+        let view = s.hosts[1].model.views.get_mut("other").unwrap();
+        view.windows[0].label = Some("Docs day".into());
+    });
+    assert_eq!(names(&mut rt), [other, "Docs day"]);
+}
+
+#[test]
+fn a_helper_beside_its_agent_never_names_the_tab() {
+    for (its, helper) in [(LEFT, RIGHT), (RIGHT, LEFT)] {
+        let (mut ws, _rx) = fixture();
+        agent(&mut ws, helper, 7, "Review the parser", "app");
+        report(&mut ws, 1, helper, fact("opener", its, 7));
+        agent(&mut ws, its, 7, "Fix the parser", "app");
+        for front in [its, helper] {
+            focus(&mut ws, front);
+            assert_eq!(identity(&ws), is("Fix the parser", "app"), "{front}");
+        }
+    }
+}
+
+#[test]
+fn a_child_tab_stays_with_its_parent_while_a_shell_beside_it_has_the_focus() {
+    let (mut ws, _rx) = fixture();
+    agent(&mut ws, LEFT, 7, "Fix the parser", "app");
+    report(&mut ws, 1, LEFT, fact("opener", "s-0-0", 7));
+    shell(&mut ws, RIGHT);
+    for front in [LEFT, RIGHT] {
+        focus(&mut ws, front);
+        assert_eq!(tab(&ws).facts.opener.as_deref(), Some("s-0-0"), "{front}");
+    }
+}

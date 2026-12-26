@@ -8,6 +8,7 @@ What is in this folder, one line per document or subfolder.
 - [building.md](building.md): requirements, Linux/macOS/Windows builds, development commands, scripts and vendored patches.
 - [configuration.md](configuration.md): command-line options, preference files, Settings pages, themes, fonts and notifications.
 - [shortcuts.md](shortcuts.md): default keys, macOS keys, shortcut-file layers, Rex action compatibility and remote control.
+- [session-links.md](session-links.md): `rex://session` links to a session or tab, Copy session link and Copy tab link, and how a link reaches an open window.
 - [hosts.md](hosts.md): tailnet discovery, manual endpoints, SSH forwarding and the opt-in personal-server setup.
 - [terminal.md](terminal.md): terminal rendering, search, selection, links, OSC 52 clipboard behaviour and uploads.
 - [downloads.md](downloads.md): API 13 file downloads, destinations, limits, cleanup and known limits.
@@ -30,6 +31,8 @@ What is in this folder, one line per document or subfolder.
 
 - [server-preview14.md](server-preview14.md): compatibility with Rex server preview.14, verified on 2026-11-09 (PST) for 0.4.1, which advertises API revisions 10–12.
 - [server-api13.md](server-api13.md): compatibility with Rex API 13, verified on 2026-11-10 (PST), from which the client advertises API revisions 10–13.
+- [server-api64.md](server-api64.md): API 42-64, plugins, the kinds of UI a block presents, and what offering 64 changes for ordinary sessions on `1.1.0-preview.1` and `preview.2`.
+- [server-api41.md](server-api41.md): API 38-41, Program Resume paths, device policy, audio and the pane move check on `1.0.2-preview.3`.
 - [server-api37.md](server-api37.md): API revisions 0-37, Undo Close durations, terminal input, block event details, layer IDs, and partial format on `1.0.2-preview.1`.
 - [server-api28.md](server-api28.md): API revisions 0-31 and the tunnel, pairing, and Program Resume changes on `0.1.0-snapshot.2870`.
 - [server-api27.md](server-api27.md): API revisions 0-27, creation keys, and Program Resume additions on `0.1.0-snapshot.2714`.
@@ -49,6 +52,7 @@ What is in this folder, one line per document or subfolder.
 
 ## Parity analysis
 
+- [parity-rules.md](parity-rules.md): the ledger behind the parity principle in `PRODUCT.md`: the rules lifted or softened on 2026-12-14, the 13 that stay firm, what official clients ship, what Rex Rune does today, and the four changes that wait for a security review.
 - [parity-2026-11/](parity-2026-11/): the November 2026 comparison of Rex Linux 0.6.0 with Rex Beta 0.1.0 for macOS, starting from its gap report, with the implementation records that followed it.
 
 ## Process

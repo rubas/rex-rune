@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
 use ghostty_vt::{Terminal, snapshot};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Bytes, Message};
 
 pub const PROTOCOL: &str = "rex.data.terminal.v1";
 
@@ -74,10 +74,10 @@ impl std::fmt::Display for DataClosed {
 }
 impl std::error::Error for DataClosed {}
 
-pub async fn next_binary(socket: &mut Socket) -> Result<Vec<u8>> {
+pub async fn next_binary(socket: &mut Socket) -> Result<Bytes> {
     loop {
         match socket.next().await {
-            Some(Ok(Message::Binary(bytes))) => return Ok(bytes.to_vec()),
+            Some(Ok(Message::Binary(bytes))) => return Ok(bytes),
             Some(Ok(Message::Close(frame))) => {
                 return Err(DataClosed {
                     code: frame.as_ref().map(|f| f.code.into()),

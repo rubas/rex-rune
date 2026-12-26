@@ -4,6 +4,8 @@
 use crate::terminal::CursorShape;
 use serde::{Deserialize, Serialize};
 
+mod max_columns;
+
 /// The cursor a terminal shows until its program asks for a shape of its own. A value this
 /// version doesn't know reads as Block.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -31,6 +33,45 @@ impl CursorStyle {
             CursorStyle::Block => CursorShape::Block,
             CursorStyle::Bar => CursorShape::Bar,
             CursorStyle::Underline => CursorShape::Underline,
+        }
+    }
+}
+
+/// How fast the cursor of the pane with the keyboard blinks. Off, the default, draws it
+/// steadily. A value this version doesn't know reads as Off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorBlink {
+    Slow,
+    Normal,
+    Fast,
+    /// [`TerminalConfig::cursor_blink_ms`] is the cycle.
+    Custom,
+    #[default]
+    #[serde(other)]
+    Off,
+}
+impl CursorBlink {
+    /// In the order the control lists them.
+    pub const ALL: [CursorBlink; 5] = [
+        CursorBlink::Off,
+        CursorBlink::Slow,
+        CursorBlink::Normal,
+        CursorBlink::Fast,
+        CursorBlink::Custom,
+    ];
+    /// The shortest and longest cycle Custom accepts, in milliseconds.
+    pub const CUSTOM_MS: (u32, u32) = (400, 10_000);
+    /// Normal's cycle and Custom's until it is changed: 600 ms on and 600 ms off, the blink
+    /// time GTK, VTE and Ghostty default to.
+    pub const NORMAL_MS: u32 = 1200;
+    pub fn name(self) -> &'static str {
+        match self {
+            CursorBlink::Off => "Off",
+            CursorBlink::Slow => "Slow",
+            CursorBlink::Normal => "Normal",
+            CursorBlink::Fast => "Fast",
+            CursorBlink::Custom => "Custom",
         }
     }
 }
@@ -182,14 +223,59 @@ impl LocalEcho {
     }
 }
 
-/// The Terminal page's cursor, keyboard and selection settings.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How an explicit click on a terminal app link is handled on this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppLinks {
+    AlwaysOpen,
+    NeverOpen,
+    #[default]
+    #[serde(other)]
+    AskFirst,
+}
+
+impl AppLinks {
+    pub const ALL: [Self; 3] = [Self::AskFirst, Self::AlwaysOpen, Self::NeverOpen];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AskFirst => "Ask First",
+            Self::AlwaysOpen => "Always Open",
+            Self::NeverOpen => "Never Open",
+        }
+    }
+}
+
+/// Default terminal scroll speed multiplier.
+pub const DEFAULT_SCROLL_MULTIPLIER: f32 = 1.0;
+/// The slowest and fastest terminal scroll speed multipliers accepted from a file or the UI.
+pub const SCROLL_MULTIPLIER_RANGE: (f32, f32) = (0.25, 5.0);
+/// One step of the Scroll speed control.
+pub const SCROLL_MULTIPLIER_STEP: f32 = 0.25;
+
+/// Clamp a scroll speed multiplier into [`SCROLL_MULTIPLIER_RANGE`]. Non-finite values and
+/// zero or negative values fall back to [`DEFAULT_SCROLL_MULTIPLIER`].
+pub fn normalize_scroll_multiplier(multiplier: f32) -> f32 {
+    if multiplier.is_finite() && multiplier > 0.0 {
+        multiplier.clamp(SCROLL_MULTIPLIER_RANGE.0, SCROLL_MULTIPLIER_RANGE.1)
+    } else {
+        DEFAULT_SCROLL_MULTIPLIER
+    }
+}
+
+/// The Terminal page's cursor, keyboard, scrolling and selection settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalConfig {
     pub font: super::typography::Typography,
     pub cursor_style: CursorStyle,
     /// Draw `cursor_style` whatever shape a program asks for.
     pub cursor_force: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub cursor_blink: CursorBlink,
+    /// One whole blink, on and off, in milliseconds, under [`CursorBlink::Custom`].
+    #[serde(skip_serializing_if = "is_normal_blink")]
+    pub cursor_blink_ms: u32,
     /// Show the keys pressed so far of a multi-key shortcut in the toolbar.
     pub key_sequence_hints: bool,
     #[serde(skip_serializing_if = "is_default")]
@@ -197,6 +283,8 @@ pub struct TerminalConfig {
     /// Speculative Mosh-style local echo for slow connections (default Off).
     #[serde(default, skip_serializing_if = "is_default")]
     pub local_echo: LocalEcho,
+    #[serde(skip_serializing_if = "is_default")]
+    pub links_open_apps: AppLinks,
     /// Offer and remember paths used by the local path browser.
     #[serde(skip_serializing_if = "is_true")]
     pub show_recent_paths: bool,
@@ -212,12 +300,67 @@ pub struct TerminalConfig {
     /// the theme's background.
     #[serde(default, skip_serializing_if = "is_default")]
     pub keep_program_background: bool,
+    /// Maximum terminal columns in wide panes; None uses the full pane width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_columns: Option<u16>,
+    /// Scale applied to terminal mouse-wheel and touchpad scrolling; 1.0 is the default.
+    #[serde(
+        default = "default_scroll_multiplier",
+        skip_serializing_if = "is_default_scroll_multiplier",
+        deserialize_with = "deserialize_scroll_multiplier"
+    )]
+    pub scroll_multiplier: f32,
 }
 fn is_true(value: &bool) -> bool {
     *value
 }
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
+}
+fn is_normal_blink(value: &u32) -> bool {
+    *value == CursorBlink::NORMAL_MS
+}
+fn default_scroll_multiplier() -> f32 {
+    DEFAULT_SCROLL_MULTIPLIER
+}
+fn is_default_scroll_multiplier(value: &f32) -> bool {
+    *value == DEFAULT_SCROLL_MULTIPLIER
+}
+fn deserialize_scroll_multiplier<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_f64().map_or(DEFAULT_SCROLL_MULTIPLIER, |v| {
+        if !v.is_finite() || v <= 0.0 {
+            DEFAULT_SCROLL_MULTIPLIER
+        } else {
+            v.clamp(
+                f64::from(SCROLL_MULTIPLIER_RANGE.0),
+                f64::from(SCROLL_MULTIPLIER_RANGE.1),
+            ) as f32
+        }
+    }))
+}
+
+impl TerminalConfig {
+    /// One whole blink of the cursor, on and off, in milliseconds; none while it is steady.
+    pub fn blink_cycle_ms(&self) -> Option<u32> {
+        let (least, most) = CursorBlink::CUSTOM_MS;
+        match self.cursor_blink {
+            CursorBlink::Off => None,
+            CursorBlink::Slow => Some(1600),
+            CursorBlink::Normal => Some(CursorBlink::NORMAL_MS),
+            CursorBlink::Fast => Some(800),
+            CursorBlink::Custom => Some(self.cursor_blink_ms.clamp(least, most)),
+        }
+    }
+
+    /// The terminal wheel and touchpad scroll speed multiplier, sanitized.
+    pub fn scroll_multiplier(&self) -> f32 {
+        normalize_scroll_multiplier(self.scroll_multiplier)
+    }
+
+    pub(super) fn normalize(&mut self) {
+        self.scroll_multiplier = self.scroll_multiplier();
+    }
 }
 
 impl Default for TerminalConfig {
@@ -226,9 +369,12 @@ impl Default for TerminalConfig {
             font: Default::default(),
             cursor_style: CursorStyle::default(),
             cursor_force: false,
+            cursor_blink: CursorBlink::default(),
+            cursor_blink_ms: CursorBlink::NORMAL_MS,
             key_sequence_hints: true,
             option_key: OptionKey::default(),
             local_echo: LocalEcho::default(),
+            links_open_apps: AppLinks::default(),
             show_recent_paths: true,
             copy_on_selection: false,
             primary_selection: false,
@@ -236,6 +382,8 @@ impl Default for TerminalConfig {
             selection_background: SelectionColor::default(),
             selection_rounded: false,
             keep_program_background: false,
+            max_columns: None,
+            scroll_multiplier: DEFAULT_SCROLL_MULTIPLIER,
         }
     }
 }
@@ -324,9 +472,12 @@ mod tests {
                 let terminal = TerminalConfig {
                     cursor_style: style,
                     cursor_force: true,
+                    cursor_blink: CursorBlink::Custom,
+                    cursor_blink_ms: 1500,
                     key_sequence_hints: false,
                     option_key: OptionKey::Alt,
                     local_echo: LocalEcho::Adaptive,
+                    links_open_apps: AppLinks::NeverOpen,
                     show_recent_paths: false,
                     copy_on_selection: true,
                     primary_selection: true,
@@ -334,6 +485,8 @@ mod tests {
                     selection_background: color,
                     selection_rounded: false,
                     keep_program_background: true,
+                    max_columns: Some(84),
+                    scroll_multiplier: 1.75,
                     font: Default::default(),
                 };
                 Settings {
@@ -456,6 +609,20 @@ mod tests {
     }
 
     #[test]
+    fn app_links_ask_for_old_or_unrecognized_settings() {
+        for json in [r#"{}"#, r#"{"links_open_apps":"unknown"}"#] {
+            let config: TerminalConfig = serde_json::from_str(json).unwrap();
+            assert_eq!(config.links_open_apps, AppLinks::AskFirst);
+            assert!(
+                serde_json::to_value(config)
+                    .unwrap()
+                    .get("links_open_apps")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn local_echo_defaults_off_omits_default_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"terminal": {}}"#).unwrap();
         assert_eq!(old.terminal.local_echo, LocalEcho::Off);
@@ -482,5 +649,123 @@ mod tests {
             settings.save(&path).unwrap();
             assert_eq!(Settings::load(&path).unwrap().terminal.local_echo, choice);
         }
+    }
+
+    #[test]
+    fn cursor_blink_defaults_off_is_saved_only_when_chosen_and_bounds_its_cycle() {
+        let old: Settings =
+            serde_json::from_str(r#"{"terminal": {"cursor_style": "bar"}}"#).unwrap();
+        assert_eq!(old.terminal.cursor_blink, CursorBlink::Off);
+        assert_eq!(old.terminal.blink_cycle_ms(), None);
+        let saved = serde_json::to_value(&old).unwrap();
+        for key in ["cursor_blink", "cursor_blink_ms"] {
+            assert!(saved["terminal"].get(key).is_none(), "{key} is left out");
+        }
+        let newer: Settings =
+            serde_json::from_str(r#"{"terminal": {"cursor_blink": "strobe"}}"#).unwrap();
+        assert_eq!(newer.terminal.cursor_blink, CursorBlink::Off);
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("workspace.json");
+        for (choice, wire, cycle) in [
+            (CursorBlink::Slow, "slow", 1600),
+            (CursorBlink::Normal, "normal", 1200),
+            (CursorBlink::Fast, "fast", 800),
+            (CursorBlink::Custom, "custom", 1200),
+        ] {
+            let mut settings = Settings::default();
+            settings.terminal.cursor_blink = choice;
+            let saved = serde_json::to_value(&settings).unwrap();
+            assert_eq!(saved["terminal"]["cursor_blink"], wire);
+            assert!(saved["terminal"].get("cursor_blink_ms").is_none());
+            settings.save(&path).unwrap();
+            let read = Settings::load(&path).unwrap().terminal;
+            assert_eq!(read.cursor_blink, choice);
+            assert_eq!(read.blink_cycle_ms(), Some(cycle));
+        }
+        // Only Custom reads the saved cycle, held within its range.
+        for (ms, custom) in [(0, 400), (399, 400), (900, 900), (10_001, 10_000)] {
+            let mut terminal = TerminalConfig {
+                cursor_blink: CursorBlink::Custom,
+                cursor_blink_ms: ms,
+                ..TerminalConfig::default()
+            };
+            assert_eq!(terminal.blink_cycle_ms(), Some(custom));
+            terminal.cursor_blink = CursorBlink::Fast;
+            assert_eq!(terminal.blink_cycle_ms(), Some(800));
+            let saved = serde_json::to_value(&terminal).unwrap();
+            assert_eq!(saved["cursor_blink_ms"], ms);
+        }
+    }
+
+    #[test]
+    fn scroll_multiplier_defaults_to_one_is_omitted_and_sanitizes_files() {
+        let old: Settings = serde_json::from_str(r#"{"terminal": {}}"#).unwrap();
+        assert_eq!(old.terminal.scroll_multiplier, DEFAULT_SCROLL_MULTIPLIER);
+        assert_eq!(old.terminal.scroll_multiplier(), DEFAULT_SCROLL_MULTIPLIER);
+        let saved = serde_json::to_value(&old).unwrap();
+        assert!(
+            saved["terminal"].get("scroll_multiplier").is_none(),
+            "default 1.0 is omitted from serialized JSON"
+        );
+
+        for (value, expected) in [
+            (serde_json::json!(0), 1.0),
+            (serde_json::json!(-2), 1.0),
+            (serde_json::json!(0.05), 0.25),
+            (serde_json::json!(2.5), 2.5),
+            (serde_json::json!(99), 5.0),
+            (serde_json::json!(1e50), 5.0),
+            (serde_json::json!(1e-50), 0.25),
+            (serde_json::json!("fast"), 1.0),
+            (serde_json::json!(null), 1.0),
+            (serde_json::json!(true), 1.0),
+        ] {
+            let parsed: Settings = serde_json::from_value(serde_json::json!({
+                "terminal": { "scroll_multiplier": value }
+            }))
+            .unwrap();
+            assert_eq!(parsed.terminal.scroll_multiplier(), expected, "{value}");
+        }
+
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(normalize_scroll_multiplier(bad), DEFAULT_SCROLL_MULTIPLIER);
+        }
+        assert_eq!(normalize_scroll_multiplier(0.2), SCROLL_MULTIPLIER_RANGE.0);
+        assert_eq!(normalize_scroll_multiplier(7.0), SCROLL_MULTIPLIER_RANGE.1);
+        assert_eq!(normalize_scroll_multiplier(1.5), 1.5);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut settings = Settings::default();
+        settings.terminal.scroll_multiplier = 2.25;
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["terminal"]["scroll_multiplier"], 2.25);
+        settings.save(&path).unwrap();
+        let back = Settings::load(&path).unwrap();
+        assert_eq!(back.terminal.scroll_multiplier, 2.25);
+        assert_eq!(back.terminal.scroll_multiplier(), 2.25);
+
+        // A hand-edited invalid value is sanitized on load.
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        raw["terminal"]["scroll_multiplier"] = serde_json::json!(0);
+        std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.terminal.scroll_multiplier, DEFAULT_SCROLL_MULTIPLIER);
+
+        let mut invalid = TerminalConfig {
+            scroll_multiplier: f32::NAN,
+            ..TerminalConfig::default()
+        };
+        assert_eq!(invalid.scroll_multiplier(), DEFAULT_SCROLL_MULTIPLIER);
+        invalid.normalize();
+        assert_eq!(invalid.scroll_multiplier, DEFAULT_SCROLL_MULTIPLIER);
+        let mut clamped = TerminalConfig {
+            scroll_multiplier: 0.05,
+            ..TerminalConfig::default()
+        };
+        clamped.normalize();
+        assert_eq!(clamped.scroll_multiplier, SCROLL_MULTIPLIER_RANGE.0);
     }
 }

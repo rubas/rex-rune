@@ -38,14 +38,14 @@ sidebar that lists each terminal by name. That sidebar is not drawn here.
   the client never opened moved to another folder, took another title and started a
   program that reported work; the next print showed all four. A plain `cd` arrives as a
   process event too.
-- `Workspace::terminals` (`app/terminals.rs`) gives one `Terminal` per tab of every
+- `Workspace::terminals` (`app/by_state/terminals.rs`) gives one `Terminal` per tab of every
   session, in server order: its name (`tab_name`: a chosen label, else the front pane's
   title), the front pane's folder and program, a `State` and how long it has been in it.
   `State` folds the tab's records with the Activity list's order (Needs you, Error,
   Working, Done, Idle), and Done carries the existing unseen latch. The age is the tab clock
   the Activity list uses (`tab_clock`), and `None` where nothing reported a time, such as
-  a plain shell. Nothing reads it yet; it carries an `expect(dead_code)` until the
-  sidebar's rows do.
+  a plain shell. The sidebar's list by state reads it
+  ([record](terminals-by-state.md)).
 
 ## Cost
 

@@ -33,6 +33,9 @@ const EXIT_WAIT: Duration = Duration::from_secs(2);
 /// What the process still owes at its end.
 struct Pending {
     sounds: sounds::Shutdown,
+    coord: rex_rune::notify_coord::Coordinator,
+    /// Where later launches hand this window their links.
+    links: super::platform::session_link::Registration,
     target: Target,
     restart: Restart,
 }
@@ -45,9 +48,17 @@ fn take() -> Option<Pending> {
 }
 
 /// Sets up the end of the process, before the app runs.
-pub(super) fn arm(sounds: sounds::Shutdown, target: Target, restart: Restart) {
+pub(super) fn arm(
+    sounds: sounds::Shutdown,
+    coord: rex_rune::notify_coord::Coordinator,
+    links: super::platform::session_link::Registration,
+    target: Target,
+    restart: Restart,
+) {
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {
         sounds,
+        coord,
+        links,
         target,
         restart,
     });
@@ -85,6 +96,9 @@ impl Pending {
     fn finish(self, restart: bool, hosts: impl FnOnce()) {
         // Stopped first, so a player ends while the hosts do.
         self.sounds.stop();
+        self.coord.unregister();
+        // Before the hosts: a link handed over now would find this window gone.
+        self.links.unregister();
         hosts();
         self.sounds.finish();
         let binary = self.target.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -138,19 +152,51 @@ fn report(
 }
 
 /// This launch's arguments for the restarted client: every override (font, window size,
-/// config, endpoint, Rune's own after `--`) except `--new`, which this launch already did.
+/// config, endpoint, app id, Rune's own after `--`) except those that create a session
+/// (`--new`, `--dir`, `--title`, `--hold`, `--keep-session`, and `--exec` with its command),
+/// which this launch already did, and a `rex://session` link, which this launch already
+/// opened.
 pub fn restart_args(args: Vec<OsString>) -> Vec<OsString> {
+    // Each was already fulfilled on this launch; never create a second session.
+    const CREATING: [&str; 3] = ["--new", "--dir", "--title"];
+    // Their next argument is their value, never a link.
+    const VALUED: [&str; 10] = [
+        "--endpoint",
+        "--session",
+        "--block",
+        "--app-id",
+        "--font",
+        "--font-fallback",
+        "--font-size",
+        "--background-opacity",
+        "--config",
+        "--window-size",
+    ];
     let mut result = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        // --new was already fulfilled on this launch; never create a second session.
-        if arg == "--new" {
+        let text = arg.to_string_lossy();
+        if rex_rune::connection::is_exec_flag(&arg) {
+            // Everything after it is the command, Rune's `--` included; the parser decides
+            // where the command starts with the same test.
+            break;
+        } else if CREATING.contains(&&*text) {
             args.next();
+        } else if VALUED.contains(&&*text) {
+            result.push(arg);
+            result.extend(args.next());
+        } else if rex_rune::session_link::looks_like_link(&text) {
+            // Opened once; a restart after an update must not switch there again.
         } else if arg == "--" {
             result.push(arg);
             result.extend(args);
             break;
-        } else if !arg.to_string_lossy().starts_with("--new=") {
+        } else if arg != "--hold"
+            && arg != "--keep-session"
+            && !CREATING
+                .iter()
+                .any(|flag| text.strip_prefix(flag).is_some_and(|v| v.starts_with('=')))
+        {
             result.push(arg);
         }
     }
@@ -197,6 +243,98 @@ mod tests {
     }
 
     #[test]
+    fn restart_never_runs_a_launched_command_again_or_creates_its_session() {
+        let restart = |args: &[&str]| -> Vec<String> {
+            restart_args(args.iter().map(Into::into).collect())
+                .into_iter()
+                .map(|a| a.into_string().unwrap())
+                .collect()
+        };
+        // The shape xdg-terminal-exec passes.
+        assert_eq!(
+            restart(&[
+                "--app-id=org.example.Htop",
+                "--title=Htop",
+                "--dir=/srv/app",
+                "--hold",
+                "--keep-session",
+                "-e",
+                "htop",
+                "-d",
+                "5"
+            ]),
+            ["--app-id=org.example.Htop"]
+        );
+        assert_eq!(
+            restart(&[
+                "--app-id",
+                "org.example.App",
+                "--title",
+                "T",
+                "--dir",
+                "/d",
+                "--font-size=18",
+                "--exec",
+                "nano",
+                "--",
+                "--snap",
+                "out.png"
+            ]),
+            ["--app-id", "org.example.App", "--font-size=18"],
+            "a `--` after the command is the command's"
+        );
+        for flag in [
+            &["-e", "true"][..],
+            &["-etrue"],
+            &["-e=true"],
+            &["--exec", "true"],
+            &["--exec=true"],
+        ] {
+            let mut args = vec!["--app-id=a", "--title=T"];
+            args.extend(flag);
+            args.extend(["--", "--snap", "x"]);
+            assert_eq!(
+                restart(&args),
+                ["--app-id=a"],
+                "{args:?}: the command and everything after it"
+            );
+        }
+        assert_eq!(
+            restart(&["--title-bar", "--hold-x", "--", "-e", "--title", "x"]),
+            ["--title-bar", "--hold-x", "--", "-e", "--title", "x"],
+            "only the flags themselves; Rune's arguments are left alone"
+        );
+    }
+
+    #[test]
+    fn restart_never_opens_a_link_again() {
+        let restart = |args: &[&str]| -> Vec<String> {
+            restart_args(args.iter().map(Into::into).collect())
+                .into_iter()
+                .map(|a| a.into_string().unwrap())
+                .collect()
+        };
+        assert_eq!(
+            restart(&[
+                "--config",
+                "/private/workspace.json",
+                "rex://session?host=local&session=s",
+                "--font-size=18",
+            ]),
+            ["--config", "/private/workspace.json", "--font-size=18"]
+        );
+        assert_eq!(
+            restart(&["REX://session?host=local&session=s&tab=w"]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            restart(&["--font", "rex:odd", "--", "rex://x"]),
+            ["--font", "rex:odd", "--", "rex://x"],
+            "a flag's value and Rune's arguments are left alone"
+        );
+    }
+
+    #[test]
     fn nothing_asks_rune_for_an_orderly_exit() {
         // Its teardown crashed in libwayland-client on GNOME Wayland (#256); every quit,
         // Restart to finish included, ends through the fast exit's last step here.
@@ -225,6 +363,8 @@ mod tests {
         let restarted = log.clone();
         Pending {
             sounds: sounds::Shutdown::default(),
+            coord: Default::default(),
+            links: Default::default(),
             target: Arc::new(Mutex::new(target.map(PathBuf::from))),
             restart: Box::new(move |binary| {
                 restarted
@@ -278,6 +418,8 @@ mod tests {
         let saw = seen.clone();
         Pending {
             sounds: shutdown,
+            coord: Default::default(),
+            links: Default::default(),
             target,
             restart: Box::new(|_| panic!("nothing to restart")),
         }

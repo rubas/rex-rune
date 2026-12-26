@@ -633,6 +633,42 @@ fn a_returned_layer_close_still_asks_under_never() {
 }
 
 #[test]
+fn a_layer_close_asks_under_if_a_program_is_running_even_over_idle_shells() {
+    let (mut ws, rx) = floating_workspace(
+        37,
+        vec![tiled(&["block:a"]), layer("floating", None, &["block:f"])],
+        "block:f",
+    );
+    ws.settings.interface.close_confirm = rex_rune::settings::interface::CloseConfirm::IfProgram;
+    let model = &mut ws.hosts[0].model;
+    model.attached.insert("s".into());
+    for (pid, block) in [(10, "block:a"), (11, "block:f"), (12, "block:o")] {
+        model.places.insert(
+            block.into(),
+            rex_rune::connection::titles::Place {
+                shell: Some(pid),
+                ..Default::default()
+            },
+        );
+        model.foreground.insert(block.into(), vec![pid]);
+        model.status_read.insert(block.into());
+    }
+    // `session.close_layer` cannot be undone, so it asks...
+    run(&mut ws, "pane.close_layer");
+    assert!(matches!(
+        &ws.panel.as_ref().unwrap().kind,
+        PanelKind::Confirm { method, .. } if method == "session.close_layer"
+    ));
+    assert!(rx.is_empty());
+    // ...while the same idle pane on its own closes without a question.
+    ws.cancel_panel(&mut tx());
+    let target = ws.target("block:f").unwrap();
+    ws.perform(Intent::Pane(target, PaneAction::Close), &mut tx());
+    assert!(ws.panel.is_none());
+    assert_eq!(requests(&rx)[0].0, "block.close");
+}
+
+#[test]
 fn a_changed_or_reconnected_layer_closes_nothing() {
     for change in ["pane", "layer", "epoch"] {
         let (mut ws, rx) = floating_workspace(
@@ -810,6 +846,29 @@ fn the_pane_menu_offers_one_layer_row_and_that_row_lists_every_verb() {
     assert_eq!(row.detail, layers::Blocked::NoAnchor.hint());
 }
 
+/// #371: the second list closes outright when the window stops being the front one, and
+/// does not go back to the pane menu it came from.
+#[test]
+fn the_layer_list_closes_with_the_window_focus_and_sends_nothing() {
+    let (mut ws, rx) = tiled_and_floating("block:a");
+    ws.pane_menu("block:f".into(), None);
+    let row = ws
+        .entries()
+        .into_iter()
+        .find(|e| e.label == "Floating layer…")
+        .expect("the layer row");
+    ws.perform(row.action, &mut tx());
+    assert!(matches!(
+        ws.panel.as_ref().map(|p| &p.kind),
+        Some(PanelKind::Layer)
+    ));
+    ws.window_focus(false);
+    assert!(ws.panel.is_none());
+    ws.window_focus(true);
+    assert!(ws.panel.is_none());
+    assert!(requests(&rx).is_empty());
+}
+
 #[test]
 fn the_confirmation_opens_on_keep_running_and_return_keeps_the_layer() {
     let (mut ws, rx) = floating_workspace(
@@ -912,6 +971,177 @@ fn capture_workspace(compact: bool, no_toolbar: bool) -> Workspace {
 fn settle(rt: &mut Runtime<Workspace>) {
     for _ in 0..90 {
         rt.frame(1. / 60.);
+    }
+}
+
+#[test]
+fn animation_minimize_and_restore_never_leave_a_ghost_grid() {
+    let (ws, _host) = tiled_and_floating("block:f");
+    let (mut rt, handle) = server_runtime(ws, "block:f");
+    let shared = rt.state.hosts[0].connection.model.clone();
+    settle(&mut rt);
+    assert!(has(&rt, "grid:block:f"));
+    for minimized in [true, false] {
+        {
+            let mut model = shared.lock().unwrap();
+            let window = &mut model.views.get_mut("s").unwrap().windows[0];
+            window.layers[1].state = minimized.then(|| "minimized".into());
+            window.focused_block_id = Some(if minimized { "block:a" } else { "block:f" }.into());
+        }
+        handle.update(|s, tx| s.sync_host(s.hosts[0].id, tx));
+        rt.frame(1. / 60.);
+        for key in ["pane:block:f", "grid:block:f"] {
+            assert_eq!(
+                rt.elements().iter().any(|e| e.key.as_deref() == Some(key)),
+                !minimized,
+                "{key}"
+            );
+        }
+        if !minimized {
+            let grid = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("grid:block:f"))
+                .unwrap();
+            assert_eq!((grid.opacity, grid.scale), (1., 1.));
+        }
+        settle(&mut rt);
+        assert_eq!(has(&rt, "grid:block:f"), !minimized);
+    }
+}
+
+#[test]
+fn pane_header_return_cannot_switch_tiles_before_redraw() {
+    let (ws, rx) = tiled_and_floating("block:f");
+    let mut rt = runtime(ws);
+    settle(&mut rt);
+    rx.drain();
+    let [x, y, w, h] = super::pane_verb_tests::rect(&rt, "pane-float:block:f");
+    let (x, y) = (x + w / 2., y + h / 2.);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    let view = rt.state.hosts[0].model.views.get_mut("s").unwrap();
+    view.windows[0].layers[0] = serde_json::from_value(tiled(&["block:new"])).unwrap();
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    let sent = requests(&rx);
+    assert!(sent.is_empty(), "{sent:?}");
+    click(&mut rt, "pane-float:block:f");
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].2["anchor_block_id"], "block:new");
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn pane_header_close_confirmation_requires_the_original_connection_and_tab() {
+    for change in ["reconnect", "offline", "move", "removed", "unchanged"] {
+        let (ws, rx) = floating_workspace(13, vec![tiled(&["block:a", "block:b"])], "block:a");
+        let mut rt = runtime(ws);
+        settle(&mut rt);
+        rx.drain();
+        click(&mut rt, "pane-close:block:a");
+        assert!(rt.state.panel.is_some());
+        assert!(requests(&rx).is_empty());
+        let model = &mut rt.state.hosts[0].model;
+        let windows = &mut model.views.get_mut("s").unwrap().windows;
+        match change {
+            "reconnect" => model.connection_epoch += 1,
+            "offline" => model.connected = false,
+            "move" => windows[0].window_id = Some("different".into()),
+            "removed" => windows[0].layers.clear(),
+            _ => (),
+        }
+        rt.state.submit(&mut tx());
+        if change == "unchanged" {
+            assert!(
+                matches!(rx.try_recv(), Ok(HostCommand::Close { epoch: Some(7), payload, .. })
+                if payload["block_id"] == "block:a" && payload["session_id"] == "s")
+            );
+        }
+        let sent = requests(&rx);
+        assert!(sent.is_empty(), "{change}: {sent:?}");
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+}
+
+#[test]
+fn pane_header_press_cannot_cross_a_reconnect() {
+    for button in super::pane_header_tests::BUTTONS {
+        let (ws, rx) = floating_workspace(13, vec![tiled(&["block:a", "block:b"])], "block:a");
+        let mut rt = runtime(ws);
+        settle(&mut rt);
+        rx.drain();
+        let key = format!("{button}:block:a");
+        let [x, y, w, h] = super::pane_verb_tests::rect(&rt, &key);
+        let (x, y) = (x + w / 2., y + h / 2.);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.update(|s, _| s.hosts[0].model.connection_epoch += 1);
+        settle(&mut rt);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        let sent = requests(&rx);
+        assert!(sent.is_empty(), "{button}: {sent:?}");
+        assert!(rt.state.panel.is_none(), "{button}");
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+}
+
+#[test]
+fn pane_header_floats_its_own_pane_and_returns_beside_a_tile() {
+    let (ws, rx) = floating_workspace(13, vec![tiled(&["block:a", "block:b"])], "block:a");
+    let mut rt = runtime(ws);
+    settle(&mut rt);
+    let [x, y, ..] = super::pane_verb_tests::rect(&rt, "pane-header:block:b");
+    rt.pointer_move(x + 16., y + 14.);
+    settle(&mut rt);
+    rx.drain();
+    click(&mut rt, "pane-float:block:b");
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "session.float_block");
+    assert_eq!(sent[0].2["block_id"], "block:b");
+    assert!(focused(&rt).is_none());
+    std::fs::remove_file(&rt.state.settings_path).ok();
+
+    let (ws, rx) = tiled_and_floating("block:f");
+    let mut rt = runtime(ws);
+    settle(&mut rt);
+    rx.drain();
+    click(&mut rt, "pane-float:block:f");
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "session.move_block");
+    assert_eq!(sent[0].2["block_id"], "block:f");
+    assert_eq!(sent[0].2["anchor_block_id"], "block:a");
+    assert!(focused(&rt).is_none());
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn pane_header_float_explains_when_unavailable_and_sends_nothing() {
+    for (revision, tiles, reason) in [
+        (
+            12,
+            tiled(&["block:a", "block:b"]),
+            layers::Blocked::OldServer(12),
+        ),
+        (13, tiled(&["block:a"]), layers::Blocked::NoAnchor),
+    ] {
+        let (ws, rx) = floating_workspace(revision, vec![tiles], "block:a");
+        let mut rt = runtime(ws);
+        settle(&mut rt);
+        let button = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("pane-float:block:a"))
+            .unwrap();
+        assert_eq!(button.help, Some(format!("Float pane · {}", reason.hint())));
+        rx.drain();
+        click(&mut rt, "pane-float:block:a");
+        assert!(requests(&rx).is_empty());
+        std::fs::remove_file(&rt.state.settings_path).ok();
     }
 }
 
@@ -1191,6 +1421,37 @@ fn highlight(rt: &mut Runtime<Workspace>, label: &str) {
         "never reached {label}; the keyboard is on {}",
         highlighted(rt)
     );
+}
+
+#[test]
+fn a_disconnect_never_turns_reconnect_into_close_in_the_pane_menu() {
+    let (mut ws, rx) = floating_workspace(37, vec![tiled(&["block:a", "block:b"])], "block:a");
+    let sender = ws.hosts[0].connection.commands.clone();
+    live_terminal(&mut ws, "block:a", &sender);
+    let pane = ws.terminals[&ws.term_key("block:a")].connection.clone();
+    ws.hosts[0].model.terminals.insert("block:a".into(), pane);
+    let mut rt = runtime(ws);
+    rt.update(|s, _| s.pane_menu("block:a".into(), None));
+    draw(&mut rt);
+    let resume = row_index(&rt, "Program resume…");
+    highlight(&mut rt, "Reconnect terminal");
+    rt.update(|s, _| {
+        s.hosts[0].model.connected = false;
+        s.hosts[0].model.protocol.api_revision = None;
+        wake(s);
+    });
+    draw(&mut rt);
+    assert_eq!(highlighted(&rt), "Reconnect terminal");
+    let entries = rt.state.entries();
+    assert_eq!(entries[resume].label, "Program resume…");
+    assert!(!entries[resume].enabled);
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.panel.is_none());
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert!(!sent.iter().any(|c| matches!(c, HostCommand::Close { .. })));
+    assert!(sent.iter().any(|c| matches!(c, HostCommand::Terminal {
+        command: rex_rune::connection::Command::Reconnect, block, ..
+    } if block == "block:a")));
 }
 
 /// Another client raising `layer_id`: the order the view reports back to front afterwards.
@@ -1741,4 +2002,60 @@ fn a_pointer_hover_after_a_removal_runs_the_row_it_lit_not_the_removed_one() {
         sent[0].2["layer_id"], "gamma",
         "the hovered row ran; the removed beta was never retried"
     );
+}
+
+#[test]
+fn short_pane_menu_keeps_layer_and_close_visible_and_reveals_without_typing() {
+    use rex_rune::settings::{PaneDensity, PaneHeader};
+    for header in [PaneHeader::OnHover, PaneHeader::Hidden] {
+        let (mut ws, rx) = tiled_and_floating("block:f");
+        ws.settings.pane_density = PaneDensity::Compact;
+        ws.settings.pane_header = header;
+        let sender = ws.hosts[0].connection.commands.clone();
+        live_terminal(&mut ws, "block:f", &sender);
+        let mut rt = runtime_at(ws, (640., 480.));
+        draw(&mut rt);
+        let grid = pane_verb_tests::rect(&rt, "grid:block:f");
+        rx.drain();
+        for (label, show) in [
+            ("Reveal pane headers", true),
+            ("Hide revealed pane headers", false),
+        ] {
+            rt.update(|s, _| s.pane_menu("block:f".into(), Some((623., 450.))));
+            draw(&mut rt);
+            let entries = rt.state.entries();
+            let zoom = row_index(&rt, "Zoom pane");
+            assert_eq!(entries[zoom + 1].label, "Floating layer…");
+            assert_eq!(entries[zoom + 1].section, 1);
+            assert!(
+                entries
+                    .windows(2)
+                    .all(|pair| pair[0].section <= pair[1].section)
+            );
+            for name in ["Floating layer…", label, "Close pane…"] {
+                let key = format!("entry:{}", row_index(&rt, name));
+                let e = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(&key))
+                    .unwrap();
+                assert_eq!(e.rect[3], 26.);
+                assert_eq!(e.visible, e.rect, "{name} fits before scrolling");
+            }
+            if show {
+                highlight(&mut rt, label);
+                press(&mut rt, Key::Enter);
+            } else {
+                let [x, y, w, h] = row_rect(&rt, label);
+                rt.touch(1, rune::TouchPhase::Started, x + w / 2., y + h / 2., 1.);
+                rt.touch(1, rune::TouchPhase::Ended, x + w / 2., y + h / 2., 1.05);
+            }
+            draw(&mut rt);
+            assert!(rt.state.panel.is_none());
+            assert_eq!(rt.state.header_reveal.pinned, show);
+            assert_eq!(has(&rt, "pane-close:block:f"), show);
+            assert_eq!(pane_verb_tests::rect(&rt, "grid:block:f"), grid);
+            assert!(rx.is_empty(), "menu input stays local");
+        }
+    }
 }

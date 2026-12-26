@@ -5,9 +5,16 @@ use rex_rune::connection::Command;
 use rune::Tx;
 use serde_json::{Value, json};
 
+mod ours;
+pub use ours::{
+    FULL_WIDTH, GOTO_TERMINAL, HIGHLIGHT_TAB, NEXT_WAITING, SIDEBAR_MODE, is_overlay_action,
+};
+
 pub const SEARCH: &str = "client.search";
 pub const SELECT_SESSION: &str = "session.select";
 pub const MUTE_TAB: &str = "client.tab.mute";
+pub const MOVE_TAB_PREVIOUS: &str = "client.tab.move_to_previous_session";
+pub const MOVE_TAB_NEXT: &str = "client.tab.move_to_next_session";
 pub const OPEN_URL: &str = "client.url.open";
 pub const NEXT_GLOBAL: &str = "client.tab.next_global";
 pub const PREVIOUS_GLOBAL: &str = "client.tab.previous_global";
@@ -17,17 +24,32 @@ pub const FOCUS_HISTORY_REVERSE: &str = "client.focus_history.reverse";
 pub const DOWNLOAD: &str = "pane.download";
 pub const FULL_SCREEN: &str = "client.full_screen.toggle";
 pub const UNDO_CLOSE: &str = "client.undo_close";
+pub const SIDEBAR_ACTIVITY_TOGGLE: &str = "client.sidebar.activity.toggle";
 
 #[derive(Clone, Copy)]
 enum Handler {
+    Ours(ours::Action),
     Compatibility,
     Palette,
     Settings,
     Shortcuts,
     Sidebar,
+    SidebarActivity,
     FullScreen,
     Close,
     UndoClose,
+    WorkspaceSplitRight,
+    WorkspaceSplitDown,
+    WorkspaceCloseSplit,
+    WorkspaceSwapSlots,
+    WorkspaceEqualizeSplits,
+    PinTab,
+    GotoPinned,
+    WorkspaceNew,
+    WorkspaceRename,
+    WorkspaceDelete,
+    WorkspaceLeave,
+    WorkspaceGoto,
     Search,
     NewTab,
     NextTab,
@@ -45,6 +67,7 @@ enum Handler {
     Ports,
     ProgramResume,
     PairDevice,
+    PairingOpen,
     StopServer,
     SelectSession,
     OpenUrl,
@@ -83,6 +106,8 @@ enum Handler {
     FindNext,
     FindPrevious,
     MoveTab,
+    MoveTabPrevious,
+    MoveTabNext,
     MuteTab,
     CloseOtherTabs,
     FocusNextPane,
@@ -109,8 +134,8 @@ pub struct Spec {
 }
 
 macro_rules! specs {
-    ($($name:expr => $handler:ident),* $(,)?) => {
-        pub static SPECS: &[Spec] = &[$(Spec {name: $name, handler: Handler::$handler}),*];
+    ($($name:expr => $handler:ident $(($ours:ident))?),* $(,)?) => {
+        pub static SPECS: &[Spec] = &[$(Spec {name: $name, handler: Handler::$handler $((ours::Action::$ours))?}),*];
     };
 }
 
@@ -119,6 +144,8 @@ specs! {
     "client.settings" => Settings,
     super::recorder::EDIT => Shortcuts,
     "client.sidebar.toggle" => Sidebar,
+    SIDEBAR_MODE => Ours(SidebarMode),
+    SIDEBAR_ACTIVITY_TOGGLE => SidebarActivity,
     FULL_SCREEN => FullScreen,
     "client.close" => Close,
     SEARCH => Search,
@@ -127,6 +154,12 @@ specs! {
     "client.tab.previous" => PreviousTab,
     NEXT_GLOBAL => NextGlobal,
     PREVIOUS_GLOBAL => PreviousGlobal,
+    NEXT_WAITING => Ours(NextWaiting),
+    super::overlay::ANSWER_STACK_TOGGLE => Ours(AnswerStackToggle),
+    super::overlay::ANSWER_STACK_NEXT => Ours(AnswerStackNext),
+    super::overlay::ANSWER_STACK_PREV => Ours(AnswerStackPrev),
+    super::overlay::ANSWER_STACK_JUMP => Ours(AnswerStackJump),
+    super::overlay::QUICK_PREVIEW_TOGGLE => Ours(QuickPreviewToggle),
     HISTORY_BACK => Back,
     HISTORY_FORWARD => Forward,
     FOCUS_HISTORY_REVERSE => FocusHistoryReverse,
@@ -136,13 +169,16 @@ specs! {
     "session.switch" => SwitchSession,
     super::activity_list::ACTION => Activity,
     super::ports::ACTION => Ports,
+    super::projects::ACTION => Ours(Projects),
     super::program_resume::ACTION => ProgramResume,
     super::pair_device::ACTION => PairDevice,
+    super::server_pairing::ACTION => PairingOpen,
     super::server_page::STOP => StopServer,
     SELECT_SESSION => SelectSession,
     "session.new" => NewSession,
     "pane.split" => Split,
     "pane.zoom" => ZoomPane,
+    FULL_WIDTH => Ours(FullWidth),
     "pane.focus" => FocusPane,
     "pane.actions" => PaneActions,
     "pane.float" => FloatPane,
@@ -155,14 +191,31 @@ specs! {
     super::copy_mode::ACTION => CopyMode,
     "pane.copy" => Copy,
     "pane.paste" => Paste,
+    super::voice_note::ACTION => Ours(VoiceNote),
     "pane.reconnect" => Reconnect,
     "pane.scroll" => Scroll,
     "client.tab.goto" => GotoTab,
+    GOTO_TERMINAL => Ours(GotoTerminal),
     "client.tab.close" => CloseTab,
     "client.tab.rename" => RenameTab,
     "session.rename" => RenameSession,
     "pane.close" => ClosePane,
     UNDO_CLOSE => UndoClose,
+    super::slots::SPLIT_RIGHT => WorkspaceSplitRight,
+    super::slots::SPLIT_DOWN => WorkspaceSplitDown,
+    super::slots::CLOSE_SPLIT => WorkspaceCloseSplit,
+    super::slots::SWAP_SLOTS => WorkspaceSwapSlots,
+    super::slots::EQUALIZE_SPLITS => WorkspaceEqualizeSplits,
+    super::slots::SWAP_DIRECTION => Ours(SlotSwapDirection),
+    super::slots::TUCK => Ours(SlotTuck),
+    super::slots::GRID_CAP => Ours(SlotGridCap),
+    super::pinned_tabs::PIN => PinTab,
+    super::pinned_tabs::GOTO => GotoPinned,
+    super::slots::workspaces::NEW => WorkspaceNew,
+    super::slots::workspaces::RENAME => WorkspaceRename,
+    super::slots::workspaces::DELETE => WorkspaceDelete,
+    super::slots::workspaces::LEAVE => WorkspaceLeave,
+    super::slots::workspaces::GOTO => WorkspaceGoto,
     "pane.send_key" => SendKey,
     DOWNLOAD => Download,
     super::directory::ACTION => InsertPath,
@@ -176,7 +229,10 @@ specs! {
     super::find::NEXT => FindNext,
     super::find::PREVIOUS => FindPrevious,
     "client.tab.move" => MoveTab,
+    MOVE_TAB_PREVIOUS => MoveTabPrevious,
+    MOVE_TAB_NEXT => MoveTabNext,
     MUTE_TAB => MuteTab,
+    HIGHLIGHT_TAB => Ours(HighlightTab),
     "client.tab.close_others" => CloseOtherTabs,
     super::splits::FOCUS_NEXT => FocusNextPane,
     super::splits::FOCUS_PREVIOUS => FocusPreviousPane,
@@ -264,9 +320,29 @@ pub enum Remote {
 }
 
 impl Spec {
+    // Implicit targets can still refer to the layout before an Activity split click.
+    // Muting an explicitly named window is safe even while focus is changing.
+    fn needs_confirmed_pane(&self, args: &Value) -> bool {
+        use Handler::*;
+        match self.handler {
+            MuteTab => args.get("window_id").is_none(),
+            Compatibility => self.name.starts_with("pane."),
+            Close | Paste | CopyMode | InsertPath | GoToDirectory | Download | PaneActions
+            | SelectAll | CopyPaneId | ClearTerminal | ResetTerminal | Reconnect | PinTab
+            | SendKey | CloseTab | CloseOtherTabs | CloseSession | ClosePane | CloseLayer
+            | StopServer | RenameTab | RenameSession | MoveTab | MoveTabPrevious | MoveTabNext
+            | NewTab | Split | ZoomPane | FocusPane | FocusNextPane | FocusPreviousPane
+            | FloatPane | NewFloatingPane | MinimizeLayer | RestoreLayer | RaiseLayer
+            | ReturnToTiles => true,
+            Ours(ours::Action::FullWidth) => true,
+            _ => false,
+        }
+    }
+
     pub fn remote(&self) -> Remote {
         use Handler::*;
         match self.handler {
+            Ours(action) => action.remote(),
             Compatibility => Remote::Never(
                 "Compatibility actions are available only to the person at this computer.",
             ),
@@ -288,6 +364,19 @@ impl Spec {
             Split => Remote::Never("Use rex split instead."),
             Close | ClosePane => Remote::Never("Use rex block close instead."),
             UndoClose => Remote::Never("Only the person at this computer can undo a close."),
+            WorkspaceSplitRight
+            | WorkspaceSplitDown
+            | WorkspaceCloseSplit
+            | WorkspaceSwapSlots
+            | WorkspaceEqualizeSplits => {
+                Remote::Never("Only the person at this computer can rearrange workspace splits.")
+            }
+            PinTab | GotoPinned => {
+                Remote::Never("Only the person at this computer can use pinned tabs.")
+            }
+            WorkspaceNew | WorkspaceRename | WorkspaceDelete | WorkspaceLeave | WorkspaceGoto => {
+                Remote::Never("Only the person at this computer can change workspaces.")
+            }
             FloatPane => Remote::Never("Use rex api call session.float_block instead."),
             NewFloatingPane => Remote::Never("Use rex api call session.new_layer instead."),
             MinimizeLayer | RestoreLayer => {
@@ -298,6 +387,9 @@ impl Spec {
             CloseLayer => Remote::Never("Use rex api call session.close_layer instead."),
             CloseTab | CloseOtherTabs => Remote::Never("Use rex window close instead."),
             MoveTab => Remote::Never("Use rex window move instead."),
+            MoveTabPrevious | MoveTabNext => {
+                Remote::Never("Only a person here can move a tab between sessions.")
+            }
             MuteTab => Remote::TabState,
             RenameTab => Remote::Never("Use rex window rename instead."),
             RenameSession => Remote::Never("Use rex session rename instead."),
@@ -307,8 +399,8 @@ impl Spec {
             Download => Remote::Never(
                 "Only the person at this computer can choose a file to download; nothing a host sends can start one.",
             ),
-            Palette | Settings | Search | SwitchSession | Activity | PairDevice | StopServer
-            | PaneActions | Shortcuts | Ports | ProgramResume => {
+            Palette | Settings | Search | SwitchSession | Activity | PairDevice | PairingOpen
+            | StopServer | PaneActions | Shortcuts | Ports | ProgramResume => {
                 Remote::Never("Only the person at this computer can open dialogs and popups.")
             }
             ZoomIn | ZoomOut | ZoomReset => Remote::Never(
@@ -352,7 +444,7 @@ impl Spec {
                 Remote::Never("Use rex do session.select on the target host instead.")
             }
             RefreshSessions => Remote::Never("Use rex session ls instead."),
-            CollapseOtherHosts => Remote::Never(
+            CollapseOtherHosts | SidebarActivity => Remote::Never(
                 "Only the person at this computer can change saved interface preferences.",
             ),
             ChooseTheme => {
@@ -367,6 +459,9 @@ impl Spec {
     /// An action only this person's own key or click may run: a returned client action must
     /// not start it.
     pub fn requires_person(&self) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.requires_person();
+        }
         matches!(
             self.handler,
             Handler::Download
@@ -375,13 +470,53 @@ impl Spec {
                 | Handler::InsertPath
                 | Handler::GoToDirectory
                 | Handler::PairDevice
+                | Handler::PairingOpen
                 | Handler::StopServer
                 | Handler::CloseSession
+                | Handler::MoveTabPrevious
+                | Handler::MoveTabNext
                 | Handler::UndoClose
                 | Handler::FocusHistoryReverse
+                | Handler::WorkspaceSplitRight
+                | Handler::WorkspaceSplitDown
+                | Handler::WorkspaceCloseSplit
+                | Handler::WorkspaceSwapSlots
+                | Handler::WorkspaceEqualizeSplits
+                | Handler::PinTab
+                | Handler::GotoPinned
+                | Handler::WorkspaceNew
+                | Handler::WorkspaceRename
+                | Handler::WorkspaceDelete
+                | Handler::WorkspaceLeave
+                | Handler::WorkspaceGoto
+        )
+    }
+    /// Part of Settings → Experimental's multi-server workspaces: hidden and refused while
+    /// that is off.
+    pub fn is_experimental(&self) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.is_experimental();
+        }
+        matches!(
+            self.handler,
+            Handler::WorkspaceSplitRight
+                | Handler::WorkspaceSplitDown
+                | Handler::WorkspaceCloseSplit
+                | Handler::WorkspaceSwapSlots
+                | Handler::WorkspaceEqualizeSplits
+                | Handler::PinTab
+                | Handler::GotoPinned
+                | Handler::WorkspaceNew
+                | Handler::WorkspaceRename
+                | Handler::WorkspaceDelete
+                | Handler::WorkspaceLeave
+                | Handler::WorkspaceGoto
         )
     }
     pub fn global(&self) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.global();
+        }
         matches!(
             self.handler,
             Handler::ZoomIn | Handler::ZoomOut | Handler::ZoomReset
@@ -403,6 +538,9 @@ impl Spec {
         )
     }
     pub fn repeats(&self) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.repeats();
+        }
         matches!(
             self.name,
             "pane.resize"
@@ -438,11 +576,13 @@ impl Spec {
 
     pub fn title(&self) -> &'static str {
         match self.handler {
+            Handler::Ours(action) => action.title(),
             Handler::Compatibility => super::compatibility::title(self.name),
             Handler::Palette => "Commands",
             Handler::Settings => "Settings",
             Handler::Shortcuts => "Change shortcuts",
             Handler::Sidebar => "Toggle sidebar",
+            Handler::SidebarActivity => "Toggle Activity",
             Handler::FullScreen => "Toggle full screen",
             Handler::Close => "Close pane or tab",
             Handler::Search => "Search terminal",
@@ -462,6 +602,7 @@ impl Spec {
             Handler::Ports => "Show listening ports",
             Handler::ProgramResume => "Show program resume",
             Handler::PairDevice => "Pair device…",
+            Handler::PairingOpen => "Pair new device…",
             Handler::StopServer => "Stop server…",
             Handler::SelectSession => "Show session",
             Handler::OpenUrl => "Open URL",
@@ -488,6 +629,18 @@ impl Spec {
             Handler::RenameSession => "Rename session",
             Handler::ClosePane => "Close pane",
             Handler::UndoClose => "Undo close",
+            Handler::WorkspaceSplitRight => "Split workspace right",
+            Handler::WorkspaceSplitDown => "Split workspace down",
+            Handler::WorkspaceCloseSplit => "Close workspace split",
+            Handler::WorkspaceSwapSlots => "Swap workspace slots",
+            Handler::WorkspaceEqualizeSplits => "Equalize workspace splits",
+            Handler::PinTab => "Pin or unpin tab",
+            Handler::GotoPinned => "Go to pinned tab",
+            Handler::WorkspaceNew => "New workspace",
+            Handler::WorkspaceRename => "Rename workspace",
+            Handler::WorkspaceDelete => "Delete workspace",
+            Handler::WorkspaceLeave => "Leave workspace",
+            Handler::WorkspaceGoto => "Go to workspace",
             Handler::SendKey => "Send key",
             Handler::Download => "Download file",
             Handler::InsertPath => "Insert path",
@@ -501,6 +654,8 @@ impl Spec {
             Handler::FindNext => "Find next",
             Handler::FindPrevious => "Find previous",
             Handler::MoveTab => "Move tab",
+            Handler::MoveTabPrevious => "Move tab to previous session",
+            Handler::MoveTabNext => "Move tab to next session",
             Handler::MuteTab => "Mute or unmute tab",
             Handler::CloseOtherTabs => "Close other tabs",
             Handler::FocusNextPane => "Focus next pane",
@@ -523,17 +678,30 @@ impl Spec {
     }
     pub fn category(&self) -> &'static str {
         match self.handler {
+            Handler::Ours(action) => action.category(),
             Handler::Compatibility => super::compatibility::category(self.name),
             Handler::Palette
             | Handler::Settings
             | Handler::PairDevice
+            | Handler::PairingOpen
             | Handler::StopServer
             | Handler::Sidebar
+            | Handler::SidebarActivity
             | Handler::FullScreen
             | Handler::ZoomIn
             | Handler::ZoomOut
             | Handler::ZoomReset
             | Handler::PaneHeaders
+            | Handler::WorkspaceSplitRight
+            | Handler::WorkspaceSplitDown
+            | Handler::WorkspaceCloseSplit
+            | Handler::WorkspaceSwapSlots
+            | Handler::WorkspaceEqualizeSplits
+            | Handler::PinTab
+            | Handler::WorkspaceNew
+            | Handler::WorkspaceRename
+            | Handler::WorkspaceDelete
+            | Handler::WorkspaceLeave
             | Handler::Toolbar
             | Handler::OpenUrl
             | Handler::Help
@@ -557,6 +725,8 @@ impl Spec {
             | Handler::ProgramResume
             | Handler::SelectSession
             | Handler::GotoTab
+            | Handler::GotoPinned
+            | Handler::WorkspaceGoto
             | Handler::NextSession
             | Handler::PreviousSession
             | Handler::RefreshSessions => "Navigate",
@@ -569,6 +739,8 @@ impl Spec {
             | Handler::ClosePane
             | Handler::UndoClose
             | Handler::MoveTab
+            | Handler::MoveTabPrevious
+            | Handler::MoveTabNext
             | Handler::MuteTab
             | Handler::CloseOtherTabs
             | Handler::CloseSession => "Create and close",
@@ -607,6 +779,9 @@ impl Spec {
         }
     }
     pub(super) fn schema(&self) -> Option<Value> {
+        if let Handler::Ours(action) = self.handler {
+            return action.schema();
+        }
         if matches!(self.handler, Handler::Compatibility) {
             return super::compatibility::schema(self.name);
         }
@@ -657,6 +832,9 @@ impl Spec {
                 json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX}),
             ),
             Handler::GotoTab => ("index", json!({"type":"integer","minimum":-1})),
+            Handler::GotoPinned | Handler::WorkspaceGoto => {
+                ("index", json!({"type":"integer","minimum":1,"maximum":9}))
+            }
             Handler::SendKey => ("key", json!({"type":"string"})),
             Handler::OpenUrl => ("url", json!({"type":"string"})),
             Handler::MoveTab => (
@@ -672,6 +850,9 @@ impl Spec {
 
     /// Validate before dispatch: invalid arguments must not partially perform an action.
     pub fn accepts(&self, args: &Value) -> bool {
+        if let Handler::Ours(action) = self.handler {
+            return action.accepts(args);
+        }
         if matches!(self.handler, Handler::Compatibility) {
             return super::compatibility::accepts(self.name, args);
         }
@@ -685,6 +866,8 @@ impl Spec {
                         | Handler::FocusPane
                         | Handler::Scroll
                         | Handler::GotoTab
+                        | Handler::GotoPinned
+                        | Handler::WorkspaceGoto
                         | Handler::SendKey
                         | Handler::MoveTab
                 );
@@ -730,6 +913,9 @@ impl Spec {
                         .as_i64()
                         .is_some_and(|n| n == -1 || n > 0 && usize::try_from(n).is_ok())
             }
+            Handler::GotoPinned | Handler::WorkspaceGoto => {
+                object.len() == 1 && args["index"].as_u64().is_some_and(|n| (1..=9).contains(&n))
+            }
             Handler::MoveTab => {
                 object.len() == 1
                     && matches!(
@@ -765,10 +951,24 @@ impl Spec {
 
 /// False means unknown action or invalid args, not that an offline action failed.
 pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
+    let quiet = std::mem::replace(&mut s.usage_log.quiet, true);
+    let ran = run_quietly(s, name, args, tx);
+    s.usage_log.quiet = quiet;
+    ran
+}
+
+fn run_quietly(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
+    // A preview action is refused by name while the preview is off, whatever its arguments.
+    if find(name).is_some_and(|spec| spec.is_experimental()) && !s.require_multi_server() {
+        return true;
+    }
     let Some(spec) = find(name).filter(|spec| spec.accepts(args)) else {
         return false;
     };
     if s.in_copy_mode() && spec.blocked_in_copy_mode() {
+        return true;
+    }
+    if spec.needs_confirmed_pane(args) && s.input_waits_for_pane() {
         return true;
     }
     if !matches!(spec.handler, Handler::FocusHistoryReverse) {
@@ -776,22 +976,52 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
     }
     match spec.handler {
         Handler::OpenUrl => unreachable!("remote-only actions are not in the local registry"),
+        Handler::Ours(action) => action.run(s, args, tx),
         Handler::Compatibility => super::compatibility::run(s, name, args, tx),
         Handler::Palette => s.picker(false),
         Handler::Settings => s.perform(Intent::Settings, tx),
         Handler::Shortcuts => s.open_shortcuts(tx),
         Handler::Sidebar => s.perform(Intent::Sidebar, tx),
+        Handler::SidebarActivity => s.toggle_sidebar_activity(tx),
         Handler::PaneHeaders => s.toggle_pane_headers(),
         Handler::Toolbar => s.toggle_toolbar(),
         Handler::FullScreen => tx.toggle_full_screen(),
         Handler::Close => s.close_focused(tx),
         Handler::UndoClose => s.undo_close(),
+        Handler::WorkspaceSplitRight => {
+            s.split_workspace(rex_rune::slots::SplitAxis::Horizontal, tx)
+        }
+        Handler::WorkspaceSplitDown => s.split_workspace(rex_rune::slots::SplitAxis::Vertical, tx),
+        Handler::WorkspaceCloseSplit => s.close_workspace_split(s.slots.focused, tx),
+        Handler::WorkspaceSwapSlots => s.swap_workspace_slots(s.slots.focused, tx),
+        Handler::WorkspaceEqualizeSplits => s.equalize_workspace_splits(tx),
+        Handler::PinTab => {
+            if let Some(target) = s.active_tab() {
+                s.toggle_pin(&target);
+            }
+        }
+        Handler::GotoPinned => s.goto_pin_index(args["index"].as_u64().unwrap() as usize, tx),
+        Handler::WorkspaceNew => s.new_workspace(tx),
+        Handler::WorkspaceRename => {
+            if let Some(id) = s.slots.workspace_id().map(str::to_owned) {
+                s.rename_workspace_form(&id);
+            }
+        }
+        Handler::WorkspaceDelete => {
+            if let Some(id) = s.slots.workspace_id().map(str::to_owned) {
+                s.delete_workspace(&id, tx);
+            }
+        }
+        Handler::WorkspaceLeave => s.leave_workspace(tx),
+        Handler::WorkspaceGoto => {
+            s.goto_workspace_index(args["index"].as_u64().unwrap() as usize, tx)
+        }
         Handler::Search => s.open_search(),
         Handler::FindNext => s.find_step(true),
         Handler::FindPrevious => s.find_step(false),
         Handler::NewTab => s.perform(Intent::NewWindow, tx),
-        Handler::NextTab => s.step_tab(1, tx),
-        Handler::PreviousTab => s.step_tab(-1, tx),
+        Handler::NextTab => s.step_slot_tab(1, tx),
+        Handler::PreviousTab => s.step_slot_tab(-1, tx),
         Handler::NextGlobal => s.cycle_tab(1, tx),
         Handler::PreviousGlobal => s.cycle_tab(-1, tx),
         Handler::Back => s.navigate_history(-1, tx),
@@ -806,7 +1036,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::ZoomIn => s.change_ui_scale(1, tx),
         Handler::ZoomOut => s.change_ui_scale(-1, tx),
         Handler::ZoomReset => s.change_ui_scale(0, tx),
-        Handler::SwitchSession => s.picker(true),
+        Handler::SwitchSession => s.switch_or_find(),
         Handler::Activity => {
             if let Some(view) = args["view"].as_str() {
                 s.set_activity_view(if view == "session" {
@@ -820,6 +1050,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::Ports => s.show_ports(s.focused_block()),
         Handler::ProgramResume => s.show_program_resume(None),
         Handler::PairDevice => s.pair_device(),
+        Handler::PairingOpen => s.open_server_pairing(),
         Handler::StopServer => s.stop_server(),
         Handler::SelectSession => {
             let visit = s.session_visit(s.active, args);
@@ -835,9 +1066,9 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
         }
         Handler::ZoomPane => s.perform(Intent::Zoom, tx),
-        Handler::FocusPane => s.request("session.focus_direction", args.clone()),
+        Handler::FocusPane => s.focus_direction(args, tx),
         Handler::PaneActions => {
-            if let Some(block) = s.focused_block() {
+            if let Some(block) = s.input_block() {
                 s.pane_menu(block, None);
             }
         }
@@ -862,7 +1093,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         }
         Handler::CopyMode => s.enter_copy_mode(tx),
         Handler::Copy => {
-            if s.yank_copy_mode_selection() {
+            if s.overlay.is_none() && s.yank_copy_mode_selection() {
                 return true;
             }
             if let Some(text) = s
@@ -875,7 +1106,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         }
         Handler::Paste => s.paste_clipboard(tx),
         Handler::Reconnect => {
-            if let Some(term) = s.active_terminal_mut() {
+            if let Some(term) = s.input_terminal_mut() {
                 term.send(Command::Reconnect);
             }
         }
@@ -909,12 +1140,12 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         }
         Handler::RenameSession => s.perform(Intent::RenameSession, tx),
         Handler::ClosePane => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(Intent::Pane(target, super::panel::PaneAction::Close), tx);
             }
         }
         Handler::InsertPath => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(
                     Intent::Pane(target, super::panel::PaneAction::InsertPath),
                     tx,
@@ -922,7 +1153,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
         }
         Handler::GoToDirectory => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(
                     Intent::Pane(target, super::panel::PaneAction::GoToDirectory),
                     tx,
@@ -930,7 +1161,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
         }
         Handler::Download => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(Intent::Pane(target, super::panel::PaneAction::Download), tx);
             }
         }
@@ -945,7 +1176,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 Handler::ClearTerminal => PaneAction::Clear,
                 _ => PaneAction::Reset,
             };
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(Intent::Pane(target, verb), tx);
             }
         }
@@ -962,6 +1193,8 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 s.set_tab_muted(&target, muted);
             }
         }
+        Handler::MoveTabPrevious => s.transfer_tab(-1),
+        Handler::MoveTabNext => s.transfer_tab(1),
         Handler::MoveTab | Handler::CloseOtherTabs => {
             use super::tabs::TabAction;
             let action = match spec.handler {
@@ -993,10 +1226,18 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::ReportIssue => s.open_link(super::commands::issue_url()),
         Handler::SendKey => {
             if let Some(payloads) = args["key"].as_str().and_then(super::keys::synthesize)
-                && let Some(term) = s.active_terminal_mut()
+                && let Some(term) = s.input_terminal_mut()
             {
+                let live = term.status().live;
+                let mut typed = false;
                 for payload in payloads {
-                    term.send(Command::SendKey(payload));
+                    // As with the keyboard's own keys: a lock key is not typing, and a
+                    // release only follows its press. Both edges are sent either way.
+                    let types = payload["action"] == "press" && !super::keys::is_lock(&payload);
+                    typed |= term.try_send(Command::SendKey(payload)) && types;
+                }
+                if live && typed {
+                    s.typed_into_terminal();
                 }
             }
         }
@@ -1020,13 +1261,89 @@ pub fn tab_index(args: &Value, count: usize) -> Option<usize> {
 pub enum Kind {
     Local(&'static Spec),
     Forward,
-    Server { repeats: bool },
+    Server {
+        repeats: bool,
+    },
+    /// A custom action of this computer's config, for a session on another host: run on
+    /// this computer's server for that session (#379).
+    Home {
+        repeats: bool,
+    },
     Skip,
 }
-pub fn classify(
+/// Whose named actions a binding can mean, for the session on screen.
+#[derive(Clone, Copy)]
+pub struct Scope<'a> {
+    /// What the server that owns the session can run.
+    pub host: &'a [rexrs::api::client::InspectResponseAction],
+    /// What this computer's server can run, while its config is layered over a session on
+    /// another host (#379). None while the keymap is the session's host's own.
+    pub home: Option<&'a [rexrs::api::client::InspectResponseAction]>,
+}
+
+impl<'a> Scope<'a> {
+    /// The session's host's own keymap: every name is that host's.
+    pub fn own(host: &'a [rexrs::api::client::InspectResponseAction]) -> Self {
+        Self { host, home: None }
+    }
+}
+
+/// Why a binding of this computer's config does nothing for a session on another host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreachable {
+    /// A Lua function: `client.key` reaches only the server that owns the session.
+    Function,
+}
+
+/// The server action `name` in `actions`, when a key can run it.
+fn server_action<'a>(
+    actions: &'a [rexrs::api::client::InspectResponseAction],
+    name: &str,
+) -> Option<&'a rexrs::api::client::InspectResponseAction> {
+    actions
+        .iter()
+        .find(|a| a.name == name && matches!(a.kind.as_deref(), Some("lua" | "block")))
+}
+
+/// Whether `binding` is one this computer's config defines but cannot run for a session on
+/// another host. Such a binding is skipped, so the next binding on its key or the terminal
+/// gets the key, and it is never sent to the wrong server.
+pub fn unreachable(binding: &rexrs::api::client::Binding, scope: Scope<'_>) -> Option<Unreachable> {
+    use rex_rune::keymap::chain::{Origin, origin};
+    scope.home?;
+    (binding.action == "client.key.forward" && origin(binding.source.as_deref()) == Origin::Home)
+        .then_some(Unreachable::Function)
+}
+
+/// This computer's custom action `binding` names, while its config is layered over a
+/// session on another host. A name the client itself bound means this computer's action
+/// first. The host's own bindings never do, even when this computer defines an action of
+/// the same name.
+pub fn home_action<'a>(
     binding: &rexrs::api::client::Binding,
-    server_actions: &[rexrs::api::client::InspectResponseAction],
-) -> Kind {
+    scope: Scope<'a>,
+) -> Option<&'a rexrs::api::client::InspectResponseAction> {
+    use rex_rune::keymap::chain::{Origin, origin};
+    let home = scope.home?;
+    if origin(binding.source.as_deref()) == Origin::Host || find(&binding.action).is_some() {
+        return None;
+    }
+    server_action(home, &binding.action).filter(|action| action.kind.as_deref() == Some("lua"))
+}
+
+/// What a binding runs, for the keymap in effect, which may layer this computer's config
+/// over the session's host's. A block action belongs to the block's server whoever bound
+/// it; a custom action of this computer's config runs on this computer's server for the
+/// session on screen, and every other server action on the session's host.
+pub fn classify_in(binding: &rexrs::api::client::Binding, scope: Scope<'_>) -> Kind {
+    if unreachable(binding, scope).is_some() {
+        return Kind::Skip;
+    }
+    if let Some(action) = home_action(binding, scope) {
+        return Kind::Home {
+            repeats: action.repeats.unwrap_or(false),
+        };
+    }
     if binding.action == "client.key.forward" {
         return Kind::Forward;
     }
@@ -1037,14 +1354,15 @@ pub fn classify(
             Kind::Skip
         };
     }
-    match server_actions
-        .iter()
-        .find(|a| a.name == binding.action && matches!(a.kind.as_deref(), Some("lua" | "block")))
-    {
-        Some(action) => Kind::Server {
+    let home_origin = scope.home.is_some()
+        && rex_rune::keymap::chain::origin(binding.source.as_deref())
+            == rex_rune::keymap::chain::Origin::Home;
+    match server_action(scope.host, &binding.action) {
+        // Of this computer's bindings, only a block action is the session's host's to run.
+        Some(action) if !home_origin || action.kind.as_deref() == Some("block") => Kind::Server {
             repeats: action.repeats.unwrap_or(false),
         },
-        None => Kind::Skip,
+        _ => Kind::Skip,
     }
 }
 
@@ -1054,6 +1372,10 @@ pub(super) fn covers_context(
     higher: &rexrs::api::client::Binding,
     lower: &rexrs::api::client::Binding,
 ) -> bool {
+    // Go to terminal hides nothing that runs where the sidebar doesn't list by state.
+    if higher.action == GOTO_TERMINAL && lower.action != GOTO_TERMINAL {
+        return false;
+    }
     let searching = |binding: &rexrs::api::client::Binding| {
         binding
             .args
@@ -1065,19 +1387,18 @@ pub(super) fn covers_context(
 
 /// Bindings that can actually win, including prefix-vs-key conflicts. Parsed chords,
 /// not display strings, decide equality. Mode bindings compete only within their mode.
-pub fn effective<'a>(
-    map: &'a rex_rune::keymap::Resolved,
-    server: &[rexrs::api::client::InspectResponseAction],
-) -> Vec<&'a rex_rune::keymap::ResolvedBinding> {
-    let mut result: Vec<&rex_rune::keymap::ResolvedBinding> = Vec::new();
-    for candidate in &map.bindings {
+/// Indices into `map.bindings`, for a consumer that caches the answer by index.
+pub fn effective_indices_in(map: &rex_rune::keymap::Resolved, scope: Scope<'_>) -> Vec<usize> {
+    let mut result: Vec<usize> = Vec::new();
+    for (index, candidate) in map.bindings.iter().enumerate() {
         let Some(chords) = candidate.chords.as_ref() else {
             continue;
         };
-        if matches!(classify(&candidate.binding, server), Kind::Skip) {
+        if matches!(classify_in(&candidate.binding, scope), Kind::Skip) {
             continue;
         }
-        if result.iter().any(|higher| {
+        if result.iter().any(|&higher| {
+            let higher = &map.bindings[higher];
             if !covers_context(&higher.binding, &candidate.binding) {
                 return false;
             }
@@ -1086,9 +1407,21 @@ pub fn effective<'a>(
         }) {
             continue;
         }
-        result.push(candidate);
+        result.push(index);
     }
     result
+}
+
+/// [`effective_indices_in`] for a host's own keymap, as borrows. Tests compare a cached answer against it.
+#[cfg(test)]
+pub fn effective<'a>(
+    map: &'a rex_rune::keymap::Resolved,
+    server: &[rexrs::api::client::InspectResponseAction],
+) -> Vec<&'a rex_rune::keymap::ResolvedBinding> {
+    effective_indices_in(map, Scope::own(server))
+        .into_iter()
+        .map(|index| &map.bindings[index])
+        .collect()
 }
 
 /// What a binding runs, as Commands and the menus name it: an action that takes a direction
@@ -1138,7 +1471,7 @@ pub fn binding_title(binding: &rexrs::api::client::Binding) -> String {
         }
         "client.tab.goto" => format!("Go to tab {}", args["index"]),
         "pane.send_key" => format!("{title} · {}", args["key"].as_str().unwrap_or_default()),
-        _ => title.into(),
+        _ => ours::binding_title(binding, args).unwrap_or_else(|| title.into()),
     }
 }
 

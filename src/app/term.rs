@@ -11,10 +11,10 @@ use super::{
 use ghostty_vt::style::Underline;
 use rex_rune::{
     connection::{Command, Connection},
-    links::Link,
+    links::{Link, LinkOptions, Target},
     settings::{
         terminal::{LocalEcho, SelectionColor, TerminalConfig},
-        typography::Typography,
+        typography::{SpacingUnit, Typography},
     },
     terminal::{
         Cell, CopyModeOp, CopyYank, CursorShape, Frame, SelectionUnit,
@@ -24,7 +24,8 @@ use rex_rune::{
     terminal_theme::{TerminalTheme, is_light},
 };
 use rune::{
-    El, LineCap, Mods, Path, Shape, Span, TextEdit, TextStyle, canvas, el, memo, rich, text,
+    El, GesturePhase, LineCap, Mods, Path, Shape, Span, TextEdit, TextStyle, WheelEvent, canvas,
+    el, memo, rich, text,
 };
 use serde_json::json;
 use std::{
@@ -34,6 +35,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod bright_bold;
+#[cfg(test)]
+mod image_cache_tests;
+#[cfg(test)]
+mod ligature_tests;
 pub mod preview;
 #[cfg(test)]
 mod selection_tests;
@@ -43,15 +49,40 @@ mod typography_tests;
 /// The radius of the selection's outer corners, when they are rounded.
 const SELECTION_RADIUS: f32 = 3.;
 
+/// An in-flight size-ownership claim for a pane, scoped to one host connection epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingClaim {
+    pub epoch: u64,
+    pub sent: Instant,
+    pub answered: bool,
+}
+
+/// Where a pane's wheel input goes; fractional wheel remainders never cross these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollTarget {
+    CopyMode,
+    Program,
+    Local,
+}
+
 pub struct Term {
     pub connection: Connection,
     pub frame: Option<Arc<Frame>>,
     pub last_size: Option<(u16, u16)>,
     /// The grid's rect in window points (inside the padding).
     pub rect: [f32; 4],
+    /// Where the pane itself draws the grid, while an overlay shows it at another `rect`.
+    pub pane_rect: [f32; 4],
+    /// Answer Stack shows it, at the size its own tab gave its program.
+    pub lent: bool,
+    /// The most columns the pane takes of its rect (`Workspace::max_columns`).
+    pub max_columns: Option<u16>,
     /// While this client owns a live pane, its frames stay hidden until one arrives at this
     /// grid's size.
     initial_size: InitialSize,
+    /// Unanswered size-ownership claim for this pane on its current host epoch, for
+    /// `Status::claiming`.
+    pub pending_claim: Option<PendingClaim>,
     pub selection: Option<(usize, usize)>,
     selection_anchor: Option<(usize, usize)>,
     selection_unit: SelectionUnit,
@@ -66,16 +97,25 @@ pub struct Term {
     pub preedit: String,
     pub notice: Option<String>,
     pub scroll: f32,
+    scroll_target: Option<ScrollTarget>,
     /// A button press forwarded to the program, until its release: the gesture keeps going to
     /// the program even if the program stops tracking or Shift goes down mid-drag.
     pub mouse: Option<MouseGesture>,
     /// The last cell a motion report named, so moves within a cell send nothing.
     pub mouse_cell: Option<(u16, u16)>,
-    images: HashMap<usize, (Arc<ImagePixels>, rune::Image)>,
+    images: HashMap<(i32, u32), CachedImage>,
+    /// Marks the images one `cache_images` pass kept, so the rest are evicted in one sweep.
+    image_stamp: u64,
     /// The link under the pointer while Ctrl is held, with the cell the pointer is on.
     pub link: Option<(usize, Link)>,
+    /// What could be a link there, so that new output shows what a click opens then.
+    pub link_options: LinkOptions,
     /// The link a Ctrl+press went down on; releasing over the same link opens it.
-    pub pressed_link: Option<String>,
+    pub pressed_link: Option<Link>,
+    /// The machine that `link` leads to, when it is not this one.
+    pub link_machine: Option<String>,
+    /// Where the program is, as the host last said.
+    pub place: rex_rune::connection::titles::Place,
     /// The search field over the grid, while this terminal is being searched.
     pub search: Option<TextEdit>,
     /// The last text searched here and the corner the find bar is in.
@@ -127,7 +167,7 @@ struct InitialSize {
 
 impl InitialSize {
     fn transition(&mut self, status: &Status) {
-        let live_owner = status.live && status.owner;
+        let live_owner = status.live && (status.owner || status.claiming);
         if live_owner != self.live_owner {
             self.expected = None;
             self.ready = false;
@@ -159,7 +199,7 @@ impl InitialSize {
 
     fn renders_at(&self, status: &Status, now: Instant) -> bool {
         !status.live
-            || !status.owner
+            || !(status.owner || status.claiming)
             || (self.live_owner && self.ready)
             || self.deadline().is_some_and(|deadline| now >= deadline)
     }
@@ -193,7 +233,12 @@ pub struct Metrics {
     /// Whether the bold and the italic attributes programs set are drawn (Settings →
     /// Terminal → Advanced font settings → Render bold and italic).
     pub bold: bool,
+    /// The weight bold text is drawn in where it is drawn (Bold weight); ordinary text's
+    /// weight is the style's.
+    pub bold_weight: f32,
     pub italic: bool,
+    pub bright_bold: bool,
+    pub ligatures: bool,
     /// How far right of its cell's edge a glyph starts: half the character spacing, so the
     /// space added to a cell is shared between its two sides.
     pub inset: f32,
@@ -204,30 +249,49 @@ pub struct Metrics {
 }
 
 const FEATURES: &str = "'liga' 0, 'calt' 0, 'clig' 0, 'kern' 0";
+const LIGATURE_FEATURES: [([u8; 4], u16); 3] = [(*b"liga", 1), (*b"calt", 1), (*b"clig", 1)];
 
-/// The cell and text style at `size` with the typography settings at their defaults.
+/// The cell and text style at `size` points with the typography settings at their
+/// defaults, converting points to logical pixels as `Workspace::metrics` does.
 #[cfg(test)]
 pub fn metrics(size: f32) -> Metrics {
-    metrics_for(size, &Typography::default())
+    metrics_for(
+        size * super::platform::fonts::PT_TO_PX,
+        &Typography::default(),
+    )
 }
 
-/// The cell and text style at `size` under `font`. The cell is the primary face's advance
-/// plus the character spacing, by the row height the size gives scaled by the line height
-/// setting; sprites and decorations are drawn from the cell, so they follow both.
+/// [`metrics_in`] for a family whose weights are not known: Automatic bold is the ordinary
+/// weight plus 300.
+#[cfg(test)]
 pub fn metrics_for(size: f32, font: &Typography) -> Metrics {
+    metrics_in(size, font, &[])
+}
+
+/// The cell and text style at `size` under `font`, in a primary family that has the weights
+/// `weights`. The cell is the primary face's advance at the ordinary weight plus the
+/// character spacing, by the row height the size gives scaled by the line height setting;
+/// sprites and decorations are drawn from the cell, so they follow both.
+pub fn metrics_in(size: f32, font: &Typography, weights: &[u16]) -> Metrics {
     let natural = (size * 1.4).ceil();
     let height = (natural * font.line_scale()).ceil().max(1.);
-    let mut base = TextStyle::new(size, if font.style.bold() { 700. } else { 400. })
+    let mut base = TextStyle::new(size, f32::from(font.weight()))
         .lh(height)
         .features(FEATURES);
-    if font.style.italic() {
+    if font.italic() {
         base = base.italic();
     }
     // The mono slot keeps the primary face first and supplies missing glyphs from fallbacks.
     let style = base.mono();
     let advance = rune::text::advance("M", style).max(1.);
-    // Never so tight that a cell vanishes.
-    let spacing = font.spacing_points(advance).max(1. - advance);
+    // Absolute spacing is counted in points like the font size, so it converts with it;
+    // percent spacing is a share of the advance, already in pixels. Never so tight that
+    // a cell vanishes.
+    let spacing = match font.spacing_unit {
+        SpacingUnit::Px => font.spacing_points(advance) * super::platform::fonts::PT_TO_PX,
+        SpacingUnit::Percent => font.spacing_points(advance),
+    }
+    .max(1. - advance);
     Metrics {
         cell: (advance + spacing, height),
         style: if spacing == 0. {
@@ -237,7 +301,10 @@ pub fn metrics_for(size: f32, font: &Typography) -> Metrics {
         },
         px: 1.,
         bold: font.bold_italic.bold(),
+        bold_weight: f32::from(font.bold_weight_in(weights)),
         italic: font.bold_italic.italic(),
+        bright_bold: font.bright_bold,
+        ligatures: font.ligatures_effective(),
         inset: spacing / 2.,
         leading: ((height - natural) / 2.).floor(),
     }
@@ -245,25 +312,48 @@ pub fn metrics_for(size: f32, font: &Typography) -> Metrics {
 
 pub struct Status {
     pub live: bool,
+    /// Not live yet because the stream is still opening within `OPENING_GRACE`: nothing drawn
+    /// and nothing failed. Such a pane is blank, not reconnecting, so it shows no strip.
+    pub opening: bool,
     pub owner: bool,
+    /// This client asked to own the pane on the current connection epoch and has no answer
+    /// yet. Its first frame is held as an owner's is, since the claim and a resize follow.
+    pub claiming: bool,
+    /// The host's control connection is up, so a resize can be sent before the pane streams.
+    pub control: bool,
+    /// The server closed this terminal's stream permanently (WebSocket close code 4000).
+    pub closed_on_server: bool,
     pub status: String,
+}
+
+impl Status {
+    /// Whether the pane shows the reconnecting/error exception strip: neither live nor within
+    /// its healthy first-open grace window.
+    pub fn shows_strip(&self) -> bool {
+        !self.live && !self.opening
+    }
 }
 
 impl Term {
     pub fn new(connection: Connection) -> Self {
-        let (frame, restore_generation, copy_ended_epoch) = {
+        let (frame, restore_generation, copy_ended_epoch, seeded_size) = {
             let model = connection.model.lock().expect("terminal model");
             (
                 model.frame.clone(),
                 model.restore_generation,
                 model.copy_ended_epoch,
+                model.seeded_size,
             )
         };
         Self {
             connection,
             frame,
-            last_size: None,
+            last_size: seeded_size,
             rect: [0.; 4],
+            pane_rect: [0.; 4],
+            lent: false,
+            max_columns: None,
+            pending_claim: None,
             initial_size: InitialSize::default(),
             selection: None,
             selection_anchor: None,
@@ -278,11 +368,16 @@ impl Term {
             preedit: String::new(),
             notice: None,
             scroll: 0.,
+            scroll_target: None,
             mouse: None,
             mouse_cell: None,
             images: HashMap::new(),
+            image_stamp: 0,
             link: None,
+            link_options: LinkOptions::default(),
             pressed_link: None,
+            link_machine: None,
+            place: Default::default(),
             search: None,
             find: Default::default(),
             copy_epoch: 0,
@@ -367,7 +462,18 @@ impl Term {
     }
 
     pub fn refresh(&mut self) {
-        let (frame, generation, notice, copy_yank, copy_ended_epoch, stream_epoch, live) = {
+        let (
+            frame,
+            generation,
+            notice,
+            copy_yank,
+            copy_ended_epoch,
+            stream_epoch,
+            live,
+            owner,
+            control_connected,
+            control_epoch,
+        ) = {
             let mut model = self.connection.model.lock().expect("terminal model");
             (
                 model.frame.clone(),
@@ -377,8 +483,19 @@ impl Term {
                 model.copy_ended_epoch,
                 model.stream_epoch,
                 model.connected && model.control_connected,
+                model.owner,
+                model.control_connected,
+                model.control_epoch,
             )
         };
+        if owner
+            || !control_connected
+            || self
+                .pending_claim
+                .is_some_and(|claim| claim.answered || claim.epoch != control_epoch)
+        {
+            self.pending_claim = None;
+        }
         if notice.is_some() {
             self.notice = notice;
         }
@@ -390,7 +507,9 @@ impl Term {
             self.last_selection_input = None;
             self.copy_wanted = None;
             self.copy_mode_active = None;
+            self.reset_wheel_scroll();
             self.pending_copy_yank = None;
+            self.pressed_link = None;
             self.restore_generation = generation;
         }
         if self
@@ -398,6 +517,7 @@ impl Term {
             .is_some_and(|epoch| self.copy_ended_epoch >= epoch)
         {
             self.copy_mode_active = None;
+            self.reset_wheel_scroll();
         }
         if let Some(yank) = copy_yank
             && Some((yank.epoch, yank.revision)) != self.last_copy_yank
@@ -442,15 +562,17 @@ impl Term {
         }
         self.initial_size
             .observe(frame.as_ref().map(|frame| (frame.cols, frame.rows)));
-        self.frame = frame;
-        // The same cell may hold a different link, or none, after output.
-        if let Some((index, _)) = self.link.take() {
-            self.link = self
+        if !live
+            || frame.is_none()
+            || self
                 .frame
                 .as_ref()
-                .and_then(|f| f.link_at(index))
-                .map(|l| (index, l));
+                .is_none_or(|f| f.stream_epoch != stream_epoch)
+        {
+            self.pressed_link = None;
         }
+        self.frame = frame;
+        self.look_again(live);
     }
 
     pub fn cache_images(&mut self, cache: Option<&rune::ImageCache>) {
@@ -458,33 +580,162 @@ impl Term {
             self.images.clear();
             return;
         };
+        if frame.images.is_empty() {
+            self.images.clear();
+            return;
+        }
+        self.image_stamp = self.image_stamp.wrapping_add(1);
+        let stamp = self.image_stamp;
         // Keeping the pixel Arc beside the texture prevents pointer reuse from making
         // a fresh snapshot look like the previous image with the same protocol id.
         for image in &frame.images {
             let pixels = &image.pixels;
-            self.images
-                .entry(Arc::as_ptr(pixels) as usize)
-                .or_insert_with(|| {
-                    (
-                        Arc::clone(pixels),
-                        cache.rgba(pixels.width, pixels.height, Arc::clone(&pixels.rgba)),
-                    )
-                });
+            if let Some(cached) = self.images.get_mut(&(pixels.screen, pixels.id)) {
+                if !Arc::ptr_eq(&cached.pixels, pixels) {
+                    let shared = shares_pixels(pixels);
+                    if cached.shared && shared {
+                        // A new frame of the same shared tile reuses its handle, atlas slot
+                        // and node identity; Rune uploads from the shared buffer.
+                        cached.texture.set_shared(
+                            pixels.width,
+                            pixels.height,
+                            Arc::clone(&pixels.rgba),
+                        );
+                    } else {
+                        // Large images borrow a content-addressed handle from Rune's
+                        // ImageCache: never overwrite it with set_shared or reuse it
+                        // across the shared/cached boundary. The last frame that was
+                        // ready stays on screen until the new one is, so a program that
+                        // replaces a large image every frame does not blank the pane.
+                        let previous_entry = cached
+                            .entry
+                            .as_ref()
+                            .map(|(entry, asked)| (entry.id(), *asked));
+                        let held = if cached.ready() {
+                            Some(cached.texture.clone())
+                        } else {
+                            cached.held.take()
+                        };
+                        let (texture, mut entry) = image_texture(cache, pixels);
+                        // Retransmitting identical pixels returns the same content-addressed
+                        // entry; keep its original request time so upload grace cannot be
+                        // restarted indefinitely.
+                        if let (Some((new_entry, asked)), Some((prev_id, prev_asked))) =
+                            (&mut entry, previous_entry)
+                            && new_entry.id() == prev_id
+                        {
+                            *asked = prev_asked;
+                        }
+                        cached.texture = texture;
+                        cached.entry = entry;
+                        cached.held = if cached.ready() { None } else { held };
+                        cached.shared = shared;
+                    }
+                    cached.pixels = Arc::clone(pixels);
+                } else if cached.held.is_some() && cached.ready() {
+                    cached.held = None;
+                }
+                cached.stamp = stamp;
+            }
         }
-        self.images.retain(|key, _| {
-            frame
-                .images
-                .iter()
-                .any(|image| Arc::as_ptr(&image.pixels) as usize == *key)
-        });
+        // Evicted shared tiles hand their slots to new shared tiles of the same size,
+        // so a scrolling tile stream does not fragment the atlas. Cached handles stay
+        // out of the pool because Rune's ImageCache owns and hashes them.
+        let mut recycled: HashMap<(u32, u32), Vec<rune::Pixels>> = HashMap::new();
+        let stale: Vec<(i32, u32)> = self
+            .images
+            .iter()
+            .filter(|(_, cached)| cached.stamp != stamp)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            if let Some(cached) = self.images.remove(&key)
+                && cached.shared
+            {
+                recycled
+                    .entry((cached.pixels.width, cached.pixels.height))
+                    .or_default()
+                    .push(cached.texture);
+            }
+        }
+        for image in &frame.images {
+            let pixels = &image.pixels;
+            if self.images.contains_key(&(pixels.screen, pixels.id)) {
+                continue;
+            }
+            let shared = shares_pixels(pixels);
+            let mut entry = None;
+            let texture = if shared {
+                match recycled
+                    .get_mut(&(pixels.width, pixels.height))
+                    .and_then(Vec::pop)
+                {
+                    Some(texture) => {
+                        texture.set_shared(pixels.width, pixels.height, Arc::clone(&pixels.rgba));
+                        texture
+                    }
+                    None => image_texture(cache, pixels).0,
+                }
+            } else {
+                let (texture, cache_entry) = image_texture(cache, pixels);
+                entry = cache_entry;
+                texture
+            };
+            self.images.insert(
+                (pixels.screen, pixels.id),
+                CachedImage {
+                    pixels: Arc::clone(pixels),
+                    texture,
+                    entry,
+                    held: None,
+                    shared,
+                    stamp,
+                },
+            );
+        }
     }
 
     fn display_frame(&self) -> Option<&Arc<Frame>> {
-        if self.initial_size.renders(&self.status()) {
+        if self.lent || self.initial_size.renders(&self.status()) {
             self.frame.as_ref()
         } else {
             None
         }
+    }
+
+    /// Whether this pane, while it has the keyboard, draws a cursor that may blink: its
+    /// program's own cursor, unless the program asked for a steady one and `forced` (Force
+    /// style) does not overrule it. Not copy mode's cursor, not a cursor the program hid or
+    /// one scrolled out of view, not one beyond this pane's edge (a wider terminal another
+    /// client sizes), and not while the find field has the keys.
+    pub fn cursor_may_blink(&self, forced: bool, cell: (f32, f32)) -> bool {
+        !self.search.as_ref().is_some_and(|edit| edit.focused)
+            && self.display_frame().is_some_and(|frame| {
+                let rows = self.visible_rows(cell);
+                let start = frame.display_row_start(rows);
+                let drawn = frame.cursor.is_some_and(|(x, y)| {
+                    usize::from(x) < self.visible_cols(cell)
+                        && (start..start + rows).contains(&usize::from(y))
+                });
+                frame.copy.is_none() && drawn && (forced || !frame.cursor_steady)
+            })
+    }
+
+    /// The middle of the cursor's row in the window, also when the program hides its cursor and
+    /// draws one itself.
+    pub fn cursor_middle(&self, cell: (f32, f32)) -> Option<f32> {
+        let frame = self.display_frame()?;
+        let (_, y) = frame.cursor_at?;
+        let row = usize::from(y).checked_sub(self.display_row(cell))?;
+        (row < self.visible_rows(cell)).then(|| self.rect[1] + (row as f32 + 0.5) * cell.1)
+    }
+
+    /// Where the cursor is and what its row holds. A change to either is activity at the
+    /// cursor, which a blinking cursor is drawn for at once.
+    pub fn cursor_mark(&self) -> Option<((u16, u16), u64)> {
+        let frame = self.frame.as_ref()?;
+        let at = frame.cursor?;
+        Some((at, *frame.row_hashes.get(usize::from(at.1))?))
     }
 
     /// When this pane stops waiting for a frame at its size and draws anyway, while it waits.
@@ -495,14 +746,97 @@ impl Term {
     /// Stops waiting for a frame at this pane's size once the bound has passed; true the one
     /// time that changes what it draws.
     pub fn draw_anyway(&mut self, now: Instant) -> bool {
-        self.initial_size.give_up(now)
+        let changed = self.initial_size.give_up(now);
+        if changed {
+            self.pending_claim = None;
+        }
+        changed
+    }
+
+    /// Drops held previous frames for any replaced large image that is now resident or past
+    /// `LARGE_IMAGE_UPLOAD_GRACE`. Returns true if any pane image changed and needs a redraw.
+    pub fn release_held_images(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        for cached in self.images.values_mut() {
+            if cached.held.is_some() && cached.ready_at(now) {
+                cached.held = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Earliest time a decoded held large image hits `LARGE_IMAGE_UPLOAD_GRACE` when no GPU
+    /// uploader has made it resident yet.
+    pub fn held_image_deadline(&self, now: Instant) -> Option<Instant> {
+        self.images
+            .values()
+            .filter(|cached| cached.held.is_some())
+            .filter_map(|cached| {
+                let (entry, asked) = cached.entry.as_ref()?;
+                if entry.is_resident() || !entry.is_ready() {
+                    return None;
+                }
+                let deadline = *asked + LARGE_IMAGE_UPLOAD_GRACE;
+                (deadline > now).then_some(deadline)
+            })
+            .min()
+    }
+
+    /// When a pane opening its first stream stops staying blank and shows the exception strip.
+    pub fn opening_deadline(&self) -> Option<Instant> {
+        let m = self.connection.model.lock().expect("terminal model");
+        (!m.connected && m.control_connected && m.opening)
+            .then(|| {
+                m.opening_since
+                    .map(|since| since + rex_rune::connection::OPENING_GRACE)
+            })
+            .flatten()
+    }
+
+    /// Ends the opening grace window once `OPENING_GRACE` has elapsed; true the one time it
+    /// flips `opening` so the UI wakes once to show the exception strip.
+    pub fn expire_opening(&mut self, now: Instant) -> bool {
+        let mut m = self.connection.model.lock().expect("terminal model");
+        if !m.connected
+            && m.control_connected
+            && m.opening
+            && m.opening_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= rex_rune::connection::OPENING_GRACE
+            })
+        {
+            m.opening = false;
+            m.opening_since = None;
+            return true;
+        }
+        false
     }
 
     pub fn status(&self) -> Status {
+        self.status_at(Instant::now())
+    }
+
+    pub fn status_at(&self, now: Instant) -> Status {
         let m = self.connection.model.lock().expect("terminal model");
+        let opening = !m.connected
+            && m.control_connected
+            && m.opening
+            && m.opening_since.is_none_or(|since| {
+                now.saturating_duration_since(since) < rex_rune::connection::OPENING_GRACE
+            });
         Status {
             live: m.connected && m.control_connected,
+            opening,
             owner: m.owner,
+            claiming: !m.owner
+                && m.control_connected
+                && self.pending_claim.is_some_and(|claim| {
+                    !claim.answered
+                        && claim.epoch == m.control_epoch
+                        && now.saturating_duration_since(claim.sent) < INITIAL_SIZE_PATIENCE
+                }),
+            control: m.control_connected,
+            closed_on_server: m.closed_on_server,
             status: m.status.clone(),
         }
     }
@@ -543,6 +877,7 @@ impl Term {
             _ => false,
         };
         if is_pty_input && let Some(epoch) = self.copy_mode_active.take() {
+            self.reset_wheel_scroll();
             self.selection_revision = self.selection_revision.wrapping_add(1);
             let _ = self
                 .connection
@@ -653,6 +988,115 @@ impl Term {
 
     pub fn clear_copy_mode_active(&mut self) {
         self.copy_mode_active = None;
+        self.reset_wheel_scroll();
+    }
+
+    fn reset_wheel_scroll(&mut self) {
+        self.scroll = 0.;
+        self.scroll_target = None;
+    }
+
+    /// Whether a wheel turn goes to the program rather than local scrollback.
+    fn wheel_goes_to_program(&self, shift: bool) -> bool {
+        !shift
+            && self.status().live
+            && (self.tracking()
+                || self
+                    .frame
+                    .as_ref()
+                    .is_some_and(|f| f.alt_screen && f.alternate_scroll))
+    }
+
+    pub fn scroll_target(&self, in_copy: bool, shift: bool) -> ScrollTarget {
+        if in_copy {
+            ScrollTarget::CopyMode
+        } else if self.wheel_goes_to_program(shift) {
+            ScrollTarget::Program
+        } else {
+            ScrollTarget::Local
+        }
+    }
+
+    /// Lines to dispatch for one wheel event, keeping the fractional remainder only for the
+    /// same destination. Recovers whole notches Rune reclassified precise after a fractional
+    /// tick run, using the window-scoped calibration passed in, without carrying that memory
+    /// across trackpad gestures.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wheel_lines(
+        &mut self,
+        e: &WheelEvent,
+        cell_height: f32,
+        scale: f32,
+        multiplier: f32,
+        in_copy: bool,
+        last_ticked_wheel: &mut Option<(f64, f32)>,
+    ) -> f32 {
+        let target = self.scroll_target(in_copy, e.mods.shift);
+        if self.scroll_target != Some(target) {
+            self.scroll = 0.;
+            self.scroll_target = Some(target);
+        }
+        let effective_dy = e.unrouted_dy.filter(|dy| dy.is_finite()).unwrap_or(e.dy);
+        if e.touch || e.momentum || e.phase == GesturePhase::Began {
+            *last_ticked_wheel = None;
+        }
+        let normal_move = !e.touch && !e.momentum && e.phase == GesturePhase::Moved;
+        let mut ticks = None;
+        if !e.precise && !e.page {
+            if let Some(value) = e.ticks.filter(|ticks| ticks.is_finite()) {
+                ticks = Some(value);
+                if normal_move && value != 0.0 && effective_dy != 0.0 && effective_dy.is_finite() {
+                    let pts_per_tick = (effective_dy / value).abs();
+                    if pts_per_tick.is_finite()
+                        && pts_per_tick > 0.0
+                        && let Some(time) = e.time.filter(|time| time.is_finite())
+                    {
+                        *last_ticked_wheel = Some((time, pts_per_tick));
+                    }
+                }
+            }
+        } else if e.precise
+            && !e.page
+            && e.ticks.is_none()
+            && normal_move
+            && let Some((last_time, pts_per_tick)) = *last_ticked_wheel
+            && pts_per_tick > 0.0
+            && let Some(time) = e.time.filter(|time| time.is_finite())
+        {
+            let dt = time - last_time;
+            if (0.0..=0.5).contains(&dt) {
+                let candidate = effective_dy / pts_per_tick;
+                let magnitude = candidate.abs();
+                let whole = magnitude.round();
+                if whole >= 1.0 && (magnitude - whole).abs() <= 1e-3 {
+                    ticks = Some(candidate.round());
+                    *last_ticked_wheel = Some((time, pts_per_tick));
+                }
+            }
+        }
+        let delta = match ticks {
+            Some(ticks) => ticks * 3.0 * multiplier,
+            None => effective_dy / (cell_height * scale) * multiplier,
+        };
+        if delta.is_finite() {
+            if !self.scroll.is_finite() {
+                self.scroll = 0.;
+            }
+            self.scroll -= delta;
+            if !self.scroll.is_finite() {
+                self.scroll = 0.;
+            }
+        }
+        let lines = if self.scroll.is_finite() {
+            self.scroll.trunc()
+        } else {
+            self.scroll = 0.;
+            0.
+        };
+        if lines != 0. {
+            self.scroll -= lines;
+        }
+        lines
     }
 
     pub fn copy_visible_rows(&self, cell: (f32, f32)) -> Option<u16> {
@@ -677,6 +1121,7 @@ impl Term {
             .max(1);
         self.copy_epoch = epoch;
         self.copy_mode_active = Some(epoch);
+        self.reset_wheel_scroll();
         self.selection = None;
         self.selection_anchor = None;
         self.selecting = false;
@@ -720,6 +1165,12 @@ impl Term {
     }
 
     pub fn visible_rows(&self, cell: (f32, f32)) -> usize {
+        if self.rect[3] <= 0. {
+            return self
+                .frame
+                .as_ref()
+                .map_or(1, |f| usize::from(f.rows).max(1));
+        }
         (self.rect[3] / cell.1).floor().max(1.) as usize
     }
 
@@ -749,19 +1200,27 @@ impl Term {
     }
 
     /// A non-owner never resizes; an owner sends its grid size whenever it changes.
-    pub fn resize_if_owner(&mut self, cell: (f32, f32)) {
+    /// Pre-stream resizes only run while `visible_focused` holds (the pane is visible in the
+    /// focused window) and never for a stream permanently closed on the server.
+    pub fn resize_if_owner(&mut self, cell: (f32, f32), visible_focused: bool) {
         let status = self.status();
         self.initial_size.transition(&status);
-        if self.rect[2] <= 0. || self.rect[3] <= 0. {
+        if self.lent || self.rect[2] <= 0. || self.rect[3] <= 0. {
             return;
         }
         let cols = (self.rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
+        let cols = cols.min(self.max_columns.unwrap_or(cols));
         let rows = (self.rect[3] / cell.1).floor().clamp(1., 65535.) as u16;
         self.initial_size.layout(
             (cols, rows),
             self.frame.as_ref().map(|frame| (frame.cols, frame.rows)),
         );
-        if !status.owner || !status.live {
+        // An owner sizes a visible focused pane as soon as the host is connected, before the
+        // pane streams, so the first snapshot already comes at this grid's size.
+        let may_resize = status.owner
+            && !status.closed_on_server
+            && (status.live || (status.control && visible_focused));
+        if !may_resize {
             self.last_size = None;
         } else if self.last_size != Some((cols, rows)) {
             self.last_size = Some((cols, rows));
@@ -789,9 +1248,19 @@ impl Term {
     }
 
     /// The openable link under a point in the grid's own coordinates, with its cell index.
-    pub fn link_at(&self, x: f32, y: f32, cell: (f32, f32)) -> Option<(usize, Link)> {
+    pub fn link_at(
+        &self,
+        x: f32,
+        y: f32,
+        cell: (f32, f32),
+        options: LinkOptions,
+    ) -> Option<(usize, Link)> {
         let index = self.index(x, y, cell);
-        self.frame.as_ref()?.link_at(index).map(|l| (index, l))
+        // The margins beside the grid belong to no link.
+        if x < 0. || x >= f32::from(self.frame.as_ref()?.cols) * cell.0 {
+            return None;
+        }
+        self.link_in(index, options).map(|l| (index, l))
     }
 
     /// The server's cell (column, row) under a point in the grid's own coordinates, clamped
@@ -828,28 +1297,22 @@ impl Term {
         if lines == 0 {
             return;
         }
-        if !shift && self.status().live {
+        if self.wheel_goes_to_program(shift) {
             if self.tracking() {
                 self.send_wheel(at, lines);
                 return;
             }
-            if self
-                .frame
-                .as_ref()
-                .is_some_and(|f| f.alt_screen && f.alternate_scroll)
-            {
-                let key = if lines < 0 { "up" } else { "down" };
-                if let Some(payloads) = keys::synthesize(key) {
-                    // Use ordinary key input so server bindings and terminal key modes apply.
-                    // Match the mouse-report limit for a single large wheel event.
-                    for _ in 0..lines.unsigned_abs().min(8) {
-                        for payload in &payloads {
-                            self.send(Command::Key(payload.clone()));
-                        }
+            let key = if lines < 0 { "up" } else { "down" };
+            if let Some(payloads) = keys::synthesize(key) {
+                // Use ordinary key input so server bindings and terminal key modes apply.
+                // Match the mouse-report limit for a single large wheel event.
+                for _ in 0..lines.unsigned_abs().min(8) {
+                    for payload in &payloads {
+                        self.send(Command::Key(payload.clone()));
                     }
                 }
-                return;
             }
+            return;
         }
         self.send(Command::Scroll(lines as isize));
     }
@@ -936,6 +1399,7 @@ impl Term {
     pub fn end_selection(&mut self) {
         self.copy_wanted = None;
         self.primary_press = None;
+        self.pressed_link = None;
         if self.selecting
             && let Some(mut input) = self.last_selection_input
         {
@@ -1049,21 +1513,6 @@ pub enum CursorLook {
     Hollow,
 }
 
-fn hash_cell(cell: &Cell, h: &mut DefaultHasher) {
-    cell.text.hash(h);
-    (cell.fg, cell.bg, cell.underline_color, cell.spacer_tail).hash(h);
-    let s = &cell.style;
-    (
-        s.bold,
-        s.italic,
-        s.faint,
-        s.strikethrough,
-        s.underline,
-        s.overline,
-    )
-        .hash(h);
-}
-
 #[derive(Clone, Copy, PartialEq)]
 struct RunStyle {
     fg: u32,
@@ -1100,9 +1549,34 @@ impl RunStyle {
     }
 }
 
-fn glyph_run(content: String, style: RunStyle, x: f32, y: f32, m: &Metrics) -> El {
+fn glyph_run(content: String, style: RunStyle, x: f32, y: f32, wide: bool, m: &Metrics) -> El {
     let font = face(m, style.bold, style.italic);
     let color = rgb(style.fg);
+    if m.inset != 0. && !content.is_ascii() {
+        // Rune centres fallback glyphs within the tracked advance, but leaves
+        // matching advances alone. Shape at zero spacing and centre that result
+        // in the terminal's one or two columns, including under a block cursor.
+        let columns = if wide { 2. } else { 1. };
+        let inset = columns * m.inset;
+        let glyph = text(content).nowrap().font(font.tracking(0.)).color(color);
+        if !style.strike {
+            return glyph.absolute(x + inset, y);
+        }
+        // Let Rune strike one tracked ASCII space per column in the primary
+        // face, starting at the same inset as an adjacent ASCII segment.
+        let spaces = if wide { "  " } else { " " };
+        let strike = text(spaces)
+            .a11y_hidden()
+            .nowrap()
+            .font(font)
+            .color(color)
+            .strike(0, spaces.len(), Some(color));
+        return el()
+            .absolute(x, y)
+            .size(columns * m.cell.0, m.cell.1)
+            .child(glyph.absolute(inset, 0.))
+            .child(strike.absolute(m.inset, 0.));
+    }
     let len = content.len();
     let mut e = text(content);
     if style.strike {
@@ -1111,8 +1585,8 @@ fn glyph_run(content: String, style: RunStyle, x: f32, y: f32, m: &Metrics) -> E
     e.nowrap().font(font).color(color).absolute(x + m.inset, y)
 }
 
-/// (ASCII character, bold, italic, grid style, cell width, fonts) → advances one cell.
-type FitCache = std::collections::HashMap<(char, bool, bool, u64, u32, u64), bool>;
+/// (ASCII character, the face it is drawn in, cell width, fonts) → advances one cell.
+type FitCache = std::collections::HashMap<(char, u64, u32, u64), bool>;
 
 thread_local! {
     /// Even ASCII needs a width check: the grid can be set in a proportional font.
@@ -1123,7 +1597,7 @@ thread_local! {
 fn face(m: &Metrics, bold: bool, italic: bool) -> TextStyle {
     let mut font = m.style;
     if bold && m.bold {
-        font.weight = 700.;
+        font.weight = m.bold_weight;
     }
     if italic && m.italic {
         font = font.italic();
@@ -1132,22 +1606,24 @@ fn face(m: &Metrics, bold: bool, italic: bool) -> TextStyle {
 }
 
 fn fits_cell(ch: char, bold: bool, italic: bool, m: &Metrics) -> bool {
-    let (bold, italic) = (bold && m.bold, italic && m.italic);
+    // The face itself is the key: a new bold weight is another face to measure, with
+    // the family and the cell as they were.
+    let font = face(m, bold, italic);
     let fits = || {
         let mut utf8 = [0; 4];
-        let advance = rune::text::advance(ch.encode_utf8(&mut utf8), face(m, bold, italic));
+        let advance = rune::text::advance(ch.encode_utf8(&mut utf8), font);
         (advance - m.cell.0).abs() < 0.01
     };
     // Fallback arrival clears Rune's row memos but doesn't advance font_epoch().
     if !ch.is_ascii() {
-        return fits();
+        // A spaced segment shares one inset and tracking. Give non-ASCII
+        // cells their own origin in glyph_run instead.
+        return m.inset == 0. && fits();
     }
     let mut style = DefaultHasher::new();
-    m.style.hash(&mut style);
+    font.hash(&mut style);
     let key = (
         ch,
-        bold,
-        italic,
         style.finish(),
         m.cell.0.to_bits(),
         rune::text::font_epoch(),
@@ -1159,6 +1635,9 @@ fn fits_cell(ch: char, bold: bool, italic: bool, m: &Metrics) -> bool {
 /// per style change, so colours and weights never add elements.
 struct Segment {
     col: usize,
+    ligate: bool,
+    /// The weight of a bold span (`Metrics::bold_weight`).
+    bold_weight: f32,
     text: String,
     spans: Vec<Span>,
     strikes: Vec<(usize, usize, u32)>,
@@ -1167,9 +1646,11 @@ struct Segment {
 }
 
 impl Segment {
-    fn new(col: usize) -> Self {
+    fn new(col: usize, ligate: bool, bold_weight: f32) -> Self {
         Self {
             col,
+            ligate,
+            bold_weight,
             text: String::new(),
             spans: Vec::new(),
             strikes: Vec::new(),
@@ -1185,7 +1666,7 @@ impl Segment {
                 let mut span = Span::new(self.start, end);
                 span.color = Some(color);
                 if style.bold {
-                    span.weight = Some(700.);
+                    span.weight = Some(self.bold_weight);
                 }
                 span.italic = style.italic;
                 self.spans.push(span);
@@ -1204,6 +1685,7 @@ impl Segment {
         self.text.push_str(text);
     }
     fn finish(mut self, m: &Metrics) -> Option<El> {
+        let style = self.style;
         self.close_span();
         // Trailing blanks need no glyph: underlines and overlines are drawn on their own.
         while self.text.ends_with(' ')
@@ -1220,16 +1702,47 @@ impl Segment {
         if self.text.trim().is_empty() && self.strikes.is_empty() {
             return None;
         }
+        let feature_span = if self.ligate
+            && self.text.len() > 1
+            && style.is_some_and(|s| {
+                let font = face(m, s.bold, s.italic);
+                rune::text::ascii_metrics(font)
+                    .is_some_and(|(_, width, fixed)| fixed && (width - m.cell.0).abs() < 0.01)
+            }) {
+            ligature_span(&self.text, &self.spans, m)
+        } else {
+            None
+        };
         let mut e = rich(self.text, self.spans)
             // The server owns line breaks. Fractional-DPI rounding must not wrap a run again.
             .nowrap()
             .font(m.style)
             .absolute(self.col as f32 * m.cell.0 + m.inset, 0.);
+        if let Some(features) = feature_span {
+            e = e.span_style(features);
+        }
         for (a, b, fg) in self.strikes {
             e = e.strike(a, b, Some(rgb(fg)));
         }
         Some(e)
     }
+}
+
+/// Rune's mono style disables ligatures at element level. An explicit range overrides
+/// those three features, keeping kern off. Leave the run plain if the font changes its width.
+fn ligature_span(text: &str, spans: &[Span], m: &Metrics) -> Option<rune::SpanStyle> {
+    let features = rune::SpanStyle::new(0, text.len()).features(LIGATURE_FEATURES);
+    let (_, plain) = rune::text::content_widths(text, spans, m.style);
+    let (_, advance) = rune::text::content_widths_styled(
+        text,
+        spans,
+        std::slice::from_ref(&features),
+        m.style,
+        rune::text::RichLayoutOptions::default(),
+    );
+    // Both layouts sum actual glyph advances. Multiplying a single cell advance does
+    // not accumulate the rounding error of a long run of those advances.
+    ((advance - plain).abs() <= plain * (8. * f32::EPSILON)).then_some(features)
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq)]
@@ -1248,6 +1761,17 @@ struct Marks<'a> {
     /// they can be rounded: top-left, top-right, bottom-right, bottom-left.
     corners: [bool; 4],
     search: &'a [(usize, usize, bool)],
+    cursor: Option<usize>,
+    echo_from: Option<usize>,
+}
+
+impl Marks<'_> {
+    fn unligated_at(&self, col: usize) -> bool {
+        self.cursor == Some(col)
+            || self.echo_from.is_some_and(|start| col >= start)
+            || self.selection.is_some_and(|(a, b)| (a..=b).contains(&col))
+            || self.search.iter().any(|&(a, b, _)| (a..=b).contains(&col))
+    }
 }
 
 /// The outer corners of one row's selection `on`, given the rows above and below it: a
@@ -1316,6 +1840,18 @@ fn selected_colors(colors: &TermColors, text: u32, ground: u32) -> (u32, u32) {
     }
 }
 
+/// How a cell's background is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CellPaint {
+    /// Not at all: the pane's own background shows, translucent with the window's.
+    Ground,
+    /// An opaque fill.
+    Opaque(u32),
+    /// A fill that keeps the window's background opacity (Background opacity for coloured
+    /// cells), drawn `SrcAtop` over the pane's background.
+    Translucent(u32),
+}
+
 /// The server's default background for a row and the colour this client draws it as.
 #[derive(Clone, Copy)]
 struct RowBg {
@@ -1363,21 +1899,35 @@ fn row_pass(
         .motion(STILL);
     // Images below text belong between the background and glyph passes.
     if pass != RowPass::Text {
+        let mut translucent_bgs: Vec<El> = Vec::new();
         let mut start = 0;
         while start < cells.len() {
-            let bg = cells[start].bg;
+            let paint = colors.paint(&cells[start], frame_bg, body);
             let mut end = start + 1;
-            while end < cells.len() && cells[end].bg == bg {
+            while end < cells.len() && colors.paint(&cells[end], frame_bg, body) == paint {
                 end += 1;
             }
-            if bg != frame_bg {
-                row = row.child(
-                    el().absolute(start as f32 * cw, 0.)
-                        .size((end - start) as f32 * cw, ch)
-                        .fill(rgb(bg)),
-                );
+            let rect = |fill: u32| {
+                el().absolute(start as f32 * cw, 0.)
+                    .size((end - start) as f32 * cw, ch)
+                    .fill(rgb(fill))
+            };
+            match paint {
+                CellPaint::Ground => {}
+                CellPaint::Opaque(fill) => row = row.child(rect(fill)),
+                CellPaint::Translucent(fill) => translucent_bgs.push(rect(fill)),
             }
             start = end;
+        }
+        if !translucent_bgs.is_empty() {
+            row = row.child(
+                el().w_full()
+                    .h(ch)
+                    .blend_mode(rune::BlendMode::SrcAtop)
+                    .instant_changes()
+                    .motion(STILL)
+                    .children(translucent_bgs),
+            );
         }
         for &(a, b, selected) in marks.search {
             let mark = el()
@@ -1400,6 +1950,7 @@ fn row_pass(
             let b = b.min(cells.len().saturating_sub(1));
             let fill_at = |col: usize| {
                 let style = RunStyle::of(&cells[col], frame_bg, body);
+                let style = style.brightened(&cells[col], frame_bg, body, m);
                 selected_colors(colors, style.fg, ground_of(&cells[col], frame_bg, body)).0
             };
             let radius = if colors.selection.rounded {
@@ -1442,6 +1993,7 @@ fn row_pass(
         let mut style = RunStyle::of(&cells[col], frame_bg, body);
         style.bold &= m.bold;
         style.italic &= m.italic;
+        let mut style = style.brightened(&cells[col], frame_bg, body, m);
         if sel.is_some_and(|(a, b)| (a..=b).contains(&col)) {
             let ground = ground_of(&cells[col], frame_bg, body);
             style.fg = selected_colors(colors, style.fg, ground).1;
@@ -1457,6 +2009,11 @@ fn row_pass(
     let mut segment: Option<Segment> = None;
     for (col, cell) in cells.iter().enumerate() {
         if cell.spacer_tail || cell.text.starts_with('\u{10eeee}') {
+            if m.ligatures
+                && let Some(done) = segment.take().and_then(|s| s.finish(m))
+            {
+                row = row.child(done);
+            }
             continue;
         }
         let style = style_at(col);
@@ -1478,17 +2035,40 @@ fn row_pass(
         }
         let fits = !wide && single.is_some_and(|c| fits_cell(c, style.bold, style.italic, m));
         if fits {
+            let ligate = m.ligatures
+                && text
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| (b' '..=b'~').contains(b))
+                && !marks.unligated_at(col);
+            if m.ligatures
+                && segment.as_ref().is_some_and(|s| {
+                    s.ligate != ligate
+                        || s.style != Some(style)
+                        || cell.breaks_ligature_after(&cells[col - 1])
+                })
+                && let Some(done) = segment.take().and_then(|s| s.finish(m))
+            {
+                row = row.child(done);
+            }
             if text == " " && segment.is_none() && !style.strike {
                 continue;
             }
             segment
-                .get_or_insert_with(|| Segment::new(col))
+                .get_or_insert_with(|| Segment::new(col, ligate, m.bold_weight))
                 .push(text, style);
         } else {
             if let Some(done) = segment.take().and_then(|s| s.finish(m)) {
                 row = row.child(done);
             }
-            row = row.child(glyph_run(text.to_owned(), style, col as f32 * cw, 0., m));
+            row = row.child(glyph_run(
+                text.to_owned(),
+                style,
+                col as f32 * cw,
+                0.,
+                wide,
+                m,
+            ));
         }
     }
     if let Some(done) = segment.and_then(|s| s.finish(m)) {
@@ -1600,9 +2180,85 @@ fn decoration_shape(style: &RunStyle, width: f32, height: f32, px: f32) -> Shape
     shape
 }
 
+/// One Kitty image's pixels and the GPU handle they made. When `shared` is true
+/// (at most `SHARED_IMAGE_MAX` pixels a side), the handle is owned by this pane
+/// and updated in place so its atlas slot and Rune node identity survive new
+/// frames. Larger images borrow a content-addressed handle from Rune's
+/// `ImageCache`, which must never be mutated with `set_shared` or recycled.
+struct CachedImage {
+    pixels: Arc<ImagePixels>,
+    texture: rune::Pixels,
+    /// The cache entry behind a large image's `texture`, which says when it is ready, and
+    /// when it was asked for.
+    entry: Option<(rune::Image, Instant)>,
+    /// The last ready texture of a replaced large image, drawn until `texture` is ready.
+    held: Option<rune::Pixels>,
+    shared: bool,
+    stamp: u64,
+}
+
+impl CachedImage {
+    /// Whether `texture` can be drawn at `now`: shared handles are ready at once, cached
+    /// ones once Rune has uploaded them to the GPU. Decoded is not enough: a decoded image
+    /// that is not resident draws nothing while its upload runs. Without a GPU uploader
+    /// (tests, or a lost device) nothing becomes resident, so a decoded image counts as
+    /// ready after a grace period rather than holding the old frame forever.
+    fn ready_at(&self, now: Instant) -> bool {
+        self.entry.as_ref().is_none_or(|(entry, asked)| {
+            entry.is_resident()
+                || (entry.is_ready()
+                    && now.saturating_duration_since(*asked) >= LARGE_IMAGE_UPLOAD_GRACE)
+        })
+    }
+
+    fn ready(&self) -> bool {
+        self.ready_at(Instant::now())
+    }
+
+    /// The texture to draw: the newest once it is ready, until then the last one that was.
+    fn drawn(&self) -> &rune::Pixels {
+        match &self.held {
+            Some(held) if !self.ready() => held,
+            _ => &self.texture,
+        }
+    }
+}
+
+/// Kitty tiles are small enough for Rune's zero-copy shared path, which uploads
+/// straight-alpha pixels without hashing or a mip chain. A larger image takes the
+/// cache's off-thread premultiplied mips instead.
+const SHARED_IMAGE_MAX: u32 = 2048;
+
+/// How long a decoded large image may wait for its GPU upload before it is drawn anyway.
+const LARGE_IMAGE_UPLOAD_GRACE: Duration = Duration::from_millis(500);
+
+/// Whether this image takes Rune's zero-copy shared path rather than the cache's mips.
+fn shares_pixels(pixels: &ImagePixels) -> bool {
+    pixels.width.max(pixels.height) <= SHARED_IMAGE_MAX
+}
+
+/// A handle for these pixels, with the cache entry behind it when the image is large.
+fn image_texture(
+    cache: &rune::ImageCache,
+    pixels: &ImagePixels,
+) -> (rune::Pixels, Option<(rune::Image, Instant)>) {
+    if shares_pixels(pixels) {
+        (
+            rune::Pixels::from_shared(pixels.width, pixels.height, Arc::clone(&pixels.rgba)),
+            None,
+        )
+    } else {
+        let entry = cache.rgba(pixels.width, pixels.height, Arc::clone(&pixels.rgba));
+        // Upload off the UI thread as soon as it is decoded, so the held frame can give way
+        // to this one without a blank frame in between.
+        entry.warm();
+        (entry.pixels().clone(), Some((entry, Instant::now())))
+    }
+}
+
 fn image_el(
     image: &TermImage,
-    texture: &rune::Image,
+    texture: &rune::Pixels,
     frame: &Frame,
     m: &Metrics,
     start: usize,
@@ -1630,7 +2286,7 @@ fn image_el(
                 image.pixels.width as f32 * sx,
                 image.pixels.height as f32 * sy,
             )
-            .pixels(texture.pixels()),
+            .pixels(texture),
     )
 }
 
@@ -1639,6 +2295,9 @@ pub struct GridLook {
     /// The shape the pane with the keyboard draws whatever its program asked for (Force
     /// style); none draws the frame's own.
     pub cursor_force: Option<CursorShape>,
+    /// The off half of a blink: the program's cursor and the character on it are left out of
+    /// this frame. Copy mode's cursor and the input method's anchor are not.
+    pub blink_off: bool,
     /// The terminal owns the input method when this is set, even without a visible cursor.
     pub ime: Option<rune::OptionAsAlt>,
     pub colors: TermColors,
@@ -1663,6 +2322,11 @@ pub struct TermColors {
     /// Keep a background colour a program set for its pane (OSC 11) instead of substituting
     /// `background`.
     pub keep_program_background: bool,
+    /// Apply the window's background opacity to explicit cell backgrounds too (`SrcAtop`).
+    pub transparent_cell_bg: bool,
+    /// The window's background is translucent (Background opacity), so a cell that set its
+    /// own background or is inverse video is filled even in the default background's colour.
+    pub translucent_window: bool,
 }
 impl Default for TermColors {
     fn default() -> Self {
@@ -1685,6 +2349,8 @@ impl TermColors {
             search_match: palette.accent,
             search_text: palette.on_accent,
             keep_program_background: false,
+            transparent_cell_bg: false,
+            translucent_window: false,
         }
     }
 
@@ -1698,6 +2364,35 @@ impl TermColors {
     pub fn with_program_background(mut self, keep: bool) -> Self {
         self.keep_program_background = keep;
         self
+    }
+
+    /// Whether explicit cell backgrounds inherit the window's background opacity.
+    pub fn with_transparent_cell_bg(mut self, transparent: bool) -> Self {
+        self.transparent_cell_bg = transparent;
+        self
+    }
+
+    /// Whether the window's background is translucent.
+    pub fn with_translucent_window(mut self, translucent: bool) -> Self {
+        self.translucent_window = translucent;
+        self
+    }
+
+    /// How `cell`'s background is drawn on a row whose default background is `frame_bg`,
+    /// drawn as `body`. Whether it is filled follows what set it (a program's colour, inverse
+    /// video or the default), never its colour alone: under a translucent window a cell in the
+    /// default's colour that a program chose stays opaque.
+    fn paint(&self, cell: &Cell, frame_bg: u32, body: u32) -> CellPaint {
+        let fill = if cell.bg == frame_bg { body } else { cell.bg };
+        if self.transparent_cell_bg && cell.explicit_bg && !cell.style.inverse {
+            CellPaint::Translucent(fill)
+        } else if cell.bg != frame_bg
+            || self.translucent_window && (cell.explicit_bg || cell.style.inverse)
+        {
+            CellPaint::Opaque(fill)
+        } else {
+            CellPaint::Ground
+        }
     }
 
     /// What the server's default background `frame_bg` draws as: `frame_bg` when a program
@@ -1749,94 +2444,6 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
     let start = frame.display_row_start(visible);
     let colors = &look.colors;
     let body = colors.body(frame.bg, frame.bg_from_program);
-    // The terminal owns the selection, so only its own rows are drawn. Guessing the range
-    // from the pointer between two of its frames meant a second engine with its own rule:
-    // Ghostty leaves out a cell the pointer has not crossed 60% of, and the guess did not,
-    // so each pointer event painted the guess and each answer painted over it, a cell under
-    // the pointer flickering back and forth for the whole drag.
-    let selected_on = |y: usize| frame.selection_rows.get(y).copied().flatten();
-    let rows = |mut grid: El, pass: RowPass| {
-        for (y, cells) in frame.cells.iter().enumerate().skip(start).take(visible) {
-            let selected = selected_on(y);
-            let marks = Marks {
-                selection: selected,
-                corners: selected.map_or([false; 4], |on| {
-                    selection_corners(
-                        on,
-                        y.checked_sub(1).and_then(selected_on),
-                        selected_on(y + 1),
-                    )
-                }),
-                search: frame
-                    .search
-                    .as_ref()
-                    .map(|search| search.on_row(y))
-                    .unwrap_or_default(),
-            };
-            let mut h = DefaultHasher::new();
-            for cell in cells {
-                hash_cell(cell, &mut h);
-            }
-            (
-                &marks,
-                frame.bg,
-                body,
-                cw.to_bits(),
-                ch.to_bits(),
-                m.px.to_bits(),
-                m.style,
-                (m.bold, m.italic, m.inset.to_bits(), m.leading.to_bits()),
-                pass,
-                colors,
-            )
-                .hash(&mut h);
-            let top = (y - start) as f32 * ch;
-            let id = format!("{key}/r{}:{pass:?}", y - start);
-            let bg = RowBg {
-                frame: frame.bg,
-                body,
-            };
-            grid = grid.child(memo(id, h.finish(), || {
-                row_pass(cells, top, bg, &marks, m, pass, colors)
-            }));
-        }
-        grid
-    };
-    let images = |mut grid: El, layer: i32| {
-        for (index, image) in frame
-            .images
-            .iter()
-            .enumerate()
-            .filter(|(_, image)| image.placement.layer == layer)
-        {
-            if let Some((_, texture)) = term.images.get(&(Arc::as_ptr(&image.pixels) as usize)) {
-                grid = grid.child(
-                    image_el(image, texture, frame, m, start).key(format!("{key}/image:{index}")),
-                );
-            }
-        }
-        grid
-    };
-    let mut grid = el()
-        .w_full()
-        .h_full()
-        .clip_rounded(0.)
-        .instant_changes()
-        .motion(STILL);
-    if frame.images.is_empty() {
-        grid = rows(grid, RowPass::All);
-    } else {
-        grid = images(grid, 0);
-        grid = rows(grid, RowPass::Background);
-        grid = images(grid, 1);
-        grid = rows(grid, RowPass::Text);
-        grid = images(grid, 2);
-    }
-    if let Some((_, link)) = &term.link {
-        for mark in link_marks(key, frame, link, start..start + visible, m, body) {
-            grid = grid.child(mark);
-        }
-    }
     let echo_overlay = (term.local_echo_mode != LocalEcho::Off
         && term.local_echo.has_pending()
         && !term.panel_blocks_input
@@ -1854,6 +2461,145 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
         )
     })
     .flatten();
+    let visible_cursor = look.cursor.and_then(|_| {
+        frame
+            .copy
+            .map(|view| view.cursor)
+            .or_else(|| echo_overlay.as_ref().map(|ov| ov.cursor))
+            .or(frame.cursor)
+    });
+    // The terminal owns the selection, so only its own rows are drawn. Guessing the range
+    // from the pointer between two of its frames meant a second engine with its own rule:
+    // Ghostty leaves out a cell the pointer has not crossed 60% of, and the guess did not,
+    // so each pointer event painted the guess and each answer painted over it, a cell under
+    // the pointer flickering back and forth for the whole drag.
+    let selected_on = |y: usize| frame.selection_rows.get(y).copied().flatten();
+    let rows = |mut grid: El, pass: RowPass| {
+        for (y, cells) in frame.cells.iter().enumerate().skip(start).take(visible) {
+            let selected = selected_on(y);
+            let m = &Metrics {
+                ligatures: m.ligatures && pass != RowPass::Background,
+                ..*m
+            };
+            let marks = Marks {
+                selection: selected,
+                corners: selected.map_or([false; 4], |on| {
+                    selection_corners(
+                        on,
+                        y.checked_sub(1).and_then(selected_on),
+                        selected_on(y + 1),
+                    )
+                }),
+                search: frame
+                    .search
+                    .as_ref()
+                    .map(|search| search.on_row(y))
+                    .unwrap_or_default(),
+                cursor: visible_cursor
+                    .filter(|&(_, row)| m.ligatures && usize::from(row) == y)
+                    .map(|(col, _)| usize::from(col)),
+                // Predicted input replaces cells from here on. A ligature to its
+                // left must not extend underneath the independent echo overlay.
+                echo_from: echo_overlay
+                    .as_ref()
+                    .filter(|echo| m.ligatures && usize::from(echo.row) == y)
+                    .map(|echo| usize::from(echo.start_col)),
+            };
+            let mut h = DefaultHasher::new();
+            frame.row_hashes[y].hash(&mut h);
+            if m.ligatures {
+                // Only the boundary affects shaping, not the destination of a whole link.
+                for pair in cells.windows(2) {
+                    pair[1].breaks_ligature_after(&pair[0]).hash(&mut h);
+                }
+            }
+            (
+                &marks,
+                frame.bg,
+                body,
+                cw.to_bits(),
+                ch.to_bits(),
+                m.px.to_bits(),
+                m.style,
+                (
+                    m.bold,
+                    m.bold_weight.to_bits(),
+                    m.italic,
+                    m.bright_bold,
+                    m.ligatures,
+                    m.inset.to_bits(),
+                    m.leading.to_bits(),
+                ),
+                pass,
+                colors,
+            )
+                .hash(&mut h);
+            let top = (y - start) as f32 * ch;
+            let id = format!("{key}/r{}:{pass:?}", y - start);
+            let bg = RowBg {
+                frame: frame.bg,
+                body,
+            };
+            grid = grid.child(memo(id, h.finish(), || {
+                row_pass(cells, top, bg, &marks, m, pass, colors)
+            }));
+        }
+        grid
+    };
+    // Stable node keys: the same image keeps its Rune node across scrolls, so a moving
+    // tile reuses one node instead of invalidating every tile's identity.
+    let mut occurrences: HashMap<u32, usize> = HashMap::new();
+    let placements: Vec<(String, &TermImage)> = frame
+        .images
+        .iter()
+        .map(|image| {
+            let count = occurrences.entry(image.pixels.id).or_insert(0);
+            let node = format!("{key}/img:{}:{}", image.pixels.id, count);
+            *count += 1;
+            (node, image)
+        })
+        .collect();
+    let images = |mut grid: El, layer: i32| {
+        for (node, image) in placements
+            .iter()
+            .filter(|(_, image)| image.placement.layer == layer)
+        {
+            let pixels = &image.pixels;
+            if let Some(cached) = term.images.get(&(pixels.screen, pixels.id)) {
+                grid =
+                    grid.child(image_el(image, cached.drawn(), frame, m, start).key(node.clone()));
+            }
+        }
+        grid
+    };
+    let mut grid = el()
+        .w_full()
+        .h_full()
+        .clip_rounded(0.)
+        .instant_changes()
+        .motion(STILL);
+    if frame.images.is_empty() {
+        grid = rows(grid, RowPass::All);
+    } else {
+        // Only a layer-between-images split needs two row passes; otherwise one pass
+        // draws every row behind no image.
+        let split = frame.images.iter().any(|image| image.placement.layer == 1);
+        grid = images(grid, 0);
+        if split {
+            grid = rows(grid, RowPass::Background);
+            grid = images(grid, 1);
+            grid = rows(grid, RowPass::Text);
+        } else {
+            grid = rows(grid, RowPass::All);
+        }
+        grid = images(grid, 2);
+    }
+    if let Some((_, link)) = &term.link {
+        let machine = term.link_machine.as_deref();
+        for mark in link_marks(key, frame, link, machine, start..start + visible, m, body) {
+            grid = grid.child(mark);
+        }
+    }
     let echo_cells = echo_overlay.as_ref().map(|ov| {
         ov.cells
             .iter()
@@ -1884,7 +2630,10 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
                 body,
             },
             &Marks::default(),
-            m,
+            &Metrics {
+                ligatures: false,
+                ..*m
+            },
             RowPass::All,
             colors,
         )
@@ -1942,7 +2691,7 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
                     };
                     style.bold &= m.bold;
                     style.italic &= m.italic;
-                    grid = grid.child(glyph_run(cell.text.clone(), style, px, py, m));
+                    grid = grid.child(glyph_run(cell.text.clone(), style, px, py, view.wide, m));
                 }
             }
         }
@@ -1950,6 +2699,7 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
         && let Some(cursor_look) = look.cursor
         && (y as usize) >= start
         && (y as usize) < start + visible
+        && !look.blink_off
     {
         let (px, py) = (x as f32 * cw, (y as usize - start) as f32 * ch);
         let cell = echo_overlay
@@ -1981,7 +2731,12 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
                     .unwrap_or(body),
                 ..RunStyle::of(cell, frame.bg, body)
             };
-            grid = grid.child(glyph_run(cell.text.clone(), style, px, py, m));
+            let wide = frame
+                .cells
+                .get(y as usize)
+                .and_then(|row| row.get(x as usize + 1))
+                .is_some_and(|next| next.spacer_tail);
+            grid = grid.child(glyph_run(cell.text.clone(), style, px, py, wide, m));
         }
     }
     if let Some(option_as_alt) = look.ime {
@@ -2052,17 +2807,23 @@ fn link_marks(
     key: &str,
     frame: &Frame,
     link: &Link,
+    machine: Option<&str>,
     rows: std::ops::Range<usize>,
     m: &Metrics,
     body: u32,
 ) -> Vec<El> {
     let (cw, ch) = m.cell;
     let cols = frame.cols as usize;
-    let help = format!(
-        "{}+click to open {}",
-        super::platform::keys::primary_name(),
-        link.uri
-    );
+    let key_name = super::platform::keys::primary_name();
+    let help = match &link.target {
+        Target::Url(uri) => format!("{key_name}+click to open {uri}"),
+        Target::App(uri) => format!("{key_name}+click for app link {}", uri.as_str()),
+        Target::LocalPath(path) => format!("{key_name}+click to review local path {path}"),
+        Target::Page(path) => format!("{key_name}+click to open the page {path}"),
+        Target::RemotePath(file) => {
+            super::terminal_links::remote_help(key_name, file, machine.unwrap_or_default())
+        }
+    };
     let color = frame
         .cells
         .get(link.start / cols)
@@ -2104,7 +2865,8 @@ mod tests {
         cells: Vec<Cell>,
     }
     fn view(s: &RowState, _: &mut Cx<RowState>) -> El {
-        let m = metrics(15.);
+        // A 15 px row, not 15 pt: the assertions below pin its pixel height.
+        let m = metrics_for(15., &Typography::default());
         el().w_full()
             .h_full()
             .child(row_el(&s.cells, 0., 0, None, &m))
@@ -2164,13 +2926,15 @@ mod tests {
         const SCANNER: u32 = 0xff0000;
         const LABEL: u32 = 0x00ff00;
         fn scanner_view(term: &Term, _: &mut Cx<Term>) -> El {
+            // 15 px, not 15 pt: the scanner origins below are pinned to its 9 px advance.
             let m = Metrics {
                 px: SCALE,
-                ..metrics(15.)
+                ..metrics_for(15., &Typography::default())
             };
             let look = GridLook {
                 cursor: None,
                 cursor_force: None,
+                blink_off: false,
                 ime: None,
                 colors: TermColors::default(),
             };
@@ -2235,36 +2999,7 @@ mod tests {
             xs.sort_by(f32::total_cmp);
             xs
         };
-        let assert_scanner = |rt: &Runtime<Term>, scanner: &str| {
-            let runs: Vec<_> = rt
-                .elements()
-                .into_iter()
-                .filter_map(|e| Some((e.text?, e.rect, e.text_style?.family)))
-                .collect();
-            let cells: Vec<_> = runs
-                .iter()
-                .filter_map(|(text, rect, _)| match text.as_str() {
-                    "■" => Some(('■', rect[0])),
-                    "⬝" => Some(('⬝', rect[0])),
-                    _ => None,
-                })
-                .collect();
-            let expected: Vec<_> = scanner
-                .chars()
-                .enumerate()
-                .map(|(col, glyph)| (glyph, col as f32 * CELL_PT))
-                .collect();
-            assert_eq!(
-                cells, expected,
-                "scanner glyphs start at exact cell origins; text, rect and face: {runs:?}"
-            );
-            assert!(
-                runs.iter()
-                    .any(|(text, _, family)| text == "⬝"
-                        && family.as_deref() == Some(SCANNER_FAMILY)),
-                "the scanner dot must resolve to the fixture; text, rect and face: {runs:?}"
-            );
-
+        let assert_scanner = |rt: &mut Runtime<Term>, scanner: &str| {
             let xs = glyph_x(rt, SCANNER);
             assert_eq!(
                 xs.len(),
@@ -2279,6 +3014,38 @@ mod tests {
                     "{scanner}: glyph at {x} paints away from column {col} (x={origin})"
                 );
             }
+
+            // Rune can fit fallback symbols into a shaped run. Read the clusters in the
+            // rendered frame so this checks their cell origins regardless of batching.
+            let snapshot = rt.frame_snapshot(0.).snapshot;
+            let mut cells = Vec::new();
+            for command in &snapshot.commands {
+                let rune::PaintCommand::Text(run) = command else {
+                    continue;
+                };
+                for cluster in &run.clusters {
+                    let text = &run.display[cluster.bytes.clone()];
+                    if matches!(text, "■" | "⬝") {
+                        cells.push((
+                            text,
+                            run.baseline_origin[0] + cluster.x,
+                            run.resolved_family.as_ref(),
+                        ));
+                    }
+                }
+            }
+            assert_eq!(cells.len(), scanner.chars().count(), "{cells:?}");
+            for (col, ((text, x, _), glyph)) in cells.iter().zip(scanner.chars()).enumerate() {
+                let mut utf8 = [0; 4];
+                assert_eq!(*text, glyph.encode_utf8(&mut utf8), "{cells:?}");
+                assert!((x - col as f32 * CELL_PT).abs() < 0.01, "{cells:?}");
+            }
+            assert!(
+                cells
+                    .iter()
+                    .any(|&(text, _, face)| text == "⬝" && face == SCANNER_FAMILY),
+                "the scanner dot must resolve to the fixture: {cells:?}"
+            );
         };
 
         set_scanner(&mut rt, "        ");
@@ -2305,13 +3072,13 @@ mod tests {
             baseline,
             "after fallback, same VT frame"
         );
-        assert_scanner(&rt, first);
+        assert_scanner(&mut rt, first);
         for scanner in ["■■⬝⬝⬝⬝⬝⬝", "■■■■■■⬝⬝", "⬝⬝■■■■■■", "⬝⬝⬝⬝⬝⬝⬝■"]
         {
             set_scanner(&mut rt, scanner);
             rt.frame(1. / 60.);
             assert_eq!(glyph_x(&rt, LABEL), baseline, "scanner frame {scanner}");
-            assert_scanner(&rt, scanner);
+            assert_scanner(&mut rt, scanner);
         }
     }
 
@@ -2348,7 +3115,7 @@ mod tests {
         let frame = renderer.frame(&terminal).unwrap();
         let mut rt = Runtime::with_text(
             RowState {
-                cells: frame.cells[0].clone(),
+                cells: frame.cells[0].to_vec(),
             },
             view,
             (500., 50.),
@@ -2368,7 +3135,11 @@ mod tests {
     fn an_owner_waits_once_per_live_ownership_epoch_and_a_non_owner_never_waits() {
         let status = |live, owner| Status {
             live,
+            opening: false,
             owner,
+            claiming: false,
+            control: live,
+            closed_on_server: false,
             status: String::new(),
         };
         let mut size = InitialSize::default();
@@ -2434,7 +3205,11 @@ mod tests {
     fn a_wait_that_runs_out_ends_once_even_if_the_size_never_comes() {
         let status = Status {
             live: true,
+            opening: false,
             owner: true,
+            claiming: false,
+            control: true,
+            closed_on_server: false,
             status: String::new(),
         };
         let mut size = InitialSize::default();
@@ -2450,6 +3225,178 @@ mod tests {
         assert!(
             size.renders(&status),
             "the same ownership epoch doesn't wait again"
+        );
+    }
+
+    #[test]
+    fn a_pending_claim_holds_the_first_frame_like_ownership_and_not_a_moment_longer() {
+        let status = |owner, claiming| Status {
+            live: true,
+            opening: false,
+            owner,
+            claiming,
+            control: true,
+            closed_on_server: false,
+            status: String::new(),
+        };
+        let mut size = InitialSize::default();
+        size.transition(&status(false, true));
+        size.layout((100, 30), Some((80, 24)));
+        assert!(
+            !size.renders(&status(false, true)),
+            "a frame at the old size waits for the claim"
+        );
+        // The claim lands: still one wait, for the frame at this grid's size.
+        size.transition(&status(true, false));
+        assert!(!size.renders(&status(true, false)));
+        size.layout((100, 30), Some((100, 30)));
+        assert!(size.renders(&status(true, false)));
+        // Refused (another client keeps it): drawn as it is, at once.
+        let mut size = InitialSize::default();
+        size.transition(&status(false, true));
+        size.layout((100, 30), Some((80, 24)));
+        size.transition(&status(false, false));
+        assert!(size.renders(&status(false, false)));
+    }
+
+    #[test]
+    fn an_owner_sizes_its_pane_before_the_pane_streams() {
+        let (host, sent) = flume::unbounded();
+        let connection = rex_rune::connection::Connection {
+            model: Default::default(),
+            commands: rex_rune::connection::TerminalSender::new(host, "s".into(), "b".into()),
+            wake: flume::unbounded().1,
+        };
+        {
+            let mut m = connection.model.lock().unwrap();
+            m.owner = true;
+            m.control_connected = true;
+            m.opening = true;
+        }
+        let mut term = Term::new(connection.clone());
+        term.rect = [0., 0., 900., 360.];
+        term.resize_if_owner((9., 18.), true);
+        let resized = sent.try_iter().any(|command| {
+            matches!(command, rex_rune::connection::HostCommand::Terminal { command, .. }
+                if matches!(command, Command::Resize(100, 20, 9, 18)))
+        });
+        assert!(resized, "sized while its stream is still opening");
+        connection.model.lock().unwrap().control_connected = false;
+        term.resize_if_owner((9., 18.), true);
+        assert!(
+            sent.try_iter().next().is_none(),
+            "nothing while the host is away"
+        );
+    }
+
+    #[test]
+    fn pre_stream_resize_skips_hidden_unfocused_and_server_closed_panes() {
+        let (host, sent) = flume::unbounded();
+        let connection = rex_rune::connection::Connection {
+            model: Default::default(),
+            commands: rex_rune::connection::TerminalSender::new(host, "s".into(), "b".into()),
+            wake: flume::unbounded().1,
+        };
+        {
+            let mut m = connection.model.lock().unwrap();
+            m.owner = true;
+            m.control_connected = true;
+            m.opening = true;
+        }
+        let mut term = Term::new(connection.clone());
+        term.rect = [0., 0., 900., 360.];
+        // Hidden tab, background session, or unfocused window: no pre-stream resize.
+        term.resize_if_owner((9., 18.), false);
+        assert!(
+            sent.try_iter().next().is_none(),
+            "pre-stream resize must not fire when not visible in the focused window"
+        );
+        // Server permanently closed the terminal (4000): no resize even when visible and focused.
+        connection.model.lock().unwrap().closed_on_server = true;
+        term.resize_if_owner((9., 18.), true);
+        assert!(
+            sent.try_iter().next().is_none(),
+            "closed-on-server pane must never send Resize"
+        );
+    }
+
+    #[test]
+    fn seeded_size_skips_matching_first_resize_and_sends_when_grid_differs() {
+        let (host, sent) = flume::unbounded();
+        let connection = rex_rune::connection::Connection {
+            model: Default::default(),
+            commands: rex_rune::connection::TerminalSender::new(host, "s".into(), "b".into()),
+            wake: flume::unbounded().1,
+        };
+        {
+            let mut m = connection.model.lock().unwrap();
+            m.owner = true;
+            m.control_connected = true;
+            m.opening = true;
+            m.seeded_size = Some((100, 20));
+        }
+        let mut term = Term::new(connection);
+        term.rect = [0., 0., 900., 360.];
+        term.resize_if_owner((9., 18.), true);
+        assert!(
+            sent.try_iter().next().is_none(),
+            "matching size already sent by bring_up is not sent twice"
+        );
+        term.rect = [0., 0., 990., 360.];
+        term.resize_if_owner((9., 18.), true);
+        assert!(
+            sent.try_iter().any(|c| matches!(
+                c,
+                rex_rune::connection::HostCommand::Terminal {
+                    command: Command::Resize(110, 20, 9, 18),
+                    ..
+                }
+            )),
+            "a differing grid still sends Resize"
+        );
+    }
+
+    #[test]
+    fn pending_claim_clears_on_reconnect_within_patience_and_opening_grace_expires_once() {
+        let (host, _sent) = flume::unbounded();
+        let connection = rex_rune::connection::Connection {
+            model: Default::default(),
+            commands: rex_rune::connection::TerminalSender::new(host, "s".into(), "b".into()),
+            wake: flume::unbounded().1,
+        };
+        let now = Instant::now();
+        {
+            let mut m = connection.model.lock().unwrap();
+            m.connected = false;
+            m.control_connected = true;
+            m.control_epoch = 1;
+            m.opening = true;
+            m.opening_since = Some(now);
+        }
+        let mut term = Term::new(connection.clone());
+        term.pending_claim = Some(PendingClaim {
+            epoch: 1,
+            sent: now,
+            answered: false,
+        });
+        // Within opening grace: no strip.
+        assert!(!term.status_at(now).shows_strip());
+        assert!(term.status_at(now).claiming);
+        // After OPENING_GRACE: strip shows and expire_opening fires once.
+        let after_grace = now + rex_rune::connection::OPENING_GRACE;
+        assert!(term.status_at(after_grace).shows_strip());
+        assert!(term.expire_opening(after_grace));
+        assert!(!term.expire_opening(after_grace));
+        // Reconnect within 500 ms bumps epoch to 2: old epoch's pending claim no longer holds frame.
+        {
+            let mut m = connection.model.lock().unwrap();
+            m.connected = true;
+            m.control_epoch = 2;
+        }
+        let within_patience = now + Duration::from_millis(100);
+        assert!(
+            !term.status_at(within_patience).claiming,
+            "epoch change within 500 ms invalidates old pending claim"
         );
     }
 
@@ -2481,7 +3428,7 @@ mod tests {
                 .as_bytes(),
             );
             let frame = renderer.frame(&terminal).unwrap();
-            rt.update(|s, _| s.cells = frame.cells[0].clone());
+            rt.update(|s, _| s.cells = frame.cells[0].to_vec());
             rt.frame(1. / 60.);
             for e in rt.elements().into_iter().filter(|e| e.text.is_some()) {
                 assert!(
@@ -2538,6 +3485,7 @@ mod tests {
         let look = GridLook {
             cursor: None,
             cursor_force: None,
+            blink_off: false,
             ime: None,
             colors: TermColors::default(),
         };
@@ -2655,7 +3603,7 @@ mod tests {
             .unwrap();
         let mut rt = Runtime::with_text(
             RowState {
-                cells: frame.cells[0].clone(),
+                cells: frame.cells[0].to_vec(),
             },
             scaled_view,
             (600., 100.),
@@ -2748,14 +3696,14 @@ mod tests {
             .frame(&terminal)
             .unwrap();
         let link = frame.link_at(3).expect("hyperlink");
-        assert_eq!(link.uri, "https://evil.example/");
+        assert_eq!(link.target.as_str(), "https://evil.example/");
         struct LinkState {
             frame: Frame,
             link: Link,
         }
         let view = |s: &LinkState, _: &mut Cx<LinkState>| {
             let m = metrics(15.);
-            let marks = link_marks("g", &s.frame, &s.link, 0..2, &m, MIDNIGHT.card);
+            let marks = link_marks("g", &s.frame, &s.link, None, 0..2, &m, MIDNIGHT.card);
             el().w_full().h_full().children(marks)
         };
         let mut rt = crate::app::fonts::test_runtime(
@@ -2803,6 +3751,7 @@ mod tests {
             let look = GridLook {
                 cursor: None,
                 cursor_force: None,
+                blink_off: false,
                 ime: None,
                 colors: TermColors::default(),
             };
@@ -2957,6 +3906,7 @@ mod tests {
             let look = GridLook {
                 cursor: None,
                 cursor_force: None,
+                blink_off: false,
                 ime: None,
                 colors: TermColors::default(),
             };
@@ -3053,6 +4003,108 @@ mod tests {
                         panel_text.len() >= 5 && panel_text.iter().all(|&f| f == premul(PANEL_FG)),
                         "{case}: panel text {panel_text:?}"
                     );
+                }
+            }
+        }
+    }
+
+    /// A blink is the cursor there or not there. On the frame a phase changes, and the one
+    /// after, a block cursor and the character on it are whole or absent: never a faded
+    /// cursor, and never the character in a colour between its own and the cursor's text
+    /// (the #242 class), with or without reduced motion and whatever holds the grid.
+    #[test]
+    fn a_blink_lands_in_one_frame_without_a_fade_or_a_borrowed_colour() {
+        use rex_rune::connection::{Connection, TerminalSender};
+        const TEXT: u32 = 0xf0c060;
+        const CURSOR: u32 = 0x40d0a0;
+        struct State {
+            term: Term,
+            off: bool,
+            bare: bool,
+        }
+        let view = |s: &State, _: &mut Cx<State>| {
+            let look = GridLook {
+                cursor: Some(CursorLook::Block),
+                cursor_force: None,
+                blink_off: s.off,
+                ime: None,
+                colors: TermColors::default(),
+            };
+            let holder = el().w_full().h_full();
+            let holder = if s.bare {
+                holder
+            } else {
+                holder.instant_changes().motion(crate::app::theme::STILL)
+            };
+            holder.child(grid("g", &s.term, &clipped_metrics(), look))
+        };
+        let premul = |c: u32| rgb(c).premul_srgb(1.);
+        for bare in [false, true] {
+            for reduced in [false, true] {
+                let mut terminal = ghostty_vt::Terminal::new(ghostty_vt::TerminalOptions {
+                    cols: 20,
+                    rows: 1,
+                    ..Default::default()
+                })
+                .unwrap();
+                // Coloured text with the cursor on its third letter, in its own colour.
+                terminal.vt_write(b"\x1b]12;#40d0a0\x07\x1b[38;2;240;192;96mabcde\x1b[1;3H");
+                let frame = rex_rune::terminal::Renderer::new()
+                    .unwrap()
+                    .frame(&terminal)
+                    .unwrap();
+                assert_eq!((frame.cursor, frame.cursor_color), (Some((2, 0)), CURSOR));
+                let body = TermColors::default().body(frame.bg, frame.bg_from_program);
+                let mut term = Term::new(Connection {
+                    model: Default::default(),
+                    commands: TerminalSender::new(flume::unbounded().0, "s".into(), "b".into()),
+                    wake: flume::unbounded().1,
+                });
+                term.frame = Some(Arc::new(frame));
+                term.rect = [0., 0., 200., clipped_metrics().cell.1];
+                let mut rt = crate::app::fonts::test_runtime(
+                    State {
+                        term,
+                        off: false,
+                        bare,
+                    },
+                    view,
+                    (200., 20.),
+                    Env::default(),
+                );
+                rt.set_system_reduced_motion(reduced);
+                rt.frame(1. / 60.);
+                rt.frame(1.);
+                for off in [true, false, true, false] {
+                    rt.update(|s, _| s.off = off);
+                    for dt in [0., 1. / 60.] {
+                        rt.frame(dt);
+                        let case = format!("bare {bare}, reduced {reduced}, off {off}, dt {dt}");
+                        let fills = |glyphs: bool| -> Vec<[f32; 4]> {
+                            rt.instances
+                                .iter()
+                                .filter(|q| rune::compose::is_glyph(q) == glyphs)
+                                .map(|q| q.fill)
+                                .collect()
+                        };
+                        let shapes = fills(false);
+                        assert!(
+                            shapes.iter().all(|&f| f == premul(CURSOR)),
+                            "{case}: nothing drawn but a whole cursor: {shapes:?}"
+                        );
+                        assert_eq!(shapes.len(), usize::from(!off), "{case}");
+                        let inks = fills(true);
+                        assert!(
+                            inks.iter()
+                                .all(|&f| f == premul(TEXT) || (!off && f == premul(body))),
+                            "{case}: text in its colour, or the cursor's text: {inks:?}"
+                        );
+                        assert_eq!(
+                            inks.iter().filter(|&&f| f == premul(body)).count(),
+                            usize::from(!off),
+                            "{case}: the character on the cursor"
+                        );
+                    }
                 }
             }
         }
@@ -3162,6 +4214,7 @@ mod tests {
             let look = GridLook {
                 cursor: Some(CursorLook::Block),
                 cursor_force: None,
+                blink_off: false,
                 ime: None,
                 colors: s.colors,
             };
@@ -3263,6 +4316,7 @@ mod tests {
             let look = GridLook {
                 cursor: s.cursor,
                 cursor_force: None,
+                blink_off: false,
                 ime: s.ime.then_some(rune::OptionAsAlt::None),
                 colors: TermColors::default(),
             };

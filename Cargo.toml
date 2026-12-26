@@ -1,6 +1,6 @@
 [package]
 name = "rex-rune"
-version = "0.16.4"
+version = "0.23.1"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -15,16 +15,25 @@ ui = [
     "dep:rune-theme-opencode",
     "dep:zbus",
     "dep:image",
+    "dep:jiff",
+    "dep:notify",
     "dep:objc2",
     "dep:objc2-foundation",
     "dep:objc2-user-notifications",
     "dep:block2",
+    "dep:x11rb",
+    "dep:zune-jpeg",
 ]
 
 # Desktop notifications over D-Bus on Linux and the BSDs. Keep our Tokio zbus 6
 # separate from Rune's async-io zbus 5.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"], optional = true }
+
+# Asks whether an X11 compositing manager runs, for Rounded window corners. Already in the
+# graph through Rune and arboard; the pure-Rust connection needs no feature.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", default-features = false, optional = true }
 
 # Desktop notifications through the notification centre on macOS.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -56,16 +65,28 @@ ghostty-vt = { version = "=0.8.0", features = ["png"] }
 gethostname = "1"
 icu_properties = "2"
 # Embedded desktop notification icon; no installed icon theme is required.
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+# JPEG and WebP: pictures a question's choices name.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
+# The pictures of a page as it moves, straight into the memory that the window draws from. Already in
+# the graph through Rune and image.
+zune-jpeg = { version = "0.5", optional = true }
+# Local calendar times for snoozed tabs, including days when the clocks change.
+jiff = { version = "1.1", optional = true }
 log = "0.4"
+# Follows the custom themes folder, so an edited theme file applies at once.
+notify = { version = "9", optional = true }
 rexrs = { git = "https://github.com/a10y/rexrs", rev = "780be3f9f0455c758273e57199af30bdaa145cf1", default-features = false, features = ["tokio"] }
 # Rune is pre-1.0 and pinned to a `dev` revision.
 # No Hunspell or Rune default fonts. Rex supplies its own fonts, so rune-text
 # does not need sibling assets that are absent from Nix's flat Cargo vendor tree.
-# Defaults are off, so `x11` (a default upstream) is named to keep X11 windows.
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee", default-features = false, features = ["accessibility", "dbus", "metal-backend", "ogg-audio", "svg", "tooling", "x11"], optional = true }
-rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee", optional = true }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee", optional = true }
+# Name X11, native raster formats, ICC and SVG bitmaps with defaults off (Rune #6792, #6822).
+# `wayland-csd-frame` (a default upstream since Rune #4144) stays off: Rex draws its own
+# borderless frame on Linux, so Rune's Adwaita client-side frame is never shown.
+# `cpu-boot`, `gles` and `wgpu-metal-fallback` keep the CPU first frame, Linux's GL fallback and
+# macOS's wgpu fallback that Rune gated behind default features (#7170, #7217).
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf", default-features = false, features = ["accessibility", "bmp", "cpu-boot", "dbus", "gif", "gles", "icc", "ico", "jpeg", "metal-backend", "png", "svg", "svg-raster", "tooling", "webp", "wgpu-metal-fallback", "x11"], optional = true }
+rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf", optional = true }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -77,6 +98,7 @@ libc = "0.2"
 ring = "0.17"
 sha2 = "0.10"
 ureq = { version = "3.5.0", default-features = false, features = ["rustls"] }
+percent-encoding = "2"
 url = "2"
 unicode-segmentation = "1"
 
@@ -94,6 +116,10 @@ opt-level = 2
 name = "rex-rune"
 path = "src/main.rs"
 required-features = ["ui"]
+
+[[bin]]
+name = "rex-rune-mobile"
+path = "ios/bridge/main.rs"
 
 [[bin]]
 name = "rex-probe"
@@ -118,22 +144,25 @@ path = "src/bin/update_probe.rs"
 # Local Linux window and GSettings fixes (vendor/rune/README.md).
 [patch."https://github.com/anomalyco/rune.git"]
 rune = { path = "vendor/rune/crates/rune" }
+# #271: re-filter scrolled-in rows in Rune's internal AT-SPI adapter (vendor/rune-accesskit-atspi-common/REX-RUNE.md).
+rune-accesskit-atspi-common = { path = "vendor/rune-accesskit-atspi-common" }
 
 # Revision-21 generated types and explicit negotiation range (vendor/rexrs/REX-RUNE.md).
 [patch."https://github.com/a10y/rexrs"]
 rexrs = { path = "vendor/rexrs" }
 
 [patch.crates-io]
-# Rune's upstream workspace patches must also apply in its consumers.
-winit = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
-parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
-naga = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune.git", rev = "bb2342cda0d0faa8460d80d8beca6ba72fbebdee" }
+# Rune's upstream workspace patches must also apply in its consumers. Upstream also patches
+# `sctk-adwaita`, which only Rune's `wayland-csd-frame` feature (a default since Rune #4144)
+# pulls in. Rex leaves it off: its Linux window is borderless with no Rune `Titlebar`, so winit's
+# Wayland frame is created hidden and never drawn. With nothing in the graph using it, that patch
+# would be a `[[patch.unused]]` entry the offline Nix vendor tree cannot resolve, so it is left
+# out. Add it back with the feature.
+winit = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf" }
+parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf" }
+wgpu = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf" }
+naga = { git = "https://github.com/anomalyco/rune.git", rev = "b6370e54e9d383dc86559bfcff6ac5f9dedf7acf" }
 # The pinned C image iterator exposed through a safe Rust render wrapper.
 ghostty-vt = { path = "vendor/ghostty-vt" }
 # Installed families must survive fontconfig substitution (vendor/fontique/REX-RUNE.md).

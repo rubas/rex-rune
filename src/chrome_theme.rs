@@ -7,6 +7,7 @@ use std::{borrow::Cow, path::Path, sync::LazyLock};
 mod catalog;
 mod custom;
 pub mod derive;
+mod reread;
 #[cfg(test)]
 mod tests;
 pub use catalog::BUILTINS;
@@ -97,6 +98,9 @@ pub struct PaletteSpec {
     pub accent2: u32,
     pub live: u32,
     pub warning: u32,
+    /// The theme's own warning colour, before `warning` is fitted to read on every surface:
+    /// the list deepens its waiting icon from it, which keeps its chroma.
+    pub own_warning: u32,
     pub danger: u32,
     pub on_accent: u32,
     pub terminal_selection: u32,
@@ -130,31 +134,15 @@ static RESOLVED_BUILTINS: LazyLock<Vec<ResolvedTheme>> = LazyLock::new(|| {
 });
 
 /// Snapshot of imported themes. At startup only configured choices are read; opening the
-/// picker replaces the snapshot. Switching a system slot never requires file I/O.
+/// picker replaces the snapshot, and a change in the custom folder reads the choices again.
+/// Switching a system slot never requires file I/O.
 #[derive(Default)]
 pub struct ThemeLibrary(Vec<(ChromeTheme, ResolvedTheme)>);
 
 impl ThemeLibrary {
     pub fn selected(dir: &Path, ghostty: &ThemeDirs, ids: &[&ChromeTheme]) -> Self {
         let mut themes = Self::default();
-        for &id in ids {
-            if themes.0.iter().any(|(existing, _)| existing == id) {
-                continue;
-            }
-            let imported = if let Some(stem) = id.id().strip_prefix("custom:") {
-                custom::scan(dir, Some(stem)).next().map(|(_, theme)| theme)
-            } else if let Some(name) = id.id().strip_prefix("ghostty:") {
-                ghostty
-                    .load(name)
-                    .ok()
-                    .map(|term| ghostty_theme(name, term))
-            } else {
-                None
-            };
-            if let Some(theme) = imported {
-                themes.0.push((id.clone(), theme));
-            }
-        }
+        themes.reread(dir, ghostty, ids);
         themes
     }
 

@@ -37,26 +37,36 @@ async fn navigation_correlates_success_and_failure_without_extra_attaches() {
         assert_eq!(focus["method"], "session.focus_window");
         assert_eq!(focus["payload"]["window_id"], "w");
         reply(&mut ws, &focus, 2, json!({})).await;
-        let view = recv(&mut ws).await;
-        assert_eq!(view["method"], "session.view");
-        reply(
-            &mut ws,
-            &view,
-            3,
-            json!({"revision":3,"session_id":SESSION,
-            "active_window_id":"w","windows":[{"window_id":"w","layers":[]}]}),
-        )
-        .await;
+        let read = recv(&mut ws).await;
+        assert_eq!(read["method"], "session.attach");
+        let view = json!({"revision":3,"session_id":SESSION,
+            "active_window_id":"w","windows":[{"window_id":"w","layers":[]}]});
+        let attached = json!({"client_id":"client:test","view":view});
+        reply(&mut ws, &read, 3, attached).await;
 
-        // A failed focus has its own id, not a generic sticky-notice signal.
-        let focus = recv(&mut ws).await;
-        assert_eq!(focus["method"], "session.focus_window");
-        send(
-            &mut ws,
-            json!({"type":"response","id":focus["id"],
-            "error":{"code":"conflict","message":"tab closed","status":409}}),
-        )
-        .await;
+        // A failed focus has its own id, not a generic sticky-notice signal. The view sent with
+        // it lacks the tab, so the client asks once more and takes the refusal.
+        for method in [
+            "session.focus_window",
+            "session.attach",
+            "session.focus_window",
+        ] {
+            let request = recv(&mut ws).await;
+            assert_eq!(request["method"], method);
+            if method == "session.attach" {
+                let view = json!({"revision":3,"session_id":SESSION,
+                    "active_window_id":"w","windows":[{"window_id":"w","layers":[]}]});
+                let attached = json!({"client_id":"client:test","view":view});
+                reply(&mut ws, &request, 3, attached).await;
+            } else {
+                send(
+                    &mut ws,
+                    json!({"type":"response","id":request["id"],
+                    "error":{"code":"conflict","message":"tab closed","status":409}}),
+                )
+                .await;
+            }
+        }
 
         let attach = recv(&mut ws).await;
         assert_eq!(attach["method"], "session.attach");
@@ -83,9 +93,13 @@ async fn navigation_correlates_success_and_failure_without_extra_attaches() {
         host.commands
             .send(HostCommand::Navigate {
                 id,
+                epoch: None,
                 deadline: Instant::now() + Duration::from_secs(30),
                 session: session.into(),
                 window: window.map(str::to_owned),
+                claim: false,
+                focus_generation: None,
+                size: None,
             })
             .unwrap();
         assert_eq!(navigation_result(&host, id).await, expected);
@@ -130,6 +144,7 @@ async fn expired_queued_navigation_never_reaches_the_server() {
         .send(HostCommand::Claim {
             session: SESSION.into(),
             blocks: vec!["b".into()],
+            mode: OwnMode::Take,
         })
         .unwrap();
     waiting.await.unwrap();
@@ -137,9 +152,13 @@ async fn expired_queued_navigation_never_reaches_the_server() {
     host.commands
         .send(HostCommand::Navigate {
             id: 19,
+            epoch: None,
             deadline,
             session: "other".into(),
             window: Some("w".into()),
+            claim: false,
+            focus_generation: None,
+            size: None,
         })
         .unwrap();
     tokio::time::sleep_until(deadline.into()).await;
@@ -173,9 +192,13 @@ async fn selecting_the_current_session_clears_a_sticky_notice() {
     host.commands
         .send(HostCommand::Navigate {
             id: 23,
+            epoch: None,
             deadline: Instant::now() + Duration::from_secs(30),
             session: SESSION.into(),
             window: None,
+            claim: false,
+            focus_generation: None,
+            size: None,
         })
         .unwrap();
     assert!(navigation_result(&host, 23).await);
@@ -193,9 +216,13 @@ async fn disconnected_navigation_is_failed_by_id_not_replayed() {
     host.commands
         .send(HostCommand::Navigate {
             id: 17,
+            epoch: None,
             deadline: Instant::now() + Duration::from_secs(30),
             session: SESSION.into(),
             window: Some("w".into()),
+            claim: false,
+            focus_generation: None,
+            size: None,
         })
         .unwrap();
     assert!(!navigation_result(&host, 17).await);

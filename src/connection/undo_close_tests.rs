@@ -12,6 +12,7 @@ fn close(host: &HostConnection, kind: HumanClose, target: Value) {
             kind,
             payload,
             epoch: None,
+            undo_for_secs: None,
         })
         .unwrap();
 }
@@ -116,18 +117,130 @@ fn undo_member_follows_the_revision_33_rename() {
     assert_eq!(DEFAULT_UNDO_CLOSE_SECS, 60);
     for revision in [0, 13, 19, 20, 32, 33, 37] {
         let mut payload = json!({"session_id":SESSION,"undoable":true,"undoable_for_secs":5});
-        mark_close_undoable(revision, &mut payload);
+        mark_close_undoable(revision, None, &mut payload);
         let mut expected = json!({"session_id":SESSION});
         if let Some((key, value)) = undo_member(revision) {
             expected[key] = value;
         }
         assert_eq!(payload, expected, "API {revision}");
+
+        // A longer hold is only ever said where the server reads it.
+        let mut payload = json!({"session_id":SESSION,"undoable":true,"undoable_for_secs":5});
+        mark_close_undoable(revision, Some(MAX_UNDO_CLOSE_SECS), &mut payload);
+        if revision >= UNDO_CLOSE_SECS_MIN_API_REVISION {
+            expected["undoable_for_secs"] = json!(600);
+        }
+        assert_eq!(payload, expected, "API {revision}, held 600 s");
+    }
+}
+
+/// Every Undo Close time limit at every revision range: no member below API 20, the
+/// server's own `undoable` through 32, the chosen seconds from 33, and nothing at all for Off.
+#[test]
+fn the_undo_close_time_limit_is_said_in_the_form_each_revision_reads() {
+    for revision in [0, 19, 20, 21, 32, 33, 37] {
+        for secs in [
+            Some(0),
+            Some(30),
+            None,
+            Some(60),
+            Some(120),
+            Some(300),
+            Some(600),
+        ] {
+            // Whatever the payload carried is replaced, so both members are never sent.
+            let mut payload = json!({"session_id":SESSION,"undoable":true,"undoable_for_secs":5});
+            mark_close_undoable(revision, secs, &mut payload);
+            let mut expected = json!({"session_id":SESSION});
+            let held = secs.unwrap_or(60);
+            if held > 0 && revision >= 33 {
+                expected["undoable_for_secs"] = json!(held);
+            } else if held > 0 && revision >= 20 {
+                expected["undoable"] = json!(true);
+            }
+            assert_eq!(payload, expected, "API {revision}, limit {secs:?}");
+        }
+    }
+    // A hold past what a server keeps is asked for at the server's most.
+    let mut payload = json!({});
+    mark_close_undoable(33, Some(9_999), &mut payload);
+    assert_eq!(payload, json!({"undoable_for_secs": 600}));
+}
+
+/// What the worker puts on the wire for a close that skipped its question (held for 600 s,
+/// on the connection it was checked on), one that asked (the default), one under a 5 minute
+/// Undo Close time limit and one with the limit Off, at revisions either side of the rename.
+#[tokio::test]
+async fn a_close_held_longer_says_so_only_on_api_33_and_later() {
+    for revision in [32, 33, 37] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut ws = accept(&listener, "rex.control.v1").await;
+            start_mock(revision, &mut ws).await;
+            let held = if revision >= UNDO_CLOSE_SECS_MIN_API_REVISION {
+                [
+                    Some(("undoable_for_secs", json!(600))),
+                    Some(("undoable_for_secs", json!(60))),
+                    Some(("undoable_for_secs", json!(300))),
+                    None,
+                ]
+            } else {
+                let own = Some(("undoable", json!(true)));
+                [own.clone(), own.clone(), own, None]
+            };
+            for (seq, member) in (2..).zip(held) {
+                let req = next(&mut ws).await;
+                assert_eq!(req["method"], "block.close");
+                let mut expected = json!({"session_id":SESSION,"block_id":BLOCK});
+                if let Some((key, value)) = member {
+                    expected[key] = value;
+                }
+                assert_eq!(req["payload"], expected, "API {revision}");
+                reply(&mut ws, &req, seq, json!({})).await;
+                let view = next(&mut ws).await;
+                assert_eq!(view["method"], "session.attach");
+                reply(
+                    &mut ws,
+                    &view,
+                    seq,
+                    json!({"client_id": "client:test", "view": view_of(SESSION)}),
+                )
+                .await;
+            }
+            sentinel(&mut ws).await;
+        });
+        let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+        connected(&host).await;
+        let current = epoch(&host);
+        // A silent close checked on an earlier connection is dropped, not sent on this one.
+        for (epoch, undo_for_secs) in [
+            (Some(current - 1), Some(MAX_UNDO_CLOSE_SECS)),
+            (Some(current), Some(MAX_UNDO_CLOSE_SECS)),
+            (None, None),
+            (None, Some(300)),
+            (None, Some(0)),
+        ] {
+            host.commands
+                .send(HostCommand::Close {
+                    kind: HumanClose::Pane,
+                    payload: json!({"session_id":SESSION,"block_id":BLOCK}),
+                    epoch,
+                    undo_for_secs,
+                })
+                .unwrap();
+        }
+        send_sentinel(&host);
+        tokio::time::timeout(Duration::from_secs(8), server)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
 
 #[tokio::test]
 async fn undo_close_pane_tab_and_session_restore_focus_metadata_and_data() {
-    for revision in [20, 32, 33, 37] {
+    for revision in [20, 32, 33, 37, transport::API_REVISION] {
         undo_close_round_trip(revision).await;
     }
 }
@@ -242,6 +355,7 @@ async fn undo_close_round_trip(revision_negotiated: u32) {
                     json!({})
                 }
                 "test.sentinel" => json!({}),
+                "block_creator.list" => json!({"creators":[]}),
                 _ => panic!("unexpected request: {req}"),
             };
             reply(&mut ws, &req, seq, response).await;
@@ -431,6 +545,78 @@ async fn undo_close_stale_and_disconnected_commands_are_never_replayed() {
         .send(HostCommand::UndoClose { epoch: original })
         .unwrap();
     send_sentinel(&host);
+    tokio::time::timeout(Duration::from_secs(8), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// `HostModel::attached` mirrors this connection's attachments: the bootstrapped session is
+/// attached, a view cached by a request's refresh is not, and a detach removes it.
+#[tokio::test]
+async fn only_attached_sessions_count_as_attached() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 37).await;
+        let req = recv(&mut ws).await;
+        assert_eq!(req["method"], "session.bootstrap");
+        let mut initial = serde_json::to_value(boot()).unwrap();
+        initial["attach_all"]["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"session_id":OTHER,"label":"other"}));
+        reply(&mut ws, &req, 1, initial).await;
+        let mut seq = 1;
+        let mut attaches = Vec::new();
+        let mut sentinels = 0;
+        while sentinels < 2 {
+            let req = next(&mut ws).await;
+            let session = req["payload"]["session_id"].as_str().unwrap_or_default();
+            seq += 1;
+            let response = match req["method"].as_str().unwrap() {
+                "session.view" => view_of(session),
+                "session.attach" => {
+                    attaches.push(session.to_owned());
+                    json!({"client_id":"client:test","view":view_of(session)})
+                }
+                "com.superlogical.terminal.program_status" => json!({"records":[]}),
+                "test.sentinel" => {
+                    sentinels += 1;
+                    json!({})
+                }
+                _ => json!({}),
+            };
+            reply(&mut ws, &req, seq, response).await;
+        }
+        assert!(!attaches.iter().any(|s| s == OTHER), "{attaches:?}");
+    });
+    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+    connected(&host).await;
+    until(&host, |m| m.attached.contains(SESSION)).await;
+    // Moving an unopened session refreshes its view without attaching to it.
+    host.commands
+        .send(HostCommand::Request {
+            method: "session.move".into(),
+            payload: json!({"session_id":OTHER}),
+        })
+        .unwrap();
+    send_sentinel(&host);
+    until(&host, |m| m.views.contains_key(OTHER)).await;
+    {
+        let model = host.model.lock().unwrap();
+        assert!(!model.attached.contains(OTHER));
+        assert!(model.attached.contains(SESSION));
+    }
+    host.commands
+        .send(HostCommand::Request {
+            method: "session.detach".into(),
+            payload: json!({"session_id":SESSION}),
+        })
+        .unwrap();
+    send_sentinel(&host);
+    until(&host, |m| !m.attached.contains(SESSION)).await;
     tokio::time::timeout(Duration::from_secs(8), server)
         .await
         .unwrap()

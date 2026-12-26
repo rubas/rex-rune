@@ -1,3 +1,5 @@
+#[path = "own_tests/prompt_wire.rs"]
+mod own;
 use super::*;
 use prompt::{EndReason, PromptAnswer, PromptEvent, PromptEventKind, ReplyOutcome};
 use tokio::{sync::oneshot, time::timeout};
@@ -176,6 +178,7 @@ fn action(host: &HostConnection, name: &str) {
                     .session_id(SESSION)
                     .block_id("pane"),
             ),
+            window: ActionWindow::Session,
         },
     );
 }
@@ -701,6 +704,7 @@ async fn prompt_offer_during_initial_bootstrap_is_accepted_when_spawned_enabled(
         "test-client".into(),
         None,
         true,
+        transport::DialContext::direct(),
     );
     let server = tokio::spawn(async move {
         let (mut ws, boot) = boot_req(&listener, 21).await;

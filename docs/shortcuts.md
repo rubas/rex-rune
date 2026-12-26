@@ -1,14 +1,24 @@
 # Keyboard shortcuts, actions and remote control
 
-Global tab navigation uses cached tab order without enabling extra prefetch: a
-session whose view is not loaded is one stop, and selecting it loads its tabs.
-Crossing sessions or hosts settles after 150 ms without another cycle, coalescing
-fast repeats rather than attaching each intermediate session. The first stop can
-attach before key repeat begins. During settling there is no target preview, and
-typing still goes to the displayed pane. Back/Forward history is local to this
-window and survives reconnects; unavailable targets are skipped. Commands also
-exposes these navigation actions. Ctrl Tab is a client default; remove it (see
-[recipes](#more-recipes)) to pass it to editors such as Neovim.
+Global tab navigation uses cached tab order without fetching extra views. A session
+whose view is missing counts as one stop, and selecting it loads its tabs.
+Switches between sessions already open on this connection are immediate, even
+across hosts. Once you reach a session that needs attaching or has only a background
+view, Rex waits up to 150 ms after your last step to let you skip past it.
+Releasing Control during Ctrl Tab or Ctrl Shift Tab ends that wait. The
+first stop can attach before key repeat begins. If you type
+while a jump is pending, Rex skips that input and asks you to type it again
+once the tab opens.
+
+In By state and Focus, press Ctrl K (Cmd K on macOS) and type part of a
+terminal name. Enter opens the highlighted result. Exact names win over
+prefixes, even across sections. With the search empty, Enter returns to the
+previous available terminal, including one on another machine. Esc cancels.
+
+Back/Forward history belongs to this window and survives reconnects. It skips
+unavailable targets. Commands also exposes these navigation actions. Remove the
+default Ctrl Tab binding (see [recipes](#more-recipes)) to pass it to editors
+such as Neovim.
 
 A single-chord Copy shortcut copies the focused pane's selection. In ordinary
 terminal input, if Rex has no selection, the shortcut goes to the running
@@ -18,11 +28,16 @@ program so it can handle its own selection.
 
 | Shortcut | Behavior | Action (and args where required) |
 | --- | --- | --- |
-| Ctrl K | Search sessions across saved hosts | `session.switch` |
+| Ctrl K | Find a terminal in By state or Focus, or search sessions in other layouts | `session.switch` |
+| Ctrl 1 to 9 | Where the sidebar lists terminals by state, go to the terminal with that number | `client.terminal.goto`, `{"index":1}` to `{"index":9}` |
+| Ctrl Shift O | Start an agent in a project on any connected server | `client.project.open` |
 | Ctrl Shift P | Search commands, sessions and current-session tabs | `client.palette.toggle` |
 | Ctrl Shift N / T | New session on the active host / new tab | `session.new` / `client.tab.new` |
 | Ctrl Shift D / Ctrl Alt D | Split right / down (left, up and best fit have no default key) | `pane.split`, `{"direction":"right"}` / `{"direction":"down"}` |
 | Ctrl Tab / Ctrl Shift Tab | Next / previous tab across connected hosts and sessions, in sidebar order (wraps) | `client.tab.next_global` / `client.tab.previous_global` |
+| Ctrl Shift J | [Answer Stack](configuration.md#answer-stack): open it, then skip to the next pane that waits | `client.answer_stack.toggle` |
+| Ctrl Shift K | The pane before, while Answer Stack is open | `client.answer_stack.prev` |
+| Ctrl Alt 1 to 3 | The first, second or third pane of Answer Stack | `client.answer_stack.jump`, `{"index":1}` to `{"index":3}` |
 | Ctrl PageUp / PageDown | Previous / next tab within the current session (server-controlled, no wrap) | `client.tab.previous` / `client.tab.next` |
 | Ctrl Shift Up / Down | Previous / next shell prompt (OSC 133; viewport only) | `client.prompt.previous` / `client.prompt.next` |
 | Ctrl Shift PageUp / PageDown | Move the current tab left / right in its session's tab order (the server's order, so every client sees it) | `client.tab.move`, `{"direction":"left"}` / `{"direction":"right"}` |
@@ -48,6 +63,23 @@ is saved as `ui_scale`, and is independent of the terminal font size. `Ctrl =` a
 the numpad `+`/`−` also work. Commands lists the zoom actions too, and every other
 action here that needs no argument.
 
+On Linux, press Ctrl Shift M in an agent's terminal to record a voice note.
+Recording continues when you switch tabs, windows or apps. Press Ctrl Shift M
+again in any Rex Rune tab to stop and send the note to the original agent. Esc
+only cancels in the original tab. If we can't send the note, we keep it until you
+send it to another agent or close the notice.
+We record with FFmpeg using the default PulseAudio input and upload the MP3 to
+the terminal host. The host keeps the recording like any other upload. Codex
+with Astra and Antigravity (`agy`) with a Gemini model (Neon or Helium) listen
+directly to the recording. For other agents,
+[set up `voice.json`](configuration.md#voice-notes) to tell them how to
+transcribe it. Sending also submits any text already in the prompt. In Answer
+Stack the same shortcut records a [voice note](configuration.md#voice-notes)
+that goes along with your answer. In **Open project** it records your task.
+
+To change or remove this shortcut, find **Record or send a voice note** in
+**Settings → Shortcuts**. Only a local shortcut can start `pane.voice_note`.
+
 Windows also binds Ctrl V to `pane.paste`. To send Ctrl V to terminal programs
 while keeping Ctrl Shift V for paste, remove the Ctrl V binding in
 **Settings → Shortcuts**, or add `{"keys":"ctrl+v","action":null}` to the
@@ -66,6 +98,7 @@ The following actions have no default key binding:
 
 | Action | Args schema | Behavior |
 | --- | --- | --- |
+| `client.tab.next_waiting` | None | Choose Next waiting agent in Commands to focus the next waiting pane across connected hosts. It wraps in By state order. |
 | `client.tab.goto` | `{"index": integer >= 1}` | Focus the 1-based tab in the current session |
 | `client.tab.close` | None | Confirm closing the current tab |
 | `client.tab.rename` | None | Open the current tab's rename dialog |
@@ -77,7 +110,7 @@ The following actions have no default key binding:
 | `session.close` | None | Confirm closing the current session |
 | `client.sidebar.collapse_others` | None | Collapse every host in the sidebar except the current one |
 | `client.theme.choose` | None | Open the terminal theme list |
-| `client.font.increase` / `client.font.decrease` / `client.font.reset` | None | Step the terminal font size one point within 8–48 pt, or return it to 15 pt. It applies to every terminal and is saved as `font_size`; interface zoom is untouched. `Ctrl Alt =`, `Ctrl Alt -` and `Ctrl Alt 0` are free to bind, but then stop reaching terminal programs |
+| `client.font.increase` / `client.font.decrease` / `client.font.reset` | None | Step the terminal font size one point within 8–48 pt, or return it to the default (11 pt off macOS, 15 pt on macOS). It applies to every terminal and is saved as `font_size`; interface zoom is untouched. `Ctrl Alt =`, `Ctrl Alt -` and `Ctrl Alt 0` are free to bind, but then stop reaching terminal programs |
 | `client.about` | None | Open Settings → About |
 | `client.version.copy` | None | Copy the version info, as Settings → About does |
 | `client.debug.copy` | None | Copy the debug info, as Settings → About does |
@@ -94,6 +127,7 @@ The following actions have no default key binding:
 | `pane.reset` | None | Send Rex's `terminal.reset` for the focused terminal, once. What it resets is the server's doing; this client has not yet been checked against a live server for it |
 | `pane.send_key` | `{"key": "single chord"}` | Send a synthesizable key directly to the PTY, bypassing Lua bindings |
 | `pane.download` | None | Open the Download file… dialog for the focused pane (API revision 13). Never available to `client.perform` |
+| `pane.full_width` | None | Switch the focused pane between Max width and its full width. Does nothing while Max width is Off |
 | `client.pane_headers.toggle` | None | Float the header on every pane that has none, or put them back; not saved |
 
 Omit `args` for actions with no arguments (an empty object also works). For
@@ -125,7 +159,7 @@ Command in Control's place, except these:
 | Ctrl Tab / Ctrl Shift Tab | the same | Next / previous tab across sessions |
 | Shift PageUp / PageDown | the same | Scroll local history |
 
-So ⌘K switches sessions, ⇧⌘P opens Commands, ⌘, opens Settings and ⌘= / ⌘− / ⌘0
+So ⌘K switches sessions (or finds a terminal while the sidebar lists them by state), ⇧⌘P opens Commands, ⌘, opens Settings and ⌘= / ⌘− / ⌘0
 zoom.
 
 - **Unbound Command keys** go to the program as Super, for the few programs that
@@ -171,10 +205,12 @@ zoom.
 ## Configuring shortcuts
 
 In **Settings → Shortcuts**, press a row’s keys to replace or remove them, or
-**Record shortcut** to give an unbound action a key. Type a chord or a sequence of
-up to four chords; **Enter** or **Save** saves, **Escape**, **Cancel** or a click
-outside cancels. **Backspace** takes back a chord; with none typed it removes the
-old binding, as the Remove button does. Start with Ctrl, Alt, Super (on macOS:
+**Record shortcut** to give an unbound action a key. The recorder opens in that
+row. Type a chord or a sequence of up to four chords, shown with **›** between
+them. Press **Enter** or choose **Save** on the status line to save. **Escape**,
+the Cancel icon or a click outside cancels. **Backspace** takes back a chord.
+With none typed it removes the old binding, as the Remove icon does.
+Start with Ctrl, Alt, Super (on macOS:
 Cmd, Ctrl, Option), a function key or Shift with a named key. Plain typing and IME
 composition are not recorded. Workspace shortcuts are captured, not run, while
 the recorder has the keyboard. Conflicts are warned about before saving,
@@ -215,12 +251,148 @@ uses defaults and appears in Settings → Shortcuts → Problems.
 Layers run lowest to highest: **built-in defaults → each server’s Rex config →
 shortcuts.json → recorded shortcuts**. The app sends its defaults, override layers
 and action registry to `client.keymap`; `rex.bind`, `rex.unbind`, Lua-function
-sequences and config-file actions participate in the same resolution. The active
-host’s map is used, not a union of hosts. When that host is offline, has not
-answered, or rejects the keymap request, local defaults plus overrides work
-instead. A keymap error never disconnects the host; Settings → Shortcuts retains
-its explanation. Config changes refresh by hash and server instance, and every
-reconnect registers again.
+sequences and config-file actions participate in the same resolution. When the
+session's host is offline, has not answered, or rejects the keymap request, local
+defaults plus overrides work instead, or this computer's own keymap while [its
+config applies](#this-computers-rex-config-in-every-session). A keymap error never
+disconnects the host; Settings → Shortcuts retains its explanation. Config changes
+refresh by hash and server instance, and every reconnect registers again. A host's
+own keymap stays in effect until its replacement arrives.
+
+### This computer's Rex config in every session
+
+Turn on **Use this computer's Rex config in every session** in Settings → Shortcuts to
+apply the config of the Rex server on this computer to sessions on other hosts too, as
+in Rex for Mac and Windows ([#379](https://github.com/shuv1337/rex-rune/issues/379)).
+It's off by default here because this computer's actions then replace the host's own
+actions of the same title, and the relay refuses `session.attach_all`, which an action
+needs to read every session. For a session on another
+host the layers are, lowest to highest: **built-in defaults → that host’s Rex config →
+this computer’s Rex config → shortcuts.json → recorded shortcuts**. This computer's
+config wins a key both bind, its `rex.unbind` removes the host's binding on that
+key, and the host's config adds whatever is left free. A mode both define by the same
+name is one mode, with this computer's keys first; a mode is exclusive when this
+computer's config says so, or when the host's does and the mode still holds one of the
+host's keys. Sessions on this computer keep their layers as above.
+
+What it needs and what it never does:
+
+- "This computer's server" is the saved host whose address is exactly this user's own
+  Rex socket (the default first host), and only while Rex Rune is already connected
+  to it. A server reached at any other address, `REX_SERVER`, SSH or HTTPS included,
+  is never taken for it, and there is no setting to pick another one. Rex Rune never starts, stops, probes or reconfigures a server for this, makes
+  no extra connection and creates no session. With no such host, or while its server
+  is not running, every host keeps its own keymap, and the layer arrives when the
+  server does. Windows has no local socket transport yet, so nothing changes there.
+- The Rex servers still do all the resolving. Each host gets the same `client.keymap`
+  request as before. Rex Rune then sends the host's resolved bindings (keys, action
+  names and arguments) to this computer's server as a lower layer and uses the map it
+  returns. Nothing from this computer's config is sent to another host.
+- A host that runs as the same machine and account as this computer's server reads
+  the same files, so it is not layered.
+- A host that is offline, has not answered or rejected the keymap request has no
+  config to layer under: this computer's own keymap is used for it.
+- A stale layered map is never used: when this computer's config or the host's is
+  reloaded, this computer's server goes away, the host reconnects or the switch is
+  turned off, the layered map is dropped at once, a pending key sequence is dropped
+  and a key mode entered under it ends at that moment, not when the new map arrives.
+  Until it does, the host's own keymap applies, as it does without this feature.
+  Nothing typed so far is replayed. If this computer's server refuses the request, the host
+  keeps its own keymap and Settings → Shortcuts says why.
+
+What runs where, for a session on another host:
+
+| Binding | What happens |
+| --- | --- |
+| A client action (`client.tab.new`, `pane.split`, `client.mode.enter`…), from either config | Runs in Rex Rune, on the session on screen |
+| The host's own custom action or Lua function | Sent to the host, as before |
+| A block action (`com.superlogical.terminal.reset`…), from either config | Sent to the host that owns the block |
+| A custom action (`rex.action`) of this computer's config | Runs on this computer's server for the session on screen, as below |
+| A Lua function bound in this computer's config | Skipped: Rex's `client.key` only reaches the server that owns the session, so the key goes to the next binding on it, or to the terminal. Define it with `rex.action` and bind the action's name instead |
+
+Settings → Shortcuts lists the skipped Lua functions once under Problems, and its rows
+say which config a binding comes from ("This computer's Rex config, init.lua:12",
+"devbox's Rex config, keys.lua:3"). A host's binding is never treated as this
+computer's, whatever the host reports as its source, so a host's config can never run
+one of this computer's actions. Remote control and its per-host consent are unchanged:
+no request from another client can start one either.
+
+#### This computer's actions in a session on another host
+
+A custom action of this computer's config runs for a session on another host from its
+key, or from Commands, which lists the ones that need no arguments under **This
+computer** (one with the same title as a host's action is listed once, as this
+computer's). It runs as in Rex for Mac and Windows: on this computer's server, with
+`ctx.server` set to the host's name and `ctx.session_id` and `ctx.block_id` the host's.
+Rex Rune sends Rex's `client.action` with `server` and `servers` naming that host alone,
+under a random id that is never its address. `rex.exec` runs on this computer and
+`rex.exec.session` on the host, by Rex's own rules. A `rex.ui` question comes from this
+computer's server, under its **Allow script prompts** switch.
+
+The calls the action makes on the host (`rex.call`, `rex.session`, `rex.block.call`)
+come back to Rex Rune, which makes each one once on its own connection to the host, as
+this client, and passes back the result or the host's error unchanged. It refuses, at
+once and without asking the host, only what would change this client's own standing
+there or what Rex Rune itself does only after you confirm: `client.*`,
+`session.attach`, `session.attach_all`, `session.bootstrap`, `session.detach`,
+`data.*`, `server.stop`, `server.tailscale.*`, `hosts.put` and `hosts.remove`
+(`block.method` is judged by the method it names). Everything else is made, including
+methods newer than this client, because the caller is your own config and Rex's helpers
+make calls nobody can list ahead of time. A refused call fails in Lua with an error that
+names the method. Limits: 64 calls per action, one at a time, 8 seconds each (a call
+that runs out says it may have run). A call no running action asked for is refused at
+once, so no action waits on Rex Rune.
+
+While the action runs, what you type to the host waits behind it, as for the host's own
+actions, for at most 35 seconds, and goes on at once if the action asks a question.
+Client actions the action queues with `rex.client.queue` run on the host's session
+under the same rules as the host's own: only if the host, session and keymap are
+unchanged and no dialog is open, and never one that needs you in person. The action is
+sent once and never retried; a call is made once; an answer that arrives after either
+connection changed is dropped. Nothing is started, stopped or created on either server
+by this, other than what the action itself asks for.
+
+#### Reload and Copy for both servers
+
+Commands has **Reload config** and **Copy config file path** for the server of the
+session on screen, named for it ("Reload devbox's Rex config", "Copy devbox's config file
+path"; "this computer's" when that server is this computer's). While the switch below is
+on and the session is on another host (one that does not run as the same machine and
+account, which reads the same files), it also has **Reload this computer's Rex config**
+and **Copy this computer's config file path**, which act on this computer's server and no
+other. Both stay listed while that server is not running, disabled with the reason; Copy
+is also disabled until the server has sent its keymap, which carries the path. A host
+whose name could pass for this computer's is named in quotes ("Reload “This computer”'s
+Rex config"). A key bound to `client.config.reload` or `client.config.copy_path` always
+acts on the session's host, whichever config the binding comes from; this computer's
+rows have no action, so no key can be recorded for them.
+
+Each row acts only on the server and connection it was listed for. If the host on screen
+or that connection changes while Commands is open (a move to another host that fails and
+comes back, a reconnect), the row is refused and nothing is sent; it is never run on
+another server.
+
+Reload sends the server the same `server.config_reload` request Reload config always
+sent, on that server's own connection, once: the server reads its config again and
+restarts nothing. If the connection it was asked on has ended by the time it is sent,
+it is not sent; nothing is retried. Rex answers a config with mistakes with success and
+a list of problems: an error is a part it skipped, and a file that does not load at all
+leaves the last config that loaded in use. Rex Rune then says the config has errors (or
+warnings) and shows the first one, never that it reloaded cleanly. Copy copies only the
+path the server reported with its keymap; Rex Rune never reads or opens the file. Each
+leaves one notice that names the server ("Reloaded this computer's Rex config.", "Could
+not reload devbox's Rex config: …", "devbox's Rex config has errors (init.lua:3: …)"),
+and Settings → Shortcuts → Files lists each config file under its owner's name.
+
+The switch saves `"local_rex_config": true` in workspace.json. Off, every
+request Rex Rune sends is what it sent before this feature. The switch is disabled,
+with the reason, when no saved host is this computer's server or it is not running.
+Any single binding can still be replaced or removed by recording over it or with a
+`null` entry in shortcuts.json.
+
+Known limit: recorded shortcuts and `shortcuts.json` are declared to every connected
+host, as they always were. An entry that names one of this computer's custom actions
+therefore sends that name and its arguments to those hosts too.
 
 ## Rex action compatibility
 
@@ -233,10 +405,11 @@ allowed set below is unchanged.
 
 | Status | Actions / behavior |
 | --- | --- |
-| Supported | `client.config.reload` rereads local shortcut overrides and requests `server.config_reload` on the active host (its `init.lua`, not a server restart). Rex permits reload only over a local Unix socket or SSH-forwarded socket; HTTPS/Tailscale hosts return an error notice. `client.config.copy_path` copies that host's reported config path. |
+| Supported | `client.config.reload` (Reload the host's Rex config) rereads local shortcut overrides and requests `server.config_reload` on the session's host (its `init.lua`, not a server restart), whichever config the key came from. Rex permits reload only over a local Unix socket or SSH-forwarded socket; HTTPS/Tailscale hosts return an error notice. `client.config.copy_path` copies that host's reported config path. Commands names the host in both rows, and in the notice each leaves; this computer's server has its own rows ([above](#reload-and-copy-for-both-servers)). |
 | Supported | `pane.resize` takes `direction` (`left/right/up/down`) and optional positive numeric `amount` (percentage points of the split, default 5). It moves the next border from server geometry, clamped like a divider drag. `pane.balance` evenly distributes branches along each same-direction split chain; `pane.move` swaps with the neighbour in `direction`. |
 | Supported | `pane.rename`, `pane.close_others` (confirmation), `pane.move_to_tab` (picker for another tab in the same session; optional `window_id`). No program is restarted by a move. |
 | Supported | `session.close/next/previous/refresh`; `client.host.switch/add/remove`; `client.tab.close_others` and `client.tab.move` (`direction`: `left/right` or `backward/forward`). |
+| Supported | `client.tab.move_to_previous_session` and `client.tab.move_to_next_session` (API 22+, no arguments, unbound). In Commands, move the current tab to the end of the adjacent session on this host. You stay in the source session. Neither command wraps. |
 | Supported | `pane.select_all`, `pane.focus_next/focus_previous`, `client.font.increase/decrease/reset`, and `client.scroll.page_up/page_down` (one visible page). |
 | Supported | `client.mode.enter` (`name`, optional boolean `once`), `client.mode.exit/exit_all`: host-defined modes, nesting, sequences, exclusive modes, blocked keys and Escape to leave. The innermost active mode, a once mode included, is named in a toolbar chip for as long as it lasts. |
 | Aliases | `pane.focus.left/right/up/down`, `pane.split.left/right/up/down/auto`, `pane.move.left/right/up/down`; `client.tab.move.backward/forward`; `client.find.open/next/previous` for `client.search[.next/.previous]`; `client.theme.change` for `client.theme.choose`. Find next/previous also accept `when = "searching"`. |
@@ -244,7 +417,8 @@ allowed set below is unchanged.
 | Recognized, not supported | `pane.move_to_new_tab`: the supported server API cannot create a window containing an existing block; `session.new_window` starts new programs. This produces an explicit Problems diagnostic and a notice when invoked, not a silent no-op. |
 | Not applicable | Mac system permissions, Quick Look and Sparkle updater actions. Native multi-window, floating-pane controls and other reference actions not listed here are not implemented by this compatibility pass. |
 
-Declare modes in the host's `init.lua`, using [Rex's key-mode
+Declare modes in the host's `init.lua` (or this computer's, which then applies to
+every session; see above), using [Rex's key-mode
 syntax](https://www.superlogical.com/rex/docs/customize/key-modes); local
 `shortcuts.json` can bind entry/exit actions but does not define mode-scoped keys.
 Leaving a mode, running a once mode's key or Exit all key modes takes the chip
@@ -281,7 +455,12 @@ needed; an optional `window_id` selects a tab. It replies only after navigation 
 acknowledged, or fails after five seconds. Unknown sessions/tabs return
 `not_found`. All other view-only requests must match the host, session and pane on
 screen. Navigation runs only after a pause in typing, and never while a text field
-has focus. The pause must last at least 1.5 seconds. All view-only remote actions
+has focus. The pause must last at least 1.5 seconds, counted from the last input a
+live terminal took: a key sent to it (typed, or by `pane.send_key`), composed text,
+or a paste (the clipboard, the primary selection, Insert path or Go to directory).
+Caps Lock and Num Lock do not count, and neither does a key that a shortcut, popup
+or field took, so a `rex.ui` picker opened by a shortcut can select a session as
+soon as the picker closes. All view-only remote actions
 are refused while a text field has focus, a panel is open or a key sequence is
 pending.
 
@@ -309,8 +488,11 @@ any 30-second period, including attempts that fail to start the opener. Invalid
 URLs and busy-opener refusals do not count. If four remote URL openers are still
 running across all hosts, further requests are refused until one finishes.
 Linux and BSD use `xdg-open`; macOS uses `open`. Windows does not offer the action.
-Other schemes, including `file:`, are refused. `rex open FILE` is not supported
-by Rex Rune.
+Other schemes, including `file:`, are refused. `rex open FILE` is not built yet
+([#381](https://github.com/shuv1337/rex-rune/issues/381)); it depends on opening
+files, which is
+[agreed in principle only](parity-rules.md#agreed-in-principle-only) and waits
+for its own security review.
 
 Requests not acted on within five seconds are discarded, including time buffered
 during a busy connection step (counted conservatively from that step's start).
@@ -392,8 +574,10 @@ keyboard's.
 The shortcut recorder, key modes and pane-resize bindings are described above.
 Commands runs a server action with `client.action` (origin `palette`) for the
 session and pane on screen, once: a failure is a notice and is never retried.
-Server actions that require arguments are not listed. Cross-server
-`client_call_requested` relaying is also not implemented
+Server actions that require arguments are not listed. `client_call_requested` is
+relayed only for this computer's actions run for a session on another host ([see
+above](#this-computers-actions-in-a-session-on-another-host)); one host's config
+reaching another host's sessions is not implemented
 ([#20](https://github.com/shuv1337/rex-rune/issues/20)). Agents should use Rex's
 session, window and block commands for server state, and show refusal messages.
 
@@ -406,7 +590,8 @@ Server action calls use a dedicated 35-second timeout (Rex allows an action 30
 seconds). The host's control loop is serial: later input and control commands
 queue behind a running action. Failed or timed-out input is never replayed
 automatically. Known returned client actions are performed once, in order;
-unknown names are ignored. No cross-server `servers` list is advertised. A
+unknown names are ignored. A host's own action advertises no `servers` list;
+only this computer's action for a session on another host names that one host. A
 returned action whose original host, session, pane or local keymap generation is
 no longer current is skipped with an informational notice rather than applied to
 a different target.

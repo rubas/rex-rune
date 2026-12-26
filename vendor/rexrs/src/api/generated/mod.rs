@@ -2,8 +2,9 @@
 
 //! Request and response types for every method the server documents.
 //!
-//! Generated from Rex 1.0.2-preview.1, API revision 37.
+//! Generated from Rex 1.1.0-preview.2, API revision 64.
 
+pub mod audio;
 pub mod block;
 pub mod block_creator;
 pub mod client;
@@ -18,6 +19,7 @@ pub mod session;
 pub mod target;
 pub mod terminal;
 pub mod tunnel;
+pub mod viewer;
 
 /// The control API revision these types were generated for.
-pub const API_REVISION: u32 = 37;
+pub const API_REVISION: u32 = 64;

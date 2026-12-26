@@ -16,17 +16,20 @@ pub struct ClipboardCopy {
 }
 
 pub fn is_copy(payload: &Value) -> bool {
-    payload["creator_name"] == super::activity::TERMINAL
-        && matches!(
-            payload["name"].as_str(),
-            Some("clipboard_written" | "selection_copied")
-        )
+    matches!(
+        payload["name"].as_str(),
+        Some("clipboard_written" | "selection_copied")
+    )
 }
 
 /// Only the terminal the user is interacting with may change the clipboard. The UI
 /// checks window focus again when it consumes the result, after any asynchronous read.
 pub fn accepts(model: &HostModel, session: &str, block: &str) -> bool {
-    model.visible && model.selected.as_deref() == Some(session) && model.focused() == Some(block)
+    model.visible
+        && !model.clipboard_background
+        && model.selected.as_deref() == Some(session)
+        && model.focused() == Some(block)
+        && (model.visible_windows.is_empty() || model.block_on_screen(session, block))
 }
 
 pub async fn read(control: &mut Client, session: &str, payload: &Value) -> Result<ClipboardCopy> {
@@ -58,12 +61,13 @@ pub async fn read(control: &mut Client, session: &str, payload: &Value) -> Resul
         } else {
             "com.superlogical.terminal.blob_read"
         };
+        let method = super::blocks::method_of(payload["creator_name"].as_str(), method);
         let mut text = String::new();
         let mut total = None;
         loop {
             let value = request(
                 control,
-                method,
+                &method,
                 json!({"session_id": session, "block_id": block,
                 "args": {"id": id, "offset": text.len(), "max_bytes": 49152}}),
             )

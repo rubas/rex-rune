@@ -170,7 +170,7 @@ def main():
         config = work / "workspace.json"
         config.write_text(json.dumps({
             "hosts": [{"label": "workstation", "endpoint": main_ep}, {"label": "build-box", "endpoint": empty_ep}],
-            "last_host": main_ep, "sessions": {main_ep: sid}, "font_size": 14, "sidebar_open": True}))
+            "last_host": main_ep, "sessions": {main_ep: sid}, "font_size": 10.5, "font_size_unit": "pt", "sidebar_open": True}))
 
         def render(screen, png, tree):
             script = work / f"{screen['id']}.script.json"

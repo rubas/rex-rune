@@ -4,17 +4,16 @@
 //! | --- | --- | --- | --- |
 //! | settings | `$XDG_CONFIG_HOME/rex-rune` (`~/.config/rex-rune`) | `~/Library/Application Support/rex-rune` | `%APPDATA%\rex-rune` (`<home>\AppData\Roaming\rex-rune`) |
 //! | state | `$XDG_STATE_HOME/rex-rune` (`~/.local/state/rex-rune`) | `~/Library/Application Support/rex-rune` | `%LOCALAPPDATA%\rex-rune` (`<home>\AppData\Local\rex-rune`) |
-//! | runtime | `$XDG_RUNTIME_DIR/rex-rune`, else `<tmp>/rex-rune-<uid>` | `<tmp>/rex-rune-<uid>` | Never created (no SSH tunnels) |
+//! | cache | `$XDG_CACHE_HOME/rex-rune` (`~/.cache/rex-rune`) | `~/Library/Caches/rex-rune` | `%LOCALAPPDATA%\rex-rune` |
+//! | runtime | `$XDG_RUNTIME_DIR/rex-rune`, else `<tmp>/rex-rune-<uid>` | `<tmp>/rex-rune-<uid>` | `<state>/runtime` |
 //! | home | `$HOME` | `$HOME` | `%USERPROFILE%` |
 //!
 //! Settings are `workspace.json` and `shortcuts.json`; state is `update.json` and
-//! `downloads.json`; runtime holds the sockets of SSH tunnels. `<tmp>` on macOS is the
+//! `downloads.json`; runtime holds notification coordination and SSH sockets. `<tmp>` on macOS is the
 //! user's own temporary folder, whatever `TMPDIR` says. A relative `XDG_CONFIG_HOME` is
 //! used as it is given and a relative `XDG_STATE_HOME` is ignored, as before these moved
 //! here.
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The folder name this client uses under each base folder.
 pub const APP: &str = "rex-rune";
@@ -61,9 +60,22 @@ pub fn themes_dir_for(settings: &std::path::Path) -> PathBuf {
         .map_or_else(themes_dir, |config| config.join("themes"))
 }
 
+/// Per-user desktop entries, icons and the Linux installer receipt.
+pub fn xdg_data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".local/share"))
+}
+
 /// Where update and download records live.
 pub fn state() -> PathBuf {
     state_base().join(APP)
+}
+
+/// Where files live that can go at any time, as copies of a host's files do.
+pub fn cache() -> PathBuf {
+    cache_base().join(APP)
 }
 
 /// Where this user's SSH tunnel sockets live, one folder per process.
@@ -97,6 +109,24 @@ fn user_temp() -> PathBuf {
         }
     }
     std::env::temp_dir()
+}
+
+/// A new folder for a short while, that only this user can enter. It goes with what is in it.
+pub fn scratch(prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
+
+/// A folder under the current user's app data inherits its account permissions.
+#[cfg(windows)]
+pub fn private(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)
 }
 
 /// Make `path` a folder only this user can enter, creating it if need be, and refuse one
@@ -183,6 +213,19 @@ fn state_base() -> PathBuf {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home().join(".local/state"))
+}
+
+fn cache_base() -> PathBuf {
+    if cfg!(windows) {
+        return windows_base(std::env::var_os("LOCALAPPDATA"), "Local");
+    }
+    if cfg!(target_os = "macos") {
+        return home().join("Library/Caches");
+    }
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home().join(".cache"))
 }
 
 fn windows_base(value: Option<std::ffi::OsString>, kind: &str) -> PathBuf {

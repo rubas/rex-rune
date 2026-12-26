@@ -1,21 +1,58 @@
 #!/usr/bin/env python3
-"""Package an already-built native release; requires cargo and (for --deb) dpkg-dev.
+"""Package an already-built native release.
 
-Run from any directory: python3 scripts/package-release.py [--deb]
+Run from any directory:
+    python3 scripts/package-release.py [--deb] [--rpm] [--appimage [--appimage-runtime PATH]]
+    python3 scripts/package-release.py --appimage-only [--appimage-lib-dir DIR] [--max-glibc 2.35]
+Requires cargo, dpkg-dev for --deb, nFPM and readelf for --rpm, and squashfs-tools, the
+pinned AppImage runtime (scripts/appimage_runtime.py) and the fallback libraries in
+APPIMAGE_LIBRARIES (plus readelf for --max-glibc) for --appimage.
 No server connections or changes to the user's installation.
 """
 
 import argparse
 import gzip
+import importlib.util
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import tomllib
+
+
+_appimage_runtime = None
+_elf_floor = None
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def appimage_tools():
+    """scripts/appimage_runtime.py, loaded only when an AppImage is made."""
+    global _appimage_runtime
+    if _appimage_runtime is None:
+        _appimage_runtime = load_script("appimage_runtime")
+    return _appimage_runtime
+
+
+def elf_floor():
+    """scripts/elf_floor.py, loaded only when a glibc floor is checked."""
+    global _elf_floor
+    if _elf_floor is None:
+        _elf_floor = load_script("elf_floor")
+    return _elf_floor
+
+
+PACKAGE_DETAIL = "Unofficial Rune-based client. Requires Rex Server API revision 0 through 64."
 
 
 def run(*args, **kwargs):
@@ -76,13 +113,204 @@ def bridge(temp, stage, binary, version, arch):
     return tree
 
 
+def package_payload(tree, stage):
+    """Stage the files shared by the Debian and RPM packages."""
+    (tree / "usr/bin").mkdir(parents=True)
+    shutil.copy2(stage / "bin/rex-rune", tree / "usr/bin")
+    (tree / "usr/bin/rex-linux").symlink_to("rex-rune")
+    (tree / "usr/share/rex-rune").mkdir(parents=True)
+    (tree / "usr/share/applications").mkdir(parents=True)
+    shutil.copy2(stage / "resources/dev.shuv.rex-rune.desktop", tree / "usr/share/applications")
+    for size in (32, 128, 256):
+        icons = tree / f"usr/share/icons/hicolor/{size}x{size}/apps"
+        icons.mkdir(parents=True)
+        shutil.copy2(stage / f"resources/icons/{size}x{size}/apps/dev.shuv.rex-rune.png", icons)
+    doc = tree / "usr/share/doc/rex-rune"
+    shutil.copytree(stage / "licenses", doc / "licenses")
+    for filename in ("LICENSE", "README.md", "CHANGELOG.md", "BUILD-INFO"):
+        shutil.copy2(stage / filename, doc / filename)
+
+
+def package_rpm(tree, dist, version, arch, epoch):
+    """Use library capabilities so both Fedora and openSUSE can resolve them."""
+    (tree / "usr/share/rex-rune/channel").write_text("channel=rpm\n")
+    linked = re.findall(r"\(NEEDED\).*?\[([^]]+)\]", run("readelf", "-Wd", str(tree / "usr/bin/rex-rune")))
+    if not linked:
+        raise SystemExit("Did not find the release binary's linked libraries")
+    # Match the dynamic libraries listed explicitly in the .deb, including those loaded at runtime.
+    runtime = """
+        libfontconfig.so.1 libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1
+        libX11.so.6 libX11-xcb.so.1 libxcb.so.1 libxcb-render.so.0 libxcb-shape.so.0 libxcb-xfixes.so.0
+        libxkbcommon.so.0 libxkbcommon-x11.so.0 libEGL.so.1 libGL.so.1 libvulkan.so.1
+    """.split()
+    # Package-owned directories and their files; leave shared system directories to the distro.
+    contents = []
+    for path in sorted((tree / "usr").rglob("*")):
+        dest = "/" + path.relative_to(tree).as_posix()
+        if path.is_symlink():
+            contents.append({
+                "src": os.readlink(path), "dst": dest, "type": "symlink",
+                "file_info": {"mode": 0o777},
+            })
+        elif path.is_dir():
+            if dest.startswith(("/usr/share/doc/rex-rune", "/usr/share/rex-rune")):
+                contents.append({"dst": dest, "type": "dir"})
+        else:
+            mode = 0o755 if dest == "/usr/bin/rex-rune" else 0o644
+            entry = {"src": str(path), "dst": dest, "file_info": {"mode": mode}}
+            if dest == "/usr/share/doc/rex-rune/LICENSE" or dest.startswith("/usr/share/doc/rex-rune/licenses/"):
+                entry["type"] = "license"
+            elif dest.startswith("/usr/share/doc/rex-rune/"):
+                entry["type"] = "doc"
+            contents.append(entry)
+    config = tree.parent / "nfpm.json"
+    config.write_text(json.dumps({
+        "name": "rex-rune",
+        "version": version,
+        "release": "1",
+        "arch": arch,
+        "maintainer": "shuv1337 <shuv@shuv.dev>",
+        "homepage": "https://github.com/shuv1337/rex-rune",
+        "license": "MIT",
+        "description": f"Native Linux client for existing Rex terminal servers\n{PACKAGE_DETAIL}",
+        "depends": ["glibc >= 2.39", "fontconfig", "ca-certificates", "xdg-utils", "hicolor-icon-theme"]
+                   + [f"{lib}()(64bit)" for lib in sorted(set(linked + runtime))],
+        "contents": contents,
+    }))
+    package = dist / f"rex-rune-{version}-1.{arch}.rpm"
+    run("nfpm", "pkg", "--config", str(config), "--packager", "rpm", "--target", str(package),
+        env={**os.environ, "SOURCE_DATE_EPOCH": str(epoch)})
+    print(package)
+
+
+APPRUN = """#!/bin/sh
+# Rex Rune's AppImage entry point. The client uses the host's C library and loads the host's
+# graphics, windowing, font and keyboard libraries itself. usr/lib holds only a copy of the
+# xkbcommon and Xcursor libraries that minimal X11 systems lack. It goes after any directory
+# LD_LIBRARY_PATH already names, but the dynamic linker reads LD_LIBRARY_PATH before the
+# system's library cache, so these four copies are used even where the host has its own, and
+# processes the client starts inherit the variable. The AppDir is found from this script,
+# never from an inherited APPDIR.
+here=$(dirname -- "$(readlink -f -- "$0")")
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$here/usr/lib"
+exec "$here/usr/bin/rex-rune" "$@"
+"""
+
+# The only libraries an AppImage carries, by soname, each with its copyright file from
+# packaging/appimage (the build system's Debian copyright file for that library). The client
+# loads them with dlopen, and none is on AppImage's excludelist, so a minimal X11 system may
+# not have them: libxkbcommon-x11 (and the libxkbcommon and libxcb-xkb it needs) for the
+# keyboard and libXcursor for xlib. glibc, Mesa, GL, EGL, Vulkan, libX11, libxcb, Wayland
+# and fontconfig always stay the host's.
+APPIMAGE_LIBRARIES = {
+    "libxkbcommon.so.0": "LICENSE-libxkbcommon",
+    "libxkbcommon-x11.so.0": "LICENSE-libxkbcommon",
+    "libxcb-xkb.so.1": "LICENSE-libxcb",
+    "libXcursor.so.1": "LICENSE-libXcursor",
+}
+
+
+def bundle_appimage_libraries(appdir, root, library_dir, epoch):
+    """Copy each allowed library from `library_dir` into usr/lib as a plain file.
+
+    A soname is usually a link to the versioned file; the copy takes the file's bytes under
+    the soname, with fixed permissions and time, so the image does not depend on the layout.
+    """
+    lib = appdir / "usr/lib"
+    lib.mkdir(mode=0o755)
+    for name in sorted(APPIMAGE_LIBRARIES):
+        try:
+            source = (library_dir / name).resolve(strict=True)
+        except FileNotFoundError:
+            raise SystemExit(f"{name} is not in {library_dir}: install it (Debian and Ubuntu: libxkbcommon-x11-0, "
+                             "libxcb-xkb1, libxcursor1) or pass --appimage-lib-dir") from None
+        shutil.copyfile(source, lib / name)
+        (lib / name).chmod(0o644)
+        os.utime(lib / name, (epoch, epoch))
+    licenses = appdir / "usr/share/doc/rex-rune/licenses"
+    for license_file in sorted(set(APPIMAGE_LIBRARIES.values())):
+        shutil.copy2(root / "packaging/appimage" / license_file,
+                     licenses / f"{license_file.removeprefix('LICENSE-')}-copyright")
+
+
+def check_appimage_libraries(appdir):
+    """Refuse any shared library in the AppDir but the allowed ones, as plain files in usr/lib."""
+    found = sorted(path.relative_to(appdir).as_posix() for path in appdir.rglob("*.so*")
+                   if path.is_file() or path.is_symlink())
+    expected = sorted(f"usr/lib/{name}" for name in APPIMAGE_LIBRARIES)
+    if found != expected:
+        raise SystemExit(f"The AppImage must bundle exactly {expected}, found {found}")
+    links = [name for name in found if (appdir / name).is_symlink()]
+    if links:
+        raise SystemExit(f"The AppImage's libraries must be files, not links: {links}")
+
+
+def package_appimage(root, stage, dist, temp, version, arch, epoch, runtime, library_dir, max_glibc):
+    """dist/rex-rune-<version>-<arch>.AppImage: the release binary and its fallback libraries.
+
+    The same payload as the packages, plus the AppDir's own launcher, desktop file and icon
+    at its root, and the libraries in APPIMAGE_LIBRARIES under usr/lib. Its channel marker
+    makes Settings → Updates point at new AppImages instead of offering to replace a file
+    that is mounted read-only.
+    """
+    appdir = temp / "AppDir"
+    package_payload(appdir, stage)
+    appdir.chmod(0o755)
+    (appdir / "usr/share/rex-rune/channel").write_text("channel=appimage\n")
+    # The runtime at the front of the file is AppImage/type2-runtime's (MIT).
+    shutil.copy2(root / "packaging/appimage/LICENSE-type2-runtime",
+                 appdir / "usr/share/doc/rex-rune/licenses/AppImage-type2-runtime-LICENSE")
+    bundle_appimage_libraries(appdir, root, library_dir, epoch)
+    launcher = appdir / "usr/share/applications/dev.shuv.rex-rune.desktop"
+    # An AppImage manager rewrites Exec to the AppImage's path; a TryExec naming a command
+    # that is not on PATH would hide the launcher it installs.
+    lines = [line for line in launcher.read_text().splitlines() if not line.startswith("TryExec=")]
+    lines.insert(lines.index("[Desktop Entry]") + 1, f"X-AppImage-Version={version}")
+    launcher.write_text("\n".join(lines) + "\n")
+    # Copies, not links: some managers extract only these two files from the image.
+    shutil.copy2(launcher, appdir / "dev.shuv.rex-rune.desktop")
+    shutil.copy2(appdir / "usr/share/icons/hicolor/256x256/apps/dev.shuv.rex-rune.png", appdir / "dev.shuv.rex-rune.png")
+    (appdir / ".DirIcon").symlink_to("dev.shuv.rex-rune.png")
+    (appdir / "AppRun").write_text(APPRUN)
+    (appdir / "AppRun").chmod(0o755)
+    check_appimage_libraries(appdir)
+    if max_glibc:
+        found = elf_floor().check([appdir / "usr/bin/rex-rune", *sorted((appdir / "usr/lib").iterdir())], max_glibc)
+        if found:
+            raise SystemExit("\n".join(found))
+    run("desktop-file-validate", str(launcher))
+    appimage = dist / f"rex-rune-{version}-{arch}.AppImage"
+    appimage_tools().build(appdir, runtime, arch, appimage, epoch)
+    print(appimage)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--deb", action="store_true")
+    parser.add_argument("--rpm", action="store_true")
+    parser.add_argument("--appimage", action="store_true")
+    parser.add_argument("--appimage-only", action="store_true",
+                        help="make only the AppImage, without the tarballs (release.yml builds it on an older system)")
+    parser.add_argument("--appimage-runtime", type=Path,
+                        help="the pinned type 2 runtime for this architecture (default: $REX_APPIMAGE_RUNTIME)")
+    parser.add_argument("--appimage-lib-dir", type=Path,
+                        help="where the AppImage's fallback libraries are found "
+                             "(default: $REX_APPIMAGE_LIB_DIR, else /usr/lib/<arch>-linux-gnu)")
+    parser.add_argument("--max-glibc",
+                        help="refuse an AppImage whose binary or libraries need a newer glibc than MAJOR.MINOR, or libstdc++")
     args = parser.parse_args()
+    if args.appimage_only and (args.deb or args.rpm):
+        parser.error("--appimage-only makes no other format")
+    args.appimage = args.appimage or args.appimage_only
+    runtime = args.appimage_runtime or (Path(os.environ["REX_APPIMAGE_RUNTIME"]) if os.environ.get("REX_APPIMAGE_RUNTIME") else None)
+    if args.appimage and runtime is None:
+        parser.error("--appimage needs --appimage-runtime or REX_APPIMAGE_RUNTIME (scripts/appimage_runtime.py fetches it)")
+    if args.max_glibc and not args.appimage:
+        parser.error("--max-glibc checks an AppImage: add --appimage or --appimage-only")
     root = Path(__file__).resolve().parent.parent
     version = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
     arch, deb_arch = {"x86_64": ("x86_64", "amd64"), "aarch64": ("aarch64", "arm64")}[platform.machine()]
+    library_dir = args.appimage_lib_dir or Path(os.environ.get("REX_APPIMAGE_LIB_DIR") or f"/usr/lib/{arch}-linux-gnu")
     binary = root / "target/release/rex-rune"
     actual = run(str(binary), "--version")
     if actual != f"rex-rune {version}":
@@ -128,6 +356,7 @@ def main():
             index.append({"name": package["name"], "version": package["version"], "license": package["license"], "source": package["source"]})
         shutil.copytree(root / "vendor/rune/crates/rune/assets", licenses / "rune-assets", ignore=shutil.ignore_patterns("*.ttf", "*.otf", "*.png", "*.svg"))
         shutil.copy2(root / "vendor/rune/LICENSE", licenses / "Rune-LICENSE")
+        shutil.copy2(root / "resources/lucide/LICENSE", licenses / "Lucide-LICENSE")
         shutil.copytree(root / "resources/fonts", licenses / "symbols-nerd-font", ignore=shutil.ignore_patterns("*.ttf"))
         # Ghostty is fetched by the build script, rather than appearing in Cargo metadata.
         shutil.copy2(root / "resources/icons/README.md", licenses / "ICON-PROVENANCE.md")
@@ -153,26 +382,19 @@ def main():
                         tar.add(tree, arcname=name, filter=normalize)
             print(archive)
 
-        write_archive(stage, name)
-        write_archive(bridge(Path(temp), stage, binary, version, arch), f"rex-linux-{version}-{arch}-linux-gnu")
+        if not args.appimage_only:
+            write_archive(stage, name)
+            write_archive(bridge(Path(temp), stage, binary, version, arch), f"rex-linux-{version}-{arch}-linux-gnu")
+        if args.appimage:
+            package_appimage(root, stage, dist, Path(temp), version, arch, epoch, runtime, library_dir, args.max_glibc)
+        if args.rpm or args.deb:
+            tree = Path(temp) / "package"
+            package_payload(tree, stage)
+        if args.rpm:
+            package_rpm(tree, dist, version, arch, epoch)
         if args.deb:
-            deb = Path(temp) / "deb"
-            (deb / "usr/bin").mkdir(parents=True)
-            shutil.copy2(binary, deb / "usr/bin/rex-rune")
-            # The old command keeps working for scripts and key bindings.
-            (deb / "usr/bin/rex-linux").symlink_to("rex-rune")
-            (deb / "usr/share/rex-rune").mkdir(parents=True)
+            deb = tree
             (deb / "usr/share/rex-rune/channel").write_text("channel=deb\nhint=Install the latest .deb from GitHub Releases\n")
-            (deb / "usr/share/applications").mkdir(parents=True)
-            shutil.copy2(root / "resources/dev.shuv.rex-rune.desktop", deb / "usr/share/applications")
-            for size in (32, 128, 256):
-                icons = deb / f"usr/share/icons/hicolor/{size}x{size}/apps"
-                icons.mkdir(parents=True)
-                shutil.copy2(root / f"resources/icons/{size}x{size}/apps/dev.shuv.rex-rune.png", icons)
-            doc = deb / "usr/share/doc/rex-rune"
-            shutil.copytree(licenses, doc / "licenses")
-            for filename in ("LICENSE", "README.md", "CHANGELOG.md", "BUILD-INFO"):
-                shutil.copy2(stage / filename, doc / filename)
             (deb / "DEBIAN").mkdir()
             (deb / "debian").mkdir()
             (deb / "debian/control").write_text("Source: rex-rune\n\nPackage: rex-rune\nArchitecture: any\nDescription: Rex client\n")
@@ -180,7 +402,7 @@ def main():
             shlibs = run("dpkg-shlibdeps", "--ignore-missing-info", "-O", f"-e{binary}", cwd=deb)
             shutil.rmtree(deb / "debian")
             depends = shlibs.removeprefix("shlibs:Depends=")
-            depends += ", libfontconfig1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon-x11-0, libegl1, libgl1, libvulkan1, fontconfig, ca-certificates, xdg-utils"
+            depends += ", libfontconfig1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libegl1, libgl1, libvulkan1, fontconfig, ca-certificates, xdg-utils"
             (deb / "DEBIAN/control").write_text(
                 f"Package: rex-rune\nVersion: {version}\nArchitecture: {deb_arch}\n"
                 "Maintainer: shuv1337 <shuv@shuv.dev>\nSection: utils\nPriority: optional\n"
@@ -190,7 +412,7 @@ def main():
                 "Replaces: rex-linux\nConflicts: rex-linux\nProvides: rex-linux\n"
                 "Homepage: https://github.com/shuv1337/rex-rune\n"
                 "Description: Native Linux client for existing Rex terminal servers\n"
-                " Unofficial Rune-based client. Requires Rex Server API revision 0 through 37.\n"
+                f" {PACKAGE_DETAIL}\n"
             )
             package = dist / f"rex-rune_{version}_{deb_arch}.deb"
             run("dpkg-deb", "--root-owner-group", "--build", str(deb), str(package), env={**os.environ, "SOURCE_DATE_EPOCH": str(epoch)})

@@ -1,4 +1,6 @@
 //! Live reports and the reads that cross them on the wire, in the orders they can arrive in.
+#[path = "own_tests/event_order.rs"]
+mod own;
 use super::status_sweep_tests::{block_event, status, terminal_view};
 use super::*;
 use std::collections::BTreeMap;
@@ -283,15 +285,6 @@ enum Ask {
 }
 
 impl Ask {
-    fn kind(self) -> status_sweep::Kind {
-        match self {
-            Ask::Status => status_sweep::Kind::Status,
-            Ask::Title => status_sweep::Kind::Title,
-            Ask::Process => status_sweep::Kind::Process,
-            Ask::View => unreachable!("a layout is not a pane's read"),
-        }
-    }
-
     /// The values a reply tells: `title`, `process` or the ids of status records.
     fn values(self) -> &'static [&'static str] {
         match self {
@@ -484,6 +477,7 @@ impl Host {
         };
         Self {
             shared: Shared {
+                dial: Default::default(),
                 wake: title_wake::HostWake::new(flume::unbounded().0),
                 model: Arc::new(Mutex::new(model)),
             },
@@ -520,9 +514,18 @@ impl Host {
         self.next_id
     }
 
+    /// Whether nothing asked a pane for this before.
+    fn first_ask(&mut self, block: &str, ask: Ask) -> bool {
+        match ask {
+            Ask::Title => self.state.ask_name(block, "title"),
+            Ask::Process => self.state.ask_name(block, "process"),
+            _ => self.state.status_queried.insert(block.into()),
+        }
+    }
+
     /// The paced arm of the host loop starts a background read of a pane.
     fn sweep_read(&mut self, server: &mut Server, block: String, ask: Ask) {
-        if self.mode != Mode::Free || !self.state.ask(ask.kind(), &block) {
+        if self.mode != Mode::Free || !self.first_ask(&block, ask) {
             return;
         }
         self.ask(server, block, ask, false);
@@ -554,8 +557,11 @@ impl Host {
         }
         let session = self.shared.model.lock().unwrap().selected.clone().unwrap();
         for block in blocks(&session) {
+            if !self.state.queried.insert(block.clone()) {
+                continue;
+            }
             for ask in [Ask::Status, Ask::Title, Ask::Process] {
-                if !self.state.ask(ask.kind(), &block) {
+                if !self.first_ask(&block, ask) {
                     continue;
                 }
                 self.ask(server, block.clone(), ask, true);
@@ -600,6 +606,16 @@ impl Host {
         let Some((event, told)) = self.events.pop_front() else {
             return;
         };
+        // Take a snapshot before this event. If a read already supplied the
+        // Working record, the live report must still reach the next snapshot.
+        let before = {
+            let mut model = self.shared.model.lock().unwrap();
+            model.work_started.clear();
+            told.first().and_then(|(block, id, _)| {
+                let held = model.activity.get(block)?.get(id)?;
+                Some((held.state, held.live))
+            })
+        };
         handle_event(
             event,
             control,
@@ -607,7 +623,7 @@ impl Host {
             &mut HashMap::new(),
             &mut self.state,
             &mut self.sweep,
-            None,
+            &keymap::Declared::default(),
             &mut Default::default(),
             &mut Default::default(),
         )
@@ -615,6 +631,21 @@ impl Host {
         .unwrap();
         for (block, what, (version, present)) in &told {
             if RECORDS.contains(&what.as_str()) {
+                let model = self.shared.model.lock().unwrap();
+                if *present
+                    && STATES[*version as usize % STATES.len()] == "working"
+                    && before != Some((activity::ProgramState::Working, true))
+                    && model
+                        .activity
+                        .get(block)
+                        .and_then(|r| r.get(what))
+                        .is_some_and(|r| r.state == activity::ProgramState::Working)
+                {
+                    assert!(
+                        model.work_started.contains(block),
+                        "{block} {what:?} {before:?}"
+                    );
+                }
                 let versions = self.reported.entry((block.clone(), what.clone()));
                 let versions = versions.or_default();
                 if *present {
@@ -643,8 +674,13 @@ impl Host {
         let (block, ask, _) = self.out.remove(&id).unwrap();
         let session = session_of(&block).to_owned();
         let reply = Some(rexrs::Reply { seq, value });
-        let kind = ask.kind();
-        status_sweep::record(&self.shared, &mut self.state, &session, &block, kind, reply);
+        let name = match ask {
+            Ask::Status => "program_status",
+            Ask::Title => "title",
+            Ask::Process => "process",
+            Ask::View => unreachable!("the loop waits for a view"),
+        };
+        batch::record(&self.shared, &mut self.state, &session, &block, name, reply);
         self.tell(told);
         if batch && !self.out.values().any(|(_, _, batch)| *batch) {
             self.mode = Mode::Free;
@@ -718,12 +754,11 @@ impl Host {
         for (block, values) in &server.panes {
             for (what, (version, present)) in values {
                 let held = self.held(block, what);
-                let ask = match *what {
-                    "title" => Ask::Title,
-                    "process" => Ask::Process,
-                    _ => Ask::Status,
+                let read = if RECORDS.contains(what) {
+                    self.state.status_queried.contains(block)
+                } else {
+                    self.state.names_asked.contains(&(block.clone(), *what))
                 };
-                let read = self.state.asked(ask.kind(), block);
                 if read || held.is_some() {
                     let expected = present.then_some(*version);
                     assert_eq!(held, expected, "run {run} step {step}: {block} {what:?}");

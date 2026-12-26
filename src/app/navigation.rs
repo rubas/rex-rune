@@ -5,8 +5,11 @@ use rex_rune::connection::HostCommand;
 use rune::Tx;
 use std::time::{Duration, Instant};
 
+mod jumps;
+use super::terminal_list::Row;
+
 const SETTLE: Duration = Duration::from_millis(150);
-const TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Visit {
@@ -17,21 +20,45 @@ pub struct Visit {
 
 pub struct Pending {
     pub visit: Visit,
+    pub(super) pane: Option<super::activity_sidebar::Target>,
     pub id: u64,
     pub deadline: Instant,
     pub dispatch_at: Option<Instant>,
+    /// True when started from a remote or returned server action: cannot focus a sibling slot
+    /// on completion or cross hosts inside a workspace.
+    pub remote: bool,
+    /// Ctrl+Tab started it, so letting go of Control settles it.
+    control_tab: bool,
+    /// The terminal in front when the person set off, kept across a navigation that
+    /// replaces this one: one sent to another host makes that host active before it
+    /// answers, while the screen still shows where they were.
+    pub(super) from: Option<Row>,
     /// The exact history occurrence to restore, remapped together with the cursor.
     origin: usize,
+    /// The host to restore even when it did not have a loaded visit.
+    origin_host: Option<HostId>,
 }
 
 #[derive(Default)]
 pub struct History {
+    /// Every visit once, the newest last. Going back and setting off again drops the visits
+    /// ahead from `entries`, but they were still seen.
+    seen: Vec<Visit>,
     entries: Vec<Visit>,
     cursor: usize,
     pub pending: Option<Pending>,
-    serial: u64,
+    pub(super) serial: u64,
+    /// An existing workspace slot can switch and acknowledge results inside dispatch,
+    /// before we know whether the tab switch will need a server round trip.
+    pub(super) selecting_pane: bool,
+    /// The tab is selected, but the server has yet to confirm focus on its split.
+    pub(super) pane_focus: Option<super::activity_sidebar::PendingFocus>,
 }
 impl History {
+    pub fn recent(&self) -> impl Iterator<Item = &Visit> {
+        self.seen.iter().rev()
+    }
+
     fn observe(&mut self, visit: Visit) {
         if let Some(target) = &self.pending
             && (target.visit.host != visit.host
@@ -41,6 +68,13 @@ impl History {
             return;
         }
         self.pending = None;
+        if self.seen.last() != Some(&visit) {
+            self.seen.retain(|v| *v != visit);
+            self.seen.push(visit.clone());
+            if self.seen.len() > 128 {
+                self.seen.remove(0);
+            }
+        }
         if self.entries.get(self.cursor) == Some(&visit) {
             return;
         }
@@ -56,6 +90,12 @@ impl History {
         self.pending.as_ref().map_or(self.cursor, |p| p.origin)
     }
 
+    pub(super) fn awaiting_pane(&self) -> bool {
+        self.selecting_pane
+            || self.pane_focus.is_some()
+            || self.pending.as_ref().is_some_and(|p| p.pane.is_some())
+    }
+
     pub fn cancel(&mut self) {
         if let Some(pending) = self.pending.take() {
             self.cursor = pending.origin;
@@ -63,9 +103,7 @@ impl History {
     }
 
     fn retain(&mut self, valid: impl Fn(&Visit) -> bool) {
-        if self.pending.as_ref().is_some_and(|p| !valid(&p.visit)) {
-            self.cancel();
-        }
+        self.seen.retain(&valid);
         let old = self.cursor;
         let old_origin = self.origin();
         let mut kept = Vec::new();
@@ -100,7 +138,7 @@ impl History {
 }
 
 impl Workspace {
-    fn current_visit(&self) -> Option<Visit> {
+    pub(super) fn current_visit(&self) -> Option<Visit> {
         let host = self.hosts.get(self.active)?;
         let session = host.model.selected.clone()?;
         host.model.view()?;
@@ -112,10 +150,56 @@ impl Workspace {
     }
 
     pub fn observe_navigation(&mut self) {
+        if let Some(pending) = &self.navigation.pending {
+            let (host, id) = (pending.visit.host, pending.id);
+            // A launch can name its new session before the server lists it.
+            let opening = self.opening_project() == Some(&pending.visit);
+            let target = self.hosts.iter().find(|h| h.id == host);
+            let result = target
+                .and_then(|h| h.model.navigation_result)
+                .filter(|(request, _)| *request == id);
+            match result {
+                Some((_, false)) => {
+                    self.cancel_navigation();
+                    self.link_navigation_ended(host, id, false);
+                }
+                // The worker has applied the visit. Even if focus moved meanwhile,
+                // this request is finished, not waiting to time out.
+                Some((_, true)) => {
+                    let pane = self.navigation.pending.take().and_then(|p| p.pane);
+                    self.link_navigation_ended(host, id, true);
+                    if let Some(target) = pane {
+                        self.focus_activity_pane(target);
+                    }
+                }
+                None if target.is_none_or(|h| {
+                    pending.pane.as_ref().is_some_and(|pane| {
+                        !h.model.connected || pane.epoch != h.model.activity_epoch
+                    }) || !opening
+                        && !h
+                            .model
+                            .sessions
+                            .iter()
+                            .any(|s| s.session_id == pending.visit.session)
+                }) =>
+                {
+                    self.cancel_navigation();
+                    self.link_navigation_ended(host, id, false);
+                }
+                // A cached view can lag the worker; only prune closed tabs from past visits.
+                None => {}
+            }
+        }
         let hosts = &self.hosts;
         // Sessions establish validity even when reconnect empties the view cache.
         // A loaded view also lets us prune closed windows and dedupe their neighbours.
+        // A launch can name its new tab before the first layout that contains it.
+        // Only the worker can reject that visit. An old list is not a close.
+        let opening = self.opening_project().cloned();
         self.navigation.retain(|v| {
+            if opening.as_ref() == Some(v) {
+                return true;
+            }
             hosts.iter().find(|h| h.id == v.host).is_some_and(|h| {
                 h.model.sessions.iter().any(|s| s.session_id == v.session)
                     && v.window.as_ref().is_none_or(|window| {
@@ -127,31 +211,38 @@ impl Workspace {
                     })
             })
         });
-        if let Some(pending) = &self.navigation.pending {
-            let result = hosts
-                .iter()
-                .find(|h| h.id == pending.visit.host)
-                .and_then(|h| h.model.navigation_result);
-            match result {
-                Some((id, false)) if id == pending.id => self.cancel_navigation(),
-                // The worker refreshed the view before reporting completion. Even if
-                // focus moved meanwhile, this request is finished, not waiting to time out.
-                Some((id, true)) if id == pending.id => self.navigation.pending = None,
-                // Neither an unrelated notice nor a stale view acknowledges our request.
-                _ => return,
-            }
-        }
-        if let Some(visit) = self.current_visit() {
+        self.observe_activity_focus();
+        if self.navigation.pending.is_none()
+            && let Some(visit) = self.current_visit()
+        {
+            self.log_visit(&visit);
             self.navigation.observe(visit);
         }
     }
 
-    /// Poll just the two deadlines; no per-frame server requests or background prefetch.
+    /// Poll navigation deadlines without per-frame server requests or background prefetch.
     pub fn poll_navigation(&mut self, now: Instant, tx: &mut Tx) -> bool {
+        let mut delayed = false;
+        if let Some(focus) = &mut self.navigation.pane_focus
+            && let Some(deadline) = focus.deadline
+        {
+            if now >= deadline {
+                focus.deadline = None;
+                self.inform("Still waiting for pane focus. Input is paused.");
+                delayed = true;
+            } else {
+                tx.wake_after(deadline - now);
+            }
+        }
         let Some(pending) = &self.navigation.pending else {
-            return false;
+            return delayed;
         };
         if now >= pending.deadline {
+            // Only the worker can expire a queued visit. A UI timeout cannot
+            // cancel a tab change on the wire or safely resume keyboard input.
+            if pending.pane.is_some() {
+                return delayed;
+            }
             self.cancel_navigation();
             self.update_title(tx);
             self.inform("Navigation timed out. Try again.");
@@ -167,7 +258,7 @@ impl Workspace {
         } else {
             tx.wake_after(pending.deadline - now);
         }
-        false
+        delayed
     }
 
     fn cancel_navigation(&mut self) {
@@ -175,11 +266,12 @@ impl Workspace {
         // host's previously selected tab and truncate Forward as if we visited it.
         let origin = self
             .navigation
-            .entries
-            .get(self.navigation.origin())
-            .cloned();
+            .pending
+            .as_ref()
+            .and_then(|pending| pending.origin_host);
         self.navigation.cancel();
-        if let Some(host) = origin.and_then(|v| self.host_index(v.host))
+        if !self.slots.in_workspace()
+            && let Some(host) = origin.and_then(|id| self.host_index(id))
             && host != self.active
         {
             self.active = host;
@@ -232,20 +324,37 @@ impl Workspace {
         self.clear_focus_history_walk();
         self.exit_copy_mode();
         self.cancel_rearrange();
+        let aim = Row::aimed(&visit);
+        let from = self
+            .navigation
+            .pending
+            .as_ref()
+            .map_or_else(|| self.row_on_screen(), |pending| pending.from.clone());
         self.navigation.serial += 1;
         let now = Instant::now();
+        let origin_host = self.navigation.pending.as_ref().map_or_else(
+            || self.hosts.get(self.active).map(|h| h.id),
+            |pending| pending.origin_host,
+        );
         self.navigation.pending = Some(Pending {
             visit,
+            pane: None,
             id: self.navigation.serial,
             deadline: now + timeout,
             dispatch_at: defer.then_some(now + SETTLE),
+            remote: self.remote_dispatch.is_some(),
+            control_tab: tx.physical_key() == Some(rune::PhysicalKeyCode::Tab)
+                && super::platform::keys::control(tx.mods()),
+            from,
             origin,
+            origin_host,
         });
         if defer {
             tx.wake_after(SETTLE);
         } else {
             self.dispatch_navigation(tx);
         }
+        self.aim_screen(aim);
     }
 
     fn dispatch_navigation(&mut self, tx: &mut Tx) {
@@ -256,10 +365,53 @@ impl Workspace {
         let visit = pending.visit.clone();
         let id = pending.id;
         let deadline = pending.deadline;
+        let remote = pending.remote;
         let Some(host) = self.host_index(visit.host) else {
             self.navigation.cancel();
             return;
         };
+        if self.slots.in_workspace() {
+            if remote {
+                // A remote or returned server action stays within the focused slot's host.
+                if self
+                    .slots
+                    .get(self.slots.focused)
+                    .is_none_or(|slot| slot.host != visit.host)
+                {
+                    self.navigation.cancel();
+                    return;
+                }
+            } else {
+                // In a workspace: a tab a slot already shows is focused there, another tab of
+                // the focused slot's session goes into that slot, and anything else is one
+                // server's view again.
+                let resolved = self.resolve_visit(&visit);
+                if let Some(slot) = self
+                    .slots
+                    .leaves
+                    .iter()
+                    .find(|slot| self.slot_visit(slot.id).as_ref() == Some(&resolved))
+                    .map(|slot| slot.id)
+                {
+                    self.navigation.pending = None;
+                    self.focus_slot(slot, tx);
+                    return;
+                }
+                if self.slots.get(self.slots.focused).is_some_and(|slot| {
+                    slot.host == visit.host && slot.session.as_ref() == Some(&visit.session)
+                }) {
+                    // Newly created tabs need the worker's view before binding the slot.
+                    if self.opening_project() != Some(&visit) {
+                        self.navigation.pending = None;
+                        self.visit_slot(self.slots.focused, visit, tx);
+                        self.commit_canvas();
+                        return;
+                    }
+                } else {
+                    self.exit_to_server(false, tx);
+                }
+            }
+        }
         if self.ports_target().is_some_and(|target| {
             target.host != visit.host || target.session.as_deref() != Some(&visit.session)
         }) || self.program_resume_target().is_some_and(|target| {
@@ -267,11 +419,15 @@ impl Workspace {
         }) {
             self.close_panel(tx);
         }
-        self.active = host;
+        if !self.slots.in_workspace() {
+            self.active = host;
+        }
         self.drag = None;
         self.layer_drag = None;
         self.settings.hosts[host].collapsed = false;
-        self.update_visibility();
+        if !self.slots.in_workspace() {
+            self.update_visibility();
+        }
         if !self.hosts[host].model.connected {
             // An explicit offline selection is a preference for the next bootstrap,
             // not a focus request to reject and bounce back from. Preserve Select's
@@ -282,14 +438,22 @@ impl Workspace {
             self.update_title(tx);
             return;
         }
+        let claim = self.navigation_should_claim(host, &visit.session, visit.window.as_deref());
+        let epoch = Some(self.hosts[host].model.connection_epoch);
+        let focus_generation = claim.then_some(self.focus_generation);
+        let size = claim.then(|| self.single_pane_grid(host)).flatten();
         if self.hosts[host]
             .connection
             .commands
             .send(HostCommand::Navigate {
                 id,
+                epoch,
                 deadline,
                 session: visit.session,
                 window: visit.window,
+                claim,
+                focus_generation,
+                size,
             })
             .is_err()
         {
@@ -299,6 +463,35 @@ impl Workspace {
         self.save();
         self.update_title(tx);
         tx.wake_after(TIMEOUT);
+    }
+
+    pub(super) fn settle_slot_navigation(&mut self, index: usize, tx: &mut Tx) {
+        if !self.slots.in_workspace() {
+            return;
+        }
+        let host = &self.hosts[index];
+        let Some(pending) = self.navigation.pending.take_if(|p| {
+            host.id == p.visit.host && host.model.navigation_result == Some((p.id, true))
+        }) else {
+            return;
+        };
+        let visit = pending.visit;
+        let pane = pending.pane;
+        // A reply may be late. A server never changes which host a slot belongs to.
+        if self
+            .slots
+            .get(self.slots.focused)
+            .is_some_and(|slot| slot.host == visit.host)
+            && self.slot_collision(self.slots.focused, &visit).is_none()
+        {
+            self.visit_slot(self.slots.focused, visit, tx);
+            if self.opening_project().is_some() {
+                self.commit_canvas();
+            }
+            if let Some(target) = pane {
+                self.focus_activity_pane(target);
+            }
+        }
     }
 
     pub fn navigate_history(&mut self, direction: isize, tx: &mut Tx) {
@@ -337,12 +530,13 @@ impl Workspace {
         self.navigation.cursor = cursor;
     }
 
-    /// The sessions `cycle_session` moves through: every connected host's, in sidebar order.
+    /// The sessions `cycle_session` moves through: every visible connected host's, in sidebar order.
     fn session_stops(&self) -> Vec<Visit> {
         self.hosts
             .iter()
-            .filter(|host| host.model.connected)
-            .flat_map(|host| {
+            .enumerate()
+            .filter(|(index, host)| host.model.connected && self.host_visible_in_sidebar(*index))
+            .flat_map(|(_, host)| {
                 host.model.sessions.iter().map(|session| Visit {
                     host: host.id,
                     session: session.session_id.clone(),
@@ -412,32 +606,43 @@ impl Workspace {
             });
         let mut tabs = Vec::new();
         let listing = self.sidebar_tabs();
+        let activity = self.activity_sidebar();
         for (index, host) in self
             .hosts
             .iter()
             .enumerate()
-            .filter(|(_, h)| h.model.connected)
+            .filter(|(index, h)| h.model.connected && self.host_visible_in_sidebar(*index))
         {
             // A layout read in the background for activity is not a session the person
             // opened: it stays one stop unless its tabs are listed in the sidebar, so
             // stepping never changes the active tab of a session they have not been in.
-            let listed = listing && !self.settings.hosts[index].collapsed;
+            let listed =
+                activity || (listing && (self.by_state() || !self.settings.hosts[index].collapsed));
             for session in &host.model.sessions {
-                let stepped = listed || !host.model.background_views.contains(&session.session_id);
-                if let Some(view) = host
-                    .model
-                    .views
-                    .get(&session.session_id)
-                    .filter(|_| stepped)
+                let background = host.model.background_views.contains(&session.session_id);
+                let before = tabs.len();
+                if let Some(view) = host.model.views.get(&session.session_id)
+                    && (!background || listed)
                 {
-                    tabs.extend(view.windows.iter().filter_map(|window| {
-                        Some(Visit {
+                    for window in &view.windows {
+                        let Some(id) = window.window_id.as_deref() else {
+                            continue;
+                        };
+                        if background
+                            && activity
+                            && !super::activity::blocks(window)
+                                .any(|block| self.visible_report(&host.model, block).is_some())
+                        {
+                            continue;
+                        }
+                        tabs.push(Visit {
                             host: host.id,
                             session: session.session_id.clone(),
-                            window: Some(window.window_id.clone()?),
-                        })
-                    }));
-                } else {
+                            window: Some(id.into()),
+                        });
+                    }
+                }
+                if tabs.len() == before {
                     // Unopened sessions are one stop; landing there loads or shows the view.
                     tabs.push(Visit {
                         host: host.id,
@@ -460,16 +665,27 @@ impl Workspace {
             || if direction < 0 { tabs.len() - 1 } else { 0 },
             |index| (index as isize + direction).rem_euclid(tabs.len() as isize) as usize,
         );
-        let visit = tabs[next].clone();
-        // Same-session focus remains immediate. Crossing sessions/hosts settles for
-        // 150 ms so key repeat never attaches every session passed along the way.
-        let defer = self
+        self.step_to(tabs[next].clone(), tx);
+    }
+
+    /// Go to `visit` as a key that steps through tabs does.
+    fn step_to(&mut self, visit: Visit, tx: &mut Tx) {
+        // Once a repeat crosses an unopened session, wait for the last key as before.
+        // A cached layout alone does not mean this connection has joined the session.
+        let crossing = visit.host != self.hosts[self.active].id
+            || self.model().selected.as_ref() != Some(&visit.session);
+        let settling = self
             .navigation
             .pending
             .as_ref()
-            .is_some_and(|p| p.dispatch_at.is_some())
-            || visit.host != self.hosts[self.active].id
-            || self.model().selected.as_ref() != Some(&visit.session);
+            .is_some_and(|p| p.dispatch_at.is_some());
+        let defer = settling
+            || crossing
+                && self.host_index(visit.host).is_none_or(|index| {
+                    let model = &self.hosts[index].model;
+                    !model.attached.contains(&visit.session)
+                        || model.background_views.contains(&visit.session)
+                });
         let origin = self.navigation.origin();
         self.begin_navigation(visit, origin, defer, TIMEOUT, tx);
     }
@@ -495,10 +711,15 @@ mod tests {
         assert_eq!(h.step(-1), Some(visit("b")));
         h.pending = Some(Pending {
             visit: visit("b"),
+            pane: None,
             id: 1,
             deadline: Instant::now() + TIMEOUT,
             dispatch_at: None,
+            remote: false,
+            control_tab: false,
+            from: None,
             origin: 2,
+            origin_host: Some(HostId(0)),
         });
         h.observe(visit("c"));
         assert!(h.pending.is_some());
@@ -538,10 +759,15 @@ mod tests {
                 h.cursor = cursor;
                 h.pending = Some(Pending {
                     visit: visit("c"),
+                    pane: None,
                     id: 1,
                     deadline: Instant::now() + TIMEOUT,
                     dispatch_at: None,
+                    remote: false,
+                    control_tab: false,
+                    from: None,
                     origin,
+                    origin_host: Some(HostId(0)),
                 });
                 h.retain(|v| v.window.as_deref() != Some("gone"));
                 assert_eq!(h.cursor, [0, 0, 0, 1, 2][cursor]);

@@ -441,7 +441,10 @@ impl Workspace {
                         })
                     }) {
                         self.settings.hosts[existing].label = record.label;
-                        self.active = existing;
+                        // Under an open workspace the focused slot's host stays in front.
+                        if !self.slots.in_workspace() {
+                            self.active = existing;
+                        }
                         self.update_visibility();
                         self.save();
                         self.update_title(tx);
@@ -462,13 +465,16 @@ impl Workspace {
                         {
                             self.settings.hosts[existing].label = record.label;
                             self.settings.hosts[existing].shared = Some(link);
-                            self.active = existing;
+                            if !self.slots.in_workspace() {
+                                self.active = existing;
+                            }
                             self.update_visibility();
                             self.save();
                             self.update_title(tx);
                         }
                     } else {
-                        self.add_host(
+                        let show = !self.slots.in_workspace();
+                        self.add_host_as(
                             Host {
                                 label: record.label,
                                 endpoint: chosen_endpoint,
@@ -476,8 +482,11 @@ impl Workspace {
                                 prompts: true,
                                 collapsed: false,
                                 shell: None,
+                                session_directory: None,
+                                icon: None,
                                 shared: Some(link),
                             },
+                            show,
                             tx,
                         );
                     }
@@ -540,12 +549,24 @@ impl Workspace {
                                 host.shell = shell;
                             }
                             host.remote_control = false;
-                            let old = std::mem::replace(&mut host.endpoint, target_endpoint);
+                            let old =
+                                std::mem::replace(&mut host.endpoint, target_endpoint.clone());
+                            let new_endpoint = self.settings.hosts[row_idx].endpoint.clone();
                             self.settings.sessions.remove(&old);
                             self.settings.recent_paths.remove(&old);
+                            self.settings.rename_pinned_endpoint(&old, &new_endpoint);
+                            self.settings
+                                .sidebar_host_filter
+                                .replace_endpoint(&old, &new_endpoint);
+                            self.settings
+                                .sidebar_host_filter
+                                .prune(&self.settings.hosts);
                             let state = self.spawn_host(row_idx, false);
+                            let new_id = state.id;
                             let old_state = std::mem::replace(&mut self.hosts[row_idx], state);
+                            let removed = old_state.id;
                             self.forget_host(old_state);
+                            self.host_moved(&old, &target_endpoint, removed, new_id, tx);
                             if self.active == row_idx {
                                 self.drag = None;
                                 self.layer_drag = None;
@@ -655,10 +676,17 @@ impl Workspace {
             self.close_panel(tx);
         }
         let state = self.hosts.remove(index);
+        let removed = state.id;
         self.forget_host(state);
         let host = self.settings.hosts.remove(index);
         self.settings.sessions.remove(&host.endpoint);
         self.settings.recent_paths.remove(&host.endpoint);
+        self.settings
+            .pinned_tabs
+            .retain(|p| p.endpoint != host.endpoint);
+        self.settings
+            .sidebar_host_filter
+            .prune(&self.settings.hosts);
         // Removing a host shifts every higher `host: usize` index; clear every non-Settings panel
         // (matching `remove_host`) so no dialog, menu, download, or form targets a shifted index.
         if self
@@ -675,6 +703,7 @@ impl Workspace {
         } else if self.active > index {
             self.active -= 1;
         }
+        self.host_removed(&host.endpoint, removed, tx);
         self.unlink_orphaned_shared_hosts();
         self.update_visibility();
         self.save();
@@ -699,6 +728,7 @@ impl Workspace {
             self.shared_hosts.pending_writes.clear();
             self.shared_hosts.self_removed.clear();
             self.save();
+            self.publish_tailnet_relay();
             return;
         }
         self.save();
@@ -716,6 +746,7 @@ impl Workspace {
                 }
             }
         }
+        self.publish_tailnet_relay();
     }
 
     /// Reconcile the local shared-host source's latest `hosts.list` into `self.settings.hosts`.
@@ -775,28 +806,46 @@ impl Workspace {
                 );
                 self.shared_hosts.unconnectable = plan.unconnectable;
                 let mut dirty = false;
+                let mut endpoint_changed = false;
 
                 for upd in plan.updates {
                     if upd.endpoint_changed {
+                        endpoint_changed = true;
                         self.stop_install_for_host(upd.index);
                         let host = &mut self.settings.hosts[upd.index];
                         host.label = upd.label;
                         host.remote_control = false;
                         let old = std::mem::replace(&mut host.endpoint, upd.endpoint);
+                        let new_endpoint = self.settings.hosts[upd.index].endpoint.clone();
                         self.settings.sessions.remove(&old);
                         self.settings.recent_paths.remove(&old);
+                        self.settings.rename_pinned_endpoint(&old, &new_endpoint);
+                        self.settings
+                            .sidebar_host_filter
+                            .replace_endpoint(&old, &new_endpoint);
                         let state = self.spawn_host(upd.index, false);
+                        let new_id = state.id;
                         let old_state = std::mem::replace(&mut self.hosts[upd.index], state);
+                        let removed = old_state.id;
                         self.forget_host(old_state);
+                        self.host_moved(&old, &new_endpoint, removed, new_id, tx);
                         if self.active == upd.index {
                             self.drag = None;
                             self.layer_drag = None;
                         }
+                        self.settings
+                            .sidebar_host_filter
+                            .prune(&self.settings.hosts);
                         self.update_visibility();
                     } else {
                         self.settings.hosts[upd.index].label = upd.label;
                     }
                     dirty = true;
+                }
+                if endpoint_changed {
+                    self.settings
+                        .sidebar_host_filter
+                        .prune(&self.settings.hosts);
                 }
 
                 for link in plan.links {
@@ -856,6 +905,8 @@ impl Workspace {
                         prompts: true,
                         collapsed: false,
                         shell: None,
+                        session_directory: None,
+                        icon: None,
                         shared: Some(add.shared),
                     });
                     let new_index = self.settings.hosts.len() - 1;
@@ -927,9 +978,9 @@ fn diagnostic_noun(diagnostics: &[SharedHostDiagnostic]) -> &'static str {
 
 fn severity_label(severity: &str) -> (&'static str, u32) {
     if severity.eq_ignore_ascii_case("error") {
-        ("Error", danger())
+        ("Error", danger_on_tint())
     } else {
-        ("Warning", warning())
+        ("Warning", warning_on_tint())
     }
 }
 
@@ -1052,6 +1103,7 @@ pub fn section(s: &Workspace) -> El {
             "Use shared Rex host list",
             "Sync hosts with this machine's Rex server (rex hosts and init.lua).",
             Switch::new(s.settings.sync_shared_hosts)
+                .flat()
                 .label("Use shared Rex host list")
                 .hide_label()
                 .on_toggle_tx(|s: &mut Workspace, tx: &mut Tx| {
@@ -1089,7 +1141,7 @@ pub fn section(s: &Workspace) -> El {
                             .child(
                                 text(diag.message.clone())
                                     .font(ui(12.))
-                                    .color(rgb(muted()))
+                                    .color(rgb(muted_on_card_inset()))
                                     .wrap(),
                             ),
                     ),
@@ -1123,7 +1175,12 @@ pub fn section(s: &Workspace) -> El {
                                     .color(rgb(ink()))
                                     .truncate(),
                             )
-                            .child(text(detail).font(ui(11.5)).color(rgb(muted())).wrap()),
+                            .child(
+                                text(detail)
+                                    .font(ui(11.5))
+                                    .color(rgb(muted_on_card_inset()))
+                                    .wrap(),
+                            ),
                     )
                     .child(state_chip(
                         &format!("shared-host-unconnectable-chip:{idx}"),

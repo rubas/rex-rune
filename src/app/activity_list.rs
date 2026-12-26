@@ -1,9 +1,10 @@
 //! A read-only index of already-known tab activity. No queries or subscriptions.
 use super::{
-    activity::{TabActivity, blocked_word, tab_activity},
+    activity::{TabActivity, blocked_word, tab_activity, tab_facts},
     notify::NoteTarget,
     panel::{Entry, Intent, PanelKind},
     program_icons::ProgramIcon,
+    terminals::Run,
     theme::{accent, danger, muted, warning},
     workspace::Workspace,
 };
@@ -14,6 +15,8 @@ use rex_rune::connection::{
 use rex_rune::settings::ActivityView;
 use rune::Tx;
 use std::time::{Duration, Instant};
+
+mod ages;
 
 pub const ACTION: &str = "client.activity";
 pub const COVERAGE: &str = "Reading activity…";
@@ -27,9 +30,19 @@ pub struct Presentation {
 }
 
 pub struct TabTime {
-    epoch: u64,
+    pub(super) epoch: u64,
     state: ProgramState,
     age: Option<Age>,
+    pub(super) run: Run,
+}
+
+/// One cached window, with the position it occupies in its own session.
+pub(super) struct KnownTab<'a> {
+    pub host: usize,
+    pub session: &'a rexrs::api::session::Session,
+    pub window: &'a rexrs::api::session::Window,
+    pub id: &'a str,
+    pub position: usize,
 }
 
 pub struct Elapsed {
@@ -97,7 +110,7 @@ fn tab_age(
         .iter()
         .flat_map(|l| &l.blocks)
         .filter_map(|b| model.activity.get(b.block_id.as_deref()?))
-        .flat_map(|r| r.values())
+        .flat_map(rex_rune::connection::activity::statuses)
         .filter(|r| r.state == state)
         .map(|r| r.age)
         .collect::<Option<Vec<_>>>()?
@@ -120,7 +133,8 @@ impl Workspace {
                     let Some(window_id) = window.window_id.as_deref() else {
                         continue;
                     };
-                    let state = tab_activity(model, window).state;
+                    let activity = tab_activity(model, window);
+                    let state = activity.state;
                     let candidate = tab_age(model, session, window_id, state, now);
                     let key = (id, window_id.to_owned());
                     let previous = self
@@ -145,12 +159,19 @@ impl Workspace {
                         Some(_) => candidate.map(|a| if a.reported { a } else { Age::live(now) }),
                         None => candidate,
                     };
+                    let run = Run::update(
+                        previous.map(|p| p.run),
+                        &activity,
+                        self.unseen_bells.contains(&key),
+                        now,
+                    );
                     next.push((
                         key,
                         TabTime {
                             epoch: model.activity_epoch,
                             state,
                             age,
+                            run,
                         },
                     ));
                 }
@@ -161,31 +182,13 @@ impl Workspace {
         self.activity_times.extend(next);
     }
 
-    /// How long tab `window` has been in `state`: its own clock while that is the state it
-    /// follows, else the oldest age its records in that state know ([`tab_age`]).
-    pub(super) fn tab_clock(
-        &self,
-        index: usize,
-        session: &str,
-        window: &str,
-        state: ProgramState,
-        now: Instant,
-    ) -> Option<Age> {
-        let host = &self.hosts[index];
-        self.activity_times
-            .get(&(host.id, window.to_owned()))
-            .filter(|t| t.epoch == host.model.activity_epoch && t.state == state)
-            .map(|t| t.age)
-            .unwrap_or_else(|| tab_age(&host.model, session, window, state, now))
-    }
-
     /// Returns a redraw and its next wake delay. No activity tracking, selection reveal,
     /// host command or scroll command belongs on this path.
     pub(super) fn refresh_activity_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
         let Some(panel) = self
             .panel
             .as_mut()
-            .filter(|p| matches!(p.kind, PanelKind::Activity))
+            .filter(|p| matches!(p.kind, PanelKind::Activity | PanelKind::Terminals))
         else {
             return (false, None);
         };
@@ -215,6 +218,12 @@ impl Workspace {
         let selected = self.activity_selection();
         self.settings.activity_view = view;
         self.restore_activity_selection(selected);
+        // Regrouping changes row heights even when the same tab keeps its index.
+        if let Some(panel) = &mut self.panel
+            && matches!(panel.kind, PanelKind::Activity)
+        {
+            panel.reveal = true;
+        }
         self.save();
     }
 
@@ -263,33 +272,71 @@ impl Workspace {
         parts.join(" ")
     }
 
-    /// The list and its toolbar entry point share this cached, connected, unmuted inventory.
-    /// Server session/window order is preserved; nothing is fetched or marked seen.
-    pub fn activity_tabs(&self) -> impl Iterator<Item = (usize, &str, &str, TabActivity)> {
+    pub(super) fn tab_clock(
+        &self,
+        index: usize,
+        session: &str,
+        id: &str,
+        state: ProgramState,
+        now: Instant,
+    ) -> Option<Age> {
+        let host = &self.hosts[index];
+        self.activity_times
+            .get(&(host.id, id.to_owned()))
+            .filter(|t| t.epoch == host.model.activity_epoch && t.state == state)
+            .map(|t| t.age)
+            .unwrap_or_else(|| tab_age(&host.model, session, id, state, now))
+    }
+
+    /// Saved host then server session/window order, including the sweep's background
+    /// views. Callers decide what to do with muted tabs. Nothing is fetched or seen.
+    pub(super) fn known_tabs(&self) -> impl Iterator<Item = KnownTab<'_>> {
         self.hosts
             .iter()
             .enumerate()
             .filter(|(_, h)| h.model.connected)
-            .flat_map(move |(index, host)| {
-                host.model.sessions.iter().flat_map(move |session| {
-                    host.model
-                        .views
-                        .get(&session.session_id)
-                        .into_iter()
-                        .flat_map(move |view| {
-                            view.windows.iter().filter_map(move |window| {
-                                let id = window.window_id.as_deref()?;
-                                (!self.tab_muted(index, id)).then(|| {
-                                    (
-                                        index,
-                                        session.session_id.as_str(),
-                                        id,
-                                        tab_activity(&host.model, window),
-                                    )
+            .flat_map(|(host, h)| {
+                h.model
+                    .sessions
+                    .iter()
+                    .filter_map(move |session| {
+                        Some((session, h.model.views.get(&session.session_id)?))
+                    })
+                    .flat_map(move |(session, view)| {
+                        view.windows
+                            .iter()
+                            .enumerate()
+                            .filter_map(move |(i, window)| {
+                                Some(KnownTab {
+                                    host,
+                                    session,
+                                    window,
+                                    id: window.window_id.as_deref()?,
+                                    position: i + 1,
                                 })
                             })
-                        })
-                })
+                    })
+            })
+    }
+
+    /// The list and its toolbar entry point share this unmuted inventory. In By state a tab
+    /// its agent opened speaks through its parent's row, unless it waits for the person.
+    pub fn activity_tabs(&self) -> impl Iterator<Item = (usize, &str, &str, TabActivity)> {
+        self.known_tabs()
+            .filter(|t| {
+                let model = &self.hosts[t.host].model;
+                !self.by_state()
+                    || tab_facts(model, t.window).opener.is_none()
+                    || tab_activity(model, t.window).state == ProgramState::Blocked
+            })
+            .filter(|t| !self.tab_muted(t.host, t.id))
+            .map(|t| {
+                (
+                    t.host,
+                    t.session.session_id.as_str(),
+                    t.id,
+                    tab_activity(&self.hosts[t.host].model, t.window),
+                )
             })
     }
 
@@ -340,6 +387,7 @@ impl Workspace {
                     .entry((index, order))
                     .and_modify(|best: &mut u8| *best = (*best).min(rank))
                     .or_insert(rank);
+                entry.group_icon = Some(self.host_icon(index));
                 entry.group = place.clone();
                 entry.group_name = Some(place.clone());
                 entry.group_key = Some(format!("activity:{index}:{session}"));

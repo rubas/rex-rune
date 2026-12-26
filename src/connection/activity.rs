@@ -8,6 +8,9 @@ use std::time::{Instant, SystemTime};
 
 pub mod time;
 
+mod facts;
+pub use facts::*;
+
 pub const TERMINAL: &str = "com.superlogical.terminal";
 
 /// A record's state, in priority order: a tab shows the highest state among its records.
@@ -79,6 +82,11 @@ pub struct StatusRecord {
     pub live: bool,
     /// Presentation-only age; never used by notification or completion policy.
     pub age: Option<time::Age>,
+    /// When the server took the report, in its own words: tells a report from an equal one.
+    pub stamp: Option<String>,
+    /// The pid of the terminal's foreground process when the report arrived, when the server
+    /// could tell: the program the record speaks for.
+    pub owner: Option<u64>,
 }
 
 impl StatusRecord {
@@ -112,6 +120,8 @@ impl StatusRecord {
             age: value["updated_at"]
                 .as_str()
                 .and_then(|s| time::Age::read_back(s, now, wall)),
+            stamp: text("updated_at"),
+            owner: value["owner"]["pid"].as_u64(),
         }
     }
 
@@ -201,9 +211,9 @@ pub enum BlockEvent {
     Bell,
 }
 
-/// A terminal `block_event`'s block and meaning; none for other creators and other events.
+/// A terminal `block_event`'s block and meaning; none for other events.
 pub fn parse_block_event(payload: &Value) -> Option<(String, BlockEvent)> {
-    if payload["creator_name"] != TERMINAL {
+    if !super::blocks::takes_report(payload) {
         return None;
     }
     let block = payload["block_id"].as_str()?.to_owned();
@@ -295,29 +305,6 @@ pub fn shell_dir(process: &Value) -> Option<String> {
         .as_str()
         .filter(|dir| dir.starts_with('/'))
         .map(str::to_owned)
-}
-
-/// Whether a server `process` reply has the shell itself in the foreground, running no
-/// program.
-pub fn shell_in_foreground(process: &Value) -> bool {
-    let pid = |p: &Value| p["pid"].as_u64();
-    shell(process)
-        .is_some_and(|shell| pid(shell).is_some() && pid(shell) == pid(&process["foreground"]))
-}
-
-/// The terminal's shell in a server `process` reply: its child. macOS wraps the shell in
-/// login; use the process just below it only when the ancestry is available.
-fn shell(process: &Value) -> Option<&Value> {
-    let child = &process["child"];
-    if child["name"] != "login" {
-        return Some(child);
-    }
-    let shell = match process["ancestors"].as_array().map(Vec::as_slice) {
-        Some([.., below, _login]) => below,
-        Some([_login]) => &process["foreground"],
-        _ => return None,
-    };
-    (shell["name"] != "login").then_some(shell)
 }
 
 /// An OSC 9 or OSC 777 notification a program sent, with where it came from.

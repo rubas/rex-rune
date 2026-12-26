@@ -23,6 +23,7 @@ macro_rules! preset {
                 accent2: $accent2,
                 live: $live,
                 warning: $warning,
+                own_warning: $warning,
                 danger: $danger,
                 on_accent: $on,
                 terminal_selection: $selection,
