@@ -73,12 +73,15 @@ struct Sidebar: View {
         let families = workspace.families(in: group)
         if !families.isEmpty {
             let folded = workspace.folded.contains(group)
-            header(group, folded: folded, count: families.count)
+            // What he just answered stays in its place, but no longer counts.
+            let count = group != .waiting ? families.count
+                : families.count { ([$0.root] + $0.children).contains(where: workspace.waits) }
+            header(group, folded: folded, count: count)
             if !folded {
                 ForEach(families) { family in
                     let open = workspace.expanded.contains(family.id)
                     TaskRow(workspace: workspace, item: family.root, hasChildren: !family.children.isEmpty)
-                    ForEach(family.children.filter { open || workspace.waits($0) }) { child in
+                    ForEach(family.children.filter { open || workspace.stays($0) }) { child in
                         TaskRow(workspace: workspace, item: child, nested: true)
                     }
                 }
@@ -194,6 +197,7 @@ private struct TaskRow: View {
     var body: some View {
         let question = workspace.question(of: item)
         let selected = workspace.selection == item.id
+        let answered = workspace.held == item.id && !workspace.waits(item) && item.state != .ready
         HStack(spacing: 10) {
             if nested {
                 Color.clear.frame(width: 26, height: 1)
@@ -219,12 +223,12 @@ private struct TaskRow: View {
                         }
                     }
                 }
-                if !nested || question != nil {
+                if !nested || question != nil || answered {
                     HStack(spacing: 6) {
                         if !nested {
                             Text(item.project).foregroundStyle(Color.strong.opacity(0.75)).layoutPriority(1)
                         }
-                        let line = question?.text ?? item.topic
+                        let line = answered ? "Answered" : question?.text ?? item.topic
                         if line != item.project { Text(line).foregroundStyle(Color.quiet) }
                     }
                     .font(.footnote)

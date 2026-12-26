@@ -58,9 +58,6 @@ private struct Dock: View {
                     Button("Page") { workspace.file = RemoteFile(item: item, path: page) }
                 }
                 Button("Terminal") { workspace.full = true }
-                if question != nil, let next = workspace.next(after: item) {
-                    Button("Skip") { workspace.selection = next.id }
-                }
             }
             .buttonStyle(SmallButton())
             .padding(.leading, 14)
@@ -72,16 +69,22 @@ private struct Dock: View {
                     QuestionCard(workspace: workspace, item: item, question: question,
                                  typing: replying || recording, limit: 266)
                 }
-            } else if !replying, let frame = workspace.frame {
-                Screen(workspace: workspace, item: item, snapshot: frame, points: $points, brief: true)
-                    .frame(height: 224)
-                    .mask {
-                        LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.14)],
-                                       startPoint: .top, endPoint: .bottom)
-                    }
-                    .background(Color(rgb: frame.bg))
-                    .environment(\.openURL, OpenURLAction { workspace.open($0, from: item) })
-                    .onTapGesture { workspace.full = true }
+            } else if !replying {
+                if let frame = workspace.frame {
+                    Screen(workspace: workspace, item: item, snapshot: frame, points: $points, brief: true)
+                        .frame(height: 224)
+                        .mask {
+                            LinearGradient(stops: [.init(color: .clear, location: 0),
+                                                   .init(color: .black, location: 0.14)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                        .background(Color(rgb: frame.bg))
+                        .environment(\.openURL, OpenURLAction { workspace.open($0, from: item) })
+                        .onTapGesture { workspace.full = true }
+                } else if workspace.held == item.id {
+                    // The list above must not move twice while his answer goes out.
+                    Color.clear.frame(height: 224)
+                }
             }
             Composer(workspace: workspace, item: item, lines: 5, recording: $recording,
                      replying: $replying)
@@ -103,7 +106,8 @@ struct Switcher: View {
     var body: some View {
         HStack(spacing: 0) {
             // While he reads something else, what waits stays one tap away.
-            if let first = workspace.asking.first, workspace.selected.flatMap(workspace.question) == nil {
+            if let first = workspace.asking.first, workspace.selection != workspace.held,
+               workspace.selected.flatMap(workspace.question) == nil {
                 Button { workspace.selection = first.id } label: {
                     Text(workspace.asking.count, format: .number)
                         .font(.footnote.weight(.bold)).monospacedDigit()

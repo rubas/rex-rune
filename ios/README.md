@@ -11,10 +11,13 @@ Tasks that need an answer come first in the list, followed by pinned and ready
 ones. On the desktop, pinned tasks come first. Running, watching and snoozed
 tasks sit at the bottom as counters that open with a tap.
 
-A question shows its choices. Tap a choice to send it and bring up the next
-question. Tap Skip to leave the current one for later. If the agent replaced
-the question in the meantime, the app sends nothing and says so. Page opens
-the web page an agent made for its question.
+A question shows its choices. Tap a choice to send it. The app stays on that
+task and shows its terminal so you see the agent take the answer. The task
+keeps its place in the list, marked "Answered", until you go to another task.
+The previous and next arrows step through the questions in list order and wrap
+from the last back to the first. If the agent replaced the question in the
+meantime, the app sends nothing and says so. Page opens the web page an agent
+made for its question.
 
 ## Set up the server
 

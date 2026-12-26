@@ -50,7 +50,7 @@ struct WorkspaceTests {
               question: Question(record: "ask", text: "Ship it?", stamp: stamp, choices: ["Yes", "No"]))
     }
 
-    @Test func anAnswerBringsUpTheNextQuestion() throws {
+    @Test func anAnswerStaysOnItsTask() throws {
         let workspace = makeWorkspace()
         let host = server()
         workspace.handle(.inventory(online: true, tasks: ["a", "b", "c"].map { asking($0) }), from: host)
@@ -60,8 +60,14 @@ struct WorkspaceTests {
         workspace.pending[host.id] = Request(op: .answer, id: "b", text: "1. Yes",
                                              question: workspace.terminals[1].question)
         workspace.handle(.result(id: "b", accepted: true), from: host)
-        #expect(workspace.selection == ids[2])
+        #expect(workspace.selection == ids[1])
         #expect(workspace.asking.map(\.id) == [ids[0], ids[2]])
+        #expect(workspace.families(in: .waiting).map(\.root.id) == ids, "it keeps its place while he looks at it")
+        let answered = workspace.terminals[1]
+        #expect(workspace.question(-1, from: answered)?.id == ids[0])
+        #expect(workspace.question(1, from: answered)?.id == ids[2])
+        #expect(workspace.question(1, from: workspace.terminals[2])?.id == ids[0], "round to the first")
+        workspace.selection = ids[2]
         #expect(workspace.families(in: .running).map(\.root.id) == [ids[1]], "until the agent says that it goes on")
         workspace.doubt(try #require(workspace.terminals[1].question), of: ids[1])
         var still = asking("b")
