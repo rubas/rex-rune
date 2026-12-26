@@ -82,6 +82,34 @@ struct QuestionCard: View {
     }
 }
 
+/// The way to the other questions, beside the reply, where it never moves under his thumb.
+struct QuestionSteps: View {
+    let workspace: Workspace
+    let item: Terminal
+
+    var body: some View {
+        if let near = workspace.questions(around: item) {
+            HStack(spacing: 0) {
+                step("Previous question", "chevron.left", to: near.previous)
+                step("Next question", "chevron.right", to: near.next)
+            }
+            .background(Color.raised, in: .rect(cornerRadius: 14))
+        }
+    }
+
+    private func step(_ label: String, _ symbol: String, to other: Terminal) -> some View {
+        Button { workspace.selection = other.id } label: {
+            Image(systemName: symbol)
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(Color.action)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
 /// The choices over a terminal, which already shows their words.
 struct QuickAnswers: View {
     let workspace: Workspace

@@ -134,9 +134,6 @@ struct TerminalView: View {
                     Button("Page") { workspace.file = RemoteFile(item: item, path: page) }
                 }
             }
-            if let next = workspace.next(after: item) {
-                Button("Skip") { workspace.selection = next.id }
-            }
         }
         .buttonStyle(SmallButton())
         .padding(.leading, 14)
@@ -245,6 +242,8 @@ struct Composer: View {
                         .frame(minHeight: 44)
                         .background(Color.raised, in: .rect(cornerRadius: 14))
                         .id(item.id)
+                    // A photo brings a second button on the right, which would move them.
+                    if !replying, attached.wrappedValue.isEmpty { QuestionSteps(workspace: workspace, item: item) }
                 }
                 if speaks {
                     VoiceNote(workspace: workspace, ready: ready, recording: $recording) { voice in
@@ -265,6 +264,8 @@ struct Composer: View {
             .padding(.leading, item.agent && !recording ? 4 : 8)
             .padding(.trailing, 8)
             .padding(.vertical, 6)
+            // He sees who takes his answer, or what the agent asks now, before he sends more.
+            .onChange(of: workspace.question(of: item)) { replying = false }
         }
     }
 }

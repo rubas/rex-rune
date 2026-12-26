@@ -50,7 +50,7 @@ struct WorkspaceTests {
               question: Question(record: "ask", text: "Ship it?", stamp: stamp, choices: ["Yes", "No"]))
     }
 
-    @Test func anAnswerBringsUpTheNextQuestion() throws {
+    @Test func anAnswerStaysOnItsTask() throws {
         let workspace = makeWorkspace()
         let host = server()
         workspace.handle(.inventory(online: true, tasks: ["a", "b", "c"].map { asking($0) }), from: host)
@@ -60,8 +60,18 @@ struct WorkspaceTests {
         workspace.pending[host.id] = Request(op: .answer, id: "b", text: "1. Yes",
                                              question: workspace.terminals[1].question)
         workspace.handle(.result(id: "b", accepted: true), from: host)
-        #expect(workspace.selection == ids[2])
+        #expect(workspace.selection == ids[1])
         #expect(workspace.asking.map(\.id) == [ids[0], ids[2]])
+        #expect(workspace.families(in: .waiting).map(\.root.id) == ids, "it keeps its place while he looks at it")
+        let answered = workspace.terminals[1]
+        #expect(workspace.questions(around: answered)?.previous.id == ids[0])
+        #expect(workspace.questions(around: answered)?.next.id == ids[2])
+        #expect(workspace.questions(around: workspace.terminals[2])?.next.id == ids[0], "round to the first")
+        workspace.snoozes[ids[1]] = .distantFuture
+        #expect(workspace.families(in: .snoozed).map(\.root.id) == [ids[1]])
+        #expect(workspace.questions(around: answered)?.next.id == ids[0], "the way on stays after a snooze")
+        workspace.snoozes = [:]
+        workspace.selection = ids[2]
         #expect(workspace.families(in: .running).map(\.root.id) == [ids[1]], "until the agent says that it goes on")
         workspace.doubt(try #require(workspace.terminals[1].question), of: ids[1])
         var still = asking("b")
@@ -76,6 +86,16 @@ struct WorkspaceTests {
         // The same words asked again are a new question.
         workspace.handle(.inventory(online: true, tasks: [asking("a"), asking("b", stamp: "2"), asking("c")]), from: host)
         #expect(workspace.asking.map(\.id) == ids)
+    }
+
+    @Test func anUpdateKeepsTheOrderOfTheServers() {
+        let workspace = makeWorkspace()
+        let hosts = [server(), server(), server()]
+        workspace.servers = hosts
+        for index in [2, 0, 1, 0, 1] {
+            workspace.handle(.inventory(online: true, tasks: [asking("\(index)")]), from: hosts[index])
+        }
+        #expect(workspace.asking.map(\.title) == ["0", "1", "2"])
     }
 
     @Test func aRefusedReplyKeepsEverythingHeWantedToSend() {

@@ -45,10 +45,13 @@ final class Workspace {
             if selection != oldValue {
                 opening = nil
                 awaiting.removeAll()
+                held = nil
                 show()
             }
         }
     }
+    /// The task he just answered. It keeps its place until he goes to another one.
+    private(set) var held: Terminal.ID?
     var pins: Set<String> = [] { didSet { if !isSample { defaults.set(Array(pins), forKey: "pins") } } }
     var snoozes: [String: Date] = [:] { didSet { if !isSample { defaults.set(snoozes, forKey: "snoozes") } } }
     // The desktop keeps what works or only waits to one line each.
@@ -242,7 +245,11 @@ final class Workspace {
                          since: entry.since.flatMap { try? Date($0, strategy: .iso8601) },
                          agent: entry.agent == true, voice: entry.voice == true, works: entry.works == true)
             }
-            terminals = terminals.filter { $0.server != server.id } + list
+            // Each server keeps its place, or the list would change its order with every update.
+            let later = servers.drop { $0.id != server.id }.dropFirst().map(\.id)
+            terminals.removeAll { $0.server == server.id }
+            terminals.insert(contentsOf: list, at: terminals.firstIndex { $0.server.map(later.contains) == true }
+                             ?? terminals.endIndex)
             if openStartedTask() { return }
             guard let previous, previous.server == server.id else { return }
             if selected == nil {
@@ -398,14 +405,18 @@ final class Workspace {
 
     /// Everything that waits for an answer, in the order of the list.
     var asking: [Terminal] {
-        families(in: .waiting).flatMap { [$0.root] + $0.children }
-            .filter { waits($0) && question(of: $0) != nil }
+        families(in: .waiting).flatMap { [$0.root] + $0.children }.filter { waits($0) && $0.question != nil }
     }
 
-    func next(after item: Terminal) -> Terminal? {
-        let list = asking
-        let start = list.firstIndex { $0.id == item.id }.map { $0 + 1 } ?? 0
-        return (list[start...] + list[..<start]).first { $0.id != item.id }
+    /// The questions before and after a task, round from the last to the first.
+    func questions(around item: Terminal) -> (previous: Terminal, next: Terminal)? {
+        let list = families(in: .waiting).flatMap { [$0.root] + $0.children }
+        let start = list.firstIndex { $0.id == item.id } ?? list.endIndex
+        let others = (list[start...] + list[..<start]).filter {
+            $0.id != item.id && waits($0) && $0.question != nil
+        }
+        guard let next = others.first, let previous = others.last else { return nil }
+        return (previous, next)
     }
 
     /// Whether a reply could go out now. An answer to a question needs no open terminal.
@@ -448,23 +459,21 @@ final class Workspace {
         link.sendLine(line)
     }
 
-    /// Goes on to the next question, as Answer Stack does.
+    /// He stays on the task and sees how the agent takes his answer.
     private func finish(_ question: Question, of id: Terminal.ID) {
-        let following = terminals.first { $0.id == id }.flatMap { next(after: $0) }
         answered[Asked(id: id, question: question)] = false
         Task {
             try? await Task.sleep(for: .seconds(10))
             // The sample has no agent that takes the answer.
             if !isSample { doubt(question, of: id) }
         }
-        guard selection == id else { return }
-        if let following { selection = following.id } else if !wide && !full { selection = nil }
+        if selection == id { held = id }
     }
 
     /// The tasks one tap away from an open terminal.
     var switcher: [Terminal] {
         let near = [Group.waiting, .pinned, .ready].flatMap { families(in: $0) }.flatMap { family in
-            [family.root] + family.children.filter(waits)
+            [family.root] + family.children.filter(stays)
         }
         return near + terminals.filter { item in item.id == selection && !near.contains { $0.id == item.id } }
     }
@@ -518,11 +527,13 @@ final class Workspace {
         item.state == .waiting && snoozes[item.id] == nil && (item.question == nil || question(of: item) != nil)
     }
 
+    func stays(_ item: Terminal) -> Bool { waits(item) || (item.id == held && snoozes[item.id] == nil) }
+
     private func group(for family: Family) -> Group {
         let all = [family.root] + family.children
         if snoozes[family.root.id] != nil { return .snoozed }
         // On a phone a pin never hides that something waits.
-        if all.contains(where: waits) { return .waiting }
+        if all.contains(where: stays) { return .waiting }
         if all.contains(where: { pins.contains($0.id) }) { return .pinned }
         switch family.root.state {
         // He answered, and the agent hasn't said yet that it goes on.
@@ -545,8 +556,8 @@ final class Workspace {
             guard let family = members[item.id] else { return nil }
             let children = family.filter { $0.id != item.id }
             // What asks comes right below its task.
-            return Family(root: item, children: children.filter(waits)
-                          + children.filter { !waits($0) })
+            return Family(root: item, children: children.filter(stays)
+                          + children.filter { !stays($0) })
         }
     }
 
