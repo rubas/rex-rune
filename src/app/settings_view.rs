@@ -141,6 +141,7 @@ fn appearance(s: &Workspace, percent: i32) -> El {
                 })
             }),
     ));
+    rows.push(super::font_smoothing::row(s));
     if super::platform::chrome::ROUND_WINDOW && s.own_frame {
         const LABEL: &str = "Rounded window corners";
         rows.push(setting(

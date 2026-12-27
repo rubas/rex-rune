@@ -42,6 +42,8 @@ mod floating_tests;
 mod focus_history_tests;
 #[path = "font_settings_tests.rs"]
 mod font_settings_tests;
+#[path = "font_smoothing_tests.rs"]
+mod font_smoothing_tests;
 #[path = "font_weight_tests.rs"]
 mod font_weight_tests;
 #[path = "header_fading_tests.rs"]

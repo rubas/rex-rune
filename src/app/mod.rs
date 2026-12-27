@@ -27,6 +27,7 @@ mod focus_history;
 mod font_page;
 mod font_picker;
 mod font_size;
+mod font_smoothing;
 mod fonts;
 mod help;
 mod home;
@@ -670,6 +671,8 @@ pub fn run(
     }
     Workspace::clean_up_download_leftovers();
     let rune_args = std::mem::take(&mut options.rune);
+    let smoothing = settings.interface.font_smoothing;
+    let smoothing_flag = font_smoothing::flagged(&rune_args);
     let app = rune::App::new(AppSpec {
         min_size: Some((640., 480.)),
         fonts: fonts.files,
@@ -722,7 +725,7 @@ pub fn run(
         restart_request.clone(),
         restart,
     );
-    let mut app = app
+    let app = app
         .init(move || {
             let mut workspace = Workspace::new(options, settings, path, handle, terminal);
             workspace.fonts.drawn_in(&fonts);
@@ -734,6 +737,7 @@ pub fn run(
             workspace.spoken = spoken::Spoken::start(&workspace.settings_path);
             workspace.usage_log.note("rex_rune.start", []);
             workspace.clean_up_remote_files();
+            workspace.launch_font_smoothing = smoothing_flag;
             workspace.sync_presence();
             workspace.font_catalog();
             workspace.check_compositing();
@@ -763,6 +767,8 @@ pub fn run(
         .on_modifiers(terminal_list::modifiers)
         .on_ime(input::on_ime)
         .srgb_blend(true);
+    // The saved Font smoothing; Rune's `--font-smoothing` among `rune_args` replaces it.
+    let mut app = font_smoothing::at_launch(app, smoothing);
     if let Some(titlebar) = platform::chrome::TITLEBAR {
         app = app.titlebar(titlebar);
     }

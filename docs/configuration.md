@@ -92,7 +92,9 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   Ghostty theme's file name), whether you have picked a
   terminal theme yourself (`terminal_theme_chosen`) and whether this client has
   ever declared one (`terminal_theme_declared`);
-- interface zoom (`ui_scale`), the animation style (`interface.animation`:
+- interface zoom (`ui_scale`), font smoothing (`interface.font_smoothing`:
+  `"hinted"`, omitted at the default; see below), the
+  animation style (`interface.animation`:
   `"snappy"`, `"natural"` or `"off"`, omitted at the default `"snappy"`), the
   background opacity (`interface.background_opacity`, 0.0 to 1.0, omitted at the
   default 1.0, and `interface.background_opacity_cells`, written as `true` only
@@ -153,7 +155,7 @@ these pages:
   connected, confirmed **Stop server…**, credential-free address copy and **Pair**
   beside an available Tailscale HTTPS address; [scope and
   evidence](parity-2026-11/M3.3-server-settings.md).
-- **Interface**: chrome theme, zoom, rounded window corners, background
+- **Interface**: chrome theme, zoom, font smoothing, rounded window corners, background
   opacity, background blur, app icon, toolbar visibility, pane density, pane headers, active-pane outline, header fading, animation style, sidebar, tab position, tab icon
   count, tab fill, close confirmation, download folder and notice corner.
 - **Terminal**: font picker, style, size, Advanced font settings and ordered
@@ -334,6 +336,35 @@ Commands or your shortcuts to run the same actions. This applies whenever the
 toolbar is visible, including on hover and in the macOS title row. The switch
 is off by default and is saved locally as `interface.hide_toolbar_buttons: true`
 only when on.
+
+**Settings → Interface → Appearance → Font smoothing** chooses how the window's
+text is drawn, in the chrome and in every terminal:
+
+- **Default** is Rune's own rendering for the platform.
+- **Hinted** fits the heights of each letter to whole pixels and places letters
+  on whole pixels, as Chromium draws text on Linux. Fonts drawn with hinting in
+  mind (Input, for one) keep sharp stems this way, at fractional display scales
+  such as 150% above all.
+
+A change is drawn at once in the open window, with no restart. Only how glyphs
+are drawn changes: the terminal grid, its sizes and what a server is told stay
+as they were. Another open window keeps its rendering until it is reopened. Rex
+saves `interface.font_smoothing: "hinted"` locally only for Hinted; a missing
+value, or one this version does not know, is Default.
+
+Rune's own `--font-smoothing <mode>` flag (after `--`, for example
+`rex-rune -- --font-smoothing hinted`) still takes precedence at launch without
+replacing the saved choice, until Font smoothing is chosen in Settings, which
+is then what the window draws; the row says so while the flag applies. A launch
+with any of Rune's flags takes no `rex://` session links from later launches,
+so prefer the setting to the flag.
+
+On macOS, Default follows the system's font smoothing preference
+(`AppleFontSmoothing`), also after a switch to Hinted and back. A launch with
+`--font-smoothing` is the exception: Rune stops reading that preference for the
+whole run, so Default chosen in Settings during it draws smoothed text even
+where the preference turns smoothing off. Launch again without the flag to have
+the preference followed.
 
 On Linux, **Settings → Interface → Appearance → Rounded window corners**
 uses a continuous 12 pt curve on all four corners of a floating window, so

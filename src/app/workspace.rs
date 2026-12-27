@@ -287,6 +287,9 @@ pub struct Workspace {
     pub sidebar: rune_kit::PaneState,
     /// Optional `--background-opacity` override for this launch; cleared when changed in Settings.
     launch_background_opacity: Option<f32>,
+    /// This launch gave Rune `--font-smoothing` (after `--`), which the window draws with in
+    /// place of the saved Font smoothing; cleared when one is chosen in Settings.
+    pub(super) launch_font_smoothing: bool,
     pub fonts: super::font_picker::FontState,
     pub title: String,
     #[cfg(test)]
@@ -658,6 +661,7 @@ impl Workspace {
             resized: None,
             sidebar,
             launch_background_opacity,
+            launch_font_smoothing: false,
             fonts,
             title: "Rex".into(),
             #[cfg(test)]
