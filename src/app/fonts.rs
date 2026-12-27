@@ -173,6 +173,13 @@ pub fn catalog<'a>(listed: impl IntoIterator<Item = (&'a str, bool)>) -> Vec<Fam
 
 static CATALOG: OnceLock<Vec<Family>> = OnceLock::new();
 
+/// Whether [`read_installed`] has populated the full catalog yet, for tests of what a
+/// launch reads.
+#[cfg(test)]
+pub fn catalog_read_yet() -> bool {
+    CATALOG.get().is_some()
+}
+
 /// The families installed on this machine and the bundled ones, read once per run. Without
 /// the platform's list, only the bundled families are listed.
 pub fn read_installed() -> &'static [Family] {
@@ -181,7 +188,7 @@ pub fn read_installed() -> &'static [Family] {
 
 /// [`read_installed`] once it has been read. The first call starts reading it on a thread of
 /// its own, which calls `ready` when it has: a first scan after boot takes a quarter of a
-/// second on macOS.
+/// second on macOS, and seconds on Linux with thousands of fonts (#524).
 pub fn installed(ready: impl FnOnce() + Send + 'static) -> Option<&'static [Family]> {
     if let Some(catalog) = CATALOG.get() {
         return Some(catalog);
@@ -322,29 +329,12 @@ pub fn load_with(
     }
 }
 
-/// A non-bundled launch stack must be resolved before the first terminal frame.
-/// Scan on the same named worker as the picker, before starting the UI.
+/// The launch's stack, found before the window opens so the first terminal frame is drawn
+/// in it. Each family is asked for by name ([`system::resolve`]) and nothing here reads the
+/// installed families ([`read_installed`]): where thousands are installed that takes seconds
+/// (#524), so it is left to the pickers' thread ([`installed`]), started with the workspace.
 pub fn launch(terminal_family: &str, fallbacks: &[String]) -> Fonts {
-    if bundled(terminal_family).is_some() && fallbacks.iter().all(|name| bundled(name).is_some()) {
-        return load(terminal_family, fallbacks);
-    }
-    std::thread::scope(|scope| {
-        let worker = std::thread::Builder::new()
-            .name("rex-fonts".into())
-            .spawn_scoped(scope, || {
-                read_installed();
-                load(terminal_family, fallbacks)
-            });
-        match worker {
-            Ok(worker) => worker
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            Err(error) => {
-                eprintln!("Could not start the font worker ({error}); reading fonts now.");
-                load(terminal_family, fallbacks)
-            }
-        }
-    })
+    load(terminal_family, fallbacks)
 }
 
 #[cfg(test)]
@@ -514,6 +504,7 @@ mod tests {
         assert!(catalog.iter().any(|f| f.name == "Inter"));
         assert!(catalog.iter().any(|f| f.name == SYMBOLS_FAMILY));
         assert!(catalog.windows(2).all(|pair| pair[0].lower < pair[1].lower));
+        assert!(catalog_read_yet());
         assert!(std::ptr::eq(catalog, read_installed()), "read once");
     }
 
