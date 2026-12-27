@@ -59,16 +59,10 @@ pub(super) fn focused_block(window: &session::Window) -> Option<&str> {
         .or_else(|| blocks(window).next())
 }
 
-/// What a tab is called: [`own_name`], else its default label, else "Terminal".
+/// What a tab is called: [`own_name`], else [`DEFAULT_TAB_LABEL`], whichever default label the
+/// server holds.
 pub fn tab_name(model: &HostModel, window: &session::Window, generated: bool) -> String {
-    tab_name_or(model, window, generated, || {
-        window
-            .label
-            .as_deref()
-            .filter(|l| !l.is_empty())
-            .unwrap_or("Terminal")
-            .to_owned()
-    })
+    tab_name_or(model, window, generated, || DEFAULT_TAB_LABEL.to_owned())
 }
 
 /// The global inventory can give an untitled shell a name from its session.
@@ -1011,18 +1005,24 @@ mod tests {
     }
 
     #[test]
-    fn generated_window_labels_survive_missing_and_stale_titles() {
-        let (mut model, window) = tab(
-            "window:01a1aa89-4009-757a-a7b9-1ce89dcd0a4c",
+    fn untitled_windows_are_called_shell_without_a_current_title() {
+        // The server's own default (what a tab created without a label gets, #523), the
+        // label older versions sent, and no label at all: none is a name to show.
+        for label in [
             Some("Window 9dcd0a4c"),
-        );
-        model.titles.clear();
-        assert_eq!(tab_name(&model, &window, false), "Window 9dcd0a4c");
-        model
-            .titles
-            .insert("block".into(), ("stale".into(), Some(42)));
-        model.foreground.insert("block".into(), vec![99]);
-        assert_eq!(tab_name(&model, &window, false), "Window 9dcd0a4c");
+            Some(DEFAULT_TAB_LABEL),
+            None,
+            Some(""),
+        ] {
+            let (mut model, window) = tab("window:01a1aa89-4009-757a-a7b9-1ce89dcd0a4c", label);
+            model.titles.clear();
+            assert_eq!(tab_name(&model, &window, false), "Shell", "{label:?}");
+            model
+                .titles
+                .insert("block".into(), ("stale".into(), Some(42)));
+            model.foreground.insert("block".into(), vec![99]);
+            assert_eq!(tab_name(&model, &window, false), "Shell", "{label:?}");
+        }
     }
 
     fn pane(label: Option<&str>) -> (HostModel, session::LayerBlock) {
