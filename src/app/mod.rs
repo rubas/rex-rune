@@ -117,7 +117,9 @@ mod usage_events;
 mod voice_level;
 mod voice_note;
 
-use rex_rune::{connection::Options, settings::Settings, usage_log::UsageLog};
+use rex_rune::{
+    connection::Options, settings::Settings, terminal_theme::ThemeDirs, usage_log::UsageLog,
+};
 use rune::{AppSpec, Cx, El, ResizeEdge, Tx, col, el, row};
 use std::time::Duration;
 use theme::*;
@@ -430,7 +432,8 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
 }
 
 fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
-    let appearance_changed = s.system_appearance(tx) | s.theme_files_changed(tx);
+    let appearance_changed = s.system_appearance(tx);
+    let theme_changed = s.poll_theme_file(clock, tx);
     let now = std::time::Instant::now();
     s.sync_option_layout();
     if s.option_choice && s.panel.is_none() && tx.focused().is_none() {
@@ -480,7 +483,8 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         || activity_changed
         || terminals_changed
         || server_changed
-        || appearance_changed;
+        || appearance_changed
+        || theme_changed;
     changed |= snoozes_changed;
     // After the navigation, whose arrival opens a matching line's find bar.
     changed |= s.poll_pending_find(now, tx);
@@ -654,6 +658,7 @@ pub fn run(
         settings.match_system_appearance = false;
         settings.rebase(&["match_system_appearance"])?;
     }
+    appearance::start_with_desktop_theme(&mut settings, &ThemeDirs::from_env());
     let size = options.startup_size(&settings);
     let transparent = workspace::transparent_window(&settings, options.background_opacity);
     let (family, fallbacks) = options.fonts(&settings);

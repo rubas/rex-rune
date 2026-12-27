@@ -2647,6 +2647,7 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
     ws.theme_dirs = ThemeDirs {
         user: Some(root.to_path_buf()),
         system: vec![],
+        desktop: vec![],
     };
     let hosts = [capture_host(&mut ws, 0), capture_host(&mut ws, 1)];
     ws.perform(Intent::Settings, &mut rune::Tx::default());
@@ -4720,6 +4721,7 @@ fn a_chrome_palette_applies_at_once_and_brings_its_terminal_theme_until_one_is_c
     let mut ws = workspace_hosts(2);
     ws.theme_dirs.user = None;
     ws.theme_dirs.system.clear();
+    ws.theme_dirs.desktop.clear();
     let hosts = [capture_host(&mut ws, 0), capture_host(&mut ws, 1)];
     ws.perform(Intent::Settings, &mut rune::Tx::default());
     let mut rt = runtime(ws);

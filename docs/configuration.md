@@ -706,7 +706,7 @@ limits](parity-2026-11/M2.8-tab-fill.md).
 Settings → Interface → Appearance offers **35 dark and 15 light** built-in chrome palettes:
 **S2Code Dark** (`s2-dark`), the four classics (Midnight, Rosé Pine, Rosé Pine Moon
 and Gruvbox Dark), all four Catppuccin flavours and 41 Rex macOS palettes. Search
-by name, ID, appearance (`dark` or `light`), or source (`custom` or `ghostty`).
+by name, ID, appearance (`dark` or `light`), or source (`desktop`, `custom` or `ghostty`).
 The swatches show the canvas and accent. The
 [built-in catalogue](../src/chrome_theme/catalog.rs) lists each chrome ID,
 terminal ID and display name in that order. Midnight is the default.
@@ -726,14 +726,11 @@ Turning the switch off returns to your manual **Theme** without forgetting eithe
 **Custom themes.** Put files in `themes/` beside your `workspace.json`, usually
 `~/.config/rex-rune/themes/` on Linux. `REX_CONFIG_DIR` changes the default
 configuration folder; `--config <path>` uses the `themes/` folder beside that
-specific settings file. When the file of a theme you chose changes, the open
-window takes it at once, and so do terminals on **Follow chrome**. A change
-that leaves the file unreadable keeps the theme the file gave last. This needs
-`themes/` to exist when the app starts. An edit to the target of a file that
-links elsewhere applies when you reopen the picker. The picker also lists the
-files you added, custom files first and installed Ghostty themes last. Ghostty
-files listed in the **Ghostty** group do not need to be copied to the custom
-folder.
+specific settings file. Reopen the picker after adding files; an edit to the
+theme in use shows by itself (see **Live reload** below). The picker shows a
+desktop theme first where there is one, then custom files, and installed Ghostty
+themes last. Ghostty files listed in the **Ghostty** group do not need to be
+copied to the custom folder.
 
 For example, save `after-hours.toml`:
 
@@ -777,6 +774,39 @@ themes have the same stem, the first filename in sort order wins. Invalid
 files and files over 256 KiB are skipped; symlinks to readable regular files
 are allowed. A direct Ghostty choice is saved as `ghostty:<filename>`.
 Missing imports fall back to Midnight without erasing the saved ID.
+
+**Live reload.** While a custom, Ghostty or desktop theme is the one being drawn, an
+edit to its file shows in the window without a restart or reopening the picker. A
+change in `themes/` shows at once if the folder existed when the app started. Any
+other theme file is read again once a second. An edit to the target of a file in
+`themes/` that links elsewhere applies when you reopen the picker. With **Follow chrome**, the new terminal colours are declared
+to every connected server in the same step. If the file is missing, unreadable, too
+large or holds no colours, as it can be for a moment while it is being replaced, the
+window keeps the colours it had and takes the new ones when a readable file is back.
+Nothing is read while a built-in theme is drawn, and only a change in `themes/` is
+read while the window is not on screen (hidden, minimised, or fully covered where the
+system reports it); any other file is read as soon as the window shows again. The
+themes of the other appearance slots are read once they are drawn. A file that is new
+still needs the picker reopened to be listed. A Ghostty file named directly as the terminal theme (`named:<filename>`)
+is read when it is chosen and at launch, not live.
+
+**Desktop theme.** On Linux, where the desktop keeps its current colours in a Ghostty
+file, the picker lists it first under **Desktop**. It is saved as `desktop:<name>`
+(`desktop:Omarchy`), and Rex Rune follows the desktop's theme changes through the
+live reload above. Omarchy is the only desktop known so far, at
+`~/.local/state/omarchy/current/theme/ghostty.conf`. The chrome is derived from the
+file's terminal colours like any Ghostty theme, so its accent comes from the theme's
+blue and can differ from the desktop's own accent.
+
+A new install (no settings file yet) on such a desktop starts with the desktop theme
+in the manual, light and dark slots and with **Follow chrome** for terminals, so its
+colours are declared to servers as they are after choosing a palette in the picker.
+None of that is a choice, so it creates no settings file, and neither does a server
+taking the colours: the first thing you change in Settings saves it all, with the note
+that a theme was declared, which is what lets **Follow server** reset terminals later.
+Settings that already exist are never changed; choose the theme under **Desktop** to
+follow it. On another computer, or once the file is gone, a saved `desktop:<name>`
+draws Midnight and stays saved.
 
 Terminal themes (Settings → Terminal → Theme). **Follow server**, the default,
 declares nothing and shows whatever colours the server has, as long as this client

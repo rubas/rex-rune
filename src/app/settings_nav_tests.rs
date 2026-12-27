@@ -935,6 +935,7 @@ fn initial_picker_reveal_chrome_and_terminal() {
         ws.theme_dirs = ThemeDirs {
             user: None,
             system: vec![],
+            desktop: vec![],
         };
         ws.settings.chrome_theme = last.chrome.clone();
         ws.settings.terminal_theme =

@@ -1422,6 +1422,32 @@ impl Term {
         self.selecting = false;
     }
 
+    /// A button goes down: a middle press the program doesn't get may paste the primary
+    /// selection. `over_tracking` keeps it from a program that tracks the mouse.
+    pub fn press_primary(&mut self, button: &str, over_tracking: bool, at: (f32, f32)) {
+        self.primary_press =
+            (button == "middle" && (!self.tracking() || over_tracking)).then_some(PrimaryPress {
+                at,
+                over_tracking,
+                dragged: false,
+            });
+    }
+
+    /// Follow the middle press. Once it is let go as a click, says whether it was
+    /// `over_tracking`. Escape and a lost focus end it with a cancelled Up, which pastes nothing.
+    pub fn release_primary(&mut self, d: &rune::Drag) -> Option<bool> {
+        if let Some(press) = &mut self.primary_press
+            && (d.x - press.at.0).hypot(d.y - press.at.1) > 3.
+        {
+            press.dragged = true;
+        }
+        if d.phase != rune::Phase::Up {
+            return None;
+        }
+        let press = self.primary_press.take()?;
+        (!press.dragged && !d.cancelled()).then_some(press.over_tracking)
+    }
+
     pub fn clear_selection(&mut self) {
         self.selection = None;
         self.selection_anchor = None;

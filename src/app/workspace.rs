@@ -548,7 +548,11 @@ impl Workspace {
             .ok();
         // A theme that can't be read leaves the setting alone: it applies again once its
         // file is back.
-        let theme_dirs = ThemeDirs::from_env();
+        let mut theme_dirs = ThemeDirs::from_env();
+        if cfg!(test) {
+            // A test never reads the theme of the desktop it happens to run on.
+            theme_dirs.desktop.clear();
+        }
         let wake = handle.clone();
         let watch = ThemeWatch::new(&themes_dir_for(&path), move || wake.wake());
         let chrome = ChromeState::new(&settings, &path, &theme_dirs, watch);
@@ -2719,14 +2723,31 @@ impl Workspace {
     }
 
     /// Remember for good that a theme reached a server, so Follow server resets from now on.
+    /// It is saved at once, except while nothing has been chosen on a new install (see
+    /// [`Self::declares_unasked`]): then it is kept for this window, and the first save of
+    /// a choice writes it with the rest.
     fn note_theme_declared(&mut self) {
         if !self.settings.terminal_theme_declared {
             self.settings.terminal_theme_declared = true;
-            self.save();
+            if !self.declares_unasked() {
+                self.save();
+            }
             if self.term_theme.is_none() {
                 self.declare_theme();
             }
         }
+    }
+
+    /// A new install drawn in its desktop's theme declares that theme's terminal colours
+    /// without anybody having chosen a thing (`appearance::start_with_desktop_theme`), and
+    /// has no settings file until something is chosen. A server that takes the declaration
+    /// must not be what creates one: a launch writes no settings file. Once the file is
+    /// there, or a theme was chosen, a declaration is saved as it always was.
+    fn declares_unasked(&self) -> bool {
+        self.settings.fresh_install
+            && !self.settings.terminal_theme_chosen
+            && self.settings.terminal_theme == TerminalThemeChoice::FollowChrome
+            && !self.settings_path.exists()
     }
 
     /// The Theme setting's name for `choice`.

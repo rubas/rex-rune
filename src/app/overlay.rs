@@ -813,12 +813,13 @@ fn terminal_body(
             let mods = tx.mods();
             let primary = super::platform::keys::primary(mods);
             let options = s.link_options(k2.0, primary);
+            let shift_pastes = s.shift_middle_click_paste();
             let Some(t) = s.terminals.get_mut(&k2) else {
                 return;
             };
             let at = t.cell_at(d.x, d.y, cell);
             if d.phase == Phase::Down {
-                t.primary_press = (button == "middle" && !t.tracking()).then_some((d.x, d.y));
+                t.press_primary(button, mods.shift && shift_pastes, (d.x, d.y));
                 t.pressed_link = None;
                 if button == "left"
                     && primary
@@ -867,13 +868,8 @@ fn terminal_body(
                 return;
             }
             if button != "left" {
-                if let Some((x, y)) = t.primary_press
-                    && (d.x - x).hypot(d.y - y) > 3.
-                {
-                    t.primary_press = None;
-                }
-                if d.phase == Phase::Up && t.primary_press.take().is_some() && !t.tracking() {
-                    s.paste_primary(&k2.1);
+                if let Some(over_tracking) = t.release_primary(&d) {
+                    s.paste_primary(&k2.1, over_tracking);
                 }
                 return;
             }
@@ -923,7 +919,12 @@ fn terminal_body(
                 tx.live_only();
             }
             let at = t.cell_at(p.x - left, p.y, cell);
-            if tx.mods().shift || t.mouse.is_some() || !t.tracking() || !t.status().live {
+            if tx.mods().shift
+                || t.mouse.is_some()
+                || t.primary_press.is_some()
+                || !t.tracking()
+                || !t.status().live
+            {
                 return;
             }
             if t.mouse_cell != Some(at) {

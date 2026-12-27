@@ -92,6 +92,7 @@ fn dirs() -> ThemeDirs {
     ThemeDirs {
         user: None,
         system: vec![],
+        desktop: vec![],
     }
 }
 
@@ -312,4 +313,260 @@ fn s2_dark_uses_steel_blue_accent() {
     assert_eq!(preset.palette.muted, 0x94a3b8);
     assert_eq!(preset.theme().cursor, Some(0x93c5fd));
     assert_legible(preset.palette);
+}
+
+const DESKTOP_DARK: &str = "background = #0c1119\nforeground = #e6ebf2\npalette = 4=#60a5fa\n";
+const DESKTOP_LIGHT: &str = "background = #f2efe8\nforeground = #233047\npalette = 4=#3456a3\n";
+
+/// A desktop that keeps its theme in `file`, and one whose file is not on this computer.
+fn desktop_dirs(file: &Path) -> ThemeDirs {
+    ThemeDirs {
+        user: None,
+        system: vec![],
+        desktop: vec![
+            ("Elsewhere", file.with_file_name("not-installed.conf")),
+            ("Omarchy", file.to_path_buf()),
+        ],
+    }
+}
+
+#[test]
+fn a_desktop_theme_is_offered_first_and_only_where_its_file_can_be_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let themes = temp.path().join("themes");
+    fs::create_dir(&themes).unwrap();
+    fs::write(themes.join("quiet.toml"), "ground = '#182433'\n").unwrap();
+    let file = temp.path().join("ghostty.conf");
+    let dirs = desktop_dirs(&file);
+    let id = ChromeTheme::from_id("desktop:Omarchy");
+    assert_eq!(id.id(), "desktop:Omarchy");
+    assert_eq!(id.name(), "Omarchy");
+    assert_eq!(serde_json::to_value(&id).unwrap(), "desktop:Omarchy");
+
+    // No file yet: nothing is offered, and a saved choice draws Midnight and stays saved.
+    let lib = ThemeLibrary::scan(&themes, &dirs);
+    assert!(lib.entries().all(|(group, ..)| group != "Desktop"));
+    assert_eq!(*lib.resolve(&id).0, ChromeTheme::Midnight);
+    assert!(dirs.load_desktop("Omarchy").is_none());
+
+    fs::write(&file, DESKTOP_DARK).unwrap();
+    let lib = ThemeLibrary::scan(&themes, &dirs);
+    let rows: Vec<_> = lib
+        .entries()
+        .map(|(group, id, theme)| (group, id.id().to_owned(), theme.name.clone()))
+        .collect();
+    assert_eq!(
+        rows[..2],
+        [
+            (
+                "Desktop",
+                "desktop:Omarchy".to_owned(),
+                "Omarchy".to_owned()
+            ),
+            ("Custom", "custom:quiet".to_owned(), "quiet".to_owned()),
+        ],
+        "the desktop's theme comes first, and the one that is not installed is left out"
+    );
+    assert_eq!(rows.iter().filter(|row| row.0 == "Desktop").count(), 1);
+    let theme = lib.resolve(&id).1;
+    assert_eq!((theme.palette.ground, theme.palette.dark), (0x0c1119, true));
+    assert_eq!(theme.terminal.foreground, Some(0xe6ebf2));
+    assert_eq!(theme.terminal.palette, [(4, 0x60a5fa)]);
+    // Startup reads only the chosen theme, and reads the same colours.
+    let startup = ThemeLibrary::selected(&themes, &dirs, &[&id]);
+    assert_eq!(startup.resolve(&id).1.terminal, theme.terminal);
+
+    // A desktop is known by its name alone: an ID never names a path.
+    for input in [
+        "desktop:",
+        "desktop:../ghostty.conf",
+        "desktop:a/b",
+        "desktop:.hidden",
+        "desktop:a\0b",
+    ] {
+        assert_eq!(
+            ChromeTheme::from_id(input),
+            ChromeTheme::Midnight,
+            "{input:?}"
+        );
+    }
+    let unknown = ChromeTheme::from_id("desktop:Unknown");
+    assert_eq!(unknown.id(), "desktop:Unknown", "kept as it was saved");
+    assert_eq!(*lib.resolve(&unknown).0, ChromeTheme::Midnight);
+    assert!(dirs.load_desktop("Unknown").is_none());
+    assert!(dirs.load_desktop("Elsewhere").is_none());
+
+    // What has a file to follow: every import, whether or not its file is there now, but
+    // not a built-in theme and not a desktop this computer does not list.
+    for (id, has_file) in [
+        ("desktop:Omarchy", true),
+        ("desktop:Elsewhere", true),
+        ("desktop:Unknown", false),
+        ("custom:quiet", true),
+        ("custom:not-there", true),
+        ("ghostty:Paper Moth", true),
+        ("midnight", false),
+        ("merino-light", false),
+    ] {
+        let id = ChromeTheme::from_id(id);
+        assert_eq!(ThemeLibrary::has_file(&dirs, &id), has_file, "{id:?}");
+    }
+    let none_listed = ThemeDirs {
+        user: None,
+        system: vec![],
+        desktop: vec![],
+    };
+    assert!(
+        !ThemeLibrary::has_file(&none_listed, &id),
+        "no desktop is listed off Linux"
+    );
+
+    // What is at the path but is no theme file is not offered either.
+    let offered = |dirs: &ThemeDirs| {
+        ThemeLibrary::scan(&themes, dirs)
+            .entries()
+            .any(|(group, ..)| group == "Desktop")
+    };
+    fs::write(&file, "font-size = 13\n").unwrap();
+    assert!(!offered(&dirs), "no colours");
+    fs::write(&file, [0xff_u8, 0xfe, 0x00]).unwrap();
+    assert!(!offered(&dirs), "not text");
+    let mut giant = DESKTOP_DARK.as_bytes().to_vec();
+    giant.push(b'#');
+    giant.resize(MAX_THEME_BYTES as usize + 1, b'x');
+    fs::write(&file, giant).unwrap();
+    assert!(!offered(&dirs), "over 256 KiB");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(!offered(&dirs), "a folder");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_desktop_theme_file_may_be_a_link_to_a_regular_file_and_nothing_else() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("ghostty.conf");
+    let dirs = desktop_dirs(&file);
+    let target = temp.path().join("target.conf");
+    fs::write(&target, DESKTOP_LIGHT).unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    assert_eq!(
+        dirs.load_desktop("Omarchy").unwrap().background,
+        Some(0xf2efe8)
+    );
+    // A link left dangling by a theme switch, a loop, and a link to a folder read nothing.
+    fs::remove_file(&target).unwrap();
+    assert!(dirs.load_desktop("Omarchy").is_none());
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&file, &file).unwrap();
+    assert!(dirs.load_desktop("Omarchy").is_none());
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(temp.path(), &file).unwrap();
+    assert!(dirs.load_desktop("Omarchy").is_none());
+}
+
+#[test]
+fn reload_follows_a_changed_file_and_keeps_the_colours_it_had_when_it_cannot_be_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let themes = temp.path().join("themes");
+    let ghostty = temp.path().join("ghostty");
+    fs::create_dir(&themes).unwrap();
+    fs::create_dir(&ghostty).unwrap();
+    let desktop = temp.path().join("ghostty.conf");
+    let dirs = ThemeDirs {
+        user: Some(ghostty.clone()),
+        ..desktop_dirs(&desktop)
+    };
+    let custom_toml = |ground: &str| format!("ground = '{ground}'\nink = '#efefef'\n");
+    // Each kind of imported theme: its ID, its file, and two valid bodies with their grounds.
+    let cases = [
+        (
+            "desktop:Omarchy",
+            desktop.clone(),
+            DESKTOP_DARK.to_owned(),
+            0x0c1119,
+            DESKTOP_LIGHT.to_owned(),
+            0xf2efe8,
+        ),
+        (
+            "ghostty:Paper Moth",
+            ghostty.join("Paper Moth"),
+            DESKTOP_LIGHT.to_owned(),
+            0xf2efe8,
+            DESKTOP_DARK.to_owned(),
+            0x0c1119,
+        ),
+        (
+            "custom:quiet",
+            themes.join("quiet.toml"),
+            custom_toml("#182433"),
+            0x182433,
+            custom_toml("#f4f1ea"),
+            0xf4f1ea,
+        ),
+    ];
+    for (id, file, first, first_ground, second, second_ground) in cases {
+        let id = ChromeTheme::from_id(id);
+        assert!(id.builtin_preset().is_none(), "{id:?} is an import");
+        let ground = |lib: &ThemeLibrary| {
+            let (resolved, theme) = lib.resolve(&id);
+            (resolved == &id).then_some(theme.palette.ground)
+        };
+        // Not there at startup: nothing is read, and nothing is invented.
+        let mut lib = ThemeLibrary::selected(&themes, &dirs, &[&id]);
+        assert_eq!(ground(&lib), None);
+        lib.reload(&themes, &dirs, &id);
+        assert_eq!(ground(&lib), None, "{id:?}");
+
+        // The file appears: the theme does too.
+        fs::write(&file, &first).unwrap();
+        lib.reload(&themes, &dirs, &id);
+        assert_eq!(ground(&lib), Some(first_ground), "{id:?}");
+        let had = lib.resolve(&id).1.clone();
+
+        // Gone for a moment, as while a desktop swaps its theme folder, then every kind of
+        // file that is not a theme: the colours it had stay.
+        fs::remove_file(&file).unwrap();
+        lib.reload(&themes, &dirs, &id);
+        assert_eq!(ground(&lib), Some(first_ground), "{id:?} while missing");
+        let mut giant = second.clone().into_bytes();
+        giant.extend_from_slice(b"\n#");
+        giant.resize(MAX_THEME_BYTES as usize + 1, b'x');
+        let broken: [(&str, Vec<u8>); 5] = [
+            ("empty", Vec::new()),
+            ("no colours", b"font-size = 13\n".to_vec()),
+            ("half written", b"background = #\nground = '".to_vec()),
+            ("not text", vec![0xff, 0xfe, 0x00, 0x80]),
+            ("over 256 KiB", giant),
+        ];
+        for (what, bytes) in broken {
+            fs::write(&file, bytes).unwrap();
+            lib.reload(&themes, &dirs, &id);
+            let now = lib.resolve(&id).1;
+            assert_eq!(
+                (now.palette, &now.terminal),
+                (had.palette, &had.terminal),
+                "{id:?} {what}"
+            );
+        }
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        lib.reload(&themes, &dirs, &id);
+        assert_eq!(ground(&lib), Some(first_ground), "{id:?} a folder");
+        fs::remove_dir(&file).unwrap();
+
+        // The new theme arrives: it replaces the old one, once, with no second entry.
+        fs::write(&file, &second).unwrap();
+        lib.reload(&themes, &dirs, &id);
+        assert_eq!(ground(&lib), Some(second_ground), "{id:?}");
+        assert_eq!(
+            lib.entries().filter(|(_, known, _)| *known == &id).count(),
+            1
+        );
+        fs::remove_file(&file).unwrap();
+    }
+    // A built-in theme has no file: nothing is read and nothing is added.
+    let mut lib = ThemeLibrary::default();
+    lib.reload(&themes, &dirs, &ChromeTheme::Midnight);
+    assert_eq!(lib.entries().count(), BUILTINS.len());
 }

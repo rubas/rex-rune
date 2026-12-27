@@ -12,7 +12,7 @@ use super::{
     panel::{Form, Intent, PanelKind},
     slots::{SlotCtx, SlotDrag, SlotState},
     tab_icons,
-    term::{self, CursorLook, GridLook, Metrics, MouseGesture, PrimaryPress},
+    term::{self, CursorLook, GridLook, Metrics, MouseGesture},
     theme::*,
     widgets::{Pill, glyph, pill},
     workspace::{DividerDrag, Workspace},
@@ -818,13 +818,7 @@ fn pane_card(
                     let mods = tx.mods();
                     let at = t.cell_at(d.x, d.y, cell);
                     if d.phase == Phase::Down {
-                        let over_tracking = mods.shift && shift_pastes;
-                        t.primary_press = (button == "middle" && (!t.tracking() || over_tracking))
-                            .then_some(PrimaryPress {
-                                at: (d.x, d.y),
-                                over_tracking,
-                                dragged: false,
-                            });
+                        t.press_primary(button, mods.shift && shift_pastes, (d.x, d.y));
                         // Ctrl+click opens a link, even over a program that tracks the mouse.
                         t.pressed_link = None;
                         if button == "left"
@@ -877,18 +871,8 @@ fn pane_card(
                         return;
                     }
                     if button != "left" {
-                        if let Some(press) = &mut t.primary_press
-                            && (d.x - press.at.0).hypot(d.y - press.at.1) > 3.
-                        {
-                            press.dragged = true;
-                        }
-                        // Escape and a lost focus end the gesture with a cancelled Up.
-                        if d.phase == Phase::Up
-                            && let Some(press) = t.primary_press.take()
-                            && !press.dragged
-                            && !d.cancelled()
-                        {
-                            s.paste_primary(&k2.1, press.over_tracking);
+                        if let Some(over_tracking) = t.release_primary(&d) {
+                            s.paste_primary(&k2.1, over_tracking);
                         }
                         return;
                     }
