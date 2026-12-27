@@ -21,7 +21,7 @@ use super::{
     widgets::{chrome_button, chrome_button_in},
     workspace::Workspace,
 };
-use rune::{El, el, row, text};
+use rune::{Cx, El, el, row, text};
 
 /// A control's square in the row.
 const CONTROL: f32 = 28.;
@@ -169,7 +169,7 @@ fn start(s: &Workspace) -> El {
 }
 
 /// The title row where the toolbar has its row (or floats it over the title strip).
-pub fn title_row(s: &Workspace) -> El {
+pub fn title_row(s: &Workspace, cx: &Cx<Workspace>) -> El {
     let tabs = toolbar::has_tab_track(s);
     let fill = tabs && s.settings.interface.tabs_fill_available_space;
     let hide_buttons = s.settings.interface.hide_toolbar_buttons;
@@ -180,7 +180,7 @@ pub fn title_row(s: &Workspace) -> El {
         .gap(budget.title_gap)
         .children((s.slots.in_workspace() && !hide_buttons).then(|| toolbar::identity(s, &budget)))
         .children(if tabs {
-            Some(tab_track(s, 26., 24.))
+            Some(tab_track(s, cx, 26., 24.))
         } else if s.slots.in_workspace() {
             None
         } else {

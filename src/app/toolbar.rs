@@ -13,7 +13,7 @@ use super::{
     window_controls,
     workspace::Workspace,
 };
-use rune::{Cursor, El, Tx, el, row, text};
+use rune::{Cursor, Cx, El, Tx, el, row, text};
 
 mod auto_grid;
 mod project;
@@ -57,7 +57,9 @@ const DRAG_SPACE: f32 = 48.;
 /// The tab track's floor while both arrows are drawn: their whole 26 pt hit areas, the track's
 /// padding and the gaps between it and the scrolling strip. The arrows must never paint over
 /// the live chips that took the rest of the row.
-const TAB_TRACK_ARROWS: f32 = 2. * 2. + 26. + 1. + 26. + 1.;
+const TAB_TRACK_ARROWS: f32 = 2. * TAB_TRACK_PAD + 26. + 1. + 26. + 1.;
+/// The tab track's padding at each end.
+const TAB_TRACK_PAD: f32 = 2.;
 
 /// A chip's press: consume it (chips never drag the window) and keep the terminal focused.
 pub(super) fn chip_press(e: El) -> El {
@@ -355,7 +357,15 @@ pub(super) fn identity(s: &Workspace, budget: &Budget) -> El {
 /// The session's tabs on their track, `track` tall with `pill` tall tabs. With no tab to show
 /// (no session on screen, or one whose view hasn't arrived) there is no track: an empty one
 /// would be a sliver of chip.
-pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
+///
+/// The arrows take their room from the strip and never from the rest of the bar (#374). A track
+/// that drew them at its own natural width would ask the bar for 54 pt more than one without
+/// them, take a larger share where it shrinks beside the identity chip, and so measure more
+/// room with the arrows than without: content within a few points of the room then fits only
+/// while the arrows are shown, and they come and go until Rune stops answering. While they are
+/// drawn the track asks for exactly what it asks for without them, so its width, and the room
+/// `TabStrip::overflows` compares, is the same either way.
+pub(super) fn tab_track(s: &Workspace, cx: &Cx<Workspace>, track: f32, pill: f32) -> El {
     let pins = s.shown_pins();
     let count = item_count(s);
     let p = palette();
@@ -425,7 +435,7 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
                     .shrink(),
             );
         if active {
-            item = tab_rail::follow_selected(item, None, format!("pinned-tab:{index}"));
+            item = tab_rail::follow_selected(s, item, None, format!("pinned-tab:{index}"));
         } else {
             item = item.hover(tint(0.09));
         }
@@ -453,25 +463,25 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
         names = all;
         floors += added;
     }
+    let floors = floors.max(0.);
     if fill {
         // A width of its own, so the scrolling strip does not size the row from its tabs'
         // names: it takes the strip's width, and never less than the tabs' floors.
-        let floors = floors.max(0.);
         names = names.grow(1.).w(floors).min_w(floors);
     }
     let overflow = count > 1 && s.tab_strip.overflows();
     let mut strip = s
         .tab_strip
         .scroller(row().key("tabs").min_w(0.).shrink().h(pill), overflow)
-        .on_layout(|s: &mut Workspace, r| s.tab_strip.viewport = r)
+        .on_layout(|s: &mut Workspace, r| s.tab_strip.laid_out(r))
         .child(names);
     strip = s.rearrange.measure_rail(strip, super::drag::Rail::Toolbar);
     let mut track = row()
         .key("tab-track")
-        .on_layout(|s: &mut Workspace, r| s.tab_strip.room = r[2] - 4.)
+        .on_layout(|s: &mut Workspace, r| s.tab_strip.room = r[2] - 2. * TAB_TRACK_PAD)
         .h(track)
         .radius(8.)
-        .px(2.)
+        .px(TAB_TRACK_PAD)
         .gap(1.)
         .center_y()
         .min_w(0.)
@@ -486,6 +496,16 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
         strip = strip.grow(1.);
     }
     if overflow {
+        // What the row of tabs asks for: its floors while tabs fill, and otherwise its own
+        // width, read from this commit's layout so a title that changes it is answered in the
+        // commit that changed it and the strip never takes a second width a frame later.
+        let names = if fill {
+            floors
+        } else {
+            cx.layout_size("tab-names")
+                .map_or(s.tab_strip.content, |[width, _]| width)
+        };
+        track = track.w(names + 2. * TAB_TRACK_PAD);
         track = track.child(
             chrome_button_in(
                 "previous-tabs",
@@ -910,7 +930,7 @@ pub fn floating_status(s: &Workspace) -> Option<El> {
     Some(line)
 }
 
-pub fn toolbar(s: &Workspace) -> El {
+pub fn toolbar(s: &Workspace, cx: &Cx<Workspace>) -> El {
     let fill = s.settings.interface.tabs_fill_available_space && has_tab_track(s);
     let budget = shortfall(s);
     let split = workspace_split(s);
@@ -952,7 +972,7 @@ pub fn toolbar(s: &Workspace) -> El {
         .children(show_buttons.then(|| identity(s, &budget)))
         .children(project)
         // A part that is absent is no child at all: an empty one would still take a gap.
-        .children(has_tab_track(s).then(|| tab_track(s, 28., 26.)))
+        .children(has_tab_track(s).then(|| tab_track(s, cx, 28., 26.)))
         .children(ready_rail_pill(s))
         .children(autogrid_cap_switcher(s))
         .children(live_chips(s, &budget))

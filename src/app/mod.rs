@@ -226,11 +226,11 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             .pt(toolbar_reveal::row_height(s))
             .child(body),
     );
-    let bar = |s: &Workspace| {
+    let bar = |s: &Workspace, cx: &Cx<Workspace>| {
         if s.unified_title {
-            title_row::title_row(s)
+            title_row::title_row(s, cx)
         } else {
-            toolbar::toolbar(s)
+            toolbar::toolbar(s, cx)
         }
     };
     if toolbar_reveal::shows_title_strip(s)
@@ -239,8 +239,8 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         root = root.child(title_row::title_strip(s).absolute(0., 0.));
     }
     root = match toolbar_reveal::placement(s) {
-        toolbar_reveal::Placement::Row => root.child(bar(s).absolute(0., 0.)),
-        toolbar_reveal::Placement::Floating => root.child(toolbar_reveal::floating(s, bar(s))),
+        toolbar_reveal::Placement::Row => root.child(bar(s, cx).absolute(0., 0.)),
+        toolbar_reveal::Placement::Floating => root.child(toolbar_reveal::floating(s, bar(s, cx))),
         // The title strip draws them.
         toolbar_reveal::Placement::None if toolbar_reveal::shows_title_strip(s) => root,
         toolbar_reveal::Placement::None => {

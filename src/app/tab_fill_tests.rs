@@ -661,6 +661,21 @@ fn numbered(ws: &mut Workspace, active: &str) {
     view.active_window_id = Some(active.into());
 }
 
+/// Five short tabs, the last one selected: 488 pt of tabs.
+fn five_tabs(ws: &mut Workspace) {
+    let view = ws.hosts[0].model.views.get_mut("s").unwrap();
+    let template = view.windows[0].clone();
+    for i in 0..3 {
+        let mut tab = template.clone();
+        tab.window_id = Some(format!("extra-{i}"));
+        view.windows.push(tab);
+    }
+    for (i, tab) in view.windows.iter_mut().enumerate() {
+        tab.label = Some(format!("T{i}"));
+    }
+    view.active_window_id = Some("extra-2".into());
+}
+
 fn frames(rt: &mut Runtime<Workspace>, count: usize) {
     for _ in 0..count {
         rt.frame(1. / 60.);
@@ -804,17 +819,7 @@ fn the_selected_tab_stays_in_view_when_titles_first_overflow_the_strip() {
         (640., true, true),
     ] {
         let (mut ws, _host) = tabbed_workspace("single");
-        let view = ws.hosts[0].model.views.get_mut("s").unwrap();
-        let template = view.windows[0].clone();
-        for i in 0..3 {
-            let mut tab = template.clone();
-            tab.window_id = Some(format!("extra-{i}"));
-            view.windows.push(tab);
-        }
-        for (i, tab) in view.windows.iter_mut().enumerate() {
-            tab.label = Some(format!("T{i}"));
-        }
-        view.active_window_id = Some("extra-2".into());
+        five_tabs(&mut ws);
         ws.settings.interface.tabs_fill_available_space = fill;
         ws.settings.interface.tab_numbers = numbers;
         let mut rt = polled_runtime_at(ws, (width, 480.));
@@ -822,7 +827,6 @@ fn the_selected_tab_stays_in_view_when_titles_first_overflow_the_strip() {
         frames(&mut rt, 60);
         let note = format!("{width} fill {fill} numbers {numbers}");
         assert!(in_view(&rt, "tab:extra-2"), "{note}");
-        // At 900 pt the arrows come and go until Rune stops answering (#374): it must stop.
         let commits = rt.stats.commits;
         frames(&mut rt, 60);
         assert_eq!(rt.stats.commits, commits, "{note}: the strip comes to rest");
@@ -834,7 +838,13 @@ fn the_selected_tab_stays_in_view_when_titles_first_overflow_the_strip() {
         // Filling tabs share the width instead, until their floors no longer fit.
         if !fill {
             assert!(has(&rt, "previous-tabs"), "{note}");
-            assert!(!arrows, "{note}: the strip overflows only now");
+            // At 900 pt the five short tabs are 8 pt wider than the track, which pages them
+            // from the start (#374).
+            assert_eq!(
+                arrows,
+                width == 900.,
+                "{note}: the strip overflows only now"
+            );
         }
     }
 }
@@ -1003,4 +1013,197 @@ fn the_selected_tab_follows_a_status_that_narrows_a_tab_and_widens_the_strip() {
     status(&mut rt, "block:b", ProgramState::Error, None);
     assert!(rect(&rt, "tabs")[2] >= tab.rect[2], "it fits now");
     assert!(in_view(&rt, key));
+}
+
+/// #374: five short tabs are within a few points of the track's room from about 896 to 909 pt.
+/// The arrows used to widen the track's share of the bar by more than that, so the tabs fit
+/// only while the arrows were shown: they came and went until Rune stopped answering layout
+/// feedback, and the strip was left with a room and a viewport from the state it was not in.
+/// Now a resize through those widths changes the arrows once at most, comes to rest short of
+/// that limit, and leaves the strip holding what was laid out.
+#[test]
+fn the_scroll_arrows_never_decide_whether_they_are_needed() {
+    for fill in [false, true] {
+        let (mut ws, _host) = tabbed_workspace("single");
+        five_tabs(&mut ws);
+        ws.settings.interface.tabs_fill_available_space = fill;
+        // No poll: every commit after a resize is the resize's own or layout feedback's.
+        let mut rt = runtime_at(ws, (1000., 480.));
+        rt.check_live_only(false);
+        frames(&mut rt, 60);
+        assert!(!has(&rt, "previous-tabs"), "fill {fill}: the tabs fit");
+        // The most commits a resize took, by how often it changed the arrows.
+        let mut cost = [0; 2];
+        // Down through the widths where the tabs stop fitting, and back up through them.
+        for width in (880..=920).rev().chain(880..=920) {
+            let note = format!("fill {fill} at {width} pt");
+            rt.set_viewport((width as f32, 480.), 1.);
+            let commits = rt.stats.commits;
+            let (mut arrows, mut changes) = (has(&rt, "previous-tabs"), 0);
+            for _ in 0..12 {
+                rt.frame(1. / 60.);
+                let now = has(&rt, "previous-tabs");
+                changes += usize::from(now != arrows);
+                arrows = now;
+            }
+            let took = rt.stats.commits - commits;
+            frames(&mut rt, 12);
+            assert_eq!(rt.stats.commits - commits, took, "{note}: at rest");
+            assert!(changes <= 1, "{note}: the arrows changed {changes} times");
+            cost[changes] = cost[changes].max(took);
+
+            // Rune reports a rect that moved by more than half a point.
+            let near = |stored: f32, laid_out: f32| (stored - laid_out).abs() <= 0.5;
+            let strip = &rt.state.tab_strip;
+            let [track, tabs, names] =
+                ["tab-track", "tabs", "tab-names"].map(|key| element(&rt, key).target);
+            assert!(
+                near(strip.viewport[0], tabs[0]) && near(strip.viewport[2], tabs[2]),
+                "{note}: stored viewport {:?}, laid out {tabs:?}",
+                strip.viewport
+            );
+            assert!(near(strip.told.get(), tabs[2]), "{note}");
+            assert!(
+                near(strip.room, track[2] - 4.),
+                "{note}: room {}",
+                strip.room
+            );
+            assert!(near(strip.content, names[2]), "{note}");
+            assert_eq!(arrows, strip.overflows(), "{note}");
+            // The arrows are there exactly while the tabs do not fit the track.
+            let over = names[2] - (track[2] - 4.) - 1.;
+            if over.abs() > 0.5 {
+                assert_eq!(arrows, over > 0., "{note}: {over} pt over");
+            }
+        }
+        assert!(
+            cost[1] > 0,
+            "fill {fill}: the widths crossed where the tabs stop fitting"
+        );
+        // Rune stops answering at the fourth commit in a row that layout feedback alone
+        // caused. A headless resize is its own commit and two of feedback; the arrows add one.
+        assert!(
+            cost[1] <= cost[0] + 1 && cost[1] < 1 + 4,
+            "fill {fill}: {cost:?}"
+        );
+    }
+}
+
+/// A session that is not on screen, with one tab around `block`: its program's state changes
+/// the Activity chip and no tab in the strip.
+fn elsewhere(ws: &mut Workspace, block: &str) {
+    let model = &mut ws.hosts[0].model;
+    model.sessions.push(session("elsewhere"));
+    let view = serde_json::json!({
+        "revision": 1, "session_id": "elsewhere", "active_window_id": "away",
+        "windows": [{"window_id": "away", "label": "away", "focused_block_id": block,
+            "layers": [{"kind": "tiled", "layout": {"block_id": block},
+                "blocks": [{"block_id": block, "creator_name": "com.superlogical.terminal"}]}]}]
+    });
+    model
+        .views
+        .insert("elsewhere".into(), serde_json::from_value(view).unwrap());
+}
+
+/// From #372's review (#374): the Activity chip's label alone widens the strip over a
+/// selected tab that keeps its place, so the tab reports nothing. Two titles then trade
+/// places around it: it moves, and neither the strip, the row of tabs nor the scroll does.
+/// Where it stood is judged in the strip as that move found it, in which it was whole, and
+/// not in the narrower strip from before the chip changed, which cut it off.
+#[test]
+fn the_selected_tab_follows_a_move_after_the_strip_alone_changed_width() {
+    use rex_rune::connection::activity::{BlockedKind::Permission, ProgramState};
+    let (mut ws, _host) = tabbed_workspace("single");
+    numbered(&mut ws, "extra-5");
+    elsewhere(&mut ws, "block:away");
+    // With no identity chip beside it the strip keeps its left edge when a chip resizes.
+    ws.settings.interface.hide_toolbar_buttons = true;
+    let view = ws.hosts[0].model.views.get_mut("s").unwrap();
+    view.windows[9].label = Some("Building example project".into());
+    let mut rt = polled_runtime_at(ws, (900., 480.));
+    frames(&mut rt, 60);
+    let key = "tab:extra-5";
+    let chip = |rt: &Runtime<Workspace>| rt.state.activity_chip().map(|s| s.label());
+    let offset = |rt: &Runtime<Workspace>| rt.state.tab_strip.pos.get()[0];
+    status(
+        &mut rt,
+        "block:away",
+        ProgramState::Blocked,
+        Some(Permission),
+    );
+    assert_eq!(chip(&rt).as_deref(), Some("1 needs you"));
+    assert!(in_view(&rt, key));
+
+    // By hand, the selected tab is left 8 pt short of whole at the strip's end.
+    let (tab, strip) = (rect(&rt, key), rect(&rt, "tabs"));
+    let away = offset(&rt) + (tab[0] + tab[2]) - (strip[0] + strip[2]) - 8.;
+    rt.update(|_, tx| tx.scroll_to_x("tabs", away));
+    frames(&mut rt, 60);
+    let (tab, strip) = (element(&rt, key), rect(&rt, "tabs"));
+    assert!(
+        (tab.rect[2] - tab.visible[2] - 8.).abs() < 1.,
+        "cut off by hand: {:?} of {:?}",
+        tab.visible,
+        tab.rect
+    );
+
+    // The chip's shorter label widens the strip, and no tab moves.
+    status(&mut rt, "block:away", ProgramState::Error, None);
+    assert_eq!(chip(&rt).as_deref(), Some("1 error"));
+    let wider = rect(&rt, "tabs");
+    assert!(wider[2] > strip[2] + 8., "the strip widened: {wider:?}");
+    assert_eq!(wider[0], strip[0], "from the same left edge");
+    assert_eq!(rect(&rt, key), tab.rect, "over a tab that kept its place");
+    assert_eq!(offset(&rt), away);
+    assert!(in_view(&rt, key), "which is whole again");
+
+    // A long title and a short one trade places around the selected tab.
+    let names = rect(&rt, "tab-names")[2];
+    rt.update(|s, _| {
+        let tabs = &mut s.hosts[0].model.views.get_mut("s").unwrap().windows;
+        let (short, long) = (tabs[1].label.take(), tabs[9].label.take());
+        (tabs[1].label, tabs[9].label) = (long, short);
+    });
+    frames(&mut rt, 60);
+    assert_eq!(rect(&rt, "tabs"), wider, "the strip kept its size");
+    assert_eq!(
+        rect(&rt, "tab-names")[2],
+        names,
+        "and so did the row of tabs"
+    );
+    assert!(
+        in_view(&rt, key),
+        "it was whole where it stood, and is again"
+    );
+    assert!(offset(&rt) > away, "the strip followed it");
+}
+
+/// A tab's place in the strip is worked out from the left edge of the strip's stored rect.
+/// A rect as wide as the strip no longer is (Rune can stop answering layout feedback, and
+/// the scroller still reports) is not the settled one: nothing is judged or remembered from
+/// it, and the strip's next report of its own puts the follow back to work.
+#[test]
+fn a_strip_rect_older_than_the_strip_places_no_tab() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    numbered(&mut ws, "extra-7");
+    let mut rt = polled_runtime_at(ws, (1024., 480.));
+    frames(&mut rt, 60);
+    let key = "tab:extra-7";
+    assert!(in_view(&rt, key));
+    let place = |rt: &Runtime<Workspace>| {
+        let strip = &rt.state.tab_strip;
+        (strip.pos.get()[0], format!("{:?}", strip.followed))
+    };
+    let (settled, before) = (rt.state.tab_strip.viewport, place(&rt));
+    rt.update(|s, _| s.tab_strip.viewport[2] -= 54.);
+    rename(&mut rt, 1, "A far longer title than the one before it");
+    assert_eq!(place(&rt), before, "nothing judged, nothing remembered");
+    assert!(!in_view(&rt, key), "the title moved it out of view");
+
+    rt.update(|s, _| s.tab_strip.laid_out(settled));
+    rename(&mut rt, 2, "Another long project title");
+    assert!(
+        in_view(&rt, key),
+        "it was in view where the strip last placed it"
+    );
 }

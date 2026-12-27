@@ -3981,3 +3981,73 @@ fn the_workspaces_menu_leaves_the_keyboard_where_escape_does_after_focus_loss() 
     assert_eq!(typed.len(), 1, "{typed:?}");
     assert_eq!(find, [""], "the find bar stays open and took nothing");
 }
+
+/// #374: a slot's track has no width of its own, so its paging arrows take their room from the
+/// rail and never change the room the tabs are measured against. Through every width where a
+/// slot's tabs stop fitting, the arrows change once at most, the rail comes to rest, and it
+/// holds what was laid out. The app's poll runs as it does in the app: a slot is laid out one
+/// round of layout feedback after the toolbar, and the poll's own commits are what keep a
+/// resize that changes the arrows from using up the rounds Rune allows in a row.
+#[test]
+fn a_slot_rails_arrows_never_decide_whether_they_are_needed() {
+    let (mut ws, _rx) = two_hosts(true, (1280., 720.));
+    for (index, host) in ws.hosts[..2].iter_mut().enumerate() {
+        host.model.views.insert(
+            format!("s{index}"),
+            super::workspaces_tests::view_of(&["w", "second", "third"], index),
+        );
+    }
+    let mut rt = polled_runtime_at(ws, (1280., 720.));
+    rt.check_live_only(false);
+    rt.update(|s, tx| {
+        s.split_workspace(SplitAxis::Horizontal, tx);
+        s.choose_slot(SlotId(0), visit(s, 0, "s0", Some("third")), tx);
+    });
+    for _ in 0..15 {
+        frames(&mut rt);
+    }
+    let target = |rt: &Runtime<Workspace>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .target
+    };
+    let near = |stored: f32, laid_out: f32| (stored - laid_out).abs() <= 0.5;
+    let mut seen = [false; 2];
+    for width in (1080..=1240).rev().chain(1080..=1240) {
+        rt.set_viewport((width as f32, 720.), 1.);
+        let commits = rt.stats.commits;
+        let (mut arrows, mut changes) = (has(&rt, "slot-previous-tabs:0"), 0);
+        for _ in 0..3 {
+            frames(&mut rt);
+            let now = has(&rt, "slot-previous-tabs:0");
+            changes += usize::from(now != arrows);
+            arrows = now;
+        }
+        let took = rt.stats.commits - commits;
+        frames(&mut rt);
+        assert_eq!(rt.stats.commits - commits, took, "{width}: at rest");
+        assert!(changes <= 1, "{width}: the arrows changed {changes} times");
+        seen[usize::from(arrows)] = true;
+        let rail = &rt.state.slots.get(SlotId(0)).unwrap().rail;
+        let [track, tabs, names] =
+            ["slot-track:0", "slot-tabs:0", "slot-names:0"].map(|key| target(&rt, key));
+        assert!(
+            near(rail.viewport[0], tabs[0]) && near(rail.viewport[2], tabs[2]),
+            "{width}: stored viewport {:?}, laid out {tabs:?}",
+            rail.viewport
+        );
+        assert!(near(rail.room, track[2]), "{width}: room {}", rail.room);
+        assert!(near(rail.content, names[2]), "{width}");
+        assert_eq!(arrows, rail.overflows(), "{width}");
+        let over = names[2] - track[2] - 1.;
+        if over.abs() > 0.5 {
+            assert_eq!(arrows, over > 0., "{width}: {over} pt over");
+        }
+    }
+    assert_eq!(
+        seen, [true; 2],
+        "the widths crossed where the tabs stop fitting"
+    );
+}

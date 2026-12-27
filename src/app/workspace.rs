@@ -400,18 +400,21 @@ pub struct Workspace {
 }
 
 /// Each horizontal strip owns its measurements and scroll position. Compare
-/// content with the space *without* arrows so they also disappear on resize.
+/// content with the space *without* arrows so they also disappear on resize. That space
+/// must be the same whether or not the arrows are drawn, or they decide for themselves
+/// whether they are needed: see `toolbar::tab_track` (#374).
 #[derive(Clone, Debug)]
 pub struct TabStrip {
     pub room: f32,
+    /// The strip's rect from its own layout report (`TabStrip::laid_out`).
     pub viewport: [f32; 4],
     /// The selected tab as its strip last saw it (`tab_rail::follow_selected`).
     pub followed: Option<super::tab_rail::Followed>,
     pub content: f32,
     pub pos: rune::Live<[f32; 2]>,
-    /// The viewport's width as the scroller reported it the time before last and last;
-    /// `tab_rail::follow_selected` levels the two once it has read them.
-    pub told: rune::Live<[f32; 2]>,
+    /// The strip's width now: what its scroller last reported, or its own layout report
+    /// after that. A view reads it for the width the strip had before that view's layout.
+    pub told: rune::Live<f32>,
     pub fade: [rune::Live<f32>; 2],
 }
 
@@ -423,7 +426,7 @@ impl Default for TabStrip {
             followed: None,
             content: 0.,
             pos: rune::Live::new([0.; 2]),
-            told: rune::Live::new([0.; 2]),
+            told: rune::Live::new(0.),
             fade: [rune::Live::new(0.35), rune::Live::new(1.)],
         }
     }
