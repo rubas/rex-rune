@@ -520,3 +520,193 @@ fn keep_tabs_in_toolbar_restores_the_unified_title_tab_track_at_640() {
     assert!(close[0] + close[2] <= 632.5, "{close:?}");
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
+
+/// The title strip that stands in for a toolbar with no row has the same 640 pt to share as
+/// the title row: the lone pane's permission word, its Retry and every chip that floats
+/// (#357). Tabs in the toolbar still give a pending sequence the download chip's place.
+#[test]
+fn the_hidden_toolbars_title_strip_fits_640_with_a_word_retry_and_every_floating_chip() {
+    use super::key_mode_tests::{ctrl, with_download, with_modes};
+    use rex_rune::connection::{
+        activity::{BlockedKind, ProgramState, StatusRecord},
+        prompt::{PromptEvent, PromptEventKind},
+    };
+    use rune::PhysicalKeyCode as Code;
+
+    let retries = |rt: &Runtime<Workspace>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.key.as_deref() == Some("strip-action:block:a"))
+            .count()
+    };
+    let mut checked_floating_find = false;
+    for (behavior, hidden, sidebar) in [
+        (ToolbarBehavior::Hidden, false, true),
+        (ToolbarBehavior::Hidden, true, true),
+        (ToolbarBehavior::OnHover, false, true),
+        (ToolbarBehavior::Hidden, false, false),
+    ] {
+        let (mut rt, _rx) = unified_at(&["single"], (640., 480.));
+        rt.update(|s, tx| {
+            s.set_vertical_tabs(sidebar);
+            s.settings.interface.hide_toolbar_buttons = hidden;
+            with_modes(s, false);
+            with_download(s);
+            s.hosts[0].model.activity.insert(
+                "block:a".into(),
+                [(
+                    String::new(),
+                    StatusRecord {
+                        state: ProgramState::Blocked,
+                        kind: Some(BlockedKind::Permission),
+                        live: true,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            );
+            // A question that arrives under an open list waits as a chip.
+            s.picker(false);
+            let epoch = s.hosts[0].model.connection_epoch;
+            let prompt = super::prompt_tests::input_prompt("waiting", "Release notes");
+            s.process_prompt_events_at(
+                0,
+                [PromptEvent {
+                    epoch,
+                    kind: PromptEventKind::Requested(prompt),
+                }]
+                .into(),
+                std::time::Instant::now(),
+                tx,
+            );
+            s.close_panel(tx);
+            // The pane's stream is down while its host is still connected.
+            let commands = s.hosts[0].connection.commands.clone();
+            live_terminal(s, "block:a", &commands);
+            s.terminals[&s.term_key("block:a")]
+                .connection
+                .model
+                .lock()
+                .unwrap()
+                .connected = false;
+            s.set_toolbar(behavior, tx);
+        });
+        ctrl(&mut rt, Code::KeyL, 'l');
+        for sequence in [false, true] {
+            if sequence {
+                ctrl(&mut rt, Code::KeyB, 'b');
+            }
+            settle(&mut rt);
+            let note =
+                format!("{behavior:?} hidden={hidden} sidebar={sidebar} sequence={sequence}");
+            assert!(has(&rt, "title-strip") && !has(&rt, "toolbar"), "{note}");
+            assert!(!has(&rt, "tab-track"), "{note}: the strip names the pane");
+            assert_eq!(has(&rt, "toggle-sidebar"), !hidden, "{note}");
+            assert!(has(&rt, "mode-chip") && has(&rt, "prompt-chip"), "{note}");
+            assert_eq!(has(&rt, "pending-sequence"), sequence, "{note}");
+            assert_eq!(has(&rt, "download-chip"), sidebar || !sequence, "{note}");
+            assert_eq!(
+                text_of(&rt, "pane-word:block:a").as_deref(),
+                Some("Needs approval"),
+                "{note}"
+            );
+            assert_eq!(retries(&rt), 1, "{note}: Retry, in one place");
+            assert!(has(&rt, "pane-close:block:a"), "{note}: Close");
+            assert!(rect(&rt, "title-drag")[2] >= 47.5, "{note}");
+
+            // Everything in the strip, left to right: past the traffic lights, inside the
+            // window's end margin, and no control over another.
+            let retry = if has(&rt, "strip") {
+                "strip"
+            } else {
+                "strip-action:block:a"
+            };
+            let mut controls: Vec<_> = [
+                "toggle-sidebar",
+                "title",
+                "mode-chip",
+                "pending-sequence",
+                "prompt-chip",
+                "download-chip",
+                "title-drag",
+                retry,
+                "title-divider",
+                "pane-actions:block:a",
+            ]
+            .into_iter()
+            .filter(|key| has(&rt, key))
+            .map(|key| (key, rect(&rt, key)))
+            .filter(|(_, r)| r[1] < ROW)
+            .collect();
+            controls.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+            let mut end = LIGHTS + 8.;
+            for (key, [x, y, w, h]) in &controls {
+                assert!(
+                    *x >= end - 0.5 && *w > 0. && x + w <= 632.5 && *y >= 0. && y + h <= ROW + 0.5,
+                    "{note}: {key} overlaps or leaves the strip: {controls:?}"
+                );
+                end = x + w;
+            }
+            let word = rect(&rt, "pane-word:block:a");
+            let title = rect(&rt, "title");
+            assert!(
+                word[2] > 0.
+                    && word[0] >= title[0]
+                    && word[0] + word[2] <= rect(&rt, "mode-chip")[0] - 5.5,
+                "{note}: the word keeps a gap before the first chip: {word:?} in {title:?}"
+            );
+            let close = rect(&rt, "pane-close:block:a");
+            assert!(
+                within_row(close) && close[0] + close[2] <= 632.5,
+                "{note}: {close:?}"
+            );
+
+            // A Retry that has no room in the strip is over the terminal, and Find keeps
+            // clear of it there as it does under any other header that floats it.
+            let strip = rect(&rt, retry);
+            let pane = rect(&rt, "pane:block:a");
+            assert!(
+                strip[0] >= pane[0] && strip[0] + strip[2] <= 640.5,
+                "{note}: Retry stays in the window: {strip:?}"
+            );
+            let floated = strip[1] >= ROW;
+            assert_eq!(
+                floated,
+                !has(&rt, "pane-split-right:block:a"),
+                "{note}: Retry floats iff the pane's actions are compact"
+            );
+            if sidebar && sequence {
+                assert!(
+                    floated,
+                    "{note}: four chips in the 640 pt strip float Retry and compact the actions"
+                );
+            }
+            if floated {
+                checked_floating_find = true;
+                rt.update(|s, _| s.open_search());
+                settle(&mut rt);
+                let find = rect(&rt, "search:block:a");
+                assert!(
+                    find[1] >= strip[1] + strip[3],
+                    "{note}: Retry {strip:?}, Find {find:?}"
+                );
+                rt.update(|s, tx| s.close_search(&s.term_key("block:a"), tx));
+            } else {
+                assert!(within_row(strip), "{note}: {strip:?}");
+            }
+        }
+
+        // The toolbar brought out over the strip is the whole title row, on its own budget.
+        rt.update(|s, _| s.toolbar_reveal.pinned = true);
+        settle(&mut rt);
+        let note = format!("{behavior:?} hidden={hidden} sidebar={sidebar} revealed");
+        assert!(has(&rt, "toolbar") && !has(&rt, "title-strip"), "{note}");
+        assert_eq!(retries(&rt), 1, "{note}: Retry, in one place");
+        let close = rect(&rt, "pane-close:block:a");
+        assert!(
+            within_row(close) && close[0] + close[2] <= 632.5,
+            "{note}: {close:?}"
+        );
+    }
+    assert!(checked_floating_find);
+}

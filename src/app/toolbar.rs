@@ -112,8 +112,13 @@ pub(super) fn has_tab_track(s: &Workspace) -> bool {
 
 /// The minimum widths of the children actually mounted, in layout points. Both
 /// bars reserve the drag area, including when a desktop supplies no controls.
+/// The title strip that stands in for a toolbar with no row is the third bar: the sidebar
+/// toggle, the focused pane's title whatever the tabs, the chips that float, and a lone
+/// pane's buttons.
 fn over(s: &Workspace, split: bool) -> f32 {
-    let buttons = !s.settings.interface.hide_toolbar_buttons;
+    let strip = super::toolbar_reveal::title_strip_alone(s);
+    let toggle = !s.settings.interface.hide_toolbar_buttons;
+    let buttons = toggle && !strip;
     let unified = s.unified_title;
     let sequence = has_sequence(s);
     let download = super::downloads_view::chip_label(s).map(|chip| {
@@ -125,30 +130,34 @@ fn over(s: &Workspace, split: bool) -> f32 {
     });
     let merged = unified && super::title_row::merged(s);
     let divider = merged && (buttons || split);
+    let title = || {
+        s.focused_block()
+            .map(|_| super::title_row::title_floor(s, merged))
+    };
     let track = match item_count(s) {
-        0 if unified && !s.slots.in_workspace() && s.focused_block().is_some() => {
-            Some(super::title_row::title_floor(s, merged))
-        }
+        _ if strip => title(),
+        0 if unified && !s.slots.in_workspace() => title(),
         0 => None,
         1 => Some(68.),
         // Keep a visible, clickable part of the strip between the arrows.
         _ => Some(TAB_TRACK_ARROWS + 16.),
     };
     let parts = [
-        buttons.then_some(28.),
+        toggle.then_some(28.),
         buttons.then_some(IDENTITY_MIN),
         track,
         s.has_mode_chip().then_some(mode_floor(s)),
         sequence.then_some(SEQUENCE_CHIP_FLOOR),
         s.has_waiting_prompt().then_some(super::prompts::CHIP_FLOOR),
-        s.activity_chip_shown().map(|summary| {
+        activity_summary(s).map(|summary| {
             ACTIVITY_CHROME
                 + rune::text::measure(&summary.label(), &[], medium(11.5), None)
                     .0
                     .ceil()
         }),
-        s.rail_auto_collapsed().then_some(76.),
-        (s.slots.auto_grid_cap().is_some() && !s.rail_auto_collapsed()).then_some(88.),
+        // The title strip has no Auto Grid controls.
+        (!strip && s.rail_auto_collapsed()).then_some(76.),
+        (!strip && s.slots.auto_grid_cap().is_some() && !s.rail_auto_collapsed()).then_some(88.),
         download,
         Some(DRAG_SPACE),
         (split && (unified || !buttons)).then_some(if unified { 28. } else { 34. }),
@@ -173,9 +182,11 @@ fn over(s: &Workspace, split: bool) -> f32 {
     ends + drawn.sum::<f32>() + gaps - s.viewport[0] / s.ui_scale()
 }
 
-/// Split workspace yields to the other buttons and live status chips.
+/// Split workspace yields to the other buttons and live status chips. The title strip has
+/// none.
 pub(super) fn split_fits(s: &Workspace) -> bool {
     s.multi_server_enabled()
+        && !super::toolbar_reveal::title_strip_alone(s)
         && over(s, true)
             <= if s.settings.interface.hide_toolbar_buttons {
                 0.
@@ -197,18 +208,19 @@ pub(super) struct Budget {
 }
 
 pub(super) fn shortfall(s: &Workspace) -> Budget {
-    let over = over(s, split_fits(s));
+    let split = split_fits(s);
+    let over = over(s, split);
     let mut left = over.max(0.);
+    // The identity chip and the window's buttons are the toolbar's; the title strip draws
+    // neither, and has no room of theirs to give.
+    let buttons =
+        !s.settings.interface.hide_toolbar_buttons && !super::toolbar_reveal::title_strip_alone(s);
     let mut squeeze = |present: bool, full: f32, floor: f32| {
         let give = if present { left.min(full - floor) } else { 0. };
         left -= give;
         full - give
     };
-    let identity = squeeze(
-        !s.settings.interface.hide_toolbar_buttons,
-        IDENTITY_MIN,
-        IDENTITY_SQUEEZED,
-    );
+    let identity = squeeze(buttons, IDENTITY_MIN, IDENTITY_SQUEEZED);
     let mode = squeeze(
         s.has_mode_chip() && !s.in_copy_mode(),
         mode_floor(s),
@@ -238,12 +250,15 @@ pub(super) fn shortfall(s: &Workspace) -> Budget {
         } else {
             GAP
         },
-        // Compact actions remove three pane buttons and the divider. Retry,
-        // when present, also moves out of the title row.
+        // Compact actions remove three pane buttons and the divider, where one
+        // is drawn. Retry, when present, also moves out of the title row.
         title_shortfall: (left
             - (action_width(FULL_BUTTONS) - action_width(2))
-            - 7.
-            - GAP
+            - if merged && (buttons || split) {
+                7. + GAP
+            } else {
+                0.
+            }
             - if s.unified_title && super::title_row::has_strip(s) {
                 64. + GAP
             } else {
@@ -691,11 +706,20 @@ fn workspace_split(s: &Workspace) -> Option<El> {
     )
 }
 
+/// The Activity chip's summary where this bar draws the chip: the toolbar does, and the title
+/// strip, like the chips floated over a pane, never does.
+fn activity_summary(s: &Workspace) -> Option<super::activity_chip::Summary> {
+    if super::toolbar_reveal::title_strip_alone(s) {
+        return None;
+    }
+    s.activity_chip_shown()
+}
+
 /// One chip while a tab out of sight waits on the person, or failing that has errored:
 /// `3 need you`, `1 error`. A press opens the Activity list. It is drawn only in the
 /// toolbar, never floated over the terminal: a tab can wait for hours.
 pub(super) fn activity_chip(s: &Workspace) -> Option<El> {
-    let summary = s.activity_chip_shown()?;
+    let summary = activity_summary(s)?;
     let label = summary.label();
     let color = rgb(chip_ink(summary.tone()));
     let needs_you = summary.needs_you;
@@ -895,6 +919,8 @@ pub(super) fn live_chips(s: &Workspace, budget: &Budget) -> impl Iterator<Item =
 }
 
 /// Only live status chips float when the toolbar is absent, never invisible bar controls.
+/// Where a title strip stands in for the toolbar it draws them itself, through
+/// [`live_chips`] and under the bar's budget.
 pub fn floating_status(s: &Workspace) -> Option<El> {
     let chips = [
         mode_chip(s),
@@ -908,23 +934,19 @@ pub fn floating_status(s: &Workspace) -> Option<El> {
     let mut line = row().gap(GAP).shrink().min_w(0.);
     for chip in chips.into_iter().flatten() {
         line = line.child(
-            if s.unified_title && super::toolbar_reveal::shows_title_strip(s) {
-                chip.h(26.)
-            } else {
-                el().radius(8.)
-                    .fill(rgb(popover()))
-                    // Status-only chips have no handler of their own. Keep
-                    // presses off the terminal or slot tab underneath.
-                    .preserve_focus_on_press(true)
-                    .tab_index(-1)
-                    .pointer_buttons([rune::PointerButton::Middle])
-                    .on_press(|_: &mut Workspace| {})
-                    .on_secondary_press(|_: &mut Workspace, _, _| {})
-                    .shrink()
-                    .min_w(0.)
-                    .box_shadow(shadow(0., 4., 14., drop_shadow(0.45)))
-                    .child(chip)
-            },
+            el().radius(8.)
+                .fill(rgb(popover()))
+                // Status-only chips have no handler of their own. Keep
+                // presses off the terminal or slot tab underneath.
+                .preserve_focus_on_press(true)
+                .tab_index(-1)
+                .pointer_buttons([rune::PointerButton::Middle])
+                .on_press(|_: &mut Workspace| {})
+                .on_secondary_press(|_: &mut Workspace, _, _| {})
+                .shrink()
+                .min_w(0.)
+                .box_shadow(shadow(0., 4., 14., drop_shadow(0.45)))
+                .child(chip),
         );
     }
     Some(line)

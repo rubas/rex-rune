@@ -233,9 +233,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
             toolbar::toolbar(s, cx)
         }
     };
-    if toolbar_reveal::shows_title_strip(s)
-        && toolbar_reveal::placement(s) == toolbar_reveal::Placement::None
-    {
+    if toolbar_reveal::title_strip_alone(s) {
         root = root.child(title_row::title_strip(s).absolute(0., 0.));
     }
     root = match toolbar_reveal::placement(s) {
