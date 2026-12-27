@@ -121,17 +121,18 @@ pub(super) fn selection(s: &Workspace, slot: Option<SlotId>) -> El {
 }
 
 pub(super) fn selection_fill(s: &Workspace, radius: f32) -> El {
+    let translucent = s.background_opacity() < 1.;
     let pill = el()
         .inert()
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .radius(radius)
         .continuous_corners()
-        .border(1., border_strong())
+        .border(1., active_tab_border(translucent))
         .transition(no_presence());
     let fill = palette().surface_active_tab;
     // Under a translucent window the pill keeps the window's opacity inside its
-    // border, which stays opaque.
-    if s.background_opacity() < 1. {
+    // border, which stays opaque on every palette (#411).
+    if translucent {
         pill.child(see_through(fill, radius, 1.))
     } else {
         pill.fill(rgb(fill))

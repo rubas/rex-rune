@@ -73,6 +73,10 @@ pub struct Palette {
     host_colors: [(u32, [u32; 8]); 8],
     pub surface_track: u32,
     pub surface_active_tab: u32,
+    /// The active tab pill's rim as one opaque colour: the palette's strong border, or its
+    /// fallback tint laid over `surface_active_tab`, the fill it is drawn on. Under a
+    /// translucent window that fill is see-through, and the bare tint would be too (#411).
+    pub active_tab_border: u32,
     pub surface_header: [u32; 2],
     pub muted_on_track: u32,
     pub muted_on_slot_tab: u32,
@@ -264,6 +268,9 @@ impl Palette {
             .map(|bg| (bg, rex_rune::color::host_glyph_colors(bg, spec.dark))),
             surface_track,
             surface_active_tab,
+            active_tab_border: spec.border_strong.unwrap_or_else(|| {
+                over(overlay, surface_active_tab, strong_border_tint(spec.dark))
+            }),
             surface_header,
             muted_on_track: readable_on_all(spec.muted, &track, spec.ink, overlay, 4.55),
             muted_on_slot_tab: readable_on_all(spec.muted, &headers, spec.ink, overlay, 4.55),
@@ -545,6 +552,10 @@ pub fn pop_in() -> Transition {
 fn rail_tint(spec: &PaletteSpec) -> u32 {
     if spec.dark { 0xffffff } else { spec.ink }
 }
+/// How strong the tint is that stands in for a palette's missing strong border.
+fn strong_border_tint(dark: bool) -> f32 {
+    if dark { 0.13 } else { 0.18 }
+}
 
 impl Palette {
     fn tint(&self, a: f32) -> Color {
@@ -557,7 +568,7 @@ impl Palette {
     }
     fn strong_border(&self) -> Color {
         self.border_strong
-            .map_or_else(|| self.tint(if self.dark { 0.13 } else { 0.18 }), rgb)
+            .map_or_else(|| self.tint(strong_border_tint(self.dark)), rgb)
     }
     fn scrim(&self) -> Color {
         Color::BLACK.alpha(if self.dark { 0.5 } else { 0.32 })
@@ -673,6 +684,16 @@ pub fn border_subtle() -> Color {
 
 pub fn border_strong() -> Color {
     palette().strong_border()
+}
+/// [`border_strong`] on the active tab's pill. An opaque window draws the same rim as
+/// ever. Under a translucent one the pill's fill is see-through, so the rim is the opaque
+/// colour that tint made on the fill, and the border reads the same at any opacity.
+pub fn active_tab_border(translucent: bool) -> Color {
+    if translucent {
+        rgb(palette().active_tab_border)
+    } else {
+        border_strong()
+    }
 }
 
 pub fn chip_ink(tone: u32) -> u32 {
@@ -1555,5 +1576,50 @@ mod tests {
             rgb(0x001528),
             "Midnight's kit is unchanged"
         );
+    }
+
+    /// #411: the active tab's rim as one opaque colour is what the strong border draws on
+    /// the pill's fill, so the pill reads the same once only its fill is see-through.
+    #[test]
+    fn the_active_tab_border_is_the_strong_border_resolved_on_the_pill() {
+        use rex_rune::color::srgb_encode;
+        let mut tinted = 0;
+        for chrome in ChromeTheme::all() {
+            let p = palette_of(&chrome);
+            set_palette(p.clone());
+            let name = chrome.name();
+            let (rim, fill) = (border_strong(), rgb(p.surface_active_tab));
+            let resolved = active_tab_border(true);
+            assert_eq!(resolved, rgb(p.active_tab_border), "{name}");
+            assert_eq!(resolved.a, 1., "{name}: opaque");
+            assert_eq!(
+                active_tab_border(false),
+                rim,
+                "{name}: unchanged when opaque"
+            );
+            // The window composites in encoded sRGB (`srgb_blend`), as `color::over` does.
+            for (rim_c, fill_c, got) in [
+                (rim.r, fill.r, resolved.r),
+                (rim.g, fill.g, resolved.g),
+                (rim.b, fill.b, resolved.b),
+            ] {
+                let drawn = srgb_encode(rim_c) * rim.a + srgb_encode(fill_c) * (1. - rim.a);
+                assert!(
+                    (srgb_encode(got) - drawn).abs() <= 0.6 / 255.,
+                    "{name}: {:06x} is not the rim drawn on the pill",
+                    p.active_tab_border
+                );
+            }
+            match p.border_strong {
+                Some(own) => assert_eq!(p.active_tab_border, own, "{name}: its own colour"),
+                None => {
+                    assert!(rim.a < 1., "{name}: a tint");
+                    tinted += 1;
+                }
+            }
+        }
+        set_palette(MIDNIGHT.clone());
+        assert!(MIDNIGHT.border_strong.is_none());
+        assert!(tinted > 1, "Midnight and others fall back to a tint");
     }
 }
