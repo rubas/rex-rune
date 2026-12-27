@@ -89,10 +89,50 @@ pub fn follow(wake: impl Fn() + Send + 'static) {
     watch::follow(wake)
 }
 
-/// The desktop's latest answer; always [`Desktop::Unread`] in tests, which set the window's
-/// own copy instead.
+/// The desktop's latest answer. Tests never read the desktop: there this is
+/// [`Desktop::Unread`] until the test itself answers for it with [`answer`], and most set
+/// the window's own copy instead.
 pub fn current() -> Desktop {
+    #[cfg(test)]
+    if ANSWER.get() != Desktop::Unread {
+        return ANSWER.get();
+    }
     watch::current()
+}
+
+#[cfg(test)]
+thread_local! {
+    static ANSWER: std::cell::Cell<Desktop> = const { std::cell::Cell::new(Desktop::Unread) };
+}
+
+/// For a test: the desktop answers, as its windows on this thread hear on their next frame,
+/// for as long as what is returned is held. Dropping it leaves the desktop unread again, so
+/// one test's answer never reaches the next test run on the same thread.
+#[cfg(test)]
+pub fn answer(desktop: Desktop) -> Answer {
+    ANSWER.set(desktop);
+    Answer(())
+}
+
+/// A test's answer for the desktop (see [`answer`]).
+#[cfg(test)]
+#[must_use = "the desktop is unread again once this is dropped"]
+pub struct Answer(());
+
+#[cfg(test)]
+impl Drop for Answer {
+    fn drop(&mut self) {
+        ANSWER.set(Desktop::Unread);
+    }
+}
+
+/// Whether [`current`] will ever be anything but [`Desktop::Unread`]: only on Linux, where
+/// Rune asks the portal and gives [`follow`] its first answer, or what it fell back to, once
+/// the portal has had its say. Rune's first frame waits a tenth of a second for that and
+/// then draws dark, so until the answer is in, dark is a guess there. Never in tests, which
+/// say when a window is to wait.
+pub fn answers() -> bool {
+    cfg!(target_os = "linux") && !cfg!(test)
 }
 
 #[cfg(test)]
@@ -106,5 +146,14 @@ mod tests {
         assert_eq!(desktop_from(None), Desktop::Neither);
         assert_eq!(Desktop::default(), Desktop::Unread);
         assert_eq!(current(), Desktop::Unread, "tests never read the desktop");
+        assert!(!answers(), "and no test window waits for it unasked");
+        let light = answer(Desktop::Light);
+        assert_eq!(current(), Desktop::Light, "until a test answers for it");
+        drop(light);
+        assert_eq!(
+            current(),
+            Desktop::Unread,
+            "and only for as long as it does"
+        );
     }
 }

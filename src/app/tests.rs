@@ -194,6 +194,8 @@ use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime};
 mod appearance_tests;
 #[path = "drag_tests.rs"]
 mod drag_tests;
+#[path = "terminal_appearance_tests.rs"]
+mod terminal_appearance_tests;
 
 // Ours.
 #[path = "focus_rail_tests.rs"]
@@ -2662,7 +2664,7 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
     click(&mut rt, "terminal-theme");
     assert!(matches!(
         rt.state.panel.as_ref().map(|p| &p.kind),
-        Some(PanelKind::Themes)
+        Some(PanelKind::Themes(_))
     ));
     assert_eq!(rt.state.theme_swatches["Rex Test Mocha"][0], 0x1e1e2e);
     assert_eq!(rt.state.theme_swatches["Paper"][0], 0xf2eede);
@@ -2674,18 +2676,19 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
     };
     let row = |label: &str, group: &str, current| (label.to_owned(), group.to_owned(), current);
     let all = rows(&rt.state);
-    assert_eq!(all.len(), 55);
+    assert_eq!(all.len(), 56);
     assert_eq!(
-        all[..4],
+        all[..5],
         [
             row("Follow server", "Server", true),
             row("Rex default colours", "Server", false),
+            row("Match system appearance", "System", false),
             row("Follow chrome", "Built in", false),
             row("S2Code Dark", "Built in", false)
         ]
     );
     assert_eq!(
-        all[53..],
+        all[54..],
         [
             row("Rex Test Mocha", "Dark", false),
             row("Paper", "Light", false)

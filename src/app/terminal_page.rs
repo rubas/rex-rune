@@ -1,6 +1,7 @@
 //! Terminal display and selection settings. Previews reuse the real grid renderer.
 use super::widgets::Pill;
 use super::{
+    appearance::TerminalSlot,
     panel::Intent,
     settings_kit::{
         ChipTone, button, card, disclosure, footnote, page, preview_well, row_frame, section,
@@ -634,6 +635,64 @@ fn tabs_section(s: &Workspace) -> El {
     )
 }
 
+/// The theme terminals declare: one, or once **Match system appearance** is the Theme, a
+/// light and a dark one that follow the system apart from the chrome's (#514). The pair
+/// adds no row until it is chosen, and its rows stay searchable while they are not drawn:
+/// they land on Theme, which is where they are turned on
+/// (`settings_nav::open_settings_hit`).
+fn colours(s: &Workspace) -> El {
+    let follow = s.settings.match_system_terminal_theme;
+    let picker = |slot: TerminalSlot, key: &str, value: &str| {
+        setting(
+            slot.label(),
+            "",
+            value_popup(key, value, Intent::ChooseThemeSlot(slot)),
+        )
+    };
+    let chosen = |slot: TerminalSlot| Workspace::theme_label(slot.chosen(&s.settings));
+    let mut rows = vec![picker(
+        TerminalSlot::Manual,
+        "terminal-theme",
+        if follow {
+            TerminalSlot::MATCH_SYSTEM
+        } else {
+            chosen(TerminalSlot::Manual)
+        },
+    )];
+    for (slot, key) in [
+        (TerminalSlot::Light, TerminalSlot::LIGHT_KEY),
+        (TerminalSlot::Dark, TerminalSlot::DARK_KEY),
+    ] {
+        if follow {
+            rows.push(picker(slot, key, chosen(slot)));
+        } else {
+            super::settings_nav::index_row(
+                slot.label(),
+                "Available when Theme is Match system appearance.",
+            );
+        }
+    }
+    rows.push(setting(
+        "Keep program backgrounds",
+        "On this client, show the background a program sets for its pane (OSC 11).",
+        toggle(
+            "program-background",
+            "Keep program backgrounds",
+            s.settings.terminal.keep_program_background,
+            |c| &mut c.keep_program_background,
+        ),
+    ));
+    section(
+        "Colours",
+        [
+            card(rows),
+            footnote(
+                "Themes apply to panes this client owns or nobody owns. Follow server sends nothing until you set a theme, then resets each pane to Rex's colours once per connection.",
+            ),
+        ],
+    )
+}
+
 pub fn terminal(s: &Workspace) -> El {
     let inks = Inks::of(s);
     let shells = s.settings.hosts.iter().enumerate().map(|(i, host)| {
@@ -657,35 +716,7 @@ pub fn terminal(s: &Workspace) -> El {
                 ),
             ],
         ),
-        section(
-            "Colours",
-            [
-                card([
-                    setting(
-                        "Theme",
-                        "",
-                        value_popup(
-                            "terminal-theme",
-                            Workspace::theme_label(&s.settings.terminal_theme),
-                            Intent::ChooseTheme,
-                        ),
-                    ),
-                    setting(
-                        "Keep program backgrounds",
-                        "On this client, show the background a program sets for its pane (OSC 11).",
-                        toggle(
-                            "program-background",
-                            "Keep program backgrounds",
-                            s.settings.terminal.keep_program_background,
-                            |c| &mut c.keep_program_background,
-                        ),
-                    ),
-                ]),
-                footnote(
-                    "Themes apply to panes this client owns or nobody owns. Follow server sends nothing until you set a theme, then resets each pane to Rex's colours once per connection.",
-                ),
-            ],
-        ),
+        colours(s),
         cursor(s, &inks),
         super::reading_width::settings(s),
         keyboard(s),

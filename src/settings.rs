@@ -212,16 +212,23 @@ pub enum TerminalThemeChoice {
     FollowChrome,
     Named(String),
 }
-impl From<String> for TerminalThemeChoice {
-    fn from(value: String) -> Self {
-        match value.as_str() {
-            "builtin_default" => Self::RexDefault,
-            "follow_chrome" => Self::FollowChrome,
+impl TerminalThemeChoice {
+    /// The choice `value` saves, or none for a value this version doesn't know.
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "follow_server" => Some(Self::FollowServer),
+            "builtin_default" => Some(Self::RexDefault),
+            "follow_chrome" => Some(Self::FollowChrome),
             _ => match value.strip_prefix("named:") {
-                Some(id) if !id.is_empty() => Self::Named(id.to_owned()),
-                _ => Self::FollowServer,
+                Some(id) if !id.is_empty() => Some(Self::Named(id.to_owned())),
+                _ => None,
             },
         }
+    }
+}
+impl From<String> for TerminalThemeChoice {
+    fn from(value: String) -> Self {
+        Self::parse(&value).unwrap_or_default()
     }
 }
 impl From<TerminalThemeChoice> for String {
@@ -233,6 +240,16 @@ impl From<TerminalThemeChoice> for String {
             TerminalThemeChoice::Named(id) => format!("named:{id}"),
         }
     }
+}
+
+/// A light or dark terminal theme slot: a saved [`TerminalThemeChoice`], or none where the
+/// key is missing or holds anything this version doesn't know, which uses `terminal_theme`.
+fn terminal_theme_slot<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<TerminalThemeChoice>, D::Error> {
+    Ok(Value::deserialize(d)?
+        .as_str()
+        .and_then(TerminalThemeChoice::parse))
 }
 
 /// Which saved hosts the sidebar lists. The active host is always listed, whatever this says,
@@ -473,6 +490,28 @@ pub struct Settings {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub appearance_slots_seeded: bool,
     pub terminal_theme: TerminalThemeChoice,
+    /// Declare `light_terminal_theme` or `dark_terminal_theme` with the system's appearance
+    /// instead of `terminal_theme`, whatever the chrome follows (#514). Omitted when off;
+    /// anything but `true` reads as off.
+    #[serde(
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "interface::lenient_bool"
+    )]
+    pub match_system_terminal_theme: bool,
+    /// The terminal theme while the system is light and `match_system_terminal_theme` is on.
+    /// None, the default and omitted, is `terminal_theme`: read it through
+    /// [`Self::terminal_theme_for`].
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "terminal_theme_slot"
+    )]
+    pub light_terminal_theme: Option<TerminalThemeChoice>,
+    /// The same while the system is dark.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "terminal_theme_slot"
+    )]
+    pub dark_terminal_theme: Option<TerminalThemeChoice>,
     /// Which saved hosts the sidebar lists; the active host is always listed.
     #[serde(default, skip_serializing_if = "HostFilter::is_default")]
     pub sidebar_host_filter: HostFilter,
@@ -647,6 +686,9 @@ impl Default for Settings {
             light_chrome_theme: ChromeTheme::light_default(),
             appearance_slots_seeded: false,
             terminal_theme: TerminalThemeChoice::default(),
+            match_system_terminal_theme: false,
+            light_terminal_theme: None,
+            dark_terminal_theme: None,
             sidebar_host_filter: HostFilter::default(),
             terminal_theme_chosen: false,
             terminal_theme_declared: false,
@@ -679,6 +721,20 @@ impl Settings {
     pub fn set_tab_position(&mut self, position: TabPosition) {
         self.vertical_tabs = position != TabPosition::Top;
         self.tabs_by_state = position == TabPosition::ByState;
+    }
+
+    /// The terminal theme in effect under a system that is dark or light: that appearance's
+    /// slot while `match_system_terminal_theme` is on and the slot was chosen, and
+    /// `terminal_theme` otherwise.
+    pub fn terminal_theme_for(&self, system_dark: bool) -> &TerminalThemeChoice {
+        let slot = if system_dark {
+            &self.dark_terminal_theme
+        } else {
+            &self.light_terminal_theme
+        };
+        slot.as_ref()
+            .filter(|_| self.match_system_terminal_theme)
+            .unwrap_or(&self.terminal_theme)
     }
 
     /// Nothing but the host a new install starts with: this computer's own socket under its
@@ -1788,6 +1844,269 @@ mod tests {
                 "{unknown}"
             );
         }
+    }
+
+    #[test]
+    fn terminal_theme_slots_are_omitted_until_chosen_and_round_trip() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.match_system_terminal_theme);
+        assert_eq!(
+            (&old.light_terminal_theme, &old.dark_terminal_theme),
+            (&None, &None)
+        );
+        let json = serde_json::to_value(&old).unwrap();
+        for key in [
+            "match_system_terminal_theme",
+            "light_terminal_theme",
+            "dark_terminal_theme",
+        ] {
+            assert!(json.get(key).is_none(), "{key} is written only when set");
+        }
+
+        for (choice, saved) in [
+            (TerminalThemeChoice::FollowServer, "follow_server"),
+            (TerminalThemeChoice::RexDefault, "builtin_default"),
+            (TerminalThemeChoice::FollowChrome, "follow_chrome"),
+            (
+                TerminalThemeChoice::Named("rex/merino-light".into()),
+                "named:rex/merino-light",
+            ),
+            (
+                TerminalThemeChoice::Named("Paper Moth".into()),
+                "named:Paper Moth",
+            ),
+        ] {
+            let s = Settings {
+                match_system_terminal_theme: true,
+                light_terminal_theme: Some(choice.clone()),
+                dark_terminal_theme: Some(choice.clone()),
+                ..Settings::default()
+            };
+            let json = serde_json::to_value(&s).unwrap();
+            assert_eq!(json["match_system_terminal_theme"], true);
+            assert_eq!(json["light_terminal_theme"], saved);
+            assert_eq!(json["dark_terminal_theme"], saved);
+            assert_eq!(
+                json["terminal_theme"], "follow_server",
+                "the manual theme is its own key"
+            );
+            let back: Settings = serde_json::from_value(json).unwrap();
+            assert!(back.match_system_terminal_theme);
+            assert_eq!(back.light_terminal_theme, Some(choice.clone()));
+            assert_eq!(back.dark_terminal_theme, Some(choice));
+        }
+    }
+
+    #[test]
+    fn the_terminal_theme_in_effect_is_the_systems_slot_only_while_matching() {
+        let named = |id: &str| TerminalThemeChoice::Named(id.into());
+        let mut s = Settings {
+            terminal_theme: named("Manual"),
+            light_terminal_theme: Some(named("Day")),
+            dark_terminal_theme: Some(named("Night")),
+            ..Settings::default()
+        };
+        for dark in [false, true] {
+            assert_eq!(
+                s.terminal_theme_for(dark),
+                &named("Manual"),
+                "saved slots wait for the switch"
+            );
+        }
+        s.match_system_terminal_theme = true;
+        assert_eq!(s.terminal_theme_for(false), &named("Day"));
+        assert_eq!(s.terminal_theme_for(true), &named("Night"));
+        // A slot nobody chose declares the manual theme, whatever that is.
+        s.light_terminal_theme = None;
+        assert_eq!(s.terminal_theme_for(false), &named("Manual"));
+        assert_eq!(s.terminal_theme_for(true), &named("Night"));
+        s.terminal_theme = TerminalThemeChoice::FollowChrome;
+        assert_eq!(
+            s.terminal_theme_for(false),
+            &TerminalThemeChoice::FollowChrome
+        );
+        // The slots are full choices: one can follow the server and the other the chrome.
+        s.light_terminal_theme = Some(TerminalThemeChoice::FollowServer);
+        assert_eq!(
+            s.terminal_theme_for(false),
+            &TerminalThemeChoice::FollowServer
+        );
+    }
+
+    #[test]
+    fn a_file_from_before_terminal_slots_reads_and_saves_as_it_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let before = json!({
+            "chrome_theme": "s2-dark",
+            "match_system_appearance": true,
+            "light_chrome_theme": "catppuccin_latte",
+            "terminal_theme": "named:Catppuccin Mocha",
+            "terminal_theme_chosen": true,
+            "terminal_theme_declared": true,
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&before).unwrap()).unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        let mocha = TerminalThemeChoice::Named("Catppuccin Mocha".into());
+        assert_eq!(settings.terminal_theme, mocha);
+        assert!(settings.terminal_theme_chosen && settings.terminal_theme_declared);
+        assert!(!settings.match_system_terminal_theme);
+        for dark in [false, true] {
+            assert_eq!(
+                settings.terminal_theme_for(dark),
+                &mocha,
+                "the chrome matching the system does not switch the terminal theme"
+            );
+        }
+        // An unrelated save adds none of the new keys and leaves the old ones as they were.
+        settings.font_size = 14.;
+        settings.save_merged(&path).unwrap();
+        let saved = on_disk(&path);
+        for (key, value) in before.as_object().unwrap() {
+            assert_eq!(&saved[key], value, "{key}");
+        }
+        for key in [
+            "match_system_terminal_theme",
+            "light_terminal_theme",
+            "dark_terminal_theme",
+        ] {
+            assert!(saved.get(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn corrupt_terminal_slot_values_read_as_unset_and_keep_the_file_loading() {
+        for corrupt in [
+            json!("follow_wallpaper"),
+            json!("named:"),
+            json!("Catppuccin Mocha"),
+            json!(""),
+            json!(7),
+            json!(true),
+            json!(null),
+            json!(["named:Paper"]),
+            json!({"theme": "named:Paper"}),
+        ] {
+            let s: Settings = serde_json::from_value(json!({
+                "terminal_theme": "named:Kept",
+                "match_system_terminal_theme": true,
+                "light_terminal_theme": corrupt,
+                "dark_terminal_theme": "named:Night",
+            }))
+            .unwrap_or_else(|error| panic!("{corrupt}: {error}"));
+            assert_eq!(s.light_terminal_theme, None, "{corrupt}");
+            assert_eq!(
+                s.terminal_theme_for(false),
+                &TerminalThemeChoice::Named("Kept".into()),
+                "{corrupt}: an unreadable slot declares the manual theme"
+            );
+            assert_eq!(
+                s.terminal_theme_for(true),
+                &TerminalThemeChoice::Named("Night".into()),
+                "{corrupt}: the other slot is unharmed"
+            );
+        }
+        for corrupt in [
+            json!("true"),
+            json!("yes"),
+            json!(1),
+            json!(null),
+            json!([]),
+            json!({}),
+        ] {
+            let s: Settings = serde_json::from_value(json!({
+                "terminal_theme": "named:Kept",
+                "match_system_terminal_theme": corrupt,
+                "light_terminal_theme": "named:Day",
+            }))
+            .unwrap_or_else(|error| panic!("{corrupt}: {error}"));
+            assert!(!s.match_system_terminal_theme, "{corrupt} reads as off");
+            assert_eq!(
+                s.light_terminal_theme,
+                Some(TerminalThemeChoice::Named("Day".into())),
+                "{corrupt}: the slot is kept for when the switch is on"
+            );
+            assert_eq!(
+                s.terminal_theme_for(false),
+                &TerminalThemeChoice::Named("Kept".into()),
+                "{corrupt}"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_slots_chosen_in_two_windows_both_survive_and_a_reset_leaves_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        Settings {
+            terminal_theme: TerminalThemeChoice::Named("Manual".into()),
+            ..Settings::default()
+        }
+        .save(&path)
+        .unwrap();
+        let mut a = Settings::load(&path).unwrap();
+        let mut b = Settings::load(&path).unwrap();
+
+        a.match_system_terminal_theme = true;
+        a.light_terminal_theme = Some(TerminalThemeChoice::Named("Day".into()));
+        a.save_merged(&path).unwrap();
+        b.dark_terminal_theme = Some(TerminalThemeChoice::FollowChrome);
+        b.save_merged(&path).unwrap();
+        let saved = on_disk(&path);
+        assert_eq!(saved["match_system_terminal_theme"], true);
+        assert_eq!(saved["light_terminal_theme"], "named:Day");
+        assert_eq!(saved["dark_terminal_theme"], "follow_chrome");
+        assert_eq!(saved["terminal_theme"], "named:Manual");
+
+        // A stale window that saves something else undoes neither.
+        b.font_size = 15.;
+        b.save_merged(&path).unwrap();
+        assert_eq!(on_disk(&path)["light_terminal_theme"], "named:Day");
+        assert_eq!(on_disk(&path)["match_system_terminal_theme"], true);
+
+        // Off again is the omitted default, and the slots stay for the next time.
+        a.match_system_terminal_theme = false;
+        a.save_merged(&path).unwrap();
+        let saved = on_disk(&path);
+        assert!(saved.get("match_system_terminal_theme").is_none());
+        assert_eq!(saved["light_terminal_theme"], "named:Day");
+        assert_eq!(saved["dark_terminal_theme"], "follow_chrome");
+        let back = Settings::load(&path).unwrap();
+        assert!(!back.match_system_terminal_theme);
+        assert_eq!(
+            back.terminal_theme_for(false),
+            &TerminalThemeChoice::Named("Manual".into())
+        );
+        assert_eq!(
+            back.dark_terminal_theme,
+            Some(TerminalThemeChoice::FollowChrome)
+        );
+    }
+
+    #[test]
+    fn a_newer_versions_terminal_slot_survives_a_merged_save_it_was_not_part_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        std::fs::write(
+            &path,
+            br#"{"match_system_terminal_theme": true,
+                 "light_terminal_theme": "follow_wallpaper",
+                 "dark_terminal_theme": "named:Night"}"#,
+        )
+        .unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.light_terminal_theme, None);
+        settings.font_size = 13.;
+        settings.save_merged(&path).unwrap();
+        let saved = on_disk(&path);
+        assert_eq!(saved["light_terminal_theme"], "follow_wallpaper");
+        assert_eq!(saved["dark_terminal_theme"], "named:Night");
+        assert_eq!(saved["match_system_terminal_theme"], true);
+
+        // Choosing the slot here is this window's change, and replaces it.
+        settings.light_terminal_theme = Some(TerminalThemeChoice::RexDefault);
+        settings.save_merged(&path).unwrap();
+        assert_eq!(on_disk(&path)["light_terminal_theme"], "builtin_default");
     }
 
     #[test]

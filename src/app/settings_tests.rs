@@ -276,7 +276,7 @@ fn a_picker_opens_over_settings_against_its_control_and_gives_focus_back() {
         let scroll_before = rect(&rt, "settings-scroll:terminal");
         click(&mut rt, "terminal-theme");
         settle(&mut rt);
-        assert!(matches!(kind(&rt), Some(PanelKind::Themes)));
+        assert!(matches!(kind(&rt), Some(PanelKind::Themes(_))));
         // Settings stays where it was under the list, and takes no input.
         assert_eq!(rect(&rt, "settings-scroll:terminal"), scroll_before);
         let dialog = rt
@@ -315,7 +315,7 @@ fn a_picker_opens_over_settings_against_its_control_and_gives_focus_back() {
         // Return opens it again from the keyboard; a press outside goes back to Settings.
         press(&mut rt, Key::Enter);
         settle(&mut rt);
-        assert!(matches!(kind(&rt), Some(PanelKind::Themes)));
+        assert!(matches!(kind(&rt), Some(PanelKind::Themes(_))));
         let dialog = rect(&rt, "dialog");
         rt.pointer_down(dialog[0] + 40., dialog[1] + dialog[3] - 40.);
         rt.pointer_up(dialog[0] + 40., dialog[1] + dialog[3] - 40.);

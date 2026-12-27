@@ -89,7 +89,10 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   (`terminal_theme`: `"follow_server"`,
   `"builtin_default"` for Rex's own colours, `"follow_chrome"`, or
   `"named:rex/<id>"` for a paired terminal theme, or `"named:<name>"` for a
-  Ghostty theme's file name), whether you have picked a
+  Ghostty theme's file name), the optional light and dark pair that follows the
+  system (`match_system_terminal_theme`, written as `true` only when on, with
+  `light_terminal_theme` and `dark_terminal_theme`, each one of the same values
+  and written only once chosen; see [Themes](#themes)), whether you have picked a
   terminal theme yourself (`terminal_theme_chosen`) and whether this client has
   ever declared one (`terminal_theme_declared`);
 - interface zoom (`ui_scale`), font smoothing (`interface.font_smoothing`:
@@ -862,7 +865,59 @@ so once this client has declared any theme (remembered as
 empty `set_theme`, Rex's own colours, to each pane this client owns or nobody owns:
 once per pane per connection, when its stream starts, when this client takes it,
 and again after a reconnect. A server without `set_theme` is reported once and the
-choice is kept for other hosts. Under the same **Colours** card, **Keep program
+choice is kept for other hosts.
+
+**Light and dark terminal themes.** To switch terminal themes with the system
+apart from the interface, choose **Match system appearance** in the Theme list
+(under **System**). The card then shows a **Light theme** and a **Dark theme**,
+each chosen from the same list: **Follow server**, **Rex default colours**,
+**Follow chrome**, a built-in or a Ghostty theme file. When the operating system
+changes appearance, the theme of the new appearance is declared to every
+connected server, once, whether or not the interface matches the system and
+whatever palette it draws. A theme chosen for the appearance in effect is
+declared at once; one chosen for the other appearance is saved and declared when
+the system switches to it. Until you choose a slot it uses the theme you had, so
+turning the pair on changes no colours. Choosing any other Theme goes back to one
+theme and keeps both slots for the next time.
+
+A slot set to **Follow chrome** declares the pair of the palette drawn in that
+appearance, and follows a palette you choose and the [live reload](#themes) of a
+custom, Ghostty or desktop theme file while it is the slot in effect; a slot
+that names a theme is not changed by either. A slot set to **Follow server**
+resets panes to Rex's colours under the rule above. A named Ghostty file is read
+when it is chosen, at launch and each time the system switches to its slot. If
+the file cannot be read then, a notice says so, terminals show the server's
+colours, and the slot keeps its choice. At launch nothing is declared until the
+system has reported its appearance, so terminals never flash the other
+appearance's theme; a desktop that states no preference uses the light slot, as
+the interface does. On Linux that report is the desktop's own answer (the
+Settings portal's, or what stands in for a desktop without one): the window may
+draw before a slow portal has answered, and terminals then keep the server's
+colours for that moment instead of being declared a dark theme first. The same
+holds for **Follow chrome** while Interface → **Match system appearance** is on.
+
+In `workspace.json` the pair is `match_system_terminal_theme` (`true` when on,
+omitted otherwise) with `light_terminal_theme` and `dark_terminal_theme`, which
+take the values of `terminal_theme` and are written only once chosen:
+
+```json
+{
+  "terminal_theme": "named:rex/midnight",
+  "match_system_terminal_theme": true,
+  "light_terminal_theme": "named:rex/merino-light",
+  "dark_terminal_theme": "named:Catppuccin Mocha"
+}
+```
+
+`terminal_theme` stays the one theme used while the pair is off, and what a slot
+without a key declares, so a file from before the pair existed behaves as it did
+and an older Rex Rune reading a newer file uses `terminal_theme`. A slot holding
+a value this version does not know, or anything that is not text, reads as not
+chosen, and `match_system_terminal_theme` holding anything but `true` reads as
+off; neither stops the file from loading, and a save that does not change that
+key leaves it as it was.
+
+Under the same **Colours** card, **Keep program
 backgrounds** (`terminal.keep_program_background`, off by default) keeps a
 pane's own OSC 11 default background instead of substituting the chrome or
 declared theme's background.

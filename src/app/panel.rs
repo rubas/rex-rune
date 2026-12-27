@@ -104,8 +104,13 @@ pub enum Intent {
     Retry,
     /// The terminal theme picker, from Settings.
     ChooseTheme,
+    /// The same for one terminal theme slot.
+    ChooseThemeSlot(super::appearance::TerminalSlot),
     /// Declare this terminal theme from now on, then return to Settings.
     Theme(TerminalThemeChoice),
+    /// Declare the light or the dark terminal theme with the system from now on, then
+    /// return to Settings.
+    ThemeMatchSystem,
     /// The chrome palette picker, from Settings.
     ChooseChrome,
     ChooseChromeSlot(super::appearance::ChromeSlot),
@@ -267,6 +272,7 @@ impl Intent {
                 | Intent::AddFallback
                 | Intent::ClientLabel
                 | Intent::ChooseTheme
+                | Intent::ChooseThemeSlot(_)
                 | Intent::ChooseChrome
                 | Intent::ChooseChromeSlot(_)
                 | Intent::ChooseSshAgent
@@ -541,8 +547,8 @@ pub enum PanelKind {
     Snooze,
     Form(Form),
     Settings,
-    /// The terminal themes, filtered by the search field.
-    Themes,
+    /// The terminal themes for one slot, filtered by the search field.
+    Themes(super::appearance::TerminalSlot),
     Fonts(super::font_picker::FontPick),
     /// The chrome palettes.
     Chromes(super::appearance::ChromeSlot),
@@ -729,7 +735,7 @@ impl Panel {
             | PanelKind::MovePane
             | PanelKind::Form(_)
             | PanelKind::Settings
-            | PanelKind::Themes
+            | PanelKind::Themes(_)
             | PanelKind::Fonts(_)
             | PanelKind::Chromes(_)
             | PanelKind::SshAgents
@@ -766,7 +772,7 @@ impl Panel {
                 | PanelKind::ProgramResume(_)
                 | PanelKind::Hosts(_)
                 | PanelKind::HostFilter
-                | PanelKind::Themes
+                | PanelKind::Themes(_)
                 | PanelKind::Fonts(_)
                 | PanelKind::Chromes(_)
                 | PanelKind::SshAgents
@@ -1146,18 +1152,27 @@ impl Workspace {
         }
     }
 
-    /// The server's own colours, the built-in themes, then the dark and the light Ghostty
-    /// themes, each kept when its name matches `query`, best match first in its group.
-    fn theme_entries(&self, query: &str) -> Vec<Entry> {
-        let current = &self.settings.terminal_theme;
+    /// The server's own colours, the pair that follows the system (for the one Theme only),
+    /// the built-in themes, then the dark and the light Ghostty themes, each kept when its
+    /// name matches `query`, best match first in its group.
+    fn theme_entries(&self, slot: super::appearance::TerminalSlot, query: &str) -> Vec<Entry> {
+        use super::appearance::TerminalSlot;
+        let current = slot.chosen(&self.settings);
+        // The one Theme is either a theme or the pair that follows the system, never both.
+        let paired = slot == TerminalSlot::Manual && self.settings.match_system_terminal_theme;
         let mut entries = Vec::new();
-        let mut add = |label: &str, detail: &str, group: &str, choice: TerminalThemeChoice| {
-            let mut e = Entry::new(label, detail, group, Intent::Theme(choice.clone()));
+        let mut add = |label: &str, detail: &str, group: &str, action: Intent| {
+            let checked = match &action {
+                Intent::Theme(choice) => !paired && current == choice,
+                _ => paired,
+            };
+            let mut e = Entry::new(label, detail, group, action);
             if let Some(key) = matching::label(query, &mut e) {
-                e.current = *current == choice;
+                e.current = checked;
                 entries.push((e, key));
             }
         };
+        let theme = Intent::Theme;
         add(
             "Follow server",
             if self.settings.terminal_theme_declared {
@@ -1166,31 +1181,46 @@ impl Workspace {
                 "Declares nothing"
             },
             "Server",
-            TerminalThemeChoice::FollowServer,
+            theme(TerminalThemeChoice::FollowServer),
         );
         add(
             "Rex default colours",
             "",
             "Server",
-            TerminalThemeChoice::RexDefault,
+            theme(TerminalThemeChoice::RexDefault),
         );
+        if slot == TerminalSlot::Manual {
+            // No detail: the name alone fills the row. The light and the dark theme are then
+            // chosen in rows of their own.
+            add(
+                TerminalSlot::MATCH_SYSTEM,
+                "",
+                "System",
+                Intent::ThemeMatchSystem,
+            );
+        }
         add(
             "Follow chrome",
-            &self.chrome.active_theme(&self.settings).name,
+            &self.chrome_under(slot).name,
             "Built in",
-            TerminalThemeChoice::FollowChrome,
+            theme(TerminalThemeChoice::FollowChrome),
         );
         for builtin in BUILTINS {
             let id = format!("{BUILTIN_PREFIX}{}", builtin.id);
-            add(builtin.name, "", "Built in", TerminalThemeChoice::Named(id));
+            add(
+                builtin.name,
+                "",
+                "Built in",
+                theme(TerminalThemeChoice::Named(id)),
+            );
         }
         for (group, light) in [("Dark", false), ("Light", true)] {
-            for theme in self.themes.iter().filter(|t| t.light == light) {
+            for info in self.themes.iter().filter(|t| t.light == light) {
                 add(
-                    &theme.name,
-                    if theme.custom { "Custom" } else { "" },
+                    &info.name,
+                    if info.custom { "Custom" } else { "" },
                     group,
-                    TerminalThemeChoice::Named(theme.name.clone()),
+                    theme(TerminalThemeChoice::Named(info.name.clone())),
                 );
             }
         }
@@ -1236,8 +1266,8 @@ impl Workspace {
         if let PanelKind::Fonts(pick) = panel.kind {
             return self.font_entries(pick);
         }
-        if matches!(panel.kind, PanelKind::Themes) {
-            return self.theme_entries(&query);
+        if let PanelKind::Themes(slot) = panel.kind {
+            return self.theme_entries(slot, &query);
         }
         if matches!(panel.kind, PanelKind::Discover) {
             return self.discovery_entries(&query);

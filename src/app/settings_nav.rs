@@ -114,6 +114,16 @@ fn match_system_control(label: &str, follow: bool) -> bool {
     }
 }
 
+/// Whether `label` is a light or dark terminal theme row that is not drawn now: Theme, where
+/// **Match system appearance** is chosen, brings them back.
+fn hidden_terminal_theme(label: &str, follow: bool) -> bool {
+    use super::appearance::TerminalSlot;
+    !follow
+        && [TerminalSlot::Light, TerminalSlot::Dark]
+            .into_iter()
+            .any(|slot| label == slot.label())
+}
+
 /// A page Back can return to, and how far down it was left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Stop {
@@ -531,6 +541,10 @@ fn search(index: &[Indexed], query: &str) -> Vec<Hit> {
             && found.label == "Character spacing"
         {
             "spacing unit points percent"
+        } else if found.page == SettingsSection::Terminal
+            && found.label == super::appearance::TerminalSlot::Manual.label()
+        {
+            "match system appearance light dark automatic"
         } else if found.page == SettingsSection::Terminal && found.heading == "Tabs" {
             "cwd working directory folder path home custom inherit"
         } else {
@@ -676,6 +690,10 @@ impl Workspace {
             && match_system_control(&hit.label, self.settings.match_system_appearance)
         {
             "Match system appearance".to_owned()
+        } else if hit.page == Page::Section(SettingsSection::Terminal)
+            && hidden_terminal_theme(&hit.label, self.settings.match_system_terminal_theme)
+        {
+            super::appearance::TerminalSlot::Manual.label().to_owned()
         } else if hit.page == Page::Section(SettingsSection::Terminal)
             && hit.label == "Custom directory"
             && self.settings.terminal.new_tab_cwd != rex_rune::settings::terminal::NewTabCwd::Custom
