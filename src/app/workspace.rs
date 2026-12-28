@@ -240,6 +240,8 @@ pub struct Workspace {
     pub cursor_blink: super::cursor_blink::CursorBlink,
     /// The Blink cycle field on the Terminal page, shown under Custom.
     pub blink_cycle_input: rune_kit::NumberFieldState,
+    /// The custom new-tab working directory field on the Terminal page, shown under Custom.
+    pub new_tab_cwd_input: TextEdit,
     /// The window buttons pressed, in order.
     #[cfg(test)]
     pub window_presses: Vec<super::platform::chrome::buttons::Button>,
@@ -570,6 +572,7 @@ impl Workspace {
             }
         };
         let local_keymap = super::recorder::local_keymap(&settings);
+        let new_tab_cwd_input = TextEdit::new(&settings.terminal.new_tab_cwd_path);
         let mut this = Self {
             images: None,
             options,
@@ -627,6 +630,7 @@ impl Workspace {
             blur_offered: Default::default(),
             cursor_blink: Default::default(),
             blink_cycle_input: Default::default(),
+            new_tab_cwd_input,
             #[cfg(test)]
             window_presses: Vec::new(),
             unified_title: !cfg!(test) && super::platform::chrome::UNIFIED,
@@ -1032,6 +1036,55 @@ impl Workspace {
             self.update_visibility();
         }
         self.save();
+    }
+
+    /// Move a saved host to where host `onto` is, the hosts between them closing up. The order
+    /// is this client's: it is saved here, and no server hears of it.
+    pub(super) fn move_host(&mut self, host: HostId, onto: HostId, tx: &mut Tx) {
+        let (Some(from), Some(to)) = (self.host_index(host), self.host_index(onto)) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        // Menus, dialogs and drags name hosts by position, which is about to shift.
+        self.cancel_rearrange();
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|p| !matches!(p.kind, PanelKind::Settings))
+        {
+            self.close_panel(tx);
+        }
+        self.drag = None;
+        self.layer_drag = None;
+        let active = self.hosts[self.active].id;
+        // Saved hosts and their connections are one list in two parts.
+        let state = self.hosts.remove(from);
+        self.hosts.insert(to, state);
+        let saved = self.settings.hosts.remove(from);
+        self.settings.hosts.insert(to, saved);
+        self.active = self.host_index(active).expect("the active host stays");
+        self.relist();
+        self.save();
+        // Rows are keyed by position: a host's row shows another host's at once, without
+        // easing between the two.
+        tx.instant();
+    }
+
+    /// The host **Move up** (`-1`) or **Move down** (`1`) puts `host` past: the next one the
+    /// sidebar lists that way, so one step is always one step on screen. Commands can also move
+    /// a connected host while Activity's Machines leaves it out, past those the filter shows.
+    pub(super) fn host_beside(&self, host: usize, delta: isize) -> Option<HostId> {
+        let mut listed = self.sidebar_hosts();
+        if !listed.contains(&host) {
+            listed = (0..self.hosts.len())
+                .filter(|&i| self.host_visible_in_sidebar(i))
+                .collect();
+        }
+        let at = listed.iter().position(|i| *i == host)?;
+        let beside = listed.get(at.checked_add_signed(delta)?)?;
+        Some(self.hosts[*beside].id)
     }
 
     pub fn host_index(&self, id: HostId) -> Option<usize> {
@@ -2556,6 +2609,39 @@ impl Workspace {
         self.send(host, command);
     }
 
+    /// Open a new tab in the session on screen. It starts in `cwd` (an argument of
+    /// `client.tab.new`), else where `terminal.new_tab_cwd` says, which is the focused pane's
+    /// folder only in [`NewTabCwd::Inherit`].
+    pub(super) fn new_tab_on_screen(&mut self, cwd: Option<&str>) {
+        use rex_rune::settings::terminal::NewTabCwd;
+
+        self.exit_copy_mode();
+        let Some(session) = self.model().selected.clone() else {
+            return;
+        };
+        let mut layout = self.new_terminal(self.active);
+        let config = &self.settings.terminal;
+        let custom = (config.new_tab_cwd == NewTabCwd::Custom)
+            .then(|| config.custom_new_tab_cwd())
+            .flatten();
+        if let Some(dir) = cwd.or(custom) {
+            rex_rune::layout::with_cwd(&mut layout, dir);
+        }
+        let from = (cwd.is_none() && config.new_tab_cwd == NewTabCwd::Inherit)
+            .then(|| self.input_block())
+            .flatten();
+        // Other Rex clients read any `window_label` as a name that somebody chose, and show it
+        // instead of the tab's folder or program.
+        let payload = json!({"layout": layout, "focus": true});
+        self.open_terminal(
+            self.active,
+            "session.new_window",
+            payload,
+            &session,
+            from.as_deref(),
+        );
+    }
+
     /// One new terminal for `host`: its default shell, with the declared theme unless the
     /// host refused themes.
     pub fn new_terminal(&mut self, host: usize) -> Value {
@@ -2999,6 +3085,14 @@ impl Workspace {
                 self.open_panel(PanelKind::Hosts(query), &title, &[])
             }
             Intent::RetryHost(host) => self.send(host, HostCommand::Reconnect),
+            Intent::MoveHost(id, delta) => {
+                if let Some(onto) = self
+                    .host_index(id)
+                    .and_then(|host| self.host_beside(host, delta))
+                {
+                    self.move_host(id, onto, tx);
+                }
+            }
             Intent::OpenHostFilter => self.open_host_filter(tx),
             Intent::HostFilterAll => self.set_host_filter(HostFilter::All, tx),
             Intent::HostFilterOnline => self.set_host_filter(HostFilter::Online, tx),
@@ -3125,23 +3219,7 @@ impl Workspace {
                     panel.save_shared = save_shared;
                 }
             }
-            Intent::NewWindow => {
-                self.exit_copy_mode();
-                if let Some(session) = self.model().selected.clone() {
-                    let from = self.input_block();
-                    let layout = self.new_terminal(self.active);
-                    // Other Rex clients read any `window_label` as a name that somebody chose, and
-                    // show it instead of the tab's folder or program.
-                    let payload = json!({"layout":layout,"focus":true});
-                    self.open_terminal(
-                        self.active,
-                        "session.new_window",
-                        payload,
-                        &session,
-                        from.as_deref(),
-                    );
-                }
-            }
+            Intent::NewWindow => self.new_tab_on_screen(None),
             Intent::Split(direction) => {
                 if self.input_waits_for_pane() {
                     return;
@@ -3208,6 +3286,7 @@ impl Workspace {
                 self.bindings.sequence.clear();
                 self.reload_shortcuts();
                 self.shortcut_filter = TextEdit::new("");
+                self.new_tab_cwd_input = TextEdit::new(&self.settings.terminal.new_tab_cwd_path);
                 self.settings_nav.opened();
                 self.recorder = None;
                 let back = self.take_panel();

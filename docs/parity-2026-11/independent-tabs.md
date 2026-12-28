@@ -47,7 +47,7 @@ connection module reads `view.active_window_id` anywhere but `active_tab.rs`.
 | --- | --- |
 | Another client's `session_view_changed`, `event_dropped` re-read | Ignored; only the position is updated, or a closed tab steps to its neighbour. |
 | `Navigate` with a tab (sidebar, toolbar, switcher, Go to tab, Activity, Back/Forward, Next/Previous across sessions) | A successful visit chooses the named tab locally (#345). Every visit to a named tab sends exactly one `session.focus_window`, whatever the cached session and tab counts say: another client can create or focus a session or tab before its event arrives, and the request also records the visit in the server's focus history. The view read is skipped only when the reply's revision matches an attached, non-background cached view with no fresh attachment or pending tab change, in which the tab is listed, pinned locally and active on the server. Otherwise the view is read once. |
-| `client.tab.next` / `client.tab.previous` | `Workspace::step_tab` picks the neighbour of this client's tab (or of a navigation still on its way, in that navigation's session; nothing while it goes to another host or to a session whose tabs are not known yet), stopping at the ends as Rex does, and navigates to it. `session.focus_next_window` / `session.focus_previous_window` are no longer sent. |
+| `client.tab.next` / `client.tab.previous` | `Workspace::step_tab` picks the neighbour of this client's tab (or of a navigation still on its way, in that navigation's session; nothing while it goes to another host or to a session whose tabs are not known yet). In split workspaces, `step_slot_tab` steps from the focused slot's tab. Both stop at the ends by default and wrap only within the current session when **Wrap tab navigation** (`interface.wrap_tab_navigation`) is on. `session.focus_next_window` / `session.focus_previous_window` are no longer sent. |
 | Coming back to a session without naming a tab | When the server names another tab active, `session.focus_window` for this client's tab replaces the `session.view` read, so API 19 focus history records the tab on screen. If that tab has just closed (`not_found` or `conflict`), the view is read instead and the tab settles on its neighbour. |
 | `session.new_window` | The reply's `window_id`, unless the request had `focus: false`. |
 | `client.undo_close` | The reply's `window_id`; a restored session without one starts on the server's tab. |
@@ -77,8 +77,11 @@ connection module reads `view.active_window_id` anywhere but `active_tab.rs`.
   `--block` startup.
 - `src/app/independent_tab_tests.rs`: every surface shows this client's tab while the server
   names another; another client's switch adds no history entry and its tab still notifies;
-  Next/Previous tab step from this client's tab without wrapping, and during a navigation to
-  another session step that session or nothing; the lint guard.
+  Next/Previous tab step from this client's tab, stop at the ends by default, and wrap within
+  the current session when enabled, without crossing hosts. During a navigation to another
+  session, they step that session or do nothing; the lint guard.
+- `src/app/slots_tests.rs`: the focused slot follows the same stop and wrap rules, skipping
+  entries without a tab ID and leaving the sibling slot alone.
 - `scripts/independent-tabs-private.py` (with `examples/independent_tabs_probe.rs`) starts a
   disposable `/usr/bin/rex` server with a private socket, HOME and XDG folders under TMPDIR,
   attaches two production host workers to one session and checks, against the real server:

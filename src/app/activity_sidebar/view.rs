@@ -328,7 +328,8 @@ pub(in crate::app) fn list(s: &Workspace, mut list: El, viewport: [f32; 4]) -> (
             .gap(2.)
             .child(terminal_list::header("Machines", None));
         for index in offline {
-            machines = machines.child(host_header(s, index, None));
+            let header = host_header(s, index, None);
+            machines = machines.child(crate::app::drag::host(s, index, header));
         }
         list = list.child(machines.pb(BETWEEN));
     }

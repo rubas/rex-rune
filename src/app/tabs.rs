@@ -32,6 +32,26 @@ const MUTED_LIMIT: usize = 256;
 /// Primary selection and optional second copy in the toolbar, each with its list position.
 pub(super) type TabPlaces = [Option<(String, usize)>; 2];
 
+/// The next (1) or previous (-1) position in a session's tab order.
+pub(super) fn stepped_tab_index(
+    index: usize,
+    count: usize,
+    direction: isize,
+    wrap: bool,
+) -> Option<usize> {
+    if count < 2 {
+        return None;
+    }
+    let next = index
+        .checked_add_signed(direction)
+        .filter(|&next| next < count);
+    next.or(match (wrap, direction) {
+        (true, 1) => Some(0),
+        (true, -1) => Some(count - 1),
+        _ => None,
+    })
+}
+
 /// The tab a tab menu, its rename form or its close confirmations act on: any host's and any
 /// session's, not only the one on screen, so every request names it explicitly.
 #[derive(Clone, Debug, PartialEq)]
@@ -283,8 +303,8 @@ impl Workspace {
         (!self.slots.in_workspace()).then(|| (format!("tab:{id}"), place))
     }
 
-    /// Next tab (`direction` 1) or previous tab (-1) in the session on screen, stopping at the
-    /// ends as Rex does. Steps from this client's own tab, or from the tab a navigation still
+    /// Next tab (`direction` 1) or previous tab (-1) in the session on screen, wrapping only
+    /// when enabled. Steps from this client's own tab, or from the tab a navigation still
     /// on its way is going to, never from the server's active tab, which another client may
     /// have moved (#237).
     pub fn step_tab(&mut self, direction: isize, tx: &mut Tx) {
@@ -316,16 +336,18 @@ impl Workspace {
             .iter()
             .filter_map(|w| w.window_id.as_deref())
             .collect();
-        let Some(next) = tabs
-            .iter()
-            .position(|id| *id == current)
-            .and_then(|index| index.checked_add_signed(direction))
-            .and_then(|index| tabs.get(index))
-            .map(|id| (*id).to_owned())
-        else {
+        let Some(index) = tabs.iter().position(|id| *id == current) else {
             return;
         };
-        self.select_window(self.active, session, next, tx);
+        let Some(next) = stepped_tab_index(
+            index,
+            tabs.len(),
+            direction,
+            self.settings.interface.wrap_tab_navigation,
+        ) else {
+            return;
+        };
+        self.select_window(self.active, session, tabs[next].to_owned(), tx);
     }
 
     /// The target's place in its session's tab order and that order, or none once it closed.

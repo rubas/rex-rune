@@ -1687,15 +1687,22 @@ impl Workspace {
             return;
         }
         let id = (|| {
-            let current = self.model().window()?.window_id.as_ref()?;
-            let windows = &self.model().view()?.windows;
-            let index = windows
+            let current = self.model().window()?.window_id.as_deref()?;
+            let tabs: Vec<&str> = self
+                .model()
+                .view()?
+                .windows
                 .iter()
-                .position(|w| w.window_id.as_ref() == Some(current))?;
-            windows
-                .get(index.checked_add_signed(direction)?)?
-                .window_id
-                .clone()
+                .filter_map(|w| w.window_id.as_deref())
+                .collect();
+            let index = tabs.iter().position(|&id| id == current)?;
+            let next = super::tabs::stepped_tab_index(
+                index,
+                tabs.len(),
+                direction,
+                self.settings.interface.wrap_tab_navigation,
+            )?;
+            Some(tabs[next].to_owned())
         })();
         if let Some(window) = id
             && let Some(session) = self.model().selected.clone()

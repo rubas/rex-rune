@@ -488,7 +488,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.check_voice_note() | s.tick_voice_note(tx);
     changed |= s.poll_question(tx);
     s.poll_page(tx);
-    changed |= s.sync_rearrange() | s.end_switcher_drag_outside(tx);
+    changed |= s.sync_rearrange() | s.end_pointer_drag_outside(tx);
     if let Some(panel) = &mut s.panel
         && std::mem::take(&mut panel.reveal)
     {

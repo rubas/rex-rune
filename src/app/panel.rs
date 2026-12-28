@@ -46,6 +46,8 @@ pub enum Intent {
     SwitchHost(usize),
     MovePaneTo(String),
     RetryHost(usize),
+    /// Move a saved host up (`-1`) or down (`1`) among those the sidebar lists.
+    MoveHost(HostId, isize),
     /// Open the sidebar host filter list.
     OpenHostFilter,
     SidebarFilter(super::sidebar::Filter),
@@ -1047,8 +1049,8 @@ impl Workspace {
     }
 
     /// A sidebar host header's menu, in groups: New session; Retry while offline and Start
-    /// personal server… when it applies; Default shell… and Edit host…; Remove host…, last and
-    /// destructive (not for the only host).
+    /// personal server… when it applies; Default shell…, Edit host…, Move up and Move down;
+    /// Remove host…, last and destructive (not for the only host).
     fn host_entries(&self, host: usize) -> Vec<Entry> {
         let connected = self.hosts[host].model.connected;
         let mut create = Entry::new("New session", "", "", Intent::CreateOn(host, None));
@@ -1106,6 +1108,13 @@ impl Workspace {
         .in_section(2);
         edit.enabled = blocked.is_none();
         entries.push(edit);
+        // The order is this client's, so a shared or offline host moves like any other.
+        for (label, delta) in [("Move up", -1), ("Move down", 1)] {
+            let intent = Intent::MoveHost(self.hosts[host].id, delta);
+            let mut entry = Entry::new(label, "", "", intent).in_section(2);
+            entry.enabled = self.host_beside(host, delta).is_some();
+            entries.push(entry);
+        }
         let mut remove = Entry::new(
             "Remove host…",
             blocked.as_deref().unwrap_or(""),

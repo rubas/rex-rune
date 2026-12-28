@@ -103,6 +103,13 @@ fn with_cwd_keeps_the_shell_and_theme_and_leaves_splits_alone() {
     let mut split = json!({"split":{}});
     with_cwd(&mut split, "/srv/app");
     assert_eq!(split, json!({"split":{}}));
+
+    let mut exact = shell_layout(Some("zsh"), None);
+    with_cwd(&mut exact, "/srv/source project ");
+    assert_eq!(
+        exact["block"]["options"],
+        json!({"shell":"zsh","cwd":"/srv/source project "})
+    );
 }
 
 #[cfg(test)]

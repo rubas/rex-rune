@@ -158,7 +158,7 @@ these pages:
   count, tab fill, close confirmation, download folder and notice corner.
 - **Terminal**: font picker, style, size, Advanced font settings and ordered
   fallbacks, pane padding, theme, cursor, selection, sequence hints, each host's
-  default shell and generated titles.
+  default shell, new tab working directory and generated titles.
 - **Shortcuts**, **Integrations** (Rex's skill and hooks for coding agents on this
   machine), **Notifications** (activity in tabs, desktop notifications, optional
   sounds and which program changes notify), **Remote Hosts** (saved hosts,
@@ -175,6 +175,18 @@ header's right-click menu, from Edit host… in Commands, or from an offline
 session's menu. Removing a host only stops this client connecting to it; its
 sessions keep running on the server. A changed endpoint connects to that server as
 a new host. How hosts are added is described in [Hosts and connections](hosts.md).
+
+To change the order of hosts, drag a host's header in the sidebar (in By state its
+icon in the footer, in Activity its row under **Machines**), or choose **Move up** or **Move down** in its
+right-click menu. **Move host … up** and **Move host … down** in Commands move the
+host on screen. Escape cancels a drag. Offline and shared hosts move like any
+other. The order is that of `hosts` in `workspace.json`: it is saved on this
+computer, never sent to a server or to Rex's shared host list, and reading that
+list keeps it. Everything that lists hosts or steps through their sessions follows
+it. While the sidebar's filter hides some hosts, a move passes only the hosts you
+can see it pass, and the hidden ones keep their order among the rest. Other Rex
+Rune windows that are already open keep showing their own order until they restart,
+without undoing the saved one.
 
 **About** shows the app icon, version, installation method, build commit and date,
 and the selectable settings file path. For a connected host it also shows the
@@ -647,6 +659,13 @@ offers **List tabs by state**, **List tabs by session** and **Show activity in s
 so older clients show Sidebar. The second key is absent for Top and Sidebar.
 See [behavior and checks](parity-2026-11/terminals-by-state.md).
 
+**Wrap tab navigation** in Settings → Interface → Sidebar and tabs is off by
+default (`interface.wrap_tab_navigation`, omitted from `workspace.json` when off).
+When on, Next tab (`client.tab.next`) goes from the last tab to the first, and
+Previous tab (`client.tab.previous`) goes from the first tab to the last. Both
+stay within the current session and do nothing when it has fewer than two tabs.
+Next tab across sessions (`client.tab.next_global`) is unchanged.
+
 **Number tabs** in Interface → Sidebar and tabs is off by default
 (`interface.tab_numbers`; the key is written only while it is `true`). When on,
 each tab shows its position before its icons, in the toolbar and in sidebar tab
@@ -892,14 +911,36 @@ limits](parity-2026-11/M2.6.md) and [font weights and live font
 changes](parity-2026-11/font-weights.md).
 
 A host's default shell (empty means the server user's login shell) is used for
-every new session, tab and split this client creates on that host. New tabs and
-splits start in the source pane's shell directory on that server: a new tab or
-split uses the focused pane; a pane-menu split uses the pane it names. The client
-asks the server for the shell's process directory, so no OSC 7 or local path
-lookup is needed; a foreground editor's directory is not used. If the read is
-unavailable or takes over one second, creation uses the server's default
-directory. Rex falls back to its home directory if the inherited directory no
-longer exists. New sessions keep their existing default.
+every new session, tab and split this client creates on that host. Pane splits
+always start in the source pane's shell directory on that server: a split uses
+the focused pane, or the pane named by its menu. The client asks the server for
+the shell's process directory, so no OSC 7 or local path lookup is needed; a
+foreground editor's directory is not used. If the read is unavailable or takes
+over one second, creation uses the server's default directory. Rex falls back to
+its home directory if the inherited directory no longer exists. New sessions keep
+their existing default.
+
+**New tab working directory** (Settings → Terminal → Tabs,
+`terminal.new_tab_cwd`) chooses where new tabs created from `client.tab.new`,
+Commands, the toolbar `+` button, slot menus and tab menus start:
+
+- **Inherit focused pane** (`"inherit"`, the default and omitted from
+  `workspace.json`): inherits the source pane's shell directory on the server, as
+  pane splits do.
+- **Home directory (~)** (`"home"`): omits `cwd` from `session.new_window` so the
+  server starts the new tab in the server user's home directory on both local
+  and remote hosts.
+- **Custom directory** (`"custom"`): starts in the absolute path saved under
+  `terminal.new_tab_cwd_path` on the tab's host (edited in the **Custom
+  directory** field). Rex Server does not expand `~/…` in `options.cwd`, and
+  Rex Rune never expands `~` against the local `$HOME` (choose **Home directory
+  (~)** for the server user's home directory). A blank or whitespace-only path
+  omits `cwd` so the server starts in its home directory, and Rex falls back to
+  its home directory if the path does not exist on that host.
+
+A `client.tab.new` keybinding can also pass `{"cwd": "/path/on/host"}` in
+`shortcuts.json` to override the setting for that shortcut (using an absolute
+path on that host, since Rex Server does not expand `~/…` there).
 
 ## Integrations, notifications and sounds
 

@@ -84,7 +84,7 @@ fn keywords(page: Page) -> &'static str {
                 "active host connection version build process listeners tailscale tailnet sign in sign out members login pair pairing device qr"
             }
             SettingsSection::Terminal => {
-                "font shell text padding scroll speed wheel touchpad multiplier scrolling"
+                "font shell text padding scroll speed wheel touchpad multiplier scrolling new tab working directory cwd home"
             }
             SettingsSection::Shortcuts => "keys keyboard bindings keymap hotkeys",
             SettingsSection::Integrations => {
@@ -525,10 +525,14 @@ fn search(index: &[Indexed], query: &str) -> Vec<Hit> {
         }
         let aliases = if found.page == SettingsSection::Interface && found.heading == "Notices" {
             "notifications toast notice position"
+        } else if found.page == SettingsSection::Interface && found.label == "Wrap tab navigation" {
+            "cycle loop wraparound"
         } else if found.page == Page::Sub(SubPage::AdvancedFont)
             && found.label == "Character spacing"
         {
             "spacing unit points percent"
+        } else if found.page == SettingsSection::Terminal && found.heading == "Tabs" {
+            "cwd working directory folder path home custom inherit"
         } else {
             ""
         };
@@ -672,6 +676,11 @@ impl Workspace {
             && match_system_control(&hit.label, self.settings.match_system_appearance)
         {
             "Match system appearance".to_owned()
+        } else if hit.page == Page::Section(SettingsSection::Terminal)
+            && hit.label == "Custom directory"
+            && self.settings.terminal.new_tab_cwd != rex_rune::settings::terminal::NewTabCwd::Custom
+        {
+            "New tab working directory".to_owned()
         } else {
             hit.label
         };

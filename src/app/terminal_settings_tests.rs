@@ -146,6 +146,7 @@ fn the_page_is_headed_cards_in_order_with_a_preview_in_three_of_them() {
         "Scrolling",
         "Selection",
         "Default shell",
+        "Tabs",
         "Titles",
     ];
     if PORTAL_SUPPORTED {
@@ -381,6 +382,58 @@ fn blink_speed_is_chosen_saved_and_shown_in_the_preview_with_a_custom_cycle() {
     assert!(disk(&rt)["terminal"].get("cursor_blink").is_none());
     assert!(!has(&rt, "cursor-blink-cycle"));
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn new_tab_cwd_settings_choose_edit_save_and_omit_defaults() {
+    use rex_rune::settings::terminal::NewTabCwd;
+    let mut rt = terminal_settings(|_| {});
+    let disk = |rt: &Runtime<Workspace>| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap()
+    };
+    assert_eq!(rt.state.settings.terminal.new_tab_cwd, NewTabCwd::Inherit);
+    assert!(
+        !has(&rt, "new-tab-cwd-path"),
+        "custom path input is hidden unless Custom directory is chosen"
+    );
+
+    choose(&mut rt, "new-tab-cwd", "Home directory (~)");
+    assert_eq!(rt.state.settings.terminal.new_tab_cwd, NewTabCwd::Home);
+    assert_eq!(disk(&rt)["terminal"]["new_tab_cwd"], "home");
+    assert!(!has(&rt, "new-tab-cwd-path"));
+
+    choose(&mut rt, "new-tab-cwd", "Custom directory");
+    assert_eq!(rt.state.settings.terminal.new_tab_cwd, NewTabCwd::Custom);
+    assert_eq!(disk(&rt)["terminal"]["new_tab_cwd"], "custom");
+    reveal(&mut rt, "new-tab-cwd-path");
+    click(&mut rt, "new-tab-cwd-path");
+    settle(&mut rt);
+    assert!(rt.state.new_tab_cwd_input.focused);
+    for ch in "  /srv/work  ".chars() {
+        press(&mut rt, Key::Text(ch.to_string()));
+    }
+    assert_eq!(rt.state.settings.terminal.new_tab_cwd_path, "/srv/work");
+    assert_eq!(disk(&rt)["terminal"]["new_tab_cwd_path"], "/srv/work");
+    press(&mut rt, Key::Enter);
+    settle(&mut rt);
+    assert_eq!(rt.state.new_tab_cwd_input.text, "/srv/work");
+
+    // Whitespace-only input omits the path cleanly.
+    click(&mut rt, "new-tab-cwd-path");
+    press(&mut rt, Key::End);
+    for _ in 0..rt.state.new_tab_cwd_input.text.len() {
+        press(&mut rt, Key::Backspace);
+    }
+    for _ in 0..3 {
+        press(&mut rt, Key::Text(" ".into()));
+    }
+    assert!(rt.state.settings.terminal.new_tab_cwd_path.is_empty());
+    assert!(disk(&rt)["terminal"].get("new_tab_cwd_path").is_none());
+
+    choose(&mut rt, "new-tab-cwd", "Inherit focused pane");
+    assert_eq!(rt.state.settings.terminal.new_tab_cwd, NewTabCwd::Inherit);
+    assert!(disk(&rt)["terminal"].get("new_tab_cwd").is_none());
+    assert!(!has(&rt, "new-tab-cwd-path"));
 }
 
 /// What a pane's worker was sent, besides selection events.
@@ -1542,6 +1595,14 @@ fn terminal_controls_are_indexed_and_reachable_at_minimum_size() {
                 "Prefer generated titles",
                 "generated-titles",
             ),
+            ("new tab", "New tab working directory", "new-tab-cwd"),
+            (
+                "working directory",
+                "New tab working directory",
+                "new-tab-cwd",
+            ),
+            ("cwd", "New tab working directory", "new-tab-cwd"),
+            ("custom directory", "Custom directory", "new-tab-cwd"),
         ]
         .into_iter()
         .chain(PORTAL_SUPPORTED.then_some((
@@ -1571,6 +1632,32 @@ fn terminal_controls_are_indexed_and_reachable_at_minimum_size() {
                 "{size:?} {key} vertical: {control:?} in {scroll:?}"
             );
         }
+        // When Custom directory is active, searching "custom directory" reveals the path field.
+        rt.update(|s, tx| {
+            s.set_new_tab_cwd(rex_rune::settings::terminal::NewTabCwd::Custom);
+            s.settings_nav.search.text = "custom directory".into();
+            s.settings_search_changed();
+            let index = s
+                .settings_nav
+                .hits()
+                .iter()
+                .position(|h| h.label == "Custom directory" && h.place == "Terminal")
+                .expect("custom directory hit");
+            s.open_settings_hit(index, tx);
+        });
+        settle(&mut rt);
+        let (control, scroll) = (
+            rect(&rt, "new-tab-cwd-path"),
+            rect(&rt, "settings-scroll:terminal"),
+        );
+        assert!(
+            control[0] >= scroll[0] && control[0] + control[2] <= scroll[0] + scroll[2] + 0.5,
+            "{size:?} new-tab-cwd-path horizontal: {control:?} in {scroll:?}"
+        );
+        assert!(
+            control[1] >= scroll[1] && control[1] + control[3] <= scroll[1] + scroll[3] + 0.5,
+            "{size:?} new-tab-cwd-path vertical: {control:?} in {scroll:?}"
+        );
         std::fs::remove_file(&rt.state.settings_path).ok();
     }
 }

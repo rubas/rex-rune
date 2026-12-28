@@ -1400,3 +1400,183 @@ fn muted_background_tab_survives_sync_and_relaunch_and_prunes_when_closed_or_end
             .is_empty()
     );
 }
+
+#[test]
+fn new_tab_cwd_setting_controls_tabs_while_splits_keep_inheriting() {
+    use rex_rune::settings::terminal::NewTabCwd;
+
+    let raw_requests = |rx: &flume::Receiver<HostCommand>| -> Vec<(String, String, Option<String>, serde_json::Value)> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                HostCommand::Request { method, payload } => Some((
+                    method,
+                    payload["session_id"].as_str()?.to_owned(),
+                    None,
+                    payload,
+                )),
+                HostCommand::NewTerminal {
+                    method,
+                    payload,
+                    cwd_from,
+                } => Some((
+                    method,
+                    payload["session_id"].as_str()?.to_owned(),
+                    Some(cwd_from),
+                    payload,
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // 1. Default Inherit mode preserves focused-pane cwd_from across all entry points.
+    let (ws, rx) = three_tabs("b");
+    let mut rt = runtime(ws);
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+
+    rt.update(|s, tx| {
+        assert!(crate::app::actions::run(
+            s,
+            "client.tab.new",
+            &Value::Null,
+            tx
+        ));
+    });
+    let sent = raw_requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "session.new_window");
+    assert_eq!(sent[0].2.as_deref(), Some("block:b"));
+    assert!(sent[0].3["layout"]["block"]["options"].get("cwd").is_none());
+
+    click(&mut rt, "new-tab");
+    let sent = raw_requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "session.new_window");
+    assert_eq!(sent[0].2.as_deref(), Some("block:b"));
+
+    // 2. Home mode omits cwd and cwd_from for client.tab.new and toolbar +,
+    //    while pane splits still inherit cwd_from.
+    rt.update(|s, tx| {
+        s.settings.terminal.new_tab_cwd = NewTabCwd::Home;
+        assert!(crate::app::actions::run(
+            s,
+            "client.tab.new",
+            &Value::Null,
+            tx
+        ));
+    });
+    let sent = raw_requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "session.new_window");
+    assert_eq!(sent[0].2, None, "Home mode does not query source block");
+    assert!(
+        sent[0].3["layout"]["block"].get("options").is_none()
+            || sent[0].3["layout"]["block"]["options"].get("cwd").is_none()
+    );
+
+    click(&mut rt, "new-tab");
+    let sent = raw_requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "session.new_window");
+    assert_eq!(sent[0].2, None, "toolbar + follows Home mode");
+    assert!(
+        sent[0].3["layout"]["block"].get("options").is_none()
+            || sent[0].3["layout"]["block"]["options"].get("cwd").is_none()
+    );
+
+    rt.update(|s, tx| {
+        s.perform(Intent::Split(crate::app::splits::SplitWay::Right), tx);
+    });
+    let sent = raw_requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "session.new_split");
+    assert_eq!(
+        sent[0].2.as_deref(),
+        Some("block:b"),
+        "splits keep inheriting cwd"
+    );
+
+    // 3. Custom mode sets layout.block.options.cwd for new tabs, handles blank/whitespace safely,
+    //    and leaves splits inheriting.
+    rt.update(|s, tx| {
+        s.settings.terminal.new_tab_cwd = NewTabCwd::Custom;
+        s.settings.terminal.new_tab_cwd_path = "  /srv/project  ".into();
+        assert!(crate::app::actions::run(
+            s,
+            "client.tab.new",
+            &Value::Null,
+            tx
+        ));
+    });
+    let sent = raw_requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "session.new_window");
+    assert_eq!(sent[0].2, None);
+    assert_eq!(
+        sent[0].3["layout"]["block"]["options"]["cwd"],
+        "/srv/project"
+    );
+
+    click(&mut rt, "new-tab");
+    let sent = raw_requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].3["layout"]["block"]["options"]["cwd"],
+        "/srv/project"
+    );
+
+    // Empty / whitespace custom path omits cwd cleanly (no broken payload).
+    rt.update(|s, tx| {
+        s.settings.terminal.new_tab_cwd_path = "   ".into();
+        assert!(crate::app::actions::run(
+            s,
+            "client.tab.new",
+            &Value::Null,
+            tx
+        ));
+    });
+    let sent = raw_requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "session.new_window");
+    assert_eq!(sent[0].2, None);
+    assert!(
+        sent[0].3["layout"]["block"].get("options").is_none()
+            || sent[0].3["layout"]["block"]["options"].get("cwd").is_none()
+    );
+
+    rt.update(|s, tx| {
+        s.perform(Intent::Split(crate::app::splits::SplitWay::Down), tx);
+    });
+    let sent = raw_requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "session.new_split");
+    assert_eq!(
+        sent[0].2.as_deref(),
+        Some("block:b"),
+        "splits ignore Custom tab cwd"
+    );
+
+    // 4. Optional cwd arg on client.tab.new overrides every setting mode.
+    for mode in [NewTabCwd::Inherit, NewTabCwd::Home, NewTabCwd::Custom] {
+        rt.update(|s, tx| {
+            s.settings.terminal.new_tab_cwd = mode;
+            s.settings.terminal.new_tab_cwd_path = "/srv/configured".into();
+            assert!(crate::app::actions::run(
+                s,
+                "client.tab.new",
+                &json!({"cwd": "/opt/override"}),
+                tx
+            ));
+        });
+        let sent = raw_requests(&rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "session.new_window");
+        assert_eq!(sent[0].2, None);
+        assert_eq!(
+            sent[0].3["layout"]["block"]["options"]["cwd"],
+            "/opt/override"
+        );
+    }
+}

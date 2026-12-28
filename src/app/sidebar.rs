@@ -6,6 +6,7 @@ use super::{
     activity::{
         progress_bar, tab_activity, tab_name, tab_programs, tab_progress, tab_word_with_working,
     },
+    drag::{self, Item},
     keycaps,
     panel::Intent,
     panes::divider_handle,
@@ -27,7 +28,7 @@ pub(super) use by_state::Ends;
 const HOST_ROW: f32 = 28.;
 const SESSION_ROW: f32 = 32.;
 const NOTE_ROW: f32 = 28.;
-const GROUP_GAP: f32 = 12.;
+pub(super) const GROUP_GAP: f32 = 12.;
 const TAB_INDENT: f32 = 14.;
 
 /// Keep the rail docked even at 640 pt, leaving 440 pt for the canvas.
@@ -56,7 +57,8 @@ impl Workspace {
     }
 }
 
-/// A host heads its sessions, or has a terminal count in Machines.
+/// A host heads its sessions, or has a terminal count in Machines. While the sidebar lists
+/// more than one, it is also the handle that carries the host among the others.
 pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>) -> El {
     let config = &s.settings.hosts[index];
     let model = &s.hosts[index].model;
@@ -132,7 +134,14 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
         None
     };
     let count_margin = if summary.is_some() { 2. } else { 0. };
-    row()
+    // The name is a button of its own, so it is a handle as well as the row around it. The
+    // buttons beside it are not.
+    let handle = (s.sidebar_hosts().len() > 1).then(|| Item::Host(s.hosts[index].id));
+    let handle = move |e: El| match &handle {
+        Some(item) => drag::attach(e, item.clone()),
+        None => e,
+    };
+    let header = row()
         .key(format!("host:{index}"))
         .h(HOST_ROW)
         .pl(if terminals.is_some() { 10. } else { 0. })
@@ -171,7 +180,7 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
                     rgb(muted_on_rail()),
                 ))
         }))
-        .child(
+        .child(handle(
             row()
                 .key(format!("host-label:{index}"))
                 .role("button")
@@ -189,6 +198,8 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
                     s.activate_host(index, tx);
                     tx.blur();
                 })
+                // A handle passes no long press on to the row around it.
+                .on_secondary_press(move |s: &mut Workspace, p, _| s.host_menu(index, (p.x, p.y)))
                 .child(host_glyph(
                     s,
                     format!("sidebar-host-icon:{index}"),
@@ -210,7 +221,7 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
                     .min_w(0.)
                     .shrink(),
                 ),
-        )
+        ))
         .children(summary)
         .children((connected && collapsed).then(|| {
             text(model.sessions.len().to_string())
@@ -231,7 +242,8 @@ pub(super) fn host_header(s: &Workspace, index: usize, terminals: Option<usize>)
                         .color(rgb(muted_on_rail()))
                 }),
         )
-        .children(action)
+        .children(action);
+    handle(header)
 }
 
 /// The sidebar's Workspaces header: its glyph and caps, and New workspace.
@@ -427,7 +439,7 @@ fn workspaces_group(s: &Workspace) -> El {
 }
 
 fn session_row(s: &Workspace, index: usize, id: &str, label: &str) -> El {
-    use super::drag::{self, Cue, Item};
+    use super::drag::Cue;
     let host = &s.hosts[index];
     // In a workspace, the workspace is what is on screen; a session one of its slots shows
     // is named in ink.
@@ -594,7 +606,7 @@ fn window_row(
     tab: &rexrs::api::session::Window,
     number: Option<(usize, usize)>,
 ) -> El {
-    use super::drag::{self, Item, Rail};
+    use super::drag::Rail;
     let Some(id) = tab.window_id.as_deref() else {
         return el();
     };
@@ -999,7 +1011,8 @@ fn sessions(s: &Workspace, mut list: El) -> (El, usize) {
                 }
             }
         }
-        list = list.child(group.pb(GROUP_GAP));
+        // A margin, so what is measured for a drag ends at the group's last row.
+        list = list.child(drag::host(s, index, group).mb(GROUP_GAP));
     }
     (list, hidden)
 }

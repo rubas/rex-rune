@@ -246,6 +246,42 @@ impl AppLinks {
     }
 }
 
+/// Where a new tab's terminal starts when opened without an explicit `cwd` argument. A
+/// value this version doesn't know reads as Inherit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewTabCwd {
+    /// Start in the server user's home directory (`~`).
+    Home,
+    /// Start in [`TerminalConfig::new_tab_cwd_path`].
+    Custom,
+    /// Inherit the focused pane's shell directory on the server (default).
+    #[default]
+    #[serde(other)]
+    Inherit,
+}
+impl NewTabCwd {
+    /// In the order the control lists them.
+    pub const ALL: [NewTabCwd; 3] = [NewTabCwd::Inherit, NewTabCwd::Home, NewTabCwd::Custom];
+    pub fn name(self) -> &'static str {
+        match self {
+            NewTabCwd::Inherit => "Inherit focused pane",
+            NewTabCwd::Home => "Home directory (~)",
+            NewTabCwd::Custom => "Custom directory",
+        }
+    }
+}
+
+/// Sanitize a custom new-tab directory path: reject control characters anywhere in the raw
+/// input before trimming outer spaces, and require a non-empty path.
+pub fn sanitize_new_tab_cwd(path: &str) -> Option<&str> {
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = path.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 /// Default terminal scroll speed multiplier.
 pub const DEFAULT_SCROLL_MULTIPLIER: f32 = 1.0;
 /// The slowest and fastest terminal scroll speed multipliers accepted from a file or the UI.
@@ -310,6 +346,16 @@ pub struct TerminalConfig {
         deserialize_with = "deserialize_scroll_multiplier"
     )]
     pub scroll_multiplier: f32,
+    /// Where new tabs start when opened without an explicit `cwd` argument.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub new_tab_cwd: NewTabCwd,
+    /// Custom directory path used when [`Self::new_tab_cwd`] is [`NewTabCwd::Custom`].
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "deserialize_optional_string"
+    )]
+    pub new_tab_cwd_path: String,
 }
 fn is_true(value: &bool) -> bool {
     *value
@@ -325,6 +371,9 @@ fn default_scroll_multiplier() -> f32 {
 }
 fn is_default_scroll_multiplier(value: &f32) -> bool {
     *value == DEFAULT_SCROLL_MULTIPLIER
+}
+fn deserialize_optional_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 fn deserialize_scroll_multiplier<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
@@ -358,8 +407,16 @@ impl TerminalConfig {
         normalize_scroll_multiplier(self.scroll_multiplier)
     }
 
+    /// The custom starting directory for new tabs when valid and non-empty.
+    pub fn custom_new_tab_cwd(&self) -> Option<&str> {
+        sanitize_new_tab_cwd(&self.new_tab_cwd_path)
+    }
+
     pub(super) fn normalize(&mut self) {
         self.scroll_multiplier = self.scroll_multiplier();
+        self.new_tab_cwd_path = sanitize_new_tab_cwd(&self.new_tab_cwd_path)
+            .unwrap_or_default()
+            .to_owned();
     }
 }
 
@@ -384,6 +441,8 @@ impl Default for TerminalConfig {
             keep_program_background: false,
             max_columns: None,
             scroll_multiplier: DEFAULT_SCROLL_MULTIPLIER,
+            new_tab_cwd: NewTabCwd::default(),
+            new_tab_cwd_path: String::new(),
         }
     }
 }
@@ -487,6 +546,8 @@ mod tests {
                     keep_program_background: true,
                     max_columns: Some(84),
                     scroll_multiplier: 1.75,
+                    new_tab_cwd: NewTabCwd::Custom,
+                    new_tab_cwd_path: "/srv/app".into(),
                     font: Default::default(),
                 };
                 Settings {
@@ -767,5 +828,100 @@ mod tests {
         };
         clamped.normalize();
         assert_eq!(clamped.scroll_multiplier, SCROLL_MULTIPLIER_RANGE.0);
+    }
+
+    #[test]
+    fn new_tab_cwd_defaults_to_inherit_omits_defaults_and_sanitizes_custom_paths() {
+        let old: Settings = serde_json::from_str(r#"{"terminal": {}}"#).unwrap();
+        assert_eq!(old.terminal.new_tab_cwd, NewTabCwd::Inherit);
+        assert!(old.terminal.new_tab_cwd_path.is_empty());
+        assert_eq!(old.terminal.custom_new_tab_cwd(), None);
+        let saved = serde_json::to_value(&old).unwrap();
+        assert!(saved["terminal"].get("new_tab_cwd").is_none());
+        assert!(saved["terminal"].get("new_tab_cwd_path").is_none());
+
+        let unknown: Settings = serde_json::from_str(
+            r#"{"terminal": {"new_tab_cwd": "future_mode", "new_tab_cwd_path": null}}"#,
+        )
+        .unwrap();
+        assert_eq!(unknown.terminal.new_tab_cwd, NewTabCwd::Inherit);
+        assert!(unknown.terminal.new_tab_cwd_path.is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for (mode, wire) in [(NewTabCwd::Home, "home"), (NewTabCwd::Custom, "custom")] {
+            let mut settings = Settings::default();
+            settings.terminal.new_tab_cwd = mode;
+            let saved = serde_json::to_value(&settings).unwrap();
+            assert_eq!(saved["terminal"]["new_tab_cwd"], wire);
+            assert!(saved["terminal"].get("new_tab_cwd_path").is_none());
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().terminal.new_tab_cwd, mode);
+        }
+
+        let mut custom = Settings::default();
+        custom.terminal.new_tab_cwd = NewTabCwd::Custom;
+        custom.terminal.new_tab_cwd_path = "/srv/work".into();
+        custom.save(&path).unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.terminal.new_tab_cwd, NewTabCwd::Custom);
+        assert_eq!(loaded.terminal.new_tab_cwd_path, "/srv/work");
+        assert_eq!(loaded.terminal.custom_new_tab_cwd(), Some("/srv/work"));
+
+        // Switching back to Inherit omits new_tab_cwd while retaining the remembered path.
+        let mut back = loaded;
+        back.terminal.new_tab_cwd = NewTabCwd::Inherit;
+        let saved = serde_json::to_value(&back).unwrap();
+        assert!(saved["terminal"].get("new_tab_cwd").is_none());
+        assert_eq!(saved["terminal"]["new_tab_cwd_path"], "/srv/work");
+
+        // Whitespace and control characters are sanitized on load and lookup; control chars
+        // anywhere (leading, trailing, or internal) are rejected before trimming.
+        for (raw, expected) in [
+            ("", None),
+            ("     ", None),
+            ("  /srv/app  ", Some("/srv/app")),
+            ("\t/srv/app", None),
+            ("/srv/app\n", None),
+            ("/srv/app\r", None),
+            ("/srv/bad\npath", None),
+            ("/srv/bad\tpath", None),
+            ("/srv/bad\0path", None),
+        ] {
+            assert_eq!(sanitize_new_tab_cwd(raw), expected, "{raw:?}");
+        }
+        std::fs::write(
+            &path,
+            r#"{"terminal": {"new_tab_cwd": "custom", "new_tab_cwd_path": "  /srv/trimmed  "}}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.terminal.new_tab_cwd_path, "/srv/trimmed");
+
+        for control in ["\t/srv/app", "/srv/app\n", "/srv/app\r", "/srv/\0app"] {
+            std::fs::write(
+                &path,
+                serde_json::to_vec(&serde_json::json!({
+                    "terminal": { "new_tab_cwd": "custom", "new_tab_cwd_path": control }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let rejected = Settings::load(&path).unwrap();
+            assert!(
+                rejected.terminal.new_tab_cwd_path.is_empty(),
+                "expected control-char path {control:?} to be cleared"
+            );
+        }
+
+        std::fs::write(
+            &path,
+            r#"{"terminal": {"new_tab_cwd": "custom", "new_tab_cwd_path": "   "}}"#,
+        )
+        .unwrap();
+        let blank = Settings::load(&path).unwrap();
+        assert_eq!(blank.terminal.new_tab_cwd, NewTabCwd::Custom);
+        assert!(blank.terminal.new_tab_cwd_path.is_empty());
+        assert_eq!(blank.terminal.custom_new_tab_cwd(), None);
     }
 }

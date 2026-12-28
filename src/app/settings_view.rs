@@ -515,6 +515,16 @@ fn interface(s: &Workspace) -> El {
                         .key("keep-tabs-in-toolbar"),
                 ),
                 setting(
+                    "Wrap tab navigation",
+                    "Next tab and Previous tab wrap at the ends of the current session.",
+                    pane_switch(
+                        "wrap-tab-navigation",
+                        "Wrap tab navigation",
+                        s.settings.interface.wrap_tab_navigation,
+                        |interface| &mut interface.wrap_tab_navigation,
+                    ),
+                ),
+                setting(
                     "Show tab icons",
                     "0–5 distinct programs; focused pane first.",
                     stepper(
