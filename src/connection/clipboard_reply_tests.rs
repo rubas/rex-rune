@@ -447,19 +447,17 @@ async fn clipboard_reply_refuses_tiny_message_limit_and_excessive_chunk_count() 
 
     let auth = make_pane_live_owned(&host, "block:a", true);
     send_reply(&host, "block:a", auth, "\x1b]52;c;YQ==\x07");
+    // Before the sentinel, whose success clears the notice.
+    until(&host, |m| {
+        m.notice
+            .as_deref()
+            .is_some_and(|n| n.contains("message limit is too small"))
+    })
+    .await;
     let seen = small_server.until_sentinel(&host).await;
     assert!(
         seen.is_empty(),
         "tiny max_message_bytes must send zero writes: {seen:?}"
-    );
-    assert!(
-        host.model
-            .lock()
-            .unwrap()
-            .notice
-            .as_deref()
-            .is_some_and(|n| n.contains("message limit is too small")),
-        "expected notice for too-small message limit"
     );
     drop(host);
 
@@ -478,19 +476,16 @@ async fn clipboard_reply_refuses_tiny_message_limit_and_excessive_chunk_count() 
     );
     assert!(oversized_for_small_limit.len() > 256 * 1024);
     send_reply(&host, "block:a", auth, &oversized_for_small_limit);
+    until(&host, |m| {
+        m.notice
+            .as_deref()
+            .is_some_and(|n| n.contains("chunk limit"))
+    })
+    .await;
     let seen = cap_server.until_sentinel(&host).await;
     assert!(
         seen.is_empty(),
         "reply exceeding MAX_CLIPBOARD_REPLY_CHUNKS must send zero writes: {seen:?}"
-    );
-    assert!(
-        host.model
-            .lock()
-            .unwrap()
-            .notice
-            .as_deref()
-            .is_some_and(|n| n.contains("chunk limit")),
-        "expected notice for exceeded chunk cap"
     );
     drop(host);
 }
