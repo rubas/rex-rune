@@ -25,6 +25,8 @@ pub const INCOMPLETE: &str = "Some activity could not be read.";
 pub struct Presentation {
     pub icon: &'static ProgramIcon,
     pub place: String,
+    /// The bytes of `place` that a search is about.
+    pub marks: Vec<std::ops::Range<usize>>,
     pub tone: u32,
     pub elapsed: Option<Elapsed>,
 }
@@ -399,6 +401,7 @@ impl Workspace {
                 icon: activity.icon(),
                 // The heading already supplies both parts; don't repeat them on every row.
                 place: if by_session { String::new() } else { place },
+                marks: Vec::new(),
                 tone,
                 elapsed: {
                     let state = if rank == 2 {

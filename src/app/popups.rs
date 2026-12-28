@@ -969,9 +969,9 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             PanelKind::Terminals if s.query().is_empty() => {
                 "No terminals on connected machines.".into()
             }
-            PanelKind::Terminals if s.text_reading() => super::terminal_search::READING.into(),
-            // Some terminals couldn't be read, so "none" isn't the whole answer.
-            PanelKind::Terminals => match s.text_coverage() {
+            // Something is still read, or couldn't be, so "none" isn't the whole answer.
+            PanelKind::Terminals => match s.search_coverage() {
+                Some(line) if s.still_searching() => line,
                 Some(failed) => format!("No matching terminals. {failed}"),
                 None => "No matching terminals.".into(),
             },
@@ -1018,7 +1018,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         };
         list = list.child(message.px(12.).h(52.));
         y += 52.;
-    } else if terminals && let Some(coverage) = s.text_coverage() {
+    } else if terminals && let Some(coverage) = s.search_coverage() {
         // Under the rows, where lines still to come will join them.
         list = list.child(
             row()

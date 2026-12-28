@@ -476,6 +476,13 @@ pub fn list_row(
                     text(activity.place.clone())
                         .font(ui(11.))
                         .color(rgb(secondary))
+                        .spans(match_spans(
+                            &activity.place,
+                            &activity.marks,
+                            r.enabled,
+                            r.danger,
+                            r.selected,
+                        ))
                         .truncate()
                         .help_when_truncated(activity.place.clone())
                 }),
