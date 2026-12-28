@@ -105,7 +105,7 @@ struct TerminalView: View {
         .onChange(of: question) { paged = false }
         // Decided once for each question and size, or the lines would move while he scrolls.
         .task(id: Reading(asked: asked, grid: workspace.settled ? workspace.grid : nil)) {
-            guard let asked else { return }
+            guard let asked else { readable = nil; return }
             // The program may still draw the question, or its lines for the size of the phone.
             var shown = false
             for _ in 1...2 where !shown {
