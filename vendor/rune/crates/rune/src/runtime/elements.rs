@@ -736,6 +736,19 @@ impl RuntimeCore {
         let c = self.color(n.id, P_FILL, n.vis.fill);
         (c.a > 0.5).then_some(c.luminance() < 0.25)
     }
+
+    /// Whether the window's ground is dark, for the rim of its client-side shadow: the root's
+    /// fill however translucent it is (`backdrop_dark` answers for opaque ones only), and the
+    /// system's appearance where the root has none.
+    #[cfg_attr(not(all(feature = "cpu-boot", unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))), allow(dead_code))]
+    pub(crate) fn window_ground_dark(&self) -> bool {
+        self.tree
+            .nodes
+            .get(self.tree.app_root())
+            .map(|n| self.color(n.id, P_FILL, n.vis.fill))
+            .filter(|c| c.a > 0.0)
+            .map_or(self.env.system_dark, |c| c.luminance() < 0.25)
+    }
 }
 
 #[cfg(test)]

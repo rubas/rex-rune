@@ -69,6 +69,13 @@ try:
         {"label": "Elphael-private", "endpoint": "unix://" + str(work / "rex-0.sock")},
         {"label": "Erdtree-private", "endpoint": "unix://" + str(work / "rex-1.sock")}],
         "sidebar_open": True, "vertical_tabs": True, "sidebar_width": 280}))
+    preferences = config.read_bytes()
+
+    def sidebar_open():
+        """What the window state beside the --config file says; None before its first save."""
+        state = config.with_name("state.json")
+        return json.loads(state.read_text())["sidebar_open"] if state.exists() else None
+
     desk = accept.Desktop()
     log = (work / "client.log").open("w")
     app, window = desk.launch(sid, config, log=log)
@@ -79,7 +86,7 @@ try:
     # The stable sidebar toggle is the first toolbar control.
     desk.x("mousemove", "--window", window, 24, 26)
     desk.x("click", 1)
-    wait(lambda: not json.loads(config.read_text())["sidebar_open"], "closing sidebar was not saved")
+    wait(lambda: sidebar_open() is False, "closing sidebar was not saved")
     wait(lambda: columns() > initial + 15, "closing sidebar did not expand the terminal")
     app.terminate(); app.wait(timeout=10)
     app, window = desk.launch(sid, config, log=log)
@@ -87,17 +94,18 @@ try:
     desk.capture(window, "reopened-closed")
     desk.x("mousemove", "--window", window, 24, 26)
     desk.x("click", 1)
-    wait(lambda: json.loads(config.read_text())["sidebar_open"], "opening sidebar was not saved")
+    wait(lambda: sidebar_open() is True, "opening sidebar was not saved")
     app.terminate(); app.wait(timeout=10)
     app, window = desk.launch(sid, config, log=log)
     wait(lambda: columns() <= initial + 1, "reopened client forgot the open sidebar")
     desk.capture(window, "reopened-open")
     app.terminate(); app.wait(timeout=10)
+    assert config.read_bytes() == preferences, "toggling the sidebar rewrote the preferences"
     saved = json.loads(config.read_text()); saved["vertical_tabs"] = False
     config.write_text(json.dumps(saved))
     app, window = desk.launch(sid, config, log=log)
     desk.capture(window, "top-tabs")
-    assert json.loads(config.read_text())["sidebar_open"]
+    assert sidebar_open() is True
     print("PASS native sidebar open/closed persistence and both tab layouts", flush=True)
 finally:
     if desk:

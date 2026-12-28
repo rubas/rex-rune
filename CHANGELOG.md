@@ -47,6 +47,8 @@
 - In By state, a tab with an agent keeps the agent's name, project and icon when you click into a shell or another pane beside it. With two agents in one tab, Answer Stack and the question card name the one that asks.
 - **This computer's Rex config stays on this computer unless you ask.** **Use this computer's Rex config in every session** in Settings → Shortcuts starts off, so a session on another host keeps that host's own keys and actions. Turn it on to use yours there too. An action of yours that reads every session (`session.attach_all`) can't run on another host.
 - **Faster tab switching and divider dragging.** If your computer has a separate graphics card, switching tabs and dragging a divider are now faster. Rex Rune draws the whole window there instead of first working out what changed. Nothing changes on integrated graphics.
+- **Window state in its own file.** The last host and session, folded hosts, the sidebar's width and whether it's open, the window size and the open multi-server workspace moved out of `workspace.json` into `state.json`. On Linux you'll find it in `$XDG_STATE_HOME/rex-rune`, which defaults to `~/.local/state/rex-rune`. On macOS it sits next to `workspace.json`. Now `workspace.json` updates only when you change a setting or a saved list, so you can keep it in a dotfiles repository. Your window state moves over on its own the next time a setting is saved. If you go back to an older version, it opens with default window state and keeps all your settings.
+- **Window shadow on GNOME with Wayland.** A floating window now has a drop shadow and a fine line around its edge, so it stands out from a background of the same colour. Neither shows while the window is maximized, full screen or tiled. There's no setting. Hyprland, KDE Plasma, Sway, X11 and macOS are unchanged.
 
 ### Fixed
 
@@ -57,6 +59,7 @@
 - **SSH port forwards.** When you choose Forward in Listening ports, the forward now shows as active only once its own SSH process listens on the local port. If another program on your computer took that port while SSH was still connecting, the forward used to show as active for a moment even though it wasn't yours. Checking whether it's ready also no longer opens an empty connection to the service on the other machine.
 - **New tabs and sessions.** Rex Rune no longer sends "Shell" to the server for each new tab, so other Rex clients show the folder or program instead of keeping "Shell" as a name you chose. In Rex Rune, an unnamed tab's rename field now starts empty while the tab still shows the program's title or "Shell" until there is one. Tabs made before the update keep the name "Shell" in other clients.
 - **Saved list order.** If your hosts, pinned tabs or workspaces get a new item and the list is reordered before settings are saved, the new item now stays where you put it. Before, it could land beside the wrong neighbour.
+- **App icon on KDE Plasma.** If you installed Rex Rune as a package and picked another icon in Settings → Interface → App icon, the Plasma panel kept showing the default icon. Now it shows your choice at once and keeps it after a package update. Switching back to the default Rex icon shows the package's own icon again.
 
 ## 0.23.1 - 2026-12-20
 

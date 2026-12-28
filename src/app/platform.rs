@@ -18,9 +18,13 @@ pub mod voice;
 #[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
-pub use launcher::update_launcher;
+pub use launcher::{sync_launcher, update_launcher};
 #[cfg(not(target_os = "linux"))]
 pub fn update_launcher(_: &super::workspace::Workspace) -> anyhow::Result<()> {
+    Ok(())
+}
+#[cfg(not(target_os = "linux"))]
+pub fn sync_launcher(_: &super::workspace::Workspace) -> anyhow::Result<()> {
     Ok(())
 }
 

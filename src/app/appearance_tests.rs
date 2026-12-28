@@ -211,7 +211,7 @@ fn a_window_that_fell_back_to_a_host_keeps_another_windows_choice() {
     let saved = Settings::load(&path).unwrap();
     assert_eq!(saved.last_host, Some(endpoint(1)));
     assert_eq!(saved.chrome_theme.id(), "s2-dark");
-    let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let raw: Value = serde_json::from_slice(&fs::read(&chooser.state_path).unwrap()).unwrap();
     assert_eq!(
         raw["sidebar_width"], 250.4,
         "the rounded width is not a change"

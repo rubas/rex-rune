@@ -165,6 +165,11 @@ impl<S: 'static> Runtime<S> {
         #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
         core_mut pub(crate) fn take_window_menu(&mut self) -> Option<WindowMenu>;
         core pub(crate) fn titlebar_set(&self) -> crate::titlebar::TitlebarSet;
+        /// The window's corner radius in window points and whether its corners are continuous,
+        /// as the last view set them with
+        /// [`Cx::set_window_corner_radius`](crate::Cx::set_window_corner_radius); `(0.0, false)`
+        /// when it set none.
+        core pub fn window_corner_radius(&self) -> (f32, bool);
         #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
         core_mut pub(crate) fn take_titlebar_changed(&mut self) -> bool;
         core pub fn popup_menu(&self) -> Option<&PopupMenu>;

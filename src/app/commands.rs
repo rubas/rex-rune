@@ -585,7 +585,7 @@ impl Workspace {
         for (index, host) in self.settings.hosts.iter_mut().enumerate() {
             host.collapsed |= index != active;
         }
-        self.save();
+        self.save_state();
     }
 
     fn session_commands(&self) -> Vec<Command> {

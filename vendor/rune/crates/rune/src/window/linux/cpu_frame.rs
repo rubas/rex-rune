@@ -369,9 +369,21 @@ impl CpuFrameBackend for LinuxCpuFrame {
         let owed = state.owed || (visible && cpu.frames.exposed(plan.is_empty()));
         let upload = plan.upload_plan(size, cpu.frames.stride());
         let put = Put::from_plan(upload, owed);
+        let presents = owed || !plan.is_empty();
+        #[cfg(feature = "cpu-boot")]
+        if host.wayland && host.options.has_wayland_csd_shadow() {
+            // A frame with nothing to send may still be the one a shadow waited for.
+            let sync = if presents {
+                crate::window::host::csd_shadow::sync_frame
+            } else {
+                crate::window::host::csd_shadow::sync_resting
+            };
+            sync(l, host.app.rt(), visible);
+        }
+        let Some(cpu) = l.native.mode.cpu() else { return false };
         let _present = crate::frame::stage::StageGuard::enter(crate::frame::stage::FrameStage::Present);
         // winit asks the compositor for the next frame's time with what is committed now.
-        if owed || !plan.is_empty() { l.window.pre_present_notify(); }
+        if presents { l.window.pre_present_notify(); }
         let sent = cpu.frames.present(put);
         state.presented = sent && visible;
         #[cfg(x11)]

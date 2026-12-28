@@ -93,7 +93,7 @@ try:
             desk.capture(window, "settings-native")
             desk.x("mousemove", "--window", window, 864, 398)
             desk.x("click", 1)
-            wait(lambda: not json.loads(config.read_text())["interface"]["fade_pane_headers_in_inactive_window"],
+            wait(lambda: json.loads(config.read_text()).get("interface", {}).get("fade_pane_headers_in_inactive_window") is False,
                  "Settings switch did not save")
             desk.key("Escape", "Escape")
             time.sleep(.5)

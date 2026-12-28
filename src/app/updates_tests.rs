@@ -662,7 +662,7 @@ fn restart_to_finish_saves_records_the_binary_and_closes_through_the_fast_exit()
         Some(std::path::Path::new("/usr/bin/rex-rune")),
         "the exit's last step finds the installed client"
     );
-    assert!(rt.state.settings_path.exists(), "the workspace was saved");
+    assert!(rt.state.state_path.exists(), "the window state was saved");
     // Closing the last window quits, and a quit takes Rune's fast exit (#256): nothing here
     // asks for an orderly one, whose Wayland teardown crashed before the restart.
     assert_eq!(rt.shell_request, Some(rune::Shell::Close));

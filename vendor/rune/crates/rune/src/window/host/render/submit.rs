@@ -216,6 +216,11 @@ pub(in crate::window::host) fn submit_and_present_window(
             false,
         );
     }
+    #[cfg(all(feature = "cpu-boot", unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    if host.wayland && host.options.has_wayland_csd_shadow() {
+        let visible = host.life.shown() && !l.minimized();
+        crate::window::host::csd_shadow::sync_frame(l, host.app.rt(), visible);
+    }
     #[cfg(all(
         unix,
         not(target_os = "macos"),

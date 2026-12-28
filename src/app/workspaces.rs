@@ -9,9 +9,10 @@
 //! | Workspace W | Leave, delete W, preview off | Server (W stored, or removed) |
 //! | Workspace W | split, close slot, choose, drop, swap, equalize, resize | Workspace W (stored) |
 //!
-//! Durable intent (the list in `settings.workspaces`, `last_workspace`) changes only at the
-//! end of one of these person gestures, never on a host wake; slot IDs, rectangles, focus and
-//! resolved windows are rebuilt from it each time a workspace opens.
+//! Durable intent (the list in `settings.workspaces`) and which workspace is open
+//! (`last_workspace`, window state) change only at the end of one of these person gestures,
+//! never on a host wake; slot IDs, rectangles, focus and resolved windows are rebuilt from
+//! them each time a workspace opens.
 use super::{
     super::{
         navigation::Visit,
@@ -127,7 +128,16 @@ impl Workspace {
     /// [`Self::store_canvas`], then saved.
     pub(in crate::app) fn commit_canvas(&mut self) {
         self.store_canvas();
-        self.save();
+        self.save_view();
+    }
+
+    /// After the view changed: the settings file is written only when a saved workspace did.
+    fn save_view(&mut self) {
+        if self.settings.workspaces_changed() {
+            self.save();
+        } else {
+            self.save_state();
+        }
     }
 
     /// Runtime slots for a saved layout, with fresh IDs. A slot whose host is offline keeps
@@ -208,19 +218,27 @@ impl Workspace {
     /// Opens workspace `id` from the sidebar, Commands, the toolbar's menu or a shortcut.
     pub fn enter_workspace(&mut self, id: &str, tx: &mut Tx) {
         if self.require_multi_server() {
-            self.enter_at(id, 0, true, tx);
+            self.enter_at(id, 0, tx);
         }
     }
 
     /// Opens workspace `id` with its `focus`th slot focused. From one server's view each
-    /// host's selection is kept for going back (unless `capture` is off, at launch); from
-    /// another workspace that one is stored first and the earlier selections stay.
-    fn enter_at(&mut self, id: &str, focus: usize, capture: bool, tx: &mut Tx) {
+    /// host's selection is kept for going back; from another workspace that one is stored first
+    /// and the earlier selections stay.
+    fn enter_at(&mut self, id: &str, focus: usize, tx: &mut Tx) {
+        if self.show_workspace(id, focus, true, tx) {
+            self.save_view();
+        }
+    }
+
+    /// [`Self::enter_at`] without the save, and without keeping the hosts' selections when
+    /// `capture` is off (at launch). Whether the view changed.
+    fn show_workspace(&mut self, id: &str, focus: usize, capture: bool, tx: &mut Tx) -> bool {
         let Some(ws) = self.workspace_named(id).cloned() else {
-            return;
+            return false;
         };
         match self.slots.view.clone() {
-            ViewMode::Workspace(open) if open == id => return,
+            ViewMode::Workspace(open) if open == id => return false,
             ViewMode::Workspace(_) => self.store_canvas(),
             ViewMode::Server => {
                 self.slots.pre_split = if capture {
@@ -248,7 +266,7 @@ impl Workspace {
         self.place_slots();
         self.focus_slot_impl(focused, true, tx);
         self.reveal_tab_again = true;
-        self.save();
+        true
     }
 
     /// Back to one server's view, the focused slot's host and session on screen, after
@@ -275,7 +293,7 @@ impl Workspace {
         }
         self.settle_server(tx);
         self.reveal_tab_again = true;
-        self.save();
+        self.save_view();
     }
 
     /// Before a sidebar host, session or tab (or a new session) goes to one server's view.
@@ -311,7 +329,7 @@ impl Workspace {
             name: name.clone(),
             layout,
         });
-        self.enter_at(&id, focus, true, tx);
+        self.enter_at(&id, focus, tx);
         Some(name)
     }
 
@@ -408,7 +426,7 @@ impl Workspace {
         {
             Some(ws) => {
                 let id = ws.id.clone();
-                self.enter_at(&id, 0, true, tx);
+                self.enter_at(&id, 0, tx);
             }
             None => self.inform(format!("There is no workspace {n}.")),
         }
@@ -419,7 +437,7 @@ impl Workspace {
             return;
         }
         match action {
-            WorkspaceAction::Open => self.enter_at(id, 0, true, tx),
+            WorkspaceAction::Open => self.enter_at(id, 0, tx),
             WorkspaceAction::Rename => self.rename_workspace_form(id),
             WorkspaceAction::MoveUp => self.move_workspace(id, -1),
             WorkspaceAction::MoveDown => self.move_workspace(id, 1),
@@ -568,7 +586,9 @@ impl Workspace {
         }
         if let Some(id) = self.settings.last_workspace.clone() {
             let title = self.title.clone();
-            self.enter_at(&id, 0, false, &mut Tx::default());
+            // Nothing changed that the files do not already say.
+            self.show_workspace(&id, 0, false, &mut Tx::default());
+            self.sync_prefetch();
             // The window has no title yet; the first wake sets it.
             self.title = title;
         }

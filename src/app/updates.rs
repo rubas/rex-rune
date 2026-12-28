@@ -660,7 +660,7 @@ impl Workspace {
             return;
         };
         let binary = binary.clone();
-        self.save();
+        self.save_state();
         *self.restart.lock().unwrap() = Some(binary);
         // Closing the last window quits through Rune's fast exit, whose last step (`exit`) ends
         // the hosts and starts this binary. Never an orderly exit: its teardown crashed in

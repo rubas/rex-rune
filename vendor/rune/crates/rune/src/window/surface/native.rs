@@ -134,6 +134,10 @@ pub(in crate::window) struct Native {
     pub(in crate::window) native_views: crate::native_view::linux::NativeViews,
     /// Per-surface Wayland behind-window blur controller, dropped strictly before `wl_surface`.
     pub(in crate::window) wayland_backdrop: Option<crate::platform::wayland::backdrop::SurfaceBlur>,
+    /// The window's client-side shadow (`WindowOptions::wayland_csd_shadow`), dropped strictly
+    /// before `wl_surface`.
+    #[cfg(feature = "cpu-boot")]
+    pub(in crate::window) wayland_shadow: Option<crate::platform::wayland::csd_shadow::SurfaceShadow>,
     /// Per-surface Wayland `wp_presentation` feedback handle, dropped strictly before `wl_surface`.
     pub(in crate::window) wayland_present: Option<crate::platform::wayland::presentation::SurfacePresentation>,
     pub(in crate::window) wayland_present_probed: bool,

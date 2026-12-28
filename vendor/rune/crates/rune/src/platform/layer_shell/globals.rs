@@ -40,6 +40,8 @@ use crate::platform::wayland::drop::watch::destroy_globals;
 mod protocols;
 mod state;
 
+#[cfg(feature = "cpu-boot")]
+pub(crate) use state::BufferHeld;
 pub(super) use state::{OutsidePixelSource, OutputGlobal, ReleasedOutputs};
 use state::{
     GlobalsInner, GlobalsState, destroy_shell, drain_queue, release_kde_appmenu_manager,

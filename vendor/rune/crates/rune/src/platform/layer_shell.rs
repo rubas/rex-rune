@@ -50,6 +50,8 @@ pub(crate) mod xkb;
 pub(crate) use activation::PendingActivationToken;
 pub(crate) use dead::classify_turn_error;
 pub(crate) use dead::display_error;
+#[cfg(feature = "cpu-boot")]
+pub(crate) use globals::BufferHeld;
 pub(crate) use globals::{SharedGlobals, SharedGlobalsHandle};
 #[cfg(test)]
 pub(crate) use surface::wayland_input_rect;

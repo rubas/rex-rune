@@ -147,6 +147,8 @@ pub struct Workspace {
     /// so the next plain launch, and other windows, do not reopen that launch's session.
     launch_endpoint: Option<String>,
     pub settings_path: PathBuf,
+    /// Where the window state goes (`Settings::state_path_for`), apart from the preferences.
+    pub state_path: PathBuf,
     /// Tests: the private folder this window's settings file lives in, removed with the
     /// window. A relaunch on the same path borrows the first window's folder and owns none.
     #[cfg(test)]
@@ -520,7 +522,11 @@ impl Workspace {
         }
         // Nothing named at launch and nothing chosen yet: the setup view may show.
         let first_run = super::first_run::FirstRun::new(
-            (settings.fresh_install || settings.only_builtin_local_host())
+            // An earlier launch may have saved window state and no settings file yet.
+            ((settings.fresh_install
+                && settings.sessions.is_empty()
+                && settings.workspaces.is_empty())
+                || settings.only_builtin_local_host())
                 && !explicit_launch
                 && env_endpoint.is_none()
                 && options.session_link.is_none(),
@@ -549,7 +555,7 @@ impl Workspace {
         settings.sidebar_width = sidebar.width();
         settings.sidebar_open = sidebar.is_open();
         settings
-            .rebase(&["last_host", "sidebar_width", "sidebar_open"])
+            .rebase_state(&["last_host", "sidebar_width", "sidebar_open"])
             .ok();
         // A theme that can't be read leaves the setting alone: it applies again once its
         // file is back.
@@ -586,6 +592,7 @@ impl Workspace {
             settings,
             force_close_confirmation: false,
             launch_endpoint: None,
+            state_path: Settings::state_path_for(&path),
             settings_path: path,
             #[cfg(test)]
             test_folder: None,
@@ -1560,7 +1567,7 @@ impl Workspace {
             self.layer_drag = None;
         }
         if changed_session && self.hosts[index].model.selected.is_some() {
-            self.save();
+            self.save_state();
         }
         self.sync_question(tx);
         self.sync_overlay(tx);
@@ -2415,11 +2422,29 @@ impl Workspace {
         }
         self.resized = None;
         self.settings.window_size = Some(self.viewport.map(f32::round));
-        self.save();
+        self.save_state();
         None
     }
 
+    /// Saves what the person chose, and any window state that changed with it. For a change
+    /// that is only window state, use [`Self::save_state`].
     pub fn save(&mut self) -> bool {
+        self.collect_state();
+        let result = self
+            .settings
+            .save_merged_with_state(&self.settings_path, &self.state_path);
+        self.saved(result)
+    }
+
+    /// Saves the window state alone: where the person is and how the window looks. It never
+    /// touches the settings file, which may be under version control (#491).
+    pub fn save_state(&mut self) -> bool {
+        self.collect_state();
+        let result = self.settings.save_state_merged(&self.state_path);
+        self.saved(result)
+    }
+
+    fn collect_state(&mut self) {
         self.settings.last_host = self
             .settings
             .hosts
@@ -2431,7 +2456,9 @@ impl Workspace {
             // A host was added, edited or removed, or something was chosen for it.
             self.end_first_run();
         }
-        let result = self.settings.save_merged(&self.settings_path);
+    }
+
+    fn saved(&mut self, result: anyhow::Result<()>) -> bool {
         self.sync_prefetch();
         if let Err(error) = result {
             self.notify(format!("Preferences not saved: {error:#}"));
@@ -2814,7 +2841,7 @@ impl Workspace {
         self.update_visibility();
         self.observe_navigation();
         self.aim_screen(self.row_on_screen());
-        self.save();
+        self.save_state();
         self.update_title(tx);
     }
 
@@ -2981,7 +3008,7 @@ impl Workspace {
         }
         self.sidebar.toggle();
         self.layout_sidebar();
-        self.save();
+        self.save_state();
     }
 
     pub fn toggle_sidebar_activity(&mut self, tx: &mut Tx) {
@@ -3488,7 +3515,7 @@ impl Workspace {
         self.layer_drag = None;
         self.update_visibility();
         self.aim_screen(self.row_on_screen());
-        self.save();
+        self.save_state();
         self.update_title(tx);
         let shell = self.settings.hosts[host].shell.clone();
         let cwd = self.settings.hosts[host].session_directory.clone();

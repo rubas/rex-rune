@@ -325,7 +325,9 @@ split actions. Closing a slot leaves its terminals running.
 
 Preferences live in `$XDG_CONFIG_HOME/rex-rune/workspace.json` (on macOS,
 `~/Library/Application Support/rex-rune/workspace.json`); shortcut overrides live
-in `shortcuts.json` beside it. Use `--config <path>` for a separate workspace.
+in `shortcuts.json` beside it. The last host and session, folded hosts, sidebar
+and window size are kept apart, in `$XDG_STATE_HOME/rex-rune/state.json`, so
+`workspace.json` can be versioned. Use `--config <path>` for a separate workspace.
 Put custom palettes in `themes/` beside the settings file, such as
 `~/.config/rex-rune/themes/` on Linux. The Chrome picker also finds installed
 Ghostty themes without copying them. See [theme formats and an example](docs/configuration.md#themes).

@@ -115,7 +115,7 @@ try:
     time.sleep(2.8)  # Let the search highlight expire, not an assertion retry.
     desk.capture(window, "settings-search")
     click(784, 405)
-    wait(lambda: json.loads(config.read_text())["interface"]["tab_icon_count"] == 0, "zero did not save")
+    wait(lambda: json.loads(config.read_text()).get("interface", {}).get("tab_icon_count") == 0, "zero did not save")
     desk.capture(window, "settings-zero")
     desk.key("Escape", "Escape")
     desk.capture(window, "tabs-zero")
@@ -128,7 +128,7 @@ try:
     time.sleep(2.8)
     for count in range(1, 6):
         click(876, 405)
-        wait(lambda: json.loads(config.read_text())["interface"]["tab_icon_count"] == count, f"count {count} did not save")
+        wait(lambda: json.loads(config.read_text()).get("interface", {}).get("tab_icon_count") == count, f"count {count} did not save")
         desk.capture(window, f"settings-{count}")
     desk.key("Escape", "Escape")
     desk.capture(window, "tabs-five")

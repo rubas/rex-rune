@@ -8,8 +8,8 @@
 //! | runtime | `$XDG_RUNTIME_DIR/rex-rune`, else `<tmp>/rex-rune-<uid>` | `<tmp>/rex-rune-<uid>` |
 //! | home | `$HOME` | `$HOME` |
 //!
-//! Settings are `workspace.json` and `shortcuts.json`; state is `update.json` and
-//! `downloads.json`; runtime holds notification coordination and SSH sockets. `<tmp>` on macOS is the
+//! Settings are `workspace.json` and `shortcuts.json`; state is `state.json` (the window
+//! state, see `settings::state`), `update.json` and `downloads.json`; runtime holds notification coordination and SSH sockets. `<tmp>` on macOS is the
 //! user's own temporary folder, whatever `TMPDIR` says. A relative `XDG_CONFIG_HOME` is
 //! used as it is given and a relative `XDG_STATE_HOME` is ignored, as before these moved
 //! here.
@@ -49,7 +49,7 @@ pub fn xdg_data_dir() -> PathBuf {
         .unwrap_or_else(|| home().join(".local/share"))
 }
 
-/// Where update and download records live.
+/// Where the window state and the update and download records live.
 pub fn state() -> PathBuf {
     state_base().join(APP)
 }

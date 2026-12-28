@@ -14,6 +14,7 @@ pub(crate) struct WindowOptionsExtra {
     pub(crate) resize_edges: Option<super::ResizeEdges>,
     pub(crate) transient: super::TransientSpec,
     pub(crate) inspect_deny_input: bool,
+    pub(crate) wayland_csd_shadow: bool,
 }
 
 #[non_exhaustive]
@@ -121,6 +122,21 @@ impl WindowOptions {
     pub fn inspect_deny_input(mut self, deny: bool) -> Self { self.extra_mut().inspect_deny_input = deny; self }
     /// Whether `--inspect-socket` synthetic input and semantic actions are refused for this window.
     pub fn is_inspect_input_denied(&self) -> bool { self.extra.as_ref().is_some_and(|e| e.inspect_deny_input) }
+    /// Draws the window's drop shadow on Wayland compositors that leave decorations to their
+    /// clients (GNOME's Mutter, which has no `zxdg_decoration_manager_v1`), for a window whose
+    /// app draws its whole frame ([`Self::borderless`]). Defaults to `false`.
+    ///
+    /// The shadow is four subsurfaces outside the window. They take no input, leave its size and
+    /// geometry alone and are gone while it is maximized, full screen or tiled. A compositor with
+    /// server-side decorations keeps its own say about shadows, and so does a window with a
+    /// client-side frame. `RUNE_WAYLAND_CSD_SHADOW=1` draws it on any Wayland compositor and `0`
+    /// on none. Set the window's corners with
+    /// [`Cx::set_window_corner_radius`](crate::Cx::set_window_corner_radius). Needs the `cpu-boot`
+    /// feature, whose painter draws it; nothing happens on other platforms.
+    pub fn wayland_csd_shadow(mut self, shadow: bool) -> Self { self.extra_mut().wayland_csd_shadow = shadow; self }
+    /// Whether [`Self::wayland_csd_shadow`] is on.
+    #[cfg_attr(not(all(feature = "cpu-boot", unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))), allow(dead_code))]
+    pub(crate) fn has_wayland_csd_shadow(&self) -> bool { self.extra.as_ref().is_some_and(|e| e.wayland_csd_shadow) }
     pub(crate) fn extra_mut(&mut self) -> &mut WindowOptionsExtra { self.extra.get_or_insert_with(Default::default) }
     pub(crate) fn apply_to(
         mut self, target: &mut WindowOptions, mac: &mut MacWindowOptions,
@@ -140,7 +156,7 @@ impl WindowOptions {
         if let Some(w) = extra.windows.take() { *win = w; }
         if let Some(e) = extra.resize_edges.take() { *edges = e; }
         tr.merge_from(std::mem::take(&mut extra.transient));
-        if !extra.inspect_deny_input { self.extra = None; }
+        if !extra.inspect_deny_input && !extra.wayland_csd_shadow { self.extra = None; }
     }
 
     /// The window's minimum and maximum content sizes, with `AppSpec::min_size` as the

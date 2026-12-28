@@ -337,6 +337,10 @@ impl CxCore {
         self.defaults.focus_ring = Some(crate::el::Outline { width, offset, color });
     }
     pub(crate) fn titlebar_height(&mut self, points: f32) { self.titlebar.height = Some(points.max(1.0)); }
+    pub(crate) fn set_window_corner_radius(&mut self, radius: f32, continuous: bool) {
+        let radius = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
+        self.titlebar.corners = (radius, continuous && radius > 0.0);
+    }
     pub(crate) fn accent(&self) -> Color { self.system_accent.accent(self.env.system_dark) }
     pub(crate) fn focus_color(&self) -> Color { self.system_accent.focus(self.env.system_dark) }
     pub(crate) fn selection_color(&self) -> Color { self.system_accent.selection(self.env.system_dark) }

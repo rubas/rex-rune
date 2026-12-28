@@ -202,6 +202,13 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         && !maximized
         && !full_screen
         && !cx.tiled_edges().is_some_and(|edges| edges.any());
+    // The outline Rune casts the window's shadow from where Rex draws one itself (#490).
+    let corner = if rounded {
+        platform::chrome::WINDOW_RADIUS
+    } else {
+        0.
+    };
+    cx.set_window_corner_radius(corner, rounded);
     // Below 1 only where the desktop can show what is behind the window.
     let opacity = s.background_opacity();
     // Read every frame, so Rune rebuilds the view when the compositor grants or revokes it.
@@ -747,6 +754,9 @@ pub fn run(
             workspace.sync_presence();
             workspace.font_catalog();
             workspace.check_compositing();
+            if let Err(error) = platform::sync_launcher(&workspace) {
+                eprintln!("Could not sync the Rex launcher icon: {error}");
+            }
             if recovery_failed {
                 workspace.end_first_run();
             }
@@ -764,6 +774,7 @@ pub fn run(
             rune::WindowOptions::default()
                 .borderless(platform::chrome::OWN_FRAME)
                 .transparent(transparent)
+                .wayland_csd_shadow(platform::chrome::OWN_FRAME)
                 .min_size((640., 480.)),
         )
         .on_quit(|s, _| {

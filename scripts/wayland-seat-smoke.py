@@ -88,7 +88,7 @@ def run():
             # so a window that has not copied yet binds no data device here.
             assert clipboard_seats in ([], [seat_id]), f"Clipboard is on a different seat: {clipboard_seats}"
             assert not re.search(rf'-> wl_seat[#@]{seat_id}\.release\(', trace), "Selected seat was replaced"
-            assert Path(directory, "workspace.json").exists(), "Workspace never initialized"
+            assert Path(directory, "state.json").exists(), "Workspace never initialized"
             print(f"PASS native Wayland input/clipboard bind only to {seats[0][1]} "
                   f"(global {seats[0][0]}); {len(seats)-1} additional seats ignored")
     finally:

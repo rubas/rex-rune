@@ -62,13 +62,10 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
 (default `~/.config/rex-rune/workspace.json`; on macOS
 `~/Library/Application Support/rex-rune/workspace.json`). The file holds:
 
-- saved hosts (label, endpoint, collapsed state, optional default shell, an optional
+- saved hosts (label, endpoint, optional default shell and their other choices, an optional
   `session_directory` that new sessions on the host start their first terminal in, and an
   optional `icon` for the list by state: `laptop`, `monitor`, `server` or `cloud`,
-  a hard drive otherwise), the last
-  host and session per host, whether the sidebar is open and its width, and the
-  last non-maximized window size in points (`window_size`, saved after resizing
-  settles for one second);
+  a hard drive otherwise);
 - tab position (`vertical_tabs`, with `tabs_by_state` for By state; a client that predates
   By state reads that as Sidebar), the sections By state folds (`needs_you_folded`,
   `ready_folded`) or opens (`running_open`, `watching_open`), pane density (`pane_density`: `"compact"` or
@@ -118,6 +115,35 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   install.sh installs (`updates.install_automatically`, default `false`), the
   optional SSH agent socket (`ssh.agent`, omitted when System default), and
   whether agents may name sessions (`agent_session_naming`).
+
+### Window state
+
+What a launch puts back on screen is kept apart from the preferences, in
+`$XDG_STATE_HOME/rex-rune/state.json` (default
+`~/.local/state/rex-rune/state.json`; on macOS
+`~/Library/Application Support/rex-rune/state.json`):
+
+- the last host (`last_host`) and the last session on each host (`sessions`);
+- the hosts folded in the sidebar (`collapsed_hosts`), whether the sidebar is
+  open (`sidebar_open`) and its width (`sidebar_width`);
+- the last non-maximized window size in points (`window_size`, saved after
+  resizing settles for one second);
+- the open multi-server workspace (`last_workspace`).
+
+So `workspace.json` can be kept under version control: switching sessions or
+hosts, folding a host, moving the sidebar and resizing the window leave it alone,
+and it changes only when a preference or a saved list (hosts, pinned or muted
+tabs, workspaces, recent paths) does. Deleting `state.json` only forgets where
+you were.
+
+With `--config <path>` the window state goes beside that file: `state.json` for a
+file named `workspace.json`, otherwise `<name>.state.json` (`work.state.json` for
+`work.json`). Leave it and the `.lock` files out of version control.
+
+Versions before this one kept these values in `workspace.json`. They are read from
+there until `state.json` exists, and the next time a preference is saved they are
+written to `state.json` and then removed from `workspace.json`, once. An older
+version started after that opens as on a first launch, with every preference kept.
 
 Update check state and dismissed versions are stored in
 `$XDG_STATE_HOME/rex-rune/update.json` (on macOS,
@@ -294,12 +320,18 @@ windows request the same artwork. Rex Rune saves the name in lowercase under
 `interface.app_icon` and omits that field when you choose Rex.
 
 On Linux, choosing an icon also updates the standard per-user Rex Rune
-launcher. Rex Rune saves the chosen SVG in the user's scalable `hicolor`
-icons and changes only the launcher's main `Icon` entry. System launchers,
-symlinks, custom icon names and launches with `--app-id`, `--config` or
-`REX_CONFIG_DIR` are left alone. Some desktops cache icons or use the
-launcher for the taskbar and window switcher. If an update replaces the
-launcher, select the same icon again to reapply it.
+launcher and saves the chosen SVG in the user's scalable `hicolor` icons.
+It changes only the launcher's main `Icon` entry. Unmarked per-user
+launchers are updated in place, while per-user symlinks, custom icon names
+and launches with `--app-id`, `--config` or `REX_CONFIG_DIR` are left alone.
+On a package install whose launcher lives in `$XDG_DATA_DIRS`, a saved
+non-default icon creates a marked per-user override from the system
+launcher, refreshed when you change icons and at startup so package updates
+stay visible. Choosing Rex removes that marked override, so the package's own
+icon shows. KDE Plasma is notified to reload its icon
+theme through `org.kde.KIconLoader.iconChanged(0)`. Some desktops cache
+icons or use the launcher for the taskbar and window switcher. If an update
+replaces a per-user launcher, select the same icon again to reapply it.
 
 **Animation style** in **Settings → Interface → Animation** controls pane zoom,
 restore, sidebar movement, popovers, highlights and the floating toolbar.

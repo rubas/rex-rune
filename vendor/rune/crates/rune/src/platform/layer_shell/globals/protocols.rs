@@ -542,3 +542,66 @@ impl SharedGlobals {
         out
     }
 }
+
+/// What `wayland::csd_shadow` draws with.
+#[cfg(feature = "cpu-boot")]
+impl SharedGlobals {
+    /// Whether the compositor offers `zxdg_decoration_manager_v1`, and so may draw window
+    /// decorations, shadows included, itself. Reads the registry without binding the manager.
+    /// True for a display that has died: nothing is to be drawn in its place.
+    pub(crate) fn has_xdg_decoration_manager(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.drain_globals_queue(&mut inner);
+        if self.is_dead() {
+            return true;
+        }
+        inner.globals.as_ref().is_none_or(|globals| {
+            globals.contents().with_list(|list| {
+                list.iter().any(|g| g.interface == "zxdg_decoration_manager_v1")
+            })
+        })
+    }
+
+    /// Creates a `wl_surface` for one strip of a window's client-side shadow
+    /// (`wayland::csd_shadow`), to be placed with [`Self::attach_subsurface`].
+    pub(crate) fn create_shadow_surface(&self) -> Option<WlSurface> {
+        self.create_native_view_surface()
+    }
+
+    /// The `wp_viewport` of a shadow strip, or None where the compositor has no `wp_viewporter`.
+    pub(crate) fn create_shadow_viewport(&self, surface: &WlSurface) -> Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport> {
+        let viewporter = self.bind_singleton("wp_viewporter", 1, |s| &mut s.viewporter)?;
+        let inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(viewporter.get_viewport(surface, &inner.queue.handle(), ()))
+    }
+
+    /// Hands the compositor the memory file `fd` of `len` bytes, for a shadow's strips.
+    pub(crate) fn create_shadow_pool(&self, fd: std::os::fd::BorrowedFd<'_>, len: i32) -> Option<wayland_client::protocol::wl_shm_pool::WlShmPool> {
+        let shm = self.bind_singleton("wl_shm", 2, |s| &mut s.shm)?;
+        let inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(shm.create_pool(fd, len, &inner.queue.handle(), ()))
+    }
+
+    /// A premultiplied ARGB buffer of `size` at `offset` in `pool`, each row `stride` bytes.
+    /// `held` turns false once the compositor releases it.
+    pub(crate) fn create_shadow_buffer(
+        &self,
+        pool: &wayland_client::protocol::wl_shm_pool::WlShmPool,
+        offset: i32,
+        size: (i32, i32),
+        stride: i32,
+        held: super::state::BufferHeld,
+    ) -> wayland_client::protocol::wl_buffer::WlBuffer {
+        let inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        pool.create_buffer(offset, size.0, size.1, stride, wayland_client::protocol::wl_shm::Format::Argb8888, &inner.queue.handle(), held)
+    }
+
+    /// Takes in what the compositor sent the shadow's objects: buffers it let go of.
+    pub(crate) fn drain_shadow_events(&self) {
+        if self.is_dead() {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.drain_globals_queue(&mut inner);
+    }
+}

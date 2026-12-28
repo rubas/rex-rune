@@ -1303,12 +1303,13 @@ fn collapse_other_hosts_folds_the_sidebar_to_the_host_on_screen() {
         "nothing to see with the sidebar closed"
     );
     ws.toggle_sidebar();
+    ws.save();
     choose(&mut ws, "host.collapse_others");
     let collapsed: Vec<bool> = ws.settings.hosts.iter().map(|h| h.collapsed).collect();
     assert_eq!(collapsed, [false, true]);
     assert!(
         relaunch(&ws).settings.hosts[1].collapsed,
-        "saved with the workspace"
+        "saved with the window state"
     );
     assert!(
         !command(&ws, "host.collapse_others").entry.enabled,
