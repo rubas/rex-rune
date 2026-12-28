@@ -73,7 +73,7 @@ impl Page {
 }
 
 /// Discovery aliases name existing pages, not promises of controls on them.
-fn keywords(page: Page, ssh_available: bool) -> &'static str {
+fn keywords(page: Page) -> &'static str {
     match page {
         Page::Sub(SubPage::AdvancedFont) => "font leading tracking spacing fallback bold italic",
         Page::Section(section) => match section {
@@ -91,11 +91,8 @@ fn keywords(page: Page, ssh_available: bool) -> &'static str {
                 "agents skill hooks claude codex opencode pi agy antigravity"
             }
             SettingsSection::Notifications => "alerts sound bell desktop activity status working",
-            SettingsSection::Hosts if ssh_available => {
-                "servers ssh agent 1password bitwarden secretive gpg yubikey custom socket identityagent tailscale tailnet endpoint remote control prompts script rex.ui shared host rex hosts sync"
-            }
             SettingsSection::Hosts => {
-                "servers ssh tailscale tailnet endpoint remote control prompts script rex.ui shared host rex hosts sync"
+                "servers ssh agent 1password bitwarden secretive gpg yubikey custom socket identityagent tailscale tailnet endpoint remote control prompts script rex.ui shared host rex hosts sync"
             }
             SettingsSection::Updates => "upgrade version release",
             SettingsSection::About => "version build license licence credits",
@@ -498,7 +495,7 @@ fn rank(
 
 /// Pages by title and keywords, rows by label, helper and section. Best match first;
 /// equal ranks keep the sidebar order and each page's row order.
-fn search(index: &[Indexed], query: &str, ssh_available: bool) -> Vec<Hit> {
+fn search(index: &[Indexed], query: &str) -> Vec<Hit> {
     let query = fuzzy::fold(query.trim());
     let words: Vec<&str> = query.split_whitespace().collect();
     if words.is_empty() {
@@ -506,9 +503,7 @@ fn search(index: &[Indexed], query: &str, ssh_available: bool) -> Vec<Hit> {
     }
     let mut hits = Vec::new();
     for page in Page::all() {
-        if let Some((rank, key, highlights)) =
-            rank(&query, &words, page.title(), keywords(page, ssh_available))
-        {
+        if let Some((rank, key, highlights)) = rank(&query, &words, page.title(), keywords(page)) {
             hits.push((
                 (rank, key),
                 Hit {
@@ -646,12 +641,10 @@ impl Workspace {
         if self.settings_nav.index.is_none() {
             self.settings_nav.index = Some(Page::all().flat_map(|page| read(self, page)).collect());
         }
-        let ssh_available = self.ssh_agent.available;
         let nav = &mut self.settings_nav;
         nav.hits = search(
             nav.index.as_deref().unwrap_or_default(),
             nav.search.text.trim(),
-            ssh_available,
         );
         nav.selected = 0;
     }
@@ -881,32 +874,24 @@ mod tests {
                 helper: "Matching terminal colours.".into(),
             },
         ];
-        assert_eq!(search(&index, "  PADDING ", true)[0].label, "Pane padding");
+        assert_eq!(search(&index, "  PADDING ")[0].label, "Pane padding");
         assert_eq!(
-            search(&index, "sound", true)[0].page,
+            search(&index, "sound")[0].page,
             Page::Section(SettingsSection::Notifications)
         );
-        assert!(!search(&index, "sound", true)[0].row);
-        assert_eq!(search(&index, "typography", true)[0].label, "Font size");
+        assert!(!search(&index, "sound")[0].row);
+        assert_eq!(search(&index, "typography")[0].label, "Font size");
         assert!(
-            search(&index, "terminal padding", true)
+            search(&index, "terminal padding")
                 .iter()
                 .any(|hit| hit.label == "Pane padding")
         );
-        assert!(search(&index, "font zebra", true).is_empty());
-        assert!(search(&index, "   ", true).is_empty());
+        assert!(search(&index, "font zebra").is_empty());
+        assert!(search(&index, "   ").is_empty());
         assert!(
-            search(&index, "1password", true)
+            search(&index, "1password")
                 .iter()
                 .any(|hit| hit.page == SettingsSection::Hosts)
-        );
-        assert!(
-            search(&index, "1password", false).is_empty(),
-            "SSH agent aliases must not match when SSH is unavailable"
-        );
-        assert!(
-            search(&index, "identityagent", false).is_empty(),
-            "IdentityAgent alias must not match when SSH is unavailable"
         );
     }
 
@@ -932,7 +917,7 @@ mod tests {
                 helper: "Also font size.".into(),
             },
         ];
-        let found = search(&index, "fsize", true);
+        let found = search(&index, "fsize");
         let labels: Vec<&str> = found.iter().map(|hit| hit.label.as_str()).collect();
         assert_eq!(labels, ["Font size"]);
         let lit: Vec<&str> = found[0]
@@ -942,9 +927,9 @@ mod tests {
             .collect();
         assert_eq!(lit, ["F", "size"]);
         // Letters after a skip must start words: osc is not Copy On SeleCtion.
-        assert!(search(&index, "osc", true).is_empty());
+        assert!(search(&index, "osc").is_empty());
         // A word the label holds is lit; one only the helper holds is not.
-        let found = search(&index, "fallback font", true);
+        let found = search(&index, "fallback font");
         let row = found
             .iter()
             .find(|hit| hit.label == "Fallback order")

@@ -2,19 +2,19 @@
 //! that have one.
 //!
 //! X11 has `PRIMARY` and Wayland the compositor's data-control protocol; arboard reaches
-//! both. macOS and Windows have only the clipboard, so there [`AVAILABLE`] is false, the
+//! both. macOS has only the clipboard, so there [`AVAILABLE`] is false, the
 //! setting is not offered and nothing is read or written. Headless tests keep a selection
 //! in memory on every platform (`select_copy::memory`).
 
 /// Whether this platform has a primary selection to set and paste.
-pub const AVAILABLE: bool = cfg!(any(test, all(unix, not(target_os = "macos"))));
+pub const AVAILABLE: bool = cfg!(any(test, not(target_os = "macos")));
 
 // Tests use the in-memory selection instead.
 #[cfg_attr(test, allow(unused_imports))]
 pub use system::{read, write};
 
 /// Nothing to own and nothing to read.
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 mod system {
     pub fn write(_text: String, _failed: impl FnOnce(String) + Send + 'static) {}
@@ -26,7 +26,7 @@ mod system {
 
 /// Through arboard on a thread of its own. The thread keeps the one handle for as long as
 /// the app runs, because the owner of a selection has to stay around to hand it over.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 #[cfg_attr(test, allow(dead_code))]
 mod system {
     use arboard::{Clipboard, GetExtLinux, LinuxClipboardKind, SetExtLinux};

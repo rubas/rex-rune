@@ -1,4 +1,4 @@
-//! The shortcuts of this fork's own actions.
+//! The shortcuts of the actions in `app/actions/ours.rs`.
 use super::*;
 
 /// Those with one key on every platform, `mod` for its main modifier.

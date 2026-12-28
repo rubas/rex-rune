@@ -22,8 +22,8 @@ rex-rune 'rex://session?host=ssh://me%40my-host.example.ts.net&session=session:0
 | `--title <TITLE>` | Create a session labelled `TITLE`, with `TITLE` as its first tab's name. With `--new`, `--new` names the session and `--title` the tab. Control characters become spaces and a title longer than 128 characters is cut short. Without `--title` the tab is named Shell, so it shows its program's terminal title. |
 | `--hold` | With `--exec`, keep the terminal open after the command exits. Without `--exec` it does nothing, since a shell stays open anyway. |
 | `--keep-session` | With `--exec`, keep the session after the command exits instead of closing it automatically when it has no blocks or windows left. Without `--exec` it does nothing. |
-| `--app-id <APP>` | The app id (Wayland) or window class (X11) the window carries, instead of `dev.shuv.rex-rune`. One that is empty, has control characters or is longer than 255 bytes is ignored with a warning on stderr. macOS and Windows ignore it. |
-| `--font <FAMILY>` | Override the saved terminal family for this launch. Fonts are resolved through the system's font list (fontconfig on Linux, Core Text on macOS, DirectWrite on Windows); an unavailable primary family uses the platform's monospaced font (SF Mono, else Menlo, on macOS; Cascadia Mono, else Consolas, on Windows) or else bundled IBM Plex Mono, and reports it on stderr. |
+| `--app-id <APP>` | The app id (Wayland) or window class (X11) the window carries, instead of `dev.shuv.rex-rune`. One that is empty, has control characters or is longer than 255 bytes is ignored with a warning on stderr. macOS ignores it. |
+| `--font <FAMILY>` | Override the saved terminal family for this launch. Fonts are resolved through the system's font list (fontconfig on Linux, Core Text on macOS); an unavailable primary family uses the platform's monospaced font (SF Mono, else Menlo, on macOS) or else bundled IBM Plex Mono, and reports it on stderr. |
 | `--font-fallback <FAMILY>` | Override the saved fallback list for this launch. Repeat for an ordered list. System script/symbol fallbacks remain available. |
 | `--font-size <PT>` | Override the saved terminal size (8–48 pt; default 11 pt off macOS, 15 pt on macOS, about 15 logical px either way). |
 | `--background-opacity <0.0..=1.0>` | Override the saved background opacity for this launch on Linux (0.0 fully transparent, 1.0 opaque; values outside the range are clamped). Changing Background opacity in Settings ends the override. |
@@ -35,9 +35,7 @@ rex-rune 'rex://session?host=ssh://me%40my-host.example.ts.net&session=session:0
 On first run, the default host uses a nonblank `REX_SERVER` if set, otherwise
 `unix://$XDG_RUNTIME_DIR/rex/server.sock` (or `unix:///run/user/<uid>/rex/server.sock`
 when `XDG_RUNTIME_DIR` is unset). On macOS the socket is at
-`unix://$HOME/Library/Application Support/rex/server.sock`. On Windows, set
-`REX_SERVER` or pass a network endpoint; the local placeholder reports that Unix
-sockets are unavailable and can be removed once another host is saved.
+`unix://$HOME/Library/Application Support/rex/server.sock`.
 
 `--exec`, `--dir`, `--title`, `--hold` and `--keep-session` conflict with `--session` and `--block`.
 Any of `--new`, `--exec`, `--dir` or `--title` creates exactly one session on
@@ -186,7 +184,7 @@ the server supports. The server's version comes from one read-only
 session list). Nothing is attached,
 created or changed, and a server that doesn't answer is shown as not reported
 rather than guessed. **Copy version info** copies the client version, commit,
-build date, build channel (`official`, `nix` or `source`), OS and architecture,
+build date, build channel (`official` or `source`), OS and architecture,
 and the server version and API revisions. **Copy debug info** adds the install
 channel, display server, desktop, interface theme and zoom, terminal font, and for
 each saved host its kind (Unix socket, HTTPS, SSH), connection state, API revision
@@ -335,8 +333,8 @@ behind the corners: every Wayland compositor does. On X11 the corners are
 rounded only while a compositing manager runs (Rex asks again each time the
 window comes forward) and only with a graphics driver that offers a
 transparent X11 surface; otherwise the window stays square in its own colour.
-The switch is off by default and is not offered on macOS or Windows, which
-shape their own windows. Rex saves `interface.rounded_window_corners: true`
+The switch is off by default and is not offered on macOS, which
+shapes its own windows. Rex saves `interface.rounded_window_corners: true`
 locally only when you turn it on.
 
 On Linux, **Settings → Interface → Appearance → Background opacity** lets the
@@ -809,7 +807,7 @@ mouse wheel moves 3 lines per notch at 1×, independent of font size and OS whee
 settings; precise touchpad deltas keep scaling with the cell height and interface
 zoom and follow the multiplier. Local history, copy mode, alternate-screen arrow
 scrolling and mouse-report forwarding all use it, and mouse-report or alternate-screen
-forwarding caps each wheel event at 8 lines. On Linux and Windows, Shift+wheel stays
+forwarding caps each wheel event at 8 lines. On Linux, Shift+wheel stays
 local and scrolls vertically; macOS converts Shift+wheel to horizontal before Rune
 receives it. Fractional remainders stay within one destination, and whole notches after
 fractional high-resolution ticks are recovered. Sidebar, Settings and popup scrolling
@@ -863,7 +861,7 @@ and Back/Forward history. A family, fallback, size, weight, line height or
 spacing change is drawn at once in every terminal of the window, without
 reopening the client; another open window keeps its fonts until it is reopened.
 The initial family is `JetBrainsMono Nerd Font`. An unavailable family uses SF
-Mono, else Menlo, on macOS; Cascadia Mono, else Consolas, on Windows; and bundled
+Mono, else Menlo, on macOS and bundled
 IBM Plex Mono on Linux, keeping the saved choice for when it is installed. Missing glyphs come from the named fallbacks in order,
 then bundled IBM Plex Mono, then the bundled Symbols Nerd Font, then automatic
 system fallbacks for other scripts and symbols; an empty fallback list uses only
@@ -872,8 +870,8 @@ when the terminal font has none; its wide icons (a folder, say) extend into the
 next cell, as in a Nerd Font, so prompts leave a space after them, and Powerline
 separators are a little shorter than the row. The launch font stack resolves only
 the families you name. Font files are memory-mapped rather than
-copied. Linux discovery of the automatic fallbacks includes fontconfig's fonts,
-including fonts installed through Nix. Fallback faces supply missing glyphs
+copied. Linux discovery of the automatic fallbacks includes fontconfig's fonts.
+Fallback faces supply missing glyphs
 without changing the primary font's grid metrics; install a suitable CJK font,
 such as Noto Sans CJK, for Chinese, Japanese and Korean. `--font` and
 `--font-fallback` take precedence over saved family choices at launch without
@@ -1074,7 +1072,7 @@ printf '\033]7501;state=blocked:kind=question:id=deploy:msg=%s\033\\' "$(b64 'De
 ```
 
 Pictures can be PNG, JPEG or WebP files of up to 8 MiB on the program's host. A choice
-whose picture can't be read shows its label alone, and so does every choice on Windows. All text shows as plain text. A pane
+whose picture can't be read shows its label alone. All text shows as plain text. A pane
 with a second blocked record shows only its terminal, because its dialog could take the
 typed answer.
 
@@ -1111,7 +1109,7 @@ included. Scripts can't fetch files, not even from the page's own folder. So dat
 in the page itself or in a script file it loads. A page in a frame can't read the outer
 page, be read by it or store anything. Web links open in your browser and mail links in your
 mail app. They open only when you click them, one link per click. Links for other apps do
-nothing. Pages don't open on Windows yet. The question still shows there without its page.
+nothing.
 
 Rex Rune draws the page with Chrome, Chromium, Edge or Brave, so one of them has to be
 installed where Rex Rune runs. With `chrome-headless-shell` in your `PATH` it takes that one,

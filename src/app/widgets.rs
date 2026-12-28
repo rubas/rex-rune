@@ -101,7 +101,7 @@ pub enum Pill {
 
 /// A flat button, solid for primary actions and tinted for other actions. Shows a
 /// 2pt accent focus ring outside its shape when focused from the keyboard. Enter presses it
-/// while it has the keyboard on Linux and Windows (see
+/// while it has the keyboard on Linux (see
 /// [`RETURN_PRESSES_FOCUSED`](super::platform::keys::RETURN_PRESSES_FOCUSED)); Space presses it
 /// anywhere, and Return presses the default button while no button has focus.
 pub fn pill(
@@ -163,7 +163,7 @@ pub fn pill(
                 .font(medium(if height < 28. { 11.5 } else { 13. }))
                 .color(fg),
         );
-    // A focused button is what Return presses on Linux and Windows, ahead of the dialog's
+    // A focused button is what Return presses on Linux, ahead of the dialog's
     // default button; macOS leaves Return to the default one and Space to this. An `on_key`
     // handler also makes a control a Tab stop where Tab visits only fields and keyed controls
     // (macOS without Full Keyboard Access), so macOS adds none.

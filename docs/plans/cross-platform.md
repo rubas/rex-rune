@@ -1,6 +1,6 @@
 # Cross-platform Rex: how far from a macOS and a Windows source build
 
-Exploratory study, written 2026-11-12 (PST) against `master` at `20f64b4` (Rex Linux 0.7.5, Rune at `d70929a`, `ghostty-vt` 0.8.0 on Ghostty `83fb956`). Status: **findings and a proposed order of work.** Items marked **Done** below have been implemented since; the others are not tracked here. Signing, notarization and publishing are out of scope.
+Exploratory study, written 2026-11-12 (PST) against `master` at `20f64b4` (Rex Linux 0.7.5, Rune at `d70929a`, `ghostty-vt` 0.8.0 on Ghostty `83fb956`). Status: **findings and a proposed order of work.** Items marked **Done** below have been implemented since; the others are not tracked here. The Windows part was built and dropped again in December 2026. Signing, notarization and publishing are out of scope.
 
 The question: Rex ships for Linux only. Rune is built for cross-platform apps. What would it take for someone to clone the repository on macOS, then on Windows, follow documented steps, run `cargo build`, and get a client that connects to a Rex server and runs terminal sessions?
 

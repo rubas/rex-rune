@@ -1,6 +1,6 @@
 //! One interactive local installer, driven only by explicit per-question answers.
 use super::{Facts, KeyProblem, MissingServer, Problem, SetupOffer, Target, hostkey, setup};
-use crate::platform::{local, pty::Pty};
+use crate::platform::pty::Pty;
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::OsStr,
@@ -32,7 +32,7 @@ pub fn install_args(target: &Target) -> Result<Vec<String>> {
     ])
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc::{self, Receiver};
@@ -384,7 +384,6 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 pub async fn preflight(target: &Target, agent: Option<&Path>) -> Result<Facts, Refusal> {
-    local::require_ssh().map_err(Refusal::Config)?;
     if target.socket.is_some() {
         return Err(Refusal::NamedSocket);
     }
@@ -469,7 +468,6 @@ impl Run {
         agent: Option<&Path>,
         events: impl Fn(Event) + Send + 'static,
     ) -> Result<Self> {
-        local::require_ssh()?;
         let mut cmd = Command::new(rex);
         super::apply_agent_std(&mut cmd, agent);
         cmd.args(install_args(target)?)

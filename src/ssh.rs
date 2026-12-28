@@ -44,7 +44,7 @@ pub(crate) fn apply_agent_std(cmd: &mut std::process::Command, agent: Option<&Pa
 /// `sh`, so tests execute a file that is never opened for writing. Another test
 /// forking while a body is written therefore cannot leave a write descriptor on
 /// the executed inode, which Linux refuses to run with `ETXTBSY`.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod fake_tool {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
@@ -546,7 +546,6 @@ impl Tunnel {
         agent: Option<&Path>,
         tunnel_dir: Option<&Path>,
     ) -> Result<Tunnel> {
-        crate::platform::local::require_ssh()?;
         let remote = resolve_with(target, ssh, agent).await?;
         let local = match tunnel_dir {
             Some(dir) => target.local_socket_in(dir),
@@ -894,7 +893,6 @@ async fn run(
     agent: Option<&Path>,
     command: &str,
 ) -> Result<std::process::Output> {
-    crate::platform::local::require_ssh()?;
     let mut cmd = tokio::process::Command::new(ssh);
     apply_agent_tokio(&mut cmd, agent);
     tokio::time::timeout(
@@ -930,8 +928,7 @@ fn failure(target: &Target, output: &std::process::Output) -> anyhow::Error {
     anyhow::anyhow!("{message}")
 }
 
-// Tunnel fixtures execute Unix shells and depend on Unix socket paths.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

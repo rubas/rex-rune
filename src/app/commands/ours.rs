@@ -1,4 +1,4 @@
-//! The rows of this fork's own actions.
+//! The rows of the actions in `actions/ours.rs`.
 use super::*;
 use crate::app::{block_panes, overlay, panel::PaneTarget, slots, tabs};
 use rex_rune::{settings::interface::SidebarMode, slots::AutoGridCap};

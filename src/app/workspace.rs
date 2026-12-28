@@ -2127,7 +2127,7 @@ impl Workspace {
 
     /// The opacity the window's background is drawn with: what was asked for where the
     /// desktop shows what is behind the window, and opaque everywhere else (X11 without a
-    /// compositing manager, macOS and Windows), where a translucent fill would only darken.
+    /// compositing manager, macOS), where a translucent fill would only darken.
     pub fn background_opacity(&self) -> f32 {
         if super::platform::chrome::TRANSLUCENT_WINDOW && self.window_composited {
             self.background_opacity_setting()

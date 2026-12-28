@@ -26,7 +26,7 @@ names the saved host with this computer's own Rex socket.
 
 Click the link, run `xdg-open '<link>'`, or run `rex-rune '<link>'`. The desktop
 entry declares `MimeType=x-scheme-handler/rex;` and `Exec=rex-rune %u`, and the
-`.deb`, `.rpm`, pacman, Nix and AppImage packages and `install.sh` install that
+`.deb`, `.rpm`, pacman and AppImage packages and `install.sh` install that
 entry; a desktop picks it up once its MIME cache is refreshed
 (`update-desktop-database`, which `install.sh` runs).
 
@@ -67,7 +67,7 @@ its own and opens the link there, after its hosts connect.
 
 This is not a single-instance app: every launch without a link, `-e` and the
 xdg-terminal-exec arguments included, still opens its own window. A restart
-after an update does not open the link again. On macOS and Windows a link
+after an update does not open the link again. On macOS a link
 always opens a new window.
 
 ## What is refused

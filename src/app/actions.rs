@@ -1477,7 +1477,6 @@ pub fn binding_title(binding: &rexrs::api::client::Binding) -> String {
 
 pub fn declarations() -> Vec<rexrs::api::client::InspectResponseAction> {
     offered_specs()
-        .filter(|s| s.name != OPEN_URL || super::platform::open::URL_SUPPORTED)
         .map(|s| {
             let mut action = rexrs::api::client::InspectResponseAction::new(s.name)
                 .kind("client")

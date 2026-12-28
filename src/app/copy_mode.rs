@@ -431,7 +431,7 @@ impl Workspace {
         let plain_mods = !mods.ctrl && !mods.alt && !mods.logo;
         let ctrl_only = mods.ctrl && !mods.alt && !mods.logo && !mods.shift;
         // On Nordic/European layouts, copy-mode symbols (`$`, `^`, `/`, `?`) can be produced
-        // via macOS Option (`alt`) or Windows/Linux AltGr (`ctrl+alt`).
+        // via macOS Option (`alt`) or Linux AltGr (`ctrl+alt`).
         let symbol_mods = !mods.logo && (plain_mods || mods.alt);
 
         // 1. Escape / Ctrl+C hierarchy: pending count/prefix -> visual selection -> exit.

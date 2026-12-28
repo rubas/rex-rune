@@ -50,8 +50,6 @@ const BAR: f32 = 214.;
 const READS: usize = 6;
 /// How long the page may take to say where the keyboard is after a press in it.
 const SAYS: Duration = Duration::from_secs(1);
-/// Whether pages open here. On Windows we have no way to talk to a browser yet.
-pub(super) const PAGES: bool = cfg!(unix);
 
 /// Which page: the pane that named it, and its file on that pane's machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +61,7 @@ struct Of {
 
 impl Of {
     fn new(asked: &Asked) -> Option<Self> {
-        let path = asked.question.page.clone().filter(|_| PAGES)?;
+        let path = asked.question.page.clone()?;
         Some(Self {
             host: asked.place.host,
             block: asked.place.block.clone(),
@@ -718,7 +716,7 @@ impl Workspace {
         let host = self.host_index(asked.place.host);
         let question = &asked.question;
         let pictures = question.choices.iter().filter_map(|c| c.picture.as_ref());
-        let mut files = pictures.chain(question.page.as_ref().filter(|_| PAGES));
+        let mut files = pictures.chain(question.page.as_ref());
         host.is_some_and(|at| self.settings.hosts[at].endpoint == comment.endpoint)
             && comment.block == asked.place.block
             && files.any(|file| *file == comment.page)

@@ -78,10 +78,6 @@ pub struct Report {
     pub detected: Vec<DetectedAgent>,
 }
 
-fn is_posix_absolute(path: &Path) -> bool {
-    path.is_absolute() || path.to_str().is_some_and(|s| s.starts_with('/'))
-}
-
 /// Pure table of known SSH agent socket locations for `os`.
 /// Never reads real environment variables or touches the filesystem.
 pub fn candidates_for(
@@ -91,9 +87,9 @@ pub fn candidates_for(
     gnupg_home: Option<&Path>,
 ) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
-    let home = home.filter(|p| !p.as_os_str().is_empty() && is_posix_absolute(p));
-    let runtime_dir = runtime_dir.filter(|p| !p.as_os_str().is_empty() && is_posix_absolute(p));
-    let gnupg_home = gnupg_home.filter(|p| !p.as_os_str().is_empty() && is_posix_absolute(p));
+    let home = home.filter(|p| p.is_absolute());
+    let runtime_dir = runtime_dir.filter(|p| p.is_absolute());
+    let gnupg_home = gnupg_home.filter(|p| p.is_absolute());
 
     let push = |out: &mut Vec<Candidate>, name: &'static str, saved: String, path: PathBuf| {
         if !out.iter().any(|existing| existing.path == path) {
@@ -108,9 +104,9 @@ pub fn candidates_for(
     let push_abs = |out: &mut Vec<Candidate>, name: &'static str, path: PathBuf| {
         let saved = match home.and_then(|h| path.strip_prefix(h).ok()) {
             Some(rest) if !rest.as_os_str().is_empty() => {
-                format!("~/{}", rest.to_string_lossy().replace('\\', "/"))
+                format!("~/{}", rest.to_string_lossy())
             }
-            _ => path.to_string_lossy().replace('\\', "/"),
+            _ => path.to_string_lossy().into_owned(),
         };
         push(out, name, saved, path);
     };
@@ -181,7 +177,6 @@ pub fn candidates_for(
             }
             push_home(&mut out, "gpg-agent", ".gnupg/S.gpg-agent.ssh");
         }
-        HostOs::Windows => {}
     }
 
     out
@@ -205,7 +200,6 @@ pub(crate) fn probe_socket_with_timeout(path: &Path, timeout: Duration) -> Agent
             AgentHealth::NotAnswering("Permission denied".into())
         }
         Err(UnixSocketError::TimedOut) => AgentHealth::NotAnswering("Timed out".into()),
-        Err(UnixSocketError::Unavailable(reason)) => AgentHealth::NotAnswering(reason.into()),
         Err(UnixSocketError::Other(reason)) => AgentHealth::NotAnswering(reason),
     }
 }
@@ -262,7 +256,6 @@ pub(crate) fn probe_io<S: Read + Write + ?Sized>(stream: &mut S) -> AgentHealth 
 
 fn io_health(error: std::io::Error) -> AgentHealth {
     // macOS/BSD XNU can return EPROTOTYPE when writing to a Unix socket whose peer just closed.
-    #[cfg(unix)]
     if error.raw_os_error() == Some(libc::EPROTOTYPE) {
         return AgentHealth::NotAnswering(
             "Agent connection closed before the reply was complete".into(),
@@ -413,7 +406,6 @@ mod tests {
         let gnupg = Path::new("/fake/gnupg");
 
         let linux = candidates_for(HostOs::Linux, Some(home), Some(runtime), Some(gnupg));
-        assert!(linux.iter().all(|c| !c.saved.contains('\\')));
         let linux_paths: Vec<(&str, PathBuf)> =
             linux.iter().map(|c| (c.name, c.path.clone())).collect();
         for expected in [
@@ -446,7 +438,6 @@ mod tests {
         }
 
         let mac = candidates_for(HostOs::MacOs, Some(home), None, Some(gnupg));
-        assert!(mac.iter().all(|c| !c.saved.contains('\\')));
         let mac_paths: Vec<(&str, PathBuf)> =
             mac.iter().map(|c| (c.name, c.path.clone())).collect();
         for expected in [
@@ -494,8 +485,6 @@ mod tests {
                 .count(),
             1
         );
-
-        assert!(candidates_for(HostOs::Windows, Some(home), None, None).is_empty());
     }
 
     #[test]
@@ -590,7 +579,6 @@ mod tests {
                 "expected {kind:?} to report closed connection before complete reply"
             );
         }
-        #[cfg(unix)]
         assert_eq!(
             io_health(Error::from_raw_os_error(libc::EPROTOTYPE)),
             closed_mid_reply
@@ -658,8 +646,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    mod unix {
+    mod sockets {
         use super::*;
         use std::{
             os::unix::{fs::FileTypeExt, net::UnixListener},
@@ -779,7 +766,7 @@ mod tests {
                 .args([
                     "--exact",
                     "--ignored",
-                    "ssh::agent::tests::unix::bind_stale_socket_child",
+                    "ssh::agent::tests::sockets::bind_stale_socket_child",
                 ])
                 .env("REX_TEST_STALE_AGENT_SOCKET", &closed_sock)
                 .stdout(Stdio::null())

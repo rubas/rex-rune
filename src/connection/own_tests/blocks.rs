@@ -68,7 +68,6 @@ fn a_new_pane_starts_in_a_folder_under_its_flavors_own_option() {
     assert_eq!(options("demo.notes.list"), Value::Null);
 }
 
-#[cfg(unix)]
 #[test]
 fn closing_a_tool_ends_no_program() {
     use crate::connection::quiet_close::{Closing, quiet};

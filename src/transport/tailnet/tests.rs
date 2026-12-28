@@ -430,9 +430,7 @@ async fn a_missing_local_socket_falls_back_without_naming_its_path() {
         .await
         .err()
         .expect("no socket");
-    if crate::platform::local::TAILNET_RELAY {
-        assert!(error.falls_back(), "{error:?}");
-    }
+    assert!(error.falls_back(), "{error:?}");
     assert!(!error.to_string().contains("nonexistent"), "{error}");
     let old = TailnetRelay {
         api_revision: 31,

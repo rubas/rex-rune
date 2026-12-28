@@ -91,7 +91,7 @@ impl<'a> ForwardManager<'a> {
     }
 
     fn start(&mut self, remote: u16) {
-        if remote == 0 || !crate::platform::local::SSH_AVAILABLE {
+        if remote == 0 {
             return;
         }
         self.jobs.retain(|_, job| !job.task.is_finished());

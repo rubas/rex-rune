@@ -5,7 +5,7 @@ What is in this folder, one line per document or subfolder.
 ## Using Rex Rune
 
 - [install.md](install.md): Linux packages, the signed installer, signature verification, desktop launcher and uninstall.
-- [building.md](building.md): requirements, Linux/macOS/Windows builds, development commands, scripts and vendored patches.
+- [building.md](building.md): requirements, Linux and macOS builds, development commands, scripts and vendored patches.
 - [configuration.md](configuration.md): command-line options, preference files, Settings pages, themes, fonts and notifications.
 - [shortcuts.md](shortcuts.md): default keys, macOS keys, shortcut-file layers, Rex action compatibility and remote control.
 - [session-links.md](session-links.md): `rex://session` links to a session or tab, Copy session link and Copy tab link, and how a link reaches an open window.
@@ -18,7 +18,6 @@ What is in this folder, one line per document or subfolder.
 
 ## Installing and updating
 
-- [nix.md](nix.md): the Linux Nix flake, its package, development shell and checks for `x86_64-linux` and `aarch64-linux`.
 - [self-updates.md](self-updates.md): how Settings → Updates installs an update, for install.sh/tarball installs and, separately, pacman installs.
 - [install-script-review.md](install-script-review.md): the independent supply-chain review of the installer from 2026-11-10 (PST) and the findings applied from it.
 

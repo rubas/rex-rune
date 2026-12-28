@@ -668,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires fontconfig and a CJK font; exercised by the Nix package check"]
+    #[ignore = "requires fontconfig and a CJK font"]
     fn fontconfig_cjk_fallback_has_real_glyphs_and_keeps_ascii_metrics() {
         let _families = rune::text::with_families("Inter", "Inter");
         let fonts = load("IBM Plex Mono", &[]);

@@ -192,9 +192,6 @@ pub async fn dial(
     relay: &TailnetRelay,
     target: &TailnetTarget,
 ) -> Result<PrefixedStream<Box<dyn crate::transport::Io>>, DialError> {
-    if !crate::platform::local::TAILNET_RELAY {
-        return Err(DialError::Unavailable("not on this platform".into()));
-    }
     let Some(protocol) = relay.protocol() else {
         return Err(DialError::Unavailable("server older than API 32".into()));
     };

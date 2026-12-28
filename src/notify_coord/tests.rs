@@ -178,7 +178,6 @@ fn stale_or_recycled_processes_and_out_of_range_clocks_expire() {
             .find(|p| p.owner != this.owner)
             .unwrap();
         p.owner.started += 1;
-        p.updated_ms = u64::MAX;
         if process_start_time() == 0 {
             p.owner.pid = u32::MAX;
         }

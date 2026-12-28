@@ -289,8 +289,7 @@ impl Workspace {
                 let label = format!(":{}", port.port);
                 let process = snapshot.process(port.pid);
                 let process_label = process.map(|p| p.basename()).filter(|p| !p.is_empty());
-                let managed = rex_rune::platform::local::SSH_AVAILABLE
-                    && ports::managed_forward_target(&host.endpoint, port).is_some();
+                let managed = ports::managed_forward_target(&host.endpoint, port).is_some();
                 let state = if managed {
                     missing.remove(&port.port);
                     model.port_forwards.get(&port.port).copied()

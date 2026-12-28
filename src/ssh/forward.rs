@@ -317,7 +317,6 @@ mod tests {
         assert_eq!(failure("", true), Failure::Transient);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn listener_ownership_rejects_foreign_listener_without_probing() {
         if !crate::platform::listener::SUPPORTS_OWNERSHIP_CHECK {
@@ -383,7 +382,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn listener_ownership_confirms_child_listener_without_probing() {
         if !crate::platform::listener::SUPPORTS_OWNERSHIP_CHECK {
@@ -459,7 +457,6 @@ PY
         assert!(!root.join("probed").exists());
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn managed_forward_ignores_stolen_port_and_retries_without_probing() {
         if !crate::platform::listener::SUPPORTS_OWNERSHIP_CHECK {

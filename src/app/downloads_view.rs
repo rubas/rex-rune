@@ -378,7 +378,6 @@ pub fn popover(s: &Workspace, viewport: [f32; 2]) -> El {
         );
         if s.model().connected
             && !s.download_unsupported(s.active)
-            && rex_rune::platform::downloads::available().is_ok()
             && s.active_terminal().is_some_and(|term| term.status().live)
             && let Some(target) = s.model().focused().and_then(|id| s.target(id))
             && s.pane_verb_available(&target, super::panel::PaneAction::Download)

@@ -10,7 +10,6 @@ existing install moves over when it updates:
 | `install.sh` or the tarball | **Update now** in Settings → Updates, or `install.sh` again | `~/.local/bin/rex-rune`, with the launcher and icons renamed. After **Update now** the rename happens at the next start |
 | pacman (`rex-linux-bin`) | `sudo pacman -Syu`, or `omarchy update` on Omarchy | pacman asks to replace `rex-linux-bin` with `rex-rune-bin`. The `[rex-linux]` entry in `pacman.conf` stays as it is |
 | `.deb` | `sudo apt install ./rex-rune_*.deb` | apt removes `rex-linux` and installs `rex-rune` in one step. Rex Linux 0.7.x names the file `rex-linux_*.deb` in its update notice; there is no such file, so take `rex-rune_*.deb` |
-| Nix | Update the flake input | The package and binary are `rex-rune`; the `rex-linux` output name still resolves |
 | Source | `git pull`, then build and `mise run install` | `rex-rune` replaces the old launcher and copied binary |
 
 - **One launcher.** Each route removes the old `dev.shuv.rex-linux` launcher and

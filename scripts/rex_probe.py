@@ -1,12 +1,12 @@
 """The rex-probe a script runs: one built from this checkout now, never a stale leftover.
 
 Shared by connection-only-smoke.py and keymap-fixture.py. An explicit path (an argument or
-REX_PROBE, as the Nix check passes its own release build) is used as given. Otherwise Cargo
+REX_PROBE) is used as given. Otherwise Cargo
 builds the protocol-only probe first, which does nothing when it is already current, and the
 script runs the binary Cargo reports, wherever the target directory is. Either way the probe
 must answer --version with this checkout's package version and, when both are known, the
 commit HEAD is on (build.rs embeds `git rev-parse --short=7 HEAD`, or `unknown` outside a git
-checkout, as in the Nix build). A probe from another version or commit is refused, and the
+checkout). A probe from another version or commit is refused, and the
 version it reports is printed so a run records which probe it used.
 """
 
