@@ -143,10 +143,14 @@ fn choosing_hinted_draws_the_open_window_hinted_at_once_and_saves_it() {
     assert_eq!(built(again, choice), rune::FontSmoothing::Hinted);
 
     // Choosing what is already set changes nothing; Default leaves the file.
-    let written = std::fs::read(&rt.state.settings_path).unwrap();
+    // A slow run also saves the window meanwhile, which sorts the keys of a new file.
+    let file = |rt: &Runtime<Workspace>| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap()
+    };
+    let written = file(&rt);
     choose(&mut rt, ROW, "Hinted");
     assert_eq!(rt.font_smoothing(), rune::FontSmoothing::Hinted);
-    assert_eq!(std::fs::read(&rt.state.settings_path).unwrap(), written);
+    assert_eq!(file(&rt), written);
     choose(&mut rt, ROW, "Default");
     assert_eq!(rt.font_smoothing(), platform);
     assert_eq!(saved(&rt), None);
