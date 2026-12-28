@@ -1,5 +1,10 @@
 import SwiftUI
 
+private struct Asks: Equatable {
+    let question: Question?
+    let grid: Grid?
+}
+
 struct TerminalView: View {
     @Bindable var workspace: Workspace
     let item: Terminal
@@ -9,8 +14,9 @@ struct TerminalView: View {
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 23
     @State private var replyTop: CGFloat = .infinity
     @State private var recording = false
-    /// The unfolded phone shows the page of a question first, as the desktop does.
-    @State private var terminal = false
+    @State private var paged = false
+    /// The words of a question that stands above the lines on the screen.
+    @State private var above: String?
     @AppStorage("terminalPoints") private var points = 13.0
 
     private var background: UInt32 { workspace.frame?.bg ?? 0x181a21 }
@@ -21,27 +27,27 @@ struct TerminalView: View {
             // Keep the first toolbar slot clear even with larger text and a tall keyboard.
             let available = bounds.frame(in: .global).maxY - 292 - 28
             let lines = outer ? min(6, max(1, Int(available / lineHeight))) : 6
-            screen(outer: outer, lines: lines, height: bounds.size.height)
-                .modifier(FitsTerminal(workspace: workspace, size: bounds.size, typing: replying))
+            screen(outer: outer, lines: lines)
+                .modifier(FitsTerminal(workspace: workspace))
         }
     }
 
-    private func screen(outer: Bool, lines: Int, height: CGFloat) -> some View {
+    private func screen(outer: Bool, lines: Int) -> some View {
         let question = workspace.question(of: item)
         return VStack(spacing: 0) {
             // The open tasks take the place of the title, so another one is a tap away.
-            if width == .compact { Switcher(workspace: workspace) }
-            if width == .regular, !terminal, let page = question?.page {
+            // The keyboard leaves too few lines for them.
+            if width == .compact, !replying { Switcher(workspace: workspace) }
+            if width == .regular, paged, let page = question?.page {
                 FilePage(workspace: workspace, file: RemoteFile(item: item, path: page))
                     .clipShape(.rect(cornerRadius: 12))
                     .padding(8)
             } else if let frame = workspace.frame {
-                Screen(workspace: workspace, item: item, snapshot: frame, points: $points)
+                Screen(workspace: workspace, item: item, snapshot: frame,
+                       points: $points, promptless: item.agent && (question != nil || replying))
                     .id(item.id)
                     .environment(\.openURL, OpenURLAction { workspace.open($0, from: item) })
-                    .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { drag in
-                        if drag.translation.height > 30 { replying = false }
-                    }, isEnabled: replying)
+                    .simultaneousGesture(TapGesture().onEnded { replying = false }, isEnabled: replying)
             } else if workspace.isSample {
                 Spacer()
             } else if let server = item.server, workspace.status[server] == .offline {
@@ -55,11 +61,16 @@ struct TerminalView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             VStack(spacing: 0) {
-                if let question, !recording {
-                    if !replying { header(question, outer: outer) }
-                    if !outer {
-                        QuestionCard(workspace: workspace, item: item, question: question, typing: replying,
-                                     limit: height * 0.55)
+                if let question, !recording, !replying {
+                    if let above {
+                        Text(above).font(.subheadline.weight(.semibold)).foregroundStyle(Color.strong)
+                            .lineLimit(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 10)
+                    }
+                    if !question.choices.isEmpty {
+                        Answers(workspace: workspace, item: item, question: question)
                     }
                 }
                 Composer(workspace: workspace, item: item, lines: lines, recording: $recording,
@@ -71,15 +82,37 @@ struct TerminalView: View {
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { replyTop = $0 }
             .ignoresSafeArea(.container, edges: .trailing)
         }
-        .background(Color(rgb: background).ignoresSafeArea())
+        .background {
+            // Once the keyboard is gone, the reply's own colour no longer reaches below it.
+            Color(rgb: background)
+                .overlay(alignment: .bottom) { Color.dock.frame(height: 80) }
+                .ignoresSafeArea()
+        }
         .preferredColorScheme(Self.scheme(for: background))
-        .onChange(of: item.id) { terminal = false }
+        .onChange(of: item.id) { paged = false }
+        // Decided once for each question and size, or the lines would move while he scrolls.
+        .task(id: Asks(question: question, grid: workspace.settled ? workspace.grid : nil)) {
+            if question?.text != above { above = nil }
+            // The program may still draw for the size of the phone.
+            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            guard let question, workspace.settled, let frame = workspace.frame else { return }
+            above = frame.shows(question.text) ? nil : question.text
+        }
         .navigationTitle(width == .regular ? item.title : "")
         .navigationSubtitle(width == .regular ? "\(item.project) / \(item.host)" : "")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $workspace.file) { FileView(workspace: workspace, file: $0) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if let page = question?.page {
+                    if width == .regular {
+                        Button(paged ? "Terminal" : "Page", systemImage: paged ? "terminal" : "doc.richtext") { paged.toggle() }
+                    } else {
+                        Button("Page", systemImage: "doc.richtext") {
+                            workspace.file = RemoteFile(item: item, path: page)
+                        }
+                    }
+                }
                 // Duo's native toolbar can extend over a full-width reply. Leave room for
                 // the glass around its last button as the keyboard and longer drafts move up.
                 if outer {
@@ -115,30 +148,6 @@ struct TerminalView: View {
                 }
             }
         }
-    }
-
-    private func header(_ question: Question, outer: Bool) -> some View {
-        let asking = workspace.asking
-        return HStack(spacing: 8) {
-            if outer {
-                QuickAnswers(workspace: workspace, item: item, question: question).padding(.leading, -8)
-            } else if asking.count > 1, let index = asking.firstIndex(where: { $0.id == item.id }) {
-                Text("\(index + 1) of \(asking.count)")
-                    .font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(Color.quiet)
-            }
-            Spacer(minLength: 0)
-            if let page = question.page {
-                if width == .regular {
-                    Button(terminal ? "Page" : "Terminal") { terminal.toggle() }
-                } else {
-                    Button("Page") { workspace.file = RemoteFile(item: item, path: page) }
-                }
-            }
-        }
-        .buttonStyle(SmallButton())
-        .padding(.leading, 14)
-        .padding(.trailing, 10)
-        .frame(height: 46)
     }
 
     @ViewBuilder private var view: some View {
@@ -180,30 +189,40 @@ struct TerminalView: View {
     }
 }
 
-/// Gives the program the size of the open terminal, also while only its end shows in the dock.
+/// Gives the program the size of the open terminal, and the new one when he folds or turns the phone.
 struct FitsTerminal: ViewModifier {
     let workspace: Workspace
-    let size: CGSize
-    let typing: Bool
     @Environment(\.horizontalSizeClass) private var width
     @AppStorage("terminalPoints") private var points = 13.0
 
     private struct Fit: Equatable {
         let size: CGSize
         let points: Double
-        let typing: Bool
     }
 
     func body(content: Content) -> some View {
-        content.onChange(of: Fit(size: size, points: points, typing: typing), initial: true) { _, fit in
+        content.background {
+            GeometryReader { space in
+                let fit = Fit(size: space.size, points: points)
+                Color.clear.task(id: fit) {
+                    // While the phone folds or he pinches, the program draws only for the last size.
+                    if workspace.grid != nil {
+                        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                    }
+                    give(fit)
+                }
+            }
             // The keyboard covers rows. It never changes the size that the program sees.
-            guard !fit.typing else { return }
-            let cell = TerminalFont(points: fit.points).cell
-            let margin = ScrollGeometry.terminalPadding * 2
-            let bars: CGFloat = width == .compact ? 56 + Switcher.height : 56
-            workspace.fit(Grid(cols: max(20, Int((fit.size.width - margin) / cell.width)),
-                               rows: max(10, Int((fit.size.height - bars - margin) / cell.height))))
+            .ignoresSafeArea(.keyboard)
         }
+    }
+
+    private func give(_ fit: Fit) {
+        let cell = TerminalFont(points: fit.points).cell
+        let margin = ScrollGeometry.terminalPadding * 2
+        let bars: CGFloat = width == .compact ? 56 + Switcher.height : 56
+        workspace.fit(Grid(cols: max(20, Int((fit.size.width - margin) / cell.width)),
+                           rows: max(10, Int((fit.size.height - bars - margin) / cell.height))))
     }
 }
 
@@ -243,7 +262,14 @@ struct Composer: View {
                         .background(Color.raised, in: .rect(cornerRadius: 14))
                         .id(item.id)
                     // A photo brings a second button on the right, which would move them.
-                    if !replying, attached.wrappedValue.isEmpty { QuestionSteps(workspace: workspace, item: item) }
+                    if replying {
+                        Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") { replying = false }
+                            .labelStyle(.iconOnly).font(.title3).foregroundStyle(Color.action)
+                            .frame(width: 48, height: 44)
+                            .background(Color.raised, in: .rect(cornerRadius: 14))
+                    } else if attached.wrappedValue.isEmpty {
+                        QuestionSteps(workspace: workspace, item: item)
+                    }
                 }
                 if speaks {
                     VoiceNote(workspace: workspace, ready: ready, recording: $recording) { voice in
@@ -333,13 +359,44 @@ extension Color {
     }
 }
 
+extension Snapshot {
+    private func text(_ row: [Run]) -> String { row.map(\.text).joined() }
+
+    private func isEmpty(_ row: [Run]) -> Bool { row.allSatisfy { $0.text.allSatisfy(\.isWhitespace) } }
+
+    /// The rows down to the last one with text or the cursor.
+    func lines(promptless: Bool) -> [[Run]] {
+        let end = promptless ? prompt : nil
+        let last = rows.prefix(end ?? rows.count).lastIndex { !isEmpty($0) } ?? 0
+        return Array(rows.prefix(max(last, end == nil ? cursor?.last ?? 0 : 0) + 1))
+    }
+
+    /// Where the empty prompt of a coding agent begins. A prompt with a draft and a list of choices,
+    /// which has the same mark, stay on the screen.
+    private var prompt: Int? {
+        guard let cursor, cursor.count == 2, cursor[0] == 2, rows.indices.contains(cursor[1]) else { return nil }
+        let line = text(rows[cursor[1]])
+        guard let mark = line.first, "❯›>".contains(mark),
+              line.dropFirst(2).prefix(3).firstMatch(of: /^[0-9]+\./) == nil else { return nil }
+        let above = cursor[1] - 1
+        guard above > 0 else { return nil }
+        return isEmpty(rows[above]) || text(rows[above]).hasPrefix("──") ? above : cursor[1]
+    }
+
+    /// Whether these words are on the screen, wherever the program broke its lines.
+    func shows(_ words: String) -> Bool {
+        func bare(_ text: String) -> String { String(text.lowercased().filter { $0.isLetter || $0.isNumber }) }
+        return bare(rows.map(text).joined()).contains(bare(words))
+    }
+}
+
 struct Screen: View {
     let workspace: Workspace
     let item: Terminal
     let snapshot: Snapshot
     @Binding var points: Double
-    /// Only the end shows, so empty rows would hide what the agent said.
-    var brief = false
+    /// The empty prompt of the agent and its status lines say nothing beside his own reply field.
+    var promptless = false
     @State private var position = ScrollPosition()
     @State private var viewport: ScrollGeometry?
     @State private var scrolled = 0
@@ -362,20 +419,19 @@ struct Screen: View {
 
     /// The program draws for this width, so only its history lies outside of the screen.
     private func fitted(_ font: TerminalFont) -> some View {
-        let last = max(snapshot.rows.lastIndex { !isEmpty($0) } ?? 0,
-                       snapshot.cursor?.last ?? 0)
+        let lines = snapshot.lines(promptless: promptless)
         return GeometryReader { space in
-            let rows = snapshot.rows.prefix(last + 1).reduce(into: [[Run]]()) { rows, row in
-                if brief, isEmpty(row), rows.last.map(isEmpty) == true { return }
-                rows.append(row)
-            }
-            let height = CGFloat(rows.count) * font.cell.height + ScrollGeometry.terminalPadding * 2
-            Text(content(rows, font))
+            // Only whole lines, the last ones when a question or the keyboard takes the room.
+            let room = Int((space.size.height - ScrollGeometry.terminalPadding * 2) / font.cell.height)
+            let rows = lines.suffix(max(1, room))
+            Text(content(Array(rows), font))
+                // A symbol from another font must not push the last lines off the screen.
+                .lineHeight(.exact(points: font.cell.height))
                 .fixedSize()
                 .textSelection(.enabled)
                 .padding(ScrollGeometry.terminalPadding)
                 .frame(width: space.size.width, height: space.size.height,
-                       alignment: height > space.size.height ? .bottomLeading : .topLeading)
+                       alignment: rows.count < lines.count ? .bottomLeading : .topLeading)
                 .contentShape(Rectangle())
                 .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { drag in
                     turn(to: drag.translation.height, font)
@@ -384,10 +440,6 @@ struct Screen: View {
                     scrolled = 0
                 })
         }
-    }
-
-    private func isEmpty(_ row: [Run]) -> Bool {
-        row.allSatisfy { $0.text.allSatisfy(\.isWhitespace) }
     }
 
     private func turn(to height: CGFloat, _ font: TerminalFont) {

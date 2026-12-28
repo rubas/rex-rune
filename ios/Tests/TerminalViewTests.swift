@@ -9,6 +9,31 @@ struct TerminalViewTests {
         #expect(TerminalView.scheme(for: 0xf6f6f3) == .light)
     }
 
+    private func screen(_ lines: [String], cursor: [Int]) -> Snapshot {
+        Snapshot(target: Target(id: "b", host: 1, stream: 2),
+                 rows: lines.map { [Run(text: $0, fg: 1, bg: 0, bold: false)] }, bg: 0, cursor: cursor, cols: 20)
+    }
+
+    @Test(arguments: [
+        // Claude Code, Codex, a draft, a list of choices and a shell.
+        (["Which day?", "", "────────", "❯  ", "────────", "  opus"], [2, 3], 1),
+        (["Which day?", "", "", "› Ask Codex", "", "  gpt"], [2, 3], 1),
+        (["Which day?", "", "────────", "❯ Tues", "────────", "  opus"], [6, 3], 6),
+        (["Run it?", "", "❯ 1. Yes", "  2. No", "", ""], [2, 2], 4),
+        (["Done", "$ ", "", ""], [2, 1], 2)
+    ])
+    func onlyAnEmptyPromptGivesWay(lines: [String], cursor: [Int], left: Int) {
+        let frame = screen(lines, cursor: cursor)
+        #expect(frame.lines(promptless: true).count == left)
+        #expect(frame.lines(promptless: false).count >= left)
+    }
+
+    @Test func aQuestionCountsAsShownAcrossLines() {
+        let frame = screen(["● 👉 Which day should", "  it go out?"], cursor: [0, 0])
+        #expect(frame.shows("Which day should it go out?"))
+        #expect(!frame.shows("Which day should it come back?"))
+    }
+
     @Test func revealUsesVisibleGridAndRespectsManualPanning() {
         let target = Target(id: "b", host: 1, stream: 2)
         let rows = Array(repeating: [Run](), count: 40)

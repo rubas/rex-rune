@@ -88,6 +88,48 @@ struct WorkspaceTests {
         #expect(workspace.asking.map(\.id) == ids)
     }
 
+    @Test func theFirstQuestionOpensOnlyWhileTheTasksLoad() {
+        let host = server()
+        for (complete, opens) in [(false, true), (true, false)] {
+            let workspace = makeWorkspace()
+            workspace.arriving = [host.id]
+            workspace.handle(.inventory(online: true, tasks: [], complete: complete), from: host)
+            workspace.handle(.inventory(online: true, tasks: [asking("a")]), from: host)
+            #expect(workspace.full == opens)
+            #expect((workspace.selection != nil) == opens, "a later question leaves him in the list")
+        }
+    }
+
+    @Test func foldingGoesOnWithTheOpenTerminal() {
+        let workspace = makeWorkspace()
+        workspace.handle(.inventory(online: true, tasks: [asking("a")]), from: server())
+        #expect(!workspace.full)
+        workspace.wide = true
+        #expect(workspace.selection == workspace.terminals[0].id)
+        workspace.wide = false
+        #expect(workspace.full)
+        workspace.selection = nil
+        #expect(!workspace.full, "no empty screen after its terminal closed")
+    }
+
+    @Test func aNewSizeKeepsTheLinesUntilTheNextOnesCome() {
+        let workspace = makeWorkspace()
+        workspace.isSample = false
+        let host = server()
+        workspace.handle(.inventory(online: true, tasks: [asking("a")], api: 2), from: host)
+        workspace.open(workspace.terminals[0])
+        workspace.fit(Grid(cols: 67, rows: 31))
+        let target = Target(id: "a", host: 1, stream: 1)
+        workspace.handle(.frame(Snapshot(target: target, rows: [], bg: 0, cols: 67)), from: host)
+        workspace.fit(Grid(cols: 45, rows: 32))
+        #expect(workspace.frame?.cols == 67 && workspace.fitted && !workspace.settled)
+        workspace.handle(.frame(Snapshot(target: target, rows: [], bg: 0, cols: 45)), from: host)
+        #expect(workspace.fitted && workspace.settled)
+        // A desktop took it back.
+        workspace.handle(.frame(Snapshot(target: target, rows: [], bg: 0, cols: 120)), from: host)
+        #expect(!workspace.fitted)
+    }
+
     @Test func anUpdateKeepsTheOrderOfTheServers() {
         let workspace = makeWorkspace()
         let hosts = [server(), server(), server()]
