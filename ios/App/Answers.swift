@@ -38,11 +38,11 @@ struct Answers: View {
         HStack(spacing: 6) {
             ForEach(Array(question.choices.enumerated()), id: \.offset) { index, choice in
                 Button { workspace.choose(index, of: question, for: item) } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Text(index + 1, format: .number)
                             .font(.footnote.weight(.bold)).monospacedDigit()
                             .foregroundStyle(Color.dock)
-                            .frame(width: 24, height: 24)
+                            .frame(width: 22, height: 22)
                             .background(Color.attention, in: .rect(cornerRadius: 7))
                         Text(choice)
                             .font(.footnote.weight(.medium))
@@ -51,7 +51,7 @@ struct Answers: View {
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, minHeight: 46, maxHeight: .infinity)
                     .background(Color.raised, in: .rect(cornerRadius: 12))
@@ -66,22 +66,5 @@ struct Answers: View {
         .padding(.horizontal, 8)
         .padding(.top, 8)
         .disabled(!workspace.reaches(item))
-        .modifier(Settles(question: question))
-    }
-}
-
-/// A fast second tap must not answer the question that slid under the finger.
-private struct Settles: ViewModifier {
-    let question: Question
-    @State private var settled = false
-
-    func body(content: Content) -> some View {
-        content
-            .allowsHitTesting(settled)
-            .task(id: question) {
-                settled = false
-                try? await Task.sleep(for: .milliseconds(350))
-                settled = !Task.isCancelled
-            }
     }
 }

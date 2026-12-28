@@ -30,8 +30,9 @@ struct TerminalViewTests {
 
     @Test func aQuestionCountsAsShownAcrossLines() {
         let frame = screen(["● 👉 Which day should", "  it go out?"], cursor: [0, 0])
-        #expect(frame.shows("Which day should it go out?"))
-        #expect(!frame.shows("Which day should it come back?"))
+        #expect(frame.shows("Which day should it go out?", in: 2, promptless: true))
+        #expect(!frame.shows("Which day should it come back?", in: 2, promptless: true))
+        #expect(!frame.shows("Which day should it go out?", in: 1, promptless: true), "its first line is cut off")
     }
 
     @Test func revealUsesVisibleGridAndRespectsManualPanning() {

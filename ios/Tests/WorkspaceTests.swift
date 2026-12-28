@@ -100,6 +100,16 @@ struct WorkspaceTests {
         }
     }
 
+    @Test func anOfflineServerEndsTheLoading() {
+        let workspace = makeWorkspace()
+        let off = server(), on = server()
+        workspace.arriving = [off.id, on.id]
+        workspace.handle(.inventory(online: false, tasks: []), from: off)
+        workspace.handle(.inventory(online: true, tasks: [], complete: true), from: on)
+        workspace.handle(.inventory(online: true, tasks: [asking("a")]), from: on)
+        #expect(!workspace.full)
+    }
+
     @Test func foldingGoesOnWithTheOpenTerminal() {
         let workspace = makeWorkspace()
         workspace.handle(.inventory(online: true, tasks: [asking("a")]), from: server())

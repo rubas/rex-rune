@@ -1,7 +1,12 @@
 import SwiftUI
 
-private struct Asks: Equatable {
-    let question: Question?
+private struct Asked: Equatable {
+    let id: Terminal.ID
+    let question: Question
+}
+
+private struct Reading: Equatable {
+    let asked: Asked?
     let grid: Grid?
 }
 
@@ -15,8 +20,11 @@ struct TerminalView: View {
     @State private var replyTop: CGFloat = .infinity
     @State private var recording = false
     @State private var paged = false
-    /// The words of a question that stands above the lines on the screen.
-    @State private var above: String?
+    /// The question he can read by now, on the terminal or above its choices.
+    @State private var readable: Asked?
+    /// Whether its words stand above the choices, because the terminal doesn't show them.
+    @State private var above = false
+    @State private var room: CGFloat = 0
     @AppStorage("terminalPoints") private var points = 13.0
 
     private var background: UInt32 { workspace.frame?.bg ?? 0x181a21 }
@@ -27,13 +35,14 @@ struct TerminalView: View {
             // Keep the first toolbar slot clear even with larger text and a tall keyboard.
             let available = bounds.frame(in: .global).maxY - 292 - 28
             let lines = outer ? min(6, max(1, Int(available / lineHeight))) : 6
-            screen(outer: outer, lines: lines)
+            screen(outer: outer, lines: lines, trailing: bounds.safeAreaInsets.trailing)
                 .modifier(FitsTerminal(workspace: workspace))
         }
     }
 
-    private func screen(outer: Bool, lines: Int) -> some View {
+    private func screen(outer: Bool, lines: Int, trailing: CGFloat) -> some View {
         let question = workspace.question(of: item)
+        let asked = question.map { Asked(id: item.id, question: $0) }
         return VStack(spacing: 0) {
             // The open tasks take the place of the title, so another one is a tap away.
             // The keyboard leaves too few lines for them.
@@ -46,6 +55,7 @@ struct TerminalView: View {
                 Screen(workspace: workspace, item: item, snapshot: frame,
                        points: $points, promptless: item.agent && (question != nil || replying))
                     .id(item.id)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
                     .environment(\.openURL, OpenURLAction { workspace.open($0, from: item) })
                     .simultaneousGesture(TapGesture().onEnded { replying = false }, isEnabled: replying)
             } else if workspace.isSample {
@@ -62,15 +72,17 @@ struct TerminalView: View {
             }
             VStack(spacing: 0) {
                 if let question, !recording, !replying {
-                    if let above {
-                        Text(above).font(.subheadline.weight(.semibold)).foregroundStyle(Color.strong)
+                    if above, readable == asked {
+                        Text(question.text).font(.subheadline.weight(.semibold)).foregroundStyle(Color.strong)
                             .lineLimit(3)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 14)
                             .padding(.top, 10)
                     }
                     if !question.choices.isEmpty {
+                        // A fast second tap must not answer a question he hasn't seen.
                         Answers(workspace: workspace, item: item, question: question)
+                            .allowsHitTesting(readable == asked)
                     }
                 }
                 Composer(workspace: workspace, item: item, lines: lines, recording: $recording,
@@ -80,7 +92,8 @@ struct TerminalView: View {
             // A light terminal theme changes only the terminal.
             .environment(\.colorScheme, .dark)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { replyTop = $0 }
-            .ignoresSafeArea(.container, edges: .trailing)
+            // Ignoring the safe area would measure the choices at the narrower width.
+            .padding(.trailing, -trailing)
         }
         .background {
             // Once the keyboard is gone, the reply's own colour no longer reaches below it.
@@ -89,14 +102,18 @@ struct TerminalView: View {
                 .ignoresSafeArea()
         }
         .preferredColorScheme(Self.scheme(for: background))
-        .onChange(of: item.id) { paged = false }
+        .onChange(of: question) { paged = false }
         // Decided once for each question and size, or the lines would move while he scrolls.
-        .task(id: Asks(question: question, grid: workspace.settled ? workspace.grid : nil)) {
-            if question?.text != above { above = nil }
-            // The program may still draw for the size of the phone.
-            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
-            guard let question, workspace.settled, let frame = workspace.frame else { return }
-            above = frame.shows(question.text) ? nil : question.text
+        .task(id: Reading(asked: asked, grid: workspace.settled ? workspace.grid : nil)) {
+            guard let asked else { return }
+            // The program may still draw the question, or its lines for the size of the phone.
+            var shown = false
+            for _ in 1...2 where !shown {
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                shown = shows(asked.question)
+            }
+            above = !shown
+            readable = asked
         }
         .navigationTitle(width == .regular ? item.title : "")
         .navigationSubtitle(width == .regular ? "\(item.project) / \(item.host)" : "")
@@ -148,6 +165,11 @@ struct TerminalView: View {
                 }
             }
         }
+    }
+
+    private func shows(_ question: Question) -> Bool {
+        guard workspace.settled, workspace.fitted, let frame = workspace.frame else { return false }
+        return frame.shows(question.text, in: TerminalFont(points: points).rows(in: room), promptless: item.agent)
     }
 
     @ViewBuilder private var view: some View {
@@ -346,6 +368,11 @@ extension Color {
                       height: regular.lineHeight)
     }
 
+    /// How many whole lines fit.
+    func rows(in height: CGFloat) -> Int {
+        max(1, Int((height - ScrollGeometry.terminalPadding * 2) / cell.height))
+    }
+
     private static var widths: [String: CGFloat] = [:]
 
     /// What a character from another font lacks to fill its cells, so that columns stay straight.
@@ -365,10 +392,10 @@ extension Snapshot {
     private func isEmpty(_ row: [Run]) -> Bool { row.allSatisfy { $0.text.allSatisfy(\.isWhitespace) } }
 
     /// The rows down to the last one with text or the cursor.
-    func lines(promptless: Bool) -> [[Run]] {
+    func lines(promptless: Bool) -> ArraySlice<[Run]> {
         let end = promptless ? prompt : nil
         let last = rows.prefix(end ?? rows.count).lastIndex { !isEmpty($0) } ?? 0
-        return Array(rows.prefix(max(last, end == nil ? cursor?.last ?? 0 : 0) + 1))
+        return rows.prefix(max(last, end == nil ? cursor?.last ?? 0 : 0) + 1)
     }
 
     /// Where the empty prompt of a coding agent begins. A prompt with a draft and a list of choices,
@@ -383,10 +410,10 @@ extension Snapshot {
         return isEmpty(rows[above]) || text(rows[above]).hasPrefix("──") ? above : cursor[1]
     }
 
-    /// Whether these words are on the screen, wherever the program broke its lines.
-    func shows(_ words: String) -> Bool {
+    /// Whether these words are in the last lines, wherever the program broke them.
+    func shows(_ words: String, in count: Int, promptless: Bool) -> Bool {
         func bare(_ text: String) -> String { String(text.lowercased().filter { $0.isLetter || $0.isNumber }) }
-        return bare(rows.map(text).joined()).contains(bare(words))
+        return bare(lines(promptless: promptless).suffix(count).map(text).joined()).contains(bare(words))
     }
 }
 
@@ -422,9 +449,8 @@ struct Screen: View {
         let lines = snapshot.lines(promptless: promptless)
         return GeometryReader { space in
             // Only whole lines, the last ones when a question or the keyboard takes the room.
-            let room = Int((space.size.height - ScrollGeometry.terminalPadding * 2) / font.cell.height)
-            let rows = lines.suffix(max(1, room))
-            Text(content(Array(rows), font))
+            let rows = lines.suffix(font.rows(in: space.size.height))
+            Text(content(rows, font))
                 // A symbol from another font must not push the last lines off the screen.
                 .lineHeight(.exact(points: font.cell.height))
                 .fixedSize()
@@ -451,7 +477,7 @@ struct Screen: View {
 
     private func panned(_ font: TerminalFont) -> some View {
         ScrollView([.horizontal, .vertical]) {
-            Text(content(snapshot.rows, font))
+            Text(content(snapshot.rows[...], font))
                 .fixedSize()
                 .textSelection(.enabled)
                 .padding(ScrollGeometry.terminalPadding)
@@ -476,7 +502,7 @@ struct Screen: View {
         }
     }
 
-    private func content(_ rows: [[Run]], _ font: TerminalFont) -> AttributedString {
+    private func content(_ rows: ArraySlice<[Run]>, _ font: TerminalFont) -> AttributedString {
         var result = AttributedString()
         for (index, line) in rows.enumerated() {
             if index > 0 { result += AttributedString("\n") }

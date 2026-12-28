@@ -78,7 +78,6 @@ final class Workspace {
             guard wide != oldValue else { return }
             arrive()
             full = selection != nil
-            show()
         }
     }
     /// The servers whose tasks still load. The first question among them opens by itself. A later
@@ -235,15 +234,16 @@ final class Workspace {
 
     func handle(_ event: Event, from server: Server) {
         func identity(_ block: String) -> String { server.id.uuidString + "/" + block }
-        defer { if toShow?.id != shown { show() } }
         switch event {
         case .file(let id, let bytes):
             reads.removeValue(forKey: id)?.resume(returning: bytes)
         case .inventory(let online, let tasks, let complete, let epoch, let version):
+            defer { if toShow?.id != shown { show() } }
             api[server.id] = version
             let selectedServerChanged = composer.capability(online ? epoch : nil, for: server.id)
             guard online else {
                 status[server.id] = .offline
+                arriving.remove(server.id)
                 if selected?.server == server.id { frame = nil }
                 return
             }
@@ -375,6 +375,7 @@ final class Workspace {
         if isSample {
             shown = toShow?.id
             frame = selection.flatMap { sampleFrame($0) }
+            resizing = false
             return
         }
         #endif
